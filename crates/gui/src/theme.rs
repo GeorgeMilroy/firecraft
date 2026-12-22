@@ -1,17 +1,26 @@
-//! The design tokens (spec 006, section 6) as plain values: the one place in this crate that
-//! holds a literal color, size, spacing, radius, duration or type size (UX-062). Everything else
-//! reads them from the [`Theme`], and `tests/source_rules.rs` fails on a literal elsewhere.
+//! The design tokens (spec 006, section 6) as this toolkit takes them.
 //!
-//! A [`Theme`] is built by [`Theme::new`] alone, from two tables of numbers: a [`ColorTable`]
-//! with the colors as `0x00RR_GGBB`, and a [`Scale`] with the sizes in points and the durations in
-//! milliseconds. Neither knows the toolkit, so the tables can come from elsewhere later.
+//! The numbers are those of `firecraft_ui_core::tokens`, the one table of colors, sizes,
+//! spacings, radii, durations and type sizes (UX-062); this module turns them into the toolkit's
+//! types and holds none of its own. `tests/source_rules.rs` fails on a literal elsewhere in the
+//! crate.
 //!
-//! Colors that follow from others (hover and pressed fills, tints) are computed here, so that
-//! they follow a correction of the color they come from.
+//! [`Theme::new`] applies the [`Appearance`]: the density (UX-063), the interface scale, by
+//! which every length is multiplied (UX-068), and the pointer, which sets the least size of
+//! what is pressed (UX-044).
 
 use core::time::Duration;
 
-use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, px, rgb};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::appearance::{Look, ThemeChoice};
+use firecraft_ui_core::tokens::color::{self, Color, Palette, Token};
+use firecraft_ui_core::tokens::{
+    self, control, data, elevation, focus, icon, motion, part, radius, shape, shell, space, stroke,
+    target, text,
+};
+use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, px};
+
+pub use firecraft_ui_core::appearance::{Appearance, Density, Pointer};
 
 /// Which of the two themes a [`Theme`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,152 +29,23 @@ pub enum Mode {
     Light,
 }
 
-/// How tall rows and controls are (UX-063).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Density {
-    #[default]
-    Comfortable,
-    Compact,
+impl Mode {
+    /// The theme `choice` asks for, on a system whose own is `system` (UX-060).
+    #[must_use]
+    pub const fn of(choice: ThemeChoice, system: Self) -> Self {
+        match choice {
+            ThemeChoice::Light => Self::Light,
+            ThemeChoice::Dark => Self::Dark,
+            ThemeChoice::System => system,
+        }
+    }
+
+    const fn palette(self) -> &'static Palette {
+        Palette::of(matches!(self, Self::Dark))
+    }
 }
 
-/// The colors of one theme, as `0x00RR_GGBB`, with the shares and opacities derived colors use.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ColorTable {
-    pub mode: Mode,
-    pub canvas: u32,
-    pub surface: u32,
-    pub raised: u32,
-    pub field: u32,
-    pub hover: u32,
-    /// The share of `accent_fill` laid over `surface` to give `selected`.
-    pub selected_share: f32,
-    pub border: u32,
-    pub border_strong: u32,
-    pub text: u32,
-    pub text_secondary: u32,
-    pub text_muted: u32,
-    pub accent: u32,
-    pub accent_fill: u32,
-    pub accent_fill_ink: u32,
-    pub danger: u32,
-    pub danger_fill: u32,
-    pub danger_ink: u32,
-    pub warning: u32,
-    pub success: u32,
-    pub info: u32,
-    /// The connection colors 1 to 8 (CON-112).
-    pub connection: [u32; 8],
-    /// The opacity of black in the shadow of the two elevation levels.
-    pub shadow_opacity: f32,
-    /// The opacity of black behind a dialog.
-    pub backdrop_opacity: f32,
-}
-
-/// Slate panels on Coal.
-pub const DARK: ColorTable = ColorTable {
-    mode: Mode::Dark,
-    canvas: 0x0010_1116,
-    surface: 0x001D_2029,
-    raised: 0x0026_2A36,
-    field: 0x0010_1116,
-    hover: 0x002E_3342,
-    selected_share: 0.14,
-    border: 0x0036_3C4C,
-    border_strong: 0x007C_8497,
-    text: 0x00F6_F7FA,
-    text_secondary: 0x00B6_BDCB,
-    text_muted: 0x00A0_A8B8,
-    accent: 0x00FF_D34D,
-    accent_fill: 0x00FF_D34D,
-    accent_fill_ink: 0x0010_1116,
-    danger: 0x00FF_7B80,
-    danger_fill: 0x00FF_5359,
-    danger_ink: 0x0010_1116,
-    warning: 0x00FF_801F,
-    success: 0x003F_BF7F,
-    info: 0x004D_A3FF,
-    connection: [
-        0x003F_C8E0,
-        0x00AE_94FF,
-        0x00E2_7BEA,
-        0x00FF_8AB8,
-        0x00A6_D84A,
-        0x002F_C4A8,
-        0x00D2_A877,
-        0x00B8_BCC6,
-    ],
-    shadow_opacity: 0.43,
-    backdrop_opacity: 0.55,
-};
-
-/// Snow panels on white.
-pub const LIGHT: ColorTable = ColorTable {
-    mode: Mode::Light,
-    canvas: 0x00FF_FFFF,
-    surface: 0x00F6_F7FA,
-    raised: 0x00FF_FFFF,
-    field: 0x00FF_FFFF,
-    hover: 0x00E9_EBF1,
-    selected_share: 0.30,
-    border: 0x00DA_DDE6,
-    border_strong: 0x0073_7A8B,
-    text: 0x0010_1116,
-    text_secondary: 0x0052_5968,
-    text_muted: 0x005E_6575,
-    accent: 0x0096_4000,
-    accent_fill: 0x00FF_D34D,
-    accent_fill_ink: 0x0010_1116,
-    danger: 0x00B5_1E32,
-    danger_fill: 0x00B5_1E32,
-    danger_ink: 0x00FF_FFFF,
-    warning: 0x007A_5C00,
-    success: 0x001E_7F4F,
-    info: 0x001C_6DD0,
-    connection: [
-        0x0000_718A,
-        0x006A_4BD6,
-        0x009A_2FA6,
-        0x00B0_306E,
-        0x004F_7A00,
-        0x0000_796A,
-        0x008A_5A2B,
-        0x005C_6170,
-    ],
-    shadow_opacity: 0.18,
-    backdrop_opacity: 0.55,
-};
-
-/// The sizes both themes share, in points, and the durations, in milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Scale {
-    pub space: [f32; 8],
-    /// Rows and chips, controls, cards and dialogs.
-    pub radius: [f32; 3],
-    /// Compact, regular, large.
-    pub control: [f32; 3],
-    /// Compact, comfortable.
-    pub row: [f32; 2],
-    pub icon: [f32; 4],
-    /// The smallest pointer target, fine and coarse (UX-126, UX-044).
-    pub target: [f32; 2],
-    /// Display, title, heading, body, button, small, caption, mono, mono small.
-    pub text: [f32; 9],
-    /// The line height of wrapped text, as a multiple of its size.
-    pub line_height: f32,
-    /// Standard transitions, panels and dialogs, one turn of the spinner.
-    pub motion: [u64; 3],
-    /// How long the pointer rests before a tooltip shows, and how long a toast stays.
-    pub waits: [u64; 2],
-    /// The focus ring's width and its distance from the control.
-    pub ring: [f32; 2],
-    /// Edges, marks, the stripe of a status.
-    pub stroke: [f32; 3],
-    /// Offset down and blur of the popover's and the dialog's shadow.
-    pub elevation: [[f32; 2]; 2],
-    pub widths: Widths,
-}
-
-/// Widths and heights of particular components, in points.
+/// Widths and heights of particular components, in points at the scale in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widths {
     /// A field or select with no better width from its context.
@@ -174,6 +54,8 @@ pub struct Widths {
     pub tooltip: f32,
     pub toast: f32,
     pub dialog: f32,
+    /// The connection switcher's menu.
+    pub switcher: f32,
     /// The tallest a list that opens over the view grows before it scrolls.
     pub list_height: f32,
     /// The narrowest and the widest a tab is drawn.
@@ -182,7 +64,7 @@ pub struct Widths {
     pub column: [f32; 2],
     /// The width of the grip at a column's edge.
     pub grip: f32,
-    /// The scroll bar's track, its thumb at rest, and the shortest its thumb gets.
+    /// The scroll bar's width, its thumb's, and the shortest its thumb gets.
     pub scroll_bar: [f32; 3],
     /// The switch's track.
     pub switch: [f32; 2],
@@ -190,53 +72,29 @@ pub struct Widths {
     pub mark: f32,
     /// The dot in a radio, and the dot of a tag.
     pub dot: [f32; 2],
-    /// Below this layout width a view is laid out as Compact (spec 006, section 5).
-    pub compact_below: f32,
+    /// The height of a tag.
+    pub tag: f32,
+    /// The label column of a list of facts.
+    pub key_column: f32,
+    /// The tile with a project's mark.
+    pub tile: f32,
+    pub brand: f32,
+    /// The widest a column of reading text, and the widest a list, grows in the workspace.
+    pub reading: f32,
+    pub list: f32,
 }
 
-/// The scale of spec 006.
-pub const SCALE: Scale = Scale {
-    space: [2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0],
-    radius: [4.0, 8.0, 12.0],
-    control: [24.0, 32.0, 40.0],
-    row: [24.0, 32.0],
-    icon: [14.0, 16.0, 20.0, 24.0],
-    target: [24.0, 44.0],
-    text: [32.0, 20.0, 16.0, 16.0, 14.0, 14.0, 12.0, 14.0, 12.0],
-    line_height: 1.5,
-    motion: [120, 200, 900],
-    waits: [500, 6_000],
-    ring: [2.0, 2.0],
-    stroke: [1.0, 2.0, 3.0],
-    elevation: [[4.0, 12.0], [8.0, 24.0]],
-    widths: Widths {
-        field: 240.0,
-        menu: 240.0,
-        tooltip: 280.0,
-        toast: 360.0,
-        dialog: 480.0,
-        list_height: 320.0,
-        tab: [96.0, 220.0],
-        column: [64.0, 480.0],
-        grip: 8.0,
-        scroll_bar: [12.0, 6.0, 28.0],
-        switch: [36.0, 20.0],
-        mark: 18.0,
-        dot: [8.0, 6.0],
-        compact_below: 640.0,
-    },
-};
+/// The shell's regions, in points at the scale in force (spec 006, section 3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shell {
+    pub top_bar: f32,
+    pub status_bar: f32,
+    pub rail: f32,
+    pub bottom_bar: f32,
+    pub side_min: f32,
+    pub splitter: f32,
+}
 
-/// The share of `text` a hover mixes into a filled control, and of black a press mixes in.
-const HOVER_SHARE: f32 = 0.07;
-const PRESS_SHARE: f32 = 0.14;
-/// The same for a quiet control, whose ink may be the danger color.
-const QUIET_PRESS_SHARE: f32 = 0.06;
-/// The share of a status color in the ground behind it.
-const TINT_SHARE: f32 = 0.14;
-/// The opacity of the wash behind selected text.
-const WASH_OPACITY: f32 = 0.35;
-const BLACK: u32 = 0;
 /// Wider and higher than any window: the side of the sheet under an open menu or list that takes
 /// the presses outside it.
 pub(crate) const OUTSIDE: Pixels = px(100_000.0);
@@ -311,11 +169,14 @@ pub struct TextSizes {
     pub mono_small: Pixels,
 }
 
-/// Every token of the design system, light or dark, at one density.
+/// Every token of the design system, light or dark, at one appearance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub mode: Mode,
     pub density: Density,
+    pub pointer: Pointer,
+    /// The interface scale every length here is multiplied by.
+    pub scale: f32,
     pub colors: Colors,
     pub space: Space,
     pub text: TextSizes,
@@ -334,8 +195,8 @@ pub struct Theme {
     pub icon_s: Pixels,
     pub icon_m: Pixels,
     pub icon_l: Pixels,
+    /// The least size of what the pointer in use presses (UX-126, UX-044).
     pub target: Pixels,
-    pub target_coarse: Pixels,
     pub motion: Duration,
     pub motion_panel: Duration,
     pub spinner_turn: Duration,
@@ -347,111 +208,137 @@ pub struct Theme {
     pub mark: Pixels,
     pub stripe: Pixels,
     pub widths: Widths,
+    pub shell: Shell,
     elevation: [[f32; 2]; 2],
 }
 
 impl Global for Theme {}
 
 impl Theme {
-    /// A theme from a table of colors and a scale, at `density`.
+    /// The theme `mode` with `appearance` applied.
     #[must_use]
-    pub fn new(table: &ColorTable, scale: &Scale, density: Density) -> Self {
-        let [xxs, xs, s, m, l, xl, xxl, xxxl] = scale.space.map(px);
-        let [
-            display,
-            title,
-            heading,
-            body,
-            button,
-            small,
-            caption,
-            mono,
-            mono_small,
-        ] = scale.text.map(px);
-        let [radius_row, radius_control, radius_card] = scale.radius.map(px);
-        let [control_compact, control_regular, control_large] = scale.control.map(px);
-        let [row_compact, row_comfortable] = scale.row.map(px);
-        let [icon_xs, icon_s, icon_m, icon_l] = scale.icon.map(px);
-        let [target, target_coarse] = scale.target.map(px);
-        let [motion, motion_panel, spinner_turn] = scale.motion.map(Duration::from_millis);
-        let [tooltip_delay, toast_stays] = scale.waits.map(Duration::from_millis);
-        let [ring, ring_offset] = scale.ring.map(px);
-        let [hairline, mark, stripe] = scale.stroke.map(px);
-        let compact = density == Density::Compact;
+    pub fn new(mode: Mode, appearance: &Appearance) -> Self {
+        let by = appearance.clamped_scale();
+        let look = appearance.look();
+        let long = |points: f32| px(points * by);
+        let wide = |points: f32| points * by;
+        let least = look.min_target();
+        let compact = look.density == Density::Compact;
+        let large = if compact {
+            control::REGULAR
+        } else {
+            control::LARGE
+        };
         Self {
-            mode: table.mode,
-            density,
-            colors: Colors::new(table),
+            mode,
+            density: look.density,
+            pointer: look.pointer,
+            scale: by,
+            colors: Colors::new(mode.palette()),
             space: Space {
-                xxs,
-                xs,
-                s,
-                m,
-                l,
-                xl,
-                xxl,
-                xxxl,
+                xxs: long(space::XXS),
+                xs: long(space::XS),
+                s: long(space::S),
+                m: long(space::M),
+                l: long(space::L),
+                xl: long(space::XL),
+                xxl: long(space::XXL),
+                xxxl: long(space::XXXL),
             },
             text: TextSizes {
-                display,
-                title,
-                heading,
-                body,
-                button,
-                small,
-                caption,
-                mono,
-                mono_small,
+                display: long(text::DISPLAY),
+                title: long(text::TITLE),
+                heading: long(text::HEADING),
+                body: long(text::BODY),
+                button: long(text::BUTTON),
+                small: long(text::SMALL),
+                caption: long(text::CAPTION),
+                mono: long(text::MONO),
+                mono_small: long(text::MONO_SMALL),
             },
-            line_height: scale.line_height,
-            radius_row,
-            radius_control,
-            radius_card,
-            control_compact,
-            control: if compact {
-                control_compact
-            } else {
-                control_regular
+            line_height: text::LINE_HEIGHT,
+            radius_row: long(f32::from(radius::ROW)),
+            radius_control: long(f32::from(radius::CONTROL)),
+            radius_card: long(f32::from(radius::CARD)),
+            control_compact: long(control::COMPACT.max(least)),
+            control: long(look.control_height()),
+            control_large: long(large.max(least)),
+            row: long(look.row_height()),
+            icon_xs: long(icon::XS),
+            icon_s: long(icon::S),
+            icon_m: long(icon::M),
+            icon_l: long(icon::L),
+            target: long(least),
+            motion: motion::STANDARD,
+            motion_panel: motion::PANEL,
+            spinner_turn: motion::SPINNER_TURN,
+            tooltip_delay: Duration::from_secs_f32(tokens::TOOLTIP_DELAY),
+            toast_stays: tokens::TOAST_DURATION,
+            ring: long(focus::WIDTH),
+            ring_offset: long(focus::OFFSET),
+            hairline: px(stroke::HAIRLINE),
+            mark: long(stroke::MARK),
+            stripe: long(stroke::STRIPE),
+            widths: Widths {
+                field: wide(text::FIELD_WIDTH),
+                menu: wide(shape::MENU_WIDTH),
+                tooltip: wide(part::TOOLTIP),
+                toast: wide(part::TOAST),
+                dialog: wide(shape::DIALOG_MAX_WIDTH),
+                switcher: wide(shape::SWITCHER_WIDTH),
+                list_height: wide(part::LIST_HEIGHT),
+                tab: part::TAB.map(wide),
+                column: [data::COLUMN_MIN, data::COLUMN_MAX].map(wide),
+                grip: wide(part::GRIP),
+                scroll_bar: [
+                    wide(target::FINE),
+                    wide(part::SCROLL_THUMB[0]),
+                    wide(part::SCROLL_THUMB[1]),
+                ],
+                switch: part::SWITCH.map(wide),
+                mark: wide(part::MARK),
+                dot: part::DOT.map(wide),
+                tag: wide(part::TAG),
+                key_column: wide(shape::KEY_COLUMN),
+                tile: wide(part::TILE),
+                brand: wide(part::BRAND),
+                reading: wide(shell::COLUMN),
+                list: wide(part::LIST_COLUMN),
             },
-            control_large: if compact {
-                control_regular
-            } else {
-                control_large
+            shell: Shell {
+                top_bar: wide(shell::TOP_BAR.max(least + space::S)),
+                status_bar: wide(shell::STATUS_BAR),
+                rail: wide(shell::RAIL),
+                bottom_bar: wide(shell::BOTTOM_BAR),
+                side_min: wide(shell::SIDE_MIN),
+                splitter: wide(shape::SPLITTER_GRAB.max(match look.pointer {
+                    Pointer::Fine => 0.0,
+                    Pointer::Coarse => target::FINE,
+                })),
             },
-            row: if compact {
-                row_compact
-            } else {
-                row_comfortable
-            },
-            icon_xs,
-            icon_s,
-            icon_m,
-            icon_l,
-            target,
-            target_coarse,
-            motion,
-            motion_panel,
-            spinner_turn,
-            tooltip_delay,
-            toast_stays,
-            ring,
-            ring_offset,
-            hairline,
-            mark,
-            stripe,
-            widths: scale.widths,
-            elevation: scale.elevation,
+            elevation: [
+                [
+                    wide(f32::from(elevation::POPOVER_OFFSET[1])),
+                    wide(f32::from(elevation::POPOVER_BLUR)),
+                ],
+                [
+                    wide(f32::from(elevation::DIALOG_OFFSET[1])),
+                    wide(f32::from(elevation::DIALOG_BLUR)),
+                ],
+            ],
         }
     }
 
-    /// The theme of spec 006 for `mode`.
+    /// The theme of spec 006 for `mode`, at 100% and with a fine pointer.
     #[must_use]
     pub fn standard(mode: Mode, density: Density) -> Self {
-        let table = match mode {
-            Mode::Dark => &DARK,
-            Mode::Light => &LIGHT,
-        };
-        Self::new(table, &SCALE, density)
+        Self::new(
+            mode,
+            &Appearance {
+                density,
+                ..Appearance::default()
+            },
+        )
     }
 
     /// The theme in force. Before the app sets one, the dark theme.
@@ -460,6 +347,22 @@ impl Theme {
         cx.try_global::<Self>()
             .copied()
             .unwrap_or_else(|| Self::standard(Mode::Dark, Density::Comfortable))
+    }
+
+    /// The layout class of something `width` wide at this scale (UX-040).
+    #[must_use]
+    pub fn layout(&self, width: Pixels) -> LayoutClass {
+        LayoutClass::of_window(f32::from(width), self.scale)
+    }
+
+    /// The facts about the appearance that the interface core sizes things by.
+    #[must_use]
+    pub fn look(&self) -> Look {
+        Look {
+            density: self.density,
+            pointer: self.pointer,
+            ..Look::default()
+        }
     }
 
     /// The shadow of a menu, a tooltip or a toast.
@@ -478,73 +381,73 @@ impl Theme {
     fn shadow(&self, level: usize) -> Vec<BoxShadow> {
         let [down, blur] = self.elevation.get(level).copied().unwrap_or_default();
         let tight = Hsla {
-            a: self.colors.shadow.a * 0.5,
+            a: self.colors.shadow.a * shape::HALF,
             ..self.colors.shadow
         };
         vec![
             BoxShadow::new(px(0.0), px(down), self.colors.shadow).blur_radius(px(blur)),
-            BoxShadow::new(px(0.0), px(1.0), tight).blur_radius(px(2.0)),
+            BoxShadow::new(px(0.0), self.hairline, tight).blur_radius(self.space.xxs),
         ]
     }
 }
 
 impl Colors {
-    fn new(table: &ColorTable) -> Self {
-        let black = |opacity: f32| Hsla::from(alpha(rgb(BLACK), opacity));
-        let surface = rgb(table.surface);
-        let text = rgb(table.text);
-        let hover = rgb(table.hover);
-        let accent_fill = rgb(table.accent_fill);
-        let danger_fill = rgb(table.danger_fill);
-        let tint = |color: u32| mix(rgb(color), surface, TINT_SHARE);
-        let hovered = |fill: Rgba| mix(text, fill, HOVER_SHARE);
-        let pressed = |fill: Rgba| mix(rgb(BLACK), fill, PRESS_SHARE);
+    fn new(palette: &Palette) -> Self {
+        let of = |token: Token| solid(palette.get(token));
+        let black = |share: f32| Hsla::from(alpha(solid(Color::BLACK), share));
         Self {
-            canvas: rgb(table.canvas),
-            surface,
-            raised: rgb(table.raised),
-            field: rgb(table.field),
-            hover,
-            pressed: mix(rgb(BLACK), hover, QUIET_PRESS_SHARE),
-            selected: mix(accent_fill, surface, table.selected_share),
-            border: rgb(table.border),
-            border_strong: rgb(table.border_strong),
-            text,
-            text_secondary: rgb(table.text_secondary),
-            text_muted: rgb(table.text_muted),
-            accent: rgb(table.accent),
-            accent_fill,
-            accent_fill_hover: hovered(accent_fill),
-            accent_fill_pressed: pressed(accent_fill),
-            accent_fill_ink: rgb(table.accent_fill_ink),
-            danger: rgb(table.danger),
-            danger_fill,
-            danger_fill_hover: hovered(danger_fill),
-            danger_fill_pressed: pressed(danger_fill),
-            danger_ink: rgb(table.danger_ink),
-            warning: rgb(table.warning),
-            success: rgb(table.success),
-            info: rgb(table.info),
-            danger_tint: tint(table.danger),
-            warning_tint: tint(table.warning),
-            success_tint: tint(table.success),
-            info_tint: tint(table.info),
-            connection: table.connection.map(rgb),
-            wash: alpha(accent_fill, WASH_OPACITY),
-            shadow: black(table.shadow_opacity),
-            backdrop: black(table.backdrop_opacity),
+            canvas: of(Token::Canvas),
+            surface: of(Token::Surface),
+            raised: of(Token::Raised),
+            field: of(Token::Field),
+            hover: of(Token::Hover),
+            pressed: solid(color::mix(
+                Color::BLACK,
+                palette.hover,
+                part::QUIET_PRESS_MIX,
+            )),
+            selected: of(Token::Selected),
+            border: of(Token::Border),
+            border_strong: of(Token::BorderStrong),
+            text: of(Token::Text),
+            text_secondary: of(Token::TextSecondary),
+            text_muted: of(Token::TextMuted),
+            accent: of(Token::Accent),
+            accent_fill: of(Token::AccentFill),
+            accent_fill_hover: of(Token::AccentFillHover),
+            accent_fill_pressed: of(Token::AccentFillPressed),
+            accent_fill_ink: of(Token::AccentFillInk),
+            danger: of(Token::Danger),
+            danger_fill: of(Token::DangerFill),
+            danger_fill_hover: of(Token::DangerFillHover),
+            danger_fill_pressed: of(Token::DangerFillPressed),
+            danger_ink: of(Token::DangerInk),
+            warning: of(Token::Warning),
+            success: of(Token::Success),
+            info: of(Token::Info),
+            danger_tint: of(Token::DangerTint),
+            warning_tint: of(Token::WarningTint),
+            success_tint: of(Token::SuccessTint),
+            info_tint: of(Token::InfoTint),
+            connection: Token::CONNECTION.map(of),
+            wash: alpha(of(Token::AccentFill), part::WASH),
+            shadow: black(share(palette.shadow.a())),
+            backdrop: black(share(palette.backdrop.a())),
             clear: black(0.0),
         }
     }
 }
 
-/// `top` laid over `bottom` with opacity `share`.
-fn mix(top: Rgba, bottom: Rgba, share: f32) -> Rgba {
-    let channel = |top: f32, bottom: f32| top * share + bottom * (1.0 - share);
+/// A channel of the table, 0 to 255, as the toolkit counts it, 0 to 1.
+fn share(channel: u8) -> f32 {
+    f32::from(channel) / f32::from(u8::MAX)
+}
+
+fn solid(color: Color) -> Rgba {
     Rgba {
-        r: channel(top.r, bottom.r),
-        g: channel(top.g, bottom.g),
-        b: channel(top.b, bottom.b),
+        r: share(color.r()),
+        g: share(color.g()),
+        b: share(color.b()),
         a: 1.0,
     }
 }
@@ -555,7 +458,8 @@ fn alpha(color: Rgba, a: f32) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{Colors, DARK, Density, LIGHT, Mode, SCALE, Theme};
+    use super::{Appearance, Density, Mode, Pointer, Theme, px};
+    use firecraft_testkit::covers;
     use gpui::Rgba;
 
     fn luminance(color: Rgba) -> f64 {
@@ -578,8 +482,8 @@ mod tests {
     /// The pairs the components draw: text at 4.5:1, edges, icons and rings at 3:1.
     #[test]
     fn every_pair_the_components_draw_has_enough_contrast() {
-        for table in [&DARK, &LIGHT] {
-            let c = Colors::new(table);
+        for mode in [Mode::Dark, Mode::Light] {
+            let c = Theme::standard(mode, Density::default()).colors;
             let grounds = [c.canvas, c.surface, c.raised, c.field, c.hover, c.selected];
             let tints = [c.danger_tint, c.warning_tint, c.success_tint, c.info_tint];
             let mut pairs = Vec::new();
@@ -622,7 +526,7 @@ mod tests {
                 assert!(
                     ratio >= least,
                     "{:?}: {ink:?} on {ground:?} is {ratio:.2}",
-                    table.mode
+                    mode
                 );
             }
         }
@@ -630,8 +534,8 @@ mod tests {
 
     #[test]
     fn density_changes_the_heights_and_nothing_else() {
-        let wide = Theme::new(&DARK, &SCALE, Density::Comfortable);
-        let dense = Theme::new(&DARK, &SCALE, Density::Compact);
+        let wide = Theme::standard(Mode::Dark, Density::Comfortable);
+        let dense = Theme::standard(Mode::Dark, Density::Compact);
         assert!(dense.row < wide.row && dense.control < wide.control);
         let same = Theme {
             density: wide.density,
@@ -641,6 +545,49 @@ mod tests {
             ..dense
         };
         assert_eq!(same, wide);
-        assert_eq!(Theme::standard(Mode::Dark, Density::Comfortable), wide);
+    }
+
+    #[test]
+    fn a_coarse_pointer_gets_targets_of_44_points_at_every_density() {
+        covers!(UI: "UX-044");
+        for density in [Density::Comfortable, Density::Compact] {
+            let theme = Theme::new(
+                Mode::Dark,
+                &Appearance {
+                    density,
+                    pointer: Pointer::Coarse,
+                    ..Appearance::default()
+                },
+            );
+            for size in [
+                theme.target,
+                theme.control_compact,
+                theme.control,
+                theme.control_large,
+                theme.row,
+            ] {
+                assert!(size >= px(44.0), "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_scale_multiplies_lengths_and_moves_the_layout_classes() {
+        covers!(UI: "UX-068");
+        let at = |scale: f32| {
+            Theme::new(
+                Mode::Light,
+                &Appearance {
+                    scale,
+                    ..Appearance::default()
+                },
+            )
+        };
+        assert_eq!(at(2.0).text.body, px(32.0));
+        assert_eq!(at(0.8).space.l, px(16.0 * 0.8));
+        // Out of the range is the end of the range.
+        assert_eq!(at(9.0), at(2.0));
+        let width = px(1_440.0);
+        assert_ne!(at(1.0).layout(width), at(2.0).layout(width));
     }
 }

@@ -1,7 +1,7 @@
 //! Every component in every state, as pictures and as assistive technology reads it (UX-082).
 
 use firecraft_gui::gallery::{Gallery, Page};
-use firecraft_gui::theme::{Density, Mode};
+use firecraft_gui::theme::{Density, Mode, Pointer};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
@@ -119,19 +119,28 @@ fn pictures_of_what_opens_over_the_view() {
 
 #[test]
 fn every_page_speaks_and_every_target_is_large_enough() {
-    covers!(UI: "UX-081");
+    covers!(UI: "UX-081", "UX-044");
     for page in Page::ALL {
-        for density in [Density::Comfortable, Density::Compact] {
+        for (density, pointer, least) in [
+            (Density::Comfortable, Pointer::Fine, 23.9),
+            (Density::Compact, Pointer::Fine, 23.9),
+            (Density::Compact, Pointer::Coarse, 43.9),
+        ] {
             for (width, height) in SIZES {
-                let mut stage = gallery(page, Setup::new(width, height).density(density));
+                let setup = Setup::new(width, height).density(density).pointer(pointer);
+                let mut stage = gallery(page, setup);
                 let tree = stage.tree();
                 assert_eq!(tree.problems(), Vec::<String>::new(), "{page:?}");
                 for node in tree.nodes.iter().filter(|node| {
                     node.takes_focus() || node.actions.iter().any(|action| action == "Click")
                 }) {
-                    if node.role == "ScrollBar" {
-                        continue;
-                    }
+                    // A bar is a pointer's tool of its own size (UX-126): a finger drags the
+                    // content itself.
+                    let least = if node.role == "ScrollBar" {
+                        23.9
+                    } else {
+                        least
+                    };
                     // The edge of a text field takes a press too, and is not part of its node.
                     let edge = if node.role.ends_with("Input") {
                         2.0
@@ -139,8 +148,8 @@ fn every_page_speaks_and_every_target_is_large_enough() {
                         0.0
                     };
                     assert!(
-                        node.width() >= 23.9 && node.height() + edge >= 23.9,
-                        "{page:?} {density:?} {width}: {node} is too small"
+                        node.width() >= least && node.height() + edge >= least,
+                        "{page:?} {density:?} {pointer:?} {width}: {node} is too small"
                     );
                 }
             }
@@ -178,4 +187,20 @@ fn the_keyboard_reaches_every_control_of_every_page_and_comes_back() {
             }
         }
     }
+}
+
+#[test]
+fn every_page_holds_together_at_every_scale() {
+    covers!(UI: "UX-068");
+    for page in Page::ALL {
+        for zoom in [0.8, 2.0] {
+            for width in [720.0, 1_280.0] {
+                let mut stage = gallery(page, Setup::new(width, 900.0).zoom(zoom));
+                let tree = stage.tree();
+                assert_eq!(tree.problems(), Vec::<String>::new(), "{page:?} {zoom}");
+            }
+        }
+    }
+    let mut stage = gallery(Page::Actions, Setup::new(1_280.0, 900.0).zoom(2.0));
+    stage.matches("actions-dark-1280-zoomed");
 }

@@ -283,12 +283,13 @@ impl RenderOnce for ScrollBar {
             .group("scroll-bar")
             .relative()
             .flex()
-            .items_center()
+            // The thumb runs along the outer edge of a bar that is as wide as a pointer target.
+            .items_end()
             .map(|el| {
                 if down {
-                    el.flex_col().w(px(wide)).h_full()
+                    el.flex_col().pr(theme.space.xxs).w(px(wide)).h_full()
                 } else {
-                    el.h(px(wide)).w_full()
+                    el.h(px(wide)).w_full().pb(theme.space.xxs)
                 }
             })
             .child(gap(before))
@@ -309,6 +310,7 @@ pub struct ScrollArea {
     id: ElementId,
     names: [SharedString; 2],
     handle: Option<ScrollHandle>,
+    down_only: bool,
     content: AnyElement,
 }
 
@@ -324,7 +326,18 @@ impl ScrollArea {
             id: id.into(),
             names,
             handle: None,
+            down_only: false,
             content: content.into_any_element(),
+        }
+    }
+
+    /// Scrolls down alone, is as high as its content while there is room, and gives the content
+    /// its own width.
+    #[must_use]
+    pub fn down_only(self) -> Self {
+        Self {
+            down_only: true,
+            ..self
         }
     }
 
@@ -351,6 +364,7 @@ impl RenderOnce for ScrollArea {
         let bars: Vec<AnyElement> = [Axis::Down, Axis::Across]
             .into_iter()
             .zip(self.names)
+            .filter(|(axis, _)| *axis == Axis::Down || !self.down_only)
             .filter_map(|(axis, name)| bar(axis, name, &handle))
             .collect();
         let (begun, measured) = (kept.clone(), handle.clone());
@@ -362,9 +376,15 @@ impl RenderOnce for ScrollArea {
         };
         div()
             .relative()
-            .size_full()
             .min_h_0()
             .min_w_0()
+            .map(|el| {
+                if self.down_only {
+                    el.w_full().flex_1().flex().flex_col()
+                } else {
+                    el.size_full()
+                }
+            })
             .child(hidden(Box::new(move |_, cx| {
                 let before = reveal::begin(cx);
                 begun.update(cx, |kept, _| kept.before = before);
@@ -372,8 +392,18 @@ impl RenderOnce for ScrollArea {
             .child(
                 div()
                     .id(self.id)
-                    .size_full()
-                    .overflow_scroll()
+                    .map(|el| {
+                        if self.down_only {
+                            el.w_full()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .overflow_y_scroll()
+                        } else {
+                            el.size_full().overflow_scroll()
+                        }
+                    })
                     .track_scroll(&handle)
                     .child(self.content),
             )

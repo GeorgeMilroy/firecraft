@@ -1,0 +1,1245 @@
+//! Adding a connection, and giving one its next credential (spec 003, sections 1 to 7): what the
+//! dialog is at, what is chosen in it, and the commands it runs.
+//!
+//! Taken from `firecraft-ui`'s `app/add.rs`, without what draws. A view keeps the text of a
+//! secret in a masked field of its own and hands it over once; it is held here only from the
+//! check of a key to the command that uses it, and shown nowhere (SEC-040, CON-012).
+
+pub mod emulator;
+pub mod gcloud;
+pub mod google;
+
+use std::mem::{Discriminant, discriminant};
+use std::path::PathBuf;
+
+use firecraft_engine::commands::connections::add::KeyNames;
+use firecraft_engine::commands::connections::edit::SetCredentialOutput;
+use firecraft_engine::commands::connections::{
+    AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
+    AddServiceAccount, AddServiceAccountParams, CheckCredential, CheckCredentialOutput,
+    CheckCredentialParams, Notice, SetCredential, SetCredentialParams,
+};
+use firecraft_engine::connections::emulators::FoundView;
+use firecraft_engine::connections::view::{
+    ConnectionState, ConnectionView, MethodName, ServiceName,
+};
+use firecraft_engine::{
+    CANCELLED, CONFIRMATION_REQUIRED, Invocation, Options, SecretText, StoreState,
+};
+use firecraft_i18n::tr;
+use firecraft_model::{Error, SecretBytes};
+use firecraft_ports::{BoxFuture, PlatformKind};
+
+use self::google::Begin;
+use super::Front;
+use super::home::Outcome as HomeOutcome;
+use crate::app::add::emulator::Prefill;
+use crate::app::add::file::{self, Mailbox, Read};
+use crate::app::add::methods::{self, Availability, Method};
+use crate::app::add::secret::parameter;
+use crate::app::add::{Form, not_read, oauth_client, words};
+use crate::app::emulators::typed_address;
+use crate::app::following::ended;
+use crate::app::suggest::{Chosen, Suggestions};
+use crate::app::view;
+use crate::wire;
+
+/// How the dialog begins.
+#[derive(Debug)]
+pub enum Start {
+    /// With the choice of a method.
+    Methods,
+    /// With a file dropped on the window.
+    Dropped(PathBuf),
+    /// Another project with the credential of a connection.
+    Project(Box<ConnectionView>),
+    /// The next credential of a connection.
+    Credential(Box<ConnectionView>),
+    Google(Begin),
+    Emulator(Option<Prefill>),
+    /// The Google Cloud CLI's location, confirmed again for a connection.
+    GcloudAgain(String),
+}
+
+impl Start {
+    /// The title of the dialog, which says what was asked for.
+    fn title(&self) -> String {
+        match self {
+            Self::Credential(view) => {
+                tr!("New credential for {name}", name = view.name.as_str())
+            }
+            Self::Google(Begin::Again { .. }) => tr!("Sign in again"),
+            Self::Google(Begin::Grant { .. }) => tr!("Grant access"),
+            Self::Google(Begin::SupplyClient { .. }) => tr!("Supply the client"),
+            Self::GcloudAgain(_) => tr!("Confirm the Google Cloud CLI again"),
+            _ => tr!("Add connection"),
+        }
+    }
+}
+
+/// A text the user types that is no secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Project,
+    Name,
+    /// The label of a pasted token's principal.
+    Label,
+    ClientId,
+    ClientName,
+    /// The Google Cloud CLI's path.
+    Location,
+    /// The address of an emulator.
+    Address(ServiceName),
+}
+
+/// A text the user types or pastes that is a secret: only a masked field holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Secret {
+    Key,
+    Token,
+    ClientFile,
+    ClientSecret,
+}
+
+/// Whether a secret that was pasted may still be in the clipboard, and what was done about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clipboard {
+    #[default]
+    Nothing,
+    /// Emptying it is offered.
+    Offered,
+    Emptied,
+    /// The browser refused to empty it.
+    Refused,
+}
+
+/// What the dialog adds, or for what.
+enum Flow {
+    Choose,
+    Key,
+    Token,
+    Project(Box<ConnectionView>),
+    Credential(Box<ConnectionView>),
+    Google(Box<google::Flow>),
+    Emulator(Box<emulator::Flow>),
+    Gcloud(Box<gcloud::Flow>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Supply,
+    Details,
+    Running,
+    Result,
+}
+
+/// The step the dialog is at. Another one has other fields and buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Methods,
+    Key,
+    Details,
+    Token,
+    Testing,
+    Result,
+    Google(Discriminant<google::Step>),
+    Emulator(emulator::Stage),
+    Gcloud(Discriminant<gcloud::Step>),
+}
+
+/// What the dialog shows.
+#[derive(Clone, Copy)]
+pub enum Page<'a> {
+    Methods,
+    /// A service account key is asked for.
+    Key,
+    /// The key was accepted; its project and settings follow.
+    KeyDetails,
+    Token,
+    Project(&'a ConnectionView),
+    Credential(&'a ConnectionView),
+    /// The test runs.
+    Testing,
+    Result(&'a Outcome),
+    Google(&'a google::Flow),
+    Emulator(&'a emulator::Flow),
+    Gcloud(&'a gcloud::Flow),
+}
+
+enum Pending {
+    Add(Invocation<AddOutput>),
+    Set(Invocation<SetCredentialOutput>),
+}
+
+/// How adding ended.
+pub enum Outcome {
+    Added(Box<AddOutput>),
+    /// The connection with its new credential, and whether the old key was kept because a saved
+    /// connection that cannot be read may still use it (SEC-007).
+    Credential(Box<ConnectionView>, bool),
+}
+
+/// A file being read: nothing while it is, and nothing in it when no file was chosen.
+type Reading = Mailbox<Result<Option<Read>, Error>>;
+
+/// See the module documentation.
+pub struct Adding {
+    title: String,
+    /// Whether it began with the choice of a method.
+    chooses: bool,
+    flow: Flow,
+    stage: Stage,
+    pub form: Form,
+    /// The secret of the open flow, from its check to the command that uses it.
+    kept: Option<SecretBytes>,
+    pasted: bool,
+    file_name: Option<String>,
+    reading: Option<Reading>,
+    checking: Option<Invocation<AddOutput>>,
+    key_names: Option<KeyNames>,
+    pending: Option<Pending>,
+    outcome: Option<Outcome>,
+    notices: Vec<Notice>,
+    problem: Option<String>,
+    clipboard: Clipboard,
+    confirm: Option<Box<CheckCredentialOutput>>,
+    credential_check: Option<(Invocation<CheckCredentialOutput>, bool)>,
+    /// Whether it was said that a key is long-lived.
+    warned: bool,
+    suggestions: Suggestions,
+    suggested_key: Option<String>,
+}
+
+impl std::fmt::Debug for Adding {
+    /// Without what is typed and held.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.stage)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why nothing can be added now, in the words of the dialog.
+fn blocked(front: &Front) -> Option<String> {
+    words::store_reason(front.store_state(), front.platform)
+}
+
+const fn ready(front: &Front) -> bool {
+    matches!(front.store_state(), StoreState::Ready { .. })
+}
+
+/// Reads a file off the interface thread; the view is woken once it is read.
+fn read_file(
+    front: &Front,
+    read: BoxFuture<'static, Result<Option<Read>, Error>>,
+) -> Result<Reading, Error> {
+    let mailbox = Mailbox::new();
+    let (answer, wake) = (mailbox.clone(), front.wake.clone());
+    front.spawner.spawn(Box::pin(async move {
+        answer.put(read.await);
+        wake.notify();
+    }))?;
+    Ok(mailbox)
+}
+
+/// Reads the file at `path`, which the user dropped or chose to read.
+fn read_path(front: &Front, path: PathBuf) -> Result<Reading, Error> {
+    let picker = front.files.clone();
+    let path = path.to_string_lossy().into_owned();
+    read_file(
+        front,
+        Box::pin(async move { file::at_path(picker, path).await.map(Some) }),
+    )
+}
+
+/// What the dialog is prefilled with to add `found`: it and the other found emulators that run
+/// for the same project.
+fn prefill(all: &[FoundView], found: &FoundView) -> Prefill {
+    let project = |emulator: &FoundView| {
+        emulator
+            .project
+            .as_ref()
+            .map(|project| project.shown.clone())
+    };
+    let mut addresses = vec![(found.service, typed_address(&found.address))];
+    for other in all {
+        let taken = addresses
+            .iter()
+            .any(|(service, _)| *service == other.service);
+        if !taken && project(other) == project(found) {
+            addresses.push((other.service, typed_address(&other.address)));
+        }
+    }
+    Prefill { addresses }
+}
+
+impl Adding {
+    fn new(start: Start, front: &mut Front) -> Self {
+        let mut adding = Self {
+            title: start.title(),
+            chooses: matches!(start, Start::Methods),
+            flow: Flow::Choose,
+            stage: Stage::Supply,
+            form: Form::default(),
+            kept: None,
+            pasted: false,
+            file_name: None,
+            reading: None,
+            checking: None,
+            key_names: None,
+            pending: None,
+            outcome: None,
+            notices: Vec::new(),
+            problem: None,
+            clipboard: Clipboard::default(),
+            confirm: None,
+            credential_check: None,
+            warned: false,
+            suggestions: Suggestions::default(),
+            suggested_key: None,
+        };
+        match start {
+            Start::Methods => {
+                let offered = front.platform == PlatformKind::Desktop
+                    && methods::availability(Method::Gcloud, front.platform, &front.capabilities)
+                        == Availability::Available;
+                adding.suggestions.look(&front.engine, offered);
+            }
+            Start::Dropped(path) => {
+                adding.flow = Flow::Key;
+                adding.read_key(path, front);
+            }
+            Start::Project(view) => {
+                adding.flow = Flow::Project(view);
+                adding.stage = Stage::Details;
+            }
+            Start::Credential(view) => {
+                adding.flow = Flow::Credential(view);
+                adding.warned = true;
+            }
+            Start::Google(begin) => {
+                adding.flow = Flow::Google(Box::new(google::Flow::new(begin, front)));
+            }
+            Start::Emulator(prefill) => {
+                adding.flow = Flow::Emulator(Box::new(emulator::Flow::new(prefill)));
+            }
+            Start::GcloudAgain(connection) => {
+                adding.flow = Flow::Gcloud(Box::new(gcloud::Flow::new(Some(connection), front)));
+            }
+        }
+        adding.follow(front);
+        adding
+    }
+
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Whether a step has to say that Security Rules do not apply, which the choice of a method
+    /// says where the dialog began with it (CON-107).
+    #[must_use]
+    pub const fn says_rules(&self) -> bool {
+        !self.chooses
+    }
+
+    /// The ID of the connection that was saved or got its credential, once one was.
+    #[must_use]
+    pub fn saved(&self) -> Option<String> {
+        match (&self.flow, &self.outcome) {
+            (Flow::Emulator(flow), _) => flow.saved(),
+            (Flow::Gcloud(flow), _) => flow.saved(),
+            (_, Some(Outcome::Added(output))) => {
+                output.connection.as_ref().map(|view| view.id.clone())
+            }
+            (_, Some(Outcome::Credential(view, _))) => Some(view.id.clone()),
+            (_, None) => None,
+        }
+    }
+
+    /// Whether there is nothing left to do but close the dialog.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        match &self.flow {
+            Flow::Google(flow) => flow.finished(),
+            _ => self.saved().is_some(),
+        }
+    }
+
+    /// Whether a secret is held beyond the masked fields: from the check of a key to the command
+    /// that uses it (CON-012).
+    #[must_use]
+    pub const fn holds_secret(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// Ends what runs, and forgets the secrets.
+    fn end(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Add(running)) => running.cancel(),
+            Some(Pending::Set(running)) => running.cancel(),
+            None => {}
+        }
+        if let Some(checking) = self.checking.take() {
+            checking.cancel();
+        }
+        if let Some((checking, _)) = self.credential_check.take() {
+            checking.cancel();
+        }
+        self.reading = None;
+        self.kept = None;
+        self.confirm = None;
+        match &mut self.flow {
+            Flow::Google(flow) => flow.end(),
+            Flow::Emulator(flow) => flow.end(),
+            Flow::Gcloud(flow) => flow.end(),
+            _ => {}
+        }
+    }
+
+    #[must_use]
+    pub fn page(&self) -> Page<'_> {
+        match (&self.flow, self.stage) {
+            (Flow::Choose, _) => Page::Methods,
+            (Flow::Google(flow), _) => Page::Google(flow),
+            (Flow::Emulator(flow), _) => Page::Emulator(flow),
+            (Flow::Gcloud(flow), _) => Page::Gcloud(flow),
+            (_, Stage::Running) => Page::Testing,
+            (flow, stage) => match (flow, stage, &self.outcome) {
+                (_, Stage::Result, Some(outcome)) => Page::Result(outcome),
+                (Flow::Token, ..) => Page::Token,
+                (Flow::Project(from), ..) => Page::Project(from),
+                (Flow::Credential(view), ..) => Page::Credential(view),
+                (_, Stage::Details, _) => Page::KeyDetails,
+                _ => Page::Key,
+            },
+        }
+    }
+
+    /// The step, to tell when another one begins.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        match self.page() {
+            Page::Methods => Place::Methods,
+            Page::Key | Page::Credential(_) => Place::Key,
+            Page::KeyDetails | Page::Project(_) => Place::Details,
+            Page::Token => Place::Token,
+            Page::Testing => Place::Testing,
+            Page::Result(_) => Place::Result,
+            Page::Google(flow) => Place::Google(discriminant(flow.step())),
+            Page::Emulator(flow) => Place::Emulator(flow.stage()),
+            Page::Gcloud(flow) => Place::Gcloud(discriminant(flow.step())),
+        }
+    }
+
+    /// The fields of the step.
+    #[must_use]
+    pub fn asks(&self) -> (Vec<Field>, Vec<Secret>) {
+        match self.page() {
+            Page::Methods | Page::Testing => Default::default(),
+            Page::Key => (Vec::new(), vec![Secret::Key]),
+            Page::KeyDetails | Page::Project(_) => (vec![Field::Project, Field::Name], Vec::new()),
+            Page::Token => (
+                vec![Field::Project, Field::Label, Field::Name],
+                vec![Secret::Token],
+            ),
+            Page::Credential(view) => (Vec::new(), vec![secret_of(view)]),
+            Page::Result(_) if self.saved().is_none() => (vec![Field::Project], Vec::new()),
+            Page::Result(_) => Default::default(),
+            Page::Google(flow) => flow.asks(),
+            Page::Emulator(flow) => (flow.asks(), Vec::new()),
+            Page::Gcloud(flow) => (flow.asks(), Vec::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn text(&self, field: Field) -> &str {
+        match (field, &self.flow) {
+            (Field::Project, _) => &self.form.project,
+            (Field::Name, _) => &self.form.name,
+            (Field::Label, _) => &self.form.label,
+            (Field::ClientId, Flow::Google(flow)) => &flow.client_id,
+            (Field::ClientName, Flow::Google(flow)) => &flow.name,
+            (Field::Location, Flow::Gcloud(flow)) => &flow.location,
+            (Field::Address(service), Flow::Emulator(flow)) => flow.address(service),
+            _ => "",
+        }
+    }
+
+    pub fn set_text(&mut self, field: Field, text: String) {
+        match (field, &mut self.flow) {
+            (Field::Project, _) => self.form.project = text,
+            (Field::Name, _) => self.form.name = text,
+            (Field::Label, _) => self.form.label = text,
+            (Field::ClientId, Flow::Google(flow)) => flow.client_id = text,
+            (Field::ClientName, Flow::Google(flow)) => flow.name = text,
+            (Field::Location, Flow::Gcloud(flow)) => flow.location = text,
+            (Field::Address(service), Flow::Emulator(flow)) => flow.set_address(service, text),
+            _ => {}
+        }
+    }
+
+    /// What to say above the step, when something did not work.
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        match &self.flow {
+            Flow::Google(flow) => flow.problem(),
+            Flow::Gcloud(flow) => flow.problem(),
+            _ => None,
+        }
+        .or(self.problem.as_ref())
+        .map(String::as_str)
+    }
+
+    #[must_use]
+    pub const fn clipboard(&self) -> Clipboard {
+        match &self.flow {
+            Flow::Google(flow) => flow.clipboard,
+            _ => self.clipboard,
+        }
+    }
+
+    /// The clipboard was emptied, or the browser refused.
+    pub const fn emptied(&mut self, done: bool) {
+        let clipboard = if done {
+            Clipboard::Emptied
+        } else {
+            Clipboard::Refused
+        };
+        match &mut self.flow {
+            Flow::Google(flow) => flow.clipboard = clipboard,
+            _ => self.clipboard = clipboard,
+        }
+    }
+
+    #[must_use]
+    pub const fn key_names(&self) -> Option<&KeyNames> {
+        self.key_names.as_ref()
+    }
+
+    /// What was found on this computer.
+    #[must_use]
+    pub const fn suggestions(&self) -> &Suggestions {
+        &self.suggestions
+    }
+
+    /// The key file `GOOGLE_APPLICATION_CREDENTIALS` names, once the user chose it.
+    #[must_use]
+    pub fn suggested_key(&self) -> Option<&str> {
+        self.suggested_key.as_deref()
+    }
+
+    /// What the engine says of the credential, beyond what was said before.
+    #[must_use]
+    pub fn notices(&self) -> Vec<String> {
+        self.notices
+            .iter()
+            .filter(|notice| match notice {
+                Notice::ClearClipboard => false,
+                Notice::KeyIsLongLived => !self.warned,
+                _ => true,
+            })
+            .map(|notice| words::notice(*notice))
+            .collect()
+    }
+
+    /// The name of the key file that is not needed any more, empty when it is not known.
+    #[must_use]
+    pub fn file_not_needed(&self) -> Option<&str> {
+        let took_key = match &self.flow {
+            Flow::Key => self.saved().is_some(),
+            Flow::Credential(_) => true,
+            _ => false,
+        };
+        self.file_name
+            .as_deref()
+            .filter(|_| took_key && !self.pasted)
+    }
+
+    /// Whether a new project ID has to be given before the add is tried again.
+    #[must_use]
+    pub fn needs_project(&self) -> bool {
+        matches!(self.flow, Flow::Token | Flow::Project(_)) && self.form.project().is_none()
+    }
+
+    /// What is asked before the credential of a connection is replaced by one of another, or of
+    /// an unknown, principal.
+    #[must_use]
+    pub fn confirms(&self) -> Option<(&ConnectionView, &CheckCredentialOutput)> {
+        match (&self.flow, &self.confirm) {
+            (Flow::Credential(view), Some(check)) => Some((view, check)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.reading.is_some() || self.checking.is_some() || self.pending.is_some()
+    }
+
+    /// Why **Add and test** cannot be used yet. `token` says whether the token's field is empty.
+    #[must_use]
+    pub fn missing(&self, token: bool) -> Option<String> {
+        if matches!(self.flow, Flow::Token) && token {
+            Some(tr!("Paste the token first."))
+        } else if self.needs_project() {
+            Some(tr!("Enter the project ID first."))
+        } else if self.form.tag().is_none() {
+            Some(tr!("Choose an environment tag first."))
+        } else {
+            self.is_busy().then(|| tr!("Wait for the key being read."))
+        }
+    }
+
+    fn takes_key(&self) -> bool {
+        match &self.flow {
+            Flow::Choose => true,
+            Flow::Key => matches!(self.stage, Stage::Supply | Stage::Details),
+            Flow::Credential(view) => {
+                view.method != MethodName::PastedToken && self.stage == Stage::Supply
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes the files dropped on the dialog.
+    fn drop_files(&mut self, mut paths: Vec<PathBuf>, front: &Front) {
+        let Some(path) = paths.pop() else {
+            return;
+        };
+        if !paths.is_empty() {
+            self.problem = Some(tr!("Drop one key file at a time."));
+            return;
+        }
+        if let Flow::Google(flow) = &mut self.flow
+            && flow.takes_file()
+        {
+            flow.read(path, front);
+            return;
+        }
+        if !self.takes_key() || self.is_busy() {
+            self.problem = Some(tr!(
+                "The dropped file was not used: drop a key file while Add connection asks for \
+                 one."
+            ));
+            return;
+        }
+        if matches!(self.flow, Flow::Choose) {
+            self.flow = Flow::Key;
+        }
+        self.stage = Stage::Supply;
+        self.read_key(path, front);
+    }
+
+    /// Forgets the key that was given, before another one.
+    pub fn forget_key(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        self.kept = None;
+        self.key_names = None;
+        self.clipboard = Clipboard::Nothing;
+        self.stage = Stage::Supply;
+    }
+
+    fn read_key(&mut self, path: PathBuf, front: &Front) {
+        if ready(front) && !self.is_busy() {
+            self.forget_key();
+            let reading = read_path(front, path);
+            self.reads(reading);
+        }
+    }
+
+    fn reads(&mut self, reading: Result<Reading, Error>) {
+        self.problem = None;
+        match reading {
+            Ok(reading) => self.reading = Some(reading),
+            Err(error) => self.problem = Some(not_read(&error)),
+        }
+    }
+
+    /// Reads the key file `GOOGLE_APPLICATION_CREDENTIALS` names.
+    pub fn read_suggested(&mut self, front: &Front) {
+        if let Some(path) = self.suggested_key.clone() {
+            self.read_key(PathBuf::from(path), front);
+        }
+    }
+
+    /// Lets the user choose a file, of a key or of an OAuth client.
+    pub fn pick(&mut self, front: &Front) {
+        let Some(picker) = front.files.clone() else {
+            return;
+        };
+        if let Flow::Google(flow) = &mut self.flow {
+            flow.pick(picker, front);
+        } else if ready(front) && !self.is_busy() {
+            self.forget_key();
+            let reading = read_file(front, Box::pin(file::pick(picker)));
+            self.reads(reading);
+        }
+    }
+
+    pub fn choose(&mut self, method: Method, front: &mut Front) {
+        let available = methods::availability(method, front.platform, &front.capabilities)
+            == Availability::Available;
+        if !available || !matches!(self.flow, Flow::Choose) {
+            return;
+        }
+        self.problem = None;
+        match method {
+            Method::ServiceAccountKey => {
+                self.flow = Flow::Key;
+                self.warned = true;
+            }
+            Method::PastedToken => {
+                self.flow = Flow::Token;
+                self.stage = Stage::Details;
+            }
+            Method::GoogleAccount => {
+                self.flow = Flow::Google(Box::new(google::Flow::new(Begin::Method, front)));
+            }
+            Method::Emulator => self.flow = Flow::Emulator(Box::new(emulator::Flow::new(None))),
+            Method::Gcloud => self.flow = Flow::Gcloud(Box::new(gcloud::Flow::new(None, front))),
+        }
+    }
+
+    pub fn choose_found(&mut self, chosen: Chosen, front: &mut Front) {
+        match chosen {
+            Chosen::Gcloud => self.choose(Method::Gcloud, front),
+            Chosen::KeyFile(path) => {
+                self.choose(Method::ServiceAccountKey, front);
+                self.suggested_key = Some(path);
+            }
+        }
+    }
+
+    /// Takes the secret of a masked field. An OAuth client's secret goes with the ID typed.
+    pub fn supply(&mut self, secret: Secret, text: SecretBytes, front: &Front) {
+        if !ready(front) {
+            return;
+        }
+        match secret {
+            Secret::Key => {
+                self.pasted = true;
+                self.file_name = None;
+                self.supply_key(text, front);
+            }
+            Secret::Token => {
+                self.kept = Some(text);
+                if matches!(self.flow, Flow::Credential(_)) {
+                    self.check_credential(front, false);
+                } else {
+                    self.add(front);
+                }
+            }
+            Secret::ClientFile | Secret::ClientSecret => {
+                if let Flow::Google(flow) = &mut self.flow {
+                    flow.supply(secret, text, front);
+                }
+            }
+        }
+    }
+
+    fn supply_key(&mut self, key: SecretBytes, front: &Front) {
+        self.problem = None;
+        self.clipboard = Clipboard::Nothing;
+        if matches!(self.flow, Flow::Credential(_)) {
+            self.kept = Some(key);
+            self.check_credential(front, false);
+            return;
+        }
+        self.flow = Flow::Key;
+        self.stage = Stage::Supply;
+        // Without a tag nothing is saved: it checks the key and says whose it is.
+        self.checking = Some(
+            front
+                .engine
+                .call::<AddServiceAccount>(AddServiceAccountParams {
+                    key: parameter(&key),
+                    project_id: None,
+                    name: None,
+                    environment: None,
+                    read_only: false,
+                    pasted: self.pasted,
+                }),
+        );
+        self.kept = Some(key);
+    }
+
+    /// Takes a file that was read: a key, or an OAuth client, which begins a sign-in.
+    fn judge(&mut self, read: Read, front: &mut Front) {
+        if !file::is_oauth_client(read.bytes.expose()) {
+            self.pasted = false;
+            self.file_name = Some(read.name);
+            if ready(front) {
+                self.supply_key(read.bytes, front);
+            }
+            return;
+        }
+        let signs_in =
+            methods::availability(Method::GoogleAccount, front.platform, &front.capabilities)
+                == Availability::Available;
+        if signs_in && !matches!(self.flow, Flow::Credential(_)) {
+            self.problem = None;
+            self.flow = Flow::Google(Box::new(google::Flow::new(Begin::ClientFile(read), front)));
+        } else {
+            self.problem = Some(oauth_client(&read.name, front.platform, signs_in));
+        }
+    }
+
+    /// Adds the connection, and tests it.
+    pub fn add(&mut self, front: &Front) {
+        let Some(tag) = self.form.tag().filter(|_| !self.is_busy()) else {
+            return;
+        };
+        let form = &self.form;
+        let running = match (&self.flow, &self.kept) {
+            (Flow::Key, Some(key)) => {
+                front
+                    .engine
+                    .call::<AddServiceAccount>(AddServiceAccountParams {
+                        key: parameter(key),
+                        project_id: form.project(),
+                        name: form.name(),
+                        environment: Some(tag),
+                        read_only: form.read_only,
+                        pasted: false,
+                    })
+            }
+            (Flow::Token, Some(token)) => {
+                let label = form.label.trim();
+                front.engine.call::<AddAccessToken>(AddAccessTokenParams {
+                    token: parameter(token),
+                    project_id: form.project().unwrap_or_default(),
+                    name: form.name(),
+                    label: (!label.is_empty()).then(|| label.to_owned()),
+                    environment: Some(tag),
+                    read_only: form.read_only,
+                })
+            }
+            (Flow::Project(from), _) => front.engine.call::<AddProject>(AddProjectParams {
+                from: Some(from.id.clone()),
+                account: None,
+                project_id: form.project().unwrap_or_default(),
+                name: form.name(),
+                environment: Some(tag),
+                read_only: form.read_only,
+            }),
+            _ => return,
+        };
+        self.problem = None;
+        self.outcome = None;
+        self.pending = Some(Pending::Add(running));
+        self.stage = Stage::Running;
+    }
+
+    /// Stops the test; nothing is saved.
+    pub fn cancel_test(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Add(running)) => running.cancel(),
+            Some(Pending::Set(running)) => running.cancel(),
+            None => {}
+        }
+        if let Some((checking, _)) = self.credential_check.take() {
+            checking.cancel();
+        }
+        if !matches!(self.flow, Flow::Key) {
+            self.kept = None;
+        }
+        self.stage = self.before();
+        self.problem = Some(tr!("The test was cancelled. Nothing was saved."));
+    }
+
+    /// The step before the test.
+    const fn before(&self) -> Stage {
+        match self.flow {
+            Flow::Credential(_) => Stage::Supply,
+            _ => Stage::Details,
+        }
+    }
+
+    /// The connection whose credential is replaced, with the new one as a key or as a token.
+    fn next_credential(&self) -> Option<(String, Option<SecretText>, Option<SecretText>)> {
+        let (Flow::Credential(view), Some(kept)) = (&self.flow, &self.kept) else {
+            return None;
+        };
+        let secret = parameter(kept);
+        Some(match secret_of(view) {
+            Secret::Token => (view.id.clone(), None, Some(secret)),
+            _ => (view.id.clone(), Some(secret), None),
+        })
+    }
+
+    fn check_credential(&mut self, front: &Front, ask_anyway: bool) {
+        if let Some((connection, key, token)) = self.next_credential() {
+            let params = CheckCredentialParams {
+                connection,
+                key,
+                token,
+            };
+            self.problem = None;
+            self.credential_check =
+                Some((front.engine.call::<CheckCredential>(params), ask_anyway));
+            self.stage = Stage::Running;
+        }
+    }
+
+    fn send_credential(&mut self, front: &Front, options: Options) {
+        if let Some((connection, key, token)) = self.next_credential() {
+            let params = SetCredentialParams {
+                connection,
+                key,
+                token,
+            };
+            self.problem = None;
+            self.pending = Some(Pending::Set(
+                front.engine.call_with::<SetCredential>(params, options),
+            ));
+            self.stage = Stage::Running;
+        }
+    }
+
+    /// Replaces the credential after the question.
+    pub fn replace(&mut self, front: &Front) {
+        let name = self.confirms().map(|(view, _)| view.name.clone());
+        self.confirm = None;
+        if let Some(name) = name {
+            self.send_credential(front, Options::default().confirmed(name));
+        }
+    }
+
+    /// Leaves the credential as it is.
+    pub fn keep_credential(&mut self) {
+        self.confirm = None;
+        self.kept = None;
+        self.problem = Some(tr!("The credential was not replaced."));
+    }
+
+    /// Takes in what the commands and the reading have brought.
+    fn follow(&mut self, front: &mut Front) {
+        self.suggestions.follow();
+        if let Some(result) = self.reading.as_ref().and_then(Mailbox::take) {
+            self.reading = None;
+            match result {
+                Ok(None) => {}
+                Ok(Some(read)) => self.judge(read, front),
+                Err(error) => self.problem = Some(not_read(&error)),
+            }
+        }
+        self.follow_check();
+        self.follow_credential(front);
+        self.follow_pending(front);
+        match &mut self.flow {
+            Flow::Google(flow) => flow.follow(front),
+            Flow::Emulator(flow) => flow.follow(&self.form, front),
+            Flow::Gcloud(flow) => flow.follow(&self.form),
+            _ => {}
+        }
+    }
+
+    fn follow_check(&mut self) {
+        let Some(result) = self.checking.as_mut().and_then(ended) else {
+            return;
+        };
+        self.checking = None;
+        match result {
+            Ok(output) => {
+                self.notices = output.notices;
+                self.key_names = output.key;
+                self.stage = Stage::Details;
+                self.problem = None;
+                if self.pasted && self.notices.contains(&Notice::ClearClipboard) {
+                    self.clipboard = Clipboard::Offered;
+                }
+            }
+            Err(error) => {
+                self.kept = None;
+                self.key_names = None;
+                self.problem = Some(words::key_refusal(&error, &self.source()));
+            }
+        }
+    }
+
+    fn follow_credential(&mut self, front: &Front) {
+        let Some((checking, ask_anyway)) = &mut self.credential_check else {
+            return;
+        };
+        let ask_anyway = *ask_anyway;
+        let Some(result) = ended(checking) else {
+            return;
+        };
+        self.credential_check = None;
+        match result {
+            Ok(check) if check.asks_confirmation || ask_anyway => {
+                self.confirm = Some(Box::new(check));
+                self.stage = Stage::Supply;
+            }
+            Ok(_) => self.send_credential(front, Options::default()),
+            Err(error) => {
+                self.kept = None;
+                self.stage = Stage::Supply;
+                self.problem = Some(self.failed(&error));
+            }
+        }
+    }
+
+    fn follow_pending(&mut self, front: &Front) {
+        match &mut self.pending {
+            Some(Pending::Add(running)) => {
+                if let Some(result) = ended(running) {
+                    self.pending = None;
+                    self.added(result);
+                }
+            }
+            Some(Pending::Set(running)) => {
+                if let Some(result) = ended(running) {
+                    self.pending = None;
+                    self.replaced(result, front);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn added(&mut self, result: Result<AddOutput, Error>) {
+        match result {
+            Ok(output) => {
+                if output.connection.is_some() {
+                    self.kept = None;
+                }
+                for notice in &output.notices {
+                    if !self.notices.contains(notice) {
+                        self.notices.push(*notice);
+                    }
+                }
+                self.outcome = Some(Outcome::Added(Box::new(output)));
+                self.stage = Stage::Result;
+            }
+            Err(error) => {
+                if matches!(self.flow, Flow::Token) {
+                    self.kept = None;
+                }
+                self.stage = Stage::Details;
+                self.problem = Some(self.failed(&error));
+            }
+        }
+    }
+
+    fn replaced(&mut self, result: Result<SetCredentialOutput, Error>, front: &Front) {
+        match result {
+            Ok(output) => {
+                self.kept = None;
+                self.outcome = Some(Outcome::Credential(
+                    Box::new(output.connection),
+                    output.kept_for_unreadable,
+                ));
+                self.stage = Stage::Result;
+            }
+            // The connection's principal changed between the check and the change.
+            Err(error) if error.code() == CONFIRMATION_REQUIRED => {
+                self.check_credential(front, true);
+            }
+            Err(error) => {
+                self.kept = None;
+                self.stage = Stage::Supply;
+                self.problem = Some(self.failed(&error));
+            }
+        }
+    }
+
+    fn failed(&self, error: &Error) -> String {
+        let code = error.code();
+        if code.as_str().starts_with(wire!("auth.key_file")) {
+            words::key_refusal(error, &self.source())
+        } else if code.as_str().starts_with(wire!("auth.pasted_token")) {
+            words::token_refusal(error)
+        } else if code == CANCELLED {
+            tr!("The test was cancelled. Nothing was saved.")
+        } else {
+            tr!(
+                "Nothing was saved: {failure}.",
+                failure = words::failure(error)
+            )
+        }
+    }
+
+    fn source(&self) -> String {
+        if self.pasted {
+            tr!("The pasted text")
+        } else {
+            tr!("The file")
+        }
+    }
+
+    /// Does `act` on the emulators' flow, if it is the open one.
+    pub fn on_emulators(&mut self, act: impl FnOnce(&mut emulator::Flow, &Form)) {
+        if let Flow::Emulator(flow) = &mut self.flow {
+            act(flow, &self.form);
+        }
+    }
+
+    /// Does `act` on the Google sign-in's flow, if it is the open one.
+    pub fn on_google(&mut self, act: impl FnOnce(&mut google::Flow)) {
+        if let Flow::Google(flow) = &mut self.flow {
+            act(flow);
+        }
+    }
+
+    /// Does `act` on the Google Cloud CLI's flow, if it is the open one.
+    pub fn on_gcloud(&mut self, act: impl FnOnce(&mut gcloud::Flow, &mut Form)) {
+        if let Flow::Gcloud(flow) = &mut self.flow {
+            act(flow, &mut self.form);
+        }
+    }
+}
+
+/// The secret that is the next credential of `view`.
+fn secret_of(view: &ConnectionView) -> Secret {
+    if view.method == MethodName::PastedToken {
+        Secret::Token
+    } else {
+        Secret::Key
+    }
+}
+
+impl Front {
+    /// Opens the dialog that adds a connection, or gives one its credential.
+    pub(super) fn begin_adding(&mut self, start: Start) {
+        self.cancel_adding();
+        let adding = Adding::new(start, self);
+        self.adding = Some(Box::new(adding));
+    }
+
+    /// Does `act` on the open dialog, then takes in what it led to.
+    pub fn with_adding(&mut self, act: impl FnOnce(&mut Adding, &mut Self)) {
+        if let Some(mut adding) = self.adding.take() {
+            act(&mut adding, self);
+            adding.follow(self);
+            self.adding = Some(adding);
+        }
+    }
+
+    /// Closes the dialog, ends what runs in it and forgets its secrets.
+    pub fn cancel_adding(&mut self) {
+        if let Some(mut adding) = self.adding.take() {
+            adding.end();
+        }
+    }
+
+    /// Closes the dialog and opens the connection it saved.
+    pub fn finish_adding(&mut self) {
+        let saved = self.adding.as_ref().and_then(|adding| adding.saved());
+        self.cancel_adding();
+        if saved.is_some() {
+            self.saved = saved;
+            self.open_saved();
+        }
+    }
+
+    /// Why nothing can be added now, in the words of the dialog.
+    #[must_use]
+    pub fn adding_blocked(&self) -> Option<String> {
+        blocked(self)
+    }
+
+    /// Takes files dropped on the window: the open dialog's, or a key that begins one.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>) {
+        if self.adding.is_some() {
+            self.with_adding(|adding, front| adding.drop_files(paths, front));
+            return;
+        }
+        let mut paths = paths.into_iter();
+        let Some(path) = paths.next() else {
+            return;
+        };
+        let name = view::file_name(
+            &path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        let json = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(wire!("json")));
+        let refused = if paths.next().is_some() {
+            Some(tr!("The files were not opened: drop one file at a time."))
+        } else if !json {
+            Some(tr!(
+                "{name} was not opened: only a JSON file, such as a service account key, starts \
+                 adding a project.",
+                name = name
+            ))
+        } else {
+            self.blocked().map(|reason| {
+                tr!(
+                    "{name} was not opened: {reason}",
+                    name = name,
+                    reason = reason
+                )
+            })
+        };
+        self.home.outcome = refused.map(|refused| HomeOutcome::Failed(view::said(refused)));
+        if self.home.outcome.is_none() {
+            self.begin_adding(Start::Dropped(path));
+        }
+    }
+
+    /// How the next credential of `view` is given.
+    fn credential_start(&self, view: &ConnectionView) -> Start {
+        match (view.method, &view.credential) {
+            // Imported, the account is not on this device: its client, then a sign-in (LOC-041).
+            (MethodName::GoogleSignIn, _) if crate::app::overview::missing(view) => {
+                Start::Google(Begin::Method)
+            }
+            (MethodName::GoogleSignIn, Some(account)) => {
+                let supply = matches!(
+                    &view.state,
+                    ConnectionState::NeedsAttention { next, .. }
+                        if *next == Some(wire!("supply_client"))
+                );
+                self.client_start(account, supply)
+            }
+            (MethodName::Gcloud, _) => Start::GcloudAgain(view.id.clone()),
+            _ => Start::Credential(Box::new(view.clone())),
+        }
+    }
+
+    /// The account signs in again, with its client supplied first where it is gone.
+    fn client_start(&self, account: &str, supply: bool) -> Start {
+        Start::Google(match self.accounts.account(account) {
+            Some(found) if supply => Begin::SupplyClient {
+                client: found.client.id.clone(),
+            },
+            _ => Begin::Again {
+                account: account.to_owned(),
+            },
+        })
+    }
+
+    /// Does an action that opens the dialog.
+    pub(super) fn perform_adding(&mut self, action: super::Action) {
+        use super::Action;
+        let view = |id: &str| self.connections.get(id).cloned().map(Box::new);
+        let start = match action {
+            Action::AddConnection => Some(Start::Methods),
+            Action::AddProjectWith(id) => view(&id).map(Start::Project),
+            Action::GiveCredential(id) => view(&id).map(|view| self.credential_start(&view)),
+            Action::SignInAgain(account) => Some(self.client_start(&account, false)),
+            Action::SupplyClient(account) => Some(self.client_start(&account, true)),
+            Action::GrantAccess(account, service) => Some(Start::Google(Begin::Grant {
+                account,
+                service: Some(service),
+            })),
+            Action::AddFoundEmulator(at) => {
+                let found = self.connections.found();
+                found
+                    .get(at)
+                    .map(|chosen| Start::Emulator(Some(prefill(found, chosen))))
+            }
+            _ => None,
+        };
+        if let Some(start) = start {
+            self.begin_adding(start);
+        }
+    }
+}

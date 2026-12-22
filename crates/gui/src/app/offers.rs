@@ -1,0 +1,162 @@
+//! Menus that offer the application's actions.
+
+use firecraft_ui_core::app::front::Action;
+use gpui::{App, ClickEvent, Context, ElementId, SharedString, Window};
+
+use super::{AppView, OpenMenu};
+use crate::components::button::{Button, Height};
+use crate::components::menu::{self, Entry, Item, Menu, Place};
+use crate::icons::Icon;
+use gpui::AppContext as _;
+
+/// An entry of a menu, with what choosing it does.
+#[derive(Clone)]
+pub(super) enum Offer {
+    Do(Box<Deed>),
+    Line,
+}
+
+#[derive(Clone)]
+pub(super) struct Deed {
+    label: String,
+    icon: Option<Icon>,
+    shortcut: Option<String>,
+    danger: bool,
+    /// Why it cannot be chosen now.
+    reason: Option<String>,
+    actions: Vec<Action>,
+    inner: Vec<Offer>,
+}
+
+impl Deed {
+    pub(super) const fn new(label: String, icon: Option<Icon>, actions: Vec<Action>) -> Self {
+        Self {
+            label,
+            icon,
+            shortcut: None,
+            danger: false,
+            reason: None,
+            actions,
+            inner: Vec::new(),
+        }
+    }
+
+    pub(super) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(super) fn shortcut(mut self, keys: Option<String>) -> Self {
+        self.shortcut = keys;
+        self
+    }
+
+    /// Cannot be chosen when there is a reason.
+    pub(super) fn unless(mut self, reason: Option<String>) -> Self {
+        self.reason = self.reason.or(reason);
+        self
+    }
+
+    /// Opens a menu of its own.
+    pub(super) fn inner(mut self, inner: Vec<Offer>) -> Self {
+        self.inner = inner;
+        self
+    }
+}
+
+impl From<Deed> for Offer {
+    fn from(deed: Deed) -> Self {
+        Self::Do(Box::new(deed))
+    }
+}
+
+/// The entries as the menu takes them. An entry's identity is its place in `deeds`.
+fn entries(offers: Vec<Offer>, deeds: &mut Vec<Vec<Action>>) -> Vec<Entry> {
+    offers
+        .into_iter()
+        .map(|offer| {
+            let Offer::Do(deed) = offer else {
+                return Entry::Separator;
+            };
+            let mut item = Item::new(deeds.len().to_string(), deed.label);
+            deeds.push(deed.actions);
+            if let Some(icon) = deed.icon {
+                item = item.icon(icon);
+            }
+            if let Some(keys) = deed.shortcut {
+                item = item.shortcut(keys);
+            }
+            if deed.danger {
+                item = item.danger();
+            }
+            if let Some(reason) = deed.reason {
+                item = item.disabled(reason);
+            }
+            item.entries(entries(deed.inner, deeds)).into()
+        })
+        .collect()
+}
+
+impl AppView {
+    pub(super) fn open_menu(
+        &mut self,
+        name: impl Into<SharedString>,
+        offers: Vec<Offer>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut deeds = Vec::new();
+        let entries = entries(offers, &mut deeds);
+        let menu = cx.new(|cx| Menu::open(name, entries, window, cx));
+        let events = cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
+            this.menu = None;
+            if let menu::Event::Chosen(id) = event
+                && let Some(actions) = id.parse().ok().and_then(|at: usize| deeds.get(at))
+            {
+                for action in actions.clone() {
+                    this.perform(action, window, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.menu = Some(OpenMenu {
+            menu,
+            place,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// The button that opens the menu of something. `offers` are made when it is pressed.
+    pub(super) fn menu_button(
+        &self,
+        id: impl Into<ElementId>,
+        name: String,
+        offers: impl Fn(&Self) -> Vec<Offer> + 'static,
+        cx: &Context<Self>,
+    ) -> Button {
+        let title = SharedString::from(name.clone());
+        Button::icon_only(id, Icon::EllipsisVertical, name)
+            .height(Height::Compact)
+            .on_click(self.opens_menu(title, offers, cx))
+    }
+
+    pub(super) fn opens_menu(
+        &self,
+        title: SharedString,
+        offers: impl Fn(&Self) -> Vec<Offer> + 'static,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let offers = offers(this);
+            this.open_menu(
+                title.clone(),
+                offers,
+                Place::At(event.position()),
+                window,
+                cx,
+            );
+        })
+    }
+}

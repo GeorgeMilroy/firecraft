@@ -7,19 +7,21 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Role, ScrollHandle,
-    SharedString, Stateful, Window, div, px,
+    App, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, div, px,
 };
 
+use super::tag::Tone;
 use super::toggle::Paint;
-use super::tooltip::{Tip, attach};
+use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, inner_ring, is_plain, is_ringed, kept_focus, ring, step};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
 
 type Chosen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type Asked = Rc<dyn Fn(usize, Option<Point<Pixels>>, &mut Window, &mut App)>;
 
 /// One of the items to choose from.
 #[derive(Clone, Debug)]
@@ -27,6 +29,9 @@ pub struct Item {
     id: SharedString,
     label: SharedString,
     icon: Option<Icon>,
+    tone: Tone,
+    detail: Option<SharedString>,
+    pinned: bool,
     usable: Use,
     look: Look,
 }
@@ -39,6 +44,9 @@ impl Item {
             id: id.into(),
             label: label.into(),
             icon: None,
+            tone: Tone::default(),
+            detail: None,
+            pinned: false,
             usable: Use::default(),
             look: Look::default(),
         }
@@ -50,6 +58,33 @@ impl Item {
             icon: Some(icon),
             ..self
         }
+    }
+
+    /// Gives a tab's icon the color of `tone`, chosen or not.
+    #[must_use]
+    pub fn tone(self, tone: Tone) -> Self {
+        Self { tone, ..self }
+    }
+
+    /// More about the item: its description, and its tooltip.
+    #[must_use]
+    pub fn detail(self, detail: impl Into<SharedString>) -> Self {
+        Self {
+            detail: Some(detail.into()),
+            ..self
+        }
+    }
+
+    /// A tab that carries the pin mark and cannot be closed on the strip. The detail has to say
+    /// that it is pinned.
+    #[must_use]
+    pub fn pinned(self, pinned: bool) -> Self {
+        Self { pinned, ..self }
+    }
+
+    /// What the tooltip says: why the item cannot be chosen, or else its detail.
+    fn said(&self) -> Option<SharedString> {
+        self.usable.reason().or_else(|| self.detail.clone())
     }
 
     /// Cannot be chosen; `reason` says why, on hover and on focus.
@@ -86,6 +121,7 @@ pub struct Choice {
     invalid: Option<SharedString>,
     on_choose: Option<Chosen>,
     on_close: Option<Chosen>,
+    on_menu: Option<Asked>,
 }
 
 impl Choice {
@@ -105,6 +141,7 @@ impl Choice {
             invalid: None,
             on_choose: None,
             on_close: None,
+            on_menu: None,
         }
     }
 
@@ -166,6 +203,25 @@ impl Choice {
             ..self
         }
     }
+
+    /// Offers a menu on each tab: with the right button, which gives the place of the pointer,
+    /// and with Shift+F10 or the menu key.
+    #[must_use]
+    pub fn on_menu(
+        self,
+        asked: impl Fn(usize, Option<Point<Pixels>>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            on_menu: Some(Rc::new(asked)),
+            ..self
+        }
+    }
+}
+
+/// Whether a key asks for the menu of what has the focus, as the systems have it.
+pub(crate) fn asks_for_menu(event: &KeyDownEvent) -> bool {
+    let key = event.keystroke.key.as_str();
+    is_plain(event) && (key == "menu" || (key == "f10" && event.keystroke.modifiers.shift))
 }
 
 /// What the items of one group share while they are drawn.
@@ -176,7 +232,10 @@ struct Group {
     ready: Rc<Vec<bool>>,
     on_choose: Option<Chosen>,
     on_close: Option<Chosen>,
+    on_menu: Option<Asked>,
     invalid: bool,
+    /// Whether the item with the focus shows its tooltip.
+    tips: bool,
     group_id: ElementId,
 }
 
@@ -190,7 +249,8 @@ impl Group {
         };
         let (handles, ready) = (self.handles.clone(), self.ready.clone());
         let choose = self.on_choose.clone();
-        let close = self.on_close.clone();
+        let close = self.on_close.clone().filter(|_| !item.pinned);
+        let menu = self.on_menu.clone();
         let element = div()
             .id(ElementId::from((self.group_id.clone(), item.id.clone())))
             .semantics(
@@ -207,12 +267,26 @@ impl Group {
                 Shape::Tabs => el.aria_selected(chosen),
                 Shape::Radios | Shape::Segments => el.aria_toggled(chosen.into()),
             })
-            .when_some(item.usable.reason(), |el, reason| el.described(reason))
+            .when_some(item.said(), |el, said| el.described(said))
             .track_focus(focus)
             .relative()
             .flex()
             .items_center()
+            .when_some(self.on_menu.clone(), |el, menu| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    move |event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        menu(at, Some(event.position), window, cx);
+                    },
+                )
+            })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if let Some(menu) = menu.as_ref().filter(|_| asks_for_menu(event)) {
+                    cx.stop_propagation();
+                    menu(at, None, window, cx);
+                    return;
+                }
                 if !is_plain(event) {
                     return;
                 }
@@ -314,8 +388,9 @@ impl Group {
     }
 
     fn finish(&self, element: Stateful<Div>, item: &Item, ringed: bool) -> Stateful<Div> {
-        let tip = item.usable.reason().map(Tip::new);
-        attach(element, tip, ringed && item.look == Look::Live, &self.theme)
+        let tip = item.said().map(Tip::new);
+        let tipped = ringed && item.look == Look::Live && self.tips;
+        attach(element, tip, tipped, &self.theme)
     }
 
     fn segment(
@@ -374,7 +449,8 @@ impl Group {
         let ringed = is_ringed(focus, item.look, window);
         let ink = self.ink(item, chosen);
         let [narrow, wide] = theme.widths.tab;
-        let cross = self.on_close.clone().map(|close| {
+        let close = self.on_close.clone().filter(|_| !item.pinned);
+        let cross = close.clone().map(|close| {
             // For the pointer alone: with the keyboard, Delete on the tab closes it. It has no
             // role of its own, because a control inside a tab is not reachable to assistive
             // technology.
@@ -420,7 +496,7 @@ impl Group {
                 el.hover(move |style| style.bg(c.hover))
                     .active(move |style| style.bg(c.pressed))
             })
-            .when_some(self.on_close.clone(), |el, close| {
+            .when_some(close, |el, close| {
                 el.with_shortcut("Delete")
                     .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                         close(at, window, cx)
@@ -429,10 +505,10 @@ impl Group {
             .children(item.icon.map(|icon| {
                 icon.draw(
                     theme.icon_s,
-                    if chosen {
-                        c.accent
-                    } else {
-                        self.ink(item, false)
+                    match item.tone {
+                        Tone::Neutral if chosen => c.accent,
+                        Tone::Neutral => self.ink(item, false),
+                        tone => tone.colors(&c).0,
                     },
                 )
             }))
@@ -442,6 +518,10 @@ impl Group {
                     .min_w_0()
                     .truncate()
                     .child(inert(&item.label)),
+            )
+            .children(
+                item.pinned
+                    .then(|| Icon::Pin.draw(theme.icon_xs, c.text_muted)),
             )
             .children(cross)
             .when(chosen, |el| {
@@ -488,6 +568,11 @@ impl RenderOnce for Choice {
         let scroll = window.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| {
             (ScrollHandle::new(), None::<usize>)
         });
+        let tips = handles
+            .iter()
+            .zip(&self.items)
+            .any(|(handle, item)| handle.is_focused(window) && item.said().is_some())
+            && tooltip::on_focus(window, cx);
         let group = Group {
             theme,
             shape: self.shape,
@@ -501,7 +586,9 @@ impl RenderOnce for Choice {
             on_choose: self.on_choose.clone(),
             on_close: self.on_close.clone(),
             invalid: self.invalid.is_some(),
+            tips,
             group_id: self.id.clone(),
+            on_menu: self.on_menu.clone(),
         };
         let draw = |(at, item): (usize, &Item)| {
             let chosen = self.chosen == Some(at);

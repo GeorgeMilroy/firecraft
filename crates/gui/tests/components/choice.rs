@@ -151,3 +151,24 @@ impl Render for Many {
         )
     }
 }
+
+#[test]
+fn a_tab_offers_a_menu_to_the_right_button_and_to_the_keyboard() {
+    let log = Log::default();
+    let seen = log.clone();
+    let mut stage = scene(Setup::new(520.0, 200.0), move |_, _| {
+        let log = seen.clone();
+        Choice::tabs("tabs", "Open", items(), 1)
+            .on_menu(move |at, place, _, _| log.add(format!("menu {at} {}", place.is_some())))
+            .into_any_element()
+    });
+    stage.press("tab shift-f10");
+    assert_eq!(log.take(), ["menu 1 false"]);
+    let tab = stage.node("Tab", "Text");
+    stage.click_with(
+        tab.middle(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    assert_eq!(log.take(), ["menu 3 true"]);
+}

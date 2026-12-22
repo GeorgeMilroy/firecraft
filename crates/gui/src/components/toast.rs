@@ -19,7 +19,7 @@ use gpui::{
 use super::button::{Button, Height};
 use super::popup;
 use super::tag::Tone;
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines, spoken};
 use crate::theme::Theme;

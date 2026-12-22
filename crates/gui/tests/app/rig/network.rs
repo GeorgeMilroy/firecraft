@@ -1,0 +1,288 @@
+//! Google's endpoints and the emulators, played by one fake that answers by host and path and
+//! remembers every request. Nothing here reaches a network.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::{
+    BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
+};
+
+use super::{ADDRESS, Gate, OTHER_PROJECT, PROJECT, PROJECT_NAME};
+
+/// The scope that lists the Firebase projects.
+pub const PROJECTS_SCOPE: &str = "https://www.googleapis.com/auth/firebase.readonly";
+/// The scope of Cloud Firestore.
+pub const FIRESTORE_SCOPE: &str = "https://www.googleapis.com/auth/datastore";
+
+/// How the probes of a connection's services are answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    #[default]
+    Reachable,
+    /// Refused for want of a permission.
+    Refused,
+    /// Nothing answers.
+    Unreachable,
+    /// The token endpoint refuses the key or the renewal (`invalid_grant`).
+    RefuseTokens,
+}
+
+struct State {
+    answer: Answer,
+    /// Whether the revocation endpoint confirms.
+    revokes: bool,
+    /// Whether the listing of the projects is refused.
+    listing_refused: bool,
+    granted: String,
+    address: String,
+    projects: Vec<(String, String)>,
+    /// The emulators that run, as `host:port`, with what they answer at their root.
+    emulators: Vec<(String, &'static str)>,
+    /// Whether the Emulator Hub answers and lists the Firestore emulator.
+    hub: bool,
+    sent: Vec<String>,
+}
+
+/// See the module documentation. While its gate is held, every answer waits.
+#[derive(Clone)]
+pub struct Network {
+    state: Arc<Mutex<State>>,
+    pub policy: EgressPolicy,
+    pub gate: Gate,
+}
+
+struct Body(Option<Vec<u8>>);
+
+impl BodyStream for Body {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
+        Box::pin(async move { Ok(chunk) })
+    }
+}
+
+fn response(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: Box::new(Body(Some(body.as_bytes().to_vec()))),
+    }
+}
+
+const DENIED: &str = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"denied","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"IAM_PERMISSION_DENIED","domain":"googleapis.com","metadata":{"permission":"firebase.projects.list"}}]}}"#;
+
+fn base64url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut group = [0_u8; 3];
+        group[..chunk.len()].copy_from_slice(chunk);
+        let bits = u32::from(group[0]) << 16 | u32::from(group[1]) << 8 | u32::from(group[2]);
+        for i in 0..=chunk.len() {
+            out.push(char::from(ALPHABET[((bits >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+fn id_token(address: &str) -> String {
+    let payload = format!(
+        r#"{{"iss":"https://accounts.google.com","aud":"client.invalid","sub":"1{:020}","email":"{address}","email_verified":true,"iat":1,"exp":2}}"#,
+        address.len()
+    );
+    format!(
+        "eyJhbGciOiJSUzI1NiJ9.{}.not-a-signature",
+        base64url(payload.as_bytes())
+    )
+}
+
+impl Network {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                answer: Answer::default(),
+                revokes: true,
+                listing_refused: false,
+                granted: format!("openid email {PROJECTS_SCOPE} {FIRESTORE_SCOPE}"),
+                address: ADDRESS.to_owned(),
+                projects: vec![
+                    (PROJECT.to_owned(), PROJECT_NAME.to_owned()),
+                    (OTHER_PROJECT.to_owned(), String::from("Other demo")),
+                ],
+                emulators: Vec::new(),
+                hub: false,
+                sent: Vec::new(),
+            })),
+            policy: EgressPolicy::with_conditional(ConditionalHosts::fillable()),
+            gate: Gate::default(),
+        }
+    }
+
+    /// Every request sent so far, as `host path`.
+    pub fn sent(&self) -> Vec<String> {
+        self.state.lock().unwrap().sent.clone()
+    }
+
+    pub fn forget_sent(&self) {
+        self.state.lock().unwrap().sent.clear();
+    }
+
+    pub fn answer(&self, answer: Answer) {
+        self.state.lock().unwrap().answer = answer;
+    }
+
+    /// From now on Google does not confirm that a token is revoked.
+    pub fn refuses_to_revoke(&self) {
+        self.state.lock().unwrap().revokes = false;
+    }
+
+    /// From now on the account may not list its projects.
+    pub fn refuses_to_list(&self) {
+        self.state.lock().unwrap().listing_refused = true;
+    }
+
+    /// From now on `address` signs in on Google's page and is granted `scopes`.
+    pub fn signs_in(&self, address: &str, scopes: &[&str]) {
+        let mut state = self.state.lock().unwrap();
+        address.clone_into(&mut state.address);
+        state.granted = format!("openid email {}", scopes.join(" "));
+    }
+
+    /// The Firestore emulator runs at `at`; with `hub`, the Emulator Hub lists it too.
+    pub fn emulator_runs(&self, at: &str, hub: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.emulators.push((at.to_owned(), "Ok"));
+        state.hub = hub;
+    }
+
+    fn reply(&self, request: &HttpRequest) -> Result<HttpResponse, Error> {
+        let mut state = self.state.lock().unwrap();
+        let url = request.url();
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let path = url.path().to_owned();
+        state.sent.push(format!("{host} {path}"));
+        let unreachable = || {
+            Err(Error::new(
+                Category::Network,
+                error_code!("network.connect"),
+            ))
+        };
+        if host == "127.0.0.1" {
+            let at = format!("{host}:{}", url.port_or_known_default().unwrap_or_default());
+            if state.hub && at == "127.0.0.1:4400" && path == "/emulators" {
+                return Ok(response(
+                    200,
+                    r#"{"firestore":{"name":"firestore","host":"127.0.0.1","port":8080}}"#,
+                ));
+            }
+            if state.hub && at == "127.0.0.1:4000" && path == "/api/config" {
+                return Ok(response(
+                    200,
+                    &format!(
+                        r#"{{"projectId":"{PROJECT}","firestore":{{"name":"firestore","host":"127.0.0.1","port":8080}}}}"#
+                    ),
+                ));
+            }
+            return match state.emulators.iter().find(|(place, _)| *place == at) {
+                Some((_, body)) => Ok(response(200, body)),
+                None => unreachable(),
+            };
+        }
+        if host == "oauth2.googleapis.com" {
+            return Ok(Self::token(&state, request, &path));
+        }
+        if host == "firebase.googleapis.com" && path == "/v1beta1/projects" {
+            if state.listing_refused {
+                return Ok(response(403, DENIED));
+            }
+            let results: Vec<String> = state
+                .projects
+                .iter()
+                .map(|(id, name)| {
+                    format!(r#"{{"projectId":"{id}","displayName":"{name}","state":"ACTIVE"}}"#)
+                })
+                .collect();
+            return Ok(response(
+                200,
+                &format!(r#"{{"results":[{}]}}"#, results.join(",")),
+            ));
+        }
+        match state.answer {
+            Answer::Refused => Ok(response(403, DENIED)),
+            Answer::Unreachable => unreachable(),
+            Answer::Reachable | Answer::RefuseTokens => {
+                let known: BTreeSet<&str> =
+                    state.projects.iter().map(|(id, _)| id.as_str()).collect();
+                // The path's segment after `projects/`: an ID, or the number of a known project.
+                let project = path
+                    .split('/')
+                    .skip_while(|segment| *segment != "projects")
+                    .nth(1)
+                    .unwrap_or_default();
+                if !known.contains(project) && project != "123456789012" {
+                    return Ok(response(
+                        404,
+                        r#"{"error":{"code":404,"status":"NOT_FOUND"}}"#,
+                    ));
+                }
+                if host == "firebase.googleapis.com" {
+                    return Ok(response(
+                        200,
+                        &format!(r#"{{"projectId":"{project}","projectNumber":"123456789012"}}"#),
+                    ));
+                }
+                Ok(response(200, "{}"))
+            }
+        }
+    }
+
+    fn token(state: &State, request: &HttpRequest, path: &str) -> HttpResponse {
+        if path == "/revoke" {
+            return if state.revokes {
+                response(200, "{}")
+            } else {
+                response(400, r#"{"error":"invalid_token"}"#)
+            };
+        }
+        if path == "/tokeninfo" {
+            return response(
+                200,
+                &format!(r#"{{"expires_in":3599,"email":"{}"}}"#, state.address),
+            );
+        }
+        if state.answer == Answer::RefuseTokens {
+            return response(400, r#"{"error":"invalid_grant"}"#);
+        }
+        let body = String::from_utf8_lossy(request.body()).into_owned();
+        if body.contains("grant_type=authorization_code") {
+            return response(
+                200,
+                &format!(
+                    r#"{{"access_token":"synthetic-access","expires_in":3599,"token_type":"Bearer","scope":"{}","refresh_token":"synthetic-refresh","id_token":"{}"}}"#,
+                    state.granted,
+                    id_token(&state.address)
+                ),
+            );
+        }
+        response(
+            200,
+            &format!(
+                r#"{{"access_token":"synthetic-issued","expires_in":3599,"token_type":"Bearer","scope":"{}"}}"#,
+                state.granted
+            ),
+        )
+    }
+}
+
+impl HttpClient for Network {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        let admitted = firecraft_ports::http::admit(&self.policy, &request);
+        let gate = self.gate.pass();
+        Box::pin(async move {
+            gate.await;
+            admitted?;
+            self.reply(&request)
+        })
+    }
+}

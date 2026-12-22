@@ -1,0 +1,458 @@
+//! The signed-in Google accounts as Home shows them: the accounts, the projects each reaches, and
+//! what adding a project and signing out are at (UX-363, CON-102, CON-106).
+//!
+//! Moved from `firecraft-ui`'s `app/google.rs`, without what draws.
+
+use firecraft_engine::commands::connections::remove::Revocation;
+use firecraft_engine::commands::connections::{
+    AddOutput, AddProject, AddProjectParams, NotSaved, RemoveCredential, RemoveCredentialOutput,
+    RemoveCredentialParams,
+};
+use firecraft_engine::commands::google::{ListAccounts, ListAccountsOutput, ListAccountsParams};
+use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
+use firecraft_engine::connections::google::AccountView;
+use firecraft_engine::connections::view::Tag;
+use firecraft_engine::{
+    CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, Options, STORE_UNAVAILABLE, StoreState,
+};
+use firecraft_i18n::tr;
+use firecraft_model::{Category, Error};
+
+use crate::app::following::ended;
+use crate::app::google::{Listing, Statement, address, failure, found, project_matches};
+use crate::app::view::{self, ErrorReport, Load};
+use crate::status::Status;
+
+/// The tags a project of an account can have (CON-003).
+pub const TAGS: [Tag; 3] = [Tag::Production, Tag::Staging, Tag::Development];
+
+/// Adding a project of an account (UX-363, CON-003, CON-102).
+#[derive(Default)]
+pub struct Adding {
+    /// The account, and the project as listed, or `None` for a project ID typed (CON-102).
+    pub target: Option<(AccountView, Option<ProjectView>)>,
+    running: Option<Invocation<AddOutput>>,
+    pub problem: Option<ErrorReport>,
+}
+
+impl Adding {
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+}
+
+/// Signing an account out (CON-106, CON-109, SEC-124).
+#[derive(Default)]
+pub struct SignOut {
+    pub target: Option<AccountView>,
+    pub statement: Option<Load<Statement>>,
+    asking: Option<Invocation<RemoveCredentialOutput>>,
+    running: Option<(String, Invocation<RemoveCredentialOutput>)>,
+}
+
+/// What signing out ended in, shown above the accounts until the next action.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    Said(Status, String),
+    /// What failed, as the one place that reports errors made it (ARC-050).
+    Failed(ErrorReport),
+    /// The revocation could not be confirmed: the page where the access is removed by hand.
+    Unconfirmed {
+        address: String,
+        page: String,
+    },
+}
+
+/// The accounts as Home shows them.
+#[derive(Default)]
+pub struct Accounts {
+    load: Option<Load<Vec<AccountView>>>,
+    reading: Option<Invocation<ListAccountsOutput>>,
+    stale: bool,
+    listings: Vec<(String, Listing)>,
+    /// Accounts whose projects are listed once, by themselves, as soon as they are read.
+    list_soon: Vec<String>,
+    pub adding: Adding,
+    pub sign_out: SignOut,
+    pub outcome: Option<Outcome>,
+    /// The connection a project added from an account became, to open once it is listed.
+    pub added: Option<String>,
+}
+
+impl Accounts {
+    /// Takes in this frame's store `state` and `changes`, asks for the accounts when they are
+    /// stale, and takes in what has ended.
+    pub fn follow(
+        &mut self,
+        engine: &Invoker,
+        state: &StoreState,
+        changes: &Changes,
+        previous: &StoreState,
+    ) {
+        if !state.is_open() {
+            self.load = None;
+            self.reading = None;
+            self.stale = false;
+            self.listings.clear();
+            return;
+        }
+        if self.load.is_none()
+            || state != previous
+            || !changes.connections.is_empty()
+            || changes.erased
+            || !changes.cleared.is_empty()
+        {
+            self.stale = true;
+        }
+        if let Some(reading) = &mut self.reading
+            && let Some(result) = ended(reading)
+        {
+            self.reading = None;
+            match result {
+                Ok(output) => {
+                    // A listing of an account that went goes with it.
+                    self.listings
+                        .retain(|(id, _)| output.accounts.iter().any(|account| account.id == *id));
+                    self.load = Some(Load::Ready(output.accounts));
+                }
+                Err(error) if error.code() == STORE_UNAVAILABLE => self.stale = true,
+                Err(error) => {
+                    self.load = Some(Load::Failed(view::report(
+                        &error,
+                        &tr!("Your signed-in Google accounts could not be read."),
+                    )));
+                }
+            }
+        }
+        if self.stale && self.reading.is_none() {
+            self.stale = false;
+            self.reading = Some(engine.call::<ListAccounts>(ListAccountsParams {}));
+        }
+        if self.reading.is_none() {
+            let soon = std::mem::take(&mut self.list_soon);
+            for id in soon {
+                if self.account(&id).is_some() {
+                    self.list(engine, &id);
+                } else {
+                    self.list_soon.push(id);
+                }
+            }
+        }
+        self.follow_listings();
+        self.follow_actions();
+    }
+
+    fn follow_listings(&mut self) {
+        for (_, listing) in &mut self.listings {
+            if let Listing::Running(running) = listing
+                && let Some(result) = ended(running)
+            {
+                // A listing that finds Google ended the sign-in, or that the account is well
+                // again, is announced by the engine (`Changes.connections.accounts`), and the
+                // accounts are read again then; a listing that changed nothing reads nothing.
+                *listing = match result {
+                    Ok(output) => Listing::Listed(Box::new(output)),
+                    Err(error) if error.category() == Category::Cancelled => Listing::Cancelled,
+                    Err(error) => Listing::Failed(view::stated(
+                        &error,
+                        tr!(
+                            "The projects could not be listed: {failure}.",
+                            failure = failure(&error)
+                        ),
+                    )),
+                };
+            }
+        }
+    }
+
+    fn follow_actions(&mut self) {
+        if let Some(asking) = &mut self.sign_out.asking
+            && let Some(result) = ended(asking)
+        {
+            self.sign_out.asking = None;
+            let what = tr!("What signing out would do could not be read.");
+            self.sign_out.statement = Some(match result {
+                Err(error) => Statement::of(&error)
+                    .map_or_else(|| Load::Failed(view::report(&error, &what)), Load::Ready),
+                // The engine signs out only with the confirmation; it never ran here.
+                Ok(_) => Load::Failed(view::report(
+                    &Error::new(Category::Internal, CONFIRMATION_REQUIRED),
+                    &what,
+                )),
+            });
+        }
+        if let Some((address, running)) = &mut self.sign_out.running
+            && let Some(result) = ended(running)
+        {
+            let address = address.clone();
+            self.sign_out.running = None;
+            self.stale = true;
+            self.outcome = Some(match result {
+                Ok(output) => match output.revocation {
+                    Some(Revocation::Confirmed) => Outcome::Said(
+                        Status::Success,
+                        tr!(
+                            "{address} is signed out, and Google confirmed that its access ended.",
+                            address = address
+                        ),
+                    ),
+                    Some(Revocation::AlreadyEndedByGoogle) => Outcome::Said(
+                        Status::Success,
+                        tr!(
+                            "{address} is signed out. Google had already ended its access, so \
+                             nothing was sent.",
+                            address = address
+                        ),
+                    ),
+                    Some(Revocation::NotConfirmed) | None => Outcome::Unconfirmed {
+                        address,
+                        page: output.manual_page.unwrap_or_default().to_owned(),
+                    },
+                },
+                Err(error) => Outcome::Failed(view::stated(
+                    &error,
+                    tr!(
+                        "{address} was not signed out: {failure}.",
+                        address = address,
+                        failure = failure(&error)
+                    ),
+                )),
+            });
+        }
+        if let Some(running) = &mut self.adding.running
+            && let Some(result) = ended(running)
+        {
+            self.adding.running = None;
+            match result {
+                Ok(output) => {
+                    if let Some(connection) = &output.connection {
+                        let added = self
+                            .adding
+                            .target
+                            .as_ref()
+                            .map(|(account, _)| account.id.clone());
+                        if let Some(account) = added {
+                            self.mark_added(&account, &connection.project_id);
+                        }
+                        self.adding.target = None;
+                        self.added = Some(connection.id.clone());
+                    } else if output.not_saved == Some(NotSaved::ProjectUnknown) {
+                        self.adding.problem = Some(view::said(tr!(
+                            "Google does not know this project for this account, so nothing was \
+                             saved. Check the project ID, or type another one."
+                        )));
+                    } else {
+                        self.adding.problem = Some(view::said(tr!(
+                            "The project was not added; the test did not let it be saved."
+                        )));
+                    }
+                }
+                Err(error) => {
+                    self.adding.problem = Some(view::stated(
+                        &error,
+                        tr!(
+                            "The project was not added: {failure}.",
+                            failure = failure(&error)
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The accounts, once read.
+    pub fn listed(&self) -> &[AccountView] {
+        match &self.load {
+            Some(Load::Ready(accounts)) => accounts,
+            _ => &[],
+        }
+    }
+
+    /// Whether the accounts have been read, so that an empty list means there is none.
+    pub const fn read(&self) -> bool {
+        matches!(self.load, Some(Load::Ready(_)))
+    }
+
+    /// The account `id`, once read.
+    pub fn account(&self, id: &str) -> Option<&AccountView> {
+        self.listed().iter().find(|account| account.id == id)
+    }
+
+    /// Reads the accounts again at the next frame: one was kept, changed or signed out.
+    pub fn refresh(&mut self) {
+        self.stale = true;
+    }
+
+    /// The account `id` was just kept: Home lists it, and lists its projects once (UX-363).
+    pub fn kept(&mut self, id: &str) {
+        self.stale = true;
+        self.list_soon.push(id.to_owned());
+    }
+
+    /// Lists the projects of the account `id` (UX-363, CON-024), replacing an earlier listing.
+    pub fn list(&mut self, engine: &Invoker, id: &str) {
+        self.outcome = None;
+        let running = engine.call::<List>(ListParams {
+            connection: None,
+            account: Some(id.to_owned()),
+            decision: None,
+        });
+        self.listings.retain(|(listed, _)| listed != id);
+        self.listings
+            .push((id.to_owned(), Listing::Running(running)));
+    }
+
+    pub fn listing(&self, id: &str) -> Option<&Listing> {
+        self.listings
+            .iter()
+            .find(|(listed, _)| listed == id)
+            .map(|(_, listing)| listing)
+    }
+
+    /// The project `project` of the account `id` is a connection now: it leaves the account's
+    /// "not added" list (UX-363).
+    fn mark_added(&mut self, id: &str, project: &str) {
+        for (listed, listing) in &mut self.listings {
+            if listed == id
+                && let Listing::Listed(output) = listing
+            {
+                for view in &mut output.projects {
+                    if view.project_id.details == project {
+                        view.added = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Accounts {
+    /// The projects of `id` that are listed and are no connection yet.
+    pub fn offered(&self, id: &str) -> impl Iterator<Item = &ProjectView> {
+        let projects = match self.listing(id) {
+            Some(Listing::Listed(output)) => output.projects.as_slice(),
+            _ => &[],
+        };
+        projects.iter().filter(|project| !project.added)
+    }
+
+    /// How many entries Home shows for the accounts: each account and its listed projects.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.listed()
+            .iter()
+            .map(|account| self.offered(&account.id).count().saturating_add(1))
+            .sum()
+    }
+
+    /// The accounts that `search` finds, by their address or by a project of theirs.
+    #[must_use]
+    pub fn found(&self, search: &str) -> Vec<&AccountView> {
+        self.listed()
+            .iter()
+            .filter(|account| {
+                found(&address(account), search)
+                    || self
+                        .offered(&account.id)
+                        .any(|project| project_matches(project, search))
+            })
+            .collect()
+    }
+
+    /// Stops the listing of `id`'s projects.
+    pub fn cancel_listing(&self, id: &str) {
+        if let Some(Listing::Running(running)) = self.listing(id) {
+            running.cancel();
+        }
+    }
+
+    /// Asks which tag a project of the account `id` has, before it is added: the listed project
+    /// `project`, or one whose ID is typed.
+    pub fn ask_add(&mut self, id: &str, project: Option<&str>) {
+        let Some(account) = self.account(id).cloned() else {
+            return;
+        };
+        let project = project.and_then(|wanted| {
+            self.offered(id)
+                .find(|listed| listed.project_id.details == wanted)
+                .cloned()
+        });
+        self.adding = Adding {
+            target: Some((account, project)),
+            ..Adding::default()
+        };
+    }
+
+    /// Adds the project asked for, with `typed` as its ID when it is not a listed one.
+    pub fn add(&mut self, engine: &Invoker, typed: &str, environment: Tag) {
+        let Some((account, project)) = &self.adding.target else {
+            return;
+        };
+        let project_id = match project {
+            Some(project) => project.project_id.details.clone(),
+            None => typed.trim().to_owned(),
+        };
+        if project_id.is_empty() || self.adding.running.is_some() {
+            return;
+        }
+        let running = engine.call::<AddProject>(AddProjectParams {
+            from: None,
+            account: Some(account.id.clone()),
+            project_id,
+            name: None,
+            environment: Some(environment),
+            read_only: false,
+        });
+        self.adding.problem = None;
+        self.adding.running = Some(running);
+    }
+
+    /// Drops the question which project to add, and stops the adding.
+    pub fn cancel_add(&mut self) {
+        if let Some(running) = self.adding.running.take() {
+            running.cancel();
+        }
+        self.adding = Adding::default();
+    }
+
+    /// Asks the engine what signing `id` out would do, for the dialog that confirms it
+    /// (CON-109).
+    pub fn ask_sign_out(&mut self, engine: &Invoker, id: &str) {
+        let Some(account) = self.account(id).cloned() else {
+            return;
+        };
+        self.sign_out.asking = Some(engine.call::<RemoveCredential>(RemoveCredentialParams {
+            connection: None,
+            account: Some(account.id.clone()),
+        }));
+        self.sign_out.target = Some(account);
+        self.sign_out.statement = Some(Load::Loading);
+        self.outcome = None;
+    }
+
+    /// Signs the account of the open dialog out, once its statement was read.
+    pub fn sign_out(&mut self, engine: &Invoker) {
+        if let (Some(target), Some(Load::Ready(statement))) =
+            (&self.sign_out.target, &self.sign_out.statement)
+        {
+            let options = Options::default().confirmed(statement.confirm_text(target));
+            let running = engine.call_with::<RemoveCredential>(
+                RemoveCredentialParams {
+                    connection: None,
+                    account: Some(target.id.clone()),
+                },
+                options,
+            );
+            self.sign_out.running = Some((address(target), running));
+            self.cancel_sign_out();
+        }
+    }
+
+    /// Closes the question whether to sign out.
+    pub fn cancel_sign_out(&mut self) {
+        self.sign_out.target = None;
+        self.sign_out.statement = None;
+        self.sign_out.asking = None;
+    }
+}

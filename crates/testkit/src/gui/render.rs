@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
     AtlasTile, Background, BorderStyle, Bounds, Corners, DevicePixels, Hsla, PlatformAtlas,
-    PlatformHeadlessRenderer, Point, PrimitiveBatch, Quad, Rgba, ScaledPixels, Scene, Shadow, Size,
-    TileId, TransformationMatrix, get_gamma_correction_ratios,
+    PlatformHeadlessRenderer, Point, PolychromeSprite, PrimitiveBatch, Quad, Rgba, ScaledPixels,
+    Scene, Shadow, Size, TileId, TransformationMatrix, get_gamma_correction_ratios,
 };
 use image::RgbaImage;
 
@@ -196,7 +196,16 @@ fn draw(scene: &Scene, size: Size<DevicePixels>, atlas: &Atlas) -> Result<RgbaIm
                     }
                 }
             }
-            PrimitiveBatch::PolychromeSprites { .. } => return refuse("a picture"),
+            PrimitiveBatch::PolychromeSprites { range, .. } => {
+                for sprite in scene.polychrome_sprites.get(range).unwrap_or_default() {
+                    if sprite.grayscale.as_bool() {
+                        return refuse("a picture without its colors");
+                    }
+                    if let Some((width, bytes)) = state.backend.bytes.get(&sprite.tile.texture_id) {
+                        canvas.picture(sprite, *width, bytes);
+                    }
+                }
+            }
             PrimitiveBatch::SubpixelSprites { .. } => return refuse("subpixel text"),
             PrimitiveBatch::Paths(_) => return refuse("a path"),
             PrimitiveBatch::Surfaces(_) | PrimitiveBatch::NativeViews(_) => {
@@ -504,6 +513,58 @@ impl Canvas {
                 return [0.0; 4];
             }
             scaled(color, corrected(f32::from(sample) / 255.0, &ink, ratios))
+        });
+    }
+
+    /// A picture, sampled between the four pixels nearest to each point as the toolkit does.
+    fn picture(&mut self, sprite: &PolychromeSprite, width: usize, bytes: &[u8]) {
+        let frame = Frame::new(sprite.bounds);
+        let height = bytes
+            .len()
+            .checked_div(width.saturating_mul(4))
+            .unwrap_or(0);
+        let across = width as f32 / (frame.right - frame.left).max(1.0);
+        let down = height as f32 / (frame.bottom - frame.top).max(1.0);
+        let texel = |column: f32, row: f32| -> Color {
+            let column = (column.max(0.0) as usize).min(width.saturating_sub(1));
+            let row = (row.max(0.0) as usize).min(height.saturating_sub(1));
+            let at = row
+                .saturating_mul(width)
+                .saturating_add(column)
+                .saturating_mul(4);
+            // The toolkit keeps a picture's channels as blue, green, red and alpha.
+            let channel = |place: usize| {
+                let sample = bytes.get(at.saturating_add(place)).copied().unwrap_or(0);
+                f32::from(sample) / 255.0
+            };
+            let alpha = channel(3);
+            [
+                channel(2) * alpha,
+                channel(1) * alpha,
+                channel(0) * alpha,
+                alpha,
+            ]
+        };
+        self.each(frame, 0.0, sprite.content_mask.bounds, |x, y| {
+            let (u, v) = (
+                (x - frame.left) * across - 0.5,
+                (y - frame.top) * down - 0.5,
+            );
+            let (left, top) = (u.floor(), v.floor());
+            let (right, low) = (u - left, v - top);
+            let mut sum = [0.0; 4];
+            for (column, row, share) in [
+                (left, top, (1.0 - right) * (1.0 - low)),
+                (left + 1.0, top, right * (1.0 - low)),
+                (left, top + 1.0, (1.0 - right) * low),
+                (left + 1.0, top + 1.0, right * low),
+            ] {
+                for (total, part) in sum.iter_mut().zip(texel(column, row)) {
+                    *total += part * share;
+                }
+            }
+            let inside = coverage(frame.distance(&sprite.corner_radii, x, y));
+            scaled(sum, sprite.opacity * inside)
         });
     }
 

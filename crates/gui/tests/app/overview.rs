@@ -1,0 +1,103 @@
+//! The overview of a connection: its test, its parts and what it says when something is wrong.
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::gui::Stage;
+
+use crate::pictures::furnished;
+use crate::rig::network::Answer;
+use crate::rig::{Rig, window};
+
+fn open(rig: &Rig, name: &str) -> Stage<AppView> {
+    let mut stage = rig.mount(window(1_280.0, 1_000.0));
+    rig.open_project(&mut stage, name);
+    stage
+}
+
+fn says(stage: &mut Stage<AppView>, text: &str) -> bool {
+    stage
+        .tree()
+        .nodes
+        .iter()
+        .any(|node| node.name.contains(text))
+}
+
+#[test]
+fn a_test_runs_can_be_cancelled_and_says_how_each_service_answered() {
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Testing the connection"));
+    rig.click(&mut stage, "Button", "Cancel the test");
+    assert!(!says(&mut stage, "Testing the connection"));
+    rig.network.gate.release();
+
+    rig.network.answer(Answer::Refused);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(
+        stage
+            .tree()
+            .find("Group", "Cloud Firestore: Refused")
+            .is_some()
+    );
+    rig.network.answer(Answer::Reachable);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(
+        stage
+            .tree()
+            .find("Group", "Cloud Firestore: Reachable")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_banner_says_when_nothing_answers_and_when_the_credential_failed() {
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    rig.network.answer(Answer::Unreachable);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Nothing answered"));
+    rig.network.answer(Answer::RefuseTokens);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Needs attention"));
+    assert!(stage.tree().find("Button", "Replace credential").is_some());
+}
+
+#[test]
+fn an_emulator_says_whether_it_runs() {
+    let rig = furnished();
+    let mut stage = open(&rig, "On this machine");
+    assert!(says(&mut stage, "Stopped"));
+    rig.network.emulator_runs("127.0.0.1:8080", false);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Running"));
+}
+
+#[test]
+fn a_page_is_copied_or_opened_and_the_credential_is_never_shown() {
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    rig.click(&mut stage, "Button", "Copy the address");
+    let page = "https://console.cloud.google.com/iam-admin/serviceaccounts";
+    assert_eq!(stage.clipboard().as_deref(), Some(page));
+    rig.click(&mut stage, "Button", "Open in your browser");
+    assert_eq!(rig.opener.opened().len(), 1);
+    assert!(!says(&mut stage, "PRIVATE"));
+
+    let mut stage = open(&rig, "Shop, staging");
+    assert!(!says(&mut stage, "synthetic-pasted-token"));
+}
+
+#[test]
+fn removing_the_connection_closes_its_tab() {
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Remove");
+    rig.click(&mut stage, "Button", "Remove connection");
+    assert!(stage.tree().all("Tab").next().is_none());
+    assert!(stage.tree().find("Heading", "Projects").is_some());
+    // The keyboard still works: the focus is somewhere.
+    stage.press("tab");
+    assert!(stage.tree().focused().is_some());
+}

@@ -5,24 +5,29 @@
 //! anywhere but in the topmost dialog of the window, whatever moved it; so what a dialog opens, a
 //! menu or a list, is drawn as part of its content. When it closes, the focus goes back to what had it before (UX-121). It
 //! never closes by itself (UX-130), nor by a press beside it, which could lose what was entered.
+//!
+//! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
+
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Role, ScrollHandle, SharedString,
-    Subscription, WeakFocusHandle, Window, WindowId, anchored, deferred, div, px,
+    ExternalPaths, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Role, ScrollHandle,
+    SharedString, Subscription, WeakFocusHandle, Window, WindowId, anchored, deferred, div, px,
 };
 
 use super::popup::{self, Opener};
+use super::scroll::ScrollArea;
 use super::tag::Tone;
-use super::{is_ringed, ring};
+use super::{inner_ring, is_ringed, ring};
+use crate::icons::Draw as _;
 use crate::keys::{FocusNext, FocusPrevious};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines, spoken};
 use crate::theme::Theme;
-
-/// The most tab stops looked at for the next one inside the dialog.
-const MOST_STOPS: usize = 10_000;
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::layout::LayoutClass;
 
 /// The user asked to close the dialog, with Escape. The view decides: it calls
 /// [`Dialog::close`] and drops the dialog, or keeps it.
@@ -133,32 +138,15 @@ impl Dialog {
         self
     }
 
+    /// Shows the content from its start, when another step begins.
+    pub fn to_top(&self) {
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
     /// Gives the focus back to what had it before the dialog opened. The view drops the dialog.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
         cx.default_global::<Opened>().forget(&self.focus);
         self.opener.give_back(window, cx);
-    }
-
-    fn walk(&self, forward: bool, window: &mut Window, cx: &mut App) {
-        let start = window.focused(cx);
-        for _ in 0..MOST_STOPS {
-            if forward {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
-            let now = window.focused(cx);
-            let inside = now
-                .as_ref()
-                .is_some_and(|now| *now != self.focus && self.focus.contains(now, window));
-            if inside {
-                return;
-            }
-            if now == start || now.is_none() {
-                break;
-            }
-        }
-        window.focus(&self.focus, cx);
     }
 }
 
@@ -180,6 +168,8 @@ pub fn layer(
         content,
         actions,
         in_place: false,
+        width: None,
+        dropped: None,
     }
 }
 
@@ -190,9 +180,34 @@ pub struct Layer {
     content: Option<AnyElement>,
     actions: Vec<AnyElement>,
     in_place: bool,
+    width: Option<f32>,
+    dropped: Option<Dropped>,
 }
 
+type Dropped = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
+
 impl Layer {
+    /// As wide as `width` where there is room, in place of the width of a confirmation.
+    #[must_use]
+    pub fn width(self, width: f32) -> Self {
+        Self {
+            width: Some(width),
+            ..self
+        }
+    }
+
+    /// Takes files dropped anywhere on the window while the dialog is open.
+    #[must_use]
+    pub fn on_files(
+        self,
+        dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            dropped: Some(Rc::new(dropped)),
+            ..self
+        }
+    }
+
     /// Draws the card where the element is, with no backdrop, for the gallery.
     #[must_use]
     pub fn in_place(self) -> Self {
@@ -215,14 +230,21 @@ impl RenderOnce for Layer {
         let (mark, _) = state.tone.colors(&c);
         let window_size = window.viewport_size();
         let margin = f32::from(theme.space.l);
+        let sheet = !self.in_place && theme.layout(window_size.width) == LayoutClass::Compact;
         let widest = f32::from(window_size.width) - 2.0 * margin;
         let highest = f32::from(window_size.height) - 2.0 * margin;
         let next = self.dialog.clone();
         let previous = self.dialog.clone();
         let escape = self.dialog.clone();
         let id = ElementId::from(("dialog", self.dialog.entity_id()));
+        let (on_card, beside) = (self.dropped.clone(), self.dropped);
+        let accent = c.accent;
         let card = div()
             .id(id.clone())
+            .when_some(on_card, |el, dropped| {
+                el.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(accent))
+                    .on_drop(move |paths, window, cx| dropped(paths, window, cx))
+            })
             .semantics(
                 if state.tone == Tone::Danger {
                     Role::AlertDialog
@@ -241,10 +263,14 @@ impl RenderOnce for Layer {
             .track_focus(&state.focus)
             .when(!self.in_place, |el| {
                 el.on_action(move |_: &FocusNext, window, cx| {
-                    next.update(cx, |dialog, cx| dialog.walk(true, window, cx));
+                    next.update(cx, |dialog, cx| {
+                        popup::walk(&dialog.focus, true, window, cx)
+                    });
                 })
                 .on_action(move |_: &FocusPrevious, window, cx| {
-                    previous.update(cx, |dialog, cx| dialog.walk(false, window, cx));
+                    previous.update(cx, |dialog, cx| {
+                        popup::walk(&dialog.focus, false, window, cx)
+                    });
                 })
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -257,60 +283,67 @@ impl RenderOnce for Layer {
             .relative()
             .flex()
             .flex_col()
-            .w(px(theme.widths.dialog.min(widest)))
-            .max_w_full()
-            .max_h(px(highest))
-            .rounded(theme.radius_card)
+            .map(|el| {
+                if sheet {
+                    return el.size_full();
+                }
+                el.w(px(self.width.unwrap_or(theme.widths.dialog).min(widest)))
+                    .max_w_full()
+                    .max_h(px(highest))
+                    .rounded(theme.radius_card)
+                    .border(theme.hairline)
+                    .border_color(c.border)
+                    .shadow(theme.dialog_shadow())
+            })
             .bg(c.raised)
-            .border(theme.hairline)
-            .border_color(c.border)
-            .shadow(theme.dialog_shadow())
             .text_color(c.text)
             .child(
-                div()
-                    .id("body")
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space.l)
-                    .flex_1()
-                    .min_h_0()
-                    .p(theme.space.xl)
-                    .overflow_y_scroll()
-                    .track_scroll(&state.scroll)
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(theme.space.m)
-                            .children(state.tone.icon().map(|icon| {
-                                div()
-                                    .flex_none()
-                                    .pt(theme.space.xxs)
-                                    .child(icon.draw(theme.icon_l, mark))
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(theme.space.s)
-                                    .child(
-                                        div()
-                                            .typeset(Type::Title, &theme)
-                                            .child(inert_lines(&state.title)),
-                                    )
-                                    .when(!state.text.is_empty(), |el| {
-                                        el.child(
+                ScrollArea::new(
+                    "body",
+                    [tr!("Dialog").into(), tr!("Dialog, across").into()],
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space.l)
+                        .p(if sheet { theme.space.l } else { theme.space.xl })
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(theme.space.m)
+                                .children(state.tone.icon().map(|icon| {
+                                    div()
+                                        .flex_none()
+                                        .pt(theme.space.xxs)
+                                        .child(icon.draw(theme.icon_l, mark))
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(theme.space.s)
+                                        .child(
                                             div()
-                                                .typeset(Type::Small, &theme)
-                                                .text_color(c.text_secondary)
-                                                .child(inert_lines(&state.text)),
+                                                .typeset(Type::Title, &theme)
+                                                .child(inert_lines(&state.title)),
                                         )
-                                    }),
-                            ),
-                    )
-                    .children(self.content),
+                                        .when(!state.text.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .typeset(Type::Small, &theme)
+                                                    .text_color(c.text_secondary)
+                                                    .child(inert_lines(&state.text)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .children(self.content),
+                )
+                .handle(state.scroll.clone())
+                .down_only(),
             )
             .when(!self.actions.is_empty(), |el| {
                 el.child(
@@ -320,14 +353,20 @@ impl RenderOnce for Layer {
                         .flex_wrap()
                         .justify_end()
                         .gap(theme.space.s)
-                        .px(theme.space.xl)
+                        .px(if sheet { theme.space.l } else { theme.space.xl })
                         .py(theme.space.l)
                         .border_t(theme.hairline)
                         .border_color(c.border)
                         .children(self.actions),
                 )
             })
-            .when(ringed, |el| el.child(ring(&theme, theme.radius_card)));
+            .when(ringed, |el| {
+                el.child(if sheet {
+                    inner_ring(&theme, theme.radius_card)
+                } else {
+                    ring(&theme, theme.radius_card)
+                })
+            });
         if self.in_place {
             return card.into_any_element();
         }
@@ -338,6 +377,9 @@ impl RenderOnce for Layer {
                     .w(window_size.width)
                     .h(window_size.height)
                     .occlude()
+                    .when_some(beside, |el, dropped| {
+                        el.on_drop(move |paths, window, cx| dropped(paths, window, cx))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()

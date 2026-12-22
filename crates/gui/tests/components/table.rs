@@ -56,7 +56,7 @@ fn columns(count: usize) -> Vec<Column> {
 
 fn stage(rows: usize, columns_: usize, asked: &Rc<Count<usize>>) -> Stage<Page> {
     let asked = asked.clone();
-    Setup::new(512.0, 368.0).mount(move |_, cx| {
+    Setup::new(524.0, 380.0).mount(move |_, cx| {
         let rows = Rc::new(Numbers { count: rows, asked });
         let names = ["Rows".into(), "Columns".into()];
         let table = cx.new(|cx| {

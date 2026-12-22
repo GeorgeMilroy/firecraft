@@ -14,9 +14,9 @@ use gpui::{
 };
 
 use super::button::Button;
-use super::popup::{self, Opener, list_height, typeahead};
+use super::popup::{self, Opener, room, typeahead};
 use super::{Use, is_plain, step};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::{OUTSIDE, Theme};
@@ -408,6 +408,7 @@ impl Menu {
             .when_some(reason.clone(), |el, reason| el.described(reason))
             .when(current && deepest, |el| el.aria_active_descendant())
             .relative()
+            .flex_none()
             .flex()
             .items_center()
             .gap(theme.space.s)
@@ -509,14 +510,15 @@ impl Menu {
         Some(
             popup::panel(theme)
                 .occlude()
-                .w(px(theme.widths.menu))
+                .min_w(px(theme.widths.menu))
+                .max_w(px(theme.widths.switcher))
                 .child(
                     div()
                         .id(("level", depth))
                         .flex()
                         .flex_col()
                         .p(theme.space.xs)
-                        .max_h(list_height(theme, window))
+                        .max_h(room(theme, window))
                         .overflow_y_scroll()
                         .track_scroll(&level.scroll)
                         .children(rows),

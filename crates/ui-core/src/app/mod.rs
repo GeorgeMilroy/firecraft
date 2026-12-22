@@ -11,6 +11,7 @@ pub mod connections;
 pub mod diagnostics;
 pub mod emulators;
 pub mod following;
+pub mod front;
 pub mod google;
 pub mod home;
 pub mod importing;

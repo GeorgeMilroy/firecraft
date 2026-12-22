@@ -1,0 +1,237 @@
+//! Home: what it lists, how it is searched, and what can be done with a connection and an
+//! account.
+
+use firecraft_engine::connections::view::Tag;
+use firecraft_gui::app::AppView;
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::PlatformKind;
+use firecraft_testkit::gui::Stage;
+
+use crate::pictures::furnished;
+use crate::rig::network::Answer;
+use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
+
+/// The names of the connections listed, in their order.
+fn listed(stage: &mut Stage<AppView>) -> Vec<String> {
+    stage
+        .tree()
+        .all("Button")
+        .filter_map(|node| node.name.split_once(", project "))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// Whether anything on the screen says `text`, in part.
+fn says(stage: &mut Stage<AppView>, text: &str) -> bool {
+    stage
+        .tree()
+        .nodes
+        .iter()
+        .any(|node| node.name.contains(text))
+}
+
+fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
+    rig.click(stage, "Button", &format!("Actions for {name}"));
+    rig.click(stage, "MenuItem", offer);
+}
+
+#[test]
+fn a_new_device_says_how_to_begin() {
+    let rig = Rig::open();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert!(stage.tree().find("Heading", "No projects yet").is_some());
+    assert!(stage.tree().find("Button", "Add project").is_some());
+}
+
+#[test]
+fn saved_data_that_opens_slowly_is_said_to_open() {
+    let saved = Saved::new();
+    saved.gate.hold();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert!(!says(&mut stage, "Opening your saved data"));
+    stage.advance(std::time::Duration::from_secs(2));
+    assert!(says(&mut stage, "Opening your saved data"));
+    assert!(stage.node("Button", "Add project").disabled);
+    saved.gate.release();
+    rig.settle(&mut stage);
+    assert!(stage.tree().find("Heading", "No projects yet").is_some());
+}
+
+#[test]
+fn saved_data_that_does_not_open_can_be_tried_again() {
+    let saved = Saved::new();
+    *saved.open_fails.lock().unwrap() = Some(Error::new(
+        Category::Internal,
+        error_code!("store.unreadable"),
+    ));
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert!(says(&mut stage, "store.unreadable"));
+    assert!(says(&mut stage, "Your projects cannot be listed"));
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(!says(&mut stage, "store.unreadable"));
+    assert!(says(&mut stage, "No projects yet"));
+}
+
+#[test]
+fn the_web_without_a_store_says_that_nothing_is_kept() {
+    let rig = Rig::over(PlatformKind::Web, None);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert!(says(&mut stage, "keeps nothing in this browser"));
+}
+
+#[test]
+fn a_long_list_is_searched_by_name_project_and_tag() {
+    let rig = Rig::open();
+    for at in 0..12 {
+        rig.add_key(&format!("Project {at}"), Tag::Development, PROJECT);
+    }
+    rig.add_key("The live one", Tag::Production, OTHER_PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert_eq!(listed(&mut stage).len(), 13);
+    stage.click_on("SearchInput", "Search projects");
+    stage.enter(OTHER_PROJECT);
+    assert_eq!(listed(&mut stage), ["The live one"]);
+    stage.press("secondary-a");
+    stage.enter("nothing like it");
+    assert_eq!(listed(&mut stage), Vec::<String>::new());
+    assert!(says(&mut stage, "No project matches"));
+}
+
+#[test]
+fn arrows_move_between_the_rows_and_with_alt_move_the_row() {
+    let rig = Rig::open();
+    for name in ["One", "Two", "Three"] {
+        rig.add_key(name, Tag::Development, PROJECT);
+    }
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let first = listed(&mut stage);
+    while !stage
+        .tree()
+        .focused()
+        .is_some_and(|node| node.name.contains(", project "))
+    {
+        stage.press("tab");
+    }
+    stage.press("down");
+    let focused = stage.tree().focused().cloned().unwrap();
+    assert!(focused.name.starts_with(&first[1]), "{focused}");
+    rig.press(&mut stage, "alt-up");
+    let moved = listed(&mut stage);
+    assert_eq!(moved, [&*first[1], &*first[0], &*first[2]]);
+    let focused = stage.tree().focused().cloned().unwrap();
+    assert!(
+        focused.name.starts_with(&first[1]),
+        "{focused} lost the focus"
+    );
+}
+
+#[test]
+fn a_connection_is_renamed_duplicated_grouped_and_removed() {
+    let rig = Rig::open();
+    rig.add_key("Shop", Tag::Development, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+
+    offer(&rig, &mut stage, "Shop", "Settings");
+    stage.press("secondary-a");
+    stage.enter("Store");
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(listed(&mut stage), ["Store"]);
+    assert!(stage.tree().all("Dialog").next().is_none());
+
+    offer(&rig, &mut stage, "Store", "Move to group…");
+    stage.enter("Mine");
+    rig.press(&mut stage, "enter");
+    assert!(stage.tree().find("Heading", "Mine").is_some());
+
+    offer(&rig, &mut stage, "Store", "Remove");
+    assert!(says(&mut stage, "This cannot be undone."));
+    // Nothing is removed until it is confirmed.
+    stage.press("escape");
+    assert_eq!(rig.connections().len(), 1);
+    offer(&rig, &mut stage, "Store", "Duplicate");
+    assert_eq!(listed(&mut stage).len(), 2);
+    // Both have the name; either goes.
+    let menu = stage.tree().starting("Button", "Actions for Store");
+    stage.click(&menu);
+    rig.click(&mut stage, "MenuItem", "Remove");
+    rig.click(&mut stage, "Button", "Remove connection");
+    assert_eq!(rig.connections().len(), 1);
+}
+
+#[test]
+fn a_change_that_weakens_a_protection_is_asked_about() {
+    let rig = Rig::open();
+    rig.add_token("Shop");
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    offer(&rig, &mut stage, "Shop", "Settings");
+    let read_only = stage.tree().starting("CheckBox", "Read-only");
+    stage.click(&read_only);
+    rig.click(&mut stage, "Button", "Save");
+    assert!(
+        rig.connections()[0].read_only,
+        "it was changed without asking"
+    );
+    assert!(stage.tree().all("Dialog").next().is_some());
+    stage.press("escape");
+    rig.settle(&mut stage);
+    assert!(rig.connections()[0].read_only);
+}
+
+#[test]
+fn an_account_lists_its_projects_and_one_is_added() {
+    let rig = Rig::open();
+    rig.sign_in();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    rig.click(&mut stage, "Button", "Show projects");
+    let project = stage.tree().starting("Button", "Demo project");
+    stage.click(&project);
+    rig.settle(&mut stage);
+    // The tag is the user's to choose (CON-003).
+    assert!(stage.tree().all("Dialog").next().is_some());
+    rig.click(&mut stage, "RadioButton", "Development");
+    rig.confirm(&mut stage);
+    let connections = rig.connections();
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0].project_id, PROJECT);
+    // Its overview opens.
+    assert_eq!(stage.tree().all("Tab").count(), 1);
+}
+
+#[test]
+fn an_account_that_may_not_list_its_projects_says_so() {
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.refuses_to_list();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.click(&mut stage, "Button", "Show projects");
+    assert!(says(&mut stage, "Google refused to list the projects"));
+    assert!(says(&mut stage, "firebase.projects.list"));
+}
+
+#[test]
+fn signing_out_is_confirmed_and_says_when_google_did_not_confirm() {
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.refuses_to_revoke();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.click(&mut stage, "Button", "Sign out");
+    assert_eq!(rig.accounts().len(), 1);
+    rig.confirm(&mut stage);
+    assert!(rig.accounts().is_empty());
+    assert!(says(&mut stage, ADDRESS));
+    assert!(says(&mut stage, "Google did not confirm"));
+}
+
+#[test]
+fn a_credential_that_stopped_working_is_said_on_its_row() {
+    let rig = furnished();
+    rig.network.answer(Answer::RefuseTokens);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    offer(&rig, &mut stage, "Shop, live", "Test connection");
+    rig.click(&mut stage, "Button", "Home");
+    let row = stage.tree().starting("Button", "Shop, live, ");
+    assert!(row.name.contains("Needs attention"), "{row}");
+}

@@ -186,6 +186,20 @@ impl Tree {
         first
     }
 
+    /// The first node of `role` whose name starts with `start`: for a name that goes on with
+    /// what a test does not repeat.
+    ///
+    /// # Panics
+    /// There is none.
+    #[must_use]
+    pub fn starting(&self, role: &str, start: &str) -> Node {
+        self.nodes
+            .iter()
+            .find(|node| node.role == role && node.name.starts_with(start))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {role} starts with {start:?}"))
+    }
+
     /// The node with the keyboard focus, or the one it reports as current.
     #[must_use]
     pub fn focused(&self) -> Option<&Node> {

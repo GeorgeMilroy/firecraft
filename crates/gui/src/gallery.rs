@@ -20,10 +20,11 @@ use crate::components::toast::{Toast, Toasts};
 use crate::components::toggle::{On, Toggle};
 use crate::components::tooltip::{self, Tip};
 use crate::components::{Look, Use};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::text::{Type, Typeset as _};
 use crate::theme::Theme;
+use firecraft_ui_core::app::layout::LayoutClass;
 
 /// The pages of the gallery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -832,7 +833,7 @@ impl Gallery {
                 .border_color(c.border);
             specimen(theme, name, swatch)
         });
-        let icons = Icon::ALL.iter().map(|icon| {
+        let icons = Icon::ALL.iter().chain(&Icon::MORE).map(|icon| {
             div()
                 .flex()
                 .items_center()
@@ -979,7 +980,7 @@ impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let c = theme.colors;
-        let narrow = f32::from(window.viewport_size().width) < theme.widths.compact_below;
+        let narrow = theme.layout(window.viewport_size().width) == LayoutClass::Compact;
         let side = if narrow {
             theme.space.l
         } else {

@@ -1,0 +1,1172 @@
+//! The dialogs of the application: at most one at a time, the one the state asks for.
+//!
+//! The state says which dialog is open and what is under way in it; the view keeps what is typed
+//! until it is sent.
+
+use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::accounts::TAGS;
+use firecraft_ui_core::app::front::editing::{
+    COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
+    colour_place, groups, hosts, takes_quota,
+};
+use firecraft_ui_core::app::front::overview::SwitchStep;
+use firecraft_ui_core::app::google::address;
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::view::Load;
+use firecraft_ui_core::app::{connections, importing::environment_of};
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, div};
+
+use super::AppView;
+use super::adding::{Inputs, replace_body};
+use super::home::guarded;
+use super::parts::{banner, environment_tag, facts, failure, id_of, line, loading, say};
+use crate::components::Use;
+use crate::components::button::{Button, Kind as Look};
+use crate::components::choice::{Choice, Item};
+use crate::components::dialog::{self, Dialog, Dismissed};
+use crate::components::field::{self, TextField};
+use crate::components::select::{self, Select};
+use crate::components::tag::Tone;
+use crate::components::toggle::Toggle;
+use crate::icons::Icon;
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// Which dialog is open, and for what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// Adding a connection, or giving one its credential.
+    Add,
+    /// The new credential is of another principal than the one the connection uses.
+    Replace(String),
+    Remove(String),
+    SignOut(String),
+    AddFrom(String, Option<String>),
+    Switch(String),
+    Credential(String),
+    Settings(String),
+    /// The change of the settings that must be confirmed.
+    Weaken(String),
+    Group(String),
+}
+
+/// What is typed and chosen in the open dialog.
+pub(super) enum Fields {
+    None,
+    Adding(Box<Inputs>),
+    Project {
+        typed: Entity<TextField>,
+        tag: Option<usize>,
+    },
+    Group {
+        typed: Entity<TextField>,
+        /// The groups there are to choose from; the choice after them is a new one.
+        others: Vec<String>,
+        chosen: usize,
+        error: Option<String>,
+    },
+    Settings(Box<Settings>),
+}
+
+pub(super) struct Settings {
+    form: Form,
+    name: Entity<TextField>,
+    colour: Entity<Select>,
+    database: Entity<TextField>,
+    quota_project: Entity<TextField>,
+    concurrency: Entity<TextField>,
+}
+
+/// The open dialog.
+pub(super) struct Shown {
+    pub(super) kind: Kind,
+    pub(super) dialog: Entity<Dialog>,
+    /// Has the focus first where the other button destroys something.
+    pub(super) cancel: FocusHandle,
+    pub(super) fields: Fields,
+    _events: Vec<Subscription>,
+}
+
+impl AppView {
+    /// The dialog the state asks for.
+    fn wanted(&self) -> Option<Kind> {
+        let front = &self.front;
+        if let Some(adding) = &front.adding {
+            return Some(
+                adding
+                    .confirms()
+                    .map_or(Kind::Add, |(view, _)| Kind::Replace(view.name.clone())),
+            );
+        }
+        if let Some(target) = &front.home.removing.target {
+            return Some(Kind::Remove(target.id.clone()));
+        }
+        if let Some(target) = &front.accounts.sign_out.target {
+            return Some(Kind::SignOut(target.id.clone()));
+        }
+        if let Some((account, project)) = &front.accounts.adding.target {
+            let project = project
+                .as_ref()
+                .map(|project| project.project_id.details.clone());
+            return Some(Kind::AddFrom(account.id.clone(), project));
+        }
+        if let Some(switch) = &front.overview.switch {
+            return Some(Kind::Switch(switch.name.clone()));
+        }
+        let editing = &front.editing;
+        if let Some((target, _)) = &editing.credential.target {
+            return Some(Kind::Credential(target.id.clone()));
+        }
+        if let Some(target) = &editing.settings.target {
+            return Some(if editing.settings.asks.is_some() {
+                Kind::Weaken(target.id.clone())
+            } else {
+                Kind::Settings(target.id.clone())
+            });
+        }
+        editing.arranging.naming.as_ref().map(|naming| {
+            Kind::Group(match naming {
+                Naming::Into(view) => view.id.clone(),
+                Naming::Rename(group) => group.clone(),
+            })
+        })
+    }
+
+    /// Opens and closes the dialog as the state asks.
+    pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.wanted();
+        let shown = self.dialog.as_ref().map(|shown| shown.kind.clone());
+        if wanted != shown {
+            // The old one gives the focus back first, so that the new one finds what opened it.
+            let old = self.dialog.take().map(|old| {
+                old.dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+                old.fields
+            });
+            if let Some(kind) = wanted {
+                self.open_dialog(kind, old, window, cx);
+            }
+        }
+        self.sync_settings(cx);
+        self.sync_adding(window, cx);
+    }
+
+    fn open_dialog(
+        &mut self,
+        kind: Kind,
+        old: Option<Fields>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, text, tone) = self.dialog_words(&kind);
+        let dialog = cx.new(|cx| Dialog::open(title, text, window, cx).tone(tone));
+        let mut events =
+            vec![
+                cx.subscribe_in(&dialog, window, |this, _, _: &Dismissed, window, cx| {
+                    this.cancel_dialog(window, cx)
+                }),
+            ];
+        let cancel = cx.focus_handle().tab_stop(true);
+        let mut first = Some(cancel.clone());
+        let fields = match (&kind, old) {
+            (Kind::Add | Kind::Replace(_), Some(Fields::Adding(kept))) => Fields::Adding(kept),
+            (Kind::Add, _) => self
+                .add_inputs(window, cx)
+                .map_or(Fields::None, |inputs| Fields::Adding(Box::new(inputs))),
+            (Kind::Settings(_) | Kind::Weaken(_), Some(Fields::Settings(kept))) => {
+                Fields::Settings(kept)
+            }
+            (Kind::AddFrom(_, project), _) => {
+                let typed = cx.new(|cx| TextField::new(tr!("Project ID"), window, cx).mono());
+                first = project
+                    .is_none()
+                    .then(|| gpui::Focusable::focus_handle(typed.read(cx), cx));
+                events.push(cx.observe(&typed, |_, _, cx| cx.notify()));
+                Fields::Project { typed, tag: None }
+            }
+            (Kind::Group(_), _) => {
+                let fields = self.group_fields(window, cx);
+                if let Fields::Group { typed, others, .. } = &fields {
+                    events.push(self.submits(typed, window, cx));
+                    first = others
+                        .is_empty()
+                        .then(|| gpui::Focusable::focus_handle(typed.read(cx), cx));
+                }
+                fields
+            }
+            (Kind::Settings(_), _) => match self.front.editing.settings.target.clone() {
+                Some(view) => {
+                    let (settings, more) = self.settings_fields(&view, window, cx);
+                    first = Some(gpui::Focusable::focus_handle(settings.name.read(cx), cx));
+                    events.extend(more);
+                    Fields::Settings(Box::new(settings))
+                }
+                None => Fields::None,
+            },
+            _ => Fields::None,
+        };
+        let adds = kind == Kind::Add;
+        self.dialog = Some(Shown {
+            kind,
+            dialog,
+            cancel,
+            fields,
+            _events: events,
+        });
+        if adds {
+            first = self.first_focus(cx);
+        }
+        if let Some(first) = first {
+            window.focus(&first, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter in `field` does what the dialog's main button does.
+    fn submits(
+        &self,
+        field: &Entity<TextField>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            field,
+            window,
+            |this, _, event: &field::Event, window, cx| {
+                if *event == field::Event::Submitted {
+                    this.confirm_dialog(window, cx);
+                }
+            },
+        )
+    }
+
+    /// The title, what is said under it, and the tone.
+    fn dialog_words(&self, kind: &Kind) -> (String, String, Tone) {
+        let front = &self.front;
+        let plain = |title| (title, String::new(), Tone::Neutral);
+        match kind {
+            Kind::Add => plain(
+                front
+                    .adding
+                    .as_ref()
+                    .map(|adding| adding.title().to_owned())
+                    .unwrap_or_default(),
+            ),
+            Kind::Replace(name) => (
+                tr!("Replace the credential of {name}?", name = name.as_str()),
+                String::new(),
+                Tone::Warning,
+            ),
+            Kind::Remove(_) => {
+                let name = front
+                    .home
+                    .removing
+                    .target
+                    .as_ref()
+                    .map_or("", |target| target.name.as_str());
+                (
+                    tr!("Remove {name}?", name = name),
+                    tr!(
+                        "This removes the connection {name} from this device, with its settings.",
+                        name = name
+                    ),
+                    Tone::Danger,
+                )
+            }
+            Kind::SignOut(_) => (
+                tr!(
+                    "Sign out {address}?",
+                    address = front
+                        .accounts
+                        .sign_out
+                        .target
+                        .as_ref()
+                        .map(address)
+                        .unwrap_or_default()
+                ),
+                String::new(),
+                Tone::Danger,
+            ),
+            Kind::AddFrom(..) => match &front.accounts.adding.target {
+                Some((_, Some(project))) => (
+                    tr!("Add {project}", project = project.project_id.shown.as_str()),
+                    project
+                        .display_name
+                        .as_ref()
+                        .map(|name| name.shown.clone())
+                        .unwrap_or_default(),
+                    Tone::Neutral,
+                ),
+                Some((account, None)) => (
+                    tr!("Add a project of {address}", address = address(account)),
+                    tr!(
+                        "A project {address} can reach, which the listing did not show. \
+                         FireCraft tests it before it is saved.",
+                        address = address(account)
+                    ),
+                    Tone::Neutral,
+                ),
+                None => plain(String::new()),
+            },
+            Kind::Switch(name) => plain(tr!("Use this account for {name}?", name = name.as_str())),
+            Kind::Credential(_) => match &front.editing.credential.target {
+                Some((target, CredentialRemoval::Token)) => (
+                    tr!("Remove the token of {name}?", name = target.name.as_str()),
+                    tr!(
+                        "The pasted token is discarded, and every connection that holds it is \
+                         removed from this device with its settings:"
+                    ),
+                    Tone::Danger,
+                ),
+                Some((target, _)) => (
+                    tr!("Remove the key of {name}?", name = target.name.as_str()),
+                    tr!(
+                        "The service account key {principal} is destroyed on this device, and \
+                         every connection that uses it is removed with its settings:",
+                        principal = connections::principal(target)
+                    ),
+                    Tone::Danger,
+                ),
+                None => plain(String::new()),
+            },
+            Kind::Settings(_) => plain(tr!(
+                "Settings of {name}",
+                name = self.edited().map_or("", |view| view.name.as_str())
+            )),
+            Kind::Weaken(_) => (
+                tr!(
+                    "Change how {name} is protected?",
+                    name = self.edited().map_or("", |view| view.name.as_str())
+                ),
+                tr!(
+                    "Saving changes what warns you of this project, or what refuses changes to it:"
+                ),
+                Tone::Warning,
+            ),
+            Kind::Group(_) => match &front.editing.arranging.naming {
+                Some(Naming::Into(view)) => (
+                    tr!("Move {name} to a group", name = view.name.as_str()),
+                    tr!("Groups are one level deep, and a connection is in one group at most."),
+                    Tone::Neutral,
+                ),
+                Some(Naming::Rename(group)) => (
+                    tr!("Rename the group {group}", group = group.as_str()),
+                    tr!("Its connections stay in it, in their order."),
+                    Tone::Neutral,
+                ),
+                None => plain(String::new()),
+            },
+        }
+    }
+
+    const fn edited(&self) -> Option<&ConnectionView> {
+        self.front.editing.settings.target.as_ref()
+    }
+
+    pub(super) fn cancel_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &self.dialog else {
+            return;
+        };
+        let front = &mut self.front;
+        match &shown.kind {
+            Kind::Add => front.cancel_adding(),
+            Kind::Replace(_) => front.with_adding(|adding, _| adding.keep_credential()),
+            Kind::Remove(_) => front.home.cancel_remove(),
+            Kind::SignOut(_) => front.accounts.cancel_sign_out(),
+            Kind::AddFrom(..) => front.accounts.cancel_add(),
+            Kind::Switch(_) => front.overview.cancel_switch(),
+            Kind::Credential(_) => front.editing.credential.cancel(),
+            Kind::Settings(_) => front.editing.settings.close(),
+            Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
+            Kind::Group(_) => front.editing.arranging.naming = None,
+        }
+        self.settle(window, cx);
+    }
+
+    /// Does what the main button of the dialog says.
+    fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.dialog, Some(shown) if shown.kind == Kind::Add) {
+            self.confirm_adding(window, cx);
+            return;
+        }
+        let Some(shown) = &mut self.dialog else {
+            return;
+        };
+        let front = &mut self.front;
+        let engine = front.engine.clone();
+        match (&shown.kind, &mut shown.fields) {
+            (Kind::Replace(_), _) => front.with_adding(|adding, front| adding.replace(front)),
+            (Kind::Remove(_), _) => front.home.remove(&engine),
+            (Kind::SignOut(_), _) => front.accounts.sign_out(&engine),
+            (Kind::AddFrom(..), Fields::Project { typed, tag }) => {
+                if let Some(tag) = tag.and_then(|tag| TAGS.get(tag)) {
+                    let typed = typed.read(cx).value().to_owned();
+                    front.accounts.add(&engine, &typed, *tag);
+                }
+            }
+            (Kind::Switch(_), _) => front.overview.confirm_switch(&engine),
+            (Kind::Credential(_), _) => front.editing.credential.remove(&engine),
+            (Kind::Settings(_), Fields::Settings(settings)) => {
+                let form = settings.filled(cx);
+                front.editing.settings.save(&engine, &form);
+            }
+            (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
+            (
+                Kind::Group(_),
+                Fields::Group {
+                    typed,
+                    others,
+                    chosen,
+                    error,
+                },
+            ) => {
+                let name = others
+                    .get(*chosen)
+                    .cloned()
+                    .unwrap_or_else(|| typed.read(cx).value().trim().to_owned());
+                if name.is_empty() {
+                    let missing = tr!("Give the group a name.");
+                    *error = Some(missing.clone());
+                    typed.update(cx, |typed, cx| {
+                        typed.set_error(Some(missing.into()), cx);
+                        typed.focus(window, cx);
+                    });
+                } else {
+                    front
+                        .editing
+                        .arranging
+                        .name(&engine, front.connections.listed(), &name);
+                }
+            }
+            _ => {}
+        }
+        self.settle(window, cx);
+    }
+
+    /// The open dialog as it is drawn.
+    pub(super) fn dialog_layer(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown = self.dialog.as_ref()?;
+        if shown.kind == Kind::Add {
+            let content = self.adding_body(theme, window, cx).into_any_element();
+            let actions = self.adding_actions(&shown.cancel, cx);
+            return Some(
+                dialog::layer(&shown.dialog, Some(content), actions)
+                    .width(theme.widths.reading)
+                    .on_files(cx.listener(
+                        |this: &mut Self, paths: &gpui::ExternalPaths, window, cx| {
+                            this.take_drop(paths, window, cx);
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let (content, confirm) = self.dialog_body(shown, theme, cx);
+        let actions = vec![
+            Button::new("cancel", tr!("Cancel"))
+                .focus(shown.cancel.clone())
+                .on_click(cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)))
+                .into_any_element(),
+            confirm
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_dialog(window, cx)))
+                .into_any_element(),
+        ];
+        Some(
+            dialog::layer(&shown.dialog, Some(content.into_any_element()), actions)
+                .into_any_element(),
+        )
+    }
+
+    /// What stands between the title and the buttons, and the main button.
+    fn dialog_body(&self, shown: &Shown, theme: &Theme, cx: &mut Context<Self>) -> (Div, Button) {
+        let c = theme.colors;
+        let front = &self.front;
+        let body = || {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme.space.m)
+        };
+        let text = |text: &str| say(text, Type::Small, c.text, theme);
+        let danger = |label: String| Button::new("confirm", label).kind(Look::Danger);
+        let main = |label: String| Button::new("confirm", label).kind(Look::Primary);
+        match &shown.kind {
+            // Drawn by `adding`.
+            Kind::Add => (body(), main(String::new())),
+            Kind::Replace(_) => {
+                let stacked = self.class == LayoutClass::Compact;
+                let asked = front.adding.as_ref().and_then(|adding| adding.confirms());
+                (
+                    asked.map_or_else(body, |(view, check)| {
+                        replace_body(view, check, stacked, body(), theme)
+                    }),
+                    danger(tr!("Replace the credential")),
+                )
+            }
+            Kind::Remove(_) => {
+                let removing = &front.home.removing;
+                let ready = matches!(removing.statement, Some(Load::Ready(_)));
+                let content = body()
+                    .children(removing.target.as_ref().map(|target| named(target, theme)))
+                    .map(|el| match &removing.statement {
+                        None | Some(Load::Loading) => el.child(loading(
+                            "statement",
+                            &tr!("Reading what removing it would do"),
+                            theme,
+                        )),
+                        Some(Load::Failed(report)) => {
+                            el.child(failure("statement", report, Vec::new(), theme))
+                        }
+                        Some(Load::Ready(removal)) => el
+                            .child(text(&removal.sentence()))
+                            .child(text(&tr!("This cannot be undone."))),
+                    });
+                let wait = (!ready).then(|| tr!("Wait until it says what is removed."));
+                (
+                    content,
+                    guarded(
+                        danger(tr!("Remove connection")).icon(Icon::Trash),
+                        wait.as_deref(),
+                    ),
+                )
+            }
+            Kind::SignOut(_) => self.sign_out_body(theme, body(), danger(tr!("Sign out"))),
+            Kind::AddFrom(..) => self.add_from_body(shown, theme, body(), cx),
+            Kind::Switch(name) => {
+                let step = front.overview.switch.as_ref().map(|switch| &switch.step);
+                let content = match step {
+                    Some(SwitchStep::Confirm { principal, account }) => body()
+                        .child(text(&tr!(
+                            "{name} was confirmed for the account {principal}, and the Google \
+                             Cloud CLI is now signed in to {account}.",
+                            name = name.as_str(),
+                            principal = principal.shown.as_str(),
+                            account = account.shown.as_str()
+                        )))
+                        .child(facts(
+                            &[
+                                (
+                                    tr!("Connection's account"),
+                                    principal.details.clone(),
+                                    Type::MonoSmall,
+                                ),
+                                (
+                                    tr!("Google Cloud CLI signed in to"),
+                                    account.details.clone(),
+                                    Type::MonoSmall,
+                                ),
+                            ],
+                            true,
+                            theme,
+                        ))
+                        .child(text(&tr!(
+                            "Using this account makes {account} the connection's account: \
+                             FireCraft then uses its tokens, with what that account is allowed to \
+                             reach, and no longer uses a token of {principal}. Nothing else of \
+                             the connection changes, and FireCraft keeps no credential of either \
+                             account.",
+                            principal = principal.shown.as_str(),
+                            account = account.shown.as_str()
+                        ))),
+                    Some(SwitchStep::Saving(_)) => {
+                        body().child(loading("switching", &tr!("Switching the account"), theme))
+                    }
+                    _ => body().child(loading("reading", &tr!("Reading both accounts"), theme)),
+                };
+                let wait = (!matches!(step, Some(SwitchStep::Confirm { .. })))
+                    .then(|| tr!("Wait until both accounts are read."));
+                (
+                    content,
+                    guarded(main(tr!("Use this account")), wait.as_deref()),
+                )
+            }
+            Kind::Credential(_) => {
+                let flow = &front.editing.credential;
+                let removal = flow
+                    .target
+                    .as_ref()
+                    .map_or(CredentialRemoval::Key, |(_, removal)| *removal);
+                let ready = matches!(flow.users, Some(Load::Ready(_)));
+                let content = body().map(|el| match &flow.users {
+                    None | Some(Load::Loading) => el.child(loading(
+                        "statement",
+                        &tr!("Reading what removing it would do"),
+                        theme,
+                    )),
+                    Some(Load::Failed(report)) => {
+                        el.child(failure("statement", report, Vec::new(), theme))
+                    }
+                    Some(Load::Ready(users)) => el
+                        .children(users.iter().map(|user| match user {
+                            User::Listed(view) => named(view, theme).into_any_element(),
+                            User::Unlisted(id) => {
+                                say(id, Type::MonoSmall, c.text_secondary, theme).into_any_element()
+                            }
+                        }))
+                        .child(text(&tr!(
+                            one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
+                            other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
+                            count = users.len(),
+                        ))),
+                });
+                let wait = (!ready).then(|| tr!("Wait until it says what is removed."));
+                (
+                    content,
+                    guarded(danger(removal.action()).icon(Icon::Trash), wait.as_deref()),
+                )
+            }
+            Kind::Settings(_) => {
+                let saving = front.editing.settings.is_saving();
+                let save = main(tr!("Save")).usable(if saving { Use::Busy } else { Use::Ready });
+                (self.settings_body(shown, theme, body(), cx), save)
+            }
+            Kind::Weaken(_) => {
+                let flow = &front.editing.settings;
+                let back = tr!("You can change this back in the connection's settings.");
+                let others = flow.saved_with_it();
+                let note = if others.is_empty() {
+                    back
+                } else {
+                    tr!(
+                        "{back} Saved with it: {settings}.",
+                        back = back,
+                        settings = others.join(", ")
+                    )
+                };
+                let changes = flow.asks.iter().flat_map(|asks| &asks.changes);
+                (
+                    body()
+                        .children(changes.map(|change| say(change, Type::Button, c.text, theme)))
+                        .children(self.edited().map(|view| named(view, theme)))
+                        .child(text(&note)),
+                    main(tr!("Save settings")),
+                )
+            }
+            Kind::Group(_) => self.group_body(shown, body(), cx),
+        }
+    }
+
+    fn sign_out_body(&self, theme: &Theme, body: Div, confirm: Button) -> (Div, Button) {
+        let sign_out = &self.front.accounts.sign_out;
+        let text = |text: &str| say(text, Type::Small, theme.colors.text, theme);
+        let who = sign_out.target.as_ref().map(address).unwrap_or_default();
+        let statement = match &sign_out.statement {
+            Some(Load::Ready(statement)) => statement,
+            other => {
+                let body = match other {
+                    Some(Load::Failed(report)) => {
+                        body.child(failure("statement", report, Vec::new(), theme))
+                    }
+                    _ => body.child(loading(
+                        "statement",
+                        &tr!("Reading what signing out would do"),
+                        theme,
+                    )),
+                };
+                return (
+                    body,
+                    confirm.disabled(tr!("Wait until it says what signing out does.")),
+                );
+            }
+        };
+        let names: Vec<&str> = sign_out
+            .target
+            .iter()
+            .flat_map(|target| &target.connections)
+            .filter_map(|id| self.front.connections.get(id))
+            .map(|view| view.name.as_str())
+            .collect();
+        let google = if statement.revokes {
+            tr!(
+                "FireCraft asks Google to end its access for {address} first. That \
+                 ends every sign-in of this account with any client of the same \
+                 Google Cloud project, on any device.",
+                address = who.as_str()
+            )
+        } else {
+            tr!(
+                "Google has already ended the access of {address}, so nothing is \
+                 sent to Google.",
+                address = who.as_str()
+            )
+        };
+        let others = (statement.others > 0).then(|| {
+            tr!(
+                one: "FireCraft holds {count} other sign-in of this account, with \
+                      another client: it ends too if its client belongs to the same \
+                      Google Cloud project.",
+                other: "FireCraft holds {count} other sign-ins of this account, with \
+                        other clients: each ends too if its client belongs to the \
+                        same Google Cloud project.",
+                count = statement.others,
+            )
+        });
+        let removed = if statement.connections == 0 {
+            tr!("No connection uses this account.")
+        } else {
+            tr!(
+                one: "{count} connection is removed with it: {names}.",
+                other: "{count} connections are removed with it: {names}.",
+                count = statement.connections,
+                names = names.join(", "),
+            )
+        };
+        (
+            body.child(text(&google))
+                .children(others.map(|others| text(&others)))
+                .child(text(&removed))
+                .child(text(&tr!(
+                    "Its sign-in is destroyed on this device whatever Google answers. This \
+                     cannot be undone."
+                ))),
+            confirm,
+        )
+    }
+
+    fn add_from_body(
+        &self,
+        shown: &Shown,
+        theme: &Theme,
+        body: Div,
+        cx: &mut Context<Self>,
+    ) -> (Div, Button) {
+        let c = theme.colors;
+        let adding = &self.front.accounts.adding;
+        let add = Button::new("confirm", tr!("Add and open")).kind(Look::Primary);
+        let (Some((account, project)), Fields::Project { typed, tag }) =
+            (&adding.target, &shown.fields)
+        else {
+            return (body, add);
+        };
+        let running = adding.is_running();
+        let content = body
+            .children(
+                adding
+                    .problem
+                    .as_ref()
+                    .map(|problem| failure("problem", problem, Vec::new(), theme)),
+            )
+            .map(|el| match project {
+                Some(project) => el
+                    .child(say(
+                        &project.project_id.details,
+                        Type::Mono,
+                        c.text_secondary,
+                        theme,
+                    ))
+                    .child(say(
+                        &tr!(
+                            "It becomes a connection that uses {address}'s sign-in.",
+                            address = address(account)
+                        ),
+                        Type::Small,
+                        c.text,
+                        theme,
+                    )),
+                None => el.child(typed.clone()),
+            })
+            .child(self.tag_choice(&TAGS, *tag, theme, cx))
+            .when(running, |el| {
+                el.child(loading("adding", &tr!("Adding the project"), theme))
+            });
+        let missing = if project.is_none() && typed.read(cx).is_blank() {
+            Some(tr!("Enter the project ID first."))
+        } else if tag.is_none() {
+            Some(tr!("Choose an environment tag first."))
+        } else {
+            None
+        };
+        let add = if running {
+            add.usable(Use::Busy)
+        } else {
+            guarded(add, missing.as_deref())
+        };
+        (content, add)
+    }
+
+    /// The environment tags to choose from. None is chosen for the user (SEC-051).
+    fn tag_choice(
+        &self,
+        tags: &[Environment],
+        chosen: Option<usize>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        labelled(
+            &tr!("Environment"),
+            Choice::radios(
+                "environment-choice",
+                tr!("Environment"),
+                tags.iter()
+                    .enumerate()
+                    .map(|(at, tag)| {
+                        let environment = environment_of(*tag);
+                        Item::new(at.to_string(), environment.name()).icon(environment.icon())
+                    })
+                    .collect(),
+                chosen,
+            )
+            .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
+                match this.dialog.as_mut().map(|shown| &mut shown.fields) {
+                    Some(Fields::Project { tag, .. }) => *tag = Some(at),
+                    Some(Fields::Settings(settings)) => settings.form.tag = at,
+                    _ => {}
+                }
+                cx.notify();
+            })),
+            theme,
+        )
+    }
+
+    fn group_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> Fields {
+        let naming = self.front.editing.arranging.naming.as_ref();
+        let (label, text, others) = match naming {
+            Some(Naming::Into(view)) => (
+                tr!("Name of the new group"),
+                String::new(),
+                groups(self.front.connections.listed())
+                    .into_iter()
+                    .filter(|group| view.group.as_ref() != Some(group))
+                    .collect(),
+            ),
+            Some(Naming::Rename(group)) => (tr!("Name of the group"), group.clone(), Vec::new()),
+            None => Default::default(),
+        };
+        Fields::Group {
+            typed: cx.new(|cx| TextField::new(label, window, cx).text(text)),
+            chosen: others.len(),
+            others,
+            error: None,
+        }
+    }
+
+    fn group_body(&self, shown: &Shown, body: Div, cx: &mut Context<Self>) -> (Div, Button) {
+        let renames = matches!(self.front.editing.arranging.naming, Some(Naming::Rename(_)));
+        let confirm = Button::new("confirm", if renames { tr!("Rename") } else { tr!("Move") })
+            .kind(Look::Primary);
+        let Fields::Group {
+            typed,
+            others,
+            chosen,
+            ..
+        } = &shown.fields
+        else {
+            return (body, confirm);
+        };
+        let choice = (!others.is_empty()).then(|| {
+            let items = others
+                .iter()
+                .enumerate()
+                .map(|(at, group)| Item::new(at.to_string(), group.clone()).icon(Icon::Folder))
+                .chain([Item::new("new", tr!("A new group")).icon(Icon::Plus)])
+                .collect();
+            Choice::radios("group-choice", tr!("Group"), items, Some(*chosen)).on_choose(
+                cx.processor(|this: &mut Self, at: usize, _, cx| {
+                    if let Some(Fields::Group { chosen, .. }) =
+                        this.dialog.as_mut().map(|shown| &mut shown.fields)
+                    {
+                        *chosen = at;
+                    }
+                    cx.notify();
+                }),
+            )
+        });
+        let new = *chosen >= others.len();
+        (
+            body.children(choice)
+                .when(new, |el| el.child(typed.clone())),
+            confirm,
+        )
+    }
+
+    fn settings_fields(
+        &self,
+        view: &ConnectionView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Settings, Vec<Subscription>) {
+        let form = Form::of(view);
+        let mut field = |label: String, text: &str, hint: String| {
+            let text = text.to_owned();
+            cx.new(|cx| TextField::new(label, window, cx).text(text).hint(hint))
+        };
+        let name = field(Field::Name.label(), &form.name, String::new());
+        let database = field(
+            Field::Database.label(),
+            &form.database,
+            tr!("The Firestore database opened first."),
+        );
+        let quota_project = field(tr!("Quota project ID"), &form.quota_project, String::new());
+        let concurrency = field(
+            Field::Concurrency.label(),
+            &form.concurrency,
+            tr!("How many requests it sends at once: 1 to 64."),
+        );
+        let options = std::iter::once(0)
+            .chain(COLOURS)
+            .map(|colour| select::Choice::new(colour_name(colour)))
+            .collect();
+        let chosen = colour_place(form.colour).map_or(0, |place| place.saturating_add(1));
+        let colour = cx.new(|cx| Select::new(Field::Colour.label(), options, Some(chosen), cx));
+        let mut events = vec![
+            cx.subscribe(&colour, |this, _, event: &select::Chosen, cx| {
+                if let Some(Fields::Settings(settings)) =
+                    this.dialog.as_mut().map(|shown| &mut shown.fields)
+                {
+                    settings.form.colour = event
+                        .0
+                        .checked_sub(1)
+                        .and_then(|place| COLOURS.get(place).copied())
+                        .unwrap_or_default();
+                    cx.notify();
+                }
+            }),
+        ];
+        for field in [&name, &database, &quota_project, &concurrency] {
+            events.push(self.submits(field, window, cx));
+        }
+        (
+            Settings {
+                form,
+                name,
+                colour,
+                database,
+                quota_project,
+                concurrency,
+            },
+            events,
+        )
+    }
+
+    /// Puts what was refused, and whether the form can be changed now, on its fields.
+    fn sync_settings(&self, cx: &mut Context<Self>) {
+        let Some(Fields::Settings(settings)) = self.dialog.as_ref().map(|shown| &shown.fields)
+        else {
+            return;
+        };
+        let flow = &self.front.editing.settings;
+        for (field, shown) in [
+            (Field::Name, &settings.name),
+            (Field::Database, &settings.database),
+            (Field::Quota, &settings.quota_project),
+            (Field::Concurrency, &settings.concurrency),
+        ] {
+            let error = flow
+                .refusal
+                .as_ref()
+                .and_then(|refusal| refusal.on(field))
+                .map(Into::into);
+            let usable = if flow.is_saving() {
+                Use::Disabled(tr!("Wait until the settings are saved.").into())
+            } else {
+                Use::Ready
+            };
+            shown.update(cx, |shown, cx| {
+                shown.set_error(error, cx);
+                shown.set_usable(usable, cx);
+            });
+        }
+    }
+
+    fn settings_body(
+        &self,
+        shown: &Shown,
+        theme: &Theme,
+        body: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = theme.colors;
+        let (Some(view), Fields::Settings(settings)) = (self.edited(), &shown.fields) else {
+            return body;
+        };
+        let form = &settings.form;
+        let note = |text: &str| say(text, Type::Small, c.text_secondary, theme);
+        let stacked = self.class == LayoutClass::Compact;
+        let refusal = self.front.editing.settings.refusal.as_ref().map(|refusal| {
+            banner(
+                "refusal",
+                Status::Danger,
+                &refusal.sentence,
+                Vec::new(),
+                theme,
+            )
+        });
+        let emulator = view.method == MethodName::Emulator;
+        let tag = form.tag(view);
+        let warned = if tag == view.environment {
+            None
+        } else if tag == Environment::Production {
+            Some(tr!(
+                "Saving marks it Production: its tag and colour warn wherever its data is shown."
+            ))
+        } else if view.environment == Environment::Production {
+            Some(tr!(
+                "Saving takes away the Production tag: its data is no longer shown with that \
+                 warning."
+            ))
+        } else {
+            None
+        };
+        let unlocked = (view.read_only && !form.read_only).then(|| {
+            tr!(
+                "Saving turns read-only off: FireCraft then sends the changes you make to this \
+                 project."
+            )
+        });
+        body.children(refusal)
+            .child(settings.name.clone())
+            .map(|el| {
+                if emulator {
+                    el.child(environment_tag(environment_of(tag)))
+                        .child(note(&tr!("An emulator connection is always Local.")))
+                } else {
+                    el.child(self.tag_choice(&REAL_TAGS, Some(form.tag), theme, cx))
+                }
+            })
+            .children(warned.map(|warned| note(&warned)))
+            .child(
+                Toggle::checkbox(
+                    "read-only",
+                    tr!("Read-only: refuse every change to this project's data"),
+                    form.read_only,
+                )
+                .on_change(cx.processor(|this: &mut Self, on: bool, _, cx| {
+                    this.edit(|form| form.read_only = on, cx);
+                })),
+            )
+            .children(unlocked.map(|unlocked| note(&unlocked)))
+            .child(settings.colour.clone())
+            .child(settings.database.clone())
+            .when(takes_quota(view), |el| {
+                el.child(self.quota_choice(view, form.quota, theme, cx))
+                    .child(note(&tr!(
+                        "Requests made with a user's credentials name a project that Google counts \
+                         them against."
+                    )))
+                    .when(form.quota == Quota::Another, |el| {
+                        el.child(settings.quota_project.clone())
+                    })
+            })
+            .child(settings.concurrency.clone())
+            .child(line(theme))
+            .child(facts(
+                &[
+                    (tr!("Project"), view.project_id.clone(), Type::MonoSmall),
+                    (tr!("Hosts"), hosts(view), Type::MonoSmall),
+                ],
+                stacked,
+                theme,
+            ))
+            .child(note(&tr!(
+                "The project and the hosts are fixed when a connection is created, so that its \
+                 requests never go anywhere else. To reach another project, add a connection for \
+                 it."
+            )))
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut Form), cx: &mut Context<Self>) {
+        if let Some(Fields::Settings(settings)) =
+            self.dialog.as_mut().map(|shown| &mut shown.fields)
+        {
+            change(&mut settings.form);
+            cx.notify();
+        }
+    }
+
+    fn quota_choice(
+        &self,
+        view: &ConnectionView,
+        chosen: Quota,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut quotas = vec![
+            (
+                Quota::Own,
+                tr!(
+                    "This connection's project ({project})",
+                    project = view.project_id.as_str()
+                ),
+            ),
+            (Quota::Another, tr!("Another project")),
+        ];
+        if view.method == MethodName::GoogleSignIn {
+            quotas.push((Quota::Nothing, tr!("None: send no quota project")));
+        }
+        let at = quotas.iter().position(|(quota, _)| *quota == chosen);
+        let kinds: Vec<Quota> = quotas.iter().map(|(quota, _)| *quota).collect();
+        let items = quotas
+            .into_iter()
+            .enumerate()
+            .map(|(at, (_, label))| Item::new(at.to_string(), label))
+            .collect();
+        labelled(
+            &Field::Quota.label(),
+            Choice::radios("quota-choice", Field::Quota.label(), items, at).on_choose(
+                cx.processor(move |this: &mut Self, at: usize, _, cx| {
+                    if let Some(quota) = kinds.get(at) {
+                        this.edit(|form| form.quota = *quota, cx);
+                    }
+                }),
+            ),
+            theme,
+        )
+    }
+}
+
+impl Settings {
+    /// The form with what is typed in the fields.
+    fn filled(&self, cx: &gpui::App) -> Form {
+        let text = |field: &Entity<TextField>| field.read(cx).value().to_owned();
+        Form {
+            name: text(&self.name),
+            database: text(&self.database),
+            quota_project: text(&self.quota_project),
+            concurrency: text(&self.concurrency),
+            ..self.form.clone()
+        }
+    }
+}
+
+/// `control` under its name, which it says itself too.
+pub(super) fn labelled(name: &str, control: impl IntoElement, theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme.space.s)
+        .child(super::parts::words(
+            name,
+            Type::Button,
+            theme.colors.text,
+            theme,
+        ))
+        .child(control)
+}
+
+/// A connection by its name, project and tag.
+fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors;
+    div()
+        .id(id_of("named", &view.id))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(theme.space.s)
+        .child(say(&view.name, Type::Button, c.text, theme))
+        .child(say(
+            &view.project_id,
+            Type::MonoSmall,
+            c.text_secondary,
+            theme,
+        ))
+        .child(environment_tag(connections::environment(view)))
+}

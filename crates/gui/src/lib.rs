@@ -1,9 +1,10 @@
 //! The GPUI interface of FireCraft (ADR-0019): the theme, the embedded fonts and icons, the
 //! components and the gallery that shows them.
 //!
-//! An app calls [`install`] once, then draws every window inside [`keys::root`]. All words a
+//! An app calls [`install`] once, then opens a window over an [`app::AppView`]. All words a
 //! component shows come from its caller, already in the user's language (UX-140).
 
+pub mod app;
 pub mod clipboard;
 pub mod components;
 pub mod gallery;

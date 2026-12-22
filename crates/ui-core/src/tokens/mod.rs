@@ -183,6 +183,40 @@ pub mod shape {
     pub const BACKDROP_ALPHA: u8 = 140;
 }
 
+/// Sizes of the parts that `firecraft-gui` draws itself, in points.
+pub mod part {
+    /// The widest a tooltip runs before its text wraps.
+    pub const TOOLTIP: f32 = 280.0;
+    /// The widest a toast grows.
+    pub const TOAST: f32 = 360.0;
+    /// The tallest a list that opens over the view grows before it scrolls.
+    pub const LIST_HEIGHT: f32 = 320.0;
+    /// The narrowest and the widest a tab is drawn.
+    pub const TAB: [f32; 2] = [96.0, 220.0];
+    /// The width of the grip at a table column's edge.
+    pub const GRIP: f32 = 8.0;
+    /// The thickness of a scroll bar's thumb, and the shortest it gets. The bar itself is as
+    /// wide as a pointer target (UX-126).
+    pub const SCROLL_THUMB: [f32; 2] = [6.0, 28.0];
+    /// The switch's track.
+    pub const SWITCH: [f32; 2] = [36.0, 20.0];
+    /// The box of a checkbox or a radio button.
+    pub const MARK: f32 = 18.0;
+    /// The dot in a radio button, and the dot of a tag.
+    pub const DOT: [f32; 2] = [8.0, 6.0];
+    /// The height of a tag.
+    pub const TAG: f32 = 24.0;
+    /// The tile that carries a project's mark, and the brand mark in the top bar.
+    pub const TILE: f32 = 40.0;
+    pub const BRAND: f32 = 32.0;
+    /// The widest the workspace's lists grow, such as Home's.
+    pub const LIST_COLUMN: f32 = 960.0;
+    /// The share of black in a quiet control being pressed, whose ink may be the danger color.
+    pub const QUIET_PRESS_MIX: f32 = 0.06;
+    /// The opacity of the wash behind selected text.
+    pub const WASH: f32 = 0.35;
+}
+
 /// The numbers of the connection colours `connection-1` to `connection-8` (CON-112), as the
 /// engine stores them.
 pub const CONNECTION_COLOURS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];

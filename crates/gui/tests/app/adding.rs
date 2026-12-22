@@ -1,0 +1,948 @@
+//! Adding a connection with every method, giving one its next credential, and what each step says
+//! when something goes wrong.
+
+use firecraft_engine::connections::view::{MethodName, Tag};
+use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Pointer;
+use firecraft_ports::PlatformKind;
+use firecraft_ports::fakes::FakeFileSource;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+
+use crate::pictures::everywhere;
+use crate::rig::browser::Browsing;
+use crate::rig::key::{key_file, key_file_in};
+use crate::rig::network::Answer;
+use crate::rig::{ACCOUNT, ADDRESS, CLIENT_ID, GCLOUD, OTHER_PROJECT, PROJECT, Rig, Saved};
+use crate::rig::{client_file, window};
+use crate::shell::{WIDTHS, is_sound, is_walked};
+
+const TOKEN: &str = "synthetic-pasted-token";
+const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
+const ADD: &str = "Add and test";
+
+/// A window tall enough to show every step whole, so that a click finds what it wants.
+fn tall() -> Setup {
+    window(1_280.0, 3_000.0)
+}
+
+/// Whether anything on the screen says `text`.
+fn says(stage: &mut Stage<AppView>, text: &str) -> bool {
+    stage.tree().nodes.iter().any(|node| {
+        [&node.name, &node.value, &node.description]
+            .iter()
+            .any(|said| said.contains(text))
+    })
+}
+
+#[track_caller]
+fn assert_says(stage: &mut Stage<AppView>, text: &str) {
+    if !says(stage, text) {
+        let all: Vec<String> = stage
+            .tree()
+            .nodes
+            .iter()
+            .map(|node| node.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect();
+        panic!("nothing says {text:?} in {all:#?}");
+    }
+}
+
+/// Everything the accessibility tree holds, as text.
+fn everything(stage: &mut Stage<AppView>) -> String {
+    format!("{:?}", stage.tree().nodes)
+}
+
+fn has(stage: &mut Stage<AppView>, button: &str) -> bool {
+    stage.tree().find("Button", button).is_some()
+}
+
+fn enabled(stage: &mut Stage<AppView>, button: &str) -> bool {
+    !stage.node("Button", button).disabled
+}
+
+fn press(rig: &Rig, stage: &mut Stage<AppView>, button: &str) {
+    rig.click(stage, "Button", button);
+}
+
+/// Pastes `text` into the field `label`, of whatever kind it is.
+fn paste(rig: &Rig, stage: &mut Stage<AppView>, label: &str, text: &str) {
+    let tree = stage.tree();
+    let field = tree
+        .nodes
+        .iter()
+        .find(|node| node.name == label && node.role.ends_with("Input"))
+        .unwrap_or_else(|| panic!("no field {label}"));
+    stage.click(field);
+    stage.press("secondary-a");
+    stage.set_clipboard(text);
+    stage.press("secondary-v");
+    rig.settle(stage);
+}
+
+fn choose(rig: &Rig, stage: &mut Stage<AppView>, radio: &str) {
+    rig.click(stage, "RadioButton", radio);
+}
+
+fn open(rig: &Rig, setup: Setup, method: &str) -> Stage<AppView> {
+    let mut stage = rig.mount(setup);
+    press(rig, &mut stage, "Add project");
+    if !method.is_empty() {
+        press(rig, &mut stage, method);
+    }
+    stage
+}
+
+fn pick(rig: &Rig, stage: &mut Stage<AppView>, button: &str, name: &str, text: &str) {
+    rig.picker
+        .choose_files(vec![FakeFileSource::new(name, text.as_bytes().to_vec())]);
+    press(rig, stage, button);
+}
+
+fn with_key(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = open(rig, setup, "Use a service account key");
+    let key = key_file(ACCOUNT, 1);
+    pick(rig, &mut stage, "Choose a key file", "my-key.json", &key);
+    stage
+}
+
+fn with_token(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = open(rig, setup, "Use a pasted access token");
+    paste(rig, &mut stage, "Access token", TOKEN);
+    stage
+}
+
+/// The dialog is gone and the overview of `name` is shown.
+#[track_caller]
+fn assert_opened(stage: &mut Stage<AppView>, name: &str) {
+    let tree = stage.tree();
+    assert!(tree.all("Dialog").next().is_none(), "the dialog is open");
+    assert!(tree.find("Heading", name).is_some(), "{name} is not open");
+}
+
+#[track_caller]
+fn assert_closed(stage: &mut Stage<AppView>) {
+    assert!(stage.tree().all("Dialog").next().is_none());
+}
+
+#[test]
+fn the_choice_says_what_each_method_needs_and_what_a_browser_cannot_do() {
+    covers!(UI: "CON-001", "CON-107", "CON-124");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "");
+    for method in [
+        "Use a service account key",
+        "Sign in with a Google account",
+        "Use the Google Cloud CLI sign-in",
+        "Use a pasted access token",
+        "Connect to the emulators",
+    ] {
+        assert!(has(&mut stage, method), "{method}");
+    }
+    assert_says(&mut stage, "your Security Rules do not apply");
+
+    let web = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    let mut stage = open(&web, tall(), "");
+    assert!(has(&mut stage, "Use a service account key"));
+    assert!(!has(&mut stage, "Sign in with a Google account"));
+    assert!(!has(&mut stage, "Use the Google Cloud CLI sign-in"));
+    assert_says(&mut stage, "arrives in the web version in a later release");
+    assert_says(&mut stage, "Not available here:");
+}
+
+#[test]
+fn a_key_that_is_chosen_is_checked_added_tested_and_opened() {
+    covers!(UI: "CON-010", "CON-002", "CON-003", "SEC-006", "UX-361");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    assert_says(&mut stage, "long-lived and powerful");
+    let key = key_file(ACCOUNT, 1);
+    pick(&rig, &mut stage, "Choose a key file", "my-key.json", &key);
+    assert_says(&mut stage, "The key was accepted.");
+    assert_says(&mut stage, ACCOUNT);
+    assert!(rig.connections().is_empty(), "nothing is saved yet");
+    assert!(
+        rig.network.sent().is_empty(),
+        "checking a key sends nothing"
+    );
+    assert!(
+        !enabled(&mut stage, ADD),
+        "no environment is chosen for the user"
+    );
+    choose(&rig, &mut stage, "Production");
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Connection saved: demo-project.");
+    assert_says(&mut stage, "FireCraft no longer needs the file my-key.json");
+    assert_says(&mut stage, "Reachable");
+    assert!(!has(&mut stage, "Cancel"), "only Done is left");
+    assert_eq!(stage.tree().focused().unwrap().name, "Done");
+    let saved = rig.connections();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].environment, Tag::Production);
+    rig.press(&mut stage, "enter");
+    assert_opened(&mut stage, "demo-project");
+}
+
+#[test]
+fn a_pasted_key_is_in_no_tree_and_its_field_is_a_new_one() {
+    covers!(UI: "CON-012", "SEC-033");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    assert!(!enabled(&mut stage, "Use the pasted key"));
+    let key = key_file(ACCOUNT, 1);
+    paste(&rig, &mut stage, "Key file text", &key);
+    let drawn = everything(&mut stage);
+    assert!(!drawn.contains("PRIVATE KEY") && !drawn.contains("private_key"));
+    // A masked field gives nothing to the clipboard.
+    stage.set_clipboard("other");
+    stage.press("secondary-a");
+    stage.press("secondary-c");
+    stage.press("secondary-x");
+    assert_eq!(stage.clipboard().as_deref(), Some("other"));
+
+    press(&rig, &mut stage, "Use the pasted key");
+    assert_says(&mut stage, "The key was accepted.");
+    assert!(stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+    stage.set_clipboard(&key);
+    assert_says(&mut stage, "still in the clipboard");
+    press(&rig, &mut stage, "Clear the clipboard");
+    assert_eq!(stage.clipboard().unwrap_or_default(), "");
+    assert_says(&mut stage, "The clipboard was emptied.");
+
+    press(&rig, &mut stage, "Use another key");
+    assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+    assert!(
+        !enabled(&mut stage, "Use the pasted key"),
+        "the field is empty"
+    );
+    stage.press("secondary-z");
+    assert!(
+        !enabled(&mut stage, "Use the pasted key"),
+        "and has no history"
+    );
+}
+
+#[test]
+fn a_refused_key_says_why_and_never_what_it_holds() {
+    covers!(UI: "CON-010", "SEC-128");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    for (text, reason) in [
+        ("{\"secret-text\": ", "it is not JSON"),
+        (
+            "{\"type\": \"secret-text\"}",
+            "is not “service_account”, so it is not a service account key",
+        ),
+    ] {
+        pick(&rig, &mut stage, "Choose a key file", "bad.json", text);
+        assert_says(&mut stage, "The file was not used:");
+        assert_says(&mut stage, reason);
+        assert!(!everything(&mut stage).contains("secret-text"));
+    }
+    paste(&rig, &mut stage, "Key file text", "secret-text");
+    press(&rig, &mut stage, "Use the pasted key");
+    assert_says(&mut stage, "The pasted text was not used:");
+    assert!(!everything(&mut stage).contains("secret-text"));
+    assert!(!enabled(&mut stage, "Use the pasted key"));
+    assert!(rig.connections().is_empty());
+
+    paste(&rig, &mut stage, "Key file text", &"x".repeat(1 << 20));
+    assert_says(&mut stage, "What you pasted was not taken");
+}
+
+#[test]
+fn a_dropped_key_begins_adding_and_other_files_do_not() {
+    covers!(UI: "UX-362", "SEC-061");
+    let rig = Rig::open();
+    let mut stage = rig.mount(tall());
+    let at = (640.0, 500.0);
+    let drop = |stage: &mut Stage<AppView>, paths: &[&str]| {
+        stage.drag_files(paths, at, true);
+        rig.settle(stage);
+    };
+    drop(
+        &mut stage,
+        &["/home/someone/a.json", "/home/someone/b.json"],
+    );
+    assert_says(&mut stage, "drop one file at a time");
+    drop(&mut stage, &["/home/someone/notes.txt"]);
+    assert_says(&mut stage, "notes.txt was not opened: only a JSON file");
+    assert_closed(&mut stage);
+    assert!(rig.picker.dropped_requests().is_empty());
+
+    let place = |path: &str, text: String| {
+        let name = path.rsplit('/').next().unwrap();
+        rig.picker
+            .place_dropped(path, FakeFileSource::new(name, text.into_bytes()));
+    };
+    place("/home/someone/key.json", key_file(ACCOUNT, 1));
+    drop(&mut stage, &["/home/someone/key.json"]);
+    assert_says(&mut stage, "The key was accepted.");
+    assert_says(&mut stage, "your Security Rules do not apply");
+
+    // On the open dialog, another key takes the place of the first.
+    place("/home/someone/next.json", key_file(OTHER_ACCOUNT, 2));
+    drop(&mut stage, &["/home/someone/next.json"]);
+    assert_says(&mut stage, OTHER_ACCOUNT);
+    drop(
+        &mut stage,
+        &["/home/someone/a.json", "/home/someone/b.json"],
+    );
+    assert_says(&mut stage, "Drop one key file at a time.");
+
+    // Where no key is asked for, it is not taken; another dialog ignores it.
+    stage.press("escape");
+    press(&rig, &mut stage, "Add project");
+    press(&rig, &mut stage, "Use a pasted access token");
+    drop(&mut stage, &["/home/someone/key.json"]);
+    assert_says(&mut stage, "The dropped file was not used");
+}
+
+#[test]
+fn an_oauth_client_file_given_as_a_key_begins_a_sign_in() {
+    covers!(UI: "CON-129");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    pick(
+        &rig,
+        &mut stage,
+        "Choose a key file",
+        "client.json",
+        &client_file(),
+    );
+    assert_says(&mut stage, "The client ID, in full:");
+    assert_says(&mut stage, CLIENT_ID);
+    assert_says(&mut stage, "From the file client.json.");
+    assert!(!everything(&mut stage).contains("synthetic-client-secret"));
+}
+
+#[test]
+fn a_token_is_added_and_an_unknown_project_can_be_corrected() {
+    covers!(UI: "CON-026", "CON-029", "CON-102", "SEC-051");
+    let rig = Rig::open();
+    let mut stage = with_token(&rig, tall());
+    assert!(!everything(&mut stage).contains(TOKEN));
+    paste(&rig, &mut stage, "Project ID", "nobody-knows");
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Google does not know the project nobody-knows");
+    assert!(rig.connections().is_empty());
+    assert!(!has(&mut stage, "Done"));
+    paste(&rig, &mut stage, "Project ID", PROJECT);
+    press(&rig, &mut stage, "Try again");
+    assert_says(&mut stage, "Connection saved: demo-project.");
+    assert_says(&mut stage, "kept in memory only and never saved");
+    assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+    press(&rig, &mut stage, "Done");
+    assert_opened(&mut stage, "demo-project");
+    assert_eq!(rig.connections()[0].method, MethodName::PastedToken);
+}
+
+#[test]
+fn a_test_that_is_cancelled_saves_nothing() {
+    covers!(UI: "CON-002");
+    let rig = Rig::open();
+    let mut stage = with_key(&rig, tall());
+    choose(&rig, &mut stage, "Staging");
+    rig.network.gate.hold();
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Testing the connection to each service");
+    press(&rig, &mut stage, "Cancel the test");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "The test was cancelled. Nothing was saved.");
+    assert!(rig.connections().is_empty());
+    // The key is still held, so that it can be tried again.
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Connection saved:");
+}
+
+#[test]
+fn a_refused_service_says_what_is_missing_and_what_to_do() {
+    covers!(UI: "CON-002", "CON-103");
+    let rig = Rig::open();
+    rig.network.answer(Answer::Refused);
+    let mut stage = with_key(&rig, tall());
+    choose(&rig, &mut stage, "Staging");
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Google refused it: the permission");
+    assert_says(&mut stage, &format!("Principal: {ACCOUNT}"));
+    let details = stage.tree().starting("Button", "Details");
+    stage.click(&details);
+    assert_says(&mut stage, "Permission: ");
+}
+
+#[test]
+fn a_device_that_is_offline_says_that_nothing_answered() {
+    let rig = Rig::open();
+    rig.network.answer(Answer::Unreachable);
+    let mut stage = with_key(&rig, tall());
+    choose(&rig, &mut stage, "Staging");
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "network");
+}
+
+#[test]
+fn escape_closes_and_forgets_and_gives_the_focus_back() {
+    covers!(UI: "UX-120", "CON-012");
+    let rig = Rig::open();
+    let mut stage = rig.mount(tall());
+    stage.walk(true);
+    while stage.tree().focused().map(|node| node.name.clone()) != Some("Add project".to_owned()) {
+        stage.press("tab");
+    }
+    rig.press(&mut stage, "enter");
+    press(&rig, &mut stage, "Use a service account key");
+    paste(&rig, &mut stage, "Key file text", &key_file(ACCOUNT, 1));
+    press(&rig, &mut stage, "Use the pasted key");
+    rig.press(&mut stage, "escape");
+    assert_closed(&mut stage);
+    assert!(stage.read(|view| view.front().adding.is_none()));
+    assert_eq!(stage.tree().focused().unwrap().name, "Add project");
+    assert!(rig.connections().is_empty());
+}
+
+#[test]
+fn while_nothing_can_be_saved_no_way_to_add_is_offered() {
+    covers!(UI: "CON-001", "LOC-016");
+    let rig = Rig::over(PlatformKind::Desktop, None);
+    let mut stage = rig.mount(tall());
+    assert!(!enabled(&mut stage, "Add project"));
+    stage.drag_files(&["/home/someone/key.json"], (640.0, 500.0), true);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "key.json was not opened:");
+    assert_closed(&mut stage);
+}
+
+/// Opens the entry `offer` of the menu of the connection `name`.
+fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
+    press(rig, stage, &format!("Actions for {name}"));
+    let entry = stage.tree().starting("MenuItem", offer);
+    stage.click(&entry);
+    rig.settle(stage);
+}
+
+const REPLACE: &str = "Replace credential";
+const ANOTHER: &str = "Add another project";
+
+#[test]
+fn another_project_is_added_with_the_credential_of_a_connection() {
+    covers!(UI: "CON-014");
+    let rig = Rig::open();
+    let _ = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(tall());
+    offer(&rig, &mut stage, "Shop", ANOTHER);
+    assert_says(&mut stage, "Another project with the credential of Shop");
+    assert!(!enabled(&mut stage, ADD));
+    stage.enter(OTHER_PROJECT);
+    rig.settle(&mut stage);
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, ADD);
+    press(&rig, &mut stage, "Done");
+    assert_opened(&mut stage, OTHER_PROJECT);
+    assert_eq!(rig.connections().len(), 2);
+}
+
+#[test]
+fn a_key_of_another_account_replaces_only_after_a_question() {
+    covers!(UI: "CON-101", "CON-012");
+    let rig = Rig::open();
+    let id = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(tall());
+    offer(&rig, &mut stage, "Shop", REPLACE);
+    assert_says(&mut stage, "New credential for Shop");
+    let next = key_file(OTHER_ACCOUNT, 7);
+    pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
+    assert_says(&mut stage, "Replace the credential of Shop?");
+    assert_says(&mut stage, OTHER_ACCOUNT);
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+    press(&rig, &mut stage, "Cancel");
+    assert_says(&mut stage, "The credential was not replaced.");
+    assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+
+    pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
+    press(&rig, &mut stage, "Replace the credential");
+    assert_says(&mut stage, "Shop uses the new credential.");
+    assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+    press(&rig, &mut stage, "Done");
+    assert_opened(&mut stage, "Shop");
+    let saved = rig.connections().remove(0);
+    assert_eq!(saved.id, id);
+    assert_eq!(saved.principal.unwrap().shown, OTHER_ACCOUNT);
+}
+
+#[test]
+fn a_key_of_the_same_account_replaces_without_a_question() {
+    covers!(UI: "CON-101");
+    let rig = Rig::open();
+    let _ = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(tall());
+    offer(&rig, &mut stage, "Shop", REPLACE);
+    let next = key_file(ACCOUNT, 9);
+    pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
+    assert_says(&mut stage, "Shop uses the new credential.");
+    assert_says(&mut stage, "FireCraft no longer needs the file next.json");
+}
+
+/// The Google sign-in up to the choice of the services, with the client typed.
+fn to_services(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = open(rig, setup, "Sign in with a Google account");
+    paste(rig, &mut stage, "Client ID", CLIENT_ID);
+    paste(rig, &mut stage, "Client secret", "synthetic-client-secret");
+    press(rig, &mut stage, "Use this ID and secret");
+    paste(rig, &mut stage, "Name of the client", "My client");
+    press(rig, &mut stage, "Save the client");
+    stage
+}
+
+fn to_decision(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = to_services(rig, setup);
+    press(rig, &mut stage, "Continue in your browser");
+    stage
+}
+
+#[test]
+fn a_google_account_signs_in_and_is_kept() {
+    covers!(UI: "CON-105", "CON-132", "CON-133");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    assert_says(&mut stage, "FireCraft has no OAuth client of its own");
+    assert!(!enabled(&mut stage, "Use this ID and secret"));
+    pick(
+        &rig,
+        &mut stage,
+        "Choose the client file",
+        "client.json",
+        &client_file(),
+    );
+    assert_says(&mut stage, CLIENT_ID);
+    assert!(!enabled(&mut stage, "Save the client"));
+    stage.enter("My client");
+    rig.settle(&mut stage);
+    press(&rig, &mut stage, "Save the client");
+    assert_says(&mut stage, "Choose what the account lets FireCraft do.");
+    assert!(rig.browser.opened().is_empty(), "no page opens by itself");
+    let firestore = stage.tree().starting("CheckBox", "Cloud Firestore (");
+    stage.click(&firestore);
+    press(&rig, &mut stage, "Continue in your browser");
+    let asked = rig.browser.opened()[0].to_string();
+    assert!(asked.contains("datastore"), "{asked}");
+    assert_says(
+        &mut stage,
+        &format!("{ADDRESS} signed in with the client My client."),
+    );
+    assert!(
+        rig.accounts().is_empty(),
+        "nothing is kept before the answer"
+    );
+    press(&rig, &mut stage, "Keep this account");
+    assert_says(&mut stage, &format!("{ADDRESS} is kept."));
+    assert_eq!(rig.accounts().len(), 1);
+    press(&rig, &mut stage, "Done");
+    assert_closed(&mut stage);
+    assert_says(&mut stage, ADDRESS);
+}
+
+#[test]
+fn a_client_secret_is_never_drawn_and_what_holds_it_is_offered_to_be_cleared() {
+    covers!(UI: "CON-129", "CON-012");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+    paste(&rig, &mut stage, "Client secret", "synthetic-client-secret");
+    assert!(!everything(&mut stage).contains("synthetic-client-secret"));
+    let mut stage = to_services(&rig, tall());
+    assert_says(&mut stage, "it is still in the clipboard");
+    press(&rig, &mut stage, "Clear the clipboard");
+    assert_says(&mut stage, "The clipboard was emptied.");
+}
+
+#[test]
+fn a_file_that_is_no_client_says_why() {
+    covers!(UI: "CON-129", "SEC-128");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    let key = key_file(ACCOUNT, 1);
+    pick(&rig, &mut stage, "Choose the client file", "a.json", &key);
+    assert_says(
+        &mut stage,
+        "it is a service account key, not an OAuth client",
+    );
+    assert!(!everything(&mut stage).contains("PRIVATE KEY"));
+}
+
+#[test]
+fn declining_an_account_keeps_nothing() {
+    covers!(UI: "CON-132");
+    let rig = Rig::open();
+    let mut stage = to_decision(&rig, tall());
+    press(&rig, &mut stage, "Don't keep");
+    assert_says(&mut stage, "Nothing was kept.");
+    assert!(rig.accounts().is_empty());
+}
+
+#[test]
+fn each_end_of_the_browser_step_has_its_words_and_can_be_tried_again() {
+    covers!(UI: "UX-160", "CON-080");
+    for (browsing, words) in [
+        (Browsing::Refuses, "You did not allow access"),
+        (Browsing::NotOpened, "The browser could not be opened"),
+    ] {
+        let rig = Rig::open();
+        rig.browser.browse(browsing);
+        let mut stage = to_decision(&rig, tall());
+        assert_says(&mut stage, words);
+        assert!(rig.accounts().is_empty());
+        rig.browser.browse(Browsing::Answers);
+        press(&rig, &mut stage, "Sign in again");
+        press(&rig, &mut stage, "Continue in your browser");
+        assert!(has(&mut stage, "Keep this account"), "{browsing:?}");
+    }
+    let rig = Rig::open();
+    rig.browser.browse(Browsing::Silent);
+    let mut stage = to_decision(&rig, tall());
+    assert_says(&mut stage, "Waiting for your answer in the browser");
+    press(&rig, &mut stage, "Stop waiting");
+    assert_says(&mut stage, "The sign-in was cancelled.");
+    rig.settle(&mut stage);
+    assert_eq!(rig.browser.listeners_open(), 0);
+}
+
+#[test]
+fn a_saved_client_is_chosen_and_one_not_in_use_is_removed_after_a_question() {
+    covers!(UI: "CON-133");
+    let rig = Rig::open();
+    rig.save_client();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    assert_says(&mut stage, "Choose the OAuth client to sign in with.");
+    press(&rig, &mut stage, "Add another client");
+    press(&rig, &mut stage, "Back to the clients");
+    press(&rig, &mut stage, "Remove this client");
+    assert_says(&mut stage, "Its secret is destroyed.");
+    press(&rig, &mut stage, "Keep the client");
+    press(&rig, &mut stage, "Remove this client");
+    press(&rig, &mut stage, "Remove the client");
+    assert_says(&mut stage, "FireCraft has no OAuth client of its own");
+
+    let rig = Rig::open();
+    rig.sign_in();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    assert!(!enabled(&mut stage, "Remove this client"));
+    assert_says(&mut stage, &format!("is used by {ADDRESS}"));
+}
+
+#[test]
+fn an_account_that_ended_signs_in_again_from_home() {
+    covers!(UI: "CON-130");
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.answer(Answer::RefuseTokens);
+    rig.clock.advance(std::time::Duration::from_secs(7_200));
+    let mut stage = rig.mount(tall());
+    let row = stage.tree().starting("Button", ADDRESS);
+    stage.click(&row);
+    rig.settle(&mut stage);
+    rig.network.answer(Answer::Reachable);
+    press(&rig, &mut stage, "Sign in again");
+    assert_says(
+        &mut stage,
+        "is signed in again; its connections use the new grant.",
+    );
+    press(&rig, &mut stage, "Done");
+    assert_closed(&mut stage);
+}
+
+/// The Google Cloud CLI up to the account it names.
+fn to_account(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    rig.with_gcloud(true);
+    let mut stage = open(rig, setup, "Use the Google Cloud CLI sign-in");
+    press(rig, &mut stage, "Run this program");
+    stage
+}
+
+#[test]
+fn the_google_cloud_cli_runs_only_once_confirmed_and_its_account_is_kept_with_a_project() {
+    covers!(UI: "CON-020", "CON-024", "CON-125", "SEC-126");
+    let rig = Rig::open();
+    rig.with_gcloud(true);
+    let mut stage = open(&rig, tall(), "Use the Google Cloud CLI sign-in");
+    assert_says(&mut stage, GCLOUD);
+    assert!(
+        rig.process.runs().is_empty(),
+        "nothing runs before the answer"
+    );
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+    press(&rig, &mut stage, "Run this program");
+    assert!(!rig.process.runs().is_empty());
+    assert_says(&mut stage, ADDRESS);
+    assert!(!enabled(&mut stage, "Keep and test"));
+    press(&rig, &mut stage, "List the account's projects");
+    choose(&rig, &mut stage, PROJECT);
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, "Keep and test");
+    assert_says(&mut stage, "Connection saved: demo-project.");
+    press(&rig, &mut stage, "Done");
+    assert_opened(&mut stage, "demo-project");
+    assert_eq!(rig.connections()[0].method, MethodName::Gcloud);
+}
+
+#[test]
+fn an_unknown_project_goes_back_to_the_account_and_declining_keeps_nothing() {
+    covers!(UI: "CON-020");
+    let rig = Rig::open();
+    let mut stage = to_account(&rig, tall());
+    paste(&rig, &mut stage, "Project ID", "nobody-knows");
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, "Keep and test");
+    assert_says(&mut stage, "does not know the project nobody-knows");
+    press(&rig, &mut stage, "Decline");
+    assert_says(&mut stage, "Nothing was kept.");
+    assert!(rig.connections().is_empty());
+    press(&rig, &mut stage, "Start again");
+    assert!(has(&mut stage, "Run this program"));
+}
+
+#[test]
+fn a_google_cloud_cli_that_is_not_there_says_so_and_another_path_can_be_typed() {
+    covers!(UI: "CON-022", "CON-125");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use the Google Cloud CLI sign-in");
+    assert_says(&mut stage, "The Google Cloud CLI was not found");
+    assert!(!enabled(&mut stage, "Use this location"));
+    rig.with_gcloud(true);
+    paste(&rig, &mut stage, "Another location", GCLOUD);
+    rig.press(&mut stage, "enter");
+    assert!(has(&mut stage, "Run this program"));
+    assert!(rig.process.runs().is_empty());
+}
+
+/// Leaves only the Firestore emulator chosen.
+fn only_firestore(rig: &Rig, stage: &mut Stage<AppView>) {
+    for service in ["Authentication", "Realtime Database", "Cloud Storage"] {
+        rig.click(stage, "CheckBox", service);
+    }
+}
+
+#[test]
+fn an_emulator_is_added_as_local_whether_it_runs_or_not() {
+    covers!(UI: "CON-031", "CON-034", "CON-120", "SEC-051");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Connect to the emulators");
+    assert!(says(&mut stage, "Cloud Firestore address"));
+    only_firestore(&rig, &mut stage);
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Type the project ID: neither");
+    assert!(rig.connections().is_empty());
+    paste(&rig, &mut stage, "Project ID", PROJECT);
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "It is tagged Local.");
+    assert_says(&mut stage, "the emulator is not running");
+    press(&rig, &mut stage, "Done");
+    assert_opened(&mut stage, "demo-project");
+    assert_eq!(rig.connections()[0].environment, Tag::Local);
+}
+
+#[test]
+fn an_address_is_judged_as_it_is_typed_and_another_computer_is_warned_of() {
+    covers!(UI: "CON-035", "SEC-022");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Connect to the emulators");
+    only_firestore(&rig, &mut stage);
+    paste(&rig, &mut stage, "Project ID", PROJECT);
+    paste(
+        &rig,
+        &mut stage,
+        "Cloud Firestore address",
+        "not an address",
+    );
+    assert_says(&mut stage, "The address of Cloud Firestore cannot be used");
+    paste(&rig, &mut stage, "Cloud Firestore address", "10.0.0.5:8080");
+    assert_says(&mut stage, "Not encrypted: requests to");
+    rig.network.forget_sent();
+    press(&rig, &mut stage, ADD);
+    assert!(rig.connections().is_empty(), "the warning comes first");
+    press(&rig, &mut stage, "Back");
+    press(&rig, &mut stage, ADD);
+    press(&rig, &mut stage, "Add without encryption");
+    assert_eq!(rig.connections().len(), 1);
+}
+
+#[test]
+fn a_found_emulator_on_home_opens_the_method_prefilled() {
+    covers!(UI: "CON-123", "CON-030");
+    let rig = Rig::open();
+    rig.network.emulator_runs("127.0.0.1:8080", true);
+    let mut stage = open(&rig, tall(), "Connect to the emulators");
+    rig.press(&mut stage, "escape");
+    let add = stage.tree().starting("Button", "Add Cloud Firestore at");
+    stage.click(&add);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "The emulators run for the project");
+    press(&rig, &mut stage, ADD);
+    assert_says(
+        &mut stage,
+        "Connection saved: demo-project. It is tagged Local.",
+    );
+}
+
+#[test]
+fn drawing_a_step_sends_nothing() {
+    for (name, step) in STEPS {
+        let rig = Rig::open();
+        let mut stage = step(&rig, tall());
+        rig.network.forget_sent();
+        let runs = rig.process.runs().len();
+        for _ in 0..3 {
+            stage.change(|_, _, cx| cx.notify());
+            rig.settle(&mut stage);
+        }
+        assert_eq!(rig.network.sent(), Vec::<String>::new(), "{name}");
+        assert_eq!(rig.process.runs().len(), runs, "{name}");
+    }
+}
+
+type Step = fn(&Rig, Setup) -> Stage<AppView>;
+
+/// Every step, as a new rig reaches it.
+const STEPS: &[(&str, Step)] = &[
+    ("methods", |rig, setup| {
+        rig.with_gcloud(true);
+        open(rig, setup, "")
+    }),
+    ("key", |rig, setup| {
+        open(rig, setup, "Use a service account key")
+    }),
+    ("key-refused", |rig, setup| {
+        let mut stage = open(rig, setup, "Use a service account key");
+        pick(rig, &mut stage, "Choose a key file", "bad.json", "{");
+        stage
+    }),
+    ("key-details", |rig, setup| {
+        let mut stage = open(rig, setup, "Use a service account key");
+        paste(rig, &mut stage, "Key file text", &key_file(ACCOUNT, 1));
+        press(rig, &mut stage, "Use the pasted key");
+        choose(rig, &mut stage, "Production");
+        stage
+    }),
+    ("saved", |rig, setup| {
+        let mut stage = with_key(rig, setup);
+        choose(rig, &mut stage, "Production");
+        press(rig, &mut stage, ADD);
+        stage
+    }),
+    ("refused", |rig, setup| {
+        rig.network.answer(Answer::Refused);
+        let mut stage = with_key(rig, setup);
+        choose(rig, &mut stage, "Staging");
+        press(rig, &mut stage, ADD);
+        stage
+    }),
+    ("token", with_token),
+    ("project-unknown", |rig, setup| {
+        let mut stage = with_token(rig, setup);
+        paste(rig, &mut stage, "Project ID", "nobody-knows");
+        choose(rig, &mut stage, "Development");
+        press(rig, &mut stage, ADD);
+        stage
+    }),
+    ("replace", |rig, setup| {
+        let _ = rig.add_key("Shop", Tag::Staging, PROJECT);
+        let mut stage = rig.mount(setup);
+        offer(rig, &mut stage, "Shop", REPLACE);
+        let next = key_file_in(OTHER_ACCOUNT, 7, PROJECT);
+        pick(rig, &mut stage, "Choose a key file", "next.json", &next);
+        stage
+    }),
+    ("client", |rig, setup| {
+        open(rig, setup, "Sign in with a Google account")
+    }),
+    ("clients", |rig, setup| {
+        rig.sign_in();
+        open(rig, setup, "Sign in with a Google account")
+    }),
+    ("client-review", |rig, setup| {
+        let mut stage = open(rig, setup, "Sign in with a Google account");
+        pick(
+            rig,
+            &mut stage,
+            "Choose the client file",
+            "client.json",
+            &client_file(),
+        );
+        stage
+    }),
+    ("services", to_services),
+    ("waiting", |rig, setup| {
+        rig.browser.browse(Browsing::Silent);
+        to_decision(rig, setup)
+    }),
+    ("decision", to_decision),
+    ("location", |rig, setup| {
+        rig.with_gcloud(true);
+        open(rig, setup, "Use the Google Cloud CLI sign-in")
+    }),
+    ("account", |rig, setup| {
+        let mut stage = to_account(rig, setup);
+        press(rig, &mut stage, "List the account's projects");
+        stage
+    }),
+    ("emulators", |rig, setup| {
+        rig.network.emulator_runs("127.0.0.1:8080", true);
+        open(rig, setup, "Connect to the emulators")
+    }),
+    ("emulators-open", |rig, setup| {
+        let mut stage = open(rig, setup, "Connect to the emulators");
+        only_firestore(rig, &mut stage);
+        paste(rig, &mut stage, "Project ID", PROJECT);
+        paste(rig, &mut stage, "Cloud Firestore address", "10.0.0.5:8080");
+        press(rig, &mut stage, ADD);
+        stage
+    }),
+];
+
+/// Reaches each step in a tall window as wide as `setup`, then gives it the height of `setup`.
+fn each_step(setup: Setup, mut check: impl FnMut(&str, &mut Stage<AppView>)) {
+    for (name, step) in STEPS {
+        let rig = Rig::open();
+        let mut stage = step(
+            &rig,
+            Setup {
+                height: 3_000.0,
+                ..setup
+            },
+        );
+        stage.resize(setup.width, setup.height);
+        check(name, &mut stage);
+    }
+}
+
+#[test]
+fn every_step_speaks_and_every_target_is_large_enough() {
+    covers!(UI: "UX-044");
+    for pointer in [Pointer::Fine, Pointer::Coarse] {
+        for width in WIDTHS {
+            let setup = window(width, 900.0).pointer(pointer);
+            each_step(setup, |name, stage| is_sound(name, setup, stage));
+        }
+    }
+}
+
+#[test]
+fn the_keyboard_walks_every_step_round_and_back() {
+    covers!(UI: "UX-121");
+    for width in WIDTHS {
+        each_step(window(width, 900.0), |name, stage| {
+            is_walked(name, width, stage);
+        });
+    }
+}
+
+#[test]
+fn pictures() {
+    everywhere(|setup, at| {
+        each_step(setup, |name, stage| {
+            stage.matches(&format!("add-{name}-{at}"));
+        });
+    });
+}

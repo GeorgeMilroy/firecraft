@@ -59,10 +59,19 @@ pub enum Icon {
     Undo,
     User,
     X,
+    ArrowDown,
+    ArrowUp,
+    Braces,
+    EyeOff,
+    FileText,
+    ListTree,
+    Star,
+    Table,
 }
 
 impl Icon {
-    /// Every icon, in declaration order.
+    /// The icons both interfaces draw, in declaration order. With [`Self::MORE`] it is every
+    /// icon.
     pub const ALL: [Self; 48] = [
         Self::Bell,
         Self::Check,
@@ -112,6 +121,19 @@ impl Icon {
         Self::Undo,
         Self::User,
         Self::X,
+    ];
+
+    /// The icons only the interface of `firecraft-gui` draws, whose data views have no glyph
+    /// table of their own.
+    pub const MORE: [Self; 8] = [
+        Self::ArrowDown,
+        Self::ArrowUp,
+        Self::Braces,
+        Self::EyeOff,
+        Self::FileText,
+        Self::ListTree,
+        Self::Star,
+        Self::Table,
     ];
 
     /// The glyph of this icon in the Lucide font.
@@ -166,6 +188,14 @@ impl Icon {
             Self::Undo => '\u{e2a1}',
             Self::User => '\u{e19f}',
             Self::X => '\u{e1b2}',
+            Self::ArrowDown => '\u{e042}',
+            Self::ArrowUp => '\u{e04a}',
+            Self::Braces => '\u{e36a}',
+            Self::EyeOff => '\u{e0bb}',
+            Self::FileText => '\u{e0cc}',
+            Self::ListTree => '\u{e408}',
+            Self::Star => '\u{e176}',
+            Self::Table => '\u{e2f9}',
         }
     }
 }

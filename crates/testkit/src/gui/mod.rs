@@ -17,15 +17,17 @@
 mod render;
 pub mod tree;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use firecraft_gui::theme::{Density, Mode, Theme};
+use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
-    AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, HeadlessAppContext,
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
-    TestDispatcher, VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FileDropEvent,
+    HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render,
+    ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, Window, point, px,
+    size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use image::RgbaImage;
@@ -43,6 +45,9 @@ pub struct Setup {
     pub height: f32,
     pub mode: Mode,
     pub density: Density,
+    /// The interface scale (UX-068), and the pointer in use (UX-044).
+    pub zoom: f32,
+    pub pointer: Pointer,
     /// Whether the system asks for reduced motion (UX-125). On unless a test is about motion, so
     /// that a picture does not depend on the clock.
     pub still: bool,
@@ -59,6 +64,8 @@ impl Setup {
             height,
             mode: Mode::Dark,
             density: Density::Comfortable,
+            zoom: 1.0,
+            pointer: Pointer::Fine,
             still: true,
             scale: 1.0,
         }
@@ -72,6 +79,28 @@ impl Setup {
     #[must_use]
     pub fn density(self, density: Density) -> Self {
         Self { density, ..self }
+    }
+
+    /// At the interface scale `zoom`, 1 for 100%.
+    #[must_use]
+    pub fn zoom(self, zoom: f32) -> Self {
+        Self { zoom, ..self }
+    }
+
+    #[must_use]
+    pub fn pointer(self, pointer: Pointer) -> Self {
+        Self { pointer, ..self }
+    }
+
+    /// What the setup says of the appearance.
+    #[must_use]
+    pub fn appearance(self) -> Appearance {
+        Appearance {
+            density: self.density,
+            scale: self.zoom,
+            pointer: self.pointer,
+            ..Appearance::default()
+        }
     }
 
     #[must_use]
@@ -103,7 +132,7 @@ impl Setup {
         });
         headless.update(|cx| {
             firecraft_gui::install(cx).unwrap_or_else(|error| panic!("cannot install: {error}"));
-            cx.set_global(Theme::standard(self.mode, self.density));
+            cx.set_global(Theme::new(self.mode, &self.appearance()));
             cx.set_reduce_motion(self.still);
         });
         let extent = size(px(self.width), px(self.height));
@@ -310,6 +339,27 @@ impl<V: Render + 'static> Stage<V> {
     pub fn click_on(&mut self, role: &str, name: &str) {
         let node = self.node(role, name);
         self.click(&node);
+    }
+
+    /// Gives the window another size, in points.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width), px(height)));
+        self.settle();
+    }
+
+    /// Drags files over the window to `at`, and drops them there when `drop` says so.
+    pub fn drag_files(&mut self, paths: &[&str], at: (f32, f32), drop: bool) {
+        let position = place(at);
+        let paths = ExternalPaths(paths.iter().map(PathBuf::from).collect());
+        self.send(PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths,
+        }));
+        self.send(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+        if drop {
+            self.send(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+        }
+        self.settle();
     }
 
     /// Drags from one place to another with the primary button, by way of the middle.

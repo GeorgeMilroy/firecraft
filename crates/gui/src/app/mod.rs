@@ -1,0 +1,330 @@
+//! The application on GPUI: one view that keeps the engine's [`Front`], takes in what the engine
+//! did when it is woken, draws what it finds there and passes on what the user asks.
+//!
+//! State and decisions are in `firecraft_ui_core::app::front`. The view asks nothing of the
+//! engine while it draws: every command starts in [`AppView::perform`] or in [`AppView::follow`]
+//! (ARC-040).
+
+mod adding;
+mod dialogs;
+mod home;
+mod offers;
+mod overview;
+mod parts;
+mod rows;
+mod shell;
+mod switcher;
+mod wake;
+
+use firecraft_engine::StoreState;
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::System;
+use firecraft_ui_core::app::front::{Action, Front, Host};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::shell::Destination;
+use firecraft_ui_core::appearance::Motion;
+use firecraft_ui_core::shortcuts;
+use firecraft_ui_core::tokens::workspace::NUMBERED_TABS;
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
+    Subscription, Task, Window, WindowAppearance,
+};
+
+use self::rows::Rows;
+pub use self::wake::Wake;
+use crate::components::field::TextField;
+use crate::components::menu::{self, Menu};
+use crate::keys;
+use crate::theme::{Mode, Theme};
+
+/// See the module documentation.
+pub struct AppView {
+    front: Front,
+    system: System,
+    mode: Mode,
+    /// The layout class of the window as it was last drawn.
+    class: LayoutClass,
+    /// Whether the saved data has been opening for long enough to say so.
+    opening_shown: bool,
+    opening: Option<Task<()>>,
+    menu: Option<OpenMenu>,
+    dialog: Option<dialogs::Shown>,
+    switcher: Option<switcher::Open>,
+    search: Entity<TextField>,
+    rows: Rows,
+    /// Where the tab strip was drawn, for a menu asked for with the keyboard.
+    strip: Bounds<Pixels>,
+    /// Where the switcher's button was drawn.
+    switcher_at: Bounds<Pixels>,
+    handles: Handles,
+    _woken: Task<()>,
+    _watched: [Subscription; 3],
+}
+
+/// The controls the view moves the focus to itself.
+struct Handles {
+    toggle: FocusHandle,
+    side: FocusHandle,
+    close_side: FocusHandle,
+    switcher: FocusHandle,
+    home: FocusHandle,
+    splitter: FocusHandle,
+    /// The workspace as a whole, which has the focus while no control has it: a key pressed then
+    /// must reach the view (UX-121).
+    workspace: FocusHandle,
+}
+
+struct OpenMenu {
+    menu: Entity<Menu>,
+    place: menu::Place,
+    _events: Subscription,
+}
+
+fn mode_of(appearance: WindowAppearance) -> Mode {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
+    }
+}
+
+impl AppView {
+    /// The application over `host`, whose engine notifies `wake`. The theme follows the window
+    /// unless the user chose one.
+    pub fn new(
+        host: Host,
+        wake: Wake,
+        system: System,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            this.mode = mode_of(window.appearance());
+            this.dress(cx);
+        });
+        let search = cx.new(|cx| {
+            TextField::new(tr!("Search projects"), window, cx)
+                .label_hidden()
+                .placeholder(tr!("Search projects"))
+                .search()
+        });
+        let searched = cx.observe(&search, |_, _, cx| cx.notify());
+        let unfocused = cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.handles.workspace, cx);
+        });
+        let notify = wake.notify();
+        let woken = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                wake.rung().await;
+                let there = this.update_in(cx, |this, window, cx| this.follow(window, cx));
+                if there.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut this = Self {
+            front: Front::new(host, notify),
+            system,
+            mode: mode_of(window.appearance()),
+            class: Theme::of(cx).layout(window.viewport_size().width),
+            opening_shown: false,
+            opening: None,
+            menu: None,
+            dialog: None,
+            switcher: None,
+            search,
+            rows: Rows::default(),
+            strip: Bounds::default(),
+            switcher_at: Bounds::default(),
+            handles: Handles {
+                toggle: cx.focus_handle(),
+                side: cx.focus_handle(),
+                close_side: cx.focus_handle(),
+                switcher: cx.focus_handle(),
+                home: cx.focus_handle(),
+                splitter: cx.focus_handle(),
+                workspace: cx.focus_handle(),
+            },
+            _woken: woken,
+            _watched: [appearance, searched, unfocused],
+        };
+        window.focus(&this.handles.workspace, cx);
+        this.follow(window, cx);
+        this
+    }
+
+    /// The state the view draws.
+    #[must_use]
+    pub const fn front(&self) -> &Front {
+        &self.front
+    }
+
+    /// Tells the view what the system asks for now.
+    pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
+        self.system = system;
+        self.dress(cx);
+    }
+
+    /// Draws as though the system's own theme were `mode`.
+    pub fn set_system_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.dress(cx);
+    }
+
+    /// Puts the theme the settings and the system ask for in force.
+    fn dress(&self, cx: &mut Context<Self>) {
+        let preferences = self.front.preferences();
+        let appearance = preferences.appearance(self.system);
+        let theme = Theme::new(Mode::of(preferences.theme, self.mode), &appearance);
+        cx.set_reduce_motion(appearance.motion == Motion::Reduced);
+        if cx.try_global::<Theme>() != Some(&theme) {
+            cx.set_global(theme);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Takes in what the engine did.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.front.follow();
+        self.await_opening(cx);
+        self.settle(window, cx);
+    }
+
+    /// Does what the user asked.
+    fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.front.destination;
+        let had_tabs = !self.front.workspace.is_empty();
+        self.front.perform(action, self.class);
+        if had_tabs && self.front.workspace.is_empty() && before == Destination::Overview {
+            // What had the focus went with the last tab.
+            window.focus(&self.handles.home, cx);
+        }
+        self.settle(window, cx);
+    }
+
+    /// Brings what the view keeps itself, the theme and the open dialog, in line with the state.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dress(cx);
+        self.sync_dialog(window, cx);
+        cx.notify();
+    }
+
+    /// Says that the saved data is being opened only when that takes long enough to notice.
+    fn await_opening(&mut self, cx: &mut Context<Self>) {
+        let opening = matches!(
+            self.front.store_state(),
+            StoreState::Closed | StoreState::Opening
+        );
+        if !opening {
+            self.opening = None;
+            self.opening_shown = false;
+        } else if self.opening.is_none() {
+            let delay = Theme::of(cx).motion_panel;
+            self.opening = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.opening_shown = true;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+
+    /// A click that asks for `action`.
+    fn on<E: 'static>(
+        &self,
+        action: Action,
+        cx: &Context<Self>,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _: &E, window, cx| this.perform(action.clone(), window, cx))
+    }
+
+    /// Whether something lies over the shell that takes the keys.
+    const fn is_covered(&self) -> bool {
+        self.dialog.is_some() || self.menu.is_some() || self.switcher.is_some()
+    }
+
+    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_covered() {
+            return;
+        }
+        let Some(action) = self.asked_with(event) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        if action == Action::ToggleNavigator {
+            self.toggle_navigator(window, cx);
+        } else {
+            self.perform(action, window, cx);
+        }
+    }
+
+    /// The command whose shortcut `event` is.
+    fn asked_with(&self, event: &KeyDownEvent) -> Option<Action> {
+        let web = self.front.platform == firecraft_ports::PlatformKind::Web;
+        let pressed = |shortcut| keys::is(shortcut, event);
+        if pressed(shortcuts::TOGGLE_NAVIGATOR) {
+            return Some(Action::ToggleNavigator);
+        }
+        // A browser zooms the page with these keys itself.
+        if !web {
+            if pressed(shortcuts::ZOOM_IN) || pressed(shortcuts::ZOOM_IN_SECONDARY) {
+                return Some(Action::ZoomIn);
+            }
+            if pressed(shortcuts::ZOOM_OUT) {
+                return Some(Action::ZoomOut);
+            }
+            if pressed(shortcuts::ZOOM_RESET) {
+                return Some(Action::ZoomReset);
+            }
+        }
+        if pressed(shortcuts::REOPEN_CLOSED_TAB) && !self.front.workspace.closed().is_empty() {
+            return Some(Action::ReopenTab(0));
+        }
+        let shown = self.front.workspace.focused_tab()?.id();
+        let [close, next, previous] = if web {
+            [
+                shortcuts::CLOSE_TAB_WEB,
+                shortcuts::NEXT_TAB_WEB,
+                shortcuts::PREVIOUS_TAB_WEB,
+            ]
+        } else {
+            [
+                shortcuts::CLOSE_TAB,
+                shortcuts::NEXT_TAB,
+                shortcuts::PREVIOUS_TAB,
+            ]
+        };
+        if pressed(next) {
+            return Some(Action::NextTab);
+        }
+        if pressed(previous) {
+            return Some(Action::PreviousTab);
+        }
+        if pressed(shortcuts::last_tab(web)) {
+            return Some(Action::GoToLastTab);
+        }
+        if let Some(number) = (1..=NUMBERED_TABS)
+            .find(|number| shortcuts::numbered_tab(*number, web).is_some_and(pressed))
+        {
+            return Some(Action::GoToTab(number));
+        }
+        (self.front.destination == Destination::Overview && pressed(close))
+            .then_some(Action::CloseTab(shown))
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        self.class = theme.layout(window.viewport_size().width);
+        self.rows.clear();
+        keys::root(
+            self.shell(&theme, window, cx)
+                .capture_key_down(cx.listener(Self::keys)),
+        )
+    }
+}

@@ -1,10 +1,11 @@
 //! Tooltips: a short text beside a control, on hover after a rest, and at once on keyboard
-//! focus, so that it does not need a pointer (UX-083).
+//! focus, so that it does not need a pointer (UX-083). Escape puts away either, and leaves the
+//! focus where it is.
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement, Render, SharedString, Stateful, Window, anchored,
-    deferred, div, px, relative,
+    AnyElement, App, Context, Div, Global, IntoElement, Render, SharedString, Stateful,
+    WeakFocusHandle, Window, anchored, deferred, div, px, relative,
 };
 
 use crate::text::{Type, Typeset as _, inert_lines};
@@ -63,11 +64,72 @@ pub fn panel(tip: &Tip, theme: &Theme) -> Div {
         }))
 }
 
-struct Hovering(Tip);
+/// What Escape has put away.
+#[derive(Default)]
+struct Tips {
+    /// The control whose tooltip was drawn because it has the focus.
+    shown: Option<WeakFocusHandle>,
+    /// Whether that was before the key that is being pressed. The first key after the pointer
+    /// draws the ring and the tooltip before it is acted on: Escape must not go to a tooltip
+    /// nobody has seen.
+    seen: bool,
+    /// The control whose tooltip was put away. Its tooltip comes back with the focus.
+    away: Option<WeakFocusHandle>,
+    /// How often Escape was pressed: a tooltip on hover goes with the next one.
+    escapes: u64,
+}
+
+impl Global for Tips {}
+
+/// Escape was pressed. Returns whether it put away the tooltip of the control with the focus, so
+/// that it does nothing else.
+pub(crate) fn escape(window: &mut Window, cx: &mut App) -> bool {
+    let now = window.focused(cx).map(|focus| focus.downgrade());
+    let tips = cx.default_global::<Tips>();
+    tips.escapes = tips.escapes.saturating_add(1);
+    let open = now.is_some() && tips.shown == now && tips.seen && tips.away != now;
+    if open {
+        tips.away = now;
+    }
+    window.refresh();
+    open
+}
+
+/// The focus moves: what was put away comes back.
+pub(crate) fn focus_moves(cx: &mut App) {
+    let tips = cx.default_global::<Tips>();
+    tips.shown = None;
+    tips.seen = false;
+    tips.away = None;
+}
+
+/// Whether the control with the focus shows its tooltip, when it has one: until Escape puts it
+/// away. The control asks only when it draws the tooltip.
+pub(crate) fn on_focus(window: &Window, cx: &mut App) -> bool {
+    let now = window.focused(cx).map(|focus| focus.downgrade());
+    let tips = cx.default_global::<Tips>();
+    let put_away = now.is_some() && tips.away == now;
+    if tips.shown != now {
+        tips.shown = now;
+        tips.seen = false;
+        cx.defer(|cx| cx.default_global::<Tips>().seen = true);
+    }
+    !put_away
+}
+
+struct Hovering {
+    tip: Tip,
+    escapes: u64,
+}
 
 impl Render for Hovering {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        panel(&self.0, &Theme::of(cx))
+        let escapes = cx.try_global::<Tips>().map_or(0, |tips| tips.escapes);
+        if escapes == self.escapes {
+            panel(&self.tip, &Theme::of(cx))
+        } else {
+            div()
+        }
     }
 }
 
@@ -83,7 +145,11 @@ pub(crate) fn attach(
     };
     let hover = tip.clone();
     control
-        .tooltip(move |_, cx: &mut App| cx.new(|_| Hovering(hover.clone())).into())
+        .tooltip(move |_, cx: &mut App| {
+            let escapes = cx.try_global::<Tips>().map_or(0, |tips| tips.escapes);
+            let tip = hover.clone();
+            cx.new(|_| Hovering { tip, escapes }).into()
+        })
         .tooltip_show_delay(theme.tooltip_delay)
         .when(focused, |control| {
             control.child(below(panel(&tip, theme), PRIORITY, theme))

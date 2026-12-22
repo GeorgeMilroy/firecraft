@@ -1,0 +1,556 @@
+//! What the tests of the application share: an engine over the ports' fakes, which a test drives
+//! by hand, a network that answers as Google's endpoints and the emulators do and remembers what
+//! it was asked, and the application mounted over them as a host mounts it.
+//!
+//! Every key, client, address and project here is made up.
+
+#![allow(
+    dead_code,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test helpers: each test file uses some of them, and the counts are small and fixed"
+)]
+
+pub mod browser;
+pub mod key;
+pub mod network;
+
+use std::sync::{Arc, Mutex};
+
+use firecraft_engine::commands::connections::{
+    AddAccessToken, AddAccessTokenParams, AddEmulator, AddEmulatorParams, AddServiceAccount,
+    AddServiceAccountParams, Arrange, ArrangeParams, List, ListParams, Placement,
+};
+use firecraft_engine::commands::google::{
+    AddGoogle, AddGoogleParams, Answer as Decide, AnswerParams, AnswerSignIn, ListAccounts,
+    ListAccountsParams, SetClient, SetClientParams, SignInOutput,
+};
+use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams};
+use firecraft_engine::commands::store::{Open, OpenParams};
+use firecraft_engine::connections::emulators::EmulatorReach;
+use firecraft_engine::connections::gcloud::GcloudPorts;
+use firecraft_engine::connections::google::{AccountView, GooglePorts};
+use firecraft_engine::connections::view::{ConnectionView, Tag};
+use firecraft_engine::{
+    About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Ports,
+    SecretText, StorePorts, StoreSource, commands,
+};
+use firecraft_gui::app::{AppView, Wake};
+use firecraft_gui::theme::Mode;
+use firecraft_model::{Error, UtcTime};
+use firecraft_ports::capability::reasons;
+use firecraft_ports::fakes::{
+    FakeClock, FakeFilePicker, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink,
+    FakeOpener, FakeProcess, FakeRandom, FakeSigner, FakeSpawner, FakeTimeFormat, block_on,
+};
+use firecraft_ports::system::process::{
+    EntryFacts, Fingerprint, LocationFacts, Owner, PRINT_TOKEN_ARGS, ProgramLocation, SearchInputs,
+    VERSION_ARGS,
+};
+use firecraft_ports::{
+    BoxFuture, CapabilityReport, HostSystem, InstanceGuard, InstanceLock as _, KeyProtector,
+    KvStore, Logger, PlatformKind, PortKind, Support,
+};
+use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::app::System;
+use firecraft_ui_core::app::front::Host;
+use firecraft_ui_core::appearance::Motion;
+
+use self::browser::Browser;
+use self::network::Network;
+
+pub const PROJECT: &str = "demo-project";
+pub const OTHER_PROJECT: &str = "demo-other";
+/// The display name of [`PROJECT`].
+pub const PROJECT_NAME: &str = "Demo project";
+/// The address of the Google account that signs in.
+pub const ADDRESS: &str = "someone@example.com";
+/// The service account of the keys made here.
+pub const ACCOUNT: &str = "fc-test@demo-project.iam.gserviceaccount.com";
+pub const CLIENT_ID: &str = "1234-synthetic.apps.googleusercontent.com";
+/// The full path of the made-up `gcloud`.
+pub const GCLOUD: &str = "/home/someone/google-cloud-sdk/bin/gcloud";
+
+/// The saved data of a device, as the store's fake adapters hold it: what an app built over
+/// it opens, and what a second app built over it finds again, as after a restart.
+#[derive(Clone)]
+pub struct Saved {
+    pub kv: FakeKvStore,
+    pub keys: FakeKeyProtector,
+    pub lock: FakeInstanceLock,
+    /// The error the next opening of the key-value store fails with, once.
+    pub open_fails: Arc<Mutex<Option<Error>>>,
+    /// While held, opening the key-value store waits, as a slow disk or keychain prompt does.
+    pub gate: Gate,
+}
+
+/// A wait that a test ends: futures that pass it stay pending while it is held.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<Mutex<(bool, Vec<std::task::Waker>)>>);
+
+impl Gate {
+    /// Holds every future that reaches the gate from now on.
+    pub fn hold(&self) {
+        self.0.lock().unwrap().0 = true;
+    }
+
+    /// Lets every waiting future go on.
+    pub fn release(&self) {
+        let wakers = {
+            let mut state = self.0.lock().unwrap();
+            state.0 = false;
+            std::mem::take(&mut state.1)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// Waits until the gate is not held.
+    pub fn pass(&self) -> impl Future<Output = ()> + Send + 'static {
+        let gate = self.clone();
+        std::future::poll_fn(move |context| {
+            let mut state = gate.0.lock().unwrap();
+            if state.0 {
+                state.1.push(context.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+    }
+}
+
+impl Saved {
+    /// A device where nothing is saved yet.
+    pub fn new() -> Self {
+        Self {
+            kv: FakeKvStore::new(),
+            keys: FakeKeyProtector::new().deriving(),
+            lock: FakeInstanceLock::new(),
+            open_fails: Arc::new(Mutex::new(None)),
+            gate: Gate::default(),
+        }
+    }
+
+    /// The same saved data, as another process finds it: the lock is its own, since the
+    /// process that held it has ended.
+    pub fn after_restart(&self) -> Self {
+        Self {
+            lock: FakeInstanceLock::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The store's ports over this saved data, as a host gives them to the engine.
+    pub fn ports(&self) -> StorePorts {
+        StorePorts {
+            source: Arc::new(self.clone()),
+            random: Arc::new(FakeRandom::with_seed(11)),
+            clock: Arc::new(FakeClock::default()),
+            fencing: Fencing::Exclusive,
+            credentials: CredentialHome::Vault,
+        }
+    }
+}
+
+impl StoreSource for Saved {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.lock.try_acquire()
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        let failure = self.open_fails.lock().unwrap().take();
+        let kv: Arc<dyn KvStore> = Arc::new(self.kv.clone());
+        let gate = self.gate.pass();
+        Box::pin(async move {
+            gate.await;
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(kv),
+            }
+        })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        Ok(Arc::new(self.keys.clone()))
+    }
+}
+
+/// A report of what the platform offers: a desktop with every port, or a browser.
+fn capabilities(platform: PlatformKind) -> CapabilityReport {
+    PortKind::ALL
+        .into_iter()
+        .fold(CapabilityReport::new(), |report, port| {
+            let support = match (platform, port) {
+                (PlatformKind::Web, PortKind::Process) => {
+                    Support::Unsupported(reasons::BROWSER_CANNOT_RUN_PROGRAMS)
+                }
+                (PlatformKind::Web, PortKind::LocalListener) => {
+                    Support::Unsupported(reasons::BROWSER_CANNOT_LISTEN)
+                }
+                _ => Support::Supported,
+            };
+            report.with(port, None, support)
+        })
+}
+
+/// An OAuth client file of a desktop app, made up.
+pub fn client_file() -> String {
+    let secret = ["client", "secret"].join("_");
+    format!(
+        r#"{{"installed":{{"client_id":"{CLIENT_ID}","project_id":"{PROJECT}","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","{secret}":"synthetic-client-secret","redirect_uris":["http://localhost"]}}}}"#
+    )
+}
+
+/// The application's parts, as a host puts them together.
+pub struct Rig {
+    pub spawner: FakeSpawner,
+    pub platform: PlatformKind,
+    pub saved: Saved,
+    pub network: Network,
+    pub browser: Browser,
+    pub process: FakeProcess,
+    pub picker: FakeFilePicker,
+    pub opener: FakeOpener,
+    pub clock: FakeClock,
+    pub engine: Engine,
+    pub system: System,
+    wake: Wake,
+}
+
+impl Rig {
+    /// A desktop where nothing is saved yet.
+    pub fn new() -> Self {
+        Self::over(PlatformKind::Desktop, Some(&Saved::new()))
+    }
+
+    /// The application on `platform` over `saved`, or without a store.
+    pub fn over(platform: PlatformKind, saved: Option<&Saved>) -> Self {
+        let spawner = FakeSpawner::new();
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let network = Network::new();
+        let browser = Browser::new();
+        let process = FakeProcess::new();
+        let wake = Wake::new();
+        let registry = commands::registry(About {
+            build: BuildInfo {
+                version: "9.8.7",
+                commit: "0123456789abcdef0123456789abcdef01234567",
+                date: "2026-12-19",
+            },
+            platform,
+            capabilities: capabilities(platform),
+        })
+        .unwrap();
+        let ports = Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
+        };
+        let desktop = platform == PlatformKind::Desktop;
+        let engine = Engine::with_network(
+            registry,
+            ports,
+            saved.map(|saved| StorePorts {
+                clock: Arc::new(clock.clone()),
+                ..saved.ports()
+            }),
+            Some(NetworkPorts {
+                http: Arc::new(network.clone()),
+                signer: Arc::new(FakeSigner::new()),
+                policy: network.policy.clone(),
+                google: desktop.then(|| GooglePorts {
+                    listener: Arc::new(browser.clone()),
+                    opener: Arc::new(browser.clone()),
+                }),
+                gcloud: desktop.then(|| GcloudPorts {
+                    process: Arc::new(process.clone()),
+                    system: HostSystem::Linux,
+                }),
+                emulators: EmulatorReach::without_locators(platform),
+            }),
+            Some(wake.notify()),
+        );
+        Self {
+            spawner,
+            platform,
+            saved: saved.cloned().unwrap_or_else(Saved::new),
+            network,
+            browser,
+            process,
+            picker: FakeFilePicker::new(),
+            opener: FakeOpener::new(),
+            clock,
+            engine,
+            system: System {
+                motion: Some(Motion::Reduced),
+                ..System::default()
+            },
+            wake,
+        }
+    }
+
+    /// The same with the store open, for a test that saves something before it mounts the view.
+    pub fn open() -> Self {
+        let rig = Self::new();
+        rig.call::<Open>(OpenParams {}).unwrap();
+        rig
+    }
+
+    /// Runs the command `C` as the interface to its end.
+    pub fn call<C: Command>(&self, params: C::Params) -> Result<C::Output, Error> {
+        let mut invocation = self.engine.by(Caller::Interface).call::<C>(params);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the command ended")
+    }
+
+    /// Changes the setting `key`.
+    pub fn set(&self, key: &str, value: impl Into<serde_json::Value>) {
+        self.call::<Set>(SetParams {
+            key: key.to_owned(),
+            value: value.into(),
+        })
+        .unwrap();
+    }
+
+    /// The value of the setting `key`.
+    pub fn setting(&self, key: &str) -> serde_json::Value {
+        let known = self.call::<Get>(GetParams::default()).unwrap().settings;
+        let known = serde_json::to_value(known).unwrap();
+        let of_key = |setting: &&serde_json::Value| setting["key"] == key;
+        known.as_array().unwrap().iter().find(of_key).unwrap()["value"].clone()
+    }
+
+    /// Saves a connection with a made-up key and returns its ID.
+    pub fn add_key(&self, name: &str, tag: Tag, project: &str) -> String {
+        let seed = u8::try_from(name.len() % 200).unwrap();
+        let added = self
+            .call::<AddServiceAccount>(AddServiceAccountParams {
+                key: SecretText::new(key::key_file_in(ACCOUNT, seed, project)),
+                project_id: None,
+                name: Some(name.to_owned()),
+                environment: Some(tag),
+                read_only: false,
+                pasted: false,
+            })
+            .unwrap();
+        self.network.forget_sent();
+        added.connection.unwrap().id
+    }
+
+    /// Saves a read-only connection with a pasted token and returns its ID.
+    pub fn add_token(&self, name: &str) -> String {
+        let added = self
+            .call::<AddAccessToken>(AddAccessTokenParams {
+                token: SecretText::new(String::from("synthetic-pasted-token")),
+                project_id: PROJECT.to_owned(),
+                name: Some(name.to_owned()),
+                label: None,
+                environment: Some(Tag::Staging),
+                read_only: true,
+            })
+            .unwrap();
+        self.network.forget_sent();
+        added.connection.unwrap().id
+    }
+
+    /// Saves a connection to the Firestore emulator and returns its ID.
+    pub fn add_emulator(&self, name: &str) -> String {
+        let added = self
+            .call::<AddEmulator>(AddEmulatorParams {
+                project_id: Some(PROJECT.to_owned()),
+                name: Some(name.to_owned()),
+                firestore: Some(String::from("127.0.0.1:8080")),
+                ..Default::default()
+            })
+            .unwrap();
+        self.network.forget_sent();
+        added.connection.unwrap().id
+    }
+
+    /// Places the connections `order` in that order, each in the group given.
+    pub fn arrange(&self, order: &[(&str, Option<&str>)]) {
+        let order = order
+            .iter()
+            .map(|(id, group)| Placement {
+                connection: (*id).to_owned(),
+                group: group.map(str::to_owned),
+            })
+            .collect();
+        self.call::<Arrange>(ArrangeParams { order }).unwrap();
+    }
+
+    /// Saves the made-up OAuth client.
+    pub fn save_client(&self) {
+        self.call::<SetClient>(SetClientParams {
+            name: String::from("My client"),
+            file: Some(SecretText::new(client_file())),
+            client_id: None,
+            secret: None,
+            client: None,
+        })
+        .unwrap();
+    }
+
+    /// Signs the Google account in and keeps it.
+    pub fn sign_in(&self) -> AccountView {
+        self.save_client();
+        let signed = self
+            .call::<AddGoogle>(AddGoogleParams {
+                client: None,
+                services: Vec::new(),
+                account: None,
+            })
+            .unwrap();
+        let SignInOutput::DecisionNeeded { decision, .. } = signed else {
+            panic!("a new account waits for a decision")
+        };
+        self.call::<AnswerSignIn>(AnswerParams {
+            decision: decision.id,
+            answer: Decide::Keep,
+        })
+        .unwrap();
+        self.network.forget_sent();
+        self.accounts().remove(0)
+    }
+
+    pub fn accounts(&self) -> Vec<AccountView> {
+        self.call::<ListAccounts>(ListAccountsParams {})
+            .unwrap()
+            .accounts
+    }
+
+    pub fn connections(&self) -> Vec<ConnectionView> {
+        self.call::<List>(ListParams {}).unwrap().connections
+    }
+
+    /// The Google Cloud CLI is on `PATH`; with `account`, its next runs check the version and
+    /// print a token.
+    pub fn with_gcloud(&self, signed_in: bool) {
+        let entry = |owner| EntryFacts {
+            owner,
+            writable_by_everyone: false,
+            writable_by_group: false,
+        };
+        self.process.set_inputs(SearchInputs {
+            system: HostSystem::Linux,
+            path: Some(String::from("/home/someone/google-cloud-sdk/bin")),
+            home: None,
+        });
+        self.process.put_file(
+            GCLOUD,
+            LocationFacts {
+                real_path: ProgramLocation::new(HostSystem::Linux, GCLOUD).unwrap(),
+                ownership: Some((
+                    entry(Owner::User),
+                    vec![
+                        entry(Owner::User),
+                        entry(Owner::User),
+                        entry(Owner::User),
+                        entry(Owner::Root),
+                        entry(Owner::Root),
+                    ],
+                )),
+                fingerprint: Fingerprint {
+                    owner: Some(1000),
+                    mode: 0o755,
+                    size: 4096,
+                    modified: Some(1_766_102_400_000_000_123),
+                },
+            },
+        );
+        if signed_in {
+            let version = br#"{"Google Cloud SDK": "500.0.0"}"#;
+            let token = b"synthetic-printed-token\n";
+            self.process.script(VERSION_ARGS, Some(0), version, b"");
+            for _ in 0..4 {
+                self.process.script(PRINT_TOKEN_ARGS, Some(0), token, b"");
+            }
+        }
+    }
+
+    /// Mounts the application as `setup` says and runs the engine until it has nothing to do.
+    pub fn mount(&self, setup: Setup) -> Stage<AppView> {
+        let mut stage = self.mount_waiting(setup);
+        self.settle(&mut stage);
+        stage
+    }
+
+    /// Mounts the application before the engine has run.
+    pub fn mount_waiting(&self, setup: Setup) -> Stage<AppView> {
+        let host = Host {
+            platform: self.platform,
+            capabilities: capabilities(self.platform),
+            engine: self.engine.by(Caller::Interface),
+            spawner: Arc::new(self.spawner.clone()),
+            files: Some(Arc::new(self.picker.clone())),
+            opener: Some(Arc::new(self.opener.clone())),
+            storage: None,
+            clock: Arc::new(self.clock.clone()),
+            time_format: Arc::new(FakeTimeFormat::default()),
+            browser: None,
+            not_canonical: None,
+        };
+        let system = System {
+            pointer: setup.pointer,
+            ..self.system
+        };
+        let (wake, mode) = (self.wake.clone(), setup.mode);
+        let mut stage = setup.mount(|window, cx| AppView::new(host, wake, system, window, cx));
+        // The stand-in for a window is always light.
+        stage.change(|view, _, cx| view.set_system_mode(mode, cx));
+        stage
+    }
+
+    /// Runs the engine and the view until neither has more to do.
+    pub fn settle(&self, stage: &mut Stage<AppView>) {
+        for _ in 0..8 {
+            self.spawner.run_until_stalled();
+            stage.settle();
+        }
+    }
+
+    /// Opens the connection `name` from Home.
+    pub fn open_project(&self, stage: &mut Stage<AppView>, name: &str) {
+        let row = stage
+            .tree()
+            .starting("Button", &format!("{name}, project "));
+        stage.click(&row);
+        self.settle(stage);
+    }
+
+    /// Clicks the control of `role` named `name` and lets the engine do what it asks for.
+    pub fn click(&self, stage: &mut Stage<AppView>, role: &str, name: &str) {
+        stage.click_on(role, name);
+        self.settle(stage);
+    }
+
+    /// Clicks the main button of the open dialog, which is its last.
+    pub fn confirm(&self, stage: &mut Stage<AppView>) {
+        let tree = stage.tree();
+        let dialog = tree
+            .nodes
+            .iter()
+            .rfind(|node| node.role == "Dialog" || node.role == "AlertDialog")
+            .expect("a dialog is open");
+        let button = tree
+            .nodes
+            .iter()
+            .rfind(|node| node.role == "Button" && tree.is_inside(node, dialog))
+            .unwrap();
+        stage.click(button);
+        self.settle(stage);
+    }
+
+    /// Presses `keys` and lets the engine do what they ask for.
+    pub fn press(&self, stage: &mut Stage<AppView>, keys: &str) {
+        stage.press(keys);
+        self.settle(stage);
+    }
+}
+
+/// A window of this size in the light or the dark theme.
+pub fn window(width: f32, height: f32) -> Setup {
+    Setup::new(width, height).mode(Mode::Light)
+}

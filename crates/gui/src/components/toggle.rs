@@ -5,9 +5,9 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, Hsla, IntoElement, Role, SharedString, Toggled, Window, div, px};
 
-use super::tooltip::{Tip, attach};
+use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, focus_of, is_ringed, ring};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
@@ -289,7 +289,9 @@ impl RenderOnce for Toggle {
                     el.on_click(move |_, window, cx| changed(!on, window, cx))
                 })
             });
-        let control = attach(control, tip, ringed && self.look == Look::Live, &theme);
+        let tipped =
+            ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
+        let control = attach(control, tip, tipped, &theme);
         div()
             .flex()
             .flex_col()

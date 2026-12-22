@@ -312,3 +312,18 @@ fn a_new_toast_is_shown_beside_those_that_stay() {
     let saved: Vec<&str> = tree.all("Status").map(|node| node.name.as_str()).collect();
     assert_eq!(saved, ["Copied."], "the older one made room");
 }
+
+#[test]
+fn a_dialog_that_does_not_fit_shows_a_bar_and_in_the_narrow_class_covers_the_window() {
+    covers!(UI: "UX-041");
+    let mut low = stage(Setup::new(800.0, 200.0));
+    low.press("tab enter");
+    let bar = low.node("ScrollBar", "Dialog");
+    assert!(bar.width() >= 24.0 && bar.height() > 24.0, "{bar}");
+    low.press("escape");
+    let mut narrow = stage(Setup::new(360.0, 640.0));
+    narrow.press("tab enter");
+    let sheet = narrow.node("Dialog", "Rename the view");
+    assert!((sheet.width() - 360.0).abs() < 0.5 && (sheet.height() - 640.0).abs() < 0.5);
+    assert!(narrow.tree().find("ScrollBar", "Dialog").is_none());
+}

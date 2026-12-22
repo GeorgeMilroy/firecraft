@@ -8,9 +8,9 @@ use gpui::{
 };
 
 use super::spinner::spinner;
-use super::tooltip::{Tip, attach};
+use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, focus_of, is_ringed, ring};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::Describe as _;
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
@@ -52,9 +52,11 @@ pub struct Button {
     height: Height,
     usable: Use,
     pressed: Option<bool>,
+    place: bool,
     expanded: Option<bool>,
     tip: Option<SharedString>,
     shortcut: Option<SharedString>,
+    shrinks: bool,
     look: Look,
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
@@ -74,9 +76,11 @@ impl Button {
             height: Height::default(),
             usable: Use::default(),
             pressed: None,
+            place: false,
             expanded: None,
             tip: None,
             shortcut: None,
+            shrinks: false,
             look: Look::default(),
             focus: None,
             clicked: None,
@@ -143,6 +147,16 @@ impl Button {
         }
     }
 
+    /// Makes the button one that goes to a place, and says whether that place is `here`. It marks
+    /// it with a quiet ground alone: a bar beside it, which the caller draws, is what shows it.
+    #[must_use]
+    pub fn place(self, here: bool) -> Self {
+        Self {
+            place: true,
+            ..self.pressed(here)
+        }
+    }
+
     /// Says whether what the button opens is open.
     #[must_use]
     pub fn expanded(self, expanded: bool) -> Self {
@@ -165,6 +179,15 @@ impl Button {
     pub fn shortcut(self, keys: impl Into<SharedString>) -> Self {
         Self {
             shortcut: Some(keys.into()),
+            ..self
+        }
+    }
+
+    /// Gets narrower than its label where there is no room, and cuts the label short.
+    #[must_use]
+    pub fn fits(self) -> Self {
+        Self {
+            shrinks: true,
             ..self
         }
     }
@@ -270,7 +293,11 @@ impl RenderOnce for Button {
         let ready = self.usable.is_ready();
         let busy = self.usable == Use::Busy;
         let on = self.pressed == Some(true);
-        let paint = Paint::new(self.kind, &self.usable, on, &theme);
+        let mut paint = Paint::new(self.kind, &self.usable, on, &theme);
+        if self.place && on {
+            paint.rest = theme.colors.hover.into();
+            paint.edge = theme.colors.clear;
+        }
         let ringed = is_ringed(&focus, self.look, window);
         let tip = self
             .usable
@@ -312,7 +339,13 @@ impl RenderOnce for Button {
             .semantics(Role::Button, spoken(&self.name), self.usable.states())
             .track_focus(&focus)
             .relative()
-            .flex_none()
+            .map(|el| {
+                if self.shrinks {
+                    el.min_w_0().max_w_full()
+                } else {
+                    el.flex_none()
+                }
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -333,7 +366,13 @@ impl RenderOnce for Button {
                 }
             })
             .children(leading)
-            .when(self.label, |el| el.child(inert(&self.name)))
+            .when(self.label, |el| {
+                if self.shrinks {
+                    el.child(div().min_w_0().truncate().child(inert(&self.name)))
+                } else {
+                    el.child(inert(&self.name))
+                }
+            })
             .children(self.trailing.map(|icon| icon.draw(icon_size, paint.ink)))
             .when_some(description, |el, text| el.described(text))
             .when_some(self.shortcut, |el, keys| el.with_shortcut(keys))
@@ -355,6 +394,8 @@ impl RenderOnce for Button {
                     el.on_click(move |event, window, cx| clicked(event, window, cx))
                 });
         }
-        attach(control, tip, ringed && self.look == Look::Live, &theme)
+        let tipped =
+            ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
+        attach(control, tip, tipped, &theme)
     }
 }

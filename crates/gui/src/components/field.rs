@@ -2,16 +2,21 @@
 //!
 //! It takes text from the keyboard, an input method and the clipboard, selects by keyboard and
 //! pointer, undoes and redoes, and scrolls sideways to keep the caret in view. A masked field
-//! shows dots, tells assistive technology nothing of its value, cannot be copied from, and keeps
-//! no history of what was in it.
+//! shows dots, tells assistive technology nothing of its value, cannot be copied from, keeps
+//! no history of what was in it, and erases its text when it is taken, replaced or dropped
+//! (CON-012). Its text has room for all it may hold from the start, so that it never moves and
+//! leaves a copy behind. What the toolkit makes cannot be erased: the text of a paste or a key
+//! press as it hands it over.
 //!
 //! Control and format characters are drawn as marks, one for each, so that they can be seen,
 //! selected and deleted; the text keeps them as they are (SEC-128).
 
 use std::ops::Range;
 
+use firecraft_model::SecretBytes;
 use firecraft_model::literal::must_escape;
 use firecraft_model::outside::MARK;
+use firecraft_model::secret::erase;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Div, Element, ElementId, ElementInputHandler,
@@ -25,10 +30,10 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::button::{Button, Height};
 use super::spinner::spinner;
-use super::tooltip::{Tip, attach};
+use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, is_ringed};
 use crate::clipboard;
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, inert_lines, spoken};
 use crate::theme::Theme;
@@ -63,6 +68,8 @@ actions!(
 
 /// The dot a masked character is drawn as.
 const DOT: char = '•';
+/// The most dots of a hidden text that are drawn.
+const MOST_DOTS: usize = 400;
 /// The most characters a field takes, unless it is told otherwise.
 const LIMIT: usize = 10_000;
 /// The most steps that can be undone.
@@ -297,13 +304,17 @@ impl TextField {
     pub fn masked(mut self, reveal: Option<(SharedString, SharedString)>) -> Self {
         self.masked = true;
         self.reveal = reveal;
+        self.text = String::with_capacity(self.limit);
         self
     }
 
-    /// Takes at most `limit` characters.
+    /// Takes at most `limit` characters, or bytes when it is masked.
     #[must_use]
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
+        if self.masked {
+            self.text = String::with_capacity(limit);
+        }
         self
     }
 
@@ -322,7 +333,17 @@ impl TextField {
 
     /// Replaces the text and forgets the history. A masked text is hidden again. Emits nothing.
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.text = text.into();
+        if self.masked {
+            self.wipe();
+            self.text = String::with_capacity(self.limit);
+            let mut given = text.into();
+            if given.len() <= self.limit {
+                self.text.push_str(&given);
+            }
+            wipe(&mut given);
+        } else {
+            self.text = text.into();
+        }
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
@@ -336,6 +357,23 @@ impl TextField {
         let text = std::mem::take(&mut self.text);
         self.set("", cx);
         text
+    }
+
+    /// Moves the text of a masked field out as a secret, without a copy, and leaves it empty.
+    pub fn take_secret(&mut self, cx: &mut Context<Self>) -> SecretBytes {
+        let text = std::mem::take(&mut self.text);
+        self.set("", cx);
+        SecretBytes::new(text.into_bytes())
+    }
+
+    /// Whether the field holds nothing but white space.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    fn wipe(&mut self) {
+        wipe(&mut self.text);
     }
 
     /// Marks the text as one that cannot be accepted, and says why below (UX-129).
@@ -367,12 +405,23 @@ impl TextField {
         }
     }
 
+    /// The text as it is drawn. Of a hidden one no more dots than fit any window, so that a
+    /// pasted key costs no more to draw than a password.
     fn shown(&self) -> String {
-        self.text.chars().map(|c| self.shown_char(c)).collect()
+        let most = if self.hides() { MOST_DOTS } else { usize::MAX };
+        self.text
+            .chars()
+            .take(most)
+            .map(|c| self.shown_char(c))
+            .collect()
     }
 
     /// The place in the drawn text of the place `at` in the text.
     fn to_shown(&self, at: usize) -> usize {
+        if self.hides() {
+            let before = self.text.get(..at).map_or(0, |text| text.chars().count());
+            return before.min(MOST_DOTS).saturating_mul(DOT.len_utf8());
+        }
         self.text
             .char_indices()
             .take_while(|(index, _)| *index < at)
@@ -388,6 +437,9 @@ impl TextField {
                 return index;
             }
             drawn = drawn.saturating_add(self.shown_char(c).len_utf8());
+            if self.hides() && drawn >= MOST_DOTS.saturating_mul(DOT.len_utf8()) {
+                break;
+            }
         }
         self.text.len()
     }
@@ -533,7 +585,15 @@ impl TextField {
                 .get(range.clone())
                 .map_or(0, |cut| cut.chars().count()),
         );
-        if kept.saturating_add(new.chars().count()) > self.limit && !new.is_empty() {
+        let longer = if self.masked {
+            self.text
+                .len()
+                .saturating_sub(range.len())
+                .saturating_add(new.len())
+        } else {
+            kept.saturating_add(new.chars().count())
+        };
+        if longer > self.limit && !new.is_empty() {
             cx.emit(Event::TooLong);
             return false;
         }
@@ -603,9 +663,16 @@ impl TextField {
     }
 
     fn paste_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
-        let line = one_line(text);
         self.marked = None;
-        self.edit(self.selected.clone(), &line, Edit::Whole, window, cx);
+        let range = self.selected.clone();
+        if self.masked {
+            // A key keeps its line breaks, by which the engine says where it is wrong, and no
+            // second copy of it is made.
+            let text = text.trim_end_matches(['\r', '\n']);
+            self.edit(range, text, Edit::Whole, window, cx);
+        } else {
+            self.edit(range, &one_line(text), Edit::Whole, window, cx);
+        }
     }
 
     /// Copies the selected text. A masked field is never copied from.
@@ -662,6 +729,20 @@ impl TextField {
             _ => self.move_to(at, window, cx),
         }
     }
+}
+
+impl Drop for TextField {
+    fn drop(&mut self) {
+        if self.masked {
+            self.wipe();
+        }
+    }
+}
+
+/// Erases `text` and leaves it empty.
+fn wipe(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    erase(&mut bytes);
 }
 
 /// `text` with its line breaks made spaces, as a field of one line takes it.
@@ -802,8 +883,9 @@ impl EntityInputHandler for TextField {
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = item.text() {
+        if let Some(mut text) = item.text() {
             self.paste_text(&text, window, cx);
+            wipe(&mut text);
         }
     }
 
@@ -823,13 +905,16 @@ impl EntityInputHandler for TextField {
         } else {
             Edit::Whole
         };
-        let line = if new.contains(['\r', '\n']) {
+        let mut line = if new.contains(['\r', '\n']) {
             one_line(new)
         } else {
             new.to_owned()
         };
         let kind = if new.is_empty() { Edit::Erased } else { kind };
         self.edit(range, &line, kind, window, cx);
+        if self.masked {
+            wipe(&mut line);
+        }
         self.marked = None;
     }
 
@@ -1175,8 +1260,9 @@ impl TextField {
             }
         }))
         .on_action(cx.listener(|this, _: &Paste, window, cx| {
-            if let Some(text) = clipboard::read(cx) {
+            if let Some(mut text) = clipboard::read(cx) {
                 this.paste_text(&text, window, cx);
+                wipe(&mut text);
             }
         }))
     }
@@ -1277,7 +1363,9 @@ impl Render for TextField {
             });
         let input = Self::with_actions(input, cx);
         let tip = self.usable.reason().map(Tip::new);
-        let input = attach(input, tip, ringed && self.look == Look::Live, &theme);
+        let tipped =
+            ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
+        let input = attach(input, tip, tipped, &theme);
         let reveal = self.reveal_button(&theme, cx);
         // The edge in the accent color is the focus of a field, whether the pointer or the
         // keyboard brought it; the ring comes on top of it with the keyboard.

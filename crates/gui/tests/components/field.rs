@@ -329,3 +329,20 @@ fn a_masked_field_hides_the_next_secret() {
     stage.press("end");
     assert_eq!(stage.picture(), masked, "as many dots, and nothing else");
 }
+
+#[test]
+fn a_masked_field_gives_its_text_up_as_a_secret_and_takes_a_whole_key() {
+    let mut stage = form(|field| field.masked(None).limit(4_000));
+    // The line breaks of a key stay, by which the engine says where it is wrong.
+    let key = format!("{{\n  \"a\": \"{}\"\n}}", "x".repeat(3_000));
+    stage.set_clipboard(&format!("{key}\n"));
+    stage.press("secondary-v");
+    let taken =
+        stage.change(|form, _, cx| form.field.update(cx, |field, cx| field.take_secret(cx)));
+    assert_eq!(taken.expose(), key.as_bytes());
+    assert_eq!(value(&mut stage), "");
+    stage.set_clipboard(&"y".repeat(4_001));
+    stage.press("secondary-v");
+    assert_eq!(value(&mut stage), "");
+    assert_eq!(events(&mut stage).last(), Some(&Event::TooLong));
+}

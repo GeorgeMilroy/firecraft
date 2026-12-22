@@ -1887,11 +1887,15 @@ dependencies = [
 name = "firecraft-gui"
 version = "0.0.1"
 dependencies = [
+ "firecraft-engine",
+ "firecraft-i18n",
  "firecraft-model",
  "firecraft-ports",
  "firecraft-testkit",
+ "firecraft-ui-core",
  "gpui",
  "image",
+ "serde_json",
  "unicode-segmentation",
 ]
 

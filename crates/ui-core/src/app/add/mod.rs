@@ -7,6 +7,7 @@ pub mod gcloud;
 pub mod google;
 pub mod methods;
 pub mod report;
+pub mod secret;
 pub mod words;
 
 use firecraft_engine::commands::connections::PrincipalShown;

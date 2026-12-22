@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, ClickEvent, ElementId, IntoElement, Rgba, Role, SharedString, Window, div, px};
 
 use super::button::{Button, Height};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::{Colors, Theme};
@@ -120,7 +120,7 @@ impl RenderOnce for Tag {
             .flex()
             .items_center()
             .gap(theme.space.xs)
-            .h(theme.control_compact)
+            .h(px(theme.widths.tag))
             .max_w_full()
             .pl(theme.space.s)
             .when(!removable, |el| el.pr(theme.space.s))

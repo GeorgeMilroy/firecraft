@@ -34,7 +34,7 @@ fn a_bar_drags_pages_and_tells_its_place() {
         assert_eq!((node.number, node.range), (Some(0.0), Some((0.0, 1_800.0))));
         let [left, top, right, bottom] = node.bounds.unwrap();
         let (width, height) = (right - left, bottom - top);
-        assert!((width.max(height) - 200.0).abs() < 0.1 && (width.min(height) - 12.0).abs() < 0.1);
+        assert!((width.max(height) - 200.0).abs() < 0.1 && (width.min(height) - 24.0).abs() < 0.1);
         let at = |along: f32| match axis {
             Axis::Down => (left + 6.0, top + along),
             Axis::Across => (left + along, top + 6.0),

@@ -14,9 +14,9 @@ use super::field::{frame, label, message};
 use super::menu::TYPING;
 use super::popup::{self, Opener, list_height, typeahead};
 use super::spinner::spinner;
-use super::tooltip::{Tip, attach};
+use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, is_plain, is_ringed, ring, step};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::{OUTSIDE, Theme};
@@ -503,7 +503,9 @@ impl Render for Select {
             )
             .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
         let tip = self.usable.reason().map(Tip::new);
-        let control = attach(control, tip, ringed && self.look == Look::Live, &theme);
+        let tipped =
+            ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
+        let control = attach(control, tip, tipped, &theme);
         let list = self.list(&theme, window, cx);
         div()
             .id(("select", cx.entity_id()))

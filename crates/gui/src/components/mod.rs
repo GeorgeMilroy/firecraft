@@ -14,7 +14,7 @@ pub mod choice;
 pub mod dialog;
 pub mod field;
 pub mod menu;
-mod popup;
+pub(crate) mod popup;
 mod reveal;
 pub mod scroll;
 pub mod select;

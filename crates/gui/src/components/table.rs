@@ -22,7 +22,7 @@ use gpui::{
 use super::scroll::{Axis, Extent, ScrollBar};
 use super::spinner::spinner;
 use super::{Look, Use, inner_ring, is_ringed};
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
@@ -1314,21 +1314,21 @@ mod tests {
             &columns,
             1_000_000_000,
             offset,
-            size(px(width), px(368.0)),
+            size(px(width), px(380.0)),
             &theme,
         )
     }
 
     #[test]
     fn only_what_is_in_view_is_counted() {
-        let top = frame((0.0, 0.0), 512.0);
-        // 368 less the header of 36 and the bar of 12 is ten rows of 32.
+        let top = frame((0.0, 0.0), 524.0);
+        // 380 less the header of 36 and the bar of 24 is ten rows of 32.
         assert_eq!(top.rows(1_000_000_000), 0..10);
         assert_eq!(top.columns(), 1..5);
-        let half = frame((50.0, 16.0), 512.0);
+        let half = frame((50.0, 16.0), 524.0);
         assert_eq!(half.rows(1_000_000_000), 0..11);
         assert_eq!(half.columns(), 1..6);
-        let end = frame((f64::MAX, f64::MAX), 512.0);
+        let end = frame((f64::MAX, f64::MAX), 524.0);
         assert_eq!(end.rows(1_000_000_000), 999_999_990..1_000_000_000);
         assert_eq!(end.columns(), 46..50);
         assert_eq!(end.column_at(50.0), Some(0));
@@ -1340,7 +1340,7 @@ mod tests {
 
     #[test]
     fn pinned_columns_leave_room_for_the_others() {
-        assert_eq!(frame((0.0, 0.0), 512.0).pinned, 1);
-        assert_eq!(frame((0.0, 0.0), 160.0).pinned, 0);
+        assert_eq!(frame((0.0, 0.0), 524.0).pinned, 1);
+        assert_eq!(frame((0.0, 0.0), 172.0).pinned, 0);
     }
 }

@@ -4,6 +4,7 @@
 use gpui::prelude::*;
 use gpui::{App, Div, FocusHandle, Pixels, Window, div, px};
 
+use super::tooltip;
 use crate::theme::Theme;
 
 pub(crate) const DIALOG: usize = 10;
@@ -38,8 +39,14 @@ pub(crate) fn panel(theme: &Theme) -> Div {
 
 /// The most a list may be high in this window.
 pub(crate) fn list_height(theme: &Theme, window: &Window) -> Pixels {
+    room(theme, window).min(px(theme.widths.list_height))
+}
+
+/// The height the window has for what opens over it. A menu may take it all: an entry that
+/// scrolled out of sight would be missed.
+pub(crate) fn room(theme: &Theme, window: &Window) -> Pixels {
     let room = f32::from(window.viewport_size().height) - 2.0 * f32::from(theme.space.s);
-    px(room.min(theme.widths.list_height).max(0.0))
+    px(room.max(0.0))
 }
 
 /// The place in `names` that typing `typed` moves to, from `at`: the next that begins with it,
@@ -69,6 +76,33 @@ pub(crate) fn typeahead<'a>(
         return Some(first);
     }
     fits.find(|place| *place >= from).or(Some(first))
+}
+
+/// More stops than any window has.
+const MOST_STOPS: usize = 10_000;
+
+/// Moves the focus to the next or the previous stop inside `focus`, round and round.
+pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    tooltip::focus_moves(cx);
+    let start = window.focused(cx);
+    for _ in 0..MOST_STOPS {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        let now = window.focused(cx);
+        let inside = now
+            .as_ref()
+            .is_some_and(|now| now != focus && focus.contains(now, window));
+        if inside {
+            return;
+        }
+        if now == start || now.is_none() {
+            break;
+        }
+    }
+    window.focus(focus, cx);
 }
 
 #[cfg(test)]

@@ -1037,6 +1037,9 @@ impl Library {
         written: &Query,
     ) {
         // The tab is of one database; which one the saved query names stays its own.
+        // Another target is saved as it is written, and asks for nothing in its place.
+        let reads = origin.reads.clone();
+        let reads = reads.filter(|reads| *reads == written.target);
         let written = origin.as_saved(written);
         let mut query = written.clone();
         query.database.clone_from(&origin.named);
@@ -1050,6 +1053,7 @@ impl Library {
             mark,
             origin: Origin {
                 query: written,
+                reads,
                 ..origin.clone()
             },
             running,

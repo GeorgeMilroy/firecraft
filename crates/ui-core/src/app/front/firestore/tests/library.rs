@@ -899,6 +899,23 @@ mod kept_queries {
         }
         assert!(!rig.collection(tab).is_unsaved(edition));
 
+        // Once it is saved for every collection of the name, this one alone is a change.
+        for (all_named, target) in [(true, "orders"), (false, "users/ada/orders")] {
+            rig.change(tab, |form| form.all_named = all_named);
+            assert!(rig.collection(tab).is_unsaved(edition));
+            rig.deed(LibraryDeed::SaveChanges(tab));
+            assert!(!rig.collection(tab).is_unsaved(edition));
+            let saved = rig.saved().remove(0).query.target.unwrap();
+            assert_eq!((&*saved.path, saved.collection_group), (target, all_named));
+        }
+        let pattern = json!({"firecraft": "query", "formatVersion": 1, "parent": "users/{user_id}",
+            "structuredQuery": {"from": [{"collectionId": "orders"}], "limit": 1}});
+        let _ = rig.call::<saved_queries::Save>(saved_queries::SaveParams {
+            id: Some(saved.id.clone()),
+            query: Some(pattern),
+            ..Default::default()
+        });
+
         // From another place it asks which document, and sends nothing for that.
         let _ = rig.open("users");
         rig.forget();

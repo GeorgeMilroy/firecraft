@@ -288,7 +288,7 @@ fn each_part_that_is_refused_says_why_and_nothing_is_sent() {
 
 #[test]
 fn writing_a_query_asks_nothing_of_the_network() {
-    covers!(UI: "FS-054", "UX-360");
+    covers!(UI: "FS-054");
     let rig = stocked();
     let mut stage = building(&rig);
     rig.network.forget_sent();

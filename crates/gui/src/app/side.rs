@@ -2,7 +2,7 @@
 //! workspace shows. From the Expanded class up it stands beside the workspace. In Medium it is a
 //! drawer over it, and in Compact a page of its own.
 
-use firecraft_engine::connections::view::{ConnectionView, MethodName};
+use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::emulators::{running_word, service_name as emulator_name};
 use firecraft_ui_core::app::front::Action;
@@ -37,13 +37,14 @@ impl Render for Edge {
     }
 }
 
-/// The services of a connection with how each answered last.
+/// The services of a connection besides Firestore, with how each answered last.
 fn services(view: &ConnectionView) -> Vec<Node> {
     if view.method == MethodName::Emulator {
         return view
             .emulators
             .iter()
             .enumerate()
+            .filter(|(_, emulator)| emulator.service != ServiceName::Firestore)
             .map(|(at, emulator)| {
                 let (status, word) = running_word(emulator.running);
                 Node::new(
@@ -63,6 +64,7 @@ fn services(view: &ConnectionView) -> Vec<Node> {
         .services
         .iter()
         .enumerate()
+        .filter(|(_, service)| service.service != ServiceName::Firestore)
         .map(|(at, service)| {
             let (status, word) = outcome_word(service.outcome);
             Node::new(
@@ -238,15 +240,14 @@ impl AppView {
                 label: view.project_id.clone().into(),
                 nodes: vec![
                     Node::new("overview", overview, Icon::Info)
-                        .here(true)
+                        .here(self.front.firestore_tab().is_none())
                         .leads(),
                 ],
             });
         }
-        let services: Vec<Node> = services(view)
-            .into_iter()
-            .filter(|node| fits(node.label()))
-            .collect();
+        let (mut nodes, meaning) = self.firestore_nodes(view, &typed);
+        nodes.extend(services(view).into_iter().filter(|node| fits(node.label())));
+        let services = nodes;
         if !services.is_empty() {
             sections.push(Section {
                 label: tr!("Services").into(),
@@ -266,16 +267,38 @@ impl AppView {
             return part.child(note(&tr!("Nothing here matches.")));
         }
         let id = view.id.clone();
+        let (go, beside, fold, menu) = (meaning.clone(), meaning.clone(), meaning.clone(), meaning);
+        let asked = cx.entity().downgrade();
         part.child(
-            Tree::new("side-tree", tr!("What the connection holds"), sections).on_go(cx.listener(
-                move |this, _: &gpui::SharedString, window, cx| {
-                    this.perform(Action::OpenConnection(id.clone()), window, cx);
-                },
-            )),
+            Tree::new("side-tree", tr!("What the connection holds"), sections)
+                .on_go(
+                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                        if item == "overview" {
+                            this.perform(Action::OpenConnection(id.clone()), window, cx);
+                        } else {
+                            this.press_item(&go, item, window, cx);
+                        }
+                    }),
+                )
+                .on_go_beside(
+                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                        this.press_item_beside(&beside, item, window, cx);
+                    }),
+                )
+                .on_fold(
+                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                        this.fold_item(&fold, item, window, cx);
+                    }),
+                )
+                .on_menu(move |item, at, window, cx| {
+                    let _ = asked.update(cx, |this, cx| {
+                        this.item_menu(&menu, item, at, window, cx);
+                    });
+                }),
         )
         .when(typed.is_empty(), |el| {
             el.child(note(&tr!(
-                "Browsing collections, users, files and data comes in a later version of \
+                "Browsing users, files and the Realtime Database comes in a later version of \
                  FireCraft."
             )))
         })

@@ -191,7 +191,7 @@ impl AppView {
     /// How what the user asked for last ended.
     pub(super) fn outcomes(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut said = Vec::new();
-        let ended = (self.front.home.outcome.iter()).chain(&self.front.editing.outcomes);
+        let ended = (self.front.home.outcomes.iter()).chain(&self.front.editing.outcomes);
         for (at, outcome) in ended.enumerate() {
             let id = ("outcome", at);
             said.push(match outcome {

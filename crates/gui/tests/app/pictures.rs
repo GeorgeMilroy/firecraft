@@ -44,7 +44,7 @@ pub fn ending(setup: Setup) -> String {
 }
 
 /// Takes a picture of what `stage` shows in every window, or in the two of [`is_brief`].
-fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
+pub fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
     for setup in everywhere() {
         if !brief || is_brief(setup) {
             rig.adapt(stage, setup);
@@ -54,7 +54,7 @@ fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
 }
 
 /// The window the pictures are led up to in.
-fn first() -> Setup {
+pub fn first() -> Setup {
     Setup::new(1_280.0, 800.0)
 }
 

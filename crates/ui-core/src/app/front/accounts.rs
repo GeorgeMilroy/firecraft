@@ -13,7 +13,7 @@ use firecraft_engine::commands::google::{
     ListAccountsOutput, ListAccountsParams,
 };
 use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
-use firecraft_engine::connections::google::AccountView;
+use firecraft_engine::connections::google::{AccountView, DECISION_EXPIRED, NO_DECISION};
 use firecraft_engine::connections::view::Tag;
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, Options, STORE_UNAVAILABLE, StoreState,
@@ -21,7 +21,7 @@ use firecraft_engine::{
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
-use crate::app::following::ended;
+use crate::app::following::{all_ended, ended};
 use crate::app::google::{Listing, Statement, address, failure, found, project_matches};
 use crate::app::view::{self, ErrorReport, Load};
 use crate::status::Status;
@@ -193,14 +193,7 @@ impl Accounts {
                 )),
             });
         }
-        let mut ends = Vec::new();
-        self.sign_out.running.retain_mut(|(address, running)| {
-            let result = ended(running);
-            let runs = result.is_none();
-            ends.extend(result.map(|result| (address.clone(), result)));
-            runs
-        });
-        for (address, result) in ends {
+        for (address, result) in all_ended(&mut self.sign_out.running) {
             self.stale = true;
             self.outcomes.push(signed_out(address, result));
         }
@@ -223,7 +216,14 @@ impl Accounts {
                     self.stale = true;
                 }
                 // Nothing was held any more: the time of the question was over.
-                Err(_) => {}
+                Err(error) if [NO_DECISION, DECISION_EXPIRED].contains(&error.code()) => {}
+                Err(error) => self.outcomes.push(Outcome::Failed(view::stated(
+                    &error,
+                    tr!(
+                        "The account was not kept: {failure}.",
+                        failure = failure(&error)
+                    ),
+                ))),
             }
         }
         if let Some(running) = &mut self.adding.running

@@ -16,7 +16,9 @@ firecraft-model.workspace = true
 firecraft-ports.workspace = true
 
 [dev-dependencies]
-firecraft-testkit = { workspace = true, features = ["property"] }
+firecraft-testkit = { workspace = true, features = ["documents", "property"] }
+# The documents the tests of the Firestore state put into the kit's Firestore.
+serde_json.workspace = true
 # The tests of dates and of what is followed over frames run on the fake clock and spawner
 # (ARC-020).
 firecraft-ports = { workspace = true, features = ["fakes"] }

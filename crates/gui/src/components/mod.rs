@@ -2,7 +2,7 @@
 //!
 //! Small controls ([`button`], [`toggle`], [`choice`], [`tag`]) are built where they are drawn
 //! and keep nothing but their focus. Those with a state of their own ([`field`], [`select`],
-//! [`menu`], [`dialog`], [`toast`], [`table`], [`details`], [`palette`]) are entities that a view creates once and that
+//! [`menu`], [`dialog`], [`toast`], [`table`], [`cards`], [`details`], [`palette`]) are entities that a view creates once and that
 //! emit events.
 //!
 //! Every control has an id that is unique among its siblings, a name for assistive technology,
@@ -10,6 +10,7 @@
 //! disabled (UX-083).
 
 pub mod button;
+pub mod cards;
 pub mod choice;
 pub mod details;
 pub mod dialog;

@@ -1,0 +1,1220 @@
+//! Firestore as the user browses it: the databases of each open connection, what the navigator
+//! unfolded, what each tab reads, and what it cost (spec 007, sections 1 to 3 and 11).
+//!
+//! What is read belongs to the place that asked for it: a tab's documents to that tab while it
+//! shows that collection, a listing to its database while a tab of the connection is open. Each
+//! holds its own request, and dropping it cancels the request, so a late answer reaches nothing.
+//! All of it is the project's data: it lives here only, and no `Debug` form shows it (SEC-091).
+
+pub mod collection;
+pub mod databases;
+pub mod document;
+pub mod listed;
+pub mod meter;
+pub mod rows;
+mod running;
+pub mod spot;
+pub mod words;
+
+use std::collections::{HashMap, HashSet};
+
+use firecraft_engine::Invoker;
+use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
+use firecraft_engine::connections::view::{
+    ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
+};
+use firecraft_model::UtcTime;
+use firecraft_model::firestore::{DatabaseName, Edition};
+
+use self::collection::Collection;
+use self::databases::Databases;
+use self::document::Document;
+use self::listed::Listed;
+use self::meter::Meter;
+pub use self::running::LargeRead;
+use self::running::Running;
+use self::spot::{Spot, SpotKind};
+use crate::app::connections::Connections;
+use crate::app::workspace::model::{TabId, Visit, Workspace};
+use crate::wire;
+
+/// Who asks before a large read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asker {
+    Tab(TabId),
+    Listing(Spot),
+}
+
+/// What the user can ask of Firestore. A [`Spot`] prints its kind only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Shows the databases of a connection in the navigator, and lists them the first time.
+    Browse(String),
+    /// Unfolds or folds Firestore in the navigator.
+    ToggleService(String),
+    ListDatabases(String),
+    Open(Spot),
+    OpenInNewTab(Spot),
+    /// Opens a database whose ID was typed, and saves the ID once the database answered.
+    OpenTyped(Spot),
+    /// Unfolds or folds a place in the navigator.
+    Toggle(Spot),
+    /// Lists what is below a place, again when it was listed.
+    List(Spot),
+    More(Spot),
+    StopListing(Spot),
+    /// Reads what a tab that is not loaded shows.
+    Load(TabId),
+    Refresh(TabId),
+    MoreInTab(TabId),
+    Stop(TabId),
+    ShowMissing(TabId, bool),
+    Back(TabId),
+    Forward(TabId),
+    /// Reads on after the question before a large read, or does not.
+    Answer(Asker, bool),
+    ResetMeter(String),
+}
+
+/// What a tab holds. The tab of a database shows a listing the navigator shares.
+#[derive(Debug)]
+enum Content {
+    Collection(Box<Collection>),
+    Document(Box<Document>),
+}
+
+impl Content {
+    fn spot(&self) -> &Spot {
+        match self {
+            Self::Collection(collection) => collection.spot(),
+            Self::Document(document) => document.spot(),
+        }
+    }
+}
+
+/// See the module documentation.
+#[derive(Default)]
+pub struct Firestore {
+    databases: HashMap<String, Databases>,
+    /// The connections whose Firestore is unfolded in the navigator.
+    services: HashSet<String>,
+    /// The places unfolded there.
+    open: HashSet<Spot>,
+    listed: HashMap<Spot, Listed>,
+    tabs: HashMap<TabId, Content>,
+    /// Databases opened by a typed ID that is not saved yet.
+    typed: HashSet<Spot>,
+    saving: Vec<(Spot, Running<ResourceOutput>)>,
+    pub meter: Meter,
+}
+
+impl std::fmt::Debug for Firestore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(wire!("firestore"))
+            .field(wire!("listed"), &self.listed.len())
+            .field(wire!("tabs"), &self.tabs)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The name the meter knows `tab` by.
+#[must_use]
+pub fn tab_name(tab: TabId) -> String {
+    tab.raw().to_string()
+}
+
+/// Whether the connection reads emulators, whose requests are not billed.
+#[must_use]
+pub fn is_emulator(view: &ConnectionView) -> bool {
+    view.method == MethodName::Emulator
+}
+
+/// Whether `view` can offer Firestore at all: a connection to emulators needs the address of a
+/// Firestore emulator (UX-366).
+#[must_use]
+pub fn is_offered(view: &ConnectionView) -> bool {
+    !is_emulator(view)
+        || view
+            .emulators
+            .iter()
+            .any(|emulator| emulator.service == ServiceName::Firestore)
+}
+
+/// What the last connection test says when it did not reach Firestore, and when that was.
+#[must_use]
+pub fn unreachable(view: &ConnectionView) -> Option<(&ServiceReport, UtcTime)> {
+    let last = view.last_test.as_ref()?;
+    let report = last
+        .test
+        .services
+        .iter()
+        .find(|service| service.service == ServiceName::Firestore)?;
+    (report.outcome != Outcome::Reachable).then_some((report, last.at))
+}
+
+impl Firestore {
+    #[must_use]
+    pub fn databases(&self, connection: &str) -> Option<&Databases> {
+        self.databases.get(connection)
+    }
+
+    #[must_use]
+    pub fn is_service_open(&self, connection: &str) -> bool {
+        self.services.contains(connection)
+    }
+
+    #[must_use]
+    pub fn is_open(&self, spot: &Spot) -> bool {
+        self.open.contains(spot)
+    }
+
+    /// What is listed below `spot`; none until something asked for it.
+    #[must_use]
+    pub fn listed(&self, spot: &Spot) -> Option<&Listed> {
+        self.listed.get(spot)
+    }
+
+    #[must_use]
+    pub fn collection(&self, tab: TabId) -> Option<&Collection> {
+        match self.tabs.get(&tab)? {
+            Content::Collection(collection) => Some(collection),
+            Content::Document(_) => None,
+        }
+    }
+
+    pub fn collection_mut(&mut self, tab: TabId) -> Option<&mut Collection> {
+        match self.tabs.get_mut(&tab)? {
+            Content::Collection(collection) => Some(collection),
+            Content::Document(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn document(&self, tab: TabId) -> Option<&Document> {
+        match self.tabs.get(&tab)? {
+            Content::Document(document) => Some(document),
+            Content::Collection(_) => None,
+        }
+    }
+
+    pub fn document_mut(&mut self, tab: TabId) -> Option<&mut Document> {
+        match self.tabs.get_mut(&tab)? {
+            Content::Document(document) => Some(document),
+            Content::Collection(_) => None,
+        }
+    }
+
+    /// The edition of the database of `spot`, for its limits: Standard until it is known.
+    #[must_use]
+    pub fn edition(&self, spot: &Spot) -> Edition {
+        let edition = self
+            .databases(&spot.connection)
+            .and_then(|databases| databases.get(&spot.database))
+            .and_then(|database| database.edition.value.as_ref());
+        match edition {
+            Some(value) if value.shown.eq_ignore_ascii_case(wire!("enterprise")) => {
+                Edition::Enterprise
+            }
+            _ => Edition::Standard,
+        }
+    }
+
+    /// The question before a large read that waits for an answer: of the tab `focused` first.
+    #[must_use]
+    pub fn question(&self, focused: Option<TabId>) -> Option<(Asker, LargeRead)> {
+        let of_tab = focused.and_then(|tab| {
+            let asks = self.collection(tab)?.asks()?;
+            Some((Asker::Tab(tab), asks))
+        });
+        of_tab.or_else(|| {
+            self.listed
+                .iter()
+                .find_map(|(spot, listed)| Some((Asker::Listing(spot.clone()), listed.asks()?)))
+        })
+    }
+
+    /// Drops what belongs to a tab or a connection that is not open any more, and cancels what
+    /// is still being read for it.
+    pub(super) fn let_go(&mut self, workspace: &Workspace) {
+        let connected: HashSet<&str> = workspace
+            .tabs()
+            .into_iter()
+            .map(|tab| tab.visit().place.connection.as_str())
+            .collect();
+        let kept = |spot: &Spot| connected.contains(spot.connection.as_str());
+        self.databases
+            .retain(|id, _| connected.contains(id.as_str()));
+        self.services.retain(|id| connected.contains(id.as_str()));
+        self.open.retain(kept);
+        self.listed.retain(|spot, _| kept(spot));
+        self.typed.retain(kept);
+        self.tabs.retain(|tab, content| {
+            workspace.tab(*tab).is_some_and(|tab| {
+                tab.loaded() && Spot::of(&tab.visit().place).as_ref() == Some(content.spot())
+            })
+        });
+    }
+
+    // ----- following ----------------------------------------------------------------------------
+
+    /// Takes in what was read, and lets go of what no tab stands for any more.
+    pub(super) fn follow(&mut self, engine: &Invoker, workspace: &Workspace, now: UtcTime) {
+        self.let_go(workspace);
+        let mut ended = false;
+        for databases in self.databases.values_mut() {
+            ended |= databases.follow(now).is_some();
+        }
+        let mut answered = Vec::new();
+        for (spot, listed) in &mut self.listed {
+            if let Some(read) = listed.follow() {
+                ended = true;
+                if read && self.typed.contains(spot) {
+                    answered.push(spot.clone());
+                }
+            }
+        }
+        for spot in answered {
+            self.typed.remove(&spot);
+            let params = AddResourceParams {
+                connection: spot.connection.clone(),
+                kind: ResourceKindName::FirestoreDatabase,
+                name: spot.database.clone(),
+            };
+            let running = Running::new(engine.call::<AddResource>(params));
+            self.saving.push((spot, running));
+        }
+        let databases = &mut self.databases;
+        self.saving.retain_mut(|(spot, running)| {
+            let Some(result) = running.ended() else {
+                return true;
+            };
+            if result.is_ok()
+                && let Some(databases) = databases.get_mut(&spot.connection)
+            {
+                databases.added(&spot.database);
+            }
+            false
+        });
+        for (tab, content) in &mut self.tabs {
+            let engine = engine.in_tab(tab_name(*tab));
+            ended |= match content {
+                Content::Collection(collection) => collection.follow(&engine).is_some(),
+                Content::Document(document) => document.follow().is_some(),
+            };
+        }
+        if ended {
+            self.meter.note();
+        }
+        self.meter.follow(engine);
+    }
+
+    // ----- asking -------------------------------------------------------------------------------
+
+    fn list_databases(&mut self, engine: &Invoker, connection: &str) {
+        self.databases
+            .entry(connection.to_owned())
+            .or_default()
+            .list(engine, connection);
+    }
+
+    /// Unfolds Firestore of `view`, and lists its databases the first time (FS-001), unless the
+    /// last test did not reach it: then the user asks for that (UX-366).
+    fn browse(&mut self, engine: &Invoker, view: &ConnectionView) {
+        self.services.insert(view.id.clone());
+        let asked = self
+            .databases
+            .get(&view.id)
+            .is_some_and(Databases::is_asked);
+        if !asked && unreachable(view).is_none() && is_offered(view) {
+            self.list_databases(engine, &view.id);
+        }
+    }
+
+    fn list(&mut self, engine: &Invoker, spot: &Spot) {
+        match self.listed.get_mut(spot) {
+            Some(listed) => listed.refresh(engine),
+            None => {
+                let listed = Listed::start(engine, spot.clone());
+                self.listed.insert(spot.clone(), listed);
+            }
+        }
+    }
+
+    fn list_once(&mut self, engine: &Invoker, spot: &Spot) {
+        if !self.listed.contains_key(spot) {
+            self.list(engine, spot);
+        }
+    }
+
+    /// Reads what `tab` shows: this is what a user asks for by opening it.
+    fn load(&mut self, engine: &Invoker, workspace: &mut Workspace, tab: TabId, project: &str) {
+        let Some(spot) = workspace
+            .tab(tab)
+            .and_then(|tab| Spot::of(&tab.visit().place))
+        else {
+            return;
+        };
+        let Some(this) = DatabaseName::new(project, &spot.database) else {
+            return;
+        };
+        workspace.set_loaded(tab, true);
+        let engine = engine.in_tab(tab_name(tab));
+        let content = match spot.kind() {
+            SpotKind::Database => {
+                self.list_once(&engine, &spot);
+                return;
+            }
+            SpotKind::Collection => {
+                Content::Collection(Box::new(Collection::open(&engine, spot, this)))
+            }
+            SpotKind::Document => Content::Document(Box::new(Document::open(&engine, spot, this))),
+        };
+        self.tabs.insert(tab, content);
+    }
+
+    fn open(
+        &mut self,
+        engine: &Invoker,
+        workspace: &mut Workspace,
+        spot: &Spot,
+        new_tab: bool,
+        project: &str,
+    ) {
+        let (tab, _) = workspace.open(Visit::at(spot.place()), new_tab);
+        let there = workspace.tab(tab).is_some_and(|tab| tab.loaded());
+        if !there {
+            self.load(engine, workspace, tab, project);
+        }
+    }
+
+    /// Does what the user asked. Whether it leads to a tab.
+    pub(super) fn perform(
+        &mut self,
+        reading: Reading,
+        engine: &Invoker,
+        workspace: &mut Workspace,
+        connections: &Connections,
+    ) -> bool {
+        let here = workspace
+            .focused_tab()
+            .map_or_else(|| engine.clone(), |tab| engine.in_tab(tab_name(tab.id())));
+        let project = |id: &str| connections.get(id).map(|view| view.project_id.clone());
+        let project_of = |workspace: &Workspace, tab: TabId| {
+            let tab = workspace.tab(tab)?;
+            project(&tab.visit().place.connection)
+        };
+        let of_tab = |tab: TabId| engine.in_tab(tab_name(tab));
+        match reading {
+            Reading::Browse(id) => {
+                if let Some(view) = connections.get(&id) {
+                    self.browse(&here, view);
+                }
+            }
+            Reading::ToggleService(id) => {
+                if !self.services.remove(&id)
+                    && let Some(view) = connections.get(&id)
+                {
+                    self.browse(&here, view);
+                }
+            }
+            Reading::ListDatabases(id) => {
+                if connections.get(&id).is_some_and(is_offered) {
+                    self.services.insert(id.clone());
+                    self.list_databases(&here, &id);
+                }
+            }
+            Reading::Open(ref spot) | Reading::OpenInNewTab(ref spot) => {
+                let new_tab = matches!(reading, Reading::OpenInNewTab(_));
+                if let Some(project) = project(&spot.connection) {
+                    self.open(engine, workspace, spot, new_tab, &project);
+                    return true;
+                }
+            }
+            Reading::OpenTyped(spot) => {
+                let known = self
+                    .databases
+                    .get(&spot.connection)
+                    .is_some_and(|databases| databases.get(&spot.database).is_some());
+                if !known && spot.database != words::default_id() {
+                    self.typed.insert(spot.clone());
+                }
+                if let Some(project) = project(&spot.connection) {
+                    self.open(engine, workspace, &spot, false, &project);
+                    // As a press on it in the navigator does.
+                    self.open.insert(spot);
+                    return true;
+                }
+            }
+            Reading::Toggle(spot) => {
+                if !self.open.remove(&spot) {
+                    self.list_once(&here, &spot);
+                    self.open.insert(spot);
+                }
+            }
+            Reading::List(spot) => self.list(&here, &spot),
+            Reading::More(spot) => {
+                if let Some(listed) = self.listed.get_mut(&spot) {
+                    listed.more(&here);
+                }
+            }
+            Reading::StopListing(spot) => {
+                let unread = self.listed.get_mut(&spot).is_some_and(|listed| {
+                    listed.stop();
+                    !listed.is_read()
+                });
+                if unread {
+                    self.listed.remove(&spot);
+                    self.open.remove(&spot);
+                }
+            }
+            Reading::Load(tab) => {
+                if let Some(project) = project_of(workspace, tab) {
+                    self.load(engine, workspace, tab, &project);
+                }
+            }
+            Reading::Refresh(tab) => self.refresh(&of_tab(tab), workspace, tab),
+            Reading::MoreInTab(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.more(&of_tab(tab));
+                }
+            }
+            Reading::Stop(tab) => match self.tabs.get_mut(&tab) {
+                Some(Content::Collection(collection)) => collection.stop(),
+                Some(Content::Document(document)) => document.stop(),
+                None => {}
+            },
+            Reading::ShowMissing(tab, show) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.set_show_missing(&of_tab(tab), show);
+                }
+            }
+            Reading::Back(tab) => {
+                let _ = workspace.back(tab);
+                return true;
+            }
+            Reading::Forward(tab) => {
+                let _ = workspace.forward(tab);
+                return true;
+            }
+            Reading::Answer(Asker::Tab(tab), go_on) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.answer(&of_tab(tab), go_on);
+                }
+            }
+            Reading::Answer(Asker::Listing(spot), go_on) => {
+                if let Some(listed) = self.listed.get_mut(&spot) {
+                    listed.answer(&here, go_on);
+                }
+            }
+            Reading::ResetMeter(id) => self.meter.reset(engine, &id),
+        }
+        false
+    }
+
+    fn refresh(&mut self, engine: &Invoker, workspace: &Workspace, tab: TabId) {
+        match self.tabs.get_mut(&tab) {
+            Some(Content::Collection(collection)) => collection.refresh(engine),
+            Some(Content::Document(document)) => document.read(engine),
+            None => {
+                let shown = workspace.tab(tab).filter(|tab| tab.loaded());
+                if let Some(spot) = shown.and_then(|tab| Spot::of(&tab.visit().place)) {
+                    self.list(engine, &spot);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The state of Firestore over an engine whose ports are fakes: a small Firestore answers, and
+    //! every request is remembered.
+
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "test code: a failed unwrap is the report, and the counts are small and fixed"
+    )]
+
+    use std::sync::{Arc, Mutex};
+
+    use firecraft_engine::commands::connections::{
+        AddEmulator, AddEmulatorParams, Remove, RemoveParams,
+    };
+    use firecraft_engine::commands::settings::{Set, SetParams};
+    use firecraft_engine::commands::store::{Open, OpenParams};
+    use firecraft_engine::connections::emulators::EmulatorReach;
+    use firecraft_engine::connections::view::Shown;
+    use firecraft_engine::firestore::databases::DatabaseView;
+    use firecraft_engine::{
+        About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Ports,
+        StorePorts, StoreSource, commands,
+    };
+    use firecraft_model::firestore::{Kind, Value};
+    use firecraft_model::{Error, UtcTime};
+    use firecraft_ports::fakes::{
+        FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+        FakeSigner, FakeSpawner, FakeTimeFormat, block_on,
+    };
+    use firecraft_ports::{
+        BodyStream, BoxFuture, CapabilityReport, ConditionalHosts, EgressPolicy, HttpClient,
+        HttpRequest, HttpResponse, InstanceGuard, InstanceLock as _, KeyProtector, KvStore, Logger,
+        PlatformKind,
+    };
+    use firecraft_testkit::covers;
+    use firecraft_testkit::documents::{Documents, Mood};
+    use serde_json::json;
+
+    use super::collection::DataView;
+    use super::document::Found;
+    use super::spot::{Spot, SpotKind};
+    use super::{Asker, Reading, tab_name, words};
+    use crate::app::front::{Action, Front, Host};
+    use crate::app::layout::LayoutClass;
+    use crate::app::workspace::model::TabId;
+    use crate::data_views::layout::ColumnKey;
+    use crate::data_views::rows::More;
+
+    const SECRET: &str = "held-secret";
+
+    struct Body(Option<Vec<u8>>);
+
+    impl BodyStream for Body {
+        fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+            let chunk = self.0.take();
+            Box::pin(async move { Ok(chunk) })
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Network {
+        documents: Arc<Mutex<Documents>>,
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HttpClient for Network {
+        fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+            let url = request.url();
+            self.sent.lock().unwrap().push(url.path().to_owned());
+            let documents = self.documents.lock().unwrap();
+            let (status, body) = documents.answer(url.path(), url.query(), request.body());
+            let body = Box::new(Body(Some(body.into_bytes())));
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status,
+                    headers: Vec::new(),
+                    body,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Source(FakeKvStore);
+
+    impl StoreSource for Source {
+        fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+            Box::pin(async { FakeInstanceLock::new().try_acquire().await })
+        }
+
+        fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+            let kv: Arc<dyn KvStore> = Arc::new(self.0.clone());
+            Box::pin(async move { Ok(kv) })
+        }
+
+        fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+            Ok(Arc::new(FakeKeyProtector::new()))
+        }
+    }
+
+    struct Quiet;
+
+    impl firecraft_engine::Notify for Quiet {
+        fn notify(&self) {}
+    }
+
+    struct Rig {
+        front: Front,
+        spawner: FakeSpawner,
+        network: Network,
+        engine: Engine,
+        connection: String,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let spawner = FakeSpawner::new();
+            let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+            let network = Network::default();
+            let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
+            let engine = Engine::with_network(
+                commands::registry(About {
+                    build: BuildInfo {
+                        version: "9.8.7",
+                        commit: "0123456789abcdef0123456789abcdef01234567",
+                        date: "2026-12-19",
+                    },
+                    platform: PlatformKind::Desktop,
+                    capabilities: CapabilityReport::new(),
+                })
+                .unwrap(),
+                Ports {
+                    spawner: Arc::new(spawner.clone()),
+                    clock: Arc::new(clock.clone()),
+                    logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
+                },
+                Some(StorePorts {
+                    source: Arc::new(Source::default()),
+                    random: Arc::new(FakeRandom::with_seed(3)),
+                    clock: Arc::new(clock.clone()),
+                    fencing: Fencing::Exclusive,
+                    credentials: CredentialHome::Vault,
+                }),
+                Some(NetworkPorts {
+                    http: Arc::new(network.clone()),
+                    signer: Arc::new(FakeSigner::new()),
+                    policy,
+                    google: None,
+                    gcloud: None,
+                    emulators: EmulatorReach::without_locators(PlatformKind::Desktop),
+                }),
+                None,
+            );
+            let front = Front::new(
+                Host {
+                    platform: PlatformKind::Desktop,
+                    capabilities: CapabilityReport::new(),
+                    engine: engine.by(Caller::Interface),
+                    spawner: Arc::new(spawner.clone()),
+                    files: None,
+                    opener: None,
+                    storage: None,
+                    clock: Arc::new(clock),
+                    time_format: Arc::new(FakeTimeFormat::default()),
+                    browser: None,
+                    not_canonical: None,
+                },
+                Arc::new(Quiet),
+            );
+            let mut rig = Self {
+                front,
+                spawner,
+                network,
+                engine,
+                connection: String::new(),
+            };
+            rig.call::<Open>(OpenParams {});
+            rig.connection = rig
+                .call::<AddEmulator>(AddEmulatorParams {
+                    project_id: Some(String::from("demo-project")),
+                    name: Some(String::from("Here")),
+                    firestore: Some(String::from("127.0.0.1:8080")),
+                    ..Default::default()
+                })
+                .connection
+                .unwrap()
+                .id;
+            rig.settle();
+            rig.act(Action::OpenConnection(rig.connection.clone()));
+            rig.forget();
+            rig
+        }
+
+        /// A rig whose collection `users` has `count` documents.
+        fn with_users(count: usize) -> Self {
+            let rig = Self::new();
+            for at in 0..count {
+                rig.put(
+                    &format!("users/u{at:04}"),
+                    json!({"n": {"integerValue": (count - at).to_string()}}),
+                );
+            }
+            rig
+        }
+
+        fn put(&self, path: &str, fields: serde_json::Value) {
+            self.network
+                .documents
+                .lock()
+                .unwrap()
+                .put("(default)", path, fields);
+        }
+
+        fn mood(&self, mood: Mood) {
+            self.network.documents.lock().unwrap().mood = mood;
+        }
+
+        fn call<C: Command>(&self, params: C::Params) -> C::Output {
+            let mut running = self.engine.by(Caller::Interface).call::<C>(params);
+            self.spawner.run_until_stalled();
+            block_on(running.outcome()).unwrap().unwrap()
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..12 {
+                self.spawner.run_until_stalled();
+                self.front.follow();
+            }
+        }
+
+        fn act(&mut self, action: Action) {
+            self.front.perform(action, LayoutClass::Expanded);
+            self.settle();
+        }
+
+        fn read(&mut self, reading: Reading) {
+            self.act(Action::Firestore(reading));
+        }
+
+        fn root(&self) -> Spot {
+            Spot::database(&self.connection, "(default)")
+        }
+
+        fn open(&mut self, path: &str) -> TabId {
+            self.read(Reading::Open(self.root().at(path)));
+            self.front.firestore_tab().unwrap().0
+        }
+
+        fn forget(&self) {
+            self.network.sent.lock().unwrap().clear();
+        }
+
+        fn sent(&self) -> usize {
+            self.network.sent.lock().unwrap().len()
+        }
+
+        fn ids(&self, tab: TabId) -> Vec<String> {
+            let collection = self.front.firestore.collection(tab).unwrap();
+            let rows = collection.rows();
+            collection
+                .order()
+                .iter()
+                .map(|at| rows[*at].id.clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_spot_knows_its_kind_its_trail_and_its_tab() {
+        covers!("FS-007");
+        let root = Spot::database("c", "(default)");
+        let orders = root.at("users/ada/orders");
+        assert_eq!(root.kind(), SpotKind::Database);
+        assert_eq!(orders.kind(), SpotKind::Collection);
+        assert_eq!((orders.id(), root.id()), ("orders", "(default)"));
+        let kinds: Vec<_> = orders.trail().iter().map(Spot::kind).collect();
+        assert_eq!(kinds.len(), 4);
+        assert_eq!(kinds[2], SpotKind::Document);
+        for spot in orders.trail() {
+            assert_eq!(Spot::of(&spot.place()), Some(spot));
+        }
+    }
+
+    #[test]
+    fn an_emulator_offers_the_default_database_and_says_that_it_makes_any() {
+        covers!("FS-173");
+        let mut rig = Rig::new();
+        rig.read(Reading::Browse(rig.connection.clone()));
+        let databases = rig.front.firestore.databases(&rig.connection).unwrap();
+        assert_eq!(databases.all().len(), 1);
+        assert!(databases.note().unwrap().contains("mistyped"));
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn collections_and_documents_unfold_a_page_at_a_time_and_only_when_asked() {
+        covers!("FS-005");
+        let mut rig = Rig::with_users(1);
+        for at in 0..120 {
+            rig.put(&format!("c{at:03}/one"), json!({}));
+        }
+        rig.put("users/u0000/orders/first", json!({}));
+        let root = rig.root();
+        rig.read(Reading::Toggle(root.clone()));
+        assert_eq!(rig.sent(), 1);
+        let listed = rig.front.firestore.listed(&root).unwrap();
+        assert_eq!((listed.entries().len(), listed.more_exist()), (100, true));
+        rig.read(Reading::More(root.clone()));
+        let listed = rig.front.firestore.listed(&root).unwrap();
+        assert_eq!((listed.entries().len(), listed.more_exist()), (121, false));
+
+        for (path, below) in [
+            ("users", "users/u0000"),
+            ("users/u0000", "users/u0000/orders"),
+        ] {
+            rig.read(Reading::Toggle(root.at(path)));
+            let listed = rig.front.firestore.listed(&root.at(path)).unwrap();
+            assert_eq!(listed.entries()[0].spot, root.at(below));
+        }
+        // Folding and unfolding again reads nothing.
+        let sent = rig.sent();
+        rig.read(Reading::Toggle(root.clone()));
+        rig.read(Reading::Toggle(root));
+        assert_eq!(rig.sent(), sent);
+    }
+
+    #[test]
+    fn a_refused_listing_names_the_permission_and_the_others_stay() {
+        covers!("FS-005");
+        let mut rig = Rig::with_users(3);
+        let root = rig.root();
+        rig.read(Reading::Toggle(root.clone()));
+        rig.mood(Mood::Refuses);
+        rig.read(Reading::Toggle(root.at("users")));
+        let failed = rig.front.firestore.listed(&root.at("users")).unwrap();
+        let report = failed.failed().unwrap();
+        assert!(report.next_step.contains("datastore.entities.list"));
+        let kept = rig.front.firestore.listed(&root).unwrap();
+        assert_eq!(kept.entries().len(), 1);
+        rig.mood(Mood::Answers);
+        rig.read(Reading::More(root.at("users")));
+        let read = rig.front.firestore.listed(&root.at("users")).unwrap();
+        assert_eq!(read.entries().len(), 3);
+    }
+
+    #[test]
+    fn a_collection_is_read_a_page_at_a_time_and_again_as_far_as_it_was() {
+        covers!("FS-012");
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.rows().len(), 50);
+        assert_eq!(collection.more_rows(), More::MayExist);
+        assert!(collection.read_times().is_some());
+        rig.read(Reading::MoreInTab(tab));
+        rig.front
+            .firestore
+            .collection_mut(tab)
+            .unwrap()
+            .select([1, 2], Some(1));
+        assert_eq!(rig.ids(tab).len(), 100);
+
+        rig.put("users/a-first", json!({}));
+        rig.forget();
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.sent(), 2);
+        let ids = rig.ids(tab);
+        assert_eq!((ids.len(), ids[0].as_str()), (100, "a-first"));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        // The selection went with what was selected (UX-207).
+        assert!(collection.selected().is_empty() && collection.current().is_none());
+
+        rig.read(Reading::MoreInTab(tab));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.rows().len(), 121);
+        assert_eq!(
+            (collection.more_rows(), collection.has_next()),
+            (More::None, false)
+        );
+    }
+
+    #[test]
+    fn columns_come_from_the_documents_and_the_loaded_rows_are_sorted_without_reading() {
+        covers!("FS-022");
+        let mut rig = Rig::new();
+        rig.put(
+            "c/a",
+            json!({"b": {"integerValue": "2"}, "a": {"stringValue": "x"},
+            "d": {"integerValue": "4"}}),
+        );
+        rig.put(
+            "c/b",
+            json!({"c": {"nullValue": null}, "a": {"integerValue": "1"},
+            "d": {"nullValue": null}}),
+        );
+        rig.put("c/c", json!({"b": {"integerValue": "1"}}));
+        let tab = rig.open("c");
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let columns: Vec<_> = collection
+            .columns()
+            .iter()
+            .map(|column| (column.name(), column.kind))
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                (String::from("/"), None),
+                (String::from("a"), None),
+                (String::from("b"), Some(Kind::Integer)),
+                (String::from("d"), Some(Kind::Integer)),
+                (String::from("c"), Some(Kind::Null)),
+            ]
+        );
+        assert_eq!(collection.columns()[0].key, ColumnKey::Id);
+        rig.forget();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.sort_loaded(Some(("b", true)));
+        // The row without the field is first in both directions, and it says so.
+        assert_eq!(collection.sort_notes().len(), 1);
+        assert_eq!(collection.sort(), Some((String::from("b"), true)));
+        assert_eq!(rig.ids(tab), ["b", "a", "c"]);
+        // A selection names documents, not places on the screen.
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.select([0], Some(0));
+        collection.sort_loaded(None);
+        assert_eq!(collection.current().unwrap().1.id, "b");
+        collection.looks.view = DataView::Tree;
+        rig.settle();
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn a_late_answer_reaches_no_other_tab_collection_or_connection() {
+        covers!("ARC-047");
+        let mut rig = Rig::with_users(3);
+        rig.put("orders/one", json!({}));
+        let root = rig.root();
+        let ask = |rig: &mut Rig, reading| {
+            rig.front
+                .perform(Action::Firestore(reading), LayoutClass::Expanded);
+        };
+        // Asked for, and left for another collection in the same tab before the answer came.
+        ask(&mut rig, Reading::Open(root.at("users")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        ask(&mut rig, Reading::Open(root.at("orders")));
+        assert_eq!(rig.front.firestore_tab().unwrap().0, tab);
+        rig.settle();
+        assert_eq!(rig.ids(tab), ["one"]);
+
+        // Closed before the answer came: what was not sent yet is not sent any more.
+        rig.forget();
+        ask(&mut rig, Reading::OpenInNewTab(root.at("users")));
+        let second = rig.front.firestore_tab().unwrap().0;
+        rig.front
+            .perform(Action::CloseTab(second), LayoutClass::Expanded);
+        assert!(rig.front.firestore.collection(second).is_none());
+        rig.settle();
+        assert_eq!(rig.ids(tab), ["one"]);
+        assert_eq!(rig.sent(), 0);
+
+        // The connection is removed: nothing of it stays.
+        rig.read(Reading::Toggle(root.clone()));
+        ask(&mut rig, Reading::Refresh(tab));
+        let params = RemoveParams {
+            connection: rig.connection.clone(),
+        };
+        let engine = rig.engine.by(Caller::Interface);
+        let _removing = engine.call_confirming::<Remove>(params, vec![String::from("Here")]);
+        rig.settle();
+        assert!(rig.front.firestore.collection(tab).is_none());
+        assert!(rig.front.firestore.listed(&root).is_none());
+        assert!(rig.front.firestore.databases(&rig.connection).is_none());
+    }
+
+    #[test]
+    fn going_back_or_reopening_reads_nothing_until_it_is_asked_for() {
+        covers!("UX-023");
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let _ = rig.open("users/u0001");
+        rig.forget();
+        rig.read(Reading::Back(tab));
+        assert!(rig.front.firestore.collection(tab).is_none());
+        assert_eq!(rig.sent(), 0);
+        rig.read(Reading::Load(tab));
+        assert_eq!(rig.ids(tab).len(), 3);
+        rig.act(Action::CloseTab(tab));
+        rig.act(Action::ReopenTab(0));
+        let again = rig.front.firestore_tab().unwrap().0;
+        assert!(rig.front.firestore.collection(again).is_none());
+        assert_eq!(rig.sent(), 1);
+    }
+
+    #[test]
+    fn a_document_is_there_is_not_there_or_is_gone() {
+        covers!("FS-027");
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users/u0000");
+        let document = rig.front.firestore.document(tab).unwrap();
+        let row = document.row().unwrap();
+        assert_eq!(row.fields.get("n"), Some(&Value::Integer(1)));
+        assert!(row.metadata.iter().all(Option::is_some));
+
+        let documents = Arc::clone(&rig.network.documents);
+        documents.lock().unwrap().remove("(default)", "users/u0000");
+        rig.read(Reading::Refresh(tab));
+        let found = |rig: &Rig, tab| match rig.front.firestore.document(tab).unwrap().found() {
+            Some(Found::Missing { gone }) => *gone,
+            _ => panic!("the document is not there"),
+        };
+        assert!(found(&rig, tab));
+        let tab = rig.open("users/nobody");
+        assert!(!found(&rig, tab));
+
+        rig.mood(Mood::Refuses);
+        rig.read(Reading::Refresh(tab));
+        let document = rig.front.firestore.document(tab).unwrap();
+        let next = &document.failed().unwrap().next_step;
+        assert!(next.contains("datastore.entities.get"));
+    }
+
+    #[test]
+    fn paths_without_documents_are_listed_when_asked_for() {
+        covers!("FS-008");
+        let mut rig = Rig::with_users(2);
+        rig.put("users/ghost/orders/one", json!({}));
+        let tab = rig.open("users");
+        assert_eq!(rig.ids(tab), ["u0000", "u0001"]);
+        rig.read(Reading::ShowMissing(tab, true));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(rig.ids(tab), ["ghost", "u0000", "u0001"]);
+        assert_eq!(
+            collection.missing().iter().copied().collect::<Vec<_>>(),
+            [0]
+        );
+        assert!(collection.is_by_listing() && collection.read_times().is_none());
+    }
+
+    #[test]
+    fn a_read_above_the_limit_waits_for_an_answer() {
+        covers!("PRD-015");
+        let mut rig = Rig::with_users(40);
+        for (key, value) in [
+            ("safety.large_read_items", 15),
+            ("behavior.firestore_page_size", 10),
+        ] {
+            let _ = rig.call::<Set>(SetParams {
+                key: key.to_owned(),
+                value: value.into(),
+            });
+        }
+        let tab = rig.open("users");
+        assert!(rig.front.firestore.question(Some(tab)).is_none());
+        rig.forget();
+        rig.read(Reading::MoreInTab(tab));
+        let (asker, asks) = rig.front.firestore.question(Some(tab)).unwrap();
+        assert_eq!((asks.items, asks.up_to), (20, 20));
+        assert_eq!(rig.sent(), 0);
+        // Not reading leaves what is there.
+        rig.read(Reading::Answer(asker.clone(), false));
+        assert!(rig.front.firestore.question(Some(tab)).is_none());
+        assert_eq!((rig.sent(), rig.ids(tab).len()), (0, 10));
+
+        rig.read(Reading::MoreInTab(tab));
+        rig.read(Reading::Answer(asker, true));
+        assert_eq!(rig.ids(tab).len(), 20);
+        // The next question allows twice what is there, so the page after it asks nothing.
+        rig.read(Reading::MoreInTab(tab));
+        let (asker, asks) = rig.front.firestore.question(Some(tab)).unwrap();
+        assert_eq!((asks.items, asks.up_to), (30, 40));
+        rig.read(Reading::Answer(asker, true));
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.ids(tab).len(), 40);
+        assert!(rig.front.firestore.question(Some(tab)).is_none());
+
+        // The navigator asks as the tab does.
+        let users = rig.root().at("users");
+        rig.read(Reading::Toggle(users.clone()));
+        rig.read(Reading::More(users.clone()));
+        let (asker, _) = rig.front.firestore.question(Some(tab)).unwrap();
+        assert_eq!(asker, Asker::Listing(users));
+    }
+
+    #[test]
+    fn the_meter_counts_the_tab_and_the_database_apart_from_real_reads() {
+        covers!("FS-144");
+        let mut rig = Rig::with_users(3);
+        let first = rig.open("users");
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/u0001")));
+        let second = rig.front.firestore_tab().unwrap().0;
+        let root = rig.root();
+        let reads = |rig: &Rig, tab: TabId| {
+            let meter = &rig.front.firestore.meter;
+            (
+                meter.of_tab(&tab_name(tab), &root, true).exact.reads,
+                meter.of_database(&root, true).exact.reads,
+                meter.of_database(&root, false).exact.reads,
+            )
+        };
+        assert_eq!(reads(&rig, first), (3, 4, 0));
+        assert_eq!(reads(&rig, second), (1, 4, 0));
+        rig.read(Reading::ResetMeter(rig.connection.clone()));
+        assert_eq!(reads(&rig, first), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_typed_database_is_saved_once_it_answered_and_a_wrong_id_is_not_sent() {
+        covers!("CON-104");
+        use super::words::typed_problem;
+        assert!(typed_problem("Not An ID").is_some() && typed_problem("(default)").is_none());
+        let mut rig = Rig::new();
+        rig.read(Reading::Browse(rig.connection.clone()));
+        let known = |rig: &Rig, id: &str| {
+            let databases = rig.front.firestore.databases(&rig.connection).unwrap();
+            databases
+                .get(id)
+                .is_some_and(|database| database.added_by_hand)
+        };
+        rig.mood(Mood::NoDatabase);
+        let wrong = Spot::database(&rig.connection, "wrong-one");
+        rig.read(Reading::OpenTyped(wrong.clone()));
+        let report = rig
+            .front
+            .firestore
+            .listed(&wrong)
+            .unwrap()
+            .failed()
+            .unwrap();
+        assert!(report.next_step.contains("No database with this ID"));
+        assert!(!known(&rig, "wrong-one"));
+        rig.mood(Mood::Answers);
+        rig.read(Reading::OpenTyped(Spot::database(
+            &rig.connection,
+            "archive",
+        )));
+        assert!(known(&rig, "archive"));
+    }
+
+    #[test]
+    fn no_debug_form_shows_what_was_read_or_where() {
+        covers!("SEC-091");
+        let mut rig = Rig::new();
+        let path = format!("{SECRET}/{SECRET}");
+        rig.put(&path, json!({SECRET: {"stringValue": SECRET}}));
+        rig.read(Reading::Toggle(rig.root()));
+        let first = rig.open(SECRET);
+        rig.read(Reading::OpenInNewTab(rig.root().at(&path)));
+        assert_eq!(rig.ids(first), [SECRET]);
+        let action = Action::Firestore(Reading::Open(rig.root().at(&path)));
+        let forms = [
+            format!("{:?}", rig.front.firestore),
+            format!("{:?}", rig.front.firestore.collection(first)),
+            format!("{:?}", rig.front.firestore.listed(&rig.root())),
+            format!("{action:?}"),
+        ];
+        for form in forms {
+            assert!(!form.contains(SECRET), "{form}");
+        }
+    }
+
+    #[test]
+    fn the_attributes_of_a_database_are_said_in_words() {
+        covers!("FS-001");
+        let mut database = DatabaseView::not_known("reports", true, false);
+        assert_eq!(words::in_short(&database), None);
+        for (_, value) in words::attributes(&database) {
+            assert_eq!(value, "not known");
+        }
+        database.edition.value = Some(Shown::of("ENTERPRISE"));
+        database.mode.read_as = Some("FIRESTORE_NATIVE");
+        database.location = Some(Shown::of("eur3"));
+        let said: Vec<String> = words::attributes(&database)
+            .into_iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Edition: Enterprise",
+                "Mode: not known, read as Native mode",
+                "Firestore data access: not known",
+                "Location: eur3",
+                "Point-in-time recovery: not known",
+            ]
+        );
+        assert_eq!(words::in_short(&database).unwrap(), "Enterprise · eur3");
+    }
+}

@@ -1,0 +1,252 @@
+//! The rows of a table as cards, one below the other, for a window too narrow for columns
+//! (UX-043). As in the table, only the cards in view are built, and the whole list is one tab
+//! stop: the arrow keys, Home, End, Page Up and Page Down move the active card, and Enter or a
+//! press opens it.
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    Pixels, Point, Role, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
+    uniform_list,
+};
+
+use super::choice::asks_for_menu;
+use super::table::{Cell, Rows};
+use super::{Look, inner_ring, is_ringed};
+use crate::icons::draw_glyph;
+use crate::semantics::{Describe as _, States};
+use crate::text::{Type, Typeset as _, inert, spoken};
+use crate::theme::Theme;
+
+/// How many cards a page key moves by.
+const PAGE: usize = 5;
+
+/// What the user asked of a card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Opened(usize),
+    /// The menu of a card, at the pointer or, without one, wherever the view puts it.
+    Menu(usize, Option<Point<Pixels>>),
+}
+
+/// A line of a card: the column with this id, under this label.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub id: SharedString,
+    pub label: SharedString,
+}
+
+/// See the module documentation.
+pub struct Cards {
+    name: SharedString,
+    /// The column whose cell is the title of a card.
+    title: SharedString,
+    lines: Vec<Line>,
+    rows: Rc<dyn Rows>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    active: usize,
+}
+
+impl EventEmitter<Event> for Cards {}
+
+impl Cards {
+    /// The cards named `name`, whose titles are the cells of the column `title`.
+    pub fn new(
+        name: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        lines: Vec<Line>,
+        rows: Rc<dyn Rows>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            title: title.into(),
+            lines,
+            rows,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            active: 0,
+        }
+    }
+
+    pub fn set(&mut self, lines: Vec<Line>, rows: Rc<dyn Rows>, cx: &mut Context<Self>) {
+        self.active = self.active.min(rows.count().saturating_sub(1));
+        self.lines = lines;
+        self.rows = rows;
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.rows.count().checked_sub(1) else {
+            return;
+        };
+        let at = self.active;
+        if asks_for_menu(event) {
+            cx.stop_propagation();
+            cx.emit(Event::Menu(at, None));
+            return;
+        }
+        if !super::is_plain(event) {
+            return;
+        }
+        self.active = match event.keystroke.key.as_str() {
+            "down" => at.saturating_add(1).min(last),
+            "up" => at.saturating_sub(1),
+            "pagedown" => at.saturating_add(PAGE).min(last),
+            "pageup" => at.saturating_sub(PAGE),
+            "home" => 0,
+            "end" => last,
+            "enter" | "space" => {
+                cx.stop_propagation();
+                cx.emit(Event::Opened(at));
+                return;
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.scroll
+            .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn card(
+        &self,
+        row: usize,
+        ringed: bool,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let c = theme.colors;
+        let title = self.rows.cell(row, &self.title);
+        let cells: Vec<(SharedString, Cell)> = self
+            .lines
+            .iter()
+            .map(|line| (line.label.clone(), self.rows.cell(row, &line.id)))
+            .collect();
+        let mut name = title.said().to_string();
+        for (label, cell) in &cells {
+            name.push_str(", ");
+            name.push_str(label);
+            name.push_str(": ");
+            name.push_str(&cell.said());
+        }
+        let active = row == self.active;
+        div().w_full().px(theme.space.s).pb(theme.space.s).child(
+            div()
+                .id(("card", row))
+                .semantics(Role::ListItem, spoken(&name), States::default())
+                .aria_position_in_set(row.saturating_add(1))
+                .aria_size_of_set(self.rows.count())
+                .when(
+                    active,
+                    gpui::StatefulInteractiveElement::aria_active_descendant,
+                )
+                .relative()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xxs)
+                .p(theme.space.m)
+                .rounded(theme.radius_card)
+                .border(theme.hairline)
+                .border_color(c.border)
+                .bg(c.surface)
+                .cursor_pointer()
+                .hover(move |style| style.bg(c.hover))
+                .active(move |style| style.bg(c.pressed))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.active = row;
+                    cx.emit(Event::Opened(row));
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.active = row;
+                        cx.emit(Event::Menu(row, Some(event.position)));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .typeset(Type::Mono, theme)
+                        .text_color(c.text)
+                        .child(inert(&title.clone().shown())),
+                )
+                .children(cells.into_iter().map(|(label, cell)| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.s)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(gpui::px(theme.widths.key_column * 0.7))
+                                .truncate()
+                                .typeset(Type::Caption, theme)
+                                .text_color(c.text_secondary)
+                                .child(inert(&label)),
+                        )
+                        .children(
+                            cell.glyph()
+                                .map(|glyph| draw_glyph(glyph, theme.icon_xs, c.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .typeset(Type::MonoSmall, theme)
+                                .text_color(cell.ink(theme))
+                                // An empty line keeps its height, so that all cards have one.
+                                .child(inert(if cell.is_blank() { "–" } else { cell.text() })),
+                        )
+                }))
+                .when(active && ringed, |el| {
+                    el.child(inner_ring(theme, theme.radius_card))
+                }),
+        )
+    }
+}
+
+impl Focusable for Cards {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Cards {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let ringed = is_ringed(&self.focus, Look::Live, window);
+        div()
+            .id("cards")
+            .semantics(Role::List, spoken(&self.name), States::default())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .size_full()
+            .pt(theme.space.s)
+            .child(
+                uniform_list(
+                    "cards-in-view",
+                    self.rows.count(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        let theme = Theme::of(cx);
+                        range
+                            .map(|row| this.card(row, ringed, &theme, cx).into_any_element())
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            )
+    }
+}

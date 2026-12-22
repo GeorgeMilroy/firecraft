@@ -34,6 +34,12 @@ impl TabId {
     pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
+
+    /// Its number, by which the meter tells the tabs apart (PRD-050).
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 /// A pane, for the life of the app.

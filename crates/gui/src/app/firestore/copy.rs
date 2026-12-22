@@ -1,0 +1,526 @@
+//! What is copied from the views of Firestore, and the menus that offer it (UX-105, UX-217).
+//! Everything copied goes through the clipboard's port, and only when the user asks (SEC-033).
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::Value;
+use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::copy::{
+    Copied, columns_csv, columns_json, tab_separated, typed_rows,
+};
+use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
+use firecraft_ui_core::data_views::rows::More;
+use firecraft_ui_core::shortcuts;
+use gpui::{Context, Focusable as _, Pixels, Point, Window};
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::panes::{Held, Surface, Way, copied_name};
+use super::show::{NAME, copied};
+use crate::clipboard;
+use crate::components::menu::Place;
+use crate::components::table::Rows as _;
+use crate::icons::Icon;
+use crate::keys;
+
+/// An entry that copies `text`.
+pub(super) fn copy_text(label: String, text: String) -> Offer {
+    Deed::does(label, Some(Icon::Copy), move |_, _, cx| {
+        clipboard::write(text.clone(), cx).detach();
+    })
+    .into()
+}
+
+/// The forms rows are copied in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Tabs,
+    Typed,
+    Plain,
+    Csv,
+}
+
+impl AppView {
+    pub(super) fn copy_json_keys(&self) -> String {
+        keys::shown(self.copy_json_shortcut())
+    }
+
+    pub(in crate::app) fn copy_json_shortcut(&self) -> firecraft_ui_core::keys::Shortcut {
+        if self.is_web() {
+            shortcuts::COPY_JSON_WEB
+        } else {
+            shortcuts::COPY_JSON
+        }
+    }
+
+    /// The tab in front, when its table, tree or text has the focus.
+    pub(in crate::app) fn tab_with_focused_data(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<TabId> {
+        let (tab, _) = self.front.firestore_tab()?;
+        let surface = self.pane(tab)?.surface(self.current_way(tab)?)?;
+        let Surface::Grid(table) = surface else {
+            return None;
+        };
+        table.focus_handle(cx).is_focused(window).then_some(tab)
+    }
+
+    pub(in crate::app) fn is_web(&self) -> bool {
+        self.front.platform == firecraft_ports::PlatformKind::Web
+    }
+
+    /// The cells of the documents at `rows`, in the columns in view order; in `column` alone
+    /// when it is given.
+    fn block(&self, tab: TabId, way: Way, rows: &[usize], column: Option<&str>) -> Option<Copied> {
+        let Held::Documents(documents) = self.pane(tab)?.held(way)? else {
+            return None;
+        };
+        let names: Vec<String> = match column {
+            Some(column) => vec![column.to_owned()],
+            None => self
+                .front
+                .firestore
+                .collection(tab)?
+                .columns()
+                .iter()
+                .map(|column| column.name())
+                .collect(),
+        };
+        Some(Copied {
+            headers: names
+                .iter()
+                .map(|name| copied_name(name, documents))
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|row| {
+                    names
+                        .iter()
+                        .map(|name| documents.value(*row, name))
+                        .collect()
+                })
+                .collect(),
+        })
+    }
+
+    fn write_block(
+        &self,
+        tab: TabId,
+        way: Way,
+        rows: &[usize],
+        column: Option<&str>,
+        form: Form,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(block), Some(collection)) = (
+            self.block(tab, way, rows, column),
+            self.front.firestore.collection(tab),
+        ) else {
+            return;
+        };
+        let this = collection.this();
+        let text = match form {
+            Form::Tabs => tab_separated(&block, this),
+            Form::Typed => typed_rows(&block, this),
+            Form::Plain => columns_json(&block, this, false),
+            Form::Csv => columns_csv(&block, this),
+        };
+        clipboard::write(text, cx).detach();
+    }
+
+    /// The copy of the keyboard: the active cell, or every column of the selected rows when
+    /// they are several (UX-105). In a text it is the selected lines.
+    pub(in crate::app) fn copy_shown(&self, tab: TabId, typed: bool, cx: &mut Context<Self>) {
+        let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
+            return;
+        };
+        let (Some(Surface::Grid(table)), Some(held)) = (pane.surface(way), pane.held(way)) else {
+            return;
+        };
+        let table = table.read(cx);
+        let selected: Vec<usize> = table.selected().iter().copied().collect();
+        let active = table.active();
+        let column = table
+            .columns()
+            .get(active.column)
+            .map(|column| column.name().to_owned())
+            .unwrap_or_default();
+        let several = selected.len() > 1;
+        let rows = if several {
+            selected
+        } else {
+            active.row.into_iter().collect()
+        };
+        if rows.is_empty() {
+            return;
+        }
+        match held {
+            Held::Documents(_) => {
+                let form = if typed { Form::Typed } else { Form::Tabs };
+                let column = (!several).then_some(column.as_str());
+                self.write_block(tab, way, &rows, column, form, cx);
+            }
+            Held::Nodes(nodes) => {
+                let Some(this) = self.this_of(tab) else {
+                    return;
+                };
+                let show = self.showing(&this);
+                let lines: Vec<String> = rows
+                    .iter()
+                    .map(|row| match nodes.value(*row) {
+                        Some(value) if typed => value_text(value, &this),
+                        Some(value) if several => {
+                            format!("{}\t{}", nodes.name(*row), copied(Some(value), &show))
+                        }
+                        Some(value) if column != NAME => copied(Some(value), &show),
+                        _ => nodes.name(*row),
+                    })
+                    .collect();
+                clipboard::write(lines.join("\n"), cx).detach();
+            }
+            Held::Lines(lines) => {
+                let text: Vec<String> = rows.iter().map(|row| lines.text(*row)).collect();
+                clipboard::write(text.join("\n"), cx).detach();
+            }
+        }
+    }
+
+    pub(super) fn this_of(&self, tab: TabId) -> Option<firecraft_model::firestore::DatabaseName> {
+        let state = &self.front.firestore;
+        state
+            .collection(tab)
+            .map(|collection| collection.this().clone())
+            .or_else(|| Some(state.document(tab)?.this().clone()))
+    }
+
+    /// The menu of a cell, a node, a line or, without a row, of a column's header.
+    #[allow(clippy::too_many_arguments, reason = "where the menu is asked for")]
+    pub(super) fn data_menu(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        row: Option<usize>,
+        column: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offers = match (way, row) {
+            (Way::Table | Way::Cards, Some(row)) => self.document_offers(tab, way, row, column, cx),
+            (Way::Tree, Some(row)) => self.node_offers(tab, row),
+            (Way::Json, Some(row)) => self.line_offers(tab, row),
+            (Way::Table, None) => self.header_offers(tab, column),
+            _ => Vec::new(),
+        };
+        if offers.is_empty() {
+            return;
+        }
+        let name = if row.is_some() {
+            tr!("Actions for the row")
+        } else {
+            tr!("Actions for the column")
+        };
+        self.open_menu(name, offers, Place::At(at), window, cx);
+    }
+
+    fn header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
+        };
+        let sorted = collection.sort().filter(|(sorted, _)| sorted == column);
+        let all = collection.more_rows() == More::None;
+        let sort = |down: Option<bool>| {
+            let column = column.to_owned();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                    collection.sort_loaded(down.map(|down| (column.as_str(), down)));
+                }
+                this.settle(window, cx);
+            }
+        };
+        let label = |rising: bool| match (rising, all) {
+            (true, true) => tr!("Sort, rising"),
+            (false, true) => tr!("Sort, falling"),
+            (true, false) => tr!("Sort loaded rows only, rising"),
+            (false, false) => tr!("Sort loaded rows only, falling"),
+        };
+        let now = |down: bool| {
+            sorted
+                .as_ref()
+                .is_some_and(|(_, sorted)| *sorted == down)
+                .then(|| tr!("The rows are in this order."))
+        };
+        let mut offers: Vec<Offer> = vec![
+            Deed::does(label(true), Some(Icon::ArrowUp), sort(Some(false)))
+                .unless(now(false))
+                .into(),
+            Deed::does(label(false), Some(Icon::ArrowDown), sort(Some(true)))
+                .unless(now(true))
+                .into(),
+        ];
+        if collection.sort().is_some() {
+            offers.push(Deed::does(tr!("Back to the order as read"), None, sort(None)).into());
+        }
+        if let Some(Held::Documents(documents)) =
+            self.pane(tab).and_then(|pane| pane.held(Way::Table))
+        {
+            offers.push(Offer::Line);
+            offers.push(copy_text(
+                tr!("Copy the field path"),
+                copied_name(column, documents),
+            ));
+        }
+        offers
+    }
+
+    fn document_offers(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        column: &str,
+        cx: &Context<Self>,
+    ) -> Vec<Offer> {
+        let Some(spot) = self.document_at(tab, way, row) else {
+            return Vec::new();
+        };
+        let mut offers: Vec<Offer> = vec![
+            Deed::new(
+                tr!("Open the document"),
+                Some(Icon::FileText),
+                vec![Action::Firestore(Reading::Open(spot.clone()))],
+            )
+            .into(),
+            Deed::new(
+                tr!("Open in a new tab"),
+                Some(Icon::Plus),
+                vec![Action::Firestore(Reading::OpenInNewTab(spot.clone()))],
+            )
+            .into(),
+        ];
+        let pane = self.pane(tab);
+        let held = pane.and_then(|pane| pane.held(way));
+        let value = match held {
+            Some(Held::Documents(documents)) => documents.value(row, column),
+            _ => None,
+        };
+        if let Some(Value::Reference(reference)) = &value {
+            offers.extend(self.reference_offer(tab, reference));
+        }
+        offers.push(Offer::Line);
+        if way == Way::Table {
+            let (tabs, typed) = (column.to_owned(), column.to_owned());
+            let absent = value
+                .is_none()
+                .then(|| tr!("The document does not have this field."));
+            offers.push(
+                Deed::does(
+                    tr!("Copy the value"),
+                    Some(Icon::Copy),
+                    move |this, _, cx| {
+                        this.write_block(tab, way, &[row], Some(&tabs), Form::Tabs, cx);
+                    },
+                )
+                .unless(absent.clone())
+                .into(),
+            );
+            offers.push(
+                Deed::does(
+                    tr!("Copy the value as Typed JSON"),
+                    Some(Icon::Braces),
+                    move |this, _, cx| {
+                        this.write_block(tab, way, &[row], Some(&typed), Form::Typed, cx);
+                    },
+                )
+                .shortcut(Some(self.copy_json_keys()))
+                .unless(absent)
+                .into(),
+            );
+        }
+        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
+        offers.push(copy_text(
+            tr!("Copy path"),
+            spot.path().unwrap_or_default().to_owned(),
+        ));
+        let missing = self
+            .front
+            .firestore
+            .collection(tab)
+            .zip(match held {
+                Some(Held::Documents(documents)) => documents.row(row),
+                _ => None,
+            })
+            .is_some_and(|(collection, (at, _))| collection.missing().contains(&at));
+        if !missing {
+            offers.push(
+                Deed::does(
+                    tr!("Copy the document as Typed JSON"),
+                    Some(Icon::Braces),
+                    move |this, _, cx| this.copy_document(tab, way, row, cx),
+                )
+                .into(),
+            );
+        }
+        let selected: Vec<usize> = match pane.and_then(|pane| pane.surface(way)) {
+            Some(Surface::Grid(table)) => table.read(cx).selected().iter().copied().collect(),
+            _ => Vec::new(),
+        };
+        let rows = if selected.contains(&row) {
+            selected
+        } else {
+            vec![row]
+        };
+        let count = rows.len();
+        let copies = [
+            (tr!("Tab-separated text"), Form::Tabs),
+            (tr!("Typed JSON"), Form::Typed),
+            (tr!("Plain JSON, which loses types"), Form::Plain),
+            (tr!("CSV, which loses types"), Form::Csv),
+        ]
+        .map(|(label, form)| {
+            let rows = rows.clone();
+            Deed::does(label, None, move |this, _, cx| {
+                this.write_block(tab, way, &rows, None, form, cx);
+            })
+            .into()
+        });
+        offers.push(
+            Deed::new(
+                tr!(one: "Copy {count} row as", other: "Copy {count} rows as", count = count),
+                Some(Icon::Table),
+                Vec::new(),
+            )
+            .inner(copies.into())
+            .into(),
+        );
+        offers
+    }
+
+    fn reference_offer(
+        &self,
+        tab: TabId,
+        reference: &firecraft_model::firestore::Reference,
+    ) -> Option<Offer> {
+        let spot = self.reference_spot(tab, reference)?;
+        Some(
+            Deed::new(
+                tr!("Open what it refers to"),
+                Some(Icon::ExternalLink),
+                vec![Action::Firestore(Reading::Open(spot))],
+            )
+            .into(),
+        )
+    }
+
+    fn copy_document(&self, tab: TabId, way: Way, row: usize, cx: &mut Context<Self>) {
+        let at = match self.pane(tab).and_then(|pane| pane.held(way)) {
+            Some(Held::Documents(documents)) => documents.row(row).map(|(at, _)| at),
+            Some(Held::Nodes(nodes)) => nodes.document(row).map(|(at, _)| at),
+            _ => None,
+        };
+        if let Some(collection) = self.front.firestore.collection(tab)
+            && let Some(row) = at.and_then(|at| collection.rows().get(at))
+        {
+            let text = fields_text(&row.fields, collection.this());
+            clipboard::write(text, cx).detach();
+        }
+    }
+
+    fn node_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
+        let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
+            return Vec::new();
+        };
+        let mut offers = Vec::new();
+        if let Some(value) = nodes.value(row) {
+            if let Value::Reference(reference) = value {
+                offers.extend(self.reference_offer(tab, reference));
+                offers.push(Offer::Line);
+            }
+            if let Some(this) = self.this_of(tab) {
+                let show = self.showing(&this);
+                offers.push(copy_text(tr!("Copy the value"), copied(Some(value), &show)));
+                offers.push(copy_text(
+                    tr!("Copy the value as Typed JSON"),
+                    value_text(value, &this),
+                ));
+            }
+            offers.push(copy_text(tr!("Copy the name"), nodes.name(row)));
+        } else if let Some(spot) = self.document_at(tab, Way::Tree, row) {
+            offers.push(
+                Deed::new(
+                    tr!("Open the document"),
+                    Some(Icon::FileText),
+                    vec![Action::Firestore(Reading::Open(spot.clone()))],
+                )
+                .into(),
+            );
+            offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
+            offers.push(copy_text(
+                tr!("Copy path"),
+                spot.path().unwrap_or_default().to_owned(),
+            ));
+            offers.push(
+                Deed::does(
+                    tr!("Copy the document as Typed JSON"),
+                    Some(Icon::Braces),
+                    move |this, _, cx| this.copy_document(tab, Way::Tree, row, cx),
+                )
+                .into(),
+            );
+        }
+        offers
+    }
+
+    fn line_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
+        let Some(Held::Lines(lines)) = self.pane(tab).and_then(|pane| pane.held(Way::Json)) else {
+            return Vec::new();
+        };
+        let mut offers = Vec::new();
+        offers.push(copy_text(
+            if lines.open(row).is_some() {
+                tr!("Copy this part")
+            } else {
+                tr!("Copy the line")
+            },
+            lines.part(row),
+        ));
+        offers.push(
+            Deed::does(tr!("Copy all"), Some(Icon::Copy), move |this, _, cx| {
+                this.copy_json(tab, cx);
+            })
+            .into(),
+        );
+        offers
+    }
+
+    /// Copies the whole text of the JSON view, as it is written.
+    pub(super) fn copy_json(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if let Some(json) = self.json_mut(tab) {
+            let text = json.text().to_owned();
+            clipboard::write(text, cx).detach();
+        }
+    }
+
+    /// What can be done with the document in `tab`.
+    pub(super) fn whole_document_offers(&self, tab: TabId) -> Vec<Offer> {
+        let Some(document) = self.front.firestore.document(tab) else {
+            return Vec::new();
+        };
+        let Some(row) = document.row() else {
+            return Vec::new();
+        };
+        vec![
+            copy_text(
+                tr!("Copy the document as Typed JSON"),
+                fields_text(&row.fields, document.this()),
+            ),
+            copy_text(
+                tr!("Copy as plain JSON, which loses types"),
+                plain_fields_text(&row.fields, document.this()),
+            ),
+        ]
+    }
+}

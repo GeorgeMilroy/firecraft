@@ -8,6 +8,7 @@ use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::{
     BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
 };
+use firecraft_testkit::documents::Documents;
 
 use super::{ADDRESS, Gate, OTHER_PROJECT, PROJECT, PROJECT_NAME};
 
@@ -42,6 +43,8 @@ struct State {
     emulators: Vec<(String, &'static str)>,
     /// Whether the Emulator Hub answers and lists the Firestore emulator.
     hub: bool,
+    /// The project's Firestore, and the emulator's.
+    documents: [Documents; 2],
     sent: Vec<String>,
 }
 
@@ -112,6 +115,7 @@ impl Network {
                 ],
                 emulators: Vec::new(),
                 hub: false,
+                documents: [Documents::new(), Documents::new()],
                 sent: Vec::new(),
             })),
             policy: EgressPolicy::with_conditional(ConditionalHosts::fillable()),
@@ -156,6 +160,16 @@ impl Network {
         state.hub = hub;
     }
 
+    /// Changes what the project's Firestore holds and how it answers.
+    pub fn firestore(&self, change: impl FnOnce(&mut Documents)) {
+        change(&mut self.state.lock().unwrap().documents[0]);
+    }
+
+    /// Changes what the Firestore emulator holds.
+    pub fn emulated(&self, change: impl FnOnce(&mut Documents)) {
+        change(&mut self.state.lock().unwrap().documents[1]);
+    }
+
     fn reply(&self, request: &HttpRequest) -> Result<HttpResponse, Error> {
         let mut state = self.state.lock().unwrap();
         let url = request.url();
@@ -183,6 +197,10 @@ impl Network {
                         r#"{{"projectId":"{PROJECT}","firestore":{{"name":"firestore","host":"127.0.0.1","port":8080}}}}"#
                     ),
                 ));
+            }
+            if at == "127.0.0.1:8080" && path.starts_with("/v1/projects/") {
+                let (status, body) = state.documents[1].answer(&path, url.query(), request.body());
+                return Ok(response(status, &body));
             }
             return match state.emulators.iter().find(|(place, _)| *place == at) {
                 Some((_, body)) => Ok(response(200, body)),
@@ -225,6 +243,11 @@ impl Network {
                         404,
                         r#"{"error":{"code":404,"status":"NOT_FOUND"}}"#,
                     ));
+                }
+                if host == "firestore.googleapis.com" {
+                    let (status, body) =
+                        state.documents[0].answer(&path, url.query(), request.body());
+                    return Ok(response(status, &body));
                 }
                 if host == "firebase.googleapis.com" {
                     return Ok(response(

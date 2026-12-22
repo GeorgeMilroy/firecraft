@@ -69,9 +69,12 @@ fn named(key: Key) -> (&'static str, String) {
     let same = |name: &'static str| (name, name.to_uppercase());
     match key {
         Key::B => same("b"),
+        Key::C => same("c"),
         Key::I => same("i"),
         Key::K => same("k"),
         Key::M => same("m"),
+        Key::P => same("p"),
+        Key::R => same("r"),
         Key::T => same("t"),
         Key::W => same("w"),
         Key::Comma => same(","),

@@ -5,11 +5,13 @@
 
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::accounts::TAGS;
 use firecraft_ui_core::app::front::editing::{
     COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
     colour_place, groups, hosts, takes_quota,
 };
+use firecraft_ui_core::app::front::firestore::{Asker, LargeRead, Reading};
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::google::address;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -53,6 +55,8 @@ pub(super) enum Kind {
     /// The change of the settings that must be confirmed.
     Weaken(String),
     Group(String),
+    /// A read above the limit the user set waits for an answer (PRD-015).
+    LargeRead(Asker),
 }
 
 /// What is typed and chosen in the open dialog.
@@ -129,12 +133,18 @@ impl AppView {
                 Kind::Settings(target.id.clone())
             });
         }
-        editing.arranging.naming.as_ref().map(|naming| {
-            Kind::Group(match naming {
+        if let Some(naming) = &editing.arranging.naming {
+            return Some(Kind::Group(match naming {
                 Naming::Into(view) => view.id.clone(),
                 Naming::Rename(group) => group.clone(),
-            })
-        })
+            }));
+        }
+        self.large_read().map(|(asker, _)| Kind::LargeRead(asker))
+    }
+
+    fn large_read(&self) -> Option<(Asker, LargeRead)> {
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        self.front.firestore.question(tab)
     }
 
     /// Opens and closes the dialog as the state asks.
@@ -347,6 +357,19 @@ impl AppView {
                 ),
                 Tone::Warning,
             ),
+            Kind::LargeRead(_) => (
+                tr!("Read more documents?"),
+                self.large_read()
+                    .map(|(_, asks)| {
+                        tr!(
+                            "The next page would bring this to {items} documents read, each \
+                             billed as one read. FireCraft asks before it reads that many.",
+                            items = asks.items
+                        )
+                    })
+                    .unwrap_or_default(),
+                Tone::Warning,
+            ),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -383,6 +406,10 @@ impl AppView {
             Kind::Settings(_) => front.editing.settings.close(),
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
+            Kind::LargeRead(asker) => {
+                let answer = Reading::Answer(asker.clone(), false);
+                self.front.perform(Action::Firestore(answer), self.class);
+            }
         }
         self.settle(window, cx);
     }
@@ -415,6 +442,10 @@ impl AppView {
                 front.editing.settings.save(&engine, &form);
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
+            (Kind::LargeRead(asker), _) => {
+                let answer = Reading::Answer(asker.clone(), true);
+                front.perform(Action::Firestore(answer), self.class);
+            }
             (
                 Kind::Group(_),
                 Fields::Group {
@@ -631,6 +662,15 @@ impl AppView {
                     guarded(danger(removal.action()).icon(Icon::Trash), wait.as_deref()),
                 )
             }
+            Kind::LargeRead(_) => (
+                body().children(self.large_read().map(|(_, asks)| {
+                    text(&tr!(
+                        "If you go on, FireCraft asks again at {items} documents.",
+                        items = asks.up_to
+                    ))
+                })),
+                main(tr!("Read on")),
+            ),
             Kind::Settings(_) => {
                 let saving = front.editing.settings.is_saving();
                 let save = main(tr!("Save")).usable(if saving { Use::Busy } else { Use::Ready });

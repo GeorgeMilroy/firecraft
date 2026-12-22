@@ -5,6 +5,10 @@
 //! which assistive technology is told of; Up from the first row reaches the column headers. A
 //! row is selected by a click or Space, a range with Shift, and one more or one less with Ctrl
 //! (Cmd on macOS). The view gives the rows through [`Rows`] and does what the [`Event`]s ask.
+//!
+//! The same view shows a tree ([`Table::tree`]), whose rows hold others: Right and Left in its
+//! first column open and close them. And it shows the lines of a text ([`Table::lines`]), which
+//! have no header.
 
 use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
@@ -14,16 +18,17 @@ use gpui::accesskit::SortDirection;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, Size, Stateful, Window, canvas,
-    container_query, div, point, px,
+    Focusable, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, Size, Stateful,
+    StyledText, Window, canvas, container_query, div, point, px,
 };
 
 use super::scroll::{Axis, Extent, ScrollBar};
 use super::spinner::spinner;
+use super::tooltip::{Tip, attach};
 use super::value::Value;
 use super::{Look, Use, inner_ring, is_ringed};
-use crate::icons::{Draw as _, Icon};
+use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, spoken};
 use crate::theme::Theme;
@@ -38,6 +43,15 @@ pub enum Manner {
     Data(Value),
     /// The name of the row.
     Strong,
+    /// Words that stand in for a value, or for none.
+    Quiet,
+}
+
+/// The ink of a part of a cell's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Data(Value),
+    Quiet,
 }
 
 /// What is in one cell.
@@ -45,8 +59,11 @@ pub enum Manner {
 pub struct Cell {
     text: SharedString,
     spoken: Option<SharedString>,
-    icon: Option<Icon>,
+    icon: Option<char>,
     manner: Manner,
+    inks: Vec<(Range<usize>, Ink)>,
+    mark: Option<char>,
+    tip: Option<SharedString>,
 }
 
 impl Cell {
@@ -78,10 +95,68 @@ impl Cell {
         self.text
     }
 
-    /// The icon of the value's type.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// What assistive technology reads.
+    #[must_use]
+    pub fn said(&self) -> SharedString {
+        self.spoken.clone().unwrap_or_else(|| self.text.clone())
+    }
+
+    /// Whether nothing is drawn in it.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub(crate) const fn glyph(&self) -> Option<char> {
+        self.icon
+    }
+
+    pub(crate) fn ink(&self, theme: &Theme) -> gpui::Rgba {
+        let c = theme.colors;
+        match self.manner {
+            Manner::Plain | Manner::Strong => c.text,
+            Manner::Data(value) => value.ink(&c),
+            Manner::Quiet => c.text_muted,
+        }
+    }
+
     #[must_use]
     pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+        self.icon = Some(icon.glyph());
+        self
+    }
+
+    /// The icon of the value's type.
+    #[must_use]
+    pub fn type_icon(mut self, icon: DataIcon) -> Self {
+        self.icon = Some(icon.glyph());
+        self
+    }
+
+    /// A mark at the end of the cell, whose reason the [tip](Self::tip) gives.
+    #[must_use]
+    pub fn mark(mut self, icon: DataIcon) -> Self {
+        self.mark = Some(icon.glyph());
+        self
+    }
+
+    /// What is shown while the pointer rests on the cell and while it is the active one, and
+    /// what assistive technology reads after it.
+    #[must_use]
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// Draws parts of the text, given as ranges of its bytes, in inks of their own.
+    #[must_use]
+    pub fn inks(mut self, inks: Vec<(Range<usize>, Ink)>) -> Self {
+        self.inks = inks;
         self
     }
 }
@@ -91,6 +166,18 @@ pub trait Rows {
     fn count(&self) -> usize;
     /// The cell of `row` in the column with the id `column`.
     fn cell(&self, row: usize, column: &str) -> Cell;
+    /// The number drawn before `row` in a [numbered](Table::numbered) table.
+    fn number(&self, row: usize) -> usize {
+        row.saturating_add(1)
+    }
+    /// How many rows hold `row`, one inside the other.
+    fn level(&self, _row: usize) -> usize {
+        0
+    }
+    /// Whether what `row` holds is shown; none when it holds nothing.
+    fn open(&self, _row: usize) -> Option<bool> {
+        None
+    }
 }
 
 /// The order the rows have by a column.
@@ -108,8 +195,9 @@ pub struct Column {
     width: f32,
     pinned: bool,
     order: Option<Order>,
-    icon: Option<Icon>,
+    icon: Option<char>,
     kind: SharedString,
+    fills: bool,
 }
 
 impl Column {
@@ -123,6 +211,7 @@ impl Column {
             order: None,
             icon: None,
             kind: SharedString::default(),
+            fills: false,
         }
     }
 
@@ -137,6 +226,12 @@ impl Column {
     pub fn order(mut self, order: Option<Order>) -> Self {
         self.order = order;
         self
+    }
+
+    /// Its id.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.id
     }
 
     /// Whether this is the column with the id `id`.
@@ -159,7 +254,21 @@ impl Column {
 
     #[must_use]
     pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+        self.icon = Some(icon.glyph());
+        self
+    }
+
+    /// The icon of the type its values share.
+    #[must_use]
+    pub fn type_icon(mut self, icon: DataIcon) -> Self {
+        self.icon = Some(icon.glyph());
+        self
+    }
+
+    /// As the last column, takes the width that is left.
+    #[must_use]
+    pub fn fills(mut self) -> Self {
+        self.fills = true;
         self
     }
 }
@@ -175,6 +284,8 @@ pub enum Event {
     Selected,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
+    /// Open or close what this row holds.
+    Fold(usize),
     /// Copy the selected rows, or the active cell.
     Copy,
     /// Open the menu of this cell, or of the column header when there is no row, here.
@@ -213,7 +324,8 @@ impl Frame {
     fn new(
         columns: &[Column],
         rows: usize,
-        numbered: bool,
+        numbered: Option<usize>,
+        lines: bool,
         offset: (f64, f64),
         size: Size<Pixels>,
         theme: &Theme,
@@ -221,18 +333,30 @@ impl Frame {
         let bar = f64::from(theme.widths.scroll_bar[0]);
         let header = f64::from(f32::from(theme.control) + f32::from(theme.space.xs));
         let row = f64::from(f32::from(theme.row));
+        let (header, row) = if lines {
+            (0.0, f64::from(line_height(theme)))
+        } else {
+            (header, row)
+        };
         let (full_width, full_height) = (
             f64::from(f32::from(size.width)),
             f64::from(f32::from(size.height)),
         );
-        let mut edge = if numbered { gutter(rows, theme) } else { 0.0 };
+        let mut edge = numbered.map_or(0.0, |most| gutter(most, theme));
         let mut edges = vec![edge];
         for column in columns {
             edge += f64::from(column.width);
             edges.push(edge);
         }
-        let content = (edge, to_f64(rows) * row);
         let body = (full_height - header).max(0.0);
+        if columns.last().is_some_and(|column| column.fills) {
+            let bar = if to_f64(rows) * row > body { bar } else { 0.0 };
+            edge = edge.max(full_width - bar);
+            if let Some(last) = edges.last_mut() {
+                *last = edge;
+            }
+        }
+        let content = (edge, to_f64(rows) * row);
         // A bar takes room, which can make the other one needed.
         let mut across = content.0 > full_width;
         let down = content.1 > body - if across { bar } else { 0.0 };
@@ -354,9 +478,15 @@ const MOST_PINNED: f64 = 0.6;
 /// The width of a digit in the monospace face, as a share of its size.
 const DIGIT: f32 = 0.62;
 
+/// The height of a line of text.
+fn line_height(theme: &Theme) -> f32 {
+    (f32::from(Type::MonoSmall.size(theme)) * theme.line_height).round()
+        + f32::from(theme.space.xxs)
+}
+
 /// The width that the numbers of `rows` rows take.
-fn gutter(rows: usize, theme: &Theme) -> f64 {
-    let digits = rows.max(1).to_string().chars().map(|_| DIGIT).sum::<f32>();
+fn gutter(most: usize, theme: &Theme) -> f64 {
+    let digits = most.max(1).to_string().chars().map(|_| DIGIT).sum::<f32>();
     let size = f32::from(Type::MonoSmall.size(theme));
     f64::from(digits * size + 2.0 * f32::from(theme.space.s))
 }
@@ -407,6 +537,8 @@ pub struct Table {
     usable: Use,
     look: Look,
     numbered: bool,
+    tree: bool,
+    lines: bool,
     /// Across and down.
     offset: (f64, f64),
     active: Place,
@@ -444,6 +576,8 @@ impl Table {
             usable: Use::default(),
             look: Look::default(),
             numbered: false,
+            tree: false,
+            lines: false,
             offset: (0.0, 0.0),
             active: Place {
                 row: Some(0),
@@ -489,6 +623,21 @@ impl Table {
     }
 
     /// Selects those of `rows` that exist from the start.
+    /// Shows a tree, whose first column opens and closes the rows that hold others.
+    #[must_use]
+    pub fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// Shows the lines of a text, without a header.
+    #[must_use]
+    pub fn lines(mut self) -> Self {
+        self.lines = true;
+        self.tree = true;
+        self
+    }
+
     #[must_use]
     pub fn selected_rows(mut self, rows: impl IntoIterator<Item = usize>) -> Self {
         let count = self.rows.count();
@@ -527,6 +676,14 @@ impl Table {
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.usable = if busy { Use::Busy } else { Use::Ready };
         cx.notify();
+    }
+
+    /// Selects `rows` as the view asks, which is told of nothing.
+    pub fn set_selection(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
+        if self.selected != rows {
+            self.selected = rows;
+            cx.notify();
+        }
     }
 
     #[must_use]
@@ -658,7 +815,9 @@ impl Table {
     }
 
     /// Where the menu of the active cell opens: below it.
-    fn below_active(&self) -> Point<Pixels> {
+    /// The place below the active cell or header, where its menu opens.
+    #[must_use]
+    pub fn below_active(&self) -> Point<Pixels> {
         let frame = &self.frame;
         let left = frame.left(self.active.column).max(0.0);
         let y = self.active.row.map_or(frame.header, |row| {
@@ -668,6 +827,33 @@ impl Table {
             near(f64::from(f32::from(self.bounds.left())) + left),
             near(f64::from(f32::from(self.bounds.top())) + y),
         )
+    }
+
+    /// What Left or Right does to a row that holds others or is held: whether it did anything.
+    fn fold(&mut self, right: bool, cx: &mut Context<Self>) -> bool {
+        let Place {
+            row: Some(row),
+            column: 0,
+        } = self.active
+        else {
+            return false;
+        };
+        let open = self.rows.open(row);
+        if open == Some(!right) {
+            cx.emit(Event::Fold(row));
+            return true;
+        }
+        let level = self.rows.level(row);
+        if right || level == 0 {
+            return false;
+        }
+        if let Some(outer) = (0..row).rev().find(|at| self.rows.level(*at) < level) {
+            self.active.row = Some(outer);
+            self.anchor = outer;
+            self.reveal();
+            cx.notify();
+        }
+        true
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -693,6 +879,15 @@ impl Table {
             self.reveal();
             return;
         }
+        if self.tree
+            && !held.shift
+            && !secondary
+            && matches!(key, "left" | "right")
+            && self.fold(key == "right", cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let below = |row: Option<usize>, by: usize| match row {
             None if count == 0 => None,
             None => Some(by.saturating_sub(1).min(last_row)),
@@ -712,7 +907,7 @@ impl Table {
                 column,
             },
             "up" => Place {
-                row: row.and_then(|row| row.checked_sub(1)),
+                row: row.and_then(|row| row.checked_sub(1).or(self.lines.then_some(0))),
                 column,
             },
             "down" => Place {
@@ -768,7 +963,7 @@ impl Table {
             ("a", _) if secondary => {
                 self.set_selected((0..self.rows.count()).collect(), cx);
             }
-            ("c", _) if secondary => cx.emit(Event::Copy),
+            ("c", _) if secondary && !shift => cx.emit(Event::Copy),
             ("space" | "enter", None) => cx.emit(Event::Sort(id)),
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
@@ -901,8 +1096,10 @@ impl Draw<'_> {
             .items_center()
             .gap(self.theme.space.s)
             .px(self.theme.space.s)
-            .border_r(self.theme.hairline)
-            .border_color(self.theme.colors.border)
+            .when(!self.table.lines, |el| {
+                el.border_r(self.theme.hairline)
+                    .border_color(self.theme.colors.border)
+            })
     }
 
     /// Marks the cell the keys act on.
@@ -987,7 +1184,7 @@ impl Draw<'_> {
             .children(
                 column
                     .icon
-                    .map(|icon| icon.draw(theme.icon_xs, c.text_muted)),
+                    .map(|icon| glyph(icon, theme.icon_xs, c.text_muted)),
             )
             .child(div().min_w_0().truncate().child(inert(&column.label)))
             .when(!column.kind.is_empty(), |el| {
@@ -1086,10 +1283,11 @@ impl Draw<'_> {
         let c = theme.colors;
         let column = self.table.columns.get(at)?;
         let cell = self.table.rows.cell(row, &column.id);
-        let (step, ink) = match cell.manner {
-            Manner::Plain => (Type::MonoSmall, c.text),
-            Manner::Data(value) => (Type::MonoSmall, value.ink(&c)),
-            Manner::Strong => (Type::Button, c.text),
+        let ink = cell.ink(theme);
+        let step = if cell.manner == Manner::Strong {
+            Type::Button
+        } else {
+            Type::MonoSmall
         };
         let name = cell.spoken.clone().unwrap_or_else(|| spoken(&cell.text));
         let drawn = self
@@ -1101,16 +1299,110 @@ impl Draw<'_> {
             .typeset(step, theme)
             .text_color(ink)
             .when(
-                cell.manner == Manner::Data(Value::Number),
+                cell.manner == Manner::Data(Value::Number) && !self.table.tree,
                 Styled::justify_end,
             )
             .when(cell.manner == Manner::Data(Value::Null), Styled::italic)
-            .children(cell.icon.map(|icon| icon.draw(theme.icon_xs, c.text_muted)))
-            .child(div().min_w_0().truncate().child(inert(&cell.text)));
-        Some(
-            self.mark(drawn, self.is_active(Some(row), at))
-                .into_any_element(),
-        )
+            .when(self.table.tree && at == 0, |el| {
+                el.gap(theme.space.xs).child(self.twist(row))
+            })
+            .children(
+                cell.icon
+                    .map(|icon| glyph(icon, theme.icon_xs, c.text_muted)),
+            )
+            .child(div().min_w_0().truncate().child(self.text(&cell)))
+            .children(cell.mark.map(|mark| glyph(mark, theme.icon_xs, c.warning)))
+            .when_some(cell.tip.clone(), |el, tip| el.described(tip));
+        let active = self.is_active(Some(row), at);
+        let shown = active && self.ringed && cell.tip.is_some();
+        let drawn = attach(drawn, cell.tip.map(Tip::new), shown, theme);
+        Some(self.mark(drawn, active).into_any_element())
+    }
+
+    /// The text of `cell` with its parts in their inks.
+    fn text(&self, cell: &Cell) -> AnyElement {
+        let shown = inert(&cell.text);
+        // A text that is not drawn as it is has its parts elsewhere.
+        if cell.inks.is_empty() || shown != cell.text {
+            return shown.into_any_element();
+        }
+        let c = self.theme.colors;
+        let marks: Vec<_> = cell
+            .inks
+            .iter()
+            .map(|(range, ink)| {
+                let color = match ink {
+                    Ink::Data(value) => value.ink(&c),
+                    Ink::Quiet => c.text_muted,
+                };
+                let style = HighlightStyle {
+                    color: Some(color.into()),
+                    ..HighlightStyle::default()
+                };
+                (range.clone(), style)
+            })
+            .collect();
+        StyledText::new(shown)
+            .with_highlights(marks)
+            .into_any_element()
+    }
+
+    /// The indent of `row` in a tree, and the chevron that opens and closes it.
+    fn twist(&self, row: usize) -> Stateful<Div> {
+        let theme = &self.theme;
+        let c = theme.colors;
+        let step = theme.shell.indent;
+        let level = if self.table.lines {
+            // The text is indented already.
+            0
+        } else {
+            self.table.rows.level(row)
+        };
+        let entity = self.entity.clone();
+        let chevron = self.table.rows.open(row).map(|open| {
+            let icon = if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            icon.draw(theme.icon_xs, c.text_muted)
+        });
+        let folds = chevron.is_some();
+        div()
+            .id("twist")
+            .flex_none()
+            .h_full()
+            .flex()
+            .children((0..level).map(|_| {
+                div()
+                    .w(px(step))
+                    .h_full()
+                    .flex()
+                    .justify_center()
+                    .child(div().w(theme.hairline).h_full().bg(c.border))
+            }))
+            .child(
+                div()
+                    .id("chevron")
+                    .w(px(step))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(chevron)
+                    .when(folds, |el| {
+                        el.rounded(theme.radius_row)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(c.pressed))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                entity.update(cx, |table, cx| {
+                                    window.focus(&table.focus, cx);
+                                    cx.emit(Event::Fold(row));
+                                });
+                            })
+                    }),
+            )
     }
 
     fn row(&self, row: usize) -> impl IntoElement + use<> {
@@ -1131,13 +1423,21 @@ impl Draw<'_> {
             .semantics(Role::Row, first, States::default())
             .aria_row_index(row.saturating_add(1))
             .aria_selected(selected)
+            .when(self.table.tree, |el| {
+                el.aria_level(self.table.rows.level(row).saturating_add(1))
+            })
+            .when_some(
+                self.table.rows.open(row),
+                gpui::StatefulInteractiveElement::aria_expanded,
+            )
             .absolute()
             .left_0()
             .top(near(top))
             .w(near(self.frame.width))
             .h(near(self.frame.row))
-            .border_b(theme.hairline)
-            .border_color(c.border)
+            .when(!self.table.lines, |el| {
+                el.border_b(theme.hairline).border_color(c.border)
+            })
             .map(|el| {
                 if selected {
                     el.bg(c.selected)
@@ -1161,7 +1461,7 @@ impl Draw<'_> {
                         .border_color(c.border)
                         .typeset(Type::MonoSmall, theme)
                         .text_color(c.text_muted)
-                        .child(row.saturating_add(1).to_string()),
+                        .child(self.table.rows.number(row).to_string()),
                 )
             })
             .children(self.columns(|at| self.cell(row, at)))
@@ -1254,7 +1554,7 @@ impl Draw<'_> {
                             .child(inert(&self.table.empty))
                     }),
             )
-            .child(self.header())
+            .when(!self.table.lines, |el| el.child(self.header()))
             // Where the columns that stay end, once the others go under them.
             .when(self.frame.pinned > 0 && self.frame.across.offset > 0.0, |el| {
                 el.child(
@@ -1280,7 +1580,11 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
         Frame::new(
             &table.columns,
             table.rows.count(),
-            table.numbered,
+            table.numbered.then(|| {
+                let last = table.rows.count().checked_sub(1);
+                last.map_or(1, |last| table.rows.number(last))
+            }),
+            table.lines,
             table.offset,
             size,
             &theme,
@@ -1342,7 +1646,11 @@ impl Render for Table {
         div()
             .id("table")
             .semantics(
-                Role::Grid,
+                if self.tree {
+                    Role::TreeGrid
+                } else {
+                    Role::Grid
+                },
                 spoken(&self.name),
                 States {
                     multiselectable: true,
@@ -1403,6 +1711,7 @@ mod tests {
         Frame::new(
             &columns,
             1_000_000_000,
+            None,
             false,
             offset,
             size(px(width), px(380.0)),

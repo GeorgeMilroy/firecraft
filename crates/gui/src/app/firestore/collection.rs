@@ -1,0 +1,458 @@
+//! The tab of a collection (FS-006 to FS-029): its documents as a table, a tree or JSON, as
+//! cards in a narrow window, with how many are loaded and whether there are more.
+
+use firecraft_i18n::tr;
+use firecraft_model::UtcTime;
+use firecraft_model::firestore::Timestamp;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
+use firecraft_ui_core::data_views::rows::More;
+use firecraft_ui_core::dates;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, div, px};
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{empty, say};
+use super::panes::{Surface, Way};
+use super::tab::{middle, read, strip};
+use crate::components::Use;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::choice::{Choice, Item};
+use crate::icons::Icon;
+use crate::text::Type;
+use crate::theme::Theme;
+
+const MICROS_PER_MILLI: i64 = 1_000;
+
+const fn icon_of(view: DataView) -> Icon {
+    match view {
+        DataView::Table => Icon::Table,
+        DataView::Tree => Icon::ListTree,
+        DataView::Json => Icon::Braces,
+    }
+}
+
+const fn id_of(view: DataView) -> &'static str {
+    match view {
+        DataView::Table => "table",
+        DataView::Tree => "tree",
+        DataView::Json => "json",
+    }
+}
+
+impl AppView {
+    pub(super) fn collection_body(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
+        };
+        let controls = self.collection_controls(tab, collection, cx);
+        let mut parts = vec![self.tab_bar(tab, collection.spot(), controls, theme, cx)];
+        if !collection.is_read() {
+            parts.push(match collection.failed() {
+                Some(report) => {
+                    let said = collection.server_said().map(|said| {
+                        say(
+                            &tr!("Google answered: {answer}", answer = said),
+                            Type::MonoSmall,
+                            theme.colors.text_secondary,
+                            theme,
+                        )
+                    });
+                    let content = div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space.m)
+                        .child(self.refused_with(report, Reading::Refresh(tab), theme, cx))
+                        .children(said);
+                    middle("refused", content, theme)
+                }
+                None => self.reading(tab, &tr!("Reading the documents"), theme, cx),
+            });
+            return parts;
+        }
+        if let Some(report) = collection.failed() {
+            // What was read before stays under it.
+            let again = if collection.has_next() {
+                Reading::MoreInTab(tab)
+            } else {
+                Reading::Refresh(tab)
+            };
+            parts.push(
+                div()
+                    .flex_none()
+                    .p(theme.space.s)
+                    .child(self.refused_with(report, again, theme, cx))
+                    .into_any_element(),
+            );
+        }
+        if collection.rows().is_empty() {
+            parts.push(self.no_documents(tab, collection, theme, cx));
+        } else {
+            parts.push(self.data(tab, collection, theme, cx));
+        }
+        parts.push(self.foot(tab, collection, theme, cx));
+        parts
+    }
+
+    fn collection_controls(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let compact = self.class == LayoutClass::Compact;
+        let views = DataView::ALL
+            .iter()
+            .map(|view| Item::new(id_of(*view), view.name()).icon(icon_of(*view)))
+            .collect();
+        let chosen = DataView::ALL
+            .iter()
+            .position(|view| *view == collection.looks.view)
+            .unwrap_or(0);
+        let ways = Choice::segments("view-as", tr!("View as"), views, chosen).on_choose(
+            cx.processor(move |this: &mut Self, at: usize, window, cx| {
+                if let (Some(view), Some(collection)) = (
+                    DataView::ALL.get(at),
+                    this.front.firestore.collection_mut(tab),
+                ) {
+                    collection.looks.view = *view;
+                }
+                this.settle(window, cx);
+            }),
+        );
+        let mut controls = vec![ways.into_any_element()];
+        if collection.looks.view != DataView::Table {
+            return controls;
+        }
+        controls.push(if compact {
+            let as_table = collection.looks.as_table;
+            Button::new("as-table", tr!("Show as table"))
+                .tip(tr!("Shows the documents in columns instead of as cards"))
+                .height(Height::Compact)
+                .pressed(as_table)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                        collection.looks.as_table = !as_table;
+                    }
+                    this.settle(window, cx);
+                }))
+                .into_any_element()
+        } else {
+            let details = collection.looks.details;
+            Button::new("details", tr!("Details"))
+                .icon(Icon::PanelRight)
+                .tip(tr!(
+                    "Shows the fields of the selected document beside the table"
+                ))
+                .height(Height::Compact)
+                .pressed(details)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_details(tab, !details, window, cx);
+                }))
+                .into_any_element()
+        });
+        controls
+    }
+
+    fn no_documents(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (text, action) = if collection.shows_missing() {
+            (tr!("Nothing is stored at this path, nor below it."), None)
+        } else {
+            let show = Button::new("show-missing", tr!("Show paths without documents"))
+                .on_click(self.on(read(Reading::ShowMissing(tab, true)), cx));
+            (
+                tr!(
+                    "No document is stored at this path. Documents may still lie below paths that \
+                     have none themselves."
+                ),
+                Some(show.into_any_element()),
+            )
+        };
+        middle(
+            "no-documents",
+            empty(Icon::Inbox, &tr!("No documents"), &text, action, theme),
+            theme,
+        )
+    }
+
+    /// The documents, with the details of the current one beside them.
+    fn data(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let way = self.way_of(collection);
+        let pane = self.pane(tab);
+        let surface = pane
+            .and_then(|pane| pane.surface(way))
+            .map(|surface| match surface {
+                Surface::Grid(table) => table.clone().into_any_element(),
+                Surface::Cards(cards) => cards.clone().into_any_element(),
+            });
+        let details = (way == Way::Table && collection.looks.details)
+            .then(|| match pane.and_then(|pane| pane.details()) {
+                Some(details) => details.clone().into_any_element(),
+                None => div()
+                    .size_full()
+                    .bg(c.surface)
+                    .p(theme.space.m)
+                    .child(say(
+                        &tr!("Select a document to see its fields here."),
+                        Type::Small,
+                        c.text_secondary,
+                        theme,
+                    ))
+                    .into_any_element(),
+            })
+            .filter(|_| self.class != LayoutClass::Compact);
+        let json =
+            (way == Way::Json).then(|| self.json_strip(tab, &collection.looks.json, theme, cx));
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(json)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().children(surface))
+                    .children(details.map(|details| {
+                        div()
+                            .flex_none()
+                            .w(px(theme.widths.details))
+                            .h_full()
+                            .border_l(theme.hairline)
+                            .border_color(c.border)
+                            .child(details)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The line over JSON: that it is for reading only (UX-111), which JSON it is, and folding.
+    pub(super) fn json_strip(
+        &self,
+        tab: TabId,
+        json: &JsonViewState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let large = json.is_large();
+        let said = if large {
+            tr!("Read-only. The text is above 1 MiB, so it is drawn without colors and folding.")
+        } else if json.form == JsonForm::Plain {
+            tr!("Read-only. Plain JSON loses the types of values.")
+        } else {
+            tr!("Read-only. Typed JSON keeps the type of every value.")
+        };
+        let forms = Choice::segments(
+            "json-form",
+            tr!("JSON as"),
+            vec![
+                Item::new("typed", tr!("Typed")),
+                Item::new("plain", tr!("Plain")),
+            ],
+            usize::from(json.form == JsonForm::Plain),
+        )
+        .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+            if let Some(json) = this.json_mut(tab) {
+                json.form = if at == 0 {
+                    JsonForm::Typed
+                } else {
+                    JsonForm::Plain
+                };
+            }
+            this.settle(window, cx);
+        }));
+        let fold = |id: &'static str, label: String, all: bool| {
+            let button = Button::new(id, label)
+                .height(Height::Compact)
+                .kind(Kind::Quiet);
+            if large {
+                return button.disabled(tr!("The text is too large to fold."));
+            }
+            button.on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(json) = this.json_mut(tab) {
+                    if all {
+                        json.fold_all();
+                    } else {
+                        json.unfold_all();
+                    }
+                }
+                this.folded(tab, window, cx);
+            }))
+        };
+        strip("json-bar", theme)
+            .border_b(theme.hairline)
+            .child(
+                say(&said, Type::Caption, c.text_secondary, theme)
+                    .flex_1()
+                    .min_w(px(theme.widths.tab[1])),
+            )
+            .child(forms)
+            .child(fold("fold-all", tr!("Fold all"), true))
+            .child(fold("unfold-all", tr!("Unfold all"), false))
+            .child(
+                Button::new("copy-all", tr!("Copy all"))
+                    .icon(Icon::Copy)
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_json(tab, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// What is loaded, how current it is, and the next page.
+    fn foot(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let mut said = vec![collection.count()];
+        let selected = collection.selected().len();
+        if selected > 1 {
+            said.push(tr!(
+                one: "{count} selected",
+                other: "{count} selected",
+                count = selected
+            ));
+        }
+        if collection.sort().is_some() {
+            said.push(if collection.more_rows() == More::None {
+                tr!("Sorted loaded rows")
+            } else {
+                tr!("Loaded rows only are sorted")
+            });
+            said.extend(collection.sort_notes().iter().cloned());
+        }
+        let time = |text: &str| {
+            Timestamp::parse_rfc3339(text).map_or_else(
+                |_| text.to_owned(),
+                |at| {
+                    let millis = at.micros().div_euclid(MICROS_PER_MILLI);
+                    let at = UtcTime::from_millis_since_epoch(millis);
+                    dates::date_time(at, self.front.formatting())
+                },
+            )
+        };
+        match collection.read_times() {
+            Some((last, Some(first))) => said.push(tr!(
+                "The rows are of two times: {first} and {last}",
+                first = time(first),
+                last = time(last)
+            )),
+            Some((last, None)) => said.push(tr!("As of {time}", time = time(last))),
+            None if collection.is_by_listing() => {
+                said.push(tr!("Read page by page, each at its own time"));
+            }
+            None => {}
+        }
+        if collection.fields_without_column() > 0 {
+            said.push(tr!(
+                one: "{count} field has no column; the tree and JSON show it",
+                other: "{count} fields have no column; the tree and JSON show them",
+                count = collection.fields_without_column()
+            ));
+        }
+        if collection.unread() > 0 {
+            said.push(tr!(
+                one: "{count} document arrived in a form that cannot be read here",
+                other: "{count} documents arrived in a form that cannot be read here",
+                count = collection.unread()
+            ));
+        }
+        let loading = collection.is_loading();
+        let more = (collection.has_next() || loading).then(|| {
+            let button = Button::new("load-more", tr!("Load more")).height(Height::Compact);
+            if loading {
+                button.usable(Use::Busy)
+            } else {
+                button.on_click(self.on(read(Reading::MoreInTab(tab)), cx))
+            }
+        });
+        let stop = loading.then(|| {
+            Button::new("stop", tr!("Stop"))
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::Stop(tab)), cx))
+        });
+        strip("collection-foot", theme)
+            .border_t(theme.hairline)
+            .min_h(theme.control)
+            .children(said.into_iter().enumerate().map(|(at, said)| {
+                let ink = if at == 0 { c.text } else { c.text_secondary };
+                say(&said, Type::Caption, ink, theme)
+            }))
+            .child(div().flex_1())
+            .children(stop)
+            .children(more)
+            .into_any_element()
+    }
+
+    /// What can be done with what `tab` shows.
+    pub(super) fn here_offers(&self, tab: TabId) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        if let Some(collection) = self.front.firestore.collection(tab) {
+            let shows = collection.shows_missing();
+            offers.push(
+                Deed::new(
+                    if shows {
+                        tr!("Hide paths without documents")
+                    } else {
+                        tr!("Show paths without documents")
+                    },
+                    Some(if shows { Icon::EyeOff } else { Icon::Eye }),
+                    vec![read(Reading::ShowMissing(tab, !shows))],
+                )
+                .into(),
+            );
+            offers.push(Offer::Line);
+        }
+        offers.extend(self.whole_document_offers(tab));
+        if !offers.is_empty() && !matches!(offers.last(), Some(Offer::Line)) {
+            offers.push(Offer::Line);
+        }
+        if let Some((_, spot)) = self.front.firestore_tab() {
+            offers.push(
+                Deed::new(
+                    tr!("Open in a new tab"),
+                    Some(Icon::Plus),
+                    vec![read(Reading::OpenInNewTab(spot.clone()))],
+                )
+                .into(),
+            );
+            offers.push(super::copy::copy_text(tr!("Copy ID"), spot.id().to_owned()));
+            if let Some(path) = spot.path() {
+                offers.push(super::copy::copy_text(tr!("Copy path"), path.to_owned()));
+            }
+        }
+        offers
+    }
+}

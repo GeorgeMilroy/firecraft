@@ -7,6 +7,7 @@
 use gpui::prelude::*;
 use gpui::{Div, Hsla, Pixels, SharedString, div};
 
+pub use firecraft_ui_core::data_views::glyphs::DataIcon;
 pub use firecraft_ui_core::icons::Icon;
 
 use crate::text::ICONS;
@@ -20,13 +21,24 @@ pub trait Draw {
 
 impl Draw for Icon {
     fn draw(self, size: Pixels, color: impl Into<Hsla>) -> Div {
-        div()
-            .flex_none()
-            .size(size)
-            .font_family(ICONS)
-            .text_size(size)
-            .line_height(size)
-            .text_color(color.into())
-            .child(SharedString::from(String::from(self.glyph())))
+        draw_glyph(self.glyph(), size, color)
     }
+}
+
+impl Draw for DataIcon {
+    fn draw(self, size: Pixels, color: impl Into<Hsla>) -> Div {
+        draw_glyph(self.glyph(), size, color)
+    }
+}
+
+/// The icon whose character is `glyph`.
+pub(crate) fn draw_glyph(glyph: char, size: Pixels, color: impl Into<Hsla>) -> Div {
+    div()
+        .flex_none()
+        .size(size)
+        .font_family(ICONS)
+        .text_size(size)
+        .line_height(size)
+        .text_color(color.into())
+        .child(SharedString::from(String::from(glyph)))
 }

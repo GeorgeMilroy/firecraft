@@ -94,6 +94,10 @@ standins = [
   "dep:sha2",
 ]
 
+# A small Cloud Firestore in memory (`src/documents.rs`) for the interface's tests, which read
+# through a fake of the `HttpClient` port. `serde_json` reads its requests and writes its answers.
+documents = ["dep:serde_json"]
+
 # A `Signer` that signs nothing: it records what it was asked to import and to sign and returns
 # a recognisable, deterministic "signature", so that a test of the sign-in logic in `auth` can
 # check the bytes handed to the signer without a real RSA key. Only tests turn it on (ARC-091).

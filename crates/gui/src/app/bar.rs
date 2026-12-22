@@ -126,11 +126,15 @@ impl AppView {
         path.extend(colour_mark(view, theme));
         path.push(switcher::button(self, view, cx));
         if !compact {
+            path.push(slash(theme).into_any_element());
+            if self.has_databases() {
+                path.push(super::firestore::picker::button(self, view, cx));
+                return path;
+            }
             let database = tr!(
                 "Database {database}",
                 database = view.default_database.as_str()
             );
-            path.push(slash(theme).into_any_element());
             path.push(
                 words(
                     &view.default_database,
@@ -180,7 +184,7 @@ impl AppView {
         let compact = self.class == LayoutClass::Compact;
         let environment = connections::environment(view);
         let (mark, _) = tone(environment.status()).colors(&c);
-        let lock = connections::lock(view);
+        let lock = connections::lock_in(view, &self.front.database_shown(view));
         let (icon, access) = match lock {
             Lock::Connection => (Icon::Lock, tr!("Read-only")),
             Lock::Database => (Icon::Lock, tr!("Database read-only")),

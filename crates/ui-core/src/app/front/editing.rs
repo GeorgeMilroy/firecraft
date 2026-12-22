@@ -22,7 +22,7 @@ use crate::app::add::words;
 use crate::app::asked::asked;
 use crate::app::confirming;
 use crate::app::connections;
-use crate::app::following::ended;
+use crate::app::following::{all_ended, ended};
 use crate::app::view::{self, Load};
 use crate::wire;
 
@@ -851,7 +851,7 @@ pub struct CredentialFlow {
     pub target: Option<(ConnectionView, CredentialRemoval)>,
     pub users: Option<Load<Vec<User>>>,
     asking: Option<Invocation<CredentialUsersOutput>>,
-    running: Option<(Vec<String>, Invocation<RemoveCredentialOutput>)>,
+    running: Vec<(Vec<String>, Invocation<RemoveCredentialOutput>)>,
 }
 
 impl CredentialFlow {
@@ -882,12 +882,13 @@ impl CredentialFlow {
                 },
                 Options::default().confirmed(target.name.clone()),
             );
-            self.running = Some((users.iter().map(User::name).collect(), running));
+            self.running
+                .push((users.iter().map(User::name).collect(), running));
             self.cancel();
         }
     }
 
-    fn follow(&mut self, listed: &[ConnectionView]) -> Option<Outcome> {
+    fn follow(&mut self, listed: &[ConnectionView]) -> Vec<Outcome> {
         if let Some(asking) = &mut self.asking
             && let Some(result) = ended(asking)
         {
@@ -900,26 +901,24 @@ impl CredentialFlow {
                 )),
             });
         }
-        let (names, running) = self.running.as_mut()?;
-        let result = ended(running)?;
-        let names = names.join(", ");
-        self.running = None;
-        Some(match result {
-            Ok(output) => Outcome::Done(tr!(
-                one: "The credential was destroyed, with {count} connection: {names}.",
-                other: "The credential was destroyed, with {count} connections: {names}.",
-                count = output.removed.len(),
-                names = names,
-            )),
-            Err(error) => Outcome::Failed(view::stated(
-                &error,
-                tr!(
-                    "The credential was not removed: {problem}, code {code}.",
-                    problem = view::category_name(error.category()).to_lowercase(),
-                    code = error.code().as_str()
-                ),
-            )),
-        })
+        let told =
+            |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| match result {
+                Ok(output) => Outcome::Done(tr!(
+                    one: "The credential was destroyed, with {count} connection: {names}.",
+                    other: "The credential was destroyed, with {count} connections: {names}.",
+                    count = output.removed.len(),
+                    names = names.join(", "),
+                )),
+                Err(error) => Outcome::Failed(view::stated(
+                    &error,
+                    tr!(
+                        "The credential was not removed: {problem}, code {code}.",
+                        problem = view::category_name(error.category()).to_lowercase(),
+                        code = error.code().as_str()
+                    ),
+                )),
+            };
+        all_ended(&mut self.running).into_iter().map(told).collect()
     }
 }
 
@@ -937,12 +936,18 @@ pub enum Naming {
 pub struct Arranging {
     pub naming: Option<Naming>,
     running: Option<(String, Invocation<ArrangeOutput>)>,
+    /// A change was asked for while another was being written.
+    refused: bool,
 }
 
 impl Arranging {
     fn send(&mut self, engine: &Invoker, order: Vec<Placement>, done: String) {
         if self.running.is_none() {
             self.running = Some((done, engine.call::<Arrange>(ArrangeParams { order })));
+        } else {
+            // Its order was made from the list before the change that is being written, and would
+            // undo that one.
+            self.refused = true;
         }
     }
 
@@ -999,6 +1004,16 @@ impl Arranging {
         self.send(engine, ungrouped(listed, name), done);
     }
 
+    /// The word for a change that was not made because another was being written.
+    fn follow_refused(&mut self) -> Option<Outcome> {
+        std::mem::take(&mut self.refused).then(|| {
+            Outcome::Failed(view::said(tr!(
+                "The last change of the order was not made, because the one before it was still \
+                 being saved. Make it again."
+            )))
+        })
+    }
+
     fn follow(&mut self) -> Option<Outcome> {
         let (done, running) = self.running.as_mut()?;
         let result = ended(running)?;
@@ -1032,12 +1047,11 @@ pub struct Editing {
 impl Editing {
     /// Takes in what has ended.
     pub fn follow(&mut self, listed: &[ConnectionView]) {
-        let ended = [
-            self.settings.follow(listed),
-            self.credential.follow(listed),
-            self.arranging.follow(),
-        ];
+        let settings = self.settings.follow(listed);
         self.outcomes.extend(self.settings.follow_left());
-        self.outcomes.extend(ended.into_iter().flatten());
+        self.outcomes.extend(settings);
+        self.outcomes.extend(self.credential.follow(listed));
+        self.outcomes.extend(self.arranging.follow());
+        self.outcomes.extend(self.arranging.follow_refused());
     }
 }

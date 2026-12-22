@@ -8,6 +8,7 @@
 )]
 
 mod adding;
+mod firestore;
 mod home;
 mod overview;
 mod pictures;

@@ -1,0 +1,18 @@
+//! The screens of Firestore, reading only (spec 007, sections 1 to 3): the databases and
+//! collections in the sidebar, the tabs of a database, a collection and a document, the question
+//! before a large read and the count of what was read.
+//!
+//! What was read and what the user asked for is `firecraft_ui_core::app::front::firestore`'s.
+//! Here are the tables, trees and lists over it, which the view brings in line with that state
+//! in `AppView::settle` and never while it draws, and the words around them.
+
+mod collection;
+mod copy;
+mod database;
+mod document;
+mod meter;
+pub(super) mod navigator;
+pub(super) mod panes;
+pub(super) mod picker;
+mod show;
+mod tab;

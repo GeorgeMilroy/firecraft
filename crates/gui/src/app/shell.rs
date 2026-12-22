@@ -6,6 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::shell::{Destination, Region, overlays};
@@ -20,6 +21,7 @@ use gpui::{
     point, px,
 };
 
+use super::firestore::navigator;
 use super::home::guarded;
 use super::offers::{Deed, Offer};
 use super::overview::is_offline;
@@ -123,6 +125,7 @@ impl AppView {
                     .map(|open| menu::overlay(&open.menu, open.place, cx)),
             )
             .children(self.switcher_panel(theme, window, cx))
+            .children(self.picker_panel(theme, window, cx))
             .children(self.dialog_layer(theme, window, cx))
     }
 
@@ -171,11 +174,21 @@ impl AppView {
                 connection = view.name.as_str()
             );
             let environment = connections::environment(view);
-            signals = Some((environment, connections::guarded(environment.name(), view)));
+            let database = self.front.database_shown(view);
+            let tag = connections::guarded_in(environment.name(), view, &database);
+            signals = Some((environment, tag));
             said = tr!(
                 "{state} · {connection}",
                 state = state,
-                connection = connections::short_name(view)
+                connection = connections::guarded_in(
+                    tr!(
+                        "{name} · {tag}",
+                        name = view.name.as_str(),
+                        tag = environment.name()
+                    ),
+                    view,
+                    &database
+                )
             );
         }
         if self.opening_shown {
@@ -188,6 +201,9 @@ impl AppView {
                 .into_any_element()
         };
         let mut right = Vec::new();
+        if let Some(view) = shown {
+            right.extend(self.meter(view, cx).map(IntoElement::into_any_element));
+        }
         if let Some(view) = shown.filter(|_| !compact) {
             if let Some(last) = &view.last_test {
                 right.push(quiet(&tested_at(last, self.front.formatting())));
@@ -264,6 +280,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let data = self
+            .front
+            .firestore_tab()
+            .filter(|_| self.front.destination == Destination::Overview);
+        if let Some((tab, spot)) = data {
+            let notice = self.store_notice(theme, cx);
+            return self
+                .workspace_region(theme, cx)
+                .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
+                .child(self.firestore_view(tab, &spot, theme, window, cx));
+        }
         let (key, content) = match self.front.destination {
             Destination::Overview => {
                 let id = self
@@ -288,7 +315,31 @@ impl AppView {
         // Home is a list, which uses the width there is. Text and forms are read in a column.
         let widest =
             (self.front.destination == Destination::Overview).then(|| px(theme.widths.list));
-        let notice = stored::notice(self.front.store_state()).map(|notice| {
+        let notice = self.store_notice(theme, cx);
+        self.workspace_region(theme, cx).child(
+            ScrollArea::new(
+                id_of("workspace-scroll", &key),
+                [tr!("Workspace").into(), tr!("Workspace, across").into()],
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .when_some(widest, gpui::Styled::max_w)
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space.l)
+                        .px(side)
+                        .py(side)
+                        .children(notice)
+                        .child(content),
+                ),
+            )
+            .down_only(),
+        )
+    }
+
+    /// What there is to say of the saved data, over whatever the workspace shows.
+    fn store_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        stored::notice(self.front.store_state()).map(|notice| {
             let retry = notice.retry.then(|| {
                 Button::new("retry", tr!("Try again"))
                     .icon(Icon::RefreshCw)
@@ -303,7 +354,11 @@ impl AppView {
                 retry.into_iter().collect(),
                 theme,
             )
-        });
+        })
+    }
+
+    /// The workspace with its tabs, without what the tab in front shows.
+    fn workspace_region(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         region("workspace", Region::Workspace, Role::Main)
             .track_focus(&self.handles.workspace)
             .flex_1()
@@ -313,25 +368,6 @@ impl AppView {
             .flex_col()
             // Panes will divide what lies below the strip.
             .children(self.tab_strip(theme, cx))
-            .child(
-                ScrollArea::new(
-                    id_of("workspace-scroll", &key),
-                    [tr!("Workspace").into(), tr!("Workspace, across").into()],
-                    div().w_full().flex().justify_center().child(
-                        div()
-                            .w_full()
-                            .when_some(widest, gpui::Styled::max_w)
-                            .flex()
-                            .flex_col()
-                            .gap(theme.space.l)
-                            .px(side)
-                            .py(side)
-                            .children(notice)
-                            .child(content),
-                    ),
-                )
-                .down_only(),
-            )
     }
 
     fn tab_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -349,15 +385,24 @@ impl AppView {
                     .pinned(tab.pinned());
                 if let Some(view) = view {
                     let environment = connections::environment(view);
-                    let name = connections::short_name(view);
-                    item = item
-                        .icon(environment.icon())
-                        .tone(tone(environment.status()))
-                        .detail(if tab.pinned() {
-                            tr!("{name} · pinned", name = name)
-                        } else {
-                            name
-                        });
+                    let mut name = connections::short_name(view);
+                    // The tab of a place is known by its type; the overview by its environment.
+                    let spot = Spot::of(&tab.visit().place);
+                    if let Some(spot) = &spot {
+                        name = tr!("{kind} · {name}", kind = spot.kind().name(), name = name);
+                    }
+                    let icon = spot.map_or_else(
+                        || environment.icon(),
+                        |spot| navigator::icon_of(spot.kind()),
+                    );
+                    item =
+                        item.icon(icon)
+                            .tone(tone(environment.status()))
+                            .detail(if tab.pinned() {
+                                tr!("{name} · pinned", name = name)
+                            } else {
+                                name
+                            });
                 }
                 item
             })

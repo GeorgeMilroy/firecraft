@@ -4,9 +4,12 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     B,
+    C,
     I,
     K,
     M,
+    P,
+    R,
     T,
     W,
     Comma,

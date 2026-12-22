@@ -11,6 +11,7 @@
 pub mod accounts;
 pub mod adding;
 pub mod editing;
+pub mod firestore;
 pub mod home;
 pub mod overview;
 pub mod settings;
@@ -30,6 +31,8 @@ use firecraft_ports::{
 use self::accounts::Accounts;
 use self::adding::Adding;
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
+use self::firestore::spot::Spot;
+use self::firestore::{Firestore, Reading};
 use self::home::Home;
 use self::overview::Overview;
 use self::settings::Kept;
@@ -44,6 +47,8 @@ use super::shell::{Destination, Sides, Which, overlays};
 use super::view::Load;
 use super::workspace::model::{Place, TabId, Visit, Workspace};
 use crate::appearance::Appearance;
+use crate::data_views::settings::DisplaySettings;
+use crate::data_views::value::inert;
 use crate::dates::{Formatting, SystemTime};
 
 /// What a host gives the application, fixed for its life.
@@ -133,6 +138,7 @@ pub enum Action {
     SignInAgain(String),
     SupplyClient(String),
     GrantAccess(String, ServiceName),
+    Firestore(Reading),
 }
 
 /// See the module documentation.
@@ -156,6 +162,7 @@ pub struct Front {
     pub editing: Editing,
     pub emulators: Emulators,
     pub overview: Overview,
+    pub firestore: Firestore,
     pub workspace: Workspace,
     pub destination: Destination,
     pub sides: PerClass<Sides>,
@@ -205,6 +212,7 @@ impl Front {
             editing: Editing::default(),
             emulators: Emulators::default(),
             overview: Overview::default(),
+            firestore: Firestore::default(),
             workspace: Workspace::new(),
             destination: Destination::Start,
             sides: PerClass {
@@ -278,6 +286,8 @@ impl Front {
         }
         self.open_saved();
         self.leave_empty_workspace();
+        self.firestore
+            .follow(&self.engine, &self.workspace, self.clock.now_utc());
     }
 
     /// The state of the saved data, as last followed.
@@ -300,6 +310,16 @@ impl Front {
             clock: preferences.clock,
             system: &self.system_time,
         }
+    }
+
+    /// How the values of documents are written, and the system's time zone where they follow it.
+    #[must_use]
+    pub fn display(&self) -> (DisplaySettings, &SystemTime) {
+        let settings = DisplaySettings {
+            time_zone: self.settings.shown().time_zone,
+            ..DisplaySettings::default()
+        };
+        (settings, &self.system_time)
     }
 
     #[must_use]
@@ -347,7 +367,8 @@ impl Front {
             .and_then(|account| account.client.name.clone())
     }
 
-    /// The title of a tab: the user's own, or the name of its connection.
+    /// The title of a tab: the user's own, the ID of what it shows, or the name of its
+    /// connection.
     #[must_use]
     pub fn tab_title(&self, tab: TabId) -> String {
         let Some(tab) = self.workspace.tab(tab) else {
@@ -355,6 +376,9 @@ impl Front {
         };
         tab.custom_title().map_or_else(
             || {
+                if let Some(spot) = Spot::of(&tab.visit().place) {
+                    return inert(spot.id()).0;
+                }
                 self.connections
                     .get(&tab.visit().place.connection)
                     .map_or_else(|| tr!("Connection"), |view| view.name.clone())
@@ -441,6 +465,7 @@ impl Front {
             let title = self.tab_title(tab);
             let _ = self.workspace.close(tab, title);
         }
+        self.firestore.let_go(&self.workspace);
         self.follow_tab();
     }
 
@@ -529,6 +554,7 @@ impl Front {
             | Action::GrantAccess(..)
             | Action::AddProjectWith(_)
             | Action::GiveCredential(_) => self.perform_adding(action),
+            Action::Firestore(reading) => self.read_firestore(reading, class),
             Action::TestConnection(id)
             | Action::CancelTest(id)
             | Action::ConnectionSettings(id)
@@ -544,6 +570,40 @@ impl Front {
                 if self.connections.get(&id).is_none() => {}
             other => self.perform_on_connection(other),
         }
+    }
+
+    fn read_firestore(&mut self, reading: Reading, class: LayoutClass) {
+        let browses = matches!(reading, Reading::Browse(_));
+        let leads = self.firestore.perform(
+            reading,
+            &self.engine,
+            &mut self.workspace,
+            &self.connections,
+        );
+        // Back and Forward leave what the tab showed.
+        self.firestore.let_go(&self.workspace);
+        if browses {
+            self.sides.get_mut(class).navigator.open = true;
+        }
+        if leads {
+            self.follow_tab();
+            self.go(Destination::Overview, class);
+        }
+    }
+
+    /// What the tab in front shows of Firestore, when it shows any.
+    #[must_use]
+    pub fn firestore_tab(&self) -> Option<(TabId, Spot)> {
+        let tab = self.workspace.focused_tab()?;
+        Some((tab.id(), Spot::of(&tab.visit().place)?))
+    }
+
+    /// The database of `view` that is shown: that of the tab in front, or else the default one.
+    #[must_use]
+    pub fn database_shown(&self, view: &ConnectionView) -> String {
+        self.firestore_tab()
+            .filter(|(_, spot)| spot.connection == view.id)
+            .map_or_else(|| view.default_database.clone(), |(_, spot)| spot.database)
     }
 
     fn perform_on_tabs(&mut self, action: &Action) {

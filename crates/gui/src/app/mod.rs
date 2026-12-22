@@ -8,6 +8,7 @@
 mod adding;
 mod bar;
 mod dialogs;
+mod firestore;
 mod home;
 mod offers;
 mod overview;
@@ -18,12 +19,16 @@ mod side;
 mod switcher;
 mod wake;
 
+use std::collections::HashMap;
+
 use firecraft_engine::StoreState;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::System;
+use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::{Action, Front, Host};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::shell::Destination;
+use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::appearance::Motion;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::tokens::workspace::NUMBERED_TABS;
@@ -53,6 +58,10 @@ pub struct AppView {
     menu: Option<OpenMenu>,
     dialog: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
+    /// The panel where a database is chosen.
+    picker: Option<firestore::picker::Open>,
+    /// The tables and trees of the Firestore tabs.
+    panes: HashMap<TabId, firestore::panes::Pane>,
     search: Entity<TextField>,
     /// The sidebar's filter.
     filter: Entity<TextField>,
@@ -61,9 +70,11 @@ pub struct AppView {
     strip: Bounds<Pixels>,
     /// Where the buttons that open the switcher were drawn: the path's, and the tab strip's.
     switcher_at: [Bounds<Pixels>; 2],
+    /// Where the part of the path that names the database was drawn.
+    picker_at: Bounds<Pixels>,
     handles: Handles,
     _woken: Task<()>,
-    _watched: [Subscription; 4],
+    _watched: [Subscription; 5],
 }
 
 /// The controls the view moves the focus to itself.
@@ -123,6 +134,14 @@ impl AppView {
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.handles.workspace, cx);
         });
+        // A window of another width class shows the same documents in another view.
+        let resized = cx.observe_window_bounds(window, |this, window, cx| {
+            let class = Theme::of(cx).layout(window.viewport_size().width);
+            if class != this.class {
+                this.class = class;
+                this.settle(window, cx);
+            }
+        });
         let notify = wake.notify();
         let woken = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -143,11 +162,14 @@ impl AppView {
             menu: None,
             dialog: None,
             switcher: None,
+            picker: None,
+            panes: HashMap::new(),
             search,
             filter,
             rows: Rows::default(),
             strip: Bounds::default(),
             switcher_at: [Bounds::default(); 2],
+            picker_at: Bounds::default(),
             handles: Handles {
                 toggle: cx.focus_handle(),
                 side: cx.focus_handle(),
@@ -158,7 +180,7 @@ impl AppView {
                 workspace: cx.focus_handle(),
             },
             _woken: woken,
-            _watched: [appearance, searched, filtered, unfocused],
+            _watched: [appearance, searched, filtered, unfocused, resized],
         };
         window.focus(&this.handles.workspace, cx);
         this.follow(window, cx);
@@ -214,9 +236,11 @@ impl AppView {
         self.settle(window, cx);
     }
 
-    /// Brings what the view keeps itself, the theme and the open dialog, in line with the state.
+    /// Brings what the view keeps itself, the theme, the tables of the tab in front and the open
+    /// dialog, in line with the state.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dress(cx);
+        self.sync_panes(window, cx);
         self.sync_dialog(window, cx);
         cx.notify();
     }
@@ -253,11 +277,31 @@ impl AppView {
 
     /// Whether something lies over the shell that takes the keys.
     const fn is_covered(&self) -> bool {
-        self.dialog.is_some() || self.menu.is_some() || self.switcher.is_some()
+        self.dialog.is_some()
+            || self.menu.is_some()
+            || self.switcher.is_some()
+            || self.picker.is_some()
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_covered() {
+            return;
+        }
+        // The panel of the databases is the view's own, so no action opens it.
+        if keys::is(shortcuts::DATABASE_PICKER, event) && !self.is_web() && self.has_databases() {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.open_picker(window, cx);
+            }
+            return;
+        }
+        if keys::is(self.copy_json_shortcut(), event)
+            && let Some(tab) = self.tab_with_focused_data(window, cx)
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.copy_shown(tab, true, cx);
+            }
             return;
         }
         let Some(action) = self.asked_with(event) else {
@@ -319,6 +363,11 @@ impl AppView {
         if pressed(shortcuts::last_tab(web)) {
             return Some(Action::GoToLastTab);
         }
+        if self.front.destination == Destination::Overview
+            && let Some(reading) = self.read_with(event, shown)
+        {
+            return Some(Action::Firestore(reading));
+        }
         if let Some(number) = (1..=NUMBERED_TABS)
             .find(|number| shortcuts::numbered_tab(*number, web).is_some_and(pressed))
         {
@@ -326,6 +375,37 @@ impl AppView {
         }
         (self.front.destination == Destination::Overview && pressed(close))
             .then_some(Action::CloseTab(shown))
+    }
+
+    /// What `event` asks of the Firestore tab `tab`: to read it again, or to go back or forward.
+    fn read_with(&self, event: &KeyDownEvent, tab: TabId) -> Option<Reading> {
+        self.front.firestore_tab()?;
+        let web = self.is_web();
+        let state = self.front.workspace.tab(tab)?;
+        let refresh = if web {
+            shortcuts::REFRESH_WEB
+        } else {
+            shortcuts::REFRESH
+        };
+        if keys::is(refresh, event) {
+            return Some(if state.loaded() {
+                Reading::Refresh(tab)
+            } else {
+                Reading::Load(tab)
+            });
+        }
+        let [back, forward] = if cfg!(target_os = "macos") {
+            [shortcuts::BACK_MAC, shortcuts::FORWARD_MAC]
+        } else {
+            [shortcuts::BACK, shortcuts::FORWARD]
+        };
+        if web {
+            return None;
+        }
+        if keys::is(back, event) && state.can_go_back() {
+            return Some(Reading::Back(tab));
+        }
+        (keys::is(forward, event) && state.can_go_forward()).then_some(Reading::Forward(tab))
     }
 }
 

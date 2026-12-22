@@ -4,7 +4,7 @@
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::settings::SwitcherGrouping;
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::connections;
+use firecraft_ui_core::app::connections::{self, Lock};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::editing::with_colour;
 use firecraft_ui_core::tokens::SEARCH_ABOVE;
@@ -28,6 +28,9 @@ use crate::keys::{FocusNext, FocusPrevious};
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
+
+/// The least width of the connection's name in the path, in heights of a tag.
+const MIN_NAME: f32 = 4.0;
 
 /// The switcher while it is open.
 pub(super) struct Open {
@@ -76,7 +79,8 @@ pub(super) fn button(
 ) -> AnyElement {
     div()
         .relative()
-        .min_w_0()
+        // The group gives way first: which connection it is stays readable.
+        .min_w(px(MIN_NAME * Theme::of(cx).widths.tag))
         .child(
             Button::new("switcher", connections::short_name(view))
                 .shown(view.name.clone())
@@ -389,7 +393,7 @@ impl AppView {
                             .gap(theme.space.s)
                             .child(words(&view.name, Type::Button, c.text, theme).truncate())
                             .children(colour_dot(view, theme))
-                            .when(view.read_only, |el| {
+                            .when(connections::lock(view) != Lock::None, |el| {
                                 el.child(Icon::Lock.draw(theme.icon_xs, c.text_secondary))
                             }),
                     )

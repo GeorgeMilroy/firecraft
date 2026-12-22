@@ -331,7 +331,7 @@ fn the_path_says_what_is_open_and_goes_to_the_projects_of_a_group() {
     assert!(says(&mut stage, "Status", "No connection"));
     rig.open_project(&mut stage, "Shop, staging");
     assert!(says(&mut stage, "Label", "Staging · Read-only"));
-    assert!(says(&mut stage, "Label", "Database (default)"));
+    assert!(says(&mut stage, "Button", "Database (default)"));
     let status = stage.tree().starting("Status", "Online · ");
     assert!(status.name.contains("Shop, staging · Staging · read-only"));
 
@@ -361,20 +361,24 @@ fn the_sidebar_shows_how_each_service_answered_and_is_filtered() {
         let tree = stage.tree();
         tree.all("TreeItem").map(|item| item.name.clone()).collect()
     };
-    assert_eq!(items(&mut stage)[..2], ["Overview", "Cloud Firestore"]);
+    assert_eq!(items(&mut stage)[..2], ["Overview", "Firestore"]);
     for (answer, word) in [
         (Answer::Refused, "Refused"),
         (Answer::Reachable, "Reachable"),
     ] {
         rig.network.answer(answer);
         rig.click(&mut stage, "Button", "Test connection");
-        let firestore = stage.node("TreeItem", "Cloud Firestore");
-        assert_eq!(firestore.description, word);
+        let storage = stage.node("TreeItem", "Cloud Storage");
+        assert_eq!(storage.description, word);
+        // Firestore, which is browsed here, speaks up only when something is wrong.
+        let firestore = stage.node("TreeItem", "Firestore");
+        let refused = answer == Answer::Refused;
+        assert_eq!(firestore.description.starts_with(word), refused);
     }
 
     stage.click_on("SearchInput", "Filter the navigator");
     stage.enter("fire");
-    assert_eq!(items(&mut stage), ["Cloud Firestore"]);
+    assert_eq!(items(&mut stage), ["Firestore"]);
     stage.enter("nothing like it");
     assert_eq!(items(&mut stage), Vec::<String>::new());
     assert!(says(&mut stage, "Label", "Nothing here matches."));

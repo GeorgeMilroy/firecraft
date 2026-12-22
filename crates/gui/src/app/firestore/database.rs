@@ -1,0 +1,145 @@
+//! The tab of a database: its attributes (FS-001) and its root collections, which it shares with
+//! the sidebar.
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::firestore::{Reading, words};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Window, div, px};
+
+use super::super::AppView;
+use super::super::parts::{empty, facts, id_of, loading, titled, words as text};
+use super::super::rows;
+use super::tab::{middle, read};
+use crate::components::button::{Button, Height};
+use crate::icons::{Draw as _, Icon};
+use crate::text::Type;
+use crate::theme::Theme;
+
+impl AppView {
+    pub(super) fn database_body(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let c = theme.colors;
+        let state = &self.front.firestore;
+        let bar = self.tab_bar(tab, spot, Vec::new(), theme, cx);
+        let mut content = div()
+            .w_full()
+            .max_w(px(theme.widths.list))
+            .flex()
+            .flex_col()
+            .gap(theme.space.xl);
+        if let Some(listed) = state.listed(spot) {
+            if let Some(report) = listed.failed() {
+                let again = if listed.is_read() && listed.more_exist() {
+                    Reading::More(spot.clone())
+                } else {
+                    Reading::List(spot.clone())
+                };
+                content = content.child(self.refused_with(report, again, theme, cx));
+            }
+            let list = &self.rows;
+            let entries: Vec<AnyElement> = listed
+                .entries()
+                .iter()
+                .map(|entry| {
+                    let name = tr!("Collection {id}", id = entry.spot.id());
+                    rows::row(
+                        id_of("collection-row", entry.spot.id()),
+                        &name,
+                        list,
+                        theme,
+                        window,
+                        cx,
+                    )
+                    .gap(theme.space.m)
+                    .px(theme.space.m)
+                    .min_h(theme.row)
+                    .child(Icon::Folder.draw(theme.icon_s, c.text_muted))
+                    .child(
+                        text(entry.spot.id(), Type::Mono, c.text, theme)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(Icon::ChevronRight.draw(theme.icon_xs, c.text_muted))
+                    .on_click(self.on(read(Reading::Open(entry.spot.clone())), cx))
+                    .into_any_element()
+                })
+                .collect();
+            if listed.is_read() && entries.is_empty() && !listed.is_loading() {
+                content = content.child(empty(
+                    Icon::Inbox,
+                    &tr!("No collections"),
+                    &tr!(
+                        "The database holds no documents yet. A collection is there as soon as a \
+                         document is stored in it."
+                    ),
+                    None,
+                    theme,
+                ));
+            } else if !entries.is_empty() {
+                let card = super::super::parts::card(theme)
+                    .p(theme.space.xs)
+                    .children(entries);
+                content = content.child(titled(&tr!("Collections"), card, theme));
+            }
+            if listed.is_loading() {
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(theme.space.m)
+                        .child(loading("listing", &tr!("Listing the collections"), theme))
+                        .child(
+                            Button::new("stop", tr!("Stop"))
+                                .height(Height::Compact)
+                                .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),
+                        ),
+                );
+            } else if listed.more_exist() && listed.failed().is_none() {
+                content = content.child(
+                    div().flex().child(
+                        Button::new("more-collections", tr!("Load more"))
+                            .on_click(self.on(read(Reading::More(spot.clone())), cx)),
+                    ),
+                );
+            }
+        } else {
+            // The listing was stopped before anything came.
+            content = content.child(
+                div().flex().child(
+                    Button::new("list-collections", tr!("List the collections"))
+                        .icon(Icon::RefreshCw)
+                        .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                ),
+            );
+        }
+        let known = state
+            .databases(&spot.connection)
+            .and_then(|databases| databases.get(&spot.database));
+        if let Some(database) = known {
+            let mut said: Vec<_> = words::attributes(database)
+                .into_iter()
+                .map(|(name, value)| (name, value, Type::Small))
+                .collect();
+            if database.added_by_hand {
+                said.push((tr!("In the list"), tr!("Added by hand"), Type::Small));
+            }
+            let stacked = self.class == LayoutClass::Compact;
+            content = content.child(titled(
+                &tr!("About the database"),
+                facts(&said, stacked, theme),
+                theme,
+            ));
+        }
+        vec![bar, middle("database", content, theme)]
+    }
+}

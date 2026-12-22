@@ -22,6 +22,15 @@ use firecraft_i18n::tr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dismissed;
 
+/// What the user asks to open from the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The row itself, in a view of its own.
+    Row,
+    /// What the field at this place refers to.
+    Field(usize),
+}
+
 /// A field of the row.
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -29,6 +38,7 @@ pub struct Field {
     kind: SharedString,
     text: SharedString,
     value: Option<Value>,
+    link: Option<SharedString>,
 }
 
 impl Field {
@@ -45,6 +55,7 @@ impl Field {
             kind: kind.into(),
             text: text.into(),
             value: Some(value),
+            link: None,
         }
     }
 
@@ -60,6 +71,16 @@ impl Field {
             kind: kind.into(),
             text: text.into(),
             value: None,
+            link: None,
+        }
+    }
+
+    /// Refers to something that a button named `name` opens.
+    #[must_use]
+    pub fn opens(self, name: impl Into<SharedString>) -> Self {
+        Self {
+            link: Some(name.into()),
+            ..self
         }
     }
 
@@ -69,7 +90,7 @@ impl Field {
             .any(|text| text.to_lowercase().contains(wanted))
     }
 
-    fn draw(&self, at: usize, theme: &Theme) -> Stateful<Div> {
+    fn draw(&self, at: usize, theme: &Theme, cx: &Context<Details>) -> Stateful<Div> {
         let c = theme.colors;
         div()
             .id(("field", at))
@@ -117,6 +138,15 @@ impl Field {
                         None => el.child(json(&self.text, theme)),
                     }),
             )
+            .children(self.link.clone().map(|link| {
+                div().flex().child(
+                    Button::new("open-field", link)
+                        .shown(tr!("Open"))
+                        .icon(Icon::ExternalLink)
+                        .height(Height::Compact)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Opened::Field(at)))),
+                )
+            }))
     }
 }
 
@@ -124,11 +154,14 @@ impl Field {
 pub struct Details {
     title: SharedString,
     fields: Vec<Field>,
+    /// The name of the button that opens the row itself.
+    open: Option<SharedString>,
     filter: Entity<TextField>,
     _filtered: Subscription,
 }
 
 impl EventEmitter<Dismissed> for Details {}
+impl EventEmitter<Opened> for Details {}
 
 impl Details {
     /// `title` says which row it is, such as "Row 9 of 50".
@@ -153,8 +186,18 @@ impl Details {
         Self {
             title: title.into(),
             fields,
+            open: None,
             filter,
             _filtered: filtered,
+        }
+    }
+
+    /// Offers to open the row itself, with a button of this name.
+    #[must_use]
+    pub fn opens(self, name: impl Into<SharedString>) -> Self {
+        Self {
+            open: Some(name.into()),
+            ..self
         }
     }
 
@@ -187,7 +230,7 @@ impl Render for Details {
             .iter()
             .enumerate()
             .filter(|(_, field)| field.holds(&wanted))
-            .map(|(at, field)| field.draw(at, &theme))
+            .map(|(at, field)| field.draw(at, &theme, cx))
             .collect();
         let none = fields.is_empty();
         div()
@@ -210,11 +253,17 @@ impl Render for Details {
                     .pt(theme.space.s)
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .typeset(Type::Button, &theme)
                             .child(inert(&self.title)),
                     )
+                    .children(self.open.clone().map(|open| {
+                        Button::icon_only("open-row", Icon::ExternalLink, open)
+                            .height(Height::Compact)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Opened::Row)))
+                    }))
                     .child(
                         Button::icon_only("close", Icon::X, tr!("Close the details"))
                             .height(Height::Compact)

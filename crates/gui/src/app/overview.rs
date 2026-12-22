@@ -7,6 +7,7 @@ use firecraft_engine::connections::view::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::Category;
+use firecraft_ui_core::app::connections::Lock;
 use firecraft_ui_core::app::emulators::{
     address_text, not_encrypted_warning, running_sentence, running_word,
     service_name as emulator_name,
@@ -148,12 +149,19 @@ impl AppView {
                             .children(emulators::not_encrypted(view).then(|| {
                                 Tag::new("unencrypted", tr!("Not encrypted")).tone(Tone::Warning)
                             }))
-                            .when(view.read_only, |el| {
-                                el.child(Tag::new("lock", tr!("Read-only")).icon(Icon::Lock))
+                            .children(match connections::lock(view) {
+                                Lock::Connection => {
+                                    Some(Tag::new("lock", tr!("Read-only")).icon(Icon::Lock))
+                                }
+                                Lock::Database => Some(
+                                    Tag::new("lock", tr!("Database read-only")).icon(Icon::Lock),
+                                ),
+                                Lock::None => None,
                             })
                             .children(colour_mark(view, theme)),
                     ),
             )
+            .child(self.browse_button(view, cx))
             .child(
                 Button::new("connection-settings", tr!("Connection settings"))
                     .icon(Icon::Settings)
@@ -775,7 +783,10 @@ pub(super) fn copy_button(id: &'static str, label: String, text: &str) -> Button
 }
 
 /// What the test found of a service, in sentences.
-fn service_details(service: &ServiceReport, formatting: dates::Formatting<'_>) -> Vec<String> {
+pub(super) fn service_details(
+    service: &ServiceReport,
+    formatting: dates::Formatting<'_>,
+) -> Vec<String> {
     let mut said = Vec::new();
     if service.outcome == Outcome::ListingWorksDataUnknown {
         said.push(tr!(

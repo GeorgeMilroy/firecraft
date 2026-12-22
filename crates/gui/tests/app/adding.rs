@@ -588,6 +588,21 @@ fn a_decline_under_way_as_the_dialog_closes_is_still_told() {
     assert!(rig.accounts().is_empty());
 }
 
+/// The account is kept, the dialog closed before the answer, and the store cannot be written: the
+/// user is told.
+#[test]
+fn an_account_that_could_not_be_kept_after_the_dialog_closed_is_told() {
+    covers!(UI: "CON-132");
+    let rig = Rig::open();
+    let mut stage = to_decision(&rig, tall());
+    rig.saved.kv.cut_after(0);
+    stage.click_on("Button", "Keep this account");
+    stage.press("escape");
+    rig.settle(&mut stage);
+    assert_closed(&mut stage);
+    assert_says(&mut stage, "The account was not kept");
+}
+
 /// Keeping an account lists its projects by itself, which takes away no word about another one.
 #[test]
 fn keeping_an_account_hides_no_word_about_a_sign_out() {

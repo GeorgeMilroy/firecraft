@@ -95,6 +95,9 @@ impl DatabaseIdRule {
     }
 }
 
+/// The ID of the database every project may have.
+pub const DEFAULT_DATABASE_ID: &str = "(default)";
+
 /// Checks a database ID against KC-522: `(default)`, or 4 to 63 lower-case letters, digits and
 /// hyphens that start with a letter, end with a letter or a digit, and do not have the shape of
 /// a UUID (8-4-4-4-12 hexadecimal digits, the one reading of "resemble" the register gives
@@ -104,7 +107,7 @@ impl DatabaseIdRule {
 ///
 /// The [`DatabaseIdRule`] broken.
 pub fn check_database_id(id: &str) -> Result<(), DatabaseIdRule> {
-    if id == "(default)" {
+    if id == DEFAULT_DATABASE_ID {
         return Ok(());
     }
     if !(4..=63).contains(&id.len()) {

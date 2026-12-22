@@ -469,8 +469,8 @@ pub fn accessible_name(view: &ConnectionView) -> String {
     name
 }
 
-/// Whether changes are refused where `view` opens: everywhere (SEC-050), or in its default
-/// database alone (SEC-110).
+/// Whether changes are refused in a database of a connection: because they are refused everywhere
+/// (SEC-050), or in this database alone (SEC-110).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lock {
     None,
@@ -481,10 +481,14 @@ pub enum Lock {
 /// The lock of `view` and of its default database.
 #[must_use]
 pub fn lock(view: &ConnectionView) -> Lock {
+    lock_in(view, &view.default_database)
+}
+
+/// The lock of `view` and of its database `database`.
+#[must_use]
+pub fn lock_in(view: &ConnectionView, database: &str) -> Lock {
     let marked = |one: &ResourceView| {
-        one.read_only
-            && one.kind == ResourceKindName::FirestoreDatabase
-            && one.name == view.default_database
+        one.read_only && one.kind == ResourceKindName::FirestoreDatabase && one.name == database
     };
     if view.read_only {
         Lock::Connection
@@ -510,7 +514,13 @@ pub fn short_name(view: &ConnectionView) -> String {
 /// `named` with the lock of `view`, and the word that its traffic is not encrypted.
 #[must_use]
 pub fn guarded(named: String, view: &ConnectionView) -> String {
-    let named = match lock(view) {
+    guarded_in(named, view, &view.default_database)
+}
+
+/// As [`guarded`], where `database` is the one shown.
+#[must_use]
+pub fn guarded_in(named: String, view: &ConnectionView, database: &str) -> String {
+    let named = match lock_in(view, database) {
         Lock::Connection => tr!("{before} · read-only", before = named),
         Lock::Database => tr!("{before} · database read-only", before = named),
         Lock::None => named,

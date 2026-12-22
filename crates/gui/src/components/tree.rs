@@ -2,24 +2,29 @@
 //!
 //! It is one tab stop: the item that has the focus, or else the one that is open. Up, Down, Home
 //! and End move among the items shown, Right opens an item that holds others or goes into it,
-//! Left closes it or goes to the one that holds it, and Enter goes to its place.
+//! Left closes it or goes to the one that holds it, and Enter goes to its place. An item that both
+//! holds others and leads somewhere is opened by its chevron and followed by a press elsewhere;
+//! with Ctrl (Cmd on macOS) or the middle button, it is followed in a new place.
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, Role, SharedString, Stateful,
-    Window, div, px,
+    App, Bounds, ClickEvent, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Role, SharedString, Stateful, Window, canvas, div, point, px,
 };
 
+use super::choice::asks_for_menu;
+use super::spinner::spinner;
 use super::tag::Tone;
 use super::{Look, inner_ring, is_plain, is_ringed, kept_focus, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, capitals, inert, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert, inert_lines, spoken};
 use crate::theme::Theme;
 
 type Pressed = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type Asked = Rc<dyn Fn(&SharedString, Point<Pixels>, &mut Window, &mut App)>;
 
 /// Something in the tree.
 #[derive(Clone, Debug)]
@@ -34,6 +39,16 @@ pub struct Node {
     here: bool,
     leads: bool,
     data: bool,
+    said: Option<Said>,
+    hint: Option<SharedString>,
+}
+
+/// An item that stands for no place, but says something of the one that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    /// What is there, or what a press does.
+    Note,
+    Busy,
 }
 
 impl Node {
@@ -51,7 +66,37 @@ impl Node {
             here: false,
             leads: false,
             data: false,
+            said: None,
+            hint: None,
         }
+    }
+
+    /// A line under an item that says something of it, or offers more of it when it
+    /// [leads](Self::leads).
+    #[must_use]
+    pub fn note(id: impl Into<SharedString>, text: impl Into<SharedString>, icon: Icon) -> Self {
+        Self {
+            said: Some(Said::Note),
+            ..Self::new(id, text, icon)
+        }
+    }
+
+    /// A line that says that what an item holds is on its way.
+    #[must_use]
+    pub fn busy(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self {
+            said: Some(Said::Busy),
+            ..Self::new(id, text, Icon::Ellipsis)
+        }
+    }
+
+    pub(crate) const fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// See [`Node::here`].
+    pub(crate) const fn set_here(&mut self) {
+        self.here = true;
     }
 
     #[must_use]
@@ -70,6 +115,16 @@ impl Node {
     pub fn detail(self, detail: impl Into<SharedString>) -> Self {
         Self {
             detail: Some(detail.into()),
+            ..self
+        }
+    }
+
+    /// What assistive technology is told of the item in place of the detail, which it says in
+    /// more words.
+    #[must_use]
+    pub fn hint(self, hint: impl Into<SharedString>) -> Self {
+        Self {
+            hint: Some(hint.into()),
             ..self
         }
     }
@@ -125,7 +180,9 @@ pub struct Tree {
     name: SharedString,
     sections: Vec<Section>,
     on_go: Option<Pressed>,
+    on_go_beside: Option<Pressed>,
     on_fold: Option<Pressed>,
+    on_menu: Option<Asked>,
 }
 
 impl Tree {
@@ -140,7 +197,9 @@ impl Tree {
             name: name.into(),
             sections,
             on_go: None,
+            on_go_beside: None,
             on_fold: None,
+            on_menu: None,
         }
     }
 
@@ -149,6 +208,28 @@ impl Tree {
     pub fn on_go(self, go: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
         Self {
             on_go: Some(Rc::new(go)),
+            ..self
+        }
+    }
+
+    /// An item that leads somewhere was pressed to be opened in a new place.
+    #[must_use]
+    pub fn on_go_beside(self, go: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            on_go_beside: Some(Rc::new(go)),
+            ..self
+        }
+    }
+
+    /// The menu of an item is asked for, with the right button or with Shift+F10, to open at the
+    /// place given.
+    #[must_use]
+    pub fn on_menu(
+        self,
+        asked: impl Fn(&SharedString, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            on_menu: Some(Rc::new(asked)),
             ..self
         }
     }
@@ -169,17 +250,24 @@ struct Rows {
     handles: Rc<Vec<FocusHandle>>,
     /// The level of each row.
     levels: Rc<Vec<usize>>,
+    /// Where the item with the focus is drawn.
+    at: Rc<std::cell::Cell<Bounds<Pixels>>>,
     on_go: Option<Pressed>,
+    on_go_beside: Option<Pressed>,
     on_fold: Option<Pressed>,
+    on_menu: Option<Asked>,
 }
 
 impl Rows {
-    fn row(&self, at: usize, node: &Node, window: &Window) -> Option<Stateful<Div>> {
+    /// The row of `node`. With `folds`, room is kept for a chevron.
+    fn row(&self, at: usize, node: &Node, folds: bool, window: &Window) -> Option<Stateful<Div>> {
         let theme = &self.theme;
         let c = theme.colors;
         let focus = self.handles.get(at)?;
         let ringed = is_ringed(focus, Look::Live, window);
-        let ink = if node.here || node.leads || node.data {
+        let ink = if node.said.is_some() {
+            c.text_secondary
+        } else if node.here || node.leads || node.data {
             c.text
         } else {
             c.text_secondary
@@ -189,31 +277,47 @@ impl Rows {
             Tone::Neutral => c.text_muted,
             tone => tone.colors(&c).0,
         };
-        let pressed = if node.open.is_some() {
-            self.on_fold.clone()
+        let pressed = if node.leads {
+            self.on_go.clone()
         } else {
-            self.on_go.clone().filter(|_| node.leads)
+            self.on_fold.clone().filter(|_| node.open.is_some())
         };
-        let step_type = if node.data {
+        let beside = self.on_go_beside.clone().filter(|_| node.leads);
+        let step_type = if node.said.is_some() {
+            Type::Caption
+        } else if node.data {
             Type::MonoSmall
         } else {
             Type::Small
         };
-        // A line for each item that holds this one, under the middle of its icon.
+        let chevron = (folds || node.level > 0).then(|| self.chevron(node));
+        let mark = if node.said == Some(Said::Busy) {
+            spinner("busy", theme.icon_xs, c.accent.into(), theme)
+        } else {
+            let size = if node.said.is_some() {
+                theme.icon_xs
+            } else {
+                theme.icon_s
+            };
+            node.icon.draw(size, mark)
+        };
+        // A line for each item that holds this one, under the middle of its chevron.
         let lines = (0..node.level).map(|_| {
             div()
                 .flex_none()
                 .w(px(theme.shell.indent))
-                .h_full()
+                .self_stretch()
                 .flex()
                 .justify_center()
-                .child(div().w(theme.hairline).h_full().bg(c.border))
+                .child(div().w(theme.hairline).bg(c.border))
         });
         Some(
             div()
                 .id(node.id.clone())
                 .semantics(Role::TreeItem, spoken(&node.label), States::default())
-                .when_some(node.detail.clone(), |el, detail| el.described(detail))
+                .when_some(node.hint.clone().or_else(|| node.detail.clone()), |el, detail| {
+                    el.described(detail)
+                })
                 .aria_level(node.level.saturating_add(1))
                 .aria_position_in_set(at.saturating_add(1))
                 .aria_size_of_set(self.handles.len())
@@ -222,13 +326,21 @@ impl Rows {
                 .track_focus(focus)
                 .relative()
                 .w_full()
-                .h(theme.row_side)
+                // What is said of an item is read whole, on as many lines as it needs.
+                .map(|el| {
+                    if node.said.is_some() {
+                        el.min_h(theme.row_side)
+                    } else {
+                        el.h(theme.row_side)
+                    }
+                })
                 .flex()
                 .items_center()
-                .px(theme.space.s)
+                .px(theme.space.xs)
                 .rounded(theme.radius_row)
                 .when(node.here, |el| el.bg(c.selected))
                 .children(lines)
+                .children(chevron)
                 .child(
                     div()
                         .flex_1()
@@ -236,15 +348,29 @@ impl Rows {
                         .flex()
                         .items_center()
                         .gap(theme.space.s)
-                        .child(node.icon.draw(theme.icon_s, mark))
+                        // Beside several lines, the icon stands in the middle of the first.
+                        .map(|el| {
+                            if node.said == Some(Said::Note) {
+                                let line = f32::from(Type::Caption.size(theme)) * theme.line_height;
+                                let mark = div().h(px(line)).flex().items_center().child(mark);
+                                el.items_start().child(mark)
+                            } else {
+                                el.child(mark)
+                            }
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
                                 .typeset(step_type, theme)
                                 .text_color(ink)
-                                .child(inert(&node.label)),
+                                .map(|el| {
+                                    if node.said.is_some() {
+                                        el.pb(theme.space.xxs).child(inert_lines(&node.label))
+                                    } else {
+                                        el.truncate().child(inert(&node.label))
+                                    }
+                                }),
                         )
                         .children(node.detail.as_ref().map(|detail| {
                             div()
@@ -252,14 +378,6 @@ impl Rows {
                                 .typeset(Type::Caption, theme)
                                 .text_color(c.text_muted)
                                 .child(inert(detail))
-                        }))
-                        .children(node.open.map(|open| {
-                            let icon = if open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            };
-                            icon.draw(theme.icon_xs, c.text_muted)
                         })),
                 )
                 .on_key_down(self.keys(at, node))
@@ -268,10 +386,86 @@ impl Rows {
                     el.cursor_pointer()
                         .when(!node.here, |el| el.hover(move |style| style.bg(c.hover)))
                         .active(move |style| style.bg(c.pressed))
-                        .on_click(move |_, window, cx| pressed(&id, window, cx))
+                        .on_click(move |event: &ClickEvent, window, cx| match &beside {
+                            Some(beside) if event.modifiers().secondary(cx) => {
+                                beside(&id, window, cx);
+                            }
+                            _ => pressed(&id, window, cx),
+                        })
+                })
+                .when_some(
+                    self.on_go_beside.clone().filter(|_| node.leads),
+                    |el, beside| {
+                        let id = node.id.clone();
+                        el.on_aux_click(move |event: &ClickEvent, window, cx| {
+                            if event.is_middle_click() {
+                                beside(&id, window, cx);
+                            }
+                        })
+                    },
+                )
+                .when_some(
+                    self.on_menu.clone().filter(|_| node.said.is_none()),
+                    |el, asked| {
+                        let (id, focus) = (node.id.clone(), focus.clone());
+                        el.on_mouse_down(
+                            MouseButton::Right,
+                            move |event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&focus, cx);
+                                asked(&id, event.position, window, cx);
+                            },
+                        )
+                    },
+                )
+                .when(focus.is_focused(window), |el| {
+                    let held = self.at.clone();
+                    el.child(
+                        canvas(|_, _, _| (), move |bounds, (), _, _| held.set(bounds))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
                 })
                 .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row))),
         )
+    }
+
+    /// The chevron of `node`, or its room when it holds nothing.
+    fn chevron(&self, node: &Node) -> Stateful<Div> {
+        let theme = &self.theme;
+        let c = theme.colors;
+        let part = div()
+            .id("chevron")
+            .flex_none()
+            .w(px(theme.shell.indent))
+            .self_stretch()
+            .flex()
+            .items_center()
+            .justify_center();
+        let Some(open) = node.open else {
+            return part;
+        };
+        let icon = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let part = part.child(icon.draw(theme.icon_xs, c.text_muted));
+        // Where a press on the rest of the row leads somewhere, the chevron has its own.
+        match self.on_fold.clone().filter(|_| node.leads) {
+            Some(fold) => {
+                let id = node.id.clone();
+                part.rounded(theme.radius_row)
+                    .hover(move |style| style.bg(c.pressed))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        fold(&id, window, cx);
+                    })
+            }
+            None => part,
+        }
     }
 
     fn keys(
@@ -282,7 +476,17 @@ impl Rows {
         let (handles, levels) = (self.handles.clone(), self.levels.clone());
         let (id, level, open) = (node.id.clone(), node.level, node.open);
         let fold = self.on_fold.clone();
+        let (asked, place) = (self.on_menu.clone(), self.at.clone());
+        let asked = asked.filter(|_| node.said.is_none());
         move |event, window, cx| {
+            if asks_for_menu(event)
+                && let Some(asked) = &asked
+            {
+                cx.stop_propagation();
+                let at = place.get();
+                asked(&id, point(at.left(), at.bottom()), window, cx);
+                return;
+            }
             if !is_plain(event) {
                 return;
             }
@@ -344,15 +548,19 @@ impl RenderOnce for Tree {
             theme,
             handles: Rc::new(handles),
             levels: Rc::new(nodes.iter().map(|node| node.level).collect()),
+            at: Rc::default(),
             on_go: self.on_go.clone(),
+            on_go_beside: self.on_go_beside.clone(),
             on_fold: self.on_fold.clone(),
+            on_menu: self.on_menu.clone(),
         };
         let mut at = 0_usize;
         let mut sections = Vec::new();
         for (place, section) in self.sections.iter().enumerate() {
             let mut drawn = Vec::new();
+            let folds = section.nodes.iter().any(|node| node.open.is_some());
             for node in &section.nodes {
-                drawn.extend(rows.row(at, node, window));
+                drawn.extend(rows.row(at, node, folds, window));
                 at = at.saturating_add(1);
             }
             sections.push(

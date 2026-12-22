@@ -37,9 +37,12 @@ const fn modifiers(modifiers: Modifiers) -> egui::Modifiers {
 const fn key(key: Key) -> egui::Key {
     match key {
         Key::B => egui::Key::B,
+        Key::C => egui::Key::C,
         Key::I => egui::Key::I,
         Key::K => egui::Key::K,
         Key::M => egui::Key::M,
+        Key::P => egui::Key::P,
+        Key::R => egui::Key::R,
         Key::T => egui::Key::T,
         Key::W => egui::Key::W,
         Key::Comma => egui::Key::Comma,

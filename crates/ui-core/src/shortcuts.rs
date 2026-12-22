@@ -45,6 +45,16 @@ pub const BACK: Shortcut = Shortcut::new(Modifiers::ALT, Key::ArrowLeft);
 pub const FORWARD: Shortcut = Shortcut::new(Modifiers::ALT, Key::ArrowRight);
 pub const BACK_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::OpenBracket);
 pub const FORWARD_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::CloseBracket);
+/// Reads again what the view shows; on the web, where the browser reloads the page with
+/// `Mod+R`, `Alt+R`.
+pub const REFRESH: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::R);
+pub const REFRESH_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::R);
+/// Opens the database picker (CON-114); no default on the web.
+pub const DATABASE_PICKER: Shortcut =
+    Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
+/// Copies what is selected as Typed JSON (UX-105).
+pub const COPY_JSON: Shortcut = Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
+pub const COPY_JSON_WEB: Shortcut = Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::C);
 /// Focus the next and the previous pane, and move the focused tab to the next pane
 /// (UX-310), the same on the web.
 pub const FOCUS_NEXT_PANE: Shortcut =

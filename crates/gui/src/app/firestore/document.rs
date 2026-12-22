@@ -1,0 +1,302 @@
+//! The tab of a document (FS-027 to FS-029): its fields, its JSON and what is known of it, and
+//! the collections below it, which are listed when the user asks.
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::document::{Document, Found, Section, size_of};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, div};
+
+use super::super::AppView;
+use super::super::parts::{banner, caption, empty, facts, id_of, say};
+use super::panes::{Surface, Way};
+use super::show::times_of;
+use super::tab::{middle, read, strip};
+use crate::components::button::{Button, Height, Kind};
+use crate::components::choice::{Choice, Item};
+use crate::icons::Icon;
+use crate::text::Type;
+use crate::theme::Theme;
+
+const fn section_id(section: Section) -> &'static str {
+    match section {
+        Section::Fields => "fields",
+        Section::Json => "json",
+        Section::Metadata => "metadata",
+    }
+}
+
+const fn section_icon(section: Section) -> Icon {
+    match section {
+        Section::Fields => Icon::ListTree,
+        Section::Json => Icon::Braces,
+        Section::Metadata => Icon::Info,
+    }
+}
+
+impl AppView {
+    pub(super) fn document_body(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(document) = self.front.firestore.document(tab) else {
+            return Vec::new();
+        };
+        let controls = if document.row().is_some() {
+            vec![Self::sections(tab, document, cx)]
+        } else {
+            Vec::new()
+        };
+        let mut parts = vec![self.tab_bar(tab, spot, controls, theme, cx)];
+        if let Some(report) = document.failed() {
+            let refused = self.refused_with(report, Reading::Refresh(tab), theme, cx);
+            if document.found().is_none() {
+                parts.push(middle("refused", refused, theme));
+                return parts;
+            }
+            parts.push(
+                div()
+                    .flex_none()
+                    .p(theme.space.s)
+                    .child(refused)
+                    .into_any_element(),
+            );
+        }
+        match document.found() {
+            None => parts.push(self.reading(tab, &tr!("Reading the document"), theme, cx)),
+            Some(Found::Missing { gone }) => {
+                parts.push(Self::missing(*gone, theme));
+                parts.push(self.below(spot, theme, cx));
+            }
+            Some(Found::Document(_)) => {
+                parts.extend(self.near_limit(spot, document, theme));
+                parts.push(match document.section {
+                    Section::Metadata => self.document_facts(spot, document, theme),
+                    Section::Fields | Section::Json => self.document_data(tab, document, theme, cx),
+                });
+                parts.push(self.below(spot, theme, cx));
+            }
+        }
+        parts
+    }
+
+    fn sections(tab: TabId, document: &Document, cx: &mut Context<Self>) -> AnyElement {
+        let items = Section::ALL
+            .iter()
+            .map(|section| {
+                Item::new(section_id(*section), section.name()).icon(section_icon(*section))
+            })
+            .collect();
+        let chosen = Section::ALL
+            .iter()
+            .position(|section| *section == document.section)
+            .unwrap_or(0);
+        Choice::segments("section", tr!("Show"), items, chosen)
+            .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+                if let (Some(section), Some(document)) =
+                    (Section::ALL.get(at), this.front.firestore.document_mut(tab))
+                {
+                    document.section = *section;
+                }
+                this.settle(window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn missing(gone: bool, theme: &Theme) -> AnyElement {
+        let (title, text) = if gone {
+            (
+                tr!("The document is gone"),
+                tr!("It was here when the tab read it before, and has been deleted since."),
+            )
+        } else {
+            (
+                tr!("No document here"),
+                tr!(
+                    "No document is stored at this path. Collections may still lie below it: list \
+                     them to see."
+                ),
+            )
+        };
+        middle(
+            "missing",
+            empty(Icon::File, &title, &text, None, theme),
+            theme,
+        )
+    }
+
+    /// The warning of a document close to the size its edition allows (FS-029).
+    fn near_limit(&self, spot: &Spot, document: &Document, theme: &Theme) -> Option<AnyElement> {
+        let size = size_of(spot, document.row()?, self.front.firestore.edition(spot))?;
+        size.is_near().then(|| {
+            div()
+                .flex_none()
+                .p(theme.space.s)
+                .child(banner(
+                    "near-limit",
+                    Status::Warning,
+                    &tr!(
+                        "The document has about {bytes} bytes, close to the {limit} that a \
+                         document of this database may have.",
+                        bytes = size.bytes,
+                        limit = size.limit
+                    ),
+                    Vec::new(),
+                    theme,
+                ))
+                .into_any_element()
+        })
+    }
+
+    fn document_data(
+        &self,
+        tab: TabId,
+        document: &Document,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let json = document.section == Section::Json;
+        if !json && document.row().is_some_and(|row| row.fields.is_empty()) {
+            return middle(
+                "no-fields",
+                empty(
+                    Icon::FileText,
+                    &tr!("No fields"),
+                    &tr!("The document exists and holds no field."),
+                    None,
+                    theme,
+                ),
+                theme,
+            );
+        }
+        let way = if json { Way::Json } else { Way::Tree };
+        let surface =
+            self.pane(tab)
+                .and_then(|pane| pane.surface(way))
+                .map(|surface| match surface {
+                    Surface::Grid(table) => table.clone().into_any_element(),
+                    Surface::Cards(cards) => cards.clone().into_any_element(),
+                });
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(json.then(|| self.json_strip(tab, &document.json, theme, cx)))
+            .child(div().flex_1().min_h_0().w_full().children(surface))
+            .into_any_element()
+    }
+
+    /// What is known of the document besides its fields (FS-028).
+    fn document_facts(&self, spot: &Spot, document: &Document, theme: &Theme) -> AnyElement {
+        let Some(row) = document.row() else {
+            return div().into_any_element();
+        };
+        let show = self.showing(document.this());
+        let mut rows = vec![
+            (
+                tr!("Path"),
+                spot.path().unwrap_or_default().to_owned(),
+                Type::MonoSmall,
+            ),
+            (tr!("ID"), spot.id().to_owned(), Type::MonoSmall),
+        ];
+        rows.extend(
+            times_of(row, &show)
+                .into_iter()
+                .map(|(name, time)| (name, time, Type::MonoSmall)),
+        );
+        rows.push((tr!("Fields"), row.fields.len().to_string(), Type::MonoSmall));
+        if let Some(size) = size_of(spot, row, self.front.firestore.edition(spot)) {
+            rows.push((
+                tr!("Size, estimated"),
+                tr!(
+                    "{bytes} of {limit} bytes",
+                    bytes = size.bytes,
+                    limit = size.limit
+                ),
+                Type::MonoSmall,
+            ));
+        }
+        let stacked = self.class == LayoutClass::Compact;
+        middle(
+            "document-facts",
+            div()
+                .w_full()
+                .max_w(gpui::px(theme.widths.list))
+                .child(facts(&rows, stacked, theme)),
+            theme,
+        )
+    }
+
+    /// The collections below a document, read when the user asks (FS-028).
+    fn below(&self, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme.colors;
+        let listed = self.front.firestore.listed(spot);
+        let line = strip("subcollections", theme)
+            .border_t(theme.hairline)
+            .min_h(theme.control)
+            .child(caption(&tr!("Subcollections"), theme));
+        let Some(listed) = listed else {
+            return line
+                .child(
+                    Button::new("list-below", tr!("List subcollections"))
+                        .height(Height::Compact)
+                        .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                )
+                .into_any_element();
+        };
+        let quiet = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
+        let entries = listed.entries().iter().map(|entry| {
+            Button::new(
+                id_of("below", entry.spot.id()),
+                tr!("Collection {id}", id = entry.spot.id()),
+            )
+            .shown(entry.spot.id().to_owned())
+            .icon(Icon::Folder)
+            .height(Height::Compact)
+            .fits()
+            .on_click(self.on(read(Reading::Open(entry.spot.clone())), cx))
+        });
+        line.children(entries)
+            .when(listed.is_loading(), |el| el.child(quiet(&tr!("Listing"))))
+            .children(
+                listed
+                    .failed()
+                    .map(|report| quiet(&format!("{} {}", report.message, report.next_step))),
+            )
+            .when(
+                listed.is_read() && listed.entries().is_empty() && !listed.is_loading(),
+                |el| el.child(quiet(&tr!("None"))),
+            )
+            .when(listed.more_exist() && !listed.is_loading(), |el| {
+                el.child(
+                    Button::new("more-below", tr!("Load more"))
+                        .kind(Kind::Quiet)
+                        .height(Height::Compact)
+                        .on_click(self.on(read(Reading::More(spot.clone())), cx)),
+                )
+            })
+            .when(!listed.is_loading(), |el| {
+                el.child(
+                    Button::icon_only(
+                        "list-below-again",
+                        Icon::RefreshCw,
+                        tr!("List the subcollections again"),
+                    )
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                )
+            })
+            .into_any_element()
+    }
+}

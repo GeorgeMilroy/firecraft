@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 mod button;
+mod cards;
 mod choice;
 mod field;
 mod menu;

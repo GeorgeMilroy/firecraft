@@ -144,6 +144,59 @@ fn arrows_move_between_the_rows_and_with_alt_move_the_row() {
     );
 }
 
+/// A second move sent before the first is written would undo it: it is not made, and that is said.
+#[test]
+fn a_move_that_was_not_made_is_told() {
+    covers!(UI: "CON-061");
+    let rig = Rig::open();
+    for name in ["One", "Two", "Three"] {
+        rig.add_key(name, Tag::Development, PROJECT);
+    }
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let first = listed(&mut stage);
+    while !stage
+        .tree()
+        .focused()
+        .is_some_and(|node| node.name.contains(", project "))
+    {
+        stage.press("tab");
+    }
+    stage.press("alt-down alt-down");
+    rig.settle(&mut stage);
+    assert_eq!(
+        listed(&mut stage),
+        [&*first[1], &*first[0], &*first[2]],
+        "the first move is made"
+    );
+    assert!(says(&mut stage, "was moved down."));
+    assert!(says(
+        &mut stage,
+        "The last change of the order was not made"
+    ));
+}
+
+/// Two copies made one right after the other are both told.
+#[test]
+fn two_copies_at_once_are_both_told() {
+    covers!(UI: "CON-062");
+    let rig = Rig::open();
+    for name in ["One", "Two"] {
+        rig.add_key(name, Tag::Development, PROJECT);
+    }
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    for name in ["One", "Two"] {
+        stage.click_on("Button", &format!("Actions for {name}"));
+        stage.click_on("MenuItem", "Duplicate");
+    }
+    rig.settle(&mut stage);
+    for name in ["One", "Two"] {
+        assert!(
+            says(&mut stage, &format!("{name} was duplicated")),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_connection_is_renamed_duplicated_grouped_and_removed() {
     covers!(UI: "CON-060", "CON-061", "CON-062", "UX-162", "UX-364");

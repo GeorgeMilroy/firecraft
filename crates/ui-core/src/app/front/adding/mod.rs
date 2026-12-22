@@ -1214,8 +1214,11 @@ impl Front {
                 )
             })
         };
-        self.home.outcome = refused.map(|refused| HomeOutcome::Failed(view::said(refused)));
-        if self.home.outcome.is_none() {
+        self.home.outcomes = refused
+            .map(|refused| HomeOutcome::Failed(view::said(refused)))
+            .into_iter()
+            .collect();
+        if self.home.outcomes.is_empty() {
             self.begin_adding(Start::Dropped(path));
         }
     }

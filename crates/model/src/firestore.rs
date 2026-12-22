@@ -38,8 +38,8 @@ mod value;
 pub use convert::{Conversion, convert};
 pub use field::{FieldNameRule, FieldPath, FieldPathError, FieldPathRule, check_field_name};
 pub use id::{
-    DatabaseIdRule, GENERATED_ID_ALPHABET, GENERATED_ID_LENGTH, IdRule, check_database_id,
-    check_id, generate_document_id,
+    DEFAULT_DATABASE_ID, DatabaseIdRule, GENERATED_ID_ALPHABET, GENERATED_ID_LENGTH, IdRule,
+    check_database_id, check_id, generate_document_id,
 };
 pub use limits::{
     Edition, MAX_COLLECTION_DEPTH, MAX_DOCUMENT_NAME_BYTES, MAX_FIELD_PATH_BYTES, MAX_NAME_BYTES,

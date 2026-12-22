@@ -44,6 +44,10 @@ pub mod property;
 #[cfg(feature = "standins")]
 pub mod standins;
 
+/// A small Cloud Firestore in memory, behind the `documents` feature.
+#[cfg(feature = "documents")]
+pub mod documents;
+
 /// The RS256 check of the token endpoint's stand-in and of the browser key prototype.
 #[cfg(any(feature = "standins", feature = "web"))]
 pub mod rs256;

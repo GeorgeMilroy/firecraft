@@ -525,6 +525,17 @@ All notable changes to FireCraft are recorded here. The format follows
   history neither delays nor fails it, and goes with its connection when that is removed.
 - The format of a query file, FireCraft's query JSON, has a JSON Schema in
   `docs/formats/query-v1.schema.json`.
+- Firestore in the new interface, for reading: the sidebar lists the databases of a project, their
+  collections, documents and subcollections, each loaded when it is unfolded, and opens a database
+  by its ID where the project does not list them.
+- Collections as a table, a tree or JSON, read a page at a time, with the type of every value, rows
+  sorted among what is loaded, a panel with the details of a document, and cards in a narrow window.
+- Documents in tabs of their own, with nested values, references that open what they name, their
+  subcollections and their metadata.
+- A count of the reads of this session in the status bar, apart for emulators, and a question
+  before a read above the limit in the settings.
+- Copying of cells, rows, paths and documents as text, Typed JSON, plain JSON or CSV; a text that a
+  spreadsheet would run as a formula is made harmless in CSV.
 
 ### Changed
 

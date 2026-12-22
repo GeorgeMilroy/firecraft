@@ -1,5 +1,7 @@
 //! Menus that offer the application's actions.
 
+use std::rc::Rc;
+
 use firecraft_ui_core::app::front::Action;
 use gpui::{App, ClickEvent, Context, ElementId, SharedString, Window};
 
@@ -8,6 +10,9 @@ use crate::components::button::{Button, Height};
 use crate::components::menu::{self, Entry, Item, Menu, Place};
 use crate::icons::Icon;
 use gpui::AppContext as _;
+
+/// What the view does itself, without asking the state.
+type Act = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 /// An entry of a menu, with what choosing it does.
 #[derive(Clone)]
@@ -25,6 +30,7 @@ pub(super) struct Deed {
     /// Why it cannot be chosen now.
     reason: Option<String>,
     actions: Vec<Action>,
+    act: Option<Act>,
     inner: Vec<Offer>,
 }
 
@@ -37,7 +43,20 @@ impl Deed {
             danger: false,
             reason: None,
             actions,
+            act: None,
             inner: Vec::new(),
+        }
+    }
+
+    /// An entry that the view carries out itself, such as a copy.
+    pub(super) fn does(
+        label: String,
+        icon: Option<Icon>,
+        act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    ) -> Self {
+        Self {
+            act: Some(Rc::new(act)),
+            ..Self::new(label, icon, Vec::new())
         }
     }
 
@@ -71,7 +90,7 @@ impl From<Deed> for Offer {
 }
 
 /// The entries as the menu takes them. An entry's identity is its place in `deeds`.
-fn entries(offers: Vec<Offer>, deeds: &mut Vec<Vec<Action>>) -> Vec<Entry> {
+fn entries(offers: Vec<Offer>, deeds: &mut Vec<(Vec<Action>, Option<Act>)>) -> Vec<Entry> {
     offers
         .into_iter()
         .map(|offer| {
@@ -79,7 +98,7 @@ fn entries(offers: Vec<Offer>, deeds: &mut Vec<Vec<Action>>) -> Vec<Entry> {
                 return Entry::Separator;
             };
             let mut item = Item::new(deeds.len().to_string(), deed.label);
-            deeds.push(deed.actions);
+            deeds.push((deed.actions, deed.act));
             if let Some(icon) = deed.icon {
                 item = item.icon(icon);
             }
@@ -112,8 +131,11 @@ impl AppView {
         let events = cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
             this.menu = None;
             if let menu::Event::Chosen(id) = event
-                && let Some(actions) = id.parse().ok().and_then(|at: usize| deeds.get(at))
+                && let Some((actions, act)) = id.parse().ok().and_then(|at: usize| deeds.get(at))
             {
+                if let Some(act) = act {
+                    act(this, window, cx);
+                }
                 for action in actions.clone() {
                     this.perform(action, window, cx);
                 }

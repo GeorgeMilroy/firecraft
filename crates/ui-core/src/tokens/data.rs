@@ -28,6 +28,23 @@ pub const VECTOR_PREVIEW: usize = 8;
 /// (FS-021). A service names its own count; this is Firestore's.
 pub const CARD_FIELDS: usize = 4;
 
+/// The most characters of one text that count for a column's automatic width (UX-201).
+pub const MEASURED_CHARACTERS: usize = 60;
+/// The characters a timestamp, a map or an array, a geopoint and a number count for the same.
+pub const TIMESTAMP_CHARACTERS: usize = 30;
+pub const WIDE_CHARACTERS: usize = 32;
+pub const GEOPOINT_CHARACTERS: usize = 24;
+pub const NUMBER_CHARACTERS: usize = 10;
+
+/// The most bytes the Typed JSON of one document may take: a document is at most 16 MiB in any
+/// edition, and its JSON a few times that.
+pub const DOCUMENT_JSON_BYTES: usize = 128 * 1_024 * 1_024;
+/// A document is near its size limit from this part of it, as a numerator and a denominator
+/// (FS-029).
+pub const NEAR_LIMIT: [u64; 2] = [9, 10];
+/// How many times the items already loaded a user agrees to at once (PRD-015).
+pub const AGREED_GROWTH: u64 = 2;
+
 /// The shortest length `appearance.id_length` may shorten an identifier to (UX-212).
 pub const ID_LENGTH_MIN: u8 = 8;
 /// The longest length `appearance.id_length` may shorten an identifier to (UX-212).

@@ -11,11 +11,11 @@ use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
-use crate::app::following::ended;
+use crate::app::following::{all_ended, ended};
 use crate::app::home::{Removal, failure};
 use crate::app::view::{self, ErrorReport, Load};
 
-/// What an action on a connection ended in, shown until the next one.
+/// What an action on a connection ended in, shown until the next one begins.
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Done(String),
@@ -29,15 +29,16 @@ pub struct Removing {
     pub target: Option<ConnectionView>,
     pub statement: Option<Load<Removal>>,
     asking: Option<Invocation<RemoveOutput>>,
-    running: Option<(String, Invocation<RemoveOutput>)>,
+    running: Vec<(String, Invocation<RemoveOutput>)>,
 }
 
 /// See the module documentation.
 #[derive(Default)]
 pub struct Home {
     pub removing: Removing,
-    duplicating: Option<(String, Invocation<ConnectionView>)>,
-    pub outcome: Option<Outcome>,
+    duplicating: Vec<(String, Invocation<ConnectionView>)>,
+    /// More than one when they ended after each other's start.
+    pub outcomes: Vec<Outcome>,
 }
 
 impl Home {
@@ -58,12 +59,8 @@ impl Home {
                 )),
             });
         }
-        if let Some((name, running)) = &mut self.removing.running
-            && let Some(result) = ended(running)
-        {
-            let name = name.clone();
-            self.removing.running = None;
-            self.outcome = Some(match result {
+        for (name, result) in all_ended(&mut self.removing.running) {
+            self.outcomes.push(match result {
                 Ok(output) if output.kept_for_unreadable => {
                     Outcome::Done(kept_for_unreadable(&name))
                 }
@@ -71,12 +68,8 @@ impl Home {
                 Err(error) => Outcome::Failed(failure(&error)),
             });
         }
-        if let Some((name, duplicating)) = &mut self.duplicating
-            && let Some(result) = ended(duplicating)
-        {
-            let name = name.clone();
-            self.duplicating = None;
-            self.outcome = Some(match result {
+        for (name, result) in all_ended(&mut self.duplicating) {
+            self.outcomes.push(match result {
                 Ok(_) => Outcome::Done(tr!(
                     "{name} was duplicated: the copy shares its credential.",
                     name = name
@@ -88,8 +81,8 @@ impl Home {
 
     /// Copies `view` to a connection that shares its credential (CON-053).
     pub fn duplicate(&mut self, engine: &Invoker, view: &ConnectionView) {
-        self.outcome = None;
-        self.duplicating = Some((
+        self.outcomes.clear();
+        self.duplicating.push((
             view.name.clone(),
             engine.call::<Duplicate>(DuplicateParams {
                 connection: view.id.clone(),
@@ -107,7 +100,7 @@ impl Home {
         }));
         self.removing.target = Some(view.clone());
         self.removing.statement = Some(Load::Loading);
-        self.outcome = None;
+        self.outcomes.clear();
     }
 
     /// Removes the connection of the open dialog, once its statement was read.
@@ -122,7 +115,7 @@ impl Home {
                 },
                 options,
             );
-            self.removing.running = Some((target.name.clone(), running));
+            self.removing.running.push((target.name.clone(), running));
             self.cancel_remove();
         }
     }

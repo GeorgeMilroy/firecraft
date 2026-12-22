@@ -1,0 +1,941 @@
+//! The tables, trees and texts of the Firestore tabs, which keep their place, their selection
+//! and their focus from frame to frame. [`AppView::sync_panes`] brings those of the tab in front
+//! in line with what was read; the others wait until their tab is shown.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::Reference;
+use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::front::firestore::document::Section;
+use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::copy::id_name;
+use firecraft_ui_core::data_views::glyphs::type_name;
+use firecraft_ui_core::data_views::json_state::{
+    EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
+};
+use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::rows::More;
+use firecraft_ui_core::data_views::settings::DisplaySettings;
+use firecraft_ui_core::dates::SystemTime;
+use firecraft_ui_core::tokens::data::CARD_FIELDS;
+use gpui::prelude::*;
+use gpui::{Context, Entity, SharedString, Subscription, Window};
+
+use super::super::AppView;
+use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fields_of};
+use crate::components::cards::{self, Cards, Line};
+use crate::components::details::{Details, Dismissed, Opened};
+use crate::components::table::{Column, Event, Order, Rows, Table};
+use crate::icons::DataIcon;
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// The ways a tab shows its data, each with a view of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Way {
+    Table,
+    Cards,
+    Tree,
+    Json,
+}
+
+/// The view of one way.
+#[derive(Clone)]
+pub(super) enum Surface {
+    Grid(Entity<Table>),
+    Cards(Entity<Cards>),
+}
+
+/// The rows behind a view.
+#[derive(Clone)]
+pub(super) enum Held {
+    Documents(Rc<Documents>),
+    Nodes(Rc<Nodes>),
+    Lines(Rc<Lines>),
+}
+
+/// What a view was last brought in line with.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    revision: u64,
+    folds: u64,
+    form: JsonForm,
+    settings: DisplaySettings,
+    /// The size of the interface, which the widths of the columns follow.
+    scale: f32,
+    compact: bool,
+}
+
+struct Kept {
+    surface: Surface,
+    held: Held,
+    seen: Seen,
+    _events: Subscription,
+}
+
+/// The panel with the fields of the current document.
+struct Beside {
+    panel: Entity<Details>,
+    /// The document it shows, and the state of the rows it is from.
+    of: (usize, u64),
+    links: Vec<Option<Reference>>,
+    _events: [Subscription; 2],
+}
+
+/// The views of one tab.
+pub(in crate::app) struct Pane {
+    spot: Spot,
+    kept: HashMap<Way, Kept>,
+    beside: Option<Beside>,
+    /// Counts what the user folded and unfolded.
+    folds: u64,
+    prepared: Option<Rc<Prepared>>,
+}
+
+impl Pane {
+    pub(super) fn surface(&self, way: Way) -> Option<&Surface> {
+        self.kept.get(&way).map(|kept| &kept.surface)
+    }
+
+    pub(super) fn held(&self, way: Way) -> Option<&Held> {
+        self.kept.get(&way).map(|kept| &kept.held)
+    }
+
+    pub(super) fn details(&self) -> Option<&Entity<Details>> {
+        self.beside.as_ref().map(|beside| &beside.panel)
+    }
+}
+
+/// How wide `characters` are drawn in the face of data.
+fn wide(characters: usize, theme: &Theme) -> f32 {
+    /// The width of a character of the monospace face, as a part of its size.
+    const ADVANCE: f32 = 0.62;
+    let count = u16::try_from(characters).unwrap_or(u16::MAX);
+    f32::from(count) * ADVANCE * f32::from(Type::MonoSmall.size(theme))
+}
+
+/// The lines of a card, whose title is the first column, the ID (FS-021).
+fn card_lines(names: &[String]) -> Vec<Line> {
+    names
+        .iter()
+        .skip(1)
+        .take(CARD_FIELDS)
+        .map(|name| Line {
+            id: name.clone().into(),
+            label: name.clone().into(),
+        })
+        .collect()
+}
+
+fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
+    let sort = collection.sort();
+    let [narrow, widest] = theme.widths.column;
+    let sides =
+        2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
+    collection
+        .columns()
+        .iter()
+        .map(|column| {
+            let name = column.name();
+            let is_id = column.key == ColumnKey::Id;
+            let label = if is_id { tr!("ID") } else { name.clone() };
+            let kind = column.kind.filter(|_| !is_id).map(type_name);
+            let head = label.chars().count().saturating_add(
+                kind.as_ref()
+                    .map_or(0, |kind| kind.chars().count().saturating_add(3)),
+            );
+            let width = collection
+                .looks
+                .widths
+                .get(&name)
+                .map(|width| width * theme.scale)
+                .unwrap_or_else(|| wide(column.characters.max(head), theme) + sides)
+                .clamp(narrow, widest);
+            let order = sort
+                .as_ref()
+                .filter(|(sorted, _)| *sorted == name)
+                .map(|(_, down)| if *down { Order::Falling } else { Order::Rising });
+            let mut drawn = Column::new(name, label, width).order(order);
+            if is_id {
+                drawn = drawn.pinned();
+            }
+            if let (Some(kind), Some(label)) = (column.kind, kind) {
+                drawn = drawn.type_icon(DataIcon::of(kind)).kind(label);
+            }
+            drawn
+        })
+        .collect()
+}
+
+fn tree_columns(names: usize, compact: bool, theme: &Theme) -> Vec<Column> {
+    let [narrow, widest] = theme.widths.column;
+    let name = (wide(names, theme) + theme.shell.indent * 4.0).clamp(narrow * 2.0, widest / 1.5);
+    let name = if compact {
+        name.min(narrow * 2.2)
+    } else {
+        name
+    };
+    let mut columns = vec![Column::new(NAME, tr!("Name"), name)];
+    // In a narrow window the icon of the type, which says it too, stands for its name.
+    if !compact {
+        columns.push(Column::new(
+            KIND,
+            tr!("Type"),
+            wide(12, theme) + narrow / 2.0,
+        ));
+    }
+    columns.push(
+        Column::new(
+            VALUE,
+            tr!("Value"),
+            if compact { narrow * 2.0 } else { widest },
+        )
+        .fills(),
+    );
+    columns
+}
+
+impl AppView {
+    pub(super) fn showing(&self, this: &firecraft_model::firestore::DatabaseName) -> Showing {
+        let (settings, system) = self.front.display();
+        Showing {
+            settings,
+            this: this.clone(),
+            system: Rc::new(SystemTime::new(system.port())),
+        }
+    }
+
+    /// How the collection in `tab` is shown in this window.
+    pub(super) fn way_of(&self, collection: &Collection) -> Way {
+        match collection.looks.view {
+            DataView::Table if self.class == LayoutClass::Compact && !collection.looks.as_table => {
+                Way::Cards
+            }
+            DataView::Table => Way::Table,
+            DataView::Tree => Way::Tree,
+            DataView::Json => Way::Json,
+        }
+    }
+
+    pub(super) fn pane(&self, tab: TabId) -> Option<&Pane> {
+        self.panes.get(&tab)
+    }
+
+    /// Lets go of the views whose tab shows something else now, and brings those of the tab in
+    /// front in line with what was read. Nothing is asked of the engine.
+    pub(in crate::app) fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = &self.front;
+        self.panes.retain(|tab, pane| {
+            let of_collection = front.firestore.collection(*tab).map(Collection::spot);
+            let of_document = front
+                .firestore
+                .document(*tab)
+                .map(|document| document.spot());
+            of_collection.or(of_document) == Some(&pane.spot)
+        });
+        let Some((tab, spot)) = front.firestore_tab() else {
+            return;
+        };
+        let kind = spot.kind();
+        if kind == SpotKind::Database {
+            return;
+        }
+        let mut pane = self.panes.remove(&tab).unwrap_or_else(|| Pane {
+            spot,
+            kept: HashMap::new(),
+            beside: None,
+            folds: 0,
+            prepared: None,
+        });
+        let there = if kind == SpotKind::Collection {
+            self.sync_collection(tab, &mut pane, window, cx)
+        } else {
+            self.sync_document(tab, &mut pane, window, cx)
+        };
+        if there.is_some() {
+            self.panes.insert(tab, pane);
+        }
+    }
+
+    fn seen(&self, revision: u64, pane: &Pane, form: JsonForm, cx: &Context<Self>) -> Seen {
+        Seen {
+            revision,
+            folds: pane.folds,
+            form,
+            settings: self.front.display().0,
+            scale: Theme::of(cx).scale,
+            compact: self.class == LayoutClass::Compact,
+        }
+    }
+
+    fn sync_collection(
+        &mut self,
+        tab: TabId,
+        pane: &mut Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let theme = Theme::of(cx);
+        let collection = self.front.firestore.collection(tab)?;
+        let way = self.way_of(collection);
+        let form = collection.looks.json.form;
+        let seen = self.seen(collection.revision(), pane, form, cx);
+        let busy = collection.is_loading();
+        let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
+        if stale {
+            let show = self.showing(collection.this());
+            let name = tr!("Documents of {collection}", collection = pane.spot.id());
+            match way {
+                Way::Table | Way::Cards => {
+                    let documents = Rc::new(Documents::new(
+                        collection.rows(),
+                        collection.order(),
+                        collection.missing(),
+                        collection.columns(),
+                        show,
+                    ));
+                    let columns = table_columns(collection, &theme);
+                    let selected = collection
+                        .order()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| collection.selected().contains(row))
+                        .map(|(place, _)| place)
+                        .collect();
+                    let names: Vec<String> = collection
+                        .columns()
+                        .iter()
+                        .map(|column| column.name())
+                        .collect();
+                    let held = Held::Documents(documents.clone());
+                    if way == Way::Table {
+                        let table = self.grid(
+                            tab, way, pane, name, columns, documents, held, seen, window, cx,
+                        );
+                        table.update(cx, |table, cx| table.set_selection(selected, cx));
+                    } else {
+                        let lines = card_lines(&names);
+                        self.cards(tab, pane, name, lines, documents, held, seen, window, cx);
+                    }
+                }
+                Way::Tree => {
+                    let nodes = Rc::new(Nodes::new(
+                        collection.rows().clone(),
+                        collection.missing().clone(),
+                        &collection.looks.open,
+                        false,
+                        show,
+                    ));
+                    let widest = collection
+                        .rows()
+                        .iter()
+                        .map(|row| row.id.chars().count())
+                        .max()
+                        .unwrap_or(0);
+                    let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
+                    let held = Held::Nodes(nodes.clone());
+                    self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
+                }
+                Way::Json => {
+                    let revision = collection.revision();
+                    let key = Some((revision, form));
+                    let value =
+                        (collection.looks.json.prepared.key != key).then(|| collection.as_value());
+                    let json = &mut self.front.firestore.collection_mut(tab)?.looks.json;
+                    if let Some(value) = &value {
+                        json.prepare(&input(JsonSource::Value(value), revision, &show));
+                    }
+                    let json = json.clone_view(pane);
+                    self.text(tab, pane, name, json, seen, window, cx);
+                }
+            }
+        }
+        if let Some(Surface::Grid(table)) = pane.surface(way) {
+            table.update(cx, |table, cx| table.set_busy(busy, cx));
+        }
+        self.sync_details(tab, pane, window, cx);
+        Some(())
+    }
+
+    fn sync_document(
+        &mut self,
+        tab: TabId,
+        pane: &mut Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let theme = Theme::of(cx);
+        let document = self.front.firestore.document(tab)?;
+        let Some(row) = document.row() else {
+            // What was there is gone: nothing of it is kept.
+            pane.kept.clear();
+            pane.prepared = None;
+            return Some(());
+        };
+        let way = match document.section {
+            Section::Fields => Way::Tree,
+            Section::Json => Way::Json,
+            Section::Metadata => return Some(()),
+        };
+        let form = document.json.form;
+        let seen = self.seen(document.revision(), pane, form, cx);
+        if pane.kept.get(&way).is_some_and(|kept| kept.seen == seen) {
+            return Some(());
+        }
+        let show = self.showing(document.this());
+        if way == Way::Tree {
+            let widest = row
+                .fields
+                .iter()
+                .map(|(name, _)| name.chars().count())
+                .max()
+                .unwrap_or(0);
+            let nodes = Rc::new(Nodes::new(
+                Arc::new(vec![row.clone()]),
+                Arc::default(),
+                &document.open,
+                true,
+                show,
+            ));
+            let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
+            let held = Held::Nodes(nodes.clone());
+            let name = tr!("Fields of {document}", document = pane.spot.id());
+            self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
+        } else {
+            let revision = document.revision();
+            let fields = row.fields.clone();
+            let name = tr!("JSON of {document}", document = pane.spot.id());
+            let json = &mut self.front.firestore.document_mut(tab)?.json;
+            json.prepare(&input(JsonSource::Fields(&fields), revision, &show));
+            let json = json.clone_view(pane);
+            self.text(tab, pane, name, json, seen, window, cx);
+        }
+        Some(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn grid(
+        &self,
+        tab: TabId,
+        way: Way,
+        pane: &mut Pane,
+        name: String,
+        columns: Vec<Column>,
+        rows: Rc<dyn Rows>,
+        held: Held,
+        seen: Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Table> {
+        if let Some(kept) = pane.kept.get_mut(&way)
+            && let Surface::Grid(table) = &kept.surface
+        {
+            let table = table.clone();
+            table.update(cx, |table, cx| {
+                // The widths the user gave the columns of a tree stay.
+                let resized = kept.seen.scale != seen.scale || kept.seen.compact != seen.compact;
+                if way != Way::Tree || resized {
+                    table.set_columns(columns, cx);
+                }
+                table.set_rows(rows, cx);
+            });
+            kept.held = held;
+            kept.seen = seen;
+            return table;
+        }
+        let table = cx.new(|cx| {
+            let bars = [tr!("Rows").into(), tr!("Columns").into()];
+            let table = Table::new(name, bars, columns, rows, cx);
+            match way {
+                Way::Table | Way::Cards => table.numbered(),
+                Way::Tree => table.tree(),
+                Way::Json => table.lines().numbered(),
+            }
+        });
+        let events = cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
+            this.on_grid(tab, way, event, window, cx);
+        });
+        pane.kept.insert(
+            way,
+            Kept {
+                surface: Surface::Grid(table.clone()),
+                held,
+                seen,
+                _events: events,
+            },
+        );
+        table
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn cards(
+        &self,
+        tab: TabId,
+        pane: &mut Pane,
+        name: String,
+        lines: Vec<Line>,
+        rows: Rc<dyn Rows>,
+        held: Held,
+        seen: Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(kept) = pane.kept.get_mut(&Way::Cards)
+            && let Surface::Cards(cards) = &kept.surface
+        {
+            cards.update(cx, |cards, cx| cards.set(lines, rows, cx));
+            kept.held = held;
+            kept.seen = seen;
+            return;
+        }
+        let title = firecraft_ui_core::app::front::firestore::collection::Column {
+            key: ColumnKey::Id,
+            kind: None,
+            characters: 0,
+        }
+        .name();
+        let cards = cx.new(|cx| Cards::new(name, title, lines, rows, cx));
+        let events = cx.subscribe_in(&cards, window, move |this, _, event, window, cx| {
+            this.on_card(tab, event, window, cx);
+        });
+        pane.kept.insert(
+            Way::Cards,
+            Kept {
+                surface: Surface::Cards(cards),
+                held,
+                seen,
+                _events: events,
+            },
+        );
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn text(
+        &self,
+        tab: TabId,
+        pane: &mut Pane,
+        name: String,
+        lines: Lines,
+        seen: Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = Theme::of(cx);
+        let widest = pane.prepared.as_ref().map_or(0, |prepared| prepared.widest);
+        let width = wide(widest.saturating_add(4), &theme) + theme.shell.indent;
+        let columns = vec![Column::new(LINE, tr!("JSON"), width).fills()];
+        let lines = Rc::new(lines);
+        let held = Held::Lines(lines.clone());
+        self.grid(
+            tab,
+            Way::Json,
+            pane,
+            name,
+            columns,
+            lines,
+            held,
+            seen,
+            window,
+            cx,
+        );
+    }
+
+    /// The details of the current document, while they are asked for and there is room.
+    fn sync_details(
+        &self,
+        tab: TabId,
+        pane: &mut Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return;
+        };
+        let current = collection
+            .current()
+            .filter(|(at, _)| !collection.missing().contains(at))
+            .filter(|_| collection.looks.details && self.class != LayoutClass::Compact);
+        let Some((at, row)) = current else {
+            pane.beside = None;
+            return;
+        };
+        let of = (at, collection.revision());
+        if pane.beside.as_ref().is_some_and(|beside| beside.of == of) {
+            return;
+        }
+        let show = self.showing(collection.this());
+        let (fields, links) = fields_of(row, &show);
+        let title = row.id.clone();
+        if let Some(beside) = &mut pane.beside {
+            beside.of = of;
+            beside.links = links;
+            beside
+                .panel
+                .update(cx, |panel, cx| panel.set(title, fields, cx));
+            return;
+        }
+        let panel =
+            cx.new(|cx| Details::new(title, fields, window, cx).opens(tr!("Open the document")));
+        let shut = cx.subscribe_in(&panel, window, move |this, _, _: &Dismissed, window, cx| {
+            this.show_details(tab, false, window, cx);
+        });
+        let opened = cx.subscribe_in(
+            &panel,
+            window,
+            move |this, _, event: &Opened, window, cx| {
+                this.on_details(tab, *event, window, cx);
+            },
+        );
+        pane.beside = Some(Beside {
+            panel,
+            of,
+            links,
+            _events: [shut, opened],
+        });
+    }
+
+    pub(super) fn show_details(
+        &mut self,
+        tab: TabId,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.looks.details = show;
+        }
+        self.settle(window, cx);
+        if !show && let Some(Surface::Grid(table)) = self.current_surface(tab) {
+            let focus = gpui::Focusable::focus_handle(table.read(cx), cx);
+            window.focus(&focus, cx);
+        }
+    }
+
+    pub(super) fn current_way(&self, tab: TabId) -> Option<Way> {
+        if let Some(collection) = self.front.firestore.collection(tab) {
+            return Some(self.way_of(collection));
+        }
+        match self.front.firestore.document(tab)?.section {
+            Section::Fields => Some(Way::Tree),
+            Section::Json => Some(Way::Json),
+            Section::Metadata => None,
+        }
+    }
+
+    fn current_surface(&self, tab: TabId) -> Option<&Surface> {
+        self.pane(tab)?.surface(self.current_way(tab)?)
+    }
+
+    fn on_details(
+        &mut self,
+        tab: TabId,
+        event: Opened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spot = match event {
+            Opened::Row => self
+                .front
+                .firestore
+                .collection(tab)
+                .and_then(|collection| collection.spot_of(collection.current()?.0)),
+            Opened::Field(at) => self.pane(tab).and_then(|pane| {
+                let links = &pane.beside.as_ref()?.links;
+                Some(referred(&pane.spot, links.get(at)?.as_ref()?))
+            }),
+        };
+        self.open_spot(spot, window, cx);
+    }
+
+    pub(super) fn open_spot(
+        &mut self,
+        spot: Option<Spot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(spot) = spot {
+            self.perform(Action::Firestore(Reading::Open(spot)), window, cx);
+        }
+    }
+
+    fn on_card(
+        &mut self,
+        tab: TabId,
+        event: &cards::Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            cards::Event::Opened(row) => {
+                let spot = self.document_at(tab, Way::Cards, *row);
+                self.open_spot(spot, window, cx);
+            }
+            cards::Event::Menu(row, at) => {
+                let at = at.unwrap_or_else(|| gpui::point(self.strip.left(), self.strip.bottom()));
+                self.data_menu(tab, Way::Cards, Some(*row), "", at, window, cx);
+            }
+        }
+    }
+
+    fn on_grid(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            Event::Sort(column) => self.sort_by(tab, way, column, window, cx),
+            Event::Resized(column, width) => {
+                let scale = Theme::of(cx).scale;
+                if way == Way::Table
+                    && let Some(collection) = self.front.firestore.collection_mut(tab)
+                {
+                    collection
+                        .looks
+                        .widths
+                        .insert(column.to_string(), width / scale);
+                }
+            }
+            Event::Selected => {
+                if way == Way::Table {
+                    self.take_selection(tab, cx);
+                    self.settle(window, cx);
+                }
+            }
+            Event::Opened { row, .. } => self.open_row(tab, way, *row, window, cx),
+            Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
+            Event::Copy => self.copy_shown(tab, false, cx),
+            Event::Menu { row, column, at } => {
+                self.data_menu(tab, way, *row, column, *at, window, cx);
+            }
+        }
+    }
+
+    /// Tells the state which rows are selected. The active one is the one the details show.
+    fn take_selection(&mut self, tab: TabId, cx: &Context<Self>) {
+        let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(Way::Table))
+        else {
+            return;
+        };
+        let table = table.read(cx);
+        let selected = table.selected().clone();
+        let current = table
+            .active()
+            .row
+            .filter(|row| selected.contains(row))
+            .or_else(|| selected.last().copied());
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.select(selected, current);
+        }
+    }
+
+    /// Where the document at `row` is.
+    pub(super) fn document_at(&self, tab: TabId, way: Way, row: usize) -> Option<Spot> {
+        let collection = self.front.firestore.collection(tab)?;
+        let at = match self.pane(tab)?.held(way)? {
+            Held::Documents(documents) => documents.row(row)?.0,
+            Held::Nodes(nodes) => nodes.document(row)?.0,
+            Held::Lines(_) => return None,
+        };
+        collection.spot_of(at)
+    }
+
+    /// Enter or a double click: opens a document or what a reference refers to, and opens or
+    /// closes what holds others.
+    fn open_row(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spot = match self.pane(tab).and_then(|pane| pane.held(way)) {
+            Some(Held::Documents(_)) => self.document_at(tab, way, row),
+            Some(Held::Nodes(nodes)) => {
+                if let Some(firecraft_model::firestore::Value::Reference(reference)) =
+                    nodes.value(row)
+                {
+                    self.reference_spot(tab, reference)
+                } else if nodes.document(row).is_some_and(|(_, itself)| itself) {
+                    self.document_at(tab, way, row)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if spot.is_some() {
+            self.open_spot(spot, window, cx);
+        } else {
+            self.fold_row(tab, way, row, window, cx);
+        }
+    }
+
+    /// Where `reference` leads: to a database of the same project, else nowhere (FS-089).
+    pub(super) fn reference_spot(&self, tab: TabId, reference: &Reference) -> Option<Spot> {
+        let state = &self.front.firestore;
+        let this = state
+            .collection(tab)
+            .map(Collection::this)
+            .or_else(|| state.document(tab).map(|document| document.this()))?;
+        let pane = self.pane(tab)?;
+        (reference.database.project() == this.project()).then(|| referred(&pane.spot, reference))
+    }
+
+    fn fold_row(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(held) = self.pane(tab).and_then(|pane| pane.held(way)).cloned() else {
+            return;
+        };
+        let state = &mut self.front.firestore;
+        match held {
+            Held::Nodes(nodes) => {
+                if nodes.open(row).is_none() {
+                    return;
+                }
+                let Some(path) = nodes.path(row).cloned() else {
+                    return;
+                };
+                let open = match state.collection_mut(tab) {
+                    Some(collection) => &mut collection.looks.open,
+                    None => match state.document_mut(tab) {
+                        Some(document) => &mut document.open,
+                        None => return,
+                    },
+                };
+                if !open.remove(&path) {
+                    open.insert(path);
+                }
+            }
+            Held::Lines(lines) => {
+                if let (Some(line), Some(json)) = (lines.line(row), self.json_mut(tab)) {
+                    json.toggle_fold(line);
+                }
+            }
+            Held::Documents(_) => return,
+        }
+        self.folded(tab, window, cx);
+    }
+
+    /// The JSON view of `tab`.
+    pub(super) fn json_mut(&mut self, tab: TabId) -> Option<&mut JsonViewState> {
+        let state = &mut self.front.firestore;
+        if state.collection(tab).is_some() {
+            return Some(&mut state.collection_mut(tab)?.looks.json);
+        }
+        Some(&mut state.document_mut(tab)?.json)
+    }
+
+    /// Draws again what was folded or unfolded.
+    pub(super) fn folded(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get_mut(&tab) {
+            pane.folds = pane.folds.wrapping_add(1);
+        }
+        self.settle(window, cx);
+    }
+
+    /// Orders the loaded rows by `column` when they are all there is, and offers it with a
+    /// warning when more exist (UX-103).
+    fn sort_by(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        column: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(collection) = self
+            .front
+            .firestore
+            .collection_mut(tab)
+            .filter(|_| way == Way::Table)
+        else {
+            return;
+        };
+        if collection.more_rows() != More::None {
+            let at = self.header_place(tab, cx);
+            self.data_menu(tab, way, None, column, at, window, cx);
+            return;
+        }
+        let next = match collection.sort().filter(|(sorted, _)| *sorted == **column) {
+            None => Some(false),
+            Some((_, false)) => Some(true),
+            Some((_, true)) => None,
+        };
+        collection.sort_loaded(next.map(|down| (column.as_ref(), down)));
+        self.settle(window, cx);
+    }
+
+    fn header_place(&self, tab: TabId, cx: &Context<Self>) -> gpui::Point<gpui::Pixels> {
+        match self.current_surface(tab) {
+            Some(Surface::Grid(table)) => table.read(cx).below_active(),
+            _ => gpui::Point::default(),
+        }
+    }
+}
+
+/// Where `reference` leads, from a place of the same project.
+fn referred(from: &Spot, reference: &Reference) -> Spot {
+    Spot::database(&from.connection, reference.database.database()).at(reference.path.format())
+}
+
+fn input<'a>(source: JsonSource<'a>, revision: u64, show: &'a Showing) -> JsonViewInput<'a> {
+    JsonViewInput {
+        label: "",
+        source,
+        revision,
+        edit: EditOffer::NotOffered,
+        settings: &show.settings,
+        this: &show.this,
+        system: Some(&show.system),
+    }
+}
+
+/// The lines a view shows of a JSON text, which is written once for all its folds.
+trait CloneView {
+    fn clone_view(&self, pane: &mut Pane) -> Lines;
+}
+
+impl CloneView for JsonViewState {
+    fn clone_view(&self, pane: &mut Pane) -> Lines {
+        let prepared = match &pane.prepared {
+            Some(prepared) if prepared.key == self.prepared.key => prepared.clone(),
+            _ => Rc::new(self.prepared.clone()),
+        };
+        pane.prepared = Some(prepared.clone());
+        Lines::new(self, prepared)
+    }
+}
+
+/// The name of the identifier column in what is copied.
+pub(super) fn copied_name(column: &str, documents: &Documents) -> String {
+    match documents.columns.get(column) {
+        Some((ColumnKey::Id, _)) => id_name(),
+        _ => column.to_owned(),
+    }
+}

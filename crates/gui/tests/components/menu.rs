@@ -3,6 +3,7 @@ use std::time::Duration;
 use firecraft_gui::components::menu::{Entry, Item, MenuButton};
 use firecraft_gui::icons::Icon;
 use firecraft_gui::keys;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Subscription, Window, div};
@@ -72,6 +73,7 @@ fn chosen(stage: &mut Stage<Bar>) -> Vec<SharedString> {
 
 #[test]
 fn the_keys_go_through_a_menu_and_its_submenus() {
+    covers!(UI: "UX-081", "UX-121");
     let mut stage = stage(900.0);
     stage.press("tab enter");
     assert_eq!(now(&mut stage), "Open");
@@ -120,6 +122,7 @@ fn the_keys_go_through_a_menu_and_its_submenus() {
 
 #[test]
 fn the_pointer_opens_submenus_chooses_and_closes() {
+    covers!(UI: "UX-121");
     let mut stage = stage(900.0);
     stage.click_on("Button", "Actions");
     assert_eq!(stage.tree().all("Menu").count(), 1);
@@ -145,6 +148,7 @@ fn the_pointer_opens_submenus_chooses_and_closes() {
 
 #[test]
 fn a_submenu_stays_in_a_narrow_window() {
+    covers!(UI: "PRD-009");
     let mut stage = stage(360.0);
     stage.press("tab enter down right up right");
     for name in ["Actions", "Copy as", "More"] {

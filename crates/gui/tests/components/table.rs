@@ -124,6 +124,8 @@ fn a_million_rows_and_a_thousand_columns_build_only_what_is_in_view() {
     assert!(tree.find("GridCell", "row 999999").is_some());
     assert!(tree.find("ColumnHeader", "Field 0").is_some());
     assert_eq!(tree.problems(), Vec::<String>::new());
+    // Last: Clippy reports the sums above when a constant stands before them.
+    covers!(UI: "UX-128");
 }
 
 #[test]
@@ -193,10 +195,13 @@ fn the_keys_move_select_sort_resize_and_open() {
         }
     );
     assert_eq!(stage.walk(true).len(), 1, "a table is one tab stop");
+    // Last: Clippy reports the sums above when a constant stands before them.
+    covers!(UI: "UX-104", "UX-105", "UX-121");
 }
 
 #[test]
 fn the_pointer_selects_opens_scrolls_and_resizes() {
+    covers!(UI: "UX-101", "UX-104");
     let mut stage = stage(100, 8, &Rc::default());
     let at = |row: f32, column: f32| (column * 100.0 + 50.0, 32.0 + row * 28.0 + 14.0);
     stage.click_at(at(2.0, 1.0));
@@ -282,6 +287,7 @@ fn the_pointer_selects_opens_scrolls_and_resizes() {
 
 #[test]
 fn a_table_says_that_it_is_empty_and_keeps_its_place_when_rows_go() {
+    covers!(UI: "UX-121");
     let mut stage = stage(100, 3, &Rc::default());
     stage.press("tab secondary-end secondary-a");
     let asked = Rc::default();

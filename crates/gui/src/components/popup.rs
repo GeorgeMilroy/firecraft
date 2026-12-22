@@ -108,9 +108,11 @@ pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: 
 #[cfg(test)]
 mod tests {
     use super::typeahead;
+    use firecraft_testkit::covers;
 
     #[test]
     fn typing_finds_the_next_that_begins_so() {
+        covers!(UI: "UX-086");
         let names = ["Copy", "Cut", "Delete", "Copy path"];
         let find = |typed: &str, at| typeahead(names.iter().copied(), typed, at);
         assert_eq!(find("c", None), Some(0));

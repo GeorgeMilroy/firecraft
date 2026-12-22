@@ -112,6 +112,7 @@ fn now(stage: &mut Stage<Page>) -> String {
 
 #[test]
 fn a_dialog_keeps_the_focus_and_gives_it_back() {
+    covers!(UI: "UX-121");
     let mut stage = stage(Setup::new(640.0, 480.0));
     stage.press("tab enter");
     let dialog = stage.node("Dialog", "Rename the view");
@@ -151,6 +152,7 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
 
 #[test]
 fn a_dialog_fits_a_narrow_and_low_window() {
+    covers!(UI: "UX-045");
     let mut stage = stage(Setup::new(320.0, 240.0));
     stage.click_on("Button", "Rename");
     let [left, top, right, bottom] = stage.node("Dialog", "Rename the view").bounds.unwrap();
@@ -200,10 +202,13 @@ fn a_toast_is_announced_and_goes_unless_it_has_an_action() {
         stage.tree().all("Alert").count() + stage.tree().all("Status").count(),
         0
     );
+    // Last: Clippy reports the sums above when a constant stands before them.
+    covers!(UI: "UX-127", "UX-130");
 }
 
 #[test]
 fn a_dialog_and_a_toast_fade_in_unless_motion_is_reduced() {
+    covers!(UI: "UX-125");
     let first_frame = |setup: Setup| {
         let mut stage = stage(setup);
         stage.change(|page, window, cx| page.open(window, cx));

@@ -113,6 +113,7 @@ mod tests {
     /// The zoom keys are the ones egui itself suggests, which the browser and other apps use.
     #[test]
     fn the_zoom_shortcuts_are_the_usual_ones() {
+        covers!(UI: "UX-140");
         assert_eq!(shortcuts::ZOOM_IN, kb_shortcuts::ZOOM_IN);
         assert_eq!(
             shortcuts::ZOOM_IN_SECONDARY,

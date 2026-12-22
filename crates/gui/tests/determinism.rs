@@ -9,6 +9,7 @@ use firecraft_gui::components::button::{Button, Kind};
 use firecraft_gui::components::tooltip::{Tip, panel};
 use firecraft_gui::icons::Icon;
 use firecraft_gui::theme::Theme;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::Setup;
 use gpui::prelude::*;
 use gpui::{Context, Window, div};
@@ -70,6 +71,7 @@ fn fingerprint(scale: f32) -> u64 {
     reason = "the test runs itself again, to compare what another process draws"
 )]
 fn a_picture_is_the_same_in_every_thread_and_every_process() {
+    covers!("QA-060", "QA-065");
     let here = [fingerprint(1.0), fingerprint(1.5)];
     if std::env::var_os(CHILD).is_some() {
         println!("{CHILD}={here:?}");

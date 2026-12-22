@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use firecraft_gui::components::choice::{Choice, Item};
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
 use gpui::{App, Window};
@@ -35,6 +36,7 @@ fn stage(make: Make, log: &Log) -> Stage<Scene> {
 
 #[test]
 fn a_group_is_one_tab_stop_and_the_arrows_choose_in_it() {
+    covers!(UI: "UX-081", "UX-121");
     let groups: [(Make, &str, &str); 3] = [
         (
             |at| Choice::radios("view", "View", items(), Some(at)),
@@ -109,6 +111,7 @@ fn a_group_is_one_tab_stop_and_the_arrows_choose_in_it() {
 
 #[test]
 fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
+    covers!(UI: "UX-021", "UX-121");
     let log = Log::default();
     let mut stage = stage(|at| Choice::tabs("view", "View", items(), at), &log);
     stage.press("tab delete");
@@ -127,6 +130,7 @@ fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
 
 #[test]
 fn tabs_that_do_not_fit_scroll_to_the_chosen_one() {
+    covers!(UI: "UX-021");
     let mut stage = Setup::new(300.0, 120.0).mount(|_, _| Many(0));
     assert!(stage.node("Tab", "Tab number 19").bounds.unwrap()[0] > 300.0);
     stage.press("tab end");
@@ -154,6 +158,7 @@ impl Render for Many {
 
 #[test]
 fn a_tab_offers_a_menu_to_the_right_button_and_to_the_keyboard() {
+    covers!(UI: "UX-028");
     let log = Log::default();
     let seen = log.clone();
     let mut stage = scene(Setup::new(520.0, 200.0), move |_, _| {

@@ -149,6 +149,7 @@ fn the_keyboard_walks_every_screen_round_and_back() {
 
 #[test]
 fn drawing_asks_nothing_of_the_network() {
+    covers!(UI: "UX-360", "UX-361");
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.open_project(&mut stage, "Shop, live");
@@ -238,10 +239,13 @@ fn the_navigator_is_resized_by_dragging_and_by_keys() {
     stage.press("left");
     let narrower = stage.node("Navigation", "Navigator").width();
     assert!(narrower < dragged, "{dragged} to {narrower}");
+    // Last: Clippy reports `stops += 1` above when a constant stands before it.
+    covers!(UI: "UX-002", "UX-121");
 }
 
 #[test]
 fn tabs_open_switch_move_pin_and_close() {
+    covers!(UI: "UX-021", "UX-305", "UX-308");
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     for name in ["Shop, live", "Analytics", "On this machine"] {
@@ -292,6 +296,7 @@ fn tabs_open_switch_move_pin_and_close() {
 
 #[test]
 fn the_switcher_goes_to_another_project_and_groups_by_credential() {
+    covers!(UI: "UX-003", "CON-108");
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.open_project(&mut stage, "Analytics");
@@ -348,6 +353,7 @@ fn says(stage: &mut Stage<AppView>, role: &str, name: &str) -> bool {
 
 #[test]
 fn the_sidebar_shows_how_each_service_answered_and_is_filtered() {
+    covers!(UI: "CON-002");
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.open_project(&mut stage, "Shop, live");
@@ -426,6 +432,7 @@ fn a_database_marked_read_only_is_said_in_both_bars() {
 /// The button is still there while the test it started runs, and keeps the focus.
 #[test]
 fn testing_from_the_status_bar_keeps_the_focus() {
+    covers!(UI: "UX-121");
     let rig = Rig::open();
     rig.add_key("Shop", Tag::Production, PROJECT);
     let mut stage = rig.mount(window(1_280.0, 800.0));

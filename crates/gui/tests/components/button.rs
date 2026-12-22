@@ -46,6 +46,7 @@ fn bar(log: &Log) -> Stage<Scene> {
 
 #[test]
 fn a_click_enter_and_space_press_a_button_once_each() {
+    covers!(UI: "UX-121");
     let log = Log::default();
     let mut stage = bar(&log);
     stage.click_on("Button", "Save");
@@ -60,6 +61,7 @@ fn a_click_enter_and_space_press_a_button_once_each() {
 
 #[test]
 fn a_disabled_or_busy_button_does_nothing_and_says_why() {
+    covers!(UI: "UX-081", "UX-083");
     let log = Log::default();
     let mut stage = bar(&log);
     stage.click_on("Button", "Delete");
@@ -75,6 +77,7 @@ fn a_disabled_or_busy_button_does_nothing_and_says_why() {
 
 #[test]
 fn every_button_is_a_tab_stop_with_a_role_and_a_name() {
+    covers!(UI: "UX-081", "UX-121");
     let mut stage = bar(&Log::default());
     let forward: Vec<String> = stage.walk(true).into_iter().map(|node| node.name).collect();
     assert_eq!(forward, ["Save", "Delete", "Load", "Settings"]);

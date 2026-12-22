@@ -50,11 +50,13 @@ fn pictures_of_choices() {
 
 #[test]
 fn pictures_of_messages() {
+    covers!(UI: "UX-080");
     pictures(Page::Messages);
 }
 
 #[test]
 fn pictures_of_data() {
+    covers!(UI: "UX-080");
     pictures(Page::Data);
 }
 
@@ -66,6 +68,7 @@ fn pictures_of_the_workbench() {
 
 #[test]
 fn pictures_of_foundations() {
+    covers!(UI: "UX-082");
     pictures(Page::Foundations);
 }
 
@@ -107,6 +110,7 @@ fn go_to(stage: &mut Stage<Gallery>, name: &str) {
 
 #[test]
 fn pictures_of_what_opens_over_the_view() {
+    covers!(UI: "UX-080");
     for (mode, theme) in MODES {
         for (width, height) in [(360.0, 640.0), (1_280.0, 720.0)] {
             let setup = Setup::new(width, height).mode(mode);
@@ -171,6 +175,7 @@ fn every_page_speaks_and_every_target_is_large_enough() {
 
 #[test]
 fn the_keyboard_reaches_every_control_of_every_page_and_comes_back() {
+    covers!(UI: "UX-121", "QA-066");
     for page in Page::ALL {
         let mut stage = gallery(page, Setup::new(1_280.0, 900.0));
         let stops = stage.walk(true);

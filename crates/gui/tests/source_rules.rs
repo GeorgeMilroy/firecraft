@@ -183,6 +183,7 @@ fn every_translation_call_is_well_formed() {
 
 #[test]
 fn the_rule_on_words_finds_what_it_should_and_nothing_else() {
+    covers!("ARC-070", "ARC-074");
     let source = r#"
         //! "Documentation"
         fn draw() {
@@ -338,6 +339,7 @@ fn texts_reach_assistive_technology_through_one_file() {
 
 #[test]
 fn the_scanner_finds_what_it_should_and_nothing_else() {
+    covers!("UX-062");
     for bad in [
         ".p_4()",
         ".bg(rgb(1))",

@@ -558,6 +558,7 @@ mod tests {
     /// The pairs the components draw: text at 4.5:1, edges, icons and rings at 3:1.
     #[test]
     fn every_pair_the_components_draw_has_enough_contrast() {
+        covers!("UX-064", "UX-122");
         for mode in [Mode::Dark, Mode::Light] {
             let c = Theme::standard(mode, Density::default()).colors;
             let grounds = [c.canvas, c.surface, c.raised, c.field, c.hover, c.selected];
@@ -630,6 +631,7 @@ mod tests {
 
     #[test]
     fn density_changes_the_heights_and_nothing_else() {
+        covers!(UI: "UX-063");
         let wide = Theme::standard(Mode::Dark, Density::Comfortable);
         let dense = Theme::standard(Mode::Dark, Density::Compact);
         assert!(dense.row < wide.row && dense.control < wide.control);

@@ -1389,6 +1389,7 @@ impl Render for Table {
 mod tests {
     use super::{Column, Frame};
     use crate::theme::{Density, Mode, Theme};
+    use firecraft_testkit::covers;
     use gpui::{px, size};
 
     fn frame(offset: (f64, f64), width: f32) -> Frame {
@@ -1411,6 +1412,7 @@ mod tests {
 
     #[test]
     fn only_what_is_in_view_is_counted() {
+        covers!(UI: "UX-101");
         let top = frame((0.0, 0.0), 524.0);
         // 380 less the header of 32 and the bar of 24 is eleven rows of 28 and a part of one.
         assert_eq!(top.rows(1_000_000_000), 0..12);
@@ -1430,6 +1432,7 @@ mod tests {
 
     #[test]
     fn pinned_columns_leave_room_for_the_others() {
+        covers!(UI: "UX-101");
         assert_eq!(frame((0.0, 0.0), 524.0).pinned, 1);
         assert_eq!(frame((0.0, 0.0), 172.0).pinned, 0);
     }

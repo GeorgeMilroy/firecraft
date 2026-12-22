@@ -5,6 +5,7 @@ use firecraft_gui::app::AppView;
 use firecraft_gui::theme::{Mode, Pointer};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::PlatformKind;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
 use crate::rig::network::Answer;
@@ -76,18 +77,21 @@ pub fn furnished() -> Rig {
 
 #[test]
 fn home() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     pictures(&rig, &mut rig.mount(first()), "home", false);
 }
 
 #[test]
 fn home_with_nothing_saved() {
+    covers!(UI: "UX-046");
     let rig = Rig::open();
     pictures(&rig, &mut rig.mount(first()), "home-empty", false);
 }
 
 #[test]
 fn home_with_the_projects_of_an_account() {
+    covers!(UI: "UX-046");
     let rig = Rig::open();
     rig.sign_in();
     let mut stage = rig.mount(first());
@@ -99,6 +103,7 @@ fn home_with_the_projects_of_an_account() {
 
 #[test]
 fn overview() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, live");
@@ -108,6 +113,7 @@ fn overview() {
 
 #[test]
 fn what_opens_over_a_screen() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, staging");
@@ -125,6 +131,7 @@ fn what_opens_over_a_screen() {
 
 #[test]
 fn dialogs() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     for (offer, name, brief) in [
         ("Settings", "dialog-settings", false),
@@ -143,6 +150,7 @@ fn dialogs() {
 /// wide window the pictures of the overview show the sidebar.
 #[test]
 fn sidebar_and_tabs() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     let mut stage = rig.mount(first());
     for name in [
@@ -171,6 +179,7 @@ fn sidebar_and_tabs() {
 
 #[test]
 fn what_went_wrong() {
+    covers!(UI: "UX-046");
     let rig = furnished();
     rig.network.answer(Answer::Unreachable);
     let mut stage = rig.mount(first());
@@ -193,6 +202,7 @@ fn what_went_wrong() {
 
 #[test]
 fn home_large_and_for_a_finger() {
+    covers!(UI: "UX-068");
     let rig = furnished();
     rig.mount(Setup::new(800.0, 900.0).pointer(Pointer::Coarse))
         .matches("home-dark-800-coarse");

@@ -92,9 +92,11 @@ fn values(text: &str) -> Vec<(Range<usize>, Value)> {
 #[cfg(test)]
 mod tests {
     use super::{Value, values};
+    use firecraft_testkit::covers;
 
     #[test]
     fn the_values_of_json_are_found_and_its_names_are_not() {
+        covers!(UI: "UX-111");
         let text = r#"{"a \" b": -1.5e3, "é": ["x: y", true], "n": null}"#;
         let found: Vec<_> = values(text)
             .into_iter()
@@ -113,6 +115,7 @@ mod tests {
 
     #[test]
     fn a_text_that_ends_early_or_is_no_json_is_no_fault() {
+        covers!("ARC-004");
         assert_eq!(values("\"cut…"), [(0..7, Value::Text)]);
         assert_eq!(values("plain words"), []);
         assert_eq!(values(""), []);

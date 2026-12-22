@@ -528,9 +528,11 @@ fn bar(axis: Axis, name: SharedString, handle: &ScrollHandle) -> Option<AnyEleme
 #[cfg(test)]
 mod tests {
     use super::Extent;
+    use firecraft_testkit::covers;
 
     #[test]
     fn the_thumb_and_the_offset_agree() {
+        covers!(UI: "UX-085");
         let extent = Extent {
             offset: 300.0,
             view: 100.0,

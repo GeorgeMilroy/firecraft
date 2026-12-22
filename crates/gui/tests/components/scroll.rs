@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use firecraft_gui::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::Setup;
 use gpui::prelude::*;
 use gpui::{div, px};
@@ -10,6 +11,7 @@ use crate::scene;
 
 #[test]
 fn a_bar_drags_pages_and_tells_its_place() {
+    covers!(UI: "UX-081", "UX-085", "UX-126");
     for axis in [Axis::Down, Axis::Across] {
         let offset = Rc::new(Cell::new(0.0_f64));
         let state = offset.clone();
@@ -57,6 +59,7 @@ fn a_bar_drags_pages_and_tells_its_place() {
 
 #[test]
 fn an_area_has_a_bar_only_where_it_overflows() {
+    covers!(UI: "UX-085");
     let size = Rc::new(Cell::new((400.0, 100.0)));
     let state = size.clone();
     let mut stage = scene(Setup::new(232.0, 232.0), move |_, _| {

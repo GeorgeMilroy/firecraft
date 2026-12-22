@@ -4,6 +4,7 @@ use firecraft_gui::components::table::{Cell, Column, Rows, Table};
 use firecraft_gui::components::value::Value;
 use firecraft_gui::icons::Icon;
 use firecraft_gui::keys;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Subscription, Window, div};
@@ -54,6 +55,7 @@ fn groups() -> Vec<Group> {
 
 #[test]
 fn the_palette_is_used_from_its_field() {
+    covers!(UI: "UX-121");
     use palette::Event;
 
     let mut stage: Stage<Page<Palette, Event>> = stage(|window, cx| {
@@ -99,6 +101,7 @@ fn the_palette_is_used_from_its_field() {
 
 #[test]
 fn the_details_are_filtered_by_name_and_by_value_and_closed() {
+    covers!(UI: "UX-081");
     let mut stage: Stage<Page<Details, details::Dismissed>> = stage(|window, cx| {
         let fields = vec![
             Field::new("name", "string", "Ada", Value::Text),
@@ -137,6 +140,7 @@ impl Rows for Few {
 
 #[test]
 fn the_number_of_a_row_selects_it_and_the_type_of_a_column_is_said() {
+    covers!(UI: "UX-104");
     let mut stage: Stage<Page<Table, firecraft_gui::components::table::Event>> = stage(|_, cx| {
         let columns = vec![
             Column::new("a", "name", 120.0).kind("string"),

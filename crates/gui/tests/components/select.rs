@@ -49,6 +49,7 @@ fn now(stage: &mut Stage<Form>) -> String {
 
 #[test]
 fn the_keys_open_it_and_choose() {
+    covers!(UI: "UX-081", "UX-121");
     let mut stage = stage();
     stage.press("tab");
     let node = stage.node("ComboBox", "Location");
@@ -80,6 +81,7 @@ fn the_keys_open_it_and_choose() {
 
 #[test]
 fn the_pointer_opens_it_and_the_list_scrolls() {
+    covers!(UI: "UX-083");
     let mut stage = stage();
     stage.click_on("ComboBox", "Location");
     let far = stage.node("ListBoxOption", "Zone 19");

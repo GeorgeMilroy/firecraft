@@ -614,6 +614,7 @@ mod tests {
     /// A mark kept at twice its size is drawn whole, not its first quarter.
     #[test]
     fn a_mark_kept_larger_than_it_is_drawn_is_scaled_down() {
+        covers!(UI: "QA-065");
         let mut canvas = Canvas::new(size(DevicePixels(2), DevicePixels(2)));
         let place = Bounds {
             origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
@@ -631,6 +632,7 @@ mod tests {
 
     #[test]
     fn the_curves_are_close_to_the_real_ones() {
+        covers!(UI: "QA-065");
         for step in 0..60_u8 {
             let x = -f32::from(step) / 10.0;
             assert!((exp(x) - x.exp()).abs() < 0.002, "{x}");
@@ -642,6 +644,7 @@ mod tests {
 
     #[test]
     fn a_shadow_is_full_inside_half_at_an_edge_and_gone_far_away() {
+        covers!(UI: "QA-065");
         let frame = Frame::new(Bounds {
             origin: point(ScaledPixels(100.0), ScaledPixels(100.0)),
             size: size(ScaledPixels(200.0), ScaledPixels(200.0)),

@@ -377,6 +377,7 @@ fn a_refused_service_says_what_is_missing_and_what_to_do() {
 
 #[test]
 fn a_device_that_is_offline_says_that_nothing_answered() {
+    covers!(UI: "CON-002");
     let rig = Rig::open();
     rig.network.answer(Answer::Unreachable);
     let mut stage = with_key(&rig, tall());
@@ -939,6 +940,7 @@ fn a_found_emulator_on_home_opens_the_method_prefilled() {
 
 #[test]
 fn drawing_a_step_sends_nothing() {
+    covers!(UI: "CON-030");
     for (name, step) in STEPS {
         let rig = Rig::open();
         let mut stage = step(&rig, tall());
@@ -1096,6 +1098,7 @@ fn the_keyboard_walks_every_step_round_and_back() {
 
 #[test]
 fn pictures() {
+    covers!(UI: "UX-046");
     let first = window(1_280.0, 900.0);
     each_step(first, &everywhere(), |name, setup, stage| {
         // The first step stands for the dialog in every window. The others differ in content.

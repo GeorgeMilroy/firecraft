@@ -42,6 +42,7 @@ fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
 
 #[test]
 fn a_new_device_says_how_to_begin() {
+    covers!(UI: "UX-362", "UX-160");
     let rig = Rig::open();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     assert!(stage.tree().find("Heading", "No projects yet").is_some());
@@ -50,6 +51,7 @@ fn a_new_device_says_how_to_begin() {
 
 #[test]
 fn saved_data_that_opens_slowly_is_said_to_open() {
+    covers!(UI: "UX-160");
     let saved = Saved::new();
     saved.gate.hold();
     let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
@@ -65,6 +67,7 @@ fn saved_data_that_opens_slowly_is_said_to_open() {
 
 #[test]
 fn saved_data_that_does_not_open_can_be_tried_again() {
+    covers!(UI: "UX-160");
     let saved = Saved::new();
     *saved.open_fails.lock().unwrap() = Some(Error::new(
         Category::Internal,
@@ -81,6 +84,7 @@ fn saved_data_that_does_not_open_can_be_tried_again() {
 
 #[test]
 fn the_web_without_a_store_says_that_nothing_is_kept() {
+    covers!(UI: "SEC-125");
     let rig = Rig::over(PlatformKind::Web, None);
     let mut stage = rig.mount(window(1_280.0, 800.0));
     assert!(says(&mut stage, "keeps nothing in this browser"));
@@ -88,6 +92,7 @@ fn the_web_without_a_store_says_that_nothing_is_kept() {
 
 #[test]
 fn a_long_list_is_searched_by_name_project_and_tag() {
+    covers!(UI: "UX-364", "CON-061");
     let rig = Rig::open();
     for at in 0..12 {
         rig.add_key(&format!("Project {at}"), Tag::Development, PROJECT);
@@ -99,6 +104,12 @@ fn a_long_list_is_searched_by_name_project_and_tag() {
     stage.enter(OTHER_PROJECT);
     assert_eq!(listed(&mut stage), ["The live one"]);
     stage.press("secondary-a");
+    stage.enter("project 7");
+    assert_eq!(listed(&mut stage), ["Project 7"]);
+    stage.press("secondary-a");
+    stage.enter("production");
+    assert_eq!(listed(&mut stage), ["The live one"]);
+    stage.press("secondary-a");
     stage.enter("nothing like it");
     assert_eq!(listed(&mut stage), Vec::<String>::new());
     assert!(says(&mut stage, "No project matches"));
@@ -106,6 +117,7 @@ fn a_long_list_is_searched_by_name_project_and_tag() {
 
 #[test]
 fn arrows_move_between_the_rows_and_with_alt_move_the_row() {
+    covers!(UI: "UX-364", "CON-061");
     let rig = Rig::open();
     for name in ["One", "Two", "Three"] {
         rig.add_key(name, Tag::Development, PROJECT);
@@ -134,6 +146,7 @@ fn arrows_move_between_the_rows_and_with_alt_move_the_row() {
 
 #[test]
 fn a_connection_is_renamed_duplicated_grouped_and_removed() {
+    covers!(UI: "CON-060", "CON-061", "CON-062", "UX-162", "UX-364");
     let rig = Rig::open();
     rig.add_key("Shop", Tag::Development, PROJECT);
     let mut stage = rig.mount(window(1_280.0, 800.0));
@@ -220,6 +233,7 @@ fn a_question_about_a_connection_closes_when_the_connection_changes() {
 
 #[test]
 fn an_account_lists_its_projects_and_one_is_added() {
+    covers!(UI: "UX-363", "UX-360", "CON-024");
     let rig = Rig::open();
     rig.sign_in();
     let mut stage = rig.mount(window(1_280.0, 800.0));
@@ -241,6 +255,7 @@ fn an_account_lists_its_projects_and_one_is_added() {
 
 #[test]
 fn an_account_that_may_not_list_its_projects_says_so() {
+    covers!(UI: "UX-363", "CON-103");
     let rig = Rig::open();
     rig.sign_in();
     rig.network.refuses_to_list();
@@ -252,6 +267,7 @@ fn an_account_that_may_not_list_its_projects_says_so() {
 
 #[test]
 fn signing_out_is_confirmed_and_says_when_google_did_not_confirm() {
+    covers!(UI: "CON-106");
     let rig = Rig::open();
     rig.sign_in();
     rig.network.refuses_to_revoke();
@@ -314,6 +330,7 @@ fn two_sign_outs_at_once_are_both_told() {
 
 #[test]
 fn a_credential_that_stopped_working_is_said_on_its_row() {
+    covers!(UI: "UX-360", "CON-053");
     let rig = furnished();
     rig.network.answer(Answer::RefuseTokens);
     let mut stage = rig.mount(window(1_280.0, 800.0));

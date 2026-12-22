@@ -55,9 +55,11 @@ pub(crate) fn shift(from: f32, to: f32, low: f32, high: f32, margin: f32) -> f32
 #[cfg(test)]
 mod tests {
     use super::shift;
+    use firecraft_testkit::covers;
 
     #[test]
     fn it_scrolls_no_further_than_it_must() {
+        covers!(UI: "UX-085");
         let is = |found: f32, wanted: f32| assert!((found - wanted).abs() < 1e-6, "{found}");
         is(shift(20.0, 40.0, 0.0, 100.0, 8.0), 0.0);
         is(shift(90.0, 110.0, 0.0, 100.0, 8.0), -18.0);

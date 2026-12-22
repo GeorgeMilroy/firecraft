@@ -158,9 +158,11 @@ pub(crate) fn step(key: &str, at: usize, count: usize, sideways: Option<bool>) -
 #[cfg(test)]
 mod tests {
     use super::step;
+    use firecraft_testkit::covers;
 
     #[test]
     fn arrow_keys_go_round_and_only_in_their_direction() {
+        covers!(UI: "UX-121");
         assert_eq!(step("right", 2, 3, Some(true)), Some(0));
         assert_eq!(step("left", 0, 3, Some(true)), Some(2));
         assert_eq!(step("down", 0, 3, Some(true)), None);

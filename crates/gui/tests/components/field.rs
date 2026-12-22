@@ -47,6 +47,7 @@ fn events(stage: &mut Stage<Form>) -> Vec<Event> {
 
 #[test]
 fn it_takes_text_and_moves_and_deletes_by_character_word_and_line() {
+    covers!(UI: "UX-081", "UX-084", "UX-121");
     let mut stage = form(|field| field);
     stage.enter("users/ada lovelace");
     assert_eq!(value(&mut stage), "users/ada lovelace");
@@ -75,6 +76,7 @@ fn it_takes_text_and_moves_and_deletes_by_character_word_and_line() {
 
 #[test]
 fn it_undoes_and_redoes_word_by_word() {
+    covers!(UI: "UX-084");
     let mut stage = form(|field| field);
     stage.enter("one two");
     stage.press("secondary-z");
@@ -91,6 +93,7 @@ fn it_undoes_and_redoes_word_by_word() {
 
 #[test]
 fn it_copies_cuts_and_pastes_on_one_line() {
+    covers!(UI: "UX-084");
     let mut stage = form(|field| field.text("alpha"));
     stage.press("secondary-a secondary-c end");
     assert_eq!(stage.clipboard().as_deref(), Some("alpha"));
@@ -106,6 +109,7 @@ fn it_copies_cuts_and_pastes_on_one_line() {
 
 #[test]
 fn it_refuses_a_paste_that_is_too_long_and_changes_nothing() {
+    covers!(UI: "UX-084");
     let mut stage = form(|field| field.text("abc").limit(5));
     stage.press("end");
     stage.set_clipboard("xyz");
@@ -116,6 +120,7 @@ fn it_refuses_a_paste_that_is_too_long_and_changes_nothing() {
 
 #[test]
 fn a_masked_field_tells_nobody_what_it_holds() {
+    covers!(UI: "SEC-033");
     let mut stage = form(|field| field.masked(Some(("Show".into(), "Hide".into()))));
     stage.enter("hunter two");
     stage.set_clipboard("before");
@@ -143,6 +148,7 @@ fn a_masked_field_tells_nobody_what_it_holds() {
 
 #[test]
 fn an_input_method_composes_in_place_and_is_undone_in_one_step() {
+    covers!(UI: "UX-121");
     let mut stage = form(|field| field.text("a"));
     stage.press("end");
     let compose = |stage: &mut Stage<Form>, text: &'static str, done: bool| {
@@ -168,6 +174,7 @@ fn an_input_method_composes_in_place_and_is_undone_in_one_step() {
 
 #[test]
 fn the_pointer_places_the_caret_selects_and_drags_past_the_edge() {
+    covers!(UI: "UX-084");
     let mut stage = form(|field| field.text("alpha beta gamma"));
     let [left, _, right, _] = stage.node("TextInput", "Path").bounds.unwrap();
     let y = stage.node("TextInput", "Path").middle().1;
@@ -185,6 +192,7 @@ fn the_pointer_places_the_caret_selects_and_drags_past_the_edge() {
 
 #[test]
 fn a_long_text_scrolls_to_the_caret() {
+    covers!(UI: "UX-084");
     let mut stage = form(|field| field.text("m".repeat(200)));
     stage.press("end");
     let end = stage.picture();
@@ -222,6 +230,7 @@ fn hostile_text_is_drawn_inert_and_kept() {
 
 #[test]
 fn a_disabled_field_takes_nothing_and_an_invalid_one_says_why() {
+    covers!(UI: "UX-081", "UX-083", "UX-129");
     let mut stage = form(|field| field.text("a"));
     stage.change(|form, _, cx| {
         form.field.update(cx, |field, cx| {
@@ -332,6 +341,7 @@ fn a_masked_field_hides_the_next_secret() {
 
 #[test]
 fn a_masked_field_gives_its_text_up_as_a_secret_and_takes_a_whole_key() {
+    covers!(UI: "CON-012");
     let mut stage = form(|field| field.masked(None).limit(4_000));
     // The line breaks of a key stay, by which the engine says where it is wrong.
     let key = format!("{{\n  \"a\": \"{}\"\n}}", "x".repeat(3_000));

@@ -1,6 +1,7 @@
 //! The overview of a connection: its test, its parts and what it says when something is wrong.
 
 use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 
 use crate::pictures::furnished;
@@ -23,6 +24,7 @@ fn says(stage: &mut Stage<AppView>, text: &str) -> bool {
 
 #[test]
 fn a_test_runs_can_be_cancelled_and_says_how_each_service_answered() {
+    covers!(UI: "CON-002", "UX-361");
     let rig = furnished();
     let mut stage = open(&rig, "Shop, live");
     rig.network.gate.hold();
@@ -52,6 +54,7 @@ fn a_test_runs_can_be_cancelled_and_says_how_each_service_answered() {
 
 #[test]
 fn a_banner_says_when_nothing_answers_and_when_the_credential_failed() {
+    covers!(UI: "UX-006", "CON-053");
     let rig = furnished();
     let mut stage = open(&rig, "Shop, live");
     rig.network.answer(Answer::Unreachable);
@@ -65,6 +68,7 @@ fn a_banner_says_when_nothing_answers_and_when_the_credential_failed() {
 
 #[test]
 fn an_emulator_says_whether_it_runs() {
+    covers!(UI: "CON-034");
     let rig = furnished();
     let mut stage = open(&rig, "On this machine");
     assert!(says(&mut stage, "Stopped"));
@@ -75,6 +79,7 @@ fn an_emulator_says_whether_it_runs() {
 
 #[test]
 fn a_page_is_copied_or_opened_and_the_credential_is_never_shown() {
+    covers!(UI: "SEC-009");
     let rig = furnished();
     let mut stage = open(&rig, "Shop, live");
     rig.click(&mut stage, "Button", "Copy the address");
@@ -90,6 +95,7 @@ fn a_page_is_copied_or_opened_and_the_credential_is_never_shown() {
 
 #[test]
 fn removing_the_connection_closes_its_tab() {
+    covers!(UI: "UX-121");
     let rig = furnished();
     let mut stage = open(&rig, "Shop, live");
     rig.click(&mut stage, "Button", "Actions for Shop, live");

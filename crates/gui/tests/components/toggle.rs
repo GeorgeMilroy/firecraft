@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use firecraft_gui::components::toggle::{On, Toggle};
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::Setup;
 use gpui::div;
 use gpui::prelude::*;
@@ -10,6 +11,7 @@ use crate::scene;
 
 #[test]
 fn a_click_and_space_change_it_and_the_tree_says_so() {
+    covers!(UI: "UX-081", "UX-083", "UX-121", "UX-126", "UX-129");
     let on = Rc::new(Cell::new(false));
     let state = on.clone();
     let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {

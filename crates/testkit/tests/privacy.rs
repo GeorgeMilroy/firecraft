@@ -9,8 +9,11 @@
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is how a test reports")]
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use firecraft_auth::assertion::TOKEN_ENDPOINT;
+use firecraft_auth::google::request::AUTHORIZATION_ENDPOINT;
 use firecraft_auth::google::revocation::REVOCATION_ENDPOINT;
 use firecraft_auth::token_info::TOKEN_INFO_ENDPOINT;
 use firecraft_clients::firestore::EMULATOR_REQUESTS;
@@ -127,6 +130,43 @@ fn the_statement_speaks_of_exactly_the_requests_the_code_can_send() {
         }
     }
     assert_eq!(said, sendable);
+}
+
+/// Every address that the sources in `directory` give a constant named `…_ENDPOINT`.
+fn endpoints(directory: &Path) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(endpoints(&path));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = fs::read_to_string(&path).unwrap();
+            // The value may stand on the next line.
+            for (_, value) in source
+                .split("const ")
+                .filter_map(|one| one.split_once("_ENDPOINT: &str ="))
+                .filter(|(name, _)| !name.contains(char::is_whitespace))
+            {
+                found.insert(value.split('"').nth(1).unwrap().to_owned());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_address_of_the_sign_in_is_held_to_the_statement() {
+    // An endpoint added to `firecraft-auth` fails here until `sendable` holds it to the statement.
+    // The browser, and not FireCraft, opens that of the authorization.
+    covers!("SEC-093");
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../auth/src");
+    let known = [
+        TOKEN_ENDPOINT,
+        REVOCATION_ENDPOINT,
+        TOKEN_INFO_ENDPOINT,
+        AUTHORIZATION_ENDPOINT,
+    ];
+    assert_eq!(endpoints(&sources), known.map(str::to_owned).into());
 }
 
 #[test]

@@ -6,7 +6,7 @@ built this way*.
 
 | # | Decision | Status |
 | --- | --- | --- |
-| [0001](0001-pure-rust-egui.md) | Pure Rust with egui for every platform | Accepted |
+| [0001](0001-pure-rust-egui.md) | Pure Rust with egui for every platform | Superseded by [0019](0019-gpui-for-every-platform.md) |
 | [0002](0002-craft-anything-blueprint.md) | Follow Craft Anything's blueprint with independent code | Proposed |
 | [0003](0003-layered-workspace-command-registry.md) | Layered workspace with ports, adapters and one command registry | Proposed |
 | [0004](0004-rest-first-transport.md) | REST first; gRPC only where REST cannot do the job | Proposed |
@@ -24,7 +24,7 @@ built this way*.
 | [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Accepted |
 | [0017](0017-store-format-2-sequence-numbers-and-the-web-passphrase-in-one-transaction.md) | Store format 2: sequence numbers that are never reused, and the web passphrase in one transaction | Accepted |
 | [0018](0018-the-stored-form-of-the-web-vault-and-store-format-2-for-every-store.md) | The stored form of the web vault, and store format 2 for every store | Accepted |
-| [0019](0019-gpui-for-every-platform.md) | GPUI for the interface on every platform | Proposed |
+| [0019](0019-gpui-for-every-platform.md) | GPUI for the interface on every platform | Accepted |
 
 ## Rules
 

@@ -2,9 +2,10 @@
 
 | | |
 | --- | --- |
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-22 |
-| Supersedes | [ADR-0001](0001-pure-rust-egui.md), once accepted |
+| Accepted | 2026-12-22, by the project owner, with the five exceptions to `deny.toml` named below |
+| Supersedes | [ADR-0001](0001-pure-rust-egui.md) |
 
 ## Context
 

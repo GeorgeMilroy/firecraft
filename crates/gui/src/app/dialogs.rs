@@ -287,6 +287,7 @@ impl AppView {
                 let typed = cx.new(|cx| TextField::new(label, window, cx));
                 events.push(cx.observe(&typed, |_, _, cx| cx.notify()));
                 events.push(self.submits(&typed, window, cx));
+                first = Some(gpui::Focusable::focus_handle(typed.read(cx), cx));
                 Fields::Word(typed)
             }
             (Kind::Passphrase(deed), _) => {
@@ -482,7 +483,7 @@ impl AppView {
                 } else {
                     Tone::Warning
                 };
-                (reset_words(*scope, false).0, String::new(), tone)
+                (reset_words(*scope, false, true).0, String::new(), tone)
             }
             Kind::Clear(family) => (clear_title(*family), String::new(), Tone::Danger),
             Kind::Erase => (tr!("Erase all data?"), String::new(), Tone::Danger),

@@ -26,6 +26,7 @@ use gpui::{AnyElement, Context, Div, Entity, Stateful, Subscription, Window, div
 use super::AppView;
 use super::home::guarded;
 use super::parts::{banner, empty, failure, heading, id_of, rows_of, say, titled, words};
+use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
 use crate::components::field::{self, TextField};
@@ -71,6 +72,9 @@ impl AppView {
         }
         let preferences = self.front.preferences();
         for (setting, field, given) in &mut page.numbers {
+            let usable = stored::why_fixed(*setting, self.front.store_state())
+                .map_or(Use::Ready, |why| Use::Disabled(why.into()));
+            field.update(cx, |field, cx| field.set_usable(usable, cx));
             let number = setting.number(preferences).unwrap_or_default();
             if number != *given {
                 *given = number;
@@ -385,6 +389,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let resets = !section.kept_as().is_empty() && query.is_empty();
+        let fixed = stored::why_not_reset(section.settings(), self.front.store_state());
         let summary = section.summary();
         let head = div()
             .w_full()
@@ -394,12 +399,11 @@ impl AppView {
             .child(heading(&section.title(), Type::Heading, theme).flex_1())
             .when(resets, |el| {
                 let label = tr!("Reset section");
-                el.child(
-                    Button::new(id_of("reset-section", &section.title()), label)
-                        .kind(Kind::Quiet)
-                        .height(Height::Compact)
-                        .on_click(self.on(Action::ResetSettings(Some(section)), cx)),
-                )
+                let reset = Button::new(id_of("reset-section", &section.title()), label)
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::ResetSettings(Some(section)), cx));
+                el.child(guarded(reset, fixed.as_deref()))
             });
         let rows: Vec<AnyElement> = shown
             .iter()
@@ -488,7 +492,9 @@ impl AppView {
             .child(quiet(&tr!("Default: {value}", value = default)))
             .child(guarded(
                 reset,
-                is_default.then(|| tr!("It has its default.")).as_deref(),
+                stored::why_fixed(setting, front.store_state())
+                    .or_else(|| is_default.then(|| tr!("It has its default.")))
+                    .as_deref(),
             ));
         let control = div()
             .flex()
@@ -558,6 +564,8 @@ impl AppView {
         }
         // What is left is on or off.
         let on = preferences.find_emulators_at_start;
+        let usable = stored::why_fixed(setting, self.front.store_state())
+            .map_or(Use::Ready, |why| Use::Disabled(why.into()));
         div()
             .flex()
             .items_center()
@@ -571,6 +579,7 @@ impl AppView {
             .child(
                 Toggle::switch(id_of("switch", &label), label, on)
                     .label_hidden()
+                    .usable(usable)
                     .on_change(cx.processor(|this: &mut Self, on: bool, window, cx| {
                         this.change_settings(|kept| kept.find_emulators_at_start = on, window, cx);
                     })),

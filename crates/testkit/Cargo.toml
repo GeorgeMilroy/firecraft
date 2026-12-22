@@ -172,6 +172,10 @@ firecraft-auth.workspace = true
 firecraft-clients.workspace = true
 firecraft-engine = { workspace = true, features = ["testkit"] }
 firecraft-store.workspace = true
+# The privacy statement, held to the requests of `firecraft-clients` (`tests/privacy.rs`),
+# whose commands say with `firecraft-model` what they change.
+firecraft-model.workspace = true
+firecraft-ui-core.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
 rcgen.workspace = true

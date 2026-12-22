@@ -194,6 +194,31 @@ impl Setting {
         !matches!((self, platform), (Self::FindEmulators, PlatformKind::Web))
     }
 
+    /// Whether the engine reads the setting from the saved data when it acts, so that a change
+    /// that is not saved changes nothing. The others are the interface's own.
+    #[must_use]
+    pub const fn acts_once_saved(self) -> bool {
+        match self {
+            Self::Theme
+            | Self::Density
+            | Self::Scale
+            | Self::Motion
+            | Self::TimeZone
+            | Self::Clock
+            | Self::SwitcherGrouping => false,
+            Self::FindEmulators
+            | Self::HubPort
+            | Self::UiPort
+            | Self::PageSize
+            | Self::RetryAttempts
+            | Self::LargeRead
+            | Self::QueryHistoryDays
+            | Self::QueryHistoryItems
+            | Self::KnownNamesDays
+            | Self::UsageHistoryDays => true,
+        }
+    }
+
     /// Why the setting is not on `platform`, in the words of the other sentences that say a
     /// feature is missing here and why (PRD-003); `None` where it is. Settings shows it in the
     /// setting's place.

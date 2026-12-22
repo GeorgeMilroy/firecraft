@@ -356,7 +356,8 @@ fn a_store_whose_key_is_gone_says_so_offers_to_try_again_and_changes_nothing() {
     assert!(enabled(&harness, "Erase all data"));
     assert!(shows(
         &harness,
-        "Changes to settings last until FireCraft closes, because your saved data cannot be read."
+        "Changes to settings last until FireCraft closes, because your saved data cannot be read. \
+         The settings that FireCraft reads from your saved data cannot be changed meanwhile."
     ));
     // Never an empty list while the store is not open.
     assert!(!shows(&harness, "Nothing is saved yet"));
@@ -432,7 +433,8 @@ fn while_another_firecraft_holds_the_store_this_window_says_so_and_keeps_nothing
     assert!(shows(
         &harness,
         "Changes to settings last until FireCraft closes, because another FireCraft is using \
-         your saved data."
+         your saved data. The settings that FireCraft reads from your saved data cannot be \
+         changed meanwhile."
     ));
     assert!(!enabled(&harness, "Erase all data"));
     assert!(!enabled(&harness, "Import settings"));

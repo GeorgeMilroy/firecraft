@@ -15,6 +15,7 @@ use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 
 use firecraft_ui_core::app::confirming::Question;
+use firecraft_ui_core::app::front::settings::{reset_done, reset_words};
 
 use super::action::Action;
 use super::preferences::Preferences;
@@ -105,10 +106,7 @@ impl Resetting {
         {
             self.running = None;
             self.outcome = Some(match result {
-                Ok(_) => (
-                    Status::Success,
-                    tr!("The settings are back to their defaults."),
-                ),
+                Ok(_) => (Status::Success, reset_done(true)),
                 // The settings changed between the question and the answer, so that the engine
                 // wants something confirmed that the user was not asked: nothing is confirmed
                 // for them.
@@ -194,31 +192,7 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
     };
     let statement = screens.store.reset_statement(section.map(Section::kept_as));
     let deletes = statement.deletes();
-    let (title, body) = match section {
-        // Lowering a limit deletes saved data, so the sentence does not say that all of it stays.
-        None if deletes.is_some() => (
-            tr!("Reset all settings?"),
-            tr!(
-                "Every setting goes back to its default. Your connections and credentials stay as \
-                 they are."
-            ),
-        ),
-        None => (
-            tr!("Reset all settings?"),
-            tr!(
-                "Every setting goes back to its default. Your connections, credentials and \
-                 other saved data stay as they are."
-            ),
-        ),
-        Some(section) => (
-            tr!("Reset the {section} settings?", section = section.title()),
-            tr!(
-                "Every {section} setting goes back to its default. Your other settings, \
-                 connections, credentials and other saved data stay as they are.",
-                section = section.title()
-            ),
-        ),
-    };
+    let (title, body) = reset_words(section, deletes.is_some(), screens.store.keeps());
     let answer = overlay::decision(
         ctx,
         Id::unique(crate::ident!("settings-reset-dialog")),
@@ -280,13 +254,13 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
             // The settings last for this session: reset them here, as the engine would.
             let mut preferences = screens.preferences;
             for setting in scope {
-                setting.reset(&mut preferences);
+                // What the engine goes by is the saved value, which stays.
+                if stored::why_fixed(setting, screens.store.state()).is_none() {
+                    setting.reset(&mut preferences);
+                }
             }
             screens.set_preferences(preferences);
-            screens.resetting.outcome = Some((
-                Status::Success,
-                tr!("The settings are back to their defaults."),
-            ));
+            screens.resetting.outcome = Some((Status::Success, reset_done(false)));
         }
     }
     if confirmed || cancelled {
@@ -369,7 +343,11 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
                     ui.add_space(space::M);
                     let action = Action::ResetSettings(Some(section));
                     let mut reset = Button::quiet(action.title()).icon(Icon::Undo);
-                    if settings_of(section)
+                    if let Some(why) =
+                        stored::why_not_reset(&settings_of(section), screens.store.state())
+                    {
+                        reset = reset.disabled(why);
+                    } else if settings_of(section)
                         .iter()
                         .all(|setting| setting.is_default(&screens.preferences))
                     {
@@ -423,6 +401,7 @@ fn row_contents(
     palette: &Palette,
 ) {
     let palette = *palette;
+    let fixed = stored::why_fixed(setting, screens.store.state());
     ui.label(
         Type::Body
             .wrapped(setting.label())
@@ -468,11 +447,11 @@ fn row_contents(
                 ui,
                 &mut preferences.find_emulators_at_start,
                 &setting.label(),
-                None,
+                fixed.as_deref(),
             );
         }
         Setting::Scale => scale_control(ui, preferences),
-        _ => number_control(ui, screens, setting, preferences),
+        _ => number_control(ui, screens, setting, preferences, fixed.as_deref()),
     }
     if let Some(error) = screens.store.refusal(setting) {
         // The engine refused the change: the row shows what is saved, and says why.
@@ -496,7 +475,9 @@ fn row_contents(
                 .color(DESCRIPTION.color(&palette)),
         );
         let mut reset = Button::quiet(setting.reset_label());
-        if setting.is_default(preferences) {
+        if let Some(why) = fixed {
+            reset = reset.disabled(why);
+        } else if setting.is_default(preferences) {
             reset = reset.disabled(tr!("It is already the default"));
         }
         if reset.show(ui).clicked() {
@@ -514,6 +495,7 @@ fn number_control(
     screens: &mut Screens,
     setting: Setting,
     preferences: &mut Preferences,
+    fixed: Option<&str>,
 ) {
     let draft = screens
         .drafts
@@ -526,9 +508,11 @@ fn number_control(
     let error = draft
         .as_ref()
         .and_then(|text| setting.read_number(text).err());
-    let response = TextField::number(setting.label(), &mut text)
-        .error(error)
-        .show(ui);
+    let mut field = TextField::number(setting.label(), &mut text).error(error);
+    if let Some(why) = fixed {
+        field = field.disabled(why);
+    }
+    let response = field.show(ui);
     if response.changed() {
         screens.drafts.retain(|(draft, _)| *draft != setting);
         screens.drafts.push((setting, text.clone()));

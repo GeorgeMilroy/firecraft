@@ -32,11 +32,13 @@ use serde_json::{Value, json};
 
 use super::EVERY;
 use crate::commands;
-use crate::settings::{SettingsFamily, SettingsRecord};
-use crate::store_tests::{Source, about, new_source, put_newer_settings, spoil_settings};
+use crate::settings::{SettingChange, SettingsFamily, SettingsRecord};
+use crate::store_tests::{
+    Source, about, new_source, put_newer_settings, put_settings, spoil_settings,
+};
 use crate::{
-    CONFIRMATION_REQUIRED, Caller, CredentialHome, Engine, Options, Place, Ports, StoreNeed,
-    StorePorts,
+    CONFIRMATION_REQUIRED, Caller, CredentialHome, Engine, Given, Options, Place, Ports,
+    RetentionReport, StatedChange, StoreNeed, StorePorts,
 };
 
 const DAY: i64 = 86_400_000;
@@ -78,6 +80,18 @@ fn rig_on(source: &Source, fencing: Fencing) -> Rig {
 }
 
 impl Rig {
+    /// As the interface runs it: with the texts and what the user was shown.
+    fn confirming(&self, id: &str, params: &Value, given: Given) -> Result<Value, Error> {
+        let mut invocation = self
+            .engine
+            .by(Caller::Interface)
+            .invoke_confirming(id, params, given);
+        self.spawner.run_until_stalled();
+        let outcome = block_on(invocation.outcome()).expect("the invocation ends");
+        self.spawner.run_until_stalled();
+        outcome
+    }
+
     fn run(&self, id: &str, params: &Value, confirm: Option<&str>) -> Result<Value, Error> {
         let options = Options {
             confirm: confirm.map(str::to_owned),
@@ -937,4 +951,77 @@ fn a_confirmation_names_everything_the_pass_removes_undo_snapshots_included() {
     assert_eq!(rig.records("query_history"), 2);
     let report = serde_json::to_value(rig.engine.last_retention().unwrap()).unwrap();
     assert_eq!(removed(&report, "undo_snapshots"), 3);
+}
+
+/// What the user confirmed is what the question said. When more would go by the time they answer,
+/// clearing the settings and importing them are refused, say what goes now, and delete nothing
+/// (LOC-044, SEC-131).
+#[test]
+fn a_confirmation_of_a_smaller_deletion_deletes_nothing() {
+    covers!("LOC-044", "SEC-131", "SEC-065");
+    let source = new_source();
+    seed_history(&source, &[40, 25]);
+    let days = "retention.query_history_days";
+    put_settings(&source, &[(days, json!(365))]);
+    let rig = rig_on(&source, Fencing::Exclusive);
+    assert_eq!(rig.records("query_history"), 2);
+    let clear = json!({"family": "settings"});
+    let asked = rig.run("data.clear", &clear, None).unwrap_err();
+    assert_eq!(asked.fact("deletes_query_history"), Some(1_u64.into()));
+    let answer = |question: &Error| {
+        let shown = vec![StatedChange::cleared(question)];
+        Given::of(vec![String::from("settings")], shown)
+    };
+    let contents = json!({
+        "firecraft": "settings", "formatVersion": 2, "settings": {days: 30},
+    })
+    .to_string();
+    let import = |apply: bool| {
+        let confirmed = if apply { vec![days] } else { Vec::new() };
+        json!({
+            "contents": contents, "sections": ["settings"], "apply": apply, "confirmed": confirmed,
+        })
+    };
+    let shown = |records: u64| {
+        let change = SettingChange {
+            key: days,
+            from: json!(365),
+            to: json!(30),
+            weakens: true,
+        };
+        let report = RetentionReport {
+            removed: vec![super::RemovedRecords {
+                family: "query_history",
+                reason: "age",
+                records,
+            }],
+            ..RetentionReport::default()
+        };
+        let stated = vec![
+            StatedChange::setting(&change),
+            StatedChange::deleted(&report),
+        ];
+        Given::of(Vec::new(), stated)
+    };
+    let review = rig.run("settings.import", &import(false), None).unwrap();
+    assert_eq!(removed(&review["deletes"], "query_history"), 1);
+
+    // A week later the second entry is past the default as well.
+    rig.wait(Duration::from_secs(7 * 24 * 60 * 60));
+    let refused = rig
+        .confirming("settings.import", &import(true), shown(1))
+        .unwrap_err();
+    assert_eq!(refused.fact("outdated"), Some(true.into()));
+    assert_eq!(refused.fact("deletes_query_history"), Some(2_u64.into()));
+    let again = rig
+        .confirming("data.clear", &clear, answer(&asked))
+        .unwrap_err();
+    assert_eq!(again.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(again.fact("outdated"), Some(true.into()));
+    assert_eq!(again.fact("deletes_query_history"), Some(2_u64.into()));
+    assert_eq!(rig.records("query_history"), 2, "nothing went");
+
+    rig.confirming("data.clear", &clear, answer(&again))
+        .unwrap();
+    assert_eq!(rig.records("query_history"), 0, "as the question said");
 }

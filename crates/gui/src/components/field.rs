@@ -391,8 +391,10 @@ impl TextField {
     }
 
     pub fn set_usable(&mut self, usable: Use, cx: &mut Context<Self>) {
-        self.usable = usable;
-        cx.notify();
+        if self.usable != usable {
+            self.usable = usable;
+            cx.notify();
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

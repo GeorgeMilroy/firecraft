@@ -668,15 +668,20 @@ pub struct ImportOutput {
 
 impl ImportOutput {
     /// The changes that `confirmed`, the keys an import confirms, stand for, each with its value
-    /// before and after: what the user is shown, given with the import so that it applies only
-    /// while these are still the changes it makes (SEC-131).
+    /// before and after, and what the changes of settings among them delete, by family (LOC-044):
+    /// what the user is shown, given with the import so that it applies only while these are
+    /// still the changes it makes (SEC-131).
     #[must_use]
     pub fn stated(&self, confirmed: &[String]) -> Vec<StatedChange> {
-        let settings = self
+        let mut stated: Vec<StatedChange> = self
             .changes
             .iter()
             .filter(|change| change.weakens && confirmed.iter().any(|key| key == change.key))
-            .map(StatedChange::setting);
+            .map(StatedChange::setting)
+            .collect();
+        if !stated.is_empty() {
+            stated.extend(self.deletes.as_ref().map(StatedChange::deleted));
+        }
         let connections = self
             .connections
             .iter()
@@ -692,7 +697,8 @@ impl ImportOutput {
                     &difference.file,
                 ))
             });
-        settings.chain(connections).collect()
+        stated.extend(connections);
+        stated
     }
 }
 

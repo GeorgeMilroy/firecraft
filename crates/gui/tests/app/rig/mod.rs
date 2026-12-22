@@ -86,7 +86,7 @@ pub struct Saved {
     /// Whether this is a browser's storage, which a passphrase can lock.
     pub browser: bool,
     /// The keys of the tab that is open on it.
-    vault: Option<FakeVault>,
+    pub vault: Option<FakeVault>,
 }
 
 /// A wait that a test ends: futures that pass it stay pending while it is held.

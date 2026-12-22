@@ -13,6 +13,7 @@ use firecraft_ui_core::app::data::{
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::vault::Deed;
 use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{capability, vault};
 use firecraft_ui_core::status::Status;
@@ -322,7 +323,12 @@ impl AppView {
                 loading("passphrase", &tr!("Reading whether one is set"), theme).into_any_element()
             }
             Load::Failed(report) => {
-                failure("passphrase", report, Vec::new(), theme).into_any_element()
+                let again = Button::new("passphrase-again", tr!("Try again"))
+                    .icon(Icon::RefreshCw)
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::OpenSettings(Some(Section::Data)), cx));
+                failure("passphrase", report, vec![again.into_any_element()], theme)
+                    .into_any_element()
             }
             Load::Ready(status) => self.passphrase_row(status, theme, cx).into_any_element(),
         };

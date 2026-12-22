@@ -195,10 +195,21 @@ impl Data {
         {
             let family = *family;
             self.clear.running = None;
-            self.outcome = Some(match result {
-                Ok(output) => Outcome::Done(cleared(family, output.removed)),
-                Err(error) => Outcome::Failed(failure(&error)),
-            });
+            match result {
+                Ok(output) => {
+                    self.outcome = Some(Outcome::Done(cleared(family, output.removed)));
+                }
+                Err(error) => match Statement::of(&error) {
+                    // What it removes changed since the question: it is asked again, unless the
+                    // user is asked about something else by now.
+                    Some(said) if self.clear.asking.is_none() && !self.clear.overlay.is_open() => {
+                        self.clear.family = Some(family);
+                        self.clear.statement = Some(Load::Ready(said));
+                        self.clear.overlay.open_for(None);
+                    }
+                    _ => self.outcome = Some(Outcome::Failed(failure(&error))),
+                },
+            }
         }
         if let Some(asking) = &mut self.erase.asking
             && let Some(result) = ended(asking)
@@ -739,6 +750,29 @@ fn revoke_page(ui: &mut Ui, links: &Links, page: &str, ink: Ink) {
     super::add::address(ui, links, page, ink);
 }
 
+/// What clearing `family` removes, with everything that goes with it (LOC-042, LOC-044).
+fn clear_body(ui: &mut Ui, links: &Links, family: DataFamily, statement: &Statement) {
+    if let Some(again) = statement.again_sentence() {
+        let _ = feedback::banner(ui, Status::Warning, &again, None);
+        ui.add_space(space::S);
+    }
+    dialog_text(ui, &family_clears(family));
+    if let Some(deletes) = statement.deletes_sentence() {
+        let _ = feedback::banner(ui, Status::Warning, &deletes, None);
+        ui.add_space(space::S);
+    }
+    dialog_text(ui, &tr!("This cannot be undone."));
+    if statement.deletes_copy && family != DataFamily::PremigrationCopy {
+        dialog_text(ui, &copy_goes_too());
+    }
+    if let Some(sentence) = statement.sign_ins_sentence() {
+        dialog_text(ui, &sentence);
+        if let Some(page) = &statement.revoke_at {
+            revoke_page(ui, links, page, DIALOG_DATA);
+        }
+    }
+}
+
 fn clear_dialog(ctx: &Context, screens: &mut Screens) {
     let links = screens.links();
     let clear = &mut screens.data.clear;
@@ -753,17 +787,7 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
         &mut clear.overlay,
         |ui| {
             if let Some(statement) = statement_body(ui, statement.as_ref()) {
-                dialog_text(ui, &family_clears(family));
-                dialog_text(ui, &tr!("This cannot be undone."));
-                if statement.deletes_copy && family != DataFamily::PremigrationCopy {
-                    dialog_text(ui, &copy_goes_too());
-                }
-                if let Some(sentence) = statement.sign_ins_sentence() {
-                    dialog_text(ui, &sentence);
-                    if let Some(page) = &statement.revoke_at {
-                        revoke_page(ui, &links, page, DIALOG_DATA);
-                    }
-                }
+                clear_body(ui, &links, family, statement);
             }
         },
         |ui, first| {
@@ -783,10 +807,10 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
         return;
     };
     if confirmed && let Some(Load::Ready(statement)) = &clear.statement {
-        let options = Options::default().confirmed(statement.confirm.clone());
+        // Only what the question said: the engine refuses when it is something else by now.
         let running = screens
             .engine
-            .call_with::<Clear>(ClearParams { family }, options);
+            .call_confirming::<Clear>(ClearParams { family }, statement.given());
         clear.running = Some((family, running));
         screens.data.outcome = None;
     }
@@ -981,6 +1005,12 @@ fn import_body(
     if review.changes.is_empty() {
         dialog_text(ui, &tr!("The file changes no setting."));
     }
+    if *settings_section {
+        for deletes in import_deletes(review) {
+            let _ = feedback::banner(ui, Status::Warning, &deletes, None);
+            ui.add_space(space::S);
+        }
+    }
     for change in &review.changes {
         let (label, from, to) = change_words(change);
         ui.push_id(change.key, |ui| {
@@ -1068,8 +1098,10 @@ mod tests {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use firecraft_engine::commands::settings::ImportOutput;
     use firecraft_engine::settings::{SettingChange, Settings};
+    use firecraft_engine::{CONFIRMATION_REQUIRED, RemovedRecords, RetentionReport};
+    use firecraft_model::{Category, Error, text};
 
-    use super::{import_blocked, import_body};
+    use super::{DataFamily, Links, Statement, clear_body, import_blocked, import_body};
     use crate::app::kept::key_of;
     use crate::app::settings::Setting;
 
@@ -1134,5 +1166,63 @@ mod tests {
         checkbox.click();
         harness.run();
         assert_eq!(harness.state().1, vec![key]);
+    }
+
+    const DELETED: &str = "Saved data past the new periods and limits is deleted at once: 2 \
+                           queries in the history, 1 known name. That cannot be undone.";
+
+    #[test]
+    fn an_import_says_by_family_what_its_settings_delete() {
+        firecraft_testkit::covers!(UI: "LOC-044");
+        let (mut review, _) = weakening_review();
+        let removed = |family, reason, records| RemovedRecords {
+            family,
+            reason,
+            records,
+        };
+        review.deletes = Some(RetentionReport {
+            removed: vec![
+                removed("query_history", "age", 1),
+                removed("known_names", "age", 1),
+                removed("query_history", "items", 1),
+            ],
+            ..RetentionReport::default()
+        });
+        let mut harness = Harness::new_ui_state(
+            move |ui, (section, turned_on): &mut (bool, Vec<&'static str>)| {
+                crate::install(ui.ctx());
+                import_body(ui, &review, section, turned_on);
+            },
+            (true, Vec::new()),
+        );
+        harness.run();
+        assert!(harness.query_all_by_label(DELETED).next().is_some());
+        // Without its settings the file deletes nothing.
+        harness.state_mut().0 = false;
+        harness.run();
+        assert!(harness.query_all_by_label(DELETED).next().is_none());
+    }
+
+    #[test]
+    fn clearing_the_settings_says_by_family_what_the_defaults_delete() {
+        firecraft_testkit::covers!(UI: "LOC-044");
+        let question = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
+            .with_fact(
+                text!("confirm"),
+                vec![firecraft_model::FactItem::Static(text!("settings"))],
+            )
+            .with_fact(text!("deletes_query_history"), 2_u64)
+            .with_fact(text!("deletes_known_names"), 1_u64);
+        let statement = Statement::of(&question).unwrap();
+        let links = Links {
+            opener: None,
+            spawner: std::sync::Arc::new(firecraft_ports::fakes::FakeSpawner::new()),
+        };
+        let mut harness = Harness::new_ui(move |ui| {
+            crate::install(ui.ctx());
+            clear_body(ui, &links, DataFamily::Settings, &statement);
+        });
+        harness.run();
+        assert!(harness.query_all_by_label(DELETED).next().is_some());
     }
 }

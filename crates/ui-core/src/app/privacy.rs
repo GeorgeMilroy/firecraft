@@ -5,7 +5,9 @@
 //!
 //! Nothing is fetched and nothing is a web view: the statement is part of the build, so that what
 //! the app says is what the build does. A test holds it to the egress policy, as the repository's
-//! statement is held: every host the policy can admit is named here and no other host is.
+//! statement is held: every host the policy can admit is named here and no other host is. Each row
+//! also lists the kinds of request it speaks of ([`HostRow::requests`]), which tests hold to the
+//! requests the code can send and to those a session really sends.
 //!
 //! The statement is the same on desktop and on the web. Its last part, what the host of the web
 //! app records, is shown on desktop too: SEC-093 asks the app to say it without naming a
@@ -30,11 +32,61 @@ pub struct HostRow {
     pub hosts: String,
     pub sent: String,
     pub when: String,
+    /// The requests that the words above speak of.
+    pub requests: Vec<RequestKind>,
 }
 
-fn host(hosts: String, sent: String, when: String) -> Block {
-    Block::Host(HostRow { hosts, sent, when })
+fn host(hosts: String, sent: String, when: String, requests: Vec<RequestKind>) -> Block {
+    Block::Host(HostRow {
+        hosts,
+        sent,
+        when,
+        requests,
+    })
 }
+
+/// A kind of request that a row of the table speaks of. Tests hold the kinds to the requests the
+/// code can send and to those a session really sends, so that a new one fails until the statement
+/// says what it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RequestKind {
+    /// Asking for an access token: with an assertion, a code or a renewal.
+    Token,
+    Revocation,
+    TokenInformation,
+    /// Listing the projects an account reaches.
+    Projects,
+    /// One project's number.
+    Project,
+    /// Listing the Firestore databases of a project.
+    Databases,
+    /// The connection test's request to Authentication.
+    Accounts,
+    /// The connection test's request to the Realtime Database.
+    Instances,
+    /// The connection test's request to Cloud Storage.
+    Buckets,
+    CollectionIds,
+    /// Listing the documents of a collection.
+    Documents,
+    /// Reading named documents.
+    DocumentsByName,
+    Query,
+    /// Counts and sums over a query.
+    Aggregation,
+    /// Finding and testing an emulator, with nothing of the user's.
+    EmulatorProbe,
+}
+
+/// What reading documents sends. A commit, which changes documents, is no kind here: this version
+/// has no command that sends one.
+const READING: [RequestKind; 5] = [
+    RequestKind::CollectionIds,
+    RequestKind::Documents,
+    RequestKind::DocumentsByName,
+    RequestKind::Query,
+    RequestKind::Aggregation,
+];
 
 /// The whole statement, as `PRIVACY.md` says it.
 pub fn statement() -> Vec<Block> {
@@ -68,6 +120,7 @@ pub fn statement() -> Vec<Block> {
                 "When you add or test a connection, and when a connection you use needs a new \
                  token."
             ),
+            vec![RequestKind::Token],
         ),
         host(
             tr!("oauth2.googleapis.com"),
@@ -81,6 +134,7 @@ pub fn statement() -> Vec<Block> {
                 "When you sign in, when FireCraft lists that account's projects or you use a \
                  connection of it, and when you sign out."
             ),
+            vec![RequestKind::Token, RequestKind::Revocation],
         ),
         host(
             tr!("oauth2.googleapis.com"),
@@ -92,6 +146,7 @@ pub fn statement() -> Vec<Block> {
                  gcloud's, not FireCraft's."
             ),
             tr!("When you choose your gcloud, and when that connection needs a token."),
+            vec![RequestKind::TokenInformation],
         ),
         host(
             tr!("firebase.googleapis.com"),
@@ -100,22 +155,48 @@ pub fn statement() -> Vec<Block> {
                  one project's number."
             ),
             tr!(
-                "Right after you sign in with a Google account, when you list an account's \
-                 projects, and in the connection test."
+                "Right after you sign in with a Google account, when you list the projects of a \
+                 Google or gcloud account or refresh those of a connection, and in the \
+                 connection test."
             ),
+            vec![RequestKind::Projects, RequestKind::Project],
         ),
         host(
-            tr!("firestore.googleapis.com, identitytoolkit.googleapis.com, \
-                 firebasedatabase.googleapis.com, firebasestorage.googleapis.com"),
+            tr!("firestore.googleapis.com"),
             tr!(
-                "Your access token and one small read-only request per service. The answers are \
-                 used only to say whether the service can be reached; they are not shown and not \
-                 kept."
+                "Your access token and what you ask to read: the project and the database, the \
+                 paths of collections and documents, and your queries with the values in them. \
+                 Google answers with the names of databases and collections and with the \
+                 documents, which FireCraft shows and does not save. The connection test asks \
+                 only for the list of databases, and that answer is not shown and not kept. This \
+                 version sends no request that changes a document."
+            ),
+            tr!(
+                "When you open a database, a collection or a document, read more of one, read it \
+                 again, or run a query or count its results; and in the connection test, which \
+                 runs when you add a connection and when you ask for it."
+            ),
+            [&[RequestKind::Databases], &READING[..]].concat(),
+        ),
+        host(
+            tr!(
+                "identitytoolkit.googleapis.com, firebasedatabase.googleapis.com, \
+                 firebasestorage.googleapis.com"
+            ),
+            tr!(
+                "Your access token and one small read-only request per service. The answers, one \
+                 of which can hold a user account of your project, are used only to say whether \
+                 the service can be reached; they are not shown and not kept."
             ),
             tr!(
                 "In the connection test, which runs when you add a connection and when you ask \
                  for it."
             ),
+            vec![
+                RequestKind::Accounts,
+                RequestKind::Instances,
+                RequestKind::Buckets,
+            ],
         ),
         host(
             tr!("storage.googleapis.com, *.firebaseio.com, *.firebasedatabase.app"),
@@ -124,13 +205,16 @@ pub fn statement() -> Vec<Block> {
                  Realtime Database screens, which later versions add."
             ),
             tr!("Never in this version."),
+            Vec::new(),
         ),
         host(
             tr!("This machine (127.0.0.1, ::1, localhost)"),
             tr!(
-                "Requests to find running Firebase emulators, which carry nothing of yours; and \
-                 the requests of an emulator connection, which carry the emulators' own fixed \
-                 admin token and never a credential of yours."
+                "Requests to find and test running Firebase emulators, which carry nothing of \
+                 yours; and, when you browse an emulator connection, the same paths and queries \
+                 as to Firestore above, answered with the emulator's documents. All of an \
+                 emulator connection's requests carry the emulators' own fixed admin token and \
+                 never a credential of yours."
             ),
             tr!(
                 "In the desktop app on Windows and macOS once at start, to find running emulators, \
@@ -138,6 +222,7 @@ pub fn statement() -> Vec<Block> {
                  method of Add connection, or ask to find emulators; and when you add, test \
                  or use an emulator connection."
             ),
+            [&[RequestKind::EmulatorProbe], &READING[..]].concat(),
         ),
         host(
             tr!("An emulator host you added (desktop app only)"),
@@ -146,6 +231,7 @@ pub fn statement() -> Vec<Block> {
                  gave an https address. The app marks such a connection as not encrypted."
             ),
             tr!("Only after you add that host yourself."),
+            [&[RequestKind::EmulatorProbe], &READING[..]].concat(),
         ),
         Paragraph(tr!(
             "Every request of the desktop app names the app as FireCraft/<version>; in the web \
@@ -207,11 +293,52 @@ pub fn statement() -> Vec<Block> {
         )),
         Heading(tr!("What stays on your device")),
         Paragraph(tr!(
-            "In the desktop app your credentials, connections and settings are kept on your \
-             device in a store that is encrypted. The key that protects it is held by your \
-             operating-system account (Windows Credential Manager, the macOS keychain). On \
-             Linux this version keeps no credentials, connections or settings, because it has \
-             no key store there yet, and so it can add no connection and sends no request."
+            "In the desktop app your credentials (service account keys, Google sign-ins and OAuth \
+             clients) and everything listed below are kept on your device in a store that is \
+             encrypted. The key that protects it is held by your operating-system account \
+             (Windows Credential Manager, the macOS keychain). On Linux this version keeps none \
+             of it, because it has no key store there yet, and so it can add no connection and \
+             sends no request."
+        )),
+        Paragraph(tr!(
+            "FireCraft never saves a document it reads. A query or a filter is saved with the \
+             values you gave it, and a path with the document IDs in it. This is what it saves \
+             besides credentials; Data in Settings lists each kind with how long it is kept, and \
+             clears it:"
+        )),
+        Item(tr!("Settings: what you choose in Settings.")),
+        Item(tr!(
+            "Connections: the project of each, its name, group, colour and notes, how it signs in \
+             and as whom, and what you set for it."
+        )),
+        Item(tr!(
+            "Open tabs and panes: the connection, database and path that each one shows, and how."
+        )),
+        Item(tr!(
+            "Saved queries: the queries you save, with their names."
+        )),
+        Item(tr!(
+            "Query history: the queries you ran, on which database and when, and never what they \
+             returned."
+        )),
+        Item(tr!(
+            "Known names: the databases and the paths of collections that FireCraft has seen, and \
+             when it last saw them."
+        )),
+        Item(tr!(
+            "Usage history: for each day, connection, database and path, how many documents were \
+             read, written and deleted, and how many bytes."
+        )),
+        Item(tr!(
+            "Saved views and filters: how you set a collection to be shown, and your filters."
+        )),
+        Item(tr!(
+            "Activity log and Undo snapshots: nothing in this version. They are for changes to \
+             your data, which it cannot make yet."
+        )),
+        Item(tr!(
+            "Copy kept before an update: all of the above as it was before a new version changed \
+             its form, credentials included."
         )),
         Paragraph(tr!(
             "The desktop app's logs are plain text files in a folder of their own \
@@ -224,12 +351,15 @@ pub fn statement() -> Vec<Block> {
              same logs and sends nothing."
         )),
         Paragraph(tr!(
-            "The web app keeps your connections and settings in your browser's storage for its \
-             site (IndexedDB), encrypted with keys that the browser holds and that the page's \
-             script cannot read out. It never saves a service account key or a token: those \
-             stay in the page's memory, are gone when you close or reload the tab, and the app \
-             then asks for the credential again. It offers no Google sign-in, runs no gcloud \
-             and writes no log file in this version."
+            "The web app keeps the same kinds of data, but for credentials, in your browser's \
+             storage for its site (IndexedDB), encrypted with keys that the browser holds and \
+             that the page's script cannot read out. If you set a passphrase under Data in \
+             Settings, all of it can be opened only with that passphrase. The web app never \
+             saves a token. It can save a service account key only under such a passphrase, \
+             encrypted under it, and no screen of this version offers to. What is not saved \
+             stays in the page's memory and is gone when you close or reload the tab, and the \
+             app then asks for the credential again. It offers no Google sign-in, runs no \
+             gcloud and writes no log file in this version."
         )),
         Paragraph(tr!(
             "When you first save something in the web app, it asks your browser to keep that \
@@ -333,7 +463,8 @@ pub fn short_statement() -> Vec<String> {
         tr!(
             "It sends requests only to Google, for the projects you connect and the accounts \
              you sign in with, and to Firebase emulators on this machine or on a host you \
-             added, straight from your device."
+             added, straight from your device. Reading Firestore sends the paths you open and \
+             your queries, and brings the documents back."
         ),
         tr!(
             "On Windows and macOS the desktop app also looks for emulators on this machine when \
@@ -341,8 +472,9 @@ pub fn short_statement() -> Vec<String> {
              that serves it, which sees your address as every web host does."
         ),
         tr!(
-            "FireCraft sends nothing else. What it saves of your connections and settings, and \
-             in the desktop app of your credentials, stays on your device, encrypted."
+            "FireCraft sends nothing else. What it saves stays on your device, encrypted: your \
+             connections, settings and queries, the names it has seen, daily counts of what it \
+             read, and in the desktop app your credentials. It never saves a document it reads."
         ),
     ]
 }

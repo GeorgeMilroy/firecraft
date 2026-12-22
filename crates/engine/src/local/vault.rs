@@ -142,9 +142,21 @@ impl Local {
         self.phase(text!("engine store: reading the state of the vault"));
         match self.read_vault(slot, ports).await? {
             VaultState::Locked => Err(vault::locked()),
-            VaultState::NoPassphrase if slot.was_locked => Err(vault::keys_changed()),
+            VaultState::NoPassphrase if slot.was_locked => Err(self.passphrase_went(slot)),
             VaultState::NoPassphrase | VaultState::Unlocked => Ok(()),
         }
+    }
+
+    /// Another tab removed the passphrase that locked this one (SEC-130): this tab lets go of
+    /// everything it held under it, so that opening the store again, which only the user asks
+    /// for, finds what a tab just loaded finds. Returns the error that says so.
+    fn passphrase_went(&self, slot: &mut Slot) -> Error {
+        self.forget_connections(slot);
+        slot.store = None;
+        slot.keeper = None;
+        slot.keys = None;
+        slot.was_locked = false;
+        vault::keys_changed()
     }
 
     /// The error of a command that needs the store while it is not open: the vault's own where the
@@ -194,7 +206,15 @@ impl Local {
         }
         let state = self.read_vault(&mut slot, &ports).await?;
         match state {
-            VaultState::NoPassphrase if slot.was_locked => return Err(vault::keys_changed()),
+            // The tab is locked no more, and its store's state says why it is still not open.
+            VaultState::NoPassphrase if slot.was_locked => {
+                let error = self.passphrase_went(&mut slot);
+                let state = StoreState::Failed {
+                    error: error.clone(),
+                };
+                self.set_state(&mut slot, state);
+                return Err(error);
+            }
             VaultState::NoPassphrase => return Err(vault::not_set()),
             // Another tab set it while this one had the store open without one.
             VaultState::Locked if slot.store.is_some() => return Err(vault::keys_changed()),

@@ -4,6 +4,7 @@ use firecraft_gui::theme::Pointer;
 use firecraft_ports::PlatformKind;
 use firecraft_ports::system::process::{NamedFile, SignInFiles};
 use firecraft_testkit::covers;
+use firecraft_ui_core::app::privacy::statement_texts;
 
 use crate::pictures::{first, pictures};
 use crate::rig::{GCLOUD, Rig, Saved, window};
@@ -28,7 +29,9 @@ fn the_first_start_says_what_is_sent_and_is_seen_in_every_window() {
     }
     is_walked("first start", WIDTHS[3], &mut stage);
     rig.click(&mut stage, "Button", "Read the whole privacy statement");
-    assert_says(&mut stage, "oauth2.googleapis.com");
+    for text in statement_texts() {
+        assert_says(&mut stage, &text);
+    }
     assert!(has(&mut stage, "Heading", WELCOME), "without leaving it");
 }
 

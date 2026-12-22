@@ -78,6 +78,9 @@ pub mod signer;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 
+/// Which kind of request a path is, for the tests of the privacy statement (SEC-093).
+pub mod requests;
+
 /// The words of the drive-letter contract test (KC-398), tested on every machine.
 pub mod drives;
 /// The search of saved bytes and memory for a secret, which the web app's browser tests run

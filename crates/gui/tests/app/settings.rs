@@ -1,7 +1,11 @@
 //! Settings: every setting with its default and its reset, the search, what must be confirmed,
 //! the saved data, settings files, and About.
 
+use std::time::Duration;
+
 use firecraft_engine::Caller;
+use firecraft_engine::commands::data::{DataFamily, Summary, SummaryParams};
+use firecraft_engine::commands::known_names::{List as KnownNames, ListParams as KnownParams};
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
@@ -10,8 +14,10 @@ use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector};
 use firecraft_ports::{KeyUnavailable, PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::app::data::clear_action;
 use serde_json::json;
 
+use crate::firestore::{collection, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::{ACCOUNT, PROJECT, Rig, Saved, window};
 use crate::say::{assert_says, enabled, everything, fill, has, says};
@@ -360,6 +366,10 @@ fn a_reset_names_what_it_weakens_and_what_it_deletes() {
     rig.click(&mut stage, "Button", "Reset all settings");
     assert_says(&mut stage, &format!("{LARGE_READ}: 10 to 1000"));
     assert_says(&mut stage, "Days the query history is kept: 90 to 30");
+    assert_says(
+        &mut stage,
+        "Every query in the history that is older than the new period is deleted at once.",
+    );
     pictures(&rig, &mut stage, "settings-reset", true);
     rig.press(&mut stage, "escape");
     assert_eq!(rig.setting("safety.large_read_items"), 10);
@@ -371,12 +381,324 @@ fn a_reset_names_what_it_weakens_and_what_it_deletes() {
     assert_eq!(rig.connections().remove(0).id, kept);
 }
 
+/// A device where six names were seen `days` ago, three of them in the default database, which
+/// are kept for a year, with Settings, Data open.
+fn aged(days: u64) -> (Rig, Stage<AppView>) {
+    let rig = stocked();
+    change_elsewhere(&rig, NAMES_KEPT, json!(365));
+    let mut stage = rig.mount(tall());
+    collection(&rig, &mut stage, "users");
+    pass_days(&rig, days);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    assert_eq!(names(&rig), 3);
+    (rig, stage)
+}
+
+fn pass_days(rig: &Rig, days: u64) {
+    rig.clock
+        .advance(Duration::from_secs(days.saturating_mul(24 * 60 * 60)));
+}
+
+/// How many names are kept that were seen in the default database.
+fn names(rig: &Rig) -> usize {
+    rig.connections()
+        .iter()
+        .map(|view| {
+            let params = KnownParams {
+                connection: view.id.clone(),
+                database: Some("(default)".to_owned()),
+                prefix: None,
+            };
+            rig.call::<KnownNames>(params).unwrap().names.len()
+        })
+        .sum()
+}
+
+const NAMES_KEPT: &str = "retention.known_names_days";
+const NAMES_GO: &str = "Saved data past the new periods and limits is deleted at once: 6 known \
+                        names. That cannot be undone.";
+
+#[test]
+fn a_shorter_period_says_in_its_row_what_it_deletes() {
+    covers!(UI: "LOC-044", "SEC-131");
+    let (rig, mut stage) = aged(100);
+    fill(&rig, &mut stage, "Days the names seen are kept", "1");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Days the names seen are kept: 365 to 1");
+    assert_says(
+        &mut stage,
+        "Every name seen that is older than the new period is deleted at once.",
+    );
+    assert_eq!(names(&rig), 3, "nothing goes before it is confirmed");
+    rig.confirm(&mut stage);
+    assert_eq!(names(&rig), 0);
+}
+
+#[test]
+fn a_file_says_what_its_settings_delete_before_it_is_imported() {
+    covers!(UI: "LOC-044");
+    covers!("SEC-065", "LOC-045");
+    let (rig, mut stage) = aged(100);
+    let file = export(&rig, &mut stage).replace(
+        "\"retention.known_names_days\": 365",
+        "\"retention.known_names_days\": 1",
+    );
+    import(&rig, &mut stage, &file);
+    let connections = stage.tree().starting("CheckBox", "Connections: ");
+    stage.click(&connections);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Days the names seen are kept: 365 to 1");
+    assert_says(&mut stage, NAMES_GO);
+    pictures(&rig, &mut stage, "data-import-deletes", true);
+    rig.adapt(&mut stage, tall());
+    // Without its settings the file deletes nothing.
+    rig.click(&mut stage, "CheckBox", "Settings");
+    assert!(!says(&mut stage, NAMES_GO));
+    rig.click(&mut stage, "CheckBox", "Settings");
+    let apply = "Apply this change to Days the names seen are kept";
+    rig.click(&mut stage, "CheckBox", apply);
+    assert_eq!(names(&rig), 3);
+    rig.click(&mut stage, "Button", "Import 1 change");
+    assert_eq!(names(&rig), 0);
+}
+
+#[test]
+fn clearing_the_settings_says_what_the_defaults_then_delete() {
+    covers!(UI: "LOC-044");
+    let (rig, mut stage) = aged(100);
+    rig.click(&mut stage, "Button", "Clear settings");
+    assert_says(&mut stage, NAMES_GO);
+    pictures(&rig, &mut stage, "data-clear-deletes", true);
+    rig.adapt(&mut stage, tall());
+    assert_eq!(names(&rig), 3);
+    rig.confirm(&mut stage);
+    assert_eq!(names(&rig), 0);
+}
+
+#[test]
+fn a_clearing_that_would_delete_more_than_was_said_is_asked_again() {
+    covers!(UI: "LOC-044", "SEC-124");
+    let (rig, mut stage) = aged(20);
+    rig.click(&mut stage, "Button", "Clear settings");
+    assert!(!says(&mut stage, NAMES_GO), "nothing is old enough yet");
+    pass_days(&rig, 80);
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "What this removes changed while you were asked");
+    assert_says(&mut stage, NAMES_GO);
+    assert_eq!(names(&rig), 3);
+    assert_eq!(rig.setting(NAMES_KEPT), 365);
+    rig.confirm(&mut stage);
+    assert!(no_dialog(&mut stage));
+    assert_eq!(names(&rig), 0);
+}
+
+const DONE: &str = "The settings are back to their defaults.";
+
+/// How often the screen says `text`, whole.
+fn times(stage: &mut Stage<AppView>, text: &str) -> usize {
+    let tree = stage.tree();
+    let says = |node: &&_| -> bool {
+        let node: &firecraft_testkit::gui::Node = node;
+        node.name == text && !node.role.is_empty()
+    };
+    tree.nodes.iter().filter(says).count()
+}
+
+/// Behavior with a setting changed in each of the two parts it is kept as.
+fn behavior_changed() -> (Rig, Stage<AppView>) {
+    let rig = Rig::open();
+    rig.set("behavior.emulator_ui_port", 4_001);
+    rig.set("interface.switcher_grouping", "credential");
+    let stage = open(&rig, tall(), "Behavior");
+    (rig, stage)
+}
+
+#[test]
+fn a_reset_of_a_section_kept_in_two_parts_is_told_once() {
+    covers!(UI: "LOC-051");
+    let (rig, mut stage) = behavior_changed();
+    let one = {
+        // What one reset says, in a section that is kept as one.
+        rig.set("appearance.density", "compact");
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "Button", "Appearance");
+        rig.click(&mut stage, "Button", "Reset section");
+        rig.confirm(&mut stage);
+        times(&mut stage, DONE)
+    };
+    assert!(one > 0);
+    rig.click(&mut stage, "Button", "Behavior");
+    rig.click(&mut stage, "Button", "Reset section");
+    rig.confirm(&mut stage);
+    assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_000);
+    assert_eq!(rig.setting("interface.switcher_grouping"), "groups");
+    assert_eq!(times(&mut stage, DONE), one);
+}
+
+#[test]
+fn a_reset_of_which_a_part_failed_says_which_settings_are_as_they_were() {
+    covers!(UI: "LOC-051");
+    let (rig, mut stage) = behavior_changed();
+    rig.click(&mut stage, "Button", "Reset section");
+    // The first part is written, the second is not.
+    rig.saved.kv.cut_after(1);
+    rig.confirm(&mut stage);
+    assert_says(
+        &mut stage,
+        "Only some of the settings were reset. These were not: Projects in the switcher.",
+    );
+    assert!(!says(&mut stage, "The settings were not reset."));
+    assert!(!says(&mut stage, DONE));
+}
+
+#[test]
+fn while_nothing_can_be_saved_a_reset_is_said_to_be_the_session_s() {
+    covers!(UI: "LOC-051", "ARC-045", "UX-083");
+    let saved = Saved::new();
+    {
+        let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+        let mut stage = rig.mount(first());
+        rig.click(&mut stage, "Button", "Skip");
+        rig.set("appearance.density", "compact");
+    }
+    let saved = saved.after_restart();
+    let other = {
+        use firecraft_ports::InstanceLock as _;
+        firecraft_ports::fakes::block_on(saved.lock.try_acquire())
+            .unwrap()
+            .unwrap()
+    };
+    let before = saved.kv.entries(RECORDS);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(tall());
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "RadioButton", "Compact");
+    rig.click(&mut stage, "Button", "Reset all settings");
+    assert_says(&mut stage, "For this session, every setting");
+    assert_says(&mut stage, "Nothing that is saved changes.");
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "back to their defaults for this session");
+    assert!(!says(&mut stage, DONE));
+    assert!(!enabled(&mut stage, "Reset density"), "it was reset here");
+
+    // What the engine goes by is the saved value: it is not offered, and says why.
+    rig.click(&mut stage, "Button", "Safety");
+    let field = stage.node("TextInput", LARGE_READ);
+    assert!(field.disabled);
+    assert!(!enabled(&mut stage, "Reset section"));
+    assert_says(&mut stage, "cannot be changed meanwhile");
+    pictures(&rig, &mut stage, "settings-fixed", true);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Behavior");
+    assert!(stage.node("Switch", "Find emulators at start").disabled);
+    assert_eq!(saved.kv.entries(RECORDS), before);
+    drop(other);
+    rig.click(&mut stage, "Button", "Try again");
+    assert_eq!(rig.setting("appearance.density"), "compact");
+    rig.click(&mut stage, "Button", "Safety");
+    assert!(!stage.node("TextInput", LARGE_READ).disabled);
+}
+
 // ----- the saved data -----------------------------------------------------------------------
+
+/// Runs the command `id` as the command line does, which can save what no screen saves yet.
+fn run(rig: &Rig, id: &str, params: &serde_json::Value) {
+    let mut running = rig.engine.by(Caller::Cli).invoke(id, params);
+    rig.spawner.run_until_stalled();
+    let ended = firecraft_ports::fakes::block_on(running.outcome()).expect("it ended");
+    assert!(ended.is_ok(), "{id}: {:?}", ended.err());
+}
+
+/// The families with something saved.
+fn kept(rig: &Rig) -> Vec<DataFamily> {
+    let families = rig.call::<Summary>(SummaryParams {}).unwrap().families;
+    let full = families.iter().filter(|family| family.records > 0);
+    full.map(|family| family.family).collect()
+}
+
+#[test]
+fn each_kind_of_data_is_cleared_by_itself() {
+    covers!(UI: "SEC-124");
+    covers!("LOC-042");
+    let rig = stocked();
+    let mut stage = rig.mount(tall());
+    collection(&rig, &mut stage, "users");
+    let shop = rig
+        .connections()
+        .into_iter()
+        .find(|view| view.name == "Shop, live")
+        .unwrap()
+        .id;
+    let query = json!({
+        "firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": { "from": [{ "collectionId": "users" }] },
+    });
+    run(
+        &rig,
+        "firestore.documents.query",
+        &json!({ "connection": shop, "query": query, "recordHistory": true }),
+    );
+    run(
+        &rig,
+        "firestore.queries.save",
+        &json!({ "name": "Everyone", "scope": { "connection": shop }, "query": query }),
+    );
+    run(
+        &rig,
+        "data_views.save",
+        &json!({
+            "service": "firestore", "pattern": "users", "name": "Short",
+            "view": { "view_kind": "table", "columns": "[]", "sort": "[]", "filter": "[]", "preview": "{}" },
+        }),
+    );
+    let tab = json!({
+        "connection": shop, "service": "firestore", "tab_type": "firestore.collection",
+        "path": "users",
+    });
+    run(
+        &rig,
+        "workspace_session.save",
+        &json!({ "session": { "panes": { "pane": { "tabs": [tab] } }, "focused": { "pane": 0, "tab": 0 } } }),
+    );
+    // What was read is counted once a minute.
+    rig.clock.advance(Duration::from_secs(120));
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    // No command of this version changes a project, so nothing is logged or can be undone.
+    let nothing = [DataFamily::Activity, DataFamily::UndoSnapshots];
+    for family in nothing {
+        assert!(!enabled(&mut stage, &clear_action(family)), "{family:?}");
+    }
+    let mut left = kept(&rig);
+    for family in DataFamily::ALL {
+        assert_eq!(
+            left.contains(&family),
+            !nothing.contains(&family),
+            "{family:?}"
+        );
+    }
+    // The connections last: what is saved for them goes with nothing else before.
+    for family in left.clone().into_iter().rev() {
+        rig.click(&mut stage, "Button", &clear_action(family));
+        assert_eq!(
+            kept(&rig),
+            left,
+            "{family:?} goes only once it is confirmed"
+        );
+        rig.confirm(&mut stage);
+        assert!(no_dialog(&mut stage), "{family:?}");
+        left.retain(|other| *other != family);
+        assert_eq!(kept(&rig), left, "{family:?} went, and nothing else");
+    }
+    assert!(left.is_empty());
+}
 
 #[test]
 fn a_kind_of_data_is_cleared_only_once_that_is_confirmed() {
     covers!(UI: "SEC-124");
-    covers!("LOC-042");
     let rig = furnished();
     rig.set("appearance.density", "compact");
     let mut stage = open(&rig, tall(), "Data");
@@ -421,12 +743,16 @@ fn a_clearing_that_ends_elsewhere_is_said_there() {
 
 #[test]
 fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
-    covers!(UI: "SEC-124");
-    covers!("SEC-092");
+    covers!(UI: "SEC-124", "SEC-112");
+    covers!("SEC-092", "LOC-042");
     let rig = furnished();
     let mut stage = open(&rig, tall(), "Data");
     rig.click(&mut stage, "Button", "Erase all data");
     assert_says(&mut stage, "not revoked at Google");
+    assert_eq!(
+        stage.tree().focused().unwrap().name,
+        "Type erase to confirm"
+    );
     pictures(&rig, &mut stage, "data-erase", true);
     rig.adapt(&mut stage, tall());
     for wrong in ["Erase", "erase all", "settings"] {

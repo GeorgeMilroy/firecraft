@@ -11,6 +11,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_ports::{PlatformKind, vault};
 
+use super::settings::Setting;
 use super::view;
 use crate::status::Status;
 use crate::wire;
@@ -69,8 +70,8 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
         StoreState::Failed { error } if error.code() == vault::KEYS_CHANGED => Notice {
             status: Status::Warning,
             message: tr!(
-                "Another tab changed the passphrase of your saved data, so this tab let go of \
-                 it. Try again to open it with what holds now."
+                "Another tab set or removed the passphrase of your saved data, so this tab let go \
+                 of it. Reload this tab or try again to open it as it is now."
             ),
             retry: true,
         },
@@ -158,9 +159,34 @@ pub fn session_sentence(state: &StoreState, platform: PlatformKind) -> Option<St
         StoreState::Failed { .. } => tr!("your saved data could not be opened"),
     };
     Some(tr!(
-        "Changes to settings last until FireCraft closes, because {reason}.",
+        "Changes to settings last until FireCraft closes, because {reason}. The settings that \
+         FireCraft reads from your saved data cannot be changed meanwhile.",
         reason = reason
     ))
+}
+
+/// Why `setting` cannot be changed now, if so: FireCraft acts by the saved value, so that one
+/// changed for the session only would be shown and never followed.
+#[must_use]
+pub fn why_fixed(setting: Setting, state: &StoreState) -> Option<String> {
+    let changes = matches!(
+        state,
+        StoreState::Closed | StoreState::Opening | StoreState::Ready { .. }
+    );
+    (setting.acts_once_saved() && !changes).then(|| {
+        tr!(
+            "This cannot be changed now: FireCraft goes by the saved value, and nothing can be \
+             saved."
+        )
+    })
+}
+
+/// Why none of `settings` can be reset now, if so.
+#[must_use]
+pub fn why_not_reset(settings: &[Setting], state: &StoreState) -> Option<String> {
+    let mut reasons = settings.iter().map(|setting| why_fixed(*setting, state));
+    let first = reasons.next()??;
+    reasons.all(|reason| reason.is_some()).then_some(first)
 }
 
 /// Why the engine refused a change, for the row of the setting.
@@ -176,5 +202,42 @@ pub fn refusal_reason(error: &Error, state: &StoreState) -> String {
             problem = view::category_name(error.category()).to_lowercase(),
             code = error.code().as_str()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::StoreState;
+    use firecraft_model::{Category, Error, error_code};
+    use firecraft_testkit::covers;
+
+    use super::{why_fixed, why_not_reset};
+    use crate::app::settings::{Section, Setting};
+
+    #[test]
+    fn what_the_engine_reads_from_the_saved_data_is_fixed_while_that_cannot_change() {
+        covers!("ARC-045");
+        let error = || Error::new(Category::Conflict, error_code!("fake.store"));
+        let still = [
+            StoreState::ReadOnly { reason: error() },
+            StoreState::HeldElsewhere,
+            StoreState::Failed { error: error() },
+            StoreState::Absent,
+        ];
+        for state in &still {
+            for setting in Setting::ALL {
+                let fixed = why_fixed(setting, state).is_some();
+                assert_eq!(fixed, setting.acts_once_saved(), "{setting:?} {state:?}");
+            }
+            assert!(why_not_reset(Section::Safety.settings(), state).is_some());
+            // The switcher's grouping is the interface's own, among the engine's of Behavior.
+            assert!(why_not_reset(Section::Behavior.settings(), state).is_none());
+            assert!(why_not_reset(Section::Appearance.settings(), state).is_none());
+        }
+        for state in [StoreState::Opening, StoreState::Ready { created: false }] {
+            for setting in Setting::ALL {
+                assert!(why_fixed(setting, &state).is_none(), "{setting:?}");
+            }
+        }
     }
 }

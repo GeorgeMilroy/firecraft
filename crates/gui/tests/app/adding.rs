@@ -821,7 +821,7 @@ fn an_account_that_ended_signs_in_again_from_home() {
 }
 
 /// The Google Cloud CLI up to the account it names.
-fn to_account(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn to_account(rig: &Rig, setup: Setup) -> Stage<AppView> {
     rig.with_gcloud(true);
     let mut stage = open(rig, setup, "Use the Google Cloud CLI sign-in");
     press(rig, &mut stage, "Run this program");

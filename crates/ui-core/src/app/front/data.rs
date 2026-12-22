@@ -40,6 +40,13 @@ impl<T> Asking<T> {
         }
     }
 
+    const fn answered(statement: Statement) -> Self {
+        Self {
+            statement: Load::Ready(statement),
+            asking: None,
+        }
+    }
+
     fn follow(&mut self) {
         if let Some(asking) = &mut self.asking
             && let Some(result) = ended(asking)
@@ -237,10 +244,20 @@ impl Data {
             asking.follow();
         }
         for (family, result) in all_ended(&mut self.clearing) {
-            self.outcomes.push(match result {
-                Ok(output) => Outcome::Done(cleared(family, output.removed)),
-                Err(error) => Outcome::Failed(failure(&error)),
-            });
+            match result {
+                Ok(output) => {
+                    let said = Outcome::Done(cleared(family, output.removed));
+                    self.outcomes.push(said);
+                }
+                Err(error) => match Statement::of(&error) {
+                    // What it removes changed since: it is asked again, unless the user is asked
+                    // about something else by now.
+                    Some(statement) if self.clear.is_none() => {
+                        self.clear = Some((family, Asking::answered(statement)));
+                    }
+                    _ => self.outcomes.push(Outcome::Failed(failure(&error))),
+                },
+            }
         }
         let mut erased = false;
         for (said, result) in all_ended(&mut self.erasing) {
@@ -345,8 +362,9 @@ impl Data {
         if let Some((family, asking)) = &self.clear
             && let Load::Ready(statement) = &asking.statement
         {
-            let options = Options::default().confirmed(statement.confirm.clone());
-            let running = engine.call_with::<Clear>(ClearParams { family: *family }, options);
+            // Only what the question said: the engine refuses when it is something else by now.
+            let params = ClearParams { family: *family };
+            let running = engine.call_confirming::<Clear>(params, statement.given());
             self.clearing.push((*family, running));
             self.clear = None;
         }

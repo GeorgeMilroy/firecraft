@@ -27,6 +27,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
+use crate::dispatch::outdated;
+use crate::given::StatedChange;
 use crate::local::StoreState;
 use crate::local::retention::{self, RetentionReport};
 use crate::settings::{Settings, SettingsFamily};
@@ -480,6 +482,51 @@ pub struct ClearOutput {
     pub removed: u64,
 }
 
+/// What clearing `family` asks, with everything it removes; `store` is `None` while it is not open.
+async fn clear_question(
+    family: DataFamily,
+    store: Option<&Store>,
+    context: &Context,
+) -> Result<Confirmation, Error> {
+    let mut facts = if family == DataFamily::Credentials {
+        sign_in_facts(google_sign_ins(store).await)
+    } else {
+        Vec::new()
+    };
+    // The copy kept before a migration is deleted too, and a migration that has not
+    // settled can then no longer fall back to it (LOC-073).
+    let copy = match store {
+        Some(store) => store.has_copy().await?,
+        None => false,
+    };
+    if copy {
+        facts.push((text!("deletes_premigration_copy"), true.into()));
+        facts.push((text!("migration_fallback_lost"), true.into()));
+    }
+    // Clearing the activity log clears its undo snapshots (JOB-123); clearing the
+    // snapshots leaves the entries, marked, and nothing they name can be undone (JOB-139).
+    match family {
+        // With the settings go the periods and limits the user chose, and the pass that
+        // follows deletes by the defaults (LOC-044).
+        DataFamily::Settings => {
+            if let Some(store) = store {
+                let place = context.local().runner.retention.place();
+                let defaults = Settings::default();
+                let clock = &*context.ports().clock;
+                let report = retention::preview(store, &defaults, place, clock).await?;
+                facts.extend(report.facts());
+            }
+        }
+        DataFamily::Activity => facts.push((text!("clears_too"), text!("undo_snapshots").into())),
+        DataFamily::UndoSnapshots => facts.push((text!("undo_lost"), true.into())),
+        _ => {}
+    }
+    Ok(Confirmation {
+        text: ConfirmText::Fixed(family.id()),
+        facts,
+    })
+}
+
 /// The `data.clear` command (LOC-042): deletes every record of one family, and leaves the
 /// others as they are.
 #[derive(Clone, Copy, Debug, Default)]
@@ -512,45 +559,9 @@ impl Command for Clear {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store().ok().map(|store| &*store);
-            let mut facts = if params.family == DataFamily::Credentials {
-                sign_in_facts(google_sign_ins(store).await)
-            } else {
-                Vec::new()
-            };
-            // The copy kept before a migration is deleted too, and a migration that has not
-            // settled can then no longer fall back to it (LOC-073).
-            let copy = match store {
-                Some(store) => store.has_copy().await?,
-                None => false,
-            };
-            if copy {
-                facts.push((text!("deletes_premigration_copy"), true.into()));
-                facts.push((text!("migration_fallback_lost"), true.into()));
-            }
-            // Clearing the activity log clears its undo snapshots (JOB-123); clearing the
-            // snapshots leaves the entries, marked, and nothing they name can be undone (JOB-139).
-            match params.family {
-                // With the settings go the periods and limits the user chose, and the pass that
-                // follows deletes by the defaults (LOC-044).
-                DataFamily::Settings => {
-                    if let Some(store) = store {
-                        let place = context.local().runner.retention.place();
-                        let defaults = Settings::default();
-                        let clock = &*context.ports().clock;
-                        let report = retention::preview(store, &defaults, place, clock).await?;
-                        facts.extend(report.facts());
-                    }
-                }
-                DataFamily::Activity => {
-                    facts.push((text!("clears_too"), text!("undo_snapshots").into()))
-                }
-                DataFamily::UndoSnapshots => facts.push((text!("undo_lost"), true.into())),
-                _ => {}
-            }
-            Ok(Some(Confirmation {
-                text: ConfirmText::Fixed(params.family.id()),
-                facts,
-            }))
+            clear_question(params.family, store, context)
+                .await
+                .map(Some)
         })
     }
 
@@ -562,6 +573,15 @@ impl Command for Clear {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
+            // What goes is judged again under the hold that deletes it: a confirmation of a
+            // question that said something else confirms nothing (SEC-131).
+            if let Some(shown) = context.given().shown() {
+                let question = clear_question(params.family, Some(&*store), &context).await?;
+                let refusal = outdated(vec![question]);
+                if shown != [StatedChange::cleared(&refusal)] {
+                    return Err(refusal);
+                }
+            }
             // The store's own clearing: one batch, fenced as every write of the store is, so
             // that a tab that lost the store deletes nothing (LOC-030, ARC-045); every record of
             // every generation goes, set-aside records included, and the family's pointer

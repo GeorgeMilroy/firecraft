@@ -368,7 +368,9 @@ fn an_import_confirmed_for_other_values_than_those_kept_now_changes_nothing() {
             weakens: true,
         });
         let tag = StatedChange::imported(&key, &json!(tag), &json!("development"));
-        Given::of(Vec::new(), vec![days, tag])
+        // Nothing saved is old enough to go.
+        let deleted = StatedChange::deleted(&crate::RetentionReport::default());
+        Given::of(Vec::new(), vec![days, deleted, tag])
     };
     let seen = shown("staging", 60);
     tag("production");

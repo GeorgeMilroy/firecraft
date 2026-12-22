@@ -9,7 +9,9 @@ use firecraft_engine::commands::data::{CopySummary, DataFamily, FamilySummary, M
 use firecraft_engine::commands::settings::{
     ExportOutput, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, ImportOutput,
 };
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, RetentionReport, settings};
+use firecraft_engine::{
+    CONFIRMATION_REQUIRED, Given, Invocation, RetentionReport, StatedChange, settings,
+};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::{CapabilityReport, FileFilter, FilePicker, PlatformKind};
@@ -64,6 +66,12 @@ pub struct Statement {
     pub revoke_at: Option<String>,
     /// The copy kept before a migration is deleted too (LOC-073).
     pub deletes_copy: bool,
+    /// The records that the clean-up which follows deletes, by family (LOC-044).
+    pub deletes: Vec<(&'static str, u64)>,
+    /// It is asked again, because what would be removed changed while the user was asked.
+    pub again: bool,
+    /// All of it, as the engine compares it with what it is about to remove (SEC-131).
+    stated: StatedChange,
 }
 
 impl Statement {
@@ -84,12 +92,50 @@ impl Statement {
             .and_then(|value| value.as_text())
             .map(str::to_owned);
         let deletes_copy = error.fact(wire!("deletes_premigration_copy")).is_some();
+        let deletes = error
+            .facts()
+            .iter()
+            .filter_map(|fact| {
+                let what = fact.name.as_str().strip_prefix(wire!("deletes"))?;
+                let family = what.strip_prefix('_')?;
+                match fact.value {
+                    FactValue::Unsigned(records) => Some((family, records)),
+                    _ => None,
+                }
+            })
+            .collect();
         Some(Self {
             confirm,
             sign_ins,
             revoke_at,
             deletes_copy,
+            deletes,
+            again: error.fact(wire!("outdated")).is_some(),
+            stated: StatedChange::cleared(error),
         })
+    }
+
+    /// What to send for a user who confirmed clearing what this statement says, and nothing else.
+    #[must_use]
+    pub fn given(&self) -> Given {
+        Given::of(vec![self.confirm.clone()], vec![self.stated.clone()])
+    }
+
+    /// Why the user is asked again, if they are.
+    #[must_use]
+    pub fn again_sentence(&self) -> Option<String> {
+        self.again.then(|| {
+            tr!(
+                "What this removes changed while you were asked, so nothing was removed yet. This \
+                 is what it removes now."
+            )
+        })
+    }
+
+    /// What the clean-up that follows deletes, by family, if anything (LOC-044).
+    #[must_use]
+    pub fn deletes_sentence(&self) -> Option<String> {
+        deleted_at_once(self.deletes.iter().copied())
     }
 
     /// What the statement says about Google sign-ins, if there may be one.
@@ -112,6 +158,74 @@ impl Statement {
             ),
         })
     }
+}
+
+/// What a clean-up deletes at once, by family (LOC-044): `removed` gives each family's identifier
+/// and how many records go, once or more. `None` when nothing does.
+fn deleted_at_once(removed: impl Iterator<Item = (&'static str, u64)>) -> Option<String> {
+    let mut families: Vec<(&str, u64)> = Vec::new();
+    for (family, records) in removed {
+        match families.iter_mut().find(|(known, _)| *known == family) {
+            Some((_, all)) => *all = all.saturating_add(records),
+            None => families.push((family, records)),
+        }
+    }
+    families.retain(|(_, records)| *records > 0);
+    if families.is_empty() {
+        return None;
+    }
+    let records: Vec<String> = families
+        .into_iter()
+        .map(|(family, records)| records_of(family, records))
+        .collect();
+    Some(tr!(
+        "Saved data past the new periods and limits is deleted at once: {records}. That cannot be \
+         undone.",
+        records = records.join(", ")
+    ))
+}
+
+/// How many records of `family`, in words that name it.
+fn records_of(family: &str, count: u64) -> String {
+    if family == wire!("query_history") {
+        tr!(
+            one: "{count} query in the history",
+            other: "{count} queries in the history",
+            count = count,
+        )
+    } else if family == wire!("known_names") {
+        tr!(one: "{count} known name", other: "{count} known names", count = count)
+    } else if family == wire!("activity") {
+        tr!(
+            one: "{count} entry of the activity log",
+            other: "{count} entries of the activity log",
+            count = count,
+        )
+    } else if family == wire!("undo_snapshots") {
+        tr!(one: "{count} undo snapshot", other: "{count} undo snapshots", count = count)
+    } else if family == wire!("usage_history") {
+        tr!(
+            one: "{count} entry of the usage history",
+            other: "{count} entries of the usage history",
+            count = count,
+        )
+    } else {
+        tr!(one: "{count} other record", other: "{count} other records", count = count)
+    }
+}
+
+/// What importing the settings of a file deletes at once, by family (LOC-044, SEC-065).
+#[must_use]
+pub fn import_deletes(review: &ImportOutput) -> Vec<String> {
+    let Some(report) = &review.deletes else {
+        return Vec::new();
+    };
+    let removed = report
+        .removed
+        .iter()
+        .map(|removed| (removed.family, removed.records));
+    let copy = report.copy_removed.then(copy_goes_too);
+    deleted_at_once(removed).into_iter().chain(copy).collect()
 }
 
 /// A settings file the user chose, read.

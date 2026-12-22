@@ -892,3 +892,12 @@ All notable changes to FireCraft are recorded here. The format follows
   read (`saved_credentials`, `unnamed_credentials`).
 - Below the root of its address the web app no longer reads the saved service account keys when it
   is unlocked, nor cleans them up; and erasing all data drops them from the page's memory at once.
+- Importing settings and clearing the saved settings say how much saved data the new periods and
+  limits delete at once, by kind, before you confirm; when that grew meanwhile, nothing is deleted
+  and the question is asked again.
+- A reset of settings says once how it ended, and names the settings that were not reset when only
+  a part of it could be saved. While nothing can be saved, a reset says that it holds for the
+  session, and settings that are read from the saved data cannot be changed.
+- A locked tab whose passphrase another tab set or removed says so and can try again.
+- The privacy statement says what browsing Firestore sends and brings back, that no document is
+  ever saved, and every kind of data that is. Tests hold it to the requests the app can send.

@@ -1,16 +1,18 @@
 //! What an invocation confirms: the texts of SEC-124, and the changes the user was shown when they
 //! were asked (SEC-131).
 
+use firecraft_model::Error;
 use serde_json::Value;
 
 use crate::commands::connections::edit::CheckCredentialOutput;
 use crate::connections::view::Tag;
 use crate::dispatch::Options;
+use crate::local::retention::RetentionReport;
 use crate::settings::SettingChange;
 
 /// One change that weakens a protection, as a confirmation states it (SEC-131, SEC-065): what
 /// changes, and its value before and after. Two are equal only when all three are.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StatedChange {
     what: String,
     before: Value,
@@ -83,6 +85,41 @@ impl StatedChange {
         Self {
             what: "passphrase".to_owned(),
             before: serde_json::json!({ "connections": connections, "unnamed": unnamed }),
+            after: Value::Null,
+        }
+    }
+
+    /// Clearing a kind of saved data: everything its question says it removes, as the engine's
+    /// refusal `question` gives it (SEC-124, LOC-044). The records a setting's default lets go
+    /// are among it, by family.
+    #[must_use]
+    pub fn cleared(question: &Error) -> Self {
+        // These say how to answer the question, not what it removes.
+        const ASKED: [&str; 4] = ["confirm", "confirm_with", "given", "outdated"];
+        let removed: serde_json::Map<String, Value> = question
+            .facts()
+            .iter()
+            .filter(|fact| !ASKED.contains(&fact.name.as_str()))
+            .map(|fact| (fact.name.as_str().to_owned(), fact.value.to_string().into()))
+            .collect();
+        Self {
+            what: "cleared".to_owned(),
+            before: removed.into(),
+            after: Value::Null,
+        }
+    }
+
+    /// What the retention pass that follows a change deletes, by family (LOC-044).
+    #[must_use]
+    pub(crate) fn deleted(report: &RetentionReport) -> Self {
+        let families: serde_json::Map<String, Value> = report
+            .facts()
+            .into_iter()
+            .map(|(name, records)| (name.as_str().to_owned(), records.to_string().into()))
+            .collect();
+        Self {
+            what: "deleted".to_owned(),
+            before: serde_json::json!({ "families": families, "copy": report.copy_removed }),
             after: Value::Null,
         }
     }

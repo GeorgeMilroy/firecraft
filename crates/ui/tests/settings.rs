@@ -753,7 +753,8 @@ fn settings_say_why_they_last_only_for_the_session() {
     covers!(UI: "ARC-022", "PRD-003");
     // A program without a store says so once, with the reason.
     let notice = "Changes to settings last until FireCraft closes, because this copy of FireCraft \
-                  keeps no saved data.";
+                  keeps no saved data. The settings that FireCraft reads from your saved data \
+                  cannot be changed meanwhile.";
     let harness = settings(&Rig::new(), 1280.0);
     assert!(has(&harness, Role::Status, notice));
     assert!(shows(

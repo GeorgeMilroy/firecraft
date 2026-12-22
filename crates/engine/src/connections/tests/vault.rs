@@ -393,6 +393,16 @@ fn a_tab_locked_under_a_passphrase_that_went_meanwhile_must_be_loaded_again() {
         code(second.run("connections.list", &json!({}))),
         KEYS_CHANGED.as_str()
     );
+    // Its store's state says why it is not open, so that the interface can.
+    assert!(matches!(
+        second.engine.store_state(),
+        StoreState::Failed { error } if error.code() == KEYS_CHANGED
+    ));
+    assert_eq!(second.opened(), 0);
+    // Opening it is the user's to ask for, and finds what a tab just loaded finds.
+    second.run("store.open", &json!({})).unwrap();
+    assert!(second.run("connections.list", &json!({})).is_ok());
+    assert_eq!(second.status()["state"], "no_passphrase");
     drop(second);
     assert!(browser.tab().run("connections.list", &json!({})).is_ok());
 }

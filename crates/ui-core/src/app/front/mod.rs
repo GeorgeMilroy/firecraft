@@ -827,6 +827,7 @@ impl Front {
                 self.section = section;
                 self.go(Destination::Settings, class);
                 self.persist.read_again(&self.spawner);
+                self.vault.read_again(&self.engine);
                 self.ask_info();
             }
             Action::ShowSetting(setting) => {
@@ -860,7 +861,7 @@ impl Front {
             Action::GoOnWithoutSavedData => {
                 self.vault.problem = vault::go_on_without(&self.engine, &self.spawner);
             }
-            Action::AskPassphrase(deed) => self.vault.ask(deed),
+            Action::AskPassphrase(deed) => self.vault.ask(&self.engine, deed),
             Action::LeaveFirstStart => self.leave_first_start(),
             _ => {}
         }
@@ -878,7 +879,10 @@ impl Front {
         };
         let mut preferences = *self.preferences();
         for setting in scope.map_or(&super::settings::Setting::ALL[..], Section::settings) {
-            setting.reset(&mut preferences);
+            // What the engine goes by is the saved value, which stays.
+            if super::stored::why_fixed(*setting, self.settings.state()).is_none() {
+                setting.reset(&mut preferences);
+            }
         }
         self.set_preferences(preferences);
         self.resetting.was_done();

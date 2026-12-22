@@ -15,6 +15,7 @@ mod home;
 mod overview;
 mod palette;
 mod pictures;
+mod privacy;
 mod rig;
 mod say;
 mod settings;

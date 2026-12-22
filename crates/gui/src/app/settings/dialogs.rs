@@ -8,8 +8,8 @@ use firecraft_engine::connections::view::Shown as Outside;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::confirming::{Statement as Changes, change_words};
 use firecraft_ui_core::app::data::{
-    Statement, clear_action, copy_goes_too, erase_removes, family_clears, import_leaves_out,
-    import_skips,
+    Statement, clear_action, copy_goes_too, erase_removes, family_clears, import_deletes,
+    import_leaves_out, import_skips,
 };
 use firecraft_ui_core::app::front::data::{Asking, Review};
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
@@ -83,7 +83,7 @@ impl Passphrase {
         window: &mut Window,
         cx: &mut Context<AppView>,
     ) {
-        if flow.is_working() {
+        if flow.is_working() || !flow.can_confirm(deed) {
             return;
         }
         if let Some(blank) = self.all().find(|field| field.read(cx).is_blank()).cloned() {
@@ -202,7 +202,11 @@ impl AppView {
         theme: &Theme,
     ) -> (Div, Button) {
         let statement = self.front.resetting.statement(&self.front.settings);
-        let (_, says) = reset_words(scope, statement.deletes().is_some());
+        let (_, says) = reset_words(
+            scope,
+            statement.deletes().is_some(),
+            self.front.settings.keeps(),
+        );
         (
             body.child(say(&says, Type::Small, theme.colors.text, theme))
                 .children(weakening(&statement, theme)),
@@ -268,7 +272,13 @@ impl AppView {
                         .flex_col()
                         .items_start()
                         .gap(theme.space.m)
+                        .children(statement.again_sentence().map(|again| {
+                            banner("again", Status::Warning, &again, Vec::new(), theme)
+                        }))
                         .child(text(&family_clears(family)))
+                        .children(statement.deletes_sentence().map(|deletes| {
+                            banner("deletes", Status::Warning, &deletes, Vec::new(), theme)
+                        }))
                         .children(copy.then(|| text(&copy_goes_too())))
                         .children(self.sign_ins(&statement, theme, cx))
                         .child(text(&tr!("This cannot be undone."))),
@@ -287,8 +297,9 @@ impl AppView {
     ) -> (Div, Button) {
         let confirm = danger(tr!("Erase all data")).icon(Icon::Trash);
         match Self::removal(self.front.data.erase.as_ref(), body, theme) {
+            // The field is there from the start: it has the focus.
             Err(body) => (
-                body,
+                body.child(typed.clone()),
                 confirm.disabled(tr!("Wait until it says what is removed.")),
             ),
             Ok(statement) => {
@@ -373,12 +384,14 @@ impl AppView {
                 to = to
             );
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .items_start()
                 .gap(theme.space.xs)
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -391,7 +404,7 @@ impl AppView {
                         })),
                 )
                 .children(change.weakens.then(|| {
-                    Toggle::checkbox(
+                    let apply = Toggle::checkbox(
                         id_of("weaken", key),
                         tr!("Apply this change to {setting}", setting = label.as_str()),
                         review.turned_on.contains(&key),
@@ -408,7 +421,9 @@ impl AppView {
                                 cx,
                             );
                         },
-                    ))
+                    ));
+                    // As wide as the dialog, so that a long name wraps in a narrow window.
+                    div().w_full().child(apply)
                 }))
         });
         let mut left_out = import_leaves_out(&review.output);
@@ -419,6 +434,11 @@ impl AppView {
                 review.output.skipped_sections.join(", ")
             ));
         }
+        let deletes = if review.settings {
+            import_deletes(&review.output)
+        } else {
+            Vec::new()
+        };
         div()
             .w_full()
             .flex()
@@ -426,6 +446,10 @@ impl AppView {
             .items_start()
             .gap(theme.space.s)
             .child(section)
+            .children(deletes.iter().enumerate().map(|(at, text)| {
+                let id = id_of("import-deletes", &at.to_string());
+                banner(id, Status::Warning, text, Vec::new(), theme)
+            }))
             .children(none.map(|none| say(&none, Type::Small, c.text_secondary, theme)))
             .children(changes)
             .children(
@@ -665,11 +689,26 @@ impl AppView {
         let confirm = if working {
             confirm.usable(Use::Busy)
         } else {
-            guarded(
-                confirm,
-                blank.then(|| tr!("Fill in every field first.")).as_deref(),
-            )
+            let unread = !flow.can_confirm(deed);
+            let reason = if unread {
+                Some(tr!("Wait until it says what is removed."))
+            } else {
+                blank.then(|| tr!("Fill in every field first."))
+            };
+            guarded(confirm, reason.as_deref())
         };
+        let unread = (deed == Deed::Remove)
+            .then(|| match flow.status() {
+                Some(Load::Ready(_)) => None,
+                Some(Load::Failed(report)) => {
+                    Some(failure("credentials", report, Vec::new(), theme).into_any_element())
+                }
+                _ => {
+                    let text = tr!("Reading what this would remove");
+                    Some(loading("credentials", &text, theme).into_any_element())
+                }
+            })
+            .flatten();
         let lost = (deed == Deed::Remove)
             .then(|| flow.status().and_then(Load::ready))
             .flatten()
@@ -712,6 +751,7 @@ impl AppView {
                     .as_ref()
                     .map(|problem| failure("problem", problem, Vec::new(), theme)),
             )
+            .children(unread)
             .children(lost)
             .children(fields.all().cloned())
             .when(working, |el| {

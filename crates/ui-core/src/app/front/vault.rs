@@ -132,11 +132,27 @@ impl Vault {
         self.failures = self.failures.saturating_add(1);
     }
 
+    /// Whether `deed` can be confirmed: removing it only once it was said what goes with it.
+    #[must_use]
+    pub const fn can_confirm(&self, deed: Deed) -> bool {
+        !matches!(deed, Deed::Remove) || matches!(self.status, Some(Load::Ready(_)))
+    }
+
     /// Opens the question of `deed`.
-    pub fn ask(&mut self, deed: Deed) {
+    pub fn ask(&mut self, engine: &Invoker, deed: Deed) {
+        // Removing the passphrase needs it.
+        self.read_again(engine);
         self.outcomes.clear();
         self.problem = None;
         self.asked = Some(deed);
+    }
+
+    /// Has the status read again when it could not be read.
+    pub fn read_again(&mut self, engine: &Invoker) {
+        if matches!(self.status, Some(Load::Failed(_))) {
+            self.status = Some(Load::Loading);
+            self.reading = Some(engine.call::<Status>(StatusParams {}));
+        }
     }
 
     pub fn cancel(&mut self) {

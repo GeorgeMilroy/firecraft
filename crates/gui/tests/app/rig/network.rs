@@ -46,6 +46,7 @@ struct State {
     /// The project's Firestore, and the emulator's.
     documents: [Documents; 2],
     sent: Vec<String>,
+    ever: Vec<String>,
 }
 
 /// See the module documentation. While its gate is held, every answer waits.
@@ -117,6 +118,7 @@ impl Network {
                 hub: false,
                 documents: [Documents::new(), Documents::new()],
                 sent: Vec::new(),
+                ever: Vec::new(),
             })),
             policy: EgressPolicy::with_conditional(ConditionalHosts::fillable()),
             gate: Gate::default(),
@@ -126,6 +128,11 @@ impl Network {
     /// Every request sent so far, as `host path`.
     pub fn sent(&self) -> Vec<String> {
         self.state.lock().unwrap().sent.clone()
+    }
+
+    /// Every request sent since the program began, whatever was forgotten.
+    pub fn ever_sent(&self) -> Vec<String> {
+        self.state.lock().unwrap().ever.clone()
     }
 
     pub fn forget_sent(&self) {
@@ -176,6 +183,7 @@ impl Network {
         let host = url.host_str().unwrap_or_default().to_owned();
         let path = url.path().to_owned();
         state.sent.push(format!("{host} {path}"));
+        state.ever.push(format!("{host} {path}"));
         let unreachable = || {
             Err(Error::new(
                 Category::Network,

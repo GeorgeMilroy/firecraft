@@ -16,7 +16,7 @@ use firecraft_ports::vault::{
 };
 use firecraft_testkit::covers;
 
-use super::{Inputs, argon2id, checked, derive, needs_normalizing};
+use super::{Inputs, argon2id, checked, derive, from_utf16, needs_normalizing};
 
 /// The vault's vector, beside the store's of LOC-065.
 const VECTOR: &str = include_str!("../../../store/tests/vectors/vault-v1.json");
@@ -175,6 +175,29 @@ fn only_text_beyond_ascii_is_normalized_and_a_short_passphrase_is_refused() {
     );
     assert_eq!(
         checked(&[0xff; 20]).err().map(|error| error.code()),
+        Some(DERIVATION_FAILED)
+    );
+}
+
+#[test]
+fn a_text_of_the_page_is_read_as_the_same_characters() {
+    // One to four bytes of UTF-8 a character, alone and mixed; half of a surrogate pair is refused.
+    covers!("SEC-078");
+    for text in [
+        "",
+        "plain",
+        "caf\u{e9} au lait",
+        "\u{ffff}\u{ffff}",
+        "a\u{1f525}\u{65e5}",
+    ] {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let read = from_utf16(units.into_iter()).unwrap();
+        assert_eq!(read.expose(), text.as_bytes());
+    }
+    assert_eq!(
+        from_utf16([0x61, 0xd83d].into_iter())
+            .err()
+            .map(|error| error.code()),
         Some(DERIVATION_FAILED)
     );
 }

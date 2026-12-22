@@ -42,7 +42,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::browser::BrowserRandom;
 use crate::indexeddb::{COMPLETE, COPY_KEYS, COPY_STATE, KEYS, RECORDS, engine_failed};
 use crate::kv::{Condition, HeldKeys, finished, read_transaction, thrown, value_bytes, write_when};
-use crate::passphrase::{checked, derive, needs_normalizing};
+use crate::passphrase::{checked, derive, from_utf16, needs_normalizing};
 use crate::protector::{WebKeyProtector, hash_with, seal_with};
 use crate::signer::{WebSigner, import_pkcs8};
 use crate::subtle::{
@@ -156,7 +156,7 @@ fn normalized(passphrase: SecretBytes) -> Result<SecretBytes, Error> {
     let text = std::str::from_utf8(passphrase.expose()).map_err(|_| vault::derivation_failed())?;
     let passphrase = if needs_normalizing(text) {
         let normal = JsString::from(text).normalize("NFC");
-        SecretBytes::new(String::from(normal).into_bytes())
+        from_utf16(normal.iter())?
     } else {
         passphrase
     };

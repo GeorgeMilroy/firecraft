@@ -39,6 +39,34 @@ pub fn needs_normalizing(text: &str) -> bool {
     !text.is_ascii()
 }
 
+/// The UTF-8 of a text of the page's script, given as its UTF-16 code units. It is written one
+/// character after another into a buffer that has room for the longest text of so many units and
+/// erases itself. The binding's own reading of a string writes the ASCII at its start first and
+/// makes room for the rest afterwards, which can leave that start behind in memory (SEC-078).
+///
+/// # Errors
+///
+/// `vault.passphrase.derivation_failed` for half of a surrogate pair, which no text of Rust's
+/// becomes.
+pub fn from_utf16(units: impl ExactSizeIterator<Item = u16>) -> Result<SecretBytes, Error> {
+    // A unit is at most three bytes of UTF-8; a pair of them is four.
+    let mut bytes = SecretBytes::with_capacity(units.len().saturating_mul(3));
+    for character in char::decode_utf16(units) {
+        let mut one = [0_u8; 4];
+        let written = bytes.extend_within_capacity(
+            character
+                .map_err(|_| derivation_failed())?
+                .encode_utf8(&mut one)
+                .as_bytes(),
+        );
+        one.zeroize();
+        if !written {
+            return Err(derivation_failed());
+        }
+    }
+    Ok(bytes)
+}
+
 /// Checks a passphrase already in NFC against the rule of SEC-078 and returns its UTF-8 bytes,
 /// which the derivation takes.
 ///

@@ -8,7 +8,7 @@ use firecraft_engine::commands::firestore_queries::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::query::{Answers, Query, write_query};
+use firecraft_model::firestore::query::{AggregationFunction, Answers, Query, write_query};
 use firecraft_model::firestore::{DatabaseName, Value};
 use firecraft_model::json::Style;
 use firecraft_model::typed_json::decode;
@@ -72,6 +72,11 @@ impl Totals {
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()
+    }
+
+    /// What was asked last, and what was answered to it.
+    pub(in crate::app::front::firestore) fn asked(&self) -> Option<(&Query, &Answers)> {
+        self.asked.as_deref().map(|asked| (&asked.0, &asked.1))
     }
 
     pub(in crate::app::front::firestore) fn ask(
@@ -146,11 +151,17 @@ impl Totals {
                 return;
             }
         };
+        let asked = self.asked.as_ref();
+        let up_to = |at: usize| match asked?.0.aggregations.get(at)?.function {
+            AggregationFunction::Count { up_to } => up_to,
+            _ => None,
+        };
         let results = output.results.iter();
         self.shown = Some(Calculated {
             of: self.asked.as_ref().and_then(|asked| in_short(&asked.0)),
             results: results
-                .map(|view| (label(view), value(view, this)))
+                .enumerate()
+                .map(|(at, view)| (label(view, up_to(at)), value(view, this)))
                 .collect(),
             covers: {
                 let fields = output.covers_documents_with.iter();
@@ -161,10 +172,13 @@ impl Totals {
     }
 }
 
-fn label(view: &AggregateView) -> String {
+fn label(view: &AggregateView, up_to: Option<i64>) -> String {
     let field = inert(view.field.as_deref().unwrap_or_default()).0;
     match view.function {
-        FunctionName::Count => tr!("Count"),
+        FunctionName::Count => match up_to {
+            Some(most) => tr!("Count, up to {most}", most = most.to_string()),
+            None => tr!("Count"),
+        },
         FunctionName::Sum => tr!("Sum of {field}", field = field),
         FunctionName::Avg => tr!("Average of {field}", field = field),
     }

@@ -7,7 +7,7 @@ mod inputs;
 mod totals;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Direction, GroupOperator};
+use firecraft_model::firestore::query::{Cursor, Direction, GroupOperator};
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::{At, Checked, Problem, Severity};
@@ -15,7 +15,7 @@ use firecraft_ui_core::app::front::firestore::query::form::{
     Compared, ConditionForm, Form, Group, Node, OrderForm, PartId,
 };
 use firecraft_ui_core::app::front::firestore::query::text::Unread;
-use firecraft_ui_core::app::front::firestore::query::{Mode, in_short};
+use firecraft_ui_core::app::front::firestore::query::{Mode, cursor_words, in_short};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
@@ -139,7 +139,7 @@ impl AppView {
                 .into_iter()
                 .collect()
         } else {
-            vec![
+            let mut parts = vec![
                 self.source_row(&drawn, collection, cx),
                 self.row(
                     &tr!("Where"),
@@ -150,7 +150,11 @@ impl AppView {
                 self.limits_row(&drawn),
                 self.fields_row(&drawn, cx),
                 self.totals_row(&drawn, collection, cx),
-            ]
+            ];
+            // After the orders, whose values the cursors are.
+            let cursors = self.cursors_row(&drawn, collection, cx);
+            parts.splice(3..3, cursors);
+            parts
         };
         let notes = checked.notes(edition);
         let notes = notes
@@ -879,6 +883,68 @@ impl AppView {
             )
             .children(drawn.said(At::Field(id), |_| false))
             .into_any_element()
+    }
+
+    /// The start and the end that a query brought with it (FS-207).
+    fn cursors_row(
+        &self,
+        drawn: &Drawn<'_>,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (theme, tab, form) = (drawn.theme, drawn.tab, drawn.form);
+        let c = theme.colors;
+        let one = |cursor: &Option<Cursor>, end: bool| {
+            let words = cursor_words(cursor.as_ref()?, end, collection.this());
+            let (id, remove) = if end {
+                ("remove-end", tr!("Remove the end"))
+            } else {
+                ("remove-start", tr!("Remove the start"))
+            };
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .child(say(&words, Type::Body, c.text, theme).min_w_0())
+                    .child(
+                        Button::icon_only(id, Icon::X, remove)
+                            .height(Height::Compact)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_parts(
+                                    tab,
+                                    |form| {
+                                        *(if end {
+                                            &mut form.end_at
+                                        } else {
+                                            &mut form.start_at
+                                        }) = None;
+                                        None
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+        };
+        let rows = [one(&form.start_at, false), one(&form.end_at, true)];
+        let cut = form.cursors_cut().then(|| {
+            let words = tr!("The order was changed: values of the start or the end were removed.");
+            say(&words, Type::Caption, c.text_secondary, theme)
+        });
+        if cut.is_none() && rows.iter().all(Option::is_none) {
+            return None;
+        }
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xxs)
+            .children(rows.into_iter().flatten())
+            .children(cut);
+        Some(self.row(&tr!("Range"), content, theme))
     }
 
     fn limits_row(&self, drawn: &Drawn<'_>) -> AnyElement {

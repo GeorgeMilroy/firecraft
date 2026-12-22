@@ -391,7 +391,7 @@ fn a_collection_group_is_queried_from_the_menu_and_names_whole_paths() {
     );
     assert_eq!(tabs(&mut stage).last().unwrap(), "orders");
     let paths = ids(&mut stage);
-    assert!(paths.iter().any(|it| it == "users/ada/orders/o-1") || paths[0].starts_with("orders/"));
+    assert_eq!(paths[0], "orders/0000");
 
     // Below one document, chosen in the builder.
     assert_eq!(
@@ -755,4 +755,47 @@ fn a_filter_that_nothing_passes_says_so() {
     ));
     rig.click(&mut stage, "Button", "Clear the filter");
     assert_eq!(ids(&mut stage).len(), 7);
+}
+
+#[test]
+fn a_start_and_an_end_are_shown_and_go_with_the_order_they_are_of() {
+    covers!(UI: "FS-207", "UX-046");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    stage.set_clipboard(
+        r#"{"from": [{"collectionId": "users"}], "orderBy": [{"field": {"fieldPath": "age"}}],
+        "startAt": {"values": [{"integerValue": "33"}], "before": true},
+        "endAt": {"values": [{"integerValue": "47"}], "before": true}}"#,
+    );
+    rig.click(&mut stage, "Button", "Copy or paste the query");
+    rig.click(&mut stage, "MenuItem", "Paste a query");
+    assert!(says(&mut stage, "Starts at 33") && says(&mut stage, "Ends before 47"));
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["emil", "ada", "berto"]);
+    pictures(&rig, &mut stage, "query-range", true);
+    rig.click(&mut stage, "Button", "Remove the end");
+    assert!(!says(&mut stage, "Ends before 47"));
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["emil", "ada", "berto", "fumiko", "dana"]);
+    // A change of the order takes the value away, and the view says so.
+    rig.click(&mut stage, "RadioButton", "Descending");
+    assert!(!says(&mut stage, "Starts at 33"));
+    assert!(says(
+        &mut stage,
+        "values of the start or the end were removed"
+    ));
+}
+
+#[test]
+fn a_filter_says_that_a_field_was_not_asked_for() {
+    covers!(UI: "FS-053");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add field");
+    types(&rig, &mut stage, "name");
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Query");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    condition(&rig, &mut stage, "age", "==", "x");
+    assert!(says(&mut stage, "The query did not ask for age"));
 }

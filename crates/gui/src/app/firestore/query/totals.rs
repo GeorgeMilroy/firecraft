@@ -123,6 +123,19 @@ impl AppView {
                         this.change_parts(tab, |form| form.remove_field(id), window, cx);
                     })),
             )
+            .children(aggregation.up_to.map(|most| {
+                let words = tr!("up to {most}", most = most.to_string());
+                div()
+                    .h(theme.control_compact)
+                    .flex()
+                    .items_center()
+                    .child(say(
+                        &words,
+                        Type::Caption,
+                        theme.colors.text_secondary,
+                        theme,
+                    ))
+            }))
             .children(drawn.said(At::Field(id), |_| false))
             .into_any_element()
     }
@@ -172,13 +185,13 @@ impl AppView {
             line()
                 .flex_nowrap()
                 .items_start()
-                .child(self.calculated(shown, theme))
+                .child(self.calculated(shown, collection.totals_are_of_the_rows(), theme))
                 .child(hide)
                 .into_any_element(),
         )
     }
 
-    fn calculated(&self, shown: &Calculated, theme: &Theme) -> AnyElement {
+    fn calculated(&self, shown: &Calculated, of_the_rows: bool, theme: &Theme) -> AnyElement {
         let c = theme.colors;
         let results = shown.results.iter().enumerate().map(|(at, (name, value))| {
             div()
@@ -196,6 +209,9 @@ impl AppView {
             None => tr!("Of the whole collection"),
         };
         let mut notes = vec![of];
+        if !of_the_rows {
+            notes.push(tr!("Not of the query whose documents are shown"));
+        }
         if !shown.covers.is_empty() {
             let fields = shown.covers.join(", ");
             notes.push(tr!("Only documents that hold {fields}", fields = fields));

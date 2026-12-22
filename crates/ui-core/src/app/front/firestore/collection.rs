@@ -34,6 +34,7 @@ use crate::data_views::layout::{ColumnKey, Discovery};
 use crate::data_views::rows::{DataRow, More, SortKey, sorted};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
+use crate::data_views::value::inert;
 use crate::dates::SystemTime;
 use crate::tokens::data::{
     GEOPOINT_CHARACTERS, MEASURED_CHARACTERS, NUMBER_CHARACTERS, TIMESTAMP_CHARACTERS,
@@ -342,10 +343,11 @@ impl Collection {
     /// Reads as many pages again as are there, from a new first one (FS-012). What is shown
     /// stays until they have come.
     pub(super) fn refresh(&mut self, engine: &Reader) {
-        let by = if self.read {
-            self.shown.by.clone()
-        } else {
-            self.plain()
+        let by = match &self.aim {
+            _ if self.read => self.shown.by.clone(),
+            // Nothing was read yet: what the tab was opened for is still what is wanted.
+            Aim::Anew { by, .. } => by.clone(),
+            Aim::More => self.plain(),
         };
         self.read_anew(engine, by, self.shown.pages.max(1), false);
     }
@@ -388,6 +390,24 @@ impl Collection {
     #[must_use]
     pub const fn totals(&self) -> &Totals {
         &self.totals
+    }
+
+    /// Whether the totals are of the query whose documents are shown, or of another one.
+    #[must_use]
+    pub fn totals_are_of_the_rows(&self) -> bool {
+        let Some((query, answers)) = self.totals.asked() else {
+            return true;
+        };
+        let query = Query {
+            aggregations: Vec::new(),
+            ..query.clone()
+        };
+        let plain = self.plain();
+        let shown = match (&self.shown.by, &plain) {
+            (Source::Query(shown), _) | (Source::Listing, Source::Query(shown)) => shown,
+            _ => return false,
+        };
+        shown.query == query && shown.answers == *answers
     }
 
     fn read_anew(&mut self, engine: &Reader, by: Source, pages: usize, run: bool) {
@@ -917,6 +937,30 @@ impl Collection {
         self.passes.as_ref()
     }
 
+    /// The fields that the conditions of the local filter are on and the query did not ask for,
+    /// so that no row can meet them.
+    #[must_use]
+    pub fn filter_misses(&self) -> Vec<String> {
+        let asked = self.shown.query().and_then(Query::projected_fields);
+        let Some(asked) = asked else {
+            return Vec::new();
+        };
+        let mut missed = Vec::new();
+        for condition in self.filter.conditions().form().conditions() {
+            let Ok(path) = FieldPath::parse(condition.field.trim()) else {
+                continue;
+            };
+            let there = asked
+                .iter()
+                .any(|it| path.segments().starts_with(it.segments()));
+            let name = inert(&path.format()).0;
+            if !there && !condition.is_on_id() && !missed.contains(&name) {
+                missed.push(name);
+            }
+        }
+        missed
+    }
+
     /// How many of the loaded rows are shown, while they are filtered.
     #[must_use]
     pub fn filtered(&self) -> Option<String> {
@@ -946,7 +990,7 @@ impl Collection {
         };
         self.filter.clear();
         self.reorder();
-        self.builder.put(&query);
+        self.builder.rewrite(&query);
         self.run(engine, edition);
     }
 

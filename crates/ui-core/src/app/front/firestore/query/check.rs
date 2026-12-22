@@ -224,7 +224,11 @@ impl Reads<'_> {
                 let left_empty =
                     is_unfilled(answer) || matches!(answer, Draft::String(text) if text.is_empty());
                 if !left_empty && let Some(value) = self.value(form, answer) {
-                    self.out.answers.values.insert(name.clone(), value);
+                    let before = self.out.answers.values.insert(name.clone(), value.clone());
+                    if before.is_some_and(|before| before != value) {
+                        let message = tr!("Another condition gives this value another answer.");
+                        self.add(At::Value(form.id), Severity::Wrong, message);
+                    }
                 }
                 Operand::Parameter(name.clone())
             }
@@ -277,11 +281,12 @@ impl Reads<'_> {
     fn name(&mut self, at: At, draft: &Draft) -> Option<Value> {
         let group = self.target.as_ref().is_some_and(|it| it.all_descendants);
         let text = match draft {
-            Draft::String(text) => text.trim(),
+            // A space at its start or end is a part of an ID.
+            Draft::String(text) => text.as_str(),
             Draft::Reference { .. } => return draft.value(self.this, self.edition).ok(),
             _ => "",
         };
-        if text.is_empty() {
+        if text.trim().is_empty() {
             let message = if group {
                 tr!("Enter the path of a document, such as users/ada.")
             } else {
@@ -298,6 +303,9 @@ impl Reads<'_> {
                 tr!("This cannot be the ID of a document in this collection.")
             };
             self.add(at, Severity::Wrong, message);
+        } else if text.trim() != text {
+            let message = tr!("There is a space at the start or the end.");
+            self.add(at, Severity::Warning, message);
         }
         value
     }
@@ -410,8 +418,8 @@ pub fn check(
         conditions: Vec::new(),
     };
     reads.target = if form.all_named {
-        let parent = form.parent.trim();
-        let segments: Option<Vec<ParentSegment>> = if parent.is_empty() {
+        let parent = form.parent.as_str();
+        let segments: Option<Vec<ParentSegment>> = if parent.trim().is_empty() {
             Some(Vec::new())
         } else {
             parent.split('/').map(ParentSegment::parse).collect()
@@ -420,6 +428,10 @@ pub fn check(
     } else {
         collection_at(spot)
     };
+    if form.all_named && !form.parent.trim().is_empty() && form.parent.trim() != form.parent {
+        let message = tr!("There is a space at the start or the end.");
+        reads.add(At::Source, Severity::Warning, message);
+    }
     if reads.target.is_none() {
         let message = tr!("Enter the path of a document, such as users/ada, or nothing.");
         reads.add(At::Source, Severity::Wrong, message);
@@ -468,7 +480,7 @@ pub fn check(
         offset: offset.and_then(Result::ok),
         limit: limit.and_then(Result::ok),
         projection: (!fields.is_empty()).then_some(fields),
-        parameters: form.parameters.clone(),
+        parameters: form.used_parameters(),
         aggregations,
         ..Query::new(target)
     });

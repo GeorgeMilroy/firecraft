@@ -412,9 +412,8 @@ mod written {
         rig.read(Reading::Open(rig.root().at("orders/o01")));
         rig.read(Reading::Back(tab));
         rig.settle();
-        if let Some(collection) = rig.front.firestore.collection(tab) {
-            assert!(!collection.is_run());
-        }
+        // The tab was left, and its query with it.
+        assert!(rig.front.firestore.collection(tab).is_none());
     }
 
     #[test]
@@ -597,24 +596,133 @@ mod written {
         assert_eq!(rig.ids(tab).len(), 10);
     }
 
+    /// The query JSON of `collection` with one condition for each of `asked`, on the value `s`.
+    fn asking(parent: &str, collection: &str, asked: &[&str], when_empty: &str) -> String {
+        let conditions = asked.iter().map(|field| {
+            json!({"fieldFilter": {"field": {"fieldPath": field}, "op": "EQUAL",
+            "value": {"$parameter": "s"}}})
+        });
+        let conditions: Vec<_> = conditions.collect();
+        let mut query = json!({"from": [{"collectionId": collection}], "limit": 5});
+        if !conditions.is_empty() {
+            query["where"] = json!({"compositeFilter": {"op": "AND", "filters": conditions}});
+        }
+        let parameters = if asked.is_empty() {
+            json!([])
+        } else {
+            json!([{"name": "s", "type": "stringValue", "whenEmpty": when_empty}])
+        };
+        json!({"firecraft": "query", "formatVersion": 1, "parent": parent,
+        "parameters": parameters, "structuredQuery": query})
+        .to_string()
+    }
+
     #[test]
-    fn a_cursor_keeps_the_values_of_the_orders_before_a_change() {
-        covers!("FS-050");
+    fn a_path_that_is_asked_for_never_becomes_the_collection_of_the_tab() {
+        covers!("FS-050", "FS-210");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.forget();
+        let builder = &mut rig.collection(tab).builder;
+        builder.paste(&asking("users/{uid}", "invoices", &[], ""));
+        assert_eq!(builder.mode(), Mode::Json);
+        assert!(builder.text().contains("invoices") && builder.text().contains("users/{uid}"));
+        let said = checked(builder).refusal().unwrap().message.clone();
+        assert!(said.contains("a part of its path"), "{said}");
+        assert!(builder.held_in(Edition::Standard).is_some());
+        builder.set_mode(Mode::Parts, Edition::Standard);
+        assert_eq!(builder.mode(), Mode::Json);
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn an_answer_stays_when_the_query_is_shown_as_json_or_filtered_on_the_server() {
+        covers!("FS-057", "FS-053");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        for when_empty in ["dropCondition", "error"] {
+            let text_of = asking("", "orders", &["status"], when_empty);
+            let builder = &mut rig.collection(tab).builder;
+            builder.paste(&text_of);
+            builder.change(|form| form.limit.clear());
+            let id = builder.form().conditions()[0].id;
+            builder.change(|form| form.set_draft(id, text("open")));
+            builder.set_mode(Mode::Json, Edition::Standard);
+            builder.set_mode(Mode::Parts, Edition::Standard);
+            rig.read(Reading::Run(tab));
+            assert_eq!(rig.ids(tab).len(), 10, "{when_empty}");
+            rig.filter(tab, |filter| {
+                filter.conditions_mut().change(|form| {
+                    let root = form.root().id;
+                    let above = Operator::Compares(FieldOperator::GreaterThan);
+                    condition(form, root, "total", above, whole(100));
+                });
+            });
+            rig.read(Reading::RunFilter(tab));
+            assert_eq!(rig.ids(tab), ["o11", "o13", "o15", "o17", "o19"]);
+            // Another query that is pasted asks anew.
+            rig.collection(tab).builder.paste(&text_of);
+            let form = rig.collection(tab).builder.form();
+            assert!(
+                matches!(form.conditions()[0].compared.draft(), Draft::String(it) if it.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_asked_for_twice_is_one_and_goes_with_its_last_condition() {
+        covers!("FS-057");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        let builder = &mut rig.collection(tab).builder;
+        builder.paste(&asking("", "orders", &["status", "other"], "error"));
+        let ids: Vec<PartId> = builder.form().conditions().iter().map(|it| it.id).collect();
+        builder.change(|form| form.set_draft(ids[0], text("one")));
+        builder.change(|form| form.set_draft(ids[1], text("two")));
+        for condition in builder.form().conditions() {
+            assert!(matches!(condition.compared.draft(), Draft::String(it) if it == "two"));
+        }
+        // A declaration that nothing uses would be refused by the engine.
+        builder.change(|form| form.remove(ids[0]));
+        assert_eq!(query(builder).parameters.len(), 1);
+        builder.change(|form| form.remove(ids[1]));
+        assert!(query(builder).parameters.is_empty());
+        rig.read(Reading::Run(tab));
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (5, None));
+    }
+
+    #[test]
+    fn a_space_in_an_id_is_a_part_of_it() {
+        covers!("FS-305");
         let mut builder = builder();
-        let value = |number: &str| json!({"integerValue": number});
-        let order = |field: &str| json!({"field": {"fieldPath": field}});
-        builder.paste(
-            &json!({"from": [{"collectionId": "orders"}], "orderBy": [order("a"), order("b")],
-            "startAt": {"values": [value("1"), value("2")], "before": true}})
-            .to_string(),
+        let id = builder.change(|form| {
+            let root = form.root().id;
+            condition(form, root, "__name__", EQUAL, text(" o1 "))
+        });
+        assert!(
+            json_of(&query(&builder))
+                .to_string()
+                .contains("/orders/ o1 \"")
         );
-        let second = builder.form().orders[1].field.id;
-        let kept = |builder: &Builder| builder.form().start_at.as_ref().map(|it| it.values.len());
-        assert_eq!(kept(&builder), Some(2));
-        builder.change(|form| form.set_direction(second, Direction::Descending));
-        assert_eq!(kept(&builder), Some(1));
-        builder.change(|form| form.shift_order(second, true));
-        assert_eq!(kept(&builder), None);
+        let checked = checked(&builder);
+        let noted = checked.at(At::Value(id)).next().unwrap();
+        assert_eq!(noted.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn a_first_read_that_was_refused_is_repeated_as_it_was_asked_for() {
+        covers!("FS-303");
+        let mut rig = Rig::with_orders();
+        rig.put("users/ada/orders/x1", json!({}));
+        rig.mood(Mood::Invalid);
+        rig.read(Reading::OpenGroup(rig.root().at("users/ada/orders")));
+        let group = rig.front.firestore_tab().unwrap().0;
+        assert_eq!(rig.why(group), Some(Why::Refused));
+        rig.mood(Mood::Answers);
+        rig.read(Reading::Refresh(group));
+        assert_eq!(rig.ids(group).len(), 21);
+        assert!(rig.collection(group).is_group());
     }
 
     #[test]
@@ -673,8 +781,31 @@ mod written {
         // The documents are still read when the query calculates something too.
         rig.read(Reading::Run(tab));
         assert_eq!((rig.ids(tab).len(), rig.why(tab)), (10, None));
+        // They are of the query they were calculated of, and of no other that is run.
+        assert!(rig.collection(tab).totals_are_of_the_rows());
+        rig.collection(tab).builder.clear();
+        rig.only(tab, "total", EQUAL, whole(10));
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.ids(tab), ["o01"]);
+        assert!(!rig.collection(tab).totals_are_of_the_rows());
         rig.read(Reading::HideTotals(tab));
         assert!(rig.collection(tab).totals().shown().is_none());
+        // A count may stop before the end, and says so.
+        let up_to = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "orders"}]},
+        "aggregations": [{"count": {"upTo": "3"}}]});
+        rig.collection(tab).builder.paste(&up_to.to_string());
+        assert!(rig.collection(tab).builder.refused().is_empty());
+        assert_eq!(query(&rig.collection(tab).builder).aggregations.len(), 1);
+        rig.read(Reading::Calculate(tab));
+        let why = rig
+            .collection(tab)
+            .totals()
+            .halted()
+            .map(|it| it.report.message.clone());
+        assert_eq!(why, None);
+        let shown = rig.collection(tab).totals().shown().cloned().unwrap();
+        assert_eq!(shown.results[0].0, "Count, up to 3");
     }
 
     #[test]
@@ -847,6 +978,34 @@ mod written {
             filter.set_text("paid");
         });
         assert!(refused(&mut rig).unwrap().contains("cannot search"));
+    }
+
+    #[test]
+    fn a_filter_says_which_fields_were_not_asked_for() {
+        covers!("FS-053", "PRD-014");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.change(tab, |form| {
+            let id = form.add_field();
+            form.set_text(id, "to");
+        });
+        rig.read(Reading::Run(tab));
+        rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                condition(form, root, "to.city", EQUAL, text("Oslo"));
+                condition(form, root, "__name__", EQUAL, text("o01"));
+            });
+        });
+        assert!(rig.collection(tab).filter_misses().is_empty());
+        assert_eq!(rig.shown(tab), ["o01"]);
+        rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                condition(form, root, "status", EQUAL, text("paid"));
+            });
+        });
+        assert_eq!(rig.collection(tab).filter_misses(), ["status"]);
     }
 
     #[test]

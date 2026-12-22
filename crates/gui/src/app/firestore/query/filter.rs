@@ -150,6 +150,14 @@ impl AppView {
         } else {
             tr!("Loaded rows only. Nothing is sent, and the server's result may differ.")
         };
+        let missed = collection.filter_misses();
+        let missed = (!missed.is_empty()).then(|| {
+            let words = tr!(
+                "The query did not ask for {fields}, so no loaded row can match.",
+                fields = missed.join(", ")
+            );
+            say(&words, Type::Caption, c.warning, theme)
+        });
         let search = inputs.text(Text::Search).map(|field| {
             div()
                 .flex_1()
@@ -196,7 +204,8 @@ impl AppView {
                         .flex_none()
                         .px(theme.space.m)
                         .pb(theme.space.xs)
-                        .child(about),
+                        .child(about)
+                        .children(missed),
                 )
                 .child(
                     ScrollArea::new(

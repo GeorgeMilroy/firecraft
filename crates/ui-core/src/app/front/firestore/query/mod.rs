@@ -16,7 +16,9 @@ use std::rc::Rc;
 
 use firecraft_engine::commands::firestore_queries::AnswersParams;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Answers, Query, query_violations, write_query};
+use firecraft_model::firestore::query::{
+    Answers, Cursor, Operand, Query, query_violations, write_query,
+};
 use firecraft_model::firestore::{DatabaseName, Edition, rest};
 use firecraft_model::json::{self, Style};
 
@@ -25,7 +27,8 @@ use self::form::Form;
 use self::text::{Unread, read_text};
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::json::inert_json;
-use crate::data_views::value::inert;
+use crate::data_views::settings::DisplaySettings;
+use crate::data_views::value::{ShowContext, display_text, inert};
 use crate::wire;
 
 /// How the query is written.
@@ -166,16 +169,24 @@ impl Builder {
     }
 
     /// Puts `query` here in place of what is written: as JSON when it reads another place than
-    /// the parts can name.
+    /// the parts can name. What was answered to the one before is no answer to it.
     pub fn put(&mut self, query: &Query) {
-        if elsewhere(query, &self.spot).is_some() {
+        self.form = Form::after(self.form.last());
+        self.rewrite(query);
+    }
+
+    /// Writes the query that is here as `query`, with what was answered to it.
+    pub(super) fn rewrite(&mut self, query: &Query) {
+        if elsewhere(query, &self.spot).is_some() || asks_for_its_path(query) {
             self.mode = Mode::Json;
             self.text = inert_json(&write_query(query, Style::Indented));
         } else {
             if self.mode == Mode::Json {
                 self.text = inert_json(&write_query(query, Style::Indented));
             }
-            self.form = Form::of(query, &self.this, self.form.last());
+            let mut form = Form::of(query, &self.this, self.form.last());
+            form.answer_as(&self.form);
+            self.form = form;
         }
         self.replaced = self.replaced.wrapping_add(1);
         self.changed();
@@ -200,7 +211,7 @@ impl Builder {
             return;
         };
         self.mode = mode;
-        self.put(&query);
+        self.rewrite(&query);
     }
 
     /// Why the query cannot be shown in the other mode now.
@@ -213,6 +224,9 @@ impl Builder {
                 Mode::Json => tr!("Mend the JSON first."),
             });
         }
+        if self.mode == Mode::Json && checked.query.as_ref().is_some_and(asks_for_its_path) {
+            return Some(path_asked());
+        }
         (self.mode == Mode::Json && checked.elsewhere.is_some())
             .then(|| tr!("The query reads another place than this tab. Open it there first."))
     }
@@ -220,7 +234,8 @@ impl Builder {
     /// Why `query` cannot be sent to a database of `edition` from here.
     pub(super) fn refuses(&self, query: &Query, edition: Edition) -> Option<String> {
         let mut other = Self::new(self.spot.clone(), self.this.clone());
-        other.put(query);
+        other.form = self.form.clone();
+        other.rewrite(query);
         let checked = other.checked(edition);
         checked.refusal().map(|problem| problem.message.clone())
     }
@@ -292,7 +307,9 @@ impl Builder {
             );
             add(Severity::Wrong, message);
         }
-        if query.needs_answers() {
+        if asks_for_its_path(&query) {
+            add(Severity::Wrong, path_asked());
+        } else if query.needs_answers() {
             let message = tr!("The query asks for values. Give them in the builder.");
             add(Severity::Missing, message);
         }
@@ -313,6 +330,16 @@ impl Builder {
     }
 }
 
+/// Whether `query` reads one collection whose path has a part that is asked for when it runs. The
+/// parts of the builder name the tab's own collection, so they cannot stand for it.
+fn asks_for_its_path(query: &Query) -> bool {
+    !query.target.all_descendants && !query.target.wildcards().is_empty()
+}
+
+fn path_asked() -> String {
+    tr!("The query asks for a part of its path, which cannot be answered here yet.")
+}
+
 /// `answers` as the engine takes them.
 pub(super) fn given(answers: &Answers) -> AnswersParams {
     let values: BTreeMap<_, _> = answers
@@ -326,6 +353,28 @@ pub(super) fn given(answers: &Answers) -> AnswersParams {
     AnswersParams {
         values,
         wildcards: answers.wildcards.clone(),
+    }
+}
+
+/// Where `cursor` lets the documents start or, for the `end`, stop, in words (FS-207).
+#[must_use]
+pub fn cursor_words(cursor: &Cursor, end: bool, this: &DatabaseName) -> String {
+    let settings = DisplaySettings::default();
+    let context = ShowContext {
+        settings: &settings,
+        this,
+        system: None,
+    };
+    let values = cursor.values.iter().map(|operand| match operand {
+        Operand::Value(value) => display_text(Some(value), &context),
+        Operand::Parameter(name) => format!("${}", inert(name).0),
+    });
+    let values = values.collect::<Vec<_>>().join(", ");
+    match (end, cursor.before) {
+        (false, true) => tr!("Starts at {values}", values = values),
+        (false, false) => tr!("Starts after {values}", values = values),
+        (true, true) => tr!("Ends before {values}", values = values),
+        (true, false) => tr!("Ends at {values}", values = values),
     }
 }
 

@@ -140,7 +140,6 @@ pub struct OrderForm {
     pub direction: Direction,
 }
 
-/// Whether `text` names the document's ID.
 /// What is calculated of the documents (FS-047).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
@@ -173,6 +172,7 @@ pub struct AggregationForm {
     pub up_to: Option<i64>,
 }
 
+/// Whether `text` names the document's ID.
 #[must_use]
 pub fn is_name(text: &str) -> bool {
     FieldPath::parse(text.trim()).is_ok_and(|path| is_document_name(&path))
@@ -194,6 +194,8 @@ pub struct Form {
     /// The cursors of a query that was pasted or opened: shown, and only removed here.
     pub start_at: Option<Cursor>,
     pub end_at: Option<Cursor>,
+    /// A change of the orders took values of a cursor away (FS-207).
+    cursors_cut: bool,
     pub aggregations: Vec<AggregationForm>,
     pub(super) parameters: Vec<Parameter>,
     last: PartId,
@@ -237,6 +239,25 @@ fn condition_mut(group: &mut Group, id: PartId) -> Option<&mut ConditionForm> {
     })
 }
 
+/// Answers the value that is asked for as `name` with `given`, in every condition.
+fn answer(group: &mut Group, name: &str, given: &Draft) {
+    for node in &mut group.nodes {
+        match node {
+            Node::Group(inner) => answer(inner, name, given),
+            Node::Condition(condition) => {
+                if let Compared::Asked {
+                    name: asked,
+                    answer,
+                } = &mut condition.compared
+                    && asked == name
+                {
+                    given.clone_into(answer);
+                }
+            }
+        }
+    }
+}
+
 fn collect<'a>(group: &'a Group, out: &mut Vec<&'a ConditionForm>) {
     for node in &group.nodes {
         match node {
@@ -278,6 +299,7 @@ impl Form {
             fields: Vec::new(),
             start_at: None,
             end_at: None,
+            cursors_cut: false,
             aggregations: Vec::new(),
             parameters: Vec::new(),
             last: id,
@@ -436,6 +458,30 @@ impl Form {
             && self.start_at.is_none()
             && self.end_at.is_none()
             && self.aggregations.is_empty()
+    }
+
+    #[must_use]
+    pub const fn cursors_cut(&self) -> bool {
+        self.cursors_cut
+    }
+
+    /// The declarations of the values that are asked for: those whose condition is gone are
+    /// not among them, since a query that declares more than it uses is refused (FS-057).
+    pub(super) fn used_parameters(&self) -> Vec<Parameter> {
+        let conditions = self.conditions();
+        let cursors = [&self.start_at, &self.end_at];
+        let cursors = cursors.into_iter().flatten().flat_map(|it| &it.values);
+        let cursors: Vec<&Operand> = cursors.collect();
+        let used = |name: &str| {
+            conditions.iter().any(|it| {
+                it.operator.takes_value()
+                    && matches!(&it.compared, Compared::Asked { name: asked, .. } if asked == name)
+            }) || cursors
+                .iter()
+                .any(|it| matches!(it, Operand::Parameter(asked) if asked == name))
+        };
+        let all = self.parameters.iter().filter(|it| used(&it.name));
+        all.cloned().collect()
     }
 
     /// Whether an empty answer to the parameter `name` leaves its condition out (FS-208).
@@ -630,10 +676,38 @@ impl Form {
         }
     }
 
+    /// Sets the value of the condition `id`. One that is asked for is one value, wherever it is
+    /// used.
     pub fn set_draft(&mut self, id: PartId, given: Draft) {
-        if let Some(condition) = condition_mut(&mut self.root, id) {
-            match &mut condition.compared {
-                Compared::Value(draft) | Compared::Asked { answer: draft, .. } => *draft = given,
+        let Some(condition) = condition_mut(&mut self.root, id) else {
+            return;
+        };
+        match &mut condition.compared {
+            Compared::Value(draft) => *draft = given,
+            Compared::Asked { name, .. } => {
+                let name = name.clone();
+                answer(&mut self.root, &name, &given);
+            }
+        }
+    }
+
+    /// Takes over what was answered in `before` to the values that are asked for here too.
+    pub(super) fn answer_as(&mut self, before: &Self) {
+        for condition in before.conditions() {
+            if let Compared::Asked {
+                name,
+                answer: given,
+            } = &condition.compared
+            {
+                let declared = |form: &Self| {
+                    form.parameters
+                        .iter()
+                        .find(|it| it.name == *name)
+                        .map(|it| it.kind)
+                };
+                if declared(self) == declared(before) {
+                    answer(&mut self.root, name, given);
+                }
             }
         }
     }
@@ -752,6 +826,7 @@ impl Form {
     fn cut_cursors(&mut self, at: usize) {
         for cursor in [&mut self.start_at, &mut self.end_at] {
             if let Some(held) = cursor {
+                self.cursors_cut |= held.values.len() > at;
                 held.values.truncate(at);
                 if held.values.is_empty() {
                     *cursor = None;

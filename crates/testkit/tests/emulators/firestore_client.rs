@@ -20,7 +20,8 @@ use std::time::Duration;
 use firecraft_clients::firestore::address::request_line_len;
 use firecraft_clients::firestore::{
     CommitOutcome, Destination, Entry, FirestoreDatabase, Precondition, Write, batch_get, commit,
-    list_collection_ids, list_collection_ids_request, list_databases, list_with_missing,
+    list_collection_ids, list_collection_ids_request, list_databases, list_documents,
+    list_with_missing,
 };
 use firecraft_clients::{
     EmulatorAddress, EmulatorHost, EmulatorService, ProjectId, RefusalKind, Retrier, RetryAttempts,
@@ -430,6 +431,39 @@ async fn documents_with_missing(emulator: &Emulator) {
             .all(|entry| matches!(entry, Entry::Found(_)))
     );
     assert_eq!((reads, estimated), (5, 1));
+    // Without `showMissing`, the same collection lists its documents alone, each one read.
+    let mut found = Vec::new();
+    let mut page = None;
+    let mut pages = 0;
+    let mut reads = 0;
+    loop {
+        let answer = list_documents(
+            &emulator.retrier(),
+            &database,
+            &collection("shown"),
+            page_size(2),
+            page.as_ref(),
+        )
+        .await
+        .unwrap();
+        pages += 1;
+        reads += answer.counts.reads;
+        assert_eq!(answer.counts.estimated_reads, 0);
+        found.extend(answer.entries);
+        match answer.next {
+            Some(next) => page = Some(next),
+            None => break,
+        }
+        assert!(pages < 10, "the pages do not end");
+    }
+    assert!(pages >= 3, "{pages} pages");
+    let paths: Vec<String> = found.iter().map(|entry| entry.path().format()).collect();
+    assert_eq!(
+        paths,
+        ["shown/d0", "shown/d1", "shown/d2", "shown/d3", "shown/d4"]
+    );
+    assert!(found.iter().all(|entry| matches!(entry, Entry::Found(_))));
+    assert_eq!(reads, 5);
 }
 
 /// The refusals of a commit the emulator gives (KC-541): nothing is applied.
@@ -650,7 +684,7 @@ impl OtherClient {
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
 async fn a_commit_whose_answer_is_lost_is_retried_only_when_its_writes_allow_it() {
-    firecraft_testkit::covers!(C: "ARC-053", "FS-088", "FS-080");
+    firecraft_testkit::covers!(C: "ARC-053");
     let suite = EmulatorSuite::start().unwrap();
     let emulator = Emulator::new(&suite);
     let database = emulator.database("(default)");

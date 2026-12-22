@@ -420,7 +420,10 @@ pub fn query_json(query: &Query) -> json::Value {
                             ("name", string(&parameter.name)),
                             (
                                 "type",
-                                string(kind_rest_name(parameter.kind).unwrap_or("mapValue")),
+                                // A vector parameter is refused before a query is saved
+                                // (FS-303); one written anyway is never passed off as a map,
+                                // and its reader refuses it as a parameter of no known type.
+                                string(kind_rest_name(parameter.kind).unwrap_or("vectorValue")),
                             ),
                             ("whenEmpty", string(parameter.when_empty.json_name())),
                         ])
@@ -1128,15 +1131,21 @@ pub fn read_query(input: &[u8]) -> Result<Query, QueryTextError> {
     read_query_value(&json)
 }
 
-/// Whether `text` is the address of a Firebase or Google Cloud console page.
+/// Whether `text` is the address of a Firebase or Google Cloud console page, written with its
+/// scheme or without it, as a browser's address bar often copies it (FS-210).
 fn is_console_address(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
-    ["https://", "http://"].iter().any(|scheme| {
-        lower.strip_prefix(scheme).is_some_and(|rest| {
-            rest.starts_with("console.firebase.google.com")
-                || rest.starts_with("console.cloud.google.com")
+    let rest = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))
+        .unwrap_or(lower.as_str());
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    ["console.firebase.google.com", "console.cloud.google.com"]
+        .iter()
+        .any(|host| {
+            rest.strip_prefix(host)
+                .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#', ':']))
         })
-    })
 }
 
 /// Reads a query the user pasted (FS-210, UX-343): FireCraft's query JSON, a REST

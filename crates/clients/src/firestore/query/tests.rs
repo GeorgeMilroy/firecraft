@@ -9,8 +9,10 @@
 )]
 
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 use firecraft_model::Category;
+use firecraft_model::MonotonicTime;
 use firecraft_model::firestore::query::wire::{RunAggregationQueryRequest, RunQueryRequest};
 use firecraft_model::firestore::query::{
     Aggregation, AggregationFunction, Condition, Cursor, Direction, FieldOperator, Filter,
@@ -20,12 +22,19 @@ use firecraft_model::firestore::query::{
 use firecraft_model::firestore::{
     DatabaseName, Document, DocumentPath, FieldPath, Reference, Timestamp, Value,
 };
+use firecraft_ports::Clock;
+use firecraft_ports::fakes::{FakeClock, FakeRandom};
 use firecraft_testkit::covers;
 
 use super::super::support::{Rig, emulator, google, name};
-use super::{AggregateValue, PARENT_INVALID, run_aggregation, run_query, run_query_request};
-use crate::firestore::{FirestoreDatabase, FirestoreError, PlaceStep};
+use super::{
+    AGGREGATION_ANSWER_LIMIT, AggregateValue, PARENT_INVALID, run_aggregation,
+    run_aggregation_request, run_query, run_query_request, run_query_within,
+};
+use crate::firestore::{DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, PlaceStep};
 use crate::refusal::RefusalKind;
+use crate::retry::RetryWait;
+use crate::retry::support::{Piece, Scripted, Step, retrier, run_advancing};
 
 pub(crate) fn this() -> DatabaseName {
     DatabaseName::new("demo-project", "(default)").unwrap()
@@ -163,11 +172,11 @@ fn each_document_is_handed_on_in_the_order_of_the_stream_and_the_page_is_counted
     covers!("FS-140", "FS-009");
     let rig = Rig::new();
     let query = Query::new(Target::collection("c").unwrap());
-    let request = page_of(&query, 2, None);
-    rig.answer(
-        200,
-        &stream(&[document_message("c/d0", T1), document_message("c/d1", T2)]),
-    );
+    let request = page_of(&query, 10, None);
+    let full: Vec<String> = (0..10)
+        .map(|n| document_message(&format!("c/d{n}"), if n == 9 { T2 } else { T1 }))
+        .collect();
+    rig.answer(200, &stream(&full));
     let mut seen = Vec::new();
     let page = rig
         .drive(run_query(
@@ -181,15 +190,15 @@ fn each_document_is_handed_on_in_the_order_of_the_stream_and_the_page_is_counted
             },
         ))
         .unwrap();
-    assert_eq!(seen, ["c/d0", "c/d1"]);
-    assert_eq!(page.received, 2);
+    assert_eq!(seen, (0..10).map(|n| format!("c/d{n}")).collect::<Vec<_>>());
+    assert_eq!(page.received, 10);
     // The read time of the page is its last message's (KC-584).
     assert_eq!(page.read_time, Some(Timestamp::parse_rfc3339(T2).unwrap()));
-    assert_eq!(page.last.as_ref().unwrap().path.format(), "c/d1");
+    assert_eq!(page.last.as_ref().unwrap().path.format(), "c/d9");
     // A full page: more may exist.
     assert!(page.more_may_follow);
     assert!(!page.stopped);
-    assert_eq!(page.counts.reads, 2);
+    assert_eq!(page.counts.reads, 10);
     // An order on the document name alone is one range field: the count is exact (KC-500).
     assert!(!page.reads_at_least);
 
@@ -274,10 +283,10 @@ fn an_error_that_ends_the_stream_keeps_what_arrived_and_reports_it_with_the_coun
     assert_eq!(failure.page.received, 2);
     assert_eq!(failure.page.counts.reads, 2);
     assert_eq!(failure.page.last.as_ref().unwrap().path.format(), "c/d1");
-    let FirestoreError::StreamEnded(refusal) = &failure.error else {
+    let FirestoreError::StreamEnded(ended) = &failure.error else {
         panic!("{:?}", failure.error);
     };
-    assert_eq!(refusal.kind(), RefusalKind::ServerFailed);
+    assert_eq!(ended.refusal.kind(), RefusalKind::ServerFailed);
     assert_eq!(failure.error.error().code().as_str(), "google.unavailable");
     // A refusal of the whole query is read by the crate's reader, its message kept apart
     // (FS-051).
@@ -398,13 +407,6 @@ fn a_message_the_api_does_not_document_is_refused_with_its_entry_and_never_its_t
     let query = Query::new(Target::collection("c").unwrap());
     let request = page_of(&query, 10, None);
     for (answer, rule) in [
-        (
-            stream(&[
-                document_message("c/d0", T1),
-                r#"{"secret-member":1}"#.to_owned(),
-            ]),
-            "member_unknown",
-        ),
         (
             stream(&[r#"{"skippedResults":"secret"}"#.to_owned()]),
             "skipped_results_invalid",
@@ -643,4 +645,345 @@ fn every_filter_form_is_written_as_the_rest_tree_says() {
         text.contains(r#""endAt":{"values":[{"integerValue":"9"}],"before":true}"#),
         "{text}"
     );
+}
+
+// ----- the read time, unknown members, an error inside the answer -------------------------------
+
+#[test]
+fn the_read_time_is_written_in_the_body_and_never_in_the_address() {
+    covers!("FS-011", "FS-306");
+    let time = Timestamp::parse_rfc3339(T1).unwrap();
+    let mut query = Query::new(Target::collection("c").unwrap());
+    let page = run_query_request(&google(), &page_of(&query, 10, None), Some(time)).unwrap();
+    query.aggregations = vec![aggregate(
+        Some("n"),
+        AggregationFunction::Count { up_to: None },
+    )];
+    let aggregation =
+        run_aggregation_request(&emulator(), &aggregation_of(&query), Some(time)).unwrap();
+    for built in [page, aggregation] {
+        assert_eq!(built.url().query(), None);
+        assert!(!built.url().as_str().contains("2026"));
+        assert!(
+            body(&built).ends_with(r#","readTime":"2026-12-19T10:00:01.000000Z"}"#),
+            "{}",
+            body(&built)
+        );
+    }
+}
+
+#[test]
+fn a_member_the_api_may_add_later_is_passed_over_and_a_value_stays_strict() {
+    covers!("SEC-061");
+    let rig = Rig::new();
+    let query = Query::new(Target::collection("c").unwrap());
+    let request = page_of(&query, 10, None);
+    rig.answer(
+        200,
+        &stream(&[
+            format!(
+                r#"{{"document":{{"name":"{}","fields":{{"a":{{"integerValue":"1"}}}},"later":{{"x":[1]}}}},"readTime":"{T1}","explainMetrics":{{}},"later":true}}"#,
+                name("c/d0")
+            ),
+            r#"{"later":"only"}"#.to_owned(),
+        ]),
+    );
+    let page = rig
+        .drive(run_query(&rig.retrier(), &google(), &request, None, |_| {
+            ControlFlow::Continue(())
+        }))
+        .unwrap();
+    assert_eq!(page.received, 1);
+    // A value with an unknown member is refused with its place.
+    rig.answer(
+        200,
+        &stream(&[format!(
+            r#"{{"document":{{"name":"{}","fields":{{"a":{{"integerValue":"1","later":1}}}}}}}}"#,
+            name("c/d0")
+        )]),
+    );
+    let failure = rig
+        .drive(run_query(&rig.retrier(), &google(), &request, None, |_| {
+            ControlFlow::Continue(())
+        }))
+        .unwrap_err();
+    let FirestoreError::Unreadable(unreadable) = &failure.error else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(
+        unreadable.place(),
+        [PlaceStep::Entry(0), PlaceStep::Field("a".to_owned())]
+    );
+    // An aggregation's message and result pass over what they do not know.
+    let mut query = Query::new(Target::collection("c").unwrap());
+    query.aggregations = vec![aggregate(
+        Some("n"),
+        AggregationFunction::Count { up_to: None },
+    )];
+    rig.answer(
+        200,
+        &format!(
+            r#"[{{"result":{{"aggregateFields":{{"n":{{"integerValue":"3"}}}},"later":1}},"readTime":"{T1}","later":[]}}]"#
+        ),
+    );
+    let aggregated = rig
+        .drive(run_aggregation(
+            &rig.retrier(),
+            &google(),
+            &aggregation_of(&query),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(aggregated.results[0].value, AggregateValue::Integer(3));
+}
+
+#[test]
+fn an_error_inside_an_aggregation_answer_is_read_by_its_status() {
+    covers!("ARC-051");
+    let rig = Rig::new();
+    let mut query = Query::new(Target::collection("c").unwrap());
+    query.aggregations = vec![aggregate(
+        Some("n"),
+        AggregationFunction::Count { up_to: None },
+    )];
+    rig.answer(
+        200,
+        r#"[{"error":{"code":403,"message":"secret-message","status":"PERMISSION_DENIED"}}]"#,
+    );
+    let error = rig
+        .drive(run_aggregation(
+            &rig.retrier(),
+            &google(),
+            &aggregation_of(&query),
+            None,
+        ))
+        .unwrap_err();
+    let FirestoreError::StreamEnded(ended) = &error else {
+        panic!("{error:?}");
+    };
+    // Read by its status: no permission is named, so none is shown.
+    assert_eq!(ended.refusal.kind(), RefusalKind::RefusedUnnamed);
+    assert_eq!(error.error().category(), Category::Permission);
+    assert!(!format!("{error:?} {}", error.error()).contains("secret"));
+}
+
+// ----- a page read as it arrives ----------------------------------------------------------------
+
+/// What a streamed `runQuery` handed on, and when by the fake clock.
+struct Arrived {
+    result: Result<super::QueryPage, Box<super::QueryFailure>>,
+    seen: Vec<(MonotonicTime, String)>,
+    ended: MonotonicTime,
+    sent: usize,
+}
+
+/// Runs the first page of `c` of ten against `steps`, within `limit` bytes, the caller stopping
+/// after `stop_after` documents when one is given.
+fn run_streamed(steps: Vec<Step>, limit: usize, stop_after: Option<usize>) -> Arrived {
+    let clock = FakeClock::default();
+    let http = Scripted::new(&clock, steps);
+    let random = FakeRandom::with_seed(5);
+    let progress = |_: &RetryWait| {};
+    let cancelled = || false;
+    let runner = retrier(&http, &clock, &random, 5, &progress, &cancelled);
+    let query = Query::new(Target::collection("c").unwrap());
+    let request = page_of(&query, 10, None);
+    let mut seen = Vec::new();
+    let result = run_advancing(
+        &clock,
+        run_query_within(&runner, &google(), &request, None, limit, |document| {
+            seen.push((clock.monotonic(), document.path.format()));
+            if stop_after.is_some_and(|after| seen.len() >= after) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }),
+    );
+    Arrived {
+        result,
+        seen,
+        ended: clock.monotonic(),
+        sent: http.sent().len(),
+    }
+}
+
+fn at(seconds: u64) -> MonotonicTime {
+    MonotonicTime::ORIGIN.saturating_add(Duration::from_secs(seconds))
+}
+
+/// An answer of documents `c/d0`… arriving one message every five seconds.
+fn arriving(count: usize) -> Step {
+    let mut pieces = vec![Piece::text("[")];
+    for n in 0..count {
+        if n > 0 {
+            pieces.push(Piece::Wait(Duration::from_secs(5)));
+            pieces.push(Piece::text(","));
+        }
+        // Each message in two pieces, the second only completing it.
+        let message = document_message(&format!("c/d{n}"), T1);
+        let (head, tail) = message.split_at(message.len() / 2);
+        pieces.push(Piece::text(head));
+        pieces.push(Piece::text(tail));
+    }
+    pieces.push(Piece::text("]"));
+    Step::Pieces(200, Vec::new(), pieces)
+}
+
+#[test]
+fn each_document_reaches_the_caller_once_its_message_has_arrived() {
+    covers!("FS-052", "SEC-061");
+    let arrived = run_streamed(vec![arriving(3)], DOCUMENTS_ANSWER_LIMIT, None);
+    let page = arrived.result.unwrap();
+    assert_eq!(page.received, 3);
+    assert_eq!(
+        arrived.seen,
+        [
+            (at(0), "c/d0".to_owned()),
+            (at(5), "c/d1".to_owned()),
+            (at(10), "c/d2".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_stop_ends_the_reading_and_nothing_more_is_awaited() {
+    covers!("ARC-037", "FS-052");
+    let arrived = run_streamed(vec![arriving(3)], DOCUMENTS_ANSWER_LIMIT, Some(1));
+    let page = arrived.result.unwrap();
+    assert!(page.stopped);
+    assert_eq!(page.received, 1);
+    assert_eq!(arrived.seen.len(), 1);
+    // The rest of the answer, five seconds away, was never waited for.
+    assert_eq!(arrived.ended, at(0));
+}
+
+#[test]
+fn a_document_stream_is_refused_once_it_passes_its_limit_with_what_arrived_kept() {
+    covers!("SEC-061", "FS-140");
+    // The 64 MiB of a document stream, lowered for the test: a stand-in that repeats a small
+    // document passes it at its third message.
+    let message = document_message("c/d0", T1).len();
+    let limit = 2 * message + message / 2;
+    let arrived = run_streamed(vec![arriving(5)], limit, None);
+    let failure = arrived.result.unwrap_err();
+    assert_eq!(failure.error.error().code().as_str(), "http.body_too_large");
+    assert_eq!(failure.page.received, 2);
+    assert_eq!(failure.page.counts.reads, 2);
+    assert_eq!(arrived.seen.len(), 2);
+    // Refused while it arrives: the rest of the answer was never waited for.
+    assert_eq!(arrived.ended, at(10));
+    assert_eq!(
+        arrived.sent, 1,
+        "a read that handed documents on is not retried"
+    );
+    // A length announced above the limit is refused before a byte is read: the body here would
+    // break off at its first byte.
+    let arrived = run_streamed(
+        vec![Step::Pieces(
+            200,
+            vec![("content-length", (DOCUMENTS_ANSWER_LIMIT + 1).to_string())],
+            vec![Piece::Break],
+        )],
+        DOCUMENTS_ANSWER_LIMIT,
+        None,
+    );
+    let failure = arrived.result.unwrap_err();
+    assert_eq!(failure.error.error().code().as_str(), "http.body_too_large");
+    assert!(arrived.seen.is_empty());
+    // A body that breaks off after a document ends the read with it, never retried.
+    let arrived = run_streamed(
+        vec![
+            Step::Pieces(
+                200,
+                Vec::new(),
+                vec![
+                    Piece::text("["),
+                    Piece::text(&document_message("c/d0", T1)),
+                    Piece::Break,
+                ],
+            ),
+            arriving(1),
+        ],
+        DOCUMENTS_ANSWER_LIMIT,
+        None,
+    );
+    let failure = arrived.result.unwrap_err();
+    assert_eq!(arrived.sent, 1);
+    assert_eq!(
+        failure.error.error().code().as_str(),
+        "test.connection_broken"
+    );
+    assert_eq!(failure.page.received, 1);
+}
+
+#[test]
+fn a_query_that_was_never_answered_counts_no_read() {
+    covers!("FS-140");
+    // Refused before any answer: nothing was read. An answer that began is counted, one read at
+    // the least (KC-501).
+    let refused = Step::Answer(
+        403,
+        Vec::new(),
+        r#"{"error":{"code":403,"status":"PERMISSION_DENIED"}}"#.to_owned(),
+    );
+    let begun = Step::Pieces(200, Vec::new(), vec![Piece::text("["), Piece::Break]);
+    for (step, reads) in [(refused, 0), (begun, 1)] {
+        let arrived = run_streamed(vec![step], DOCUMENTS_ANSWER_LIMIT, None);
+        let failure = arrived.result.unwrap_err();
+        assert_eq!(failure.page.received, 0);
+        assert_eq!(failure.page.counts.reads, reads);
+        assert!(!failure.page.more_may_follow);
+    }
+}
+
+#[test]
+fn an_answer_is_read_to_two_hundred_levels_of_json_and_no_deeper() {
+    covers!("SEC-061");
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let rig = Rig::new();
+    let query = Query::new(Target::collection("c").unwrap());
+    let request = page_of(&query, 10, None);
+    // The message is the first level; 199 arrays in a member it does not know make 200.
+    for (arrays, read) in [(199, true), (200, false)] {
+        rig.answer(
+            200,
+            &format!(r#"[{{"readTime":"{T1}","later":{}}}]"#, nested(arrays)),
+        );
+        let result = rig.drive(run_query(&rig.retrier(), &google(), &request, None, |_| {
+            ControlFlow::Continue(())
+        }));
+        assert_eq!(result.is_ok(), read, "{arrays}");
+        if let Err(failure) = result {
+            assert_eq!(
+                failure.error.error().code().as_str(),
+                "clients.answer_unexpected"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_aggregation_answer_is_read_to_one_mebibyte_and_no_more() {
+    covers!("SEC-061");
+    let mut query = Query::new(Target::collection("c").unwrap());
+    query.aggregations = vec![aggregate(
+        Some("n"),
+        AggregationFunction::Count { up_to: None },
+    )];
+    let request = aggregation_of(&query);
+    assert_eq!(AGGREGATION_ANSWER_LIMIT, 1_048_576);
+    let answer = r#"[{"result":{"aggregateFields":{"n":{"integerValue":"3"}}}}]"#;
+    for (padding, read) in [
+        (AGGREGATION_ANSWER_LIMIT - answer.len(), true),
+        (AGGREGATION_ANSWER_LIMIT - answer.len() + 1, false),
+    ] {
+        let rig = Rig::new();
+        rig.answer(200, &format!("{answer}{}", " ".repeat(padding)));
+        let result = rig.drive(run_aggregation(&rig.retrier(), &google(), &request, None));
+        assert_eq!(result.is_ok(), read, "{padding}");
+        if let Err(error) = result {
+            assert_eq!(error.error().code().as_str(), "http.body_too_large");
+        }
+    }
 }

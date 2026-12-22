@@ -1,0 +1,1 @@
+{"structuredAggregationQuery":{"structuredQuery":{"from":[{"collectionId":"orders"}]},"aggregations":[{"count":{}}]}}

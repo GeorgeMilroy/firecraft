@@ -19,6 +19,7 @@ use crate::firestore::{
     Timestamp, Value, rest,
 };
 use crate::json::{ReadError, Style};
+use crate::literal::StaticText;
 use crate::typed_json::Step;
 
 fn this() -> DatabaseName {
@@ -554,6 +555,10 @@ fn a_console_address_is_refused_saying_so() {
     for address in [
         "https://console.firebase.google.com/project/demo-project/firestore/data/~2Forders",
         "  https://console.cloud.google.com/firestore/databases/-default-/data",
+        // As an address bar copies it, without its scheme: still a console address, not text
+        // that is not JSON.
+        "console.firebase.google.com/project/demo-project/firestore/data/~2Forders",
+        "www.console.cloud.google.com/firestore/databases",
     ] {
         let refused = read_pasted(address.as_bytes(), &this()).unwrap_err();
         assert_eq!(refused, QueryTextError::ConsoleAddress);
@@ -896,7 +901,7 @@ fn a_list_operator_without_a_list_and_an_empty_group_are_refused() {
 
 #[test]
 fn groups_nest_five_levels_and_deeper_while_the_limits_hold() {
-    covers!("FS-048");
+    covers!("FS-042");
     let mut filter = cond("a", FieldOperator::Equal, int(1));
     for level in 0..8 {
         filter = if level % 2 == 0 {
@@ -1106,7 +1111,7 @@ fn changing_an_order_cuts_the_cursors_before_it() {
 
 #[test]
 fn the_document_id_is_sent_as_the_full_name_under_the_collection() {
-    covers!("FS-303");
+    covers!("FS-305");
     let target = Target::collection("users/u1/orders").unwrap();
     assert_eq!(
         document_name_value(&this(), &target, "o1"),
@@ -1399,7 +1404,9 @@ fn the_next_page_starts_after_the_last_document_with_the_written_order() {
         .iter()
         .map(|order| order.field.format())
         .collect();
-    assert_eq!(order, vec!["status", "__name__", "total"]);
+    // `__name__` last, after the inequality field, though it has an inequality of its own
+    // (FS-044, KC-111).
+    assert_eq!(order, vec!["status", "total", "__name__"]);
     assert!(
         sent.order_by
             .iter()
@@ -1449,7 +1456,7 @@ fn the_next_page_starts_after_the_last_document_with_the_written_order() {
     assert!(!start.before);
     assert_eq!(
         start.values,
-        vec![text("paid"), reference(&other(), "orders/o9"), int(40)]
+        vec![text("paid"), int(40), reference(&other(), "orders/o9")]
     );
     assert!(start.values.len() <= sent.order_by.len());
     assert_eq!(sent.end_at.as_ref().unwrap().values, vec![text("a")]);
@@ -1496,7 +1503,7 @@ fn a_query_with_no_order_pages_by_the_document_name() {
 
 #[test]
 fn an_aggregation_sends_the_query_as_built() {
-    covers!("FS-048");
+    covers!("FS-047");
     let mut query = every_member();
     query.parameters.clear();
     query.filter = Some(cond("total", FieldOperator::GreaterThan, int(1)));
@@ -1517,7 +1524,7 @@ fn an_aggregation_sends_the_query_as_built() {
 
 #[test]
 fn a_missing_field_matches_no_condition_and_not_equal_never_matches_null() {
-    covers!("FS-048");
+    covers!("FS-053");
     let empty = document("c/none", vec![]);
     let null = document("c/null", vec![("a", Value::Null)]);
     for op in FieldOperator::ALL {
@@ -1811,4 +1818,382 @@ fn an_id_kc_517_refuses_is_refused_in_a_parent_a_wildcard_answer_and_a_collectio
             "{answer}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FS-048, FS-042, FS-043, FS-303: what the checks before sending refuse, and that they stay
+// linear.
+
+fn two_way_or() -> Filter {
+    or(vec![
+        cond("a", FieldOperator::Equal, int(1)),
+        cond("b", FieldOperator::Equal, int(2)),
+    ])
+}
+
+/// The disjunctions joined while `check` runs on this thread.
+fn joined_while(check: impl FnOnce()) -> u64 {
+    super::checks::JOINED.with(|joined| joined.set(0));
+    check();
+    super::checks::JOINED.with(std::cell::Cell::get)
+}
+
+#[test]
+fn the_check_never_builds_the_normal_form_of_a_query_it_refuses() {
+    covers!("FS-048");
+    // 200 two-way OR groups: 2^200 disjunctions, refused by their count alone.
+    let mut groups: Vec<Filter> = (0..200).map(|_| two_way_or()).collect();
+    let query = with_filter(and(groups.clone()));
+    let started = std::time::Instant::now();
+    let joined = joined_while(|| {
+        let rules: Vec<QueryRule> = query_violations(&query).iter().map(|v| v.rule).collect();
+        assert!(rules.contains(&QueryRule::Disjunctions), "{rules:?}");
+    });
+    assert_eq!(joined, 0);
+    // The same with an empty group after them, which makes the exact count 0: the empty group
+    // is refused, and the form is still not built.
+    groups.push(or(Vec::new()));
+    let query = with_filter(and(groups));
+    let joined = joined_while(|| {
+        let rules: Vec<QueryRule> = query_violations(&query).iter().map(|v| v.rule).collect();
+        assert!(rules.contains(&QueryRule::GroupEmpty), "{rules:?}");
+        let refused = check_query(&query, Edition::Enterprise).unwrap_err();
+        assert_eq!(
+            fact(&refused, "rule"),
+            Some(FactValue::Static(crate::text!("group_empty")))
+        );
+    });
+    assert_eq!(joined, 0);
+    // Generous for a loaded machine: the exponential form took seconds at 20 groups.
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // A form within the limit is still built, and its rules checked.
+    let query = with_filter(and(vec![
+        two_way_or(),
+        or(vec![
+            cond("t", FieldOperator::ArrayContains, int(1)),
+            cond("u", FieldOperator::ArrayContains, int(2)),
+        ]),
+        cond("v", FieldOperator::ArrayContains, int(3)),
+    ]));
+    let joined = joined_while(|| {
+        assert_eq!(rule_of(&query), Some(QueryRule::ArrayContainsTwice));
+    });
+    assert!(joined > 0);
+}
+
+fn nested(levels: usize) -> Filter {
+    let mut filter = cond("a", FieldOperator::Equal, int(1));
+    for _ in 0..levels {
+        filter = and(vec![filter]);
+    }
+    filter
+}
+
+#[test]
+fn a_query_whose_json_would_nest_deeper_than_its_reader_takes_is_refused() {
+    covers!("FS-042", "FS-303");
+    // The deepest nesting of groups that still reads back is accepted and reads back; one more
+    // group is refused before it is sent or saved, on every edition.
+    let deepest = (0..40)
+        .rev()
+        .find(|levels| check_query(&with_filter(nested(*levels)), Edition::Standard).is_ok())
+        .unwrap();
+    assert!(deepest >= 5, "FS-042 sets a minimum of 5 levels");
+    let query = with_filter(nested(deepest));
+    let text = write_query(&query, Style::Compact);
+    assert_eq!(read_query(text.as_bytes()), Ok(query));
+    let deeper = with_filter(nested(deepest + 1));
+    let text = write_query(&deeper, Style::Compact);
+    assert!(matches!(
+        read_query(text.as_bytes()),
+        Err(QueryTextError::Read(ReadError::TooDeep(_)))
+    ));
+    for edition in [Edition::Standard, Edition::Enterprise] {
+        let refused = check_query(&deeper, edition).unwrap_err();
+        assert_eq!(
+            fact(&refused, "rule"),
+            Some(FactValue::Static(crate::text!("too_deep")))
+        );
+        assert_eq!(fact(&refused, "limit"), Some(FactValue::Unsigned(64)));
+    }
+    // A deep value counts as deep groups do: it is measured in the form that is written.
+    let mut value = int(1);
+    for _ in 0..30 {
+        let mut map = Map::new();
+        map.insert("k", value);
+        value = Value::Map(map);
+    }
+    let query = with_filter(cond("a", FieldOperator::Equal, value));
+    assert_eq!(rule_of(&query), Some(QueryRule::TooDeep));
+}
+
+/// The same nesting of a value, fed to each reader of one: Typed JSON and the REST converter
+/// read 64 levels and refuse the 65th, as the model counts them; the query JSON, whose text is
+/// bounded at 64 levels of its own, is refused by its check exactly where its reader would
+/// refuse it, never later (SEC-061, FS-303).
+#[test]
+fn the_same_nesting_is_bounded_alike_by_every_reader_of_a_value() {
+    covers!("SEC-061", "FS-303");
+    let this = this();
+    let nested = |levels: usize| {
+        let mut value = int(1);
+        for _ in 0..levels {
+            value = Value::Array(vec![value]);
+        }
+        value
+    };
+    for levels in [
+        crate::firestore::MAX_VALUE_DEPTH,
+        crate::firestore::MAX_VALUE_DEPTH + 1,
+    ] {
+        let value = nested(levels);
+        let accepted = levels <= crate::firestore::MAX_VALUE_DEPTH;
+        let typed = crate::typed_json::encode(&value, &this);
+        assert_eq!(
+            crate::typed_json::decode(&typed, &this).is_ok(),
+            accepted,
+            "Typed JSON, {levels}"
+        );
+        let wire = rest::write_value(&value);
+        assert_eq!(rest::read_value(&wire).is_ok(), accepted, "REST, {levels}");
+    }
+    let mut deepest_in_a_query = 0;
+    for levels in 0..=crate::firestore::MAX_VALUE_DEPTH + 1 {
+        let query = with_filter(cond("a", FieldOperator::Equal, nested(levels)));
+        let checked = check_query(&query, Edition::Enterprise).is_ok();
+        let text = write_query(&query, Style::Compact);
+        assert_eq!(read_query(text.as_bytes()).is_ok(), checked, "{levels}");
+        if checked {
+            deepest_in_a_query = levels;
+        }
+    }
+    assert!(deepest_in_a_query < crate::firestore::MAX_VALUE_DEPTH);
+}
+
+#[test]
+fn a_vector_parameter_is_refused_and_never_written_as_a_map() {
+    covers!("FS-303");
+    let mut query = query("orders");
+    query.parameters = vec![Parameter {
+        name: "v".to_owned(),
+        kind: Kind::Vector,
+        when_empty: WhenEmpty::Error,
+    }];
+    query.filter = Some(Filter::Condition(Condition::field(
+        field("embedding"),
+        FieldOperator::Equal,
+        Operand::Parameter("v".to_owned()),
+    )));
+    for edition in [Edition::Standard, Edition::Enterprise] {
+        let refused = check_query(&query, edition).unwrap_err();
+        assert_eq!(
+            fact(&refused, "rule"),
+            Some(FactValue::Static(crate::text!("parameter_vector")))
+        );
+    }
+    let text = write_query(&query, Style::Compact);
+    assert!(!text.contains("mapValue"), "{text}");
+    let Err(QueryTextError::Parts(parts)) = read_query(text.as_bytes()) else {
+        panic!("a vector parameter was read");
+    };
+    assert_eq!(parts[0].rule, PartRule::ParameterInvalid);
+    // Nor is the vector's REST name read as a parameter's type where one is declared.
+    let declared = r#"{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{"from":[{"collectionId":"orders"}]},"parameters":[{"name":"v","type":"vectorValue"}]}"#;
+    assert!(read_query(declared.as_bytes()).is_err());
+}
+
+#[test]
+fn the_check_applies_the_ranges_the_reader_applies() {
+    covers!("FS-048", "FS-303");
+    let cases: Vec<(Query, StaticText)> = vec![
+        (
+            Query {
+                limit: Some(0),
+                ..query("orders")
+            },
+            crate::text!("limit_range"),
+        ),
+        (
+            Query {
+                limit: Some(MAX_LIMIT + 1),
+                ..query("orders")
+            },
+            crate::text!("limit_range"),
+        ),
+        (
+            Query {
+                offset: Some(i32::MAX as u32 + 1),
+                ..query("orders")
+            },
+            crate::text!("offset_range"),
+        ),
+        (
+            Query {
+                aggregations: vec![Aggregation {
+                    alias: None,
+                    function: AggregationFunction::Count { up_to: Some(0) },
+                }],
+                ..query("orders")
+            },
+            crate::text!("up_to_range"),
+        ),
+        (
+            Query {
+                start_at: Some(Cursor {
+                    values: vec![Operand::Value(int(1))],
+                    before: true,
+                }),
+                ..query("orders")
+            },
+            crate::text!("cursor_too_long"),
+        ),
+    ];
+    for (query, rule) in cases {
+        for edition in [Edition::Standard, Edition::Enterprise] {
+            let refused = check_query(&query, edition).unwrap_err();
+            assert_eq!(fact(&refused, "rule"), Some(FactValue::Static(rule)));
+        }
+        // What the check refuses, the reader refuses too.
+        let text = write_query(&query, Style::Compact);
+        assert!(read_query(text.as_bytes()).is_err(), "{rule:?}");
+    }
+    // At the bounds, both accept.
+    let mut query = query("orders");
+    query.limit = Some(MAX_LIMIT);
+    query.offset = Some(i32::MAX as u32);
+    query.aggregations = vec![Aggregation {
+        alias: None,
+        function: AggregationFunction::Count { up_to: Some(1) },
+    }];
+    assert_eq!(check_query(&query, Edition::Standard), Ok(vec![]));
+    let text = write_query(&query, Style::Compact);
+    assert_eq!(read_query(text.as_bytes()), Ok(query));
+}
+
+#[test]
+fn a_page_size_outside_ten_to_a_thousand_is_refused() {
+    covers!("FS-009");
+    let page = |size| {
+        prepare_page(
+            &query("orders"),
+            &this(),
+            &Page {
+                page_size: size,
+                loaded: 0,
+                after: None,
+            },
+        )
+    };
+    for size in [0, 1, 9, 1_001, u32::MAX] {
+        let refused = page(size).unwrap_err();
+        assert_eq!(refused.code().as_str(), "firestore.query_invalid");
+        assert_eq!(
+            fact(&refused, "rule"),
+            Some(FactValue::Static(crate::text!("page_size")))
+        );
+    }
+    for size in [MIN_PAGE_SIZE, 50, MAX_PAGE_SIZE] {
+        let prepared = page(size).unwrap().unwrap();
+        assert_eq!(prepared.request.structured_query.limit, Some(size));
+    }
+}
+
+#[test]
+fn an_unknown_parameter_is_named_by_its_position_among_those_used() {
+    covers!("FS-057");
+    let mut query = query("orders");
+    query.parameters = vec![Parameter {
+        name: "known".to_owned(),
+        kind: Kind::Integer,
+        when_empty: WhenEmpty::Error,
+    }];
+    query.filter = Some(and(vec![
+        Filter::Condition(Condition::field(
+            field("a"),
+            FieldOperator::Equal,
+            Operand::Parameter("known".to_owned()),
+        )),
+        Filter::Condition(Condition::field(
+            field("b"),
+            FieldOperator::Equal,
+            Operand::Parameter("known".to_owned()),
+        )),
+        Filter::Condition(Condition::field(
+            field("c"),
+            FieldOperator::Equal,
+            Operand::Parameter("stranger".to_owned()),
+        )),
+    ]));
+    let refused = resolve(&query, &Answers::default()).unwrap_err();
+    assert_eq!(
+        fact(&refused, "rule"),
+        Some(FactValue::Static(crate::text!("parameter_unknown")))
+    );
+    assert_eq!(fact(&refused, "position"), Some(FactValue::Unsigned(2)));
+    assert!(!format!("{refused:?} {refused}").contains("stranger"));
+}
+
+#[test]
+fn a_document_name_stored_with_another_database_is_compared_in_this_one() {
+    covers!("FS-053", "FS-303");
+    let loaded = document("orders/o1", vec![("a", int(1))]);
+    for (op, operand) in [
+        (FieldOperator::Equal, reference(&other(), "orders/o1")),
+        (
+            FieldOperator::In,
+            Value::Array(vec![reference(&other(), "orders/o1")]),
+        ),
+        (
+            FieldOperator::GreaterThanOrEqual,
+            reference(&other(), "orders/o0"),
+        ),
+    ] {
+        let condition = Condition::field(name_field(), op, operand);
+        assert!(condition_matches(&condition, &loaded, &this()), "{op:?}");
+    }
+    // Any other reference is compared as it is.
+    let condition = Condition::field(
+        field("a"),
+        FieldOperator::Equal,
+        reference(&other(), "orders/o1"),
+    );
+    let holding = document("orders/o2", vec![("a", reference(&this(), "orders/o1"))]);
+    assert!(!condition_matches(&condition, &holding, &this()));
+}
+
+#[test]
+fn the_document_name_is_written_last_after_the_inequality_fields() {
+    covers!("FS-044", "FS-209");
+    // `_` sorts before lower-case letters: were `__name__` placed among the inequality fields,
+    // it would come before `total`.
+    let query = with_filter(and(vec![
+        cond("total", FieldOperator::GreaterThan, int(5)),
+        cond(
+            "__name__",
+            FieldOperator::NotEqual,
+            reference(&this(), "orders/x"),
+        ),
+    ]));
+    let order: Vec<String> = written_order(&query)
+        .iter()
+        .map(|order| order.field.format())
+        .collect();
+    assert_eq!(order, vec!["total", "__name__"]);
+    // The page cursor follows the same order.
+    let last = document("orders/o9", vec![("total", int(40))]);
+    let next = prepare_page(
+        &query,
+        &this(),
+        &Page {
+            page_size: 10,
+            loaded: 10,
+            after: Some(&last),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        next.request.structured_query.start_at.unwrap().values,
+        vec![int(40), reference(&this(), "orders/o9")]
+    );
 }

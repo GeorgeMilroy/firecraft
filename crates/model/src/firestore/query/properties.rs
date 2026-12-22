@@ -746,3 +746,57 @@ fn parent_with_brace_ids() -> impl Strategy<Value = Vec<ParentSegment>> {
             .collect()
     })
 }
+
+/// A query as a builder or a caller may hand one to the checks: any query FireCraft can store,
+/// then pushed past what its query JSON holds in one of the ways the checks must catch (groups
+/// nested deep, a limit, offset or `upTo` out of range, a vector parameter).
+fn query_to_check() -> impl Strategy<Value = Query> {
+    (
+        query(),
+        0_usize..40,
+        prop::option::of(any::<u32>()),
+        prop::option::of(any::<u32>()),
+        prop::option::of(any::<i64>()),
+        any::<bool>(),
+    )
+        .prop_map(|(mut query, levels, limit, offset, up_to, vector)| {
+            if let Some(mut filter) = query.filter.take() {
+                for level in 0..levels {
+                    let op = if level % 2 == 0 {
+                        GroupOperator::And
+                    } else {
+                        GroupOperator::Or
+                    };
+                    filter = Filter::group(op, vec![filter]);
+                }
+                query.filter = Some(filter);
+            }
+            if limit.is_some() {
+                query.limit = limit;
+            }
+            if offset.is_some() {
+                query.offset = offset;
+            }
+            if let (Some(up_to), Some(first)) = (up_to, query.aggregations.first_mut()) {
+                first.function = AggregationFunction::Count { up_to: Some(up_to) };
+            }
+            if let (true, Some(first)) = (vector, query.parameters.first_mut()) {
+                first.kind = Kind::Vector;
+            }
+            query
+        })
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    #[test]
+    fn whatever_the_check_accepts_reads_back_from_its_json(query in query_to_check()) {
+        covers!(P: "FS-303");
+        // Enterprise lets every edition limit pass, so it accepts the most.
+        if check_query(&query, Edition::Enterprise).is_ok() {
+            let text = write_query(&query, Style::Compact);
+            prop_assert_eq!(read_query(text.as_bytes()), Ok(query));
+        }
+    }
+}

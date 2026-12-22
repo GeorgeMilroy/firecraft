@@ -104,7 +104,9 @@ pub fn written_order(query: &Query) -> Vec<Order> {
         .map(Condition::field_path)
         .collect();
     for field in inequalities {
-        if named.insert(field.clone()) {
+        // `__name__` comes last, after every inequality field, even when it has an inequality
+        // of its own (FS-044, KC-111): it is added below.
+        if !is_document_name(field) && named.insert(field.clone()) {
             orders.push(Order::new(field.clone(), direction));
         }
     }
@@ -317,7 +319,8 @@ pub fn document_name_value(
     }))
 }
 
-fn rebase_value(value: &mut Value, database: &DatabaseName) {
+/// `value`, a document name or a list of them, moved into `database` (FS-303).
+pub(super) fn rebase_value(value: &mut Value, database: &DatabaseName) {
     match value {
         Value::Reference(reference) => reference.database = database.clone(),
         Value::Array(items) => {
@@ -456,9 +459,9 @@ fn resolve_cursor(cursor: &Cursor, resolved: &Resolved) -> Option<Cursor> {
 /// # Errors
 ///
 /// `firestore.query_invalid` with the rule `wildcard_empty` (a wildcard without an ID, or one
-/// that is not a segment), `parameter_empty` (an empty answer that is an error), `parameter_unknown` (a parameter used
-/// but not declared) or
-/// `parameter_type` (a value not of the parameter's type), with the fact `position`, the
+/// that is not a segment), `parameter_empty` (an empty answer that is an error),
+/// `parameter_unknown` (a parameter used but not declared, numbered among the parameters used)
+/// or `parameter_type` (a value not of the parameter's type), with the fact `position`, the
 /// parameter's or wildcard's number from 1. No name and no value.
 pub fn resolve(query: &Query, answers: &Answers) -> Result<Query, Error> {
     let mut parent = Vec::with_capacity(query.target.parent.len());
@@ -482,9 +485,15 @@ pub fn resolve(query: &Query, answers: &Answers) -> Result<Query, Error> {
             }
         }
     }
-    let used = used_parameters(query);
-    if used.iter().any(|name| query.parameter(name).is_none()) {
-        return Err(invalid(crate::text!("parameter_unknown")));
+    // A parameter used but not declared has no place among the declared ones: its position is
+    // its number among the parameters the query uses, in the order they first appear,
+    // conditions before cursors (FS-057).
+    if let Some(index) = used_parameters(query)
+        .iter()
+        .position(|name| query.parameter(name).is_none())
+    {
+        return Err(invalid(crate::text!("parameter_unknown"))
+            .with_fact(crate::text!("position"), index.saturating_add(1)));
     }
     let mut resolved = Resolved::new();
     for (index, parameter) in query.parameters.iter().enumerate() {
@@ -524,8 +533,9 @@ pub fn resolve(query: &Query, answers: &Answers) -> Result<Query, Error> {
     Ok(out)
 }
 
-/// The names of the parameters `query` uses, in conditions and cursors.
-fn used_parameters(query: &Query) -> BTreeSet<&str> {
+/// The names of the parameters `query` uses, each once, in the order they first appear in its
+/// conditions and then its cursors.
+fn used_parameters(query: &Query) -> Vec<&str> {
     let in_conditions = query
         .conditions()
         .into_iter()
@@ -544,7 +554,13 @@ fn used_parameters(query: &Query) -> BTreeSet<&str> {
             Operand::Parameter(name) => Some(name.as_str()),
             Operand::Value(_) => None,
         });
-    in_conditions.chain(in_cursors).collect()
+    let mut used: Vec<&str> = Vec::new();
+    for name in in_conditions.chain(in_cursors) {
+        if !used.contains(&name) {
+            used.push(name);
+        }
+    }
+    used
 }
 
 /// Whether two runs are the same for the history (FS-055): their query JSON, their parameter

@@ -1,5 +1,9 @@
 //! A streamed answer over REST: one JSON array of messages (KC-033, KC-494), read one message at
 //! a time, so that each is parsed and converted while the tree of the others is never built.
+//!
+//! [`MessageStream`] takes the answer in the chunks it arrives in and hands each message on as
+//! soon as its last byte has arrived, each byte looked at once; [`for_each_message`] reads a
+//! body already held whole the same way.
 
 use firecraft_model::json::{self, Limits, Location, ReadError};
 
@@ -18,31 +22,9 @@ pub(crate) fn for_each_message<E>(
     if body.len() > limits.max_bytes {
         return Err(StreamError::Read(None, ReadError::TooLarge));
     }
-    let mut at = skip_space(body, 0);
-    if body.get(at) != Some(&b'[') {
-        return Err(StreamError::Read(None, not_json(body, at)));
-    }
-    at = skip_space(body, at.saturating_add(1));
-    if body.get(at) == Some(&b']') {
-        return end(body, at.saturating_add(1));
-    }
-    let mut index = 0_usize;
-    loop {
-        let start = at;
-        let stop = element_end(body, start)
-            .ok_or_else(|| StreamError::Read(None, not_json(body, start)))?;
-        let text = body.get(start..stop).unwrap_or_default();
-        let message =
-            json::read(text, limits).map_err(|read| StreamError::Read(Some(index), read))?;
-        each(index, message).map_err(StreamError::Each)?;
-        index = index.saturating_add(1);
-        at = skip_space(body, stop);
-        match body.get(at) {
-            Some(b',') => at = skip_space(body, at.saturating_add(1)),
-            Some(b']') => return end(body, at.saturating_add(1)),
-            _ => return Err(StreamError::Read(None, not_json(body, at))),
-        }
-    }
+    let mut stream = MessageStream::new(limits);
+    stream.feed(body, &mut each)?;
+    stream.finish()
 }
 
 /// Why a streamed answer could not be read.
@@ -54,79 +36,201 @@ pub(crate) enum StreamError<E> {
     Each(E),
 }
 
-fn end<E>(body: &[u8], at: usize) -> Result<(), StreamError<E>> {
-    let at = skip_space(body, at);
-    if at < body.len() {
-        Err(StreamError::Read(None, not_json(body, at)))
-    } else {
+/// Where the reader stands in the array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Before the `[`.
+    Start,
+    /// After the `[`: a message or the `]`.
+    First,
+    /// Inside a message.
+    Message,
+    /// After a message: a `,` or the `]`.
+    After,
+    /// After a `,`: a message.
+    Next,
+    /// After the `]`: nothing but space.
+    Done,
+}
+
+/// A streamed answer read as its chunks arrive: each message is handed on once its last byte
+/// has arrived. The bytes of one message are held until then, never those of the others.
+pub(crate) struct MessageStream {
+    limits: Limits,
+    phase: Phase,
+    /// The message being read.
+    message: Vec<u8>,
+    /// Brackets open inside it, and whether a string is open and an escape pending.
+    depth: usize,
+    in_string: bool,
+    escaped: bool,
+    /// The index of the next message.
+    index: usize,
+    /// The place of the next byte in the whole answer.
+    at: Location,
+}
+
+impl MessageStream {
+    pub(crate) const fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            phase: Phase::Start,
+            message: Vec::new(),
+            depth: 0,
+            in_string: false,
+            escaped: false,
+            index: 0,
+            at: Location { line: 1, column: 1 },
+        }
+    }
+
+    /// Reads `chunk`, the next bytes of the answer, handing each message it completes to
+    /// `each`.
+    ///
+    /// # Errors
+    ///
+    /// As [`for_each_message`]; after an error the stream is not read further.
+    pub(crate) fn feed<E>(
+        &mut self,
+        chunk: &[u8],
+        each: &mut impl FnMut(usize, json::Value) -> Result<(), E>,
+    ) -> Result<(), StreamError<E>> {
+        for &byte in chunk {
+            self.byte(byte, each)?;
+            self.advance(byte);
+        }
         Ok(())
     }
-}
 
-/// The refusal of the text at byte `at`, placed as the JSON reader places one.
-fn not_json(body: &[u8], at: usize) -> ReadError {
-    let before = body.get(..at).unwrap_or(body);
-    let mut location = Location { line: 1, column: 1 };
-    for byte in before {
-        if *byte == b'\n' {
-            location.line = location.line.saturating_add(1);
-            location.column = 1;
-        } else if *byte & 0xc0 != 0x80 {
-            location.column = location.column.saturating_add(1);
+    /// The end of the answer: what remains must close the array.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::Read`] when the answer ended before its `]`, inside a message or not.
+    pub(crate) fn finish<E>(&mut self) -> Result<(), StreamError<E>> {
+        if self.phase == Phase::Message && self.depth == 0 && !self.in_string {
+            // A bare token at the very end, with no `]` after it.
+            return Err(StreamError::Read(None, ReadError::NotJson(self.at)));
+        }
+        match self.phase {
+            Phase::Done => Ok(()),
+            _ => Err(StreamError::Read(None, ReadError::NotJson(self.at))),
         }
     }
-    ReadError::NotJson(location)
-}
 
-fn skip_space(body: &[u8], mut at: usize) -> usize {
-    while body
-        .get(at)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-    {
-        at = at.saturating_add(1);
+    fn not_json<E>(&self) -> StreamError<E> {
+        StreamError::Read(None, ReadError::NotJson(self.at))
     }
-    at
-}
 
-/// Where the JSON value starting at `start` ends: after its closing bracket or quote, or before
-/// the `,`, `]` or space that follows a bare token. Only brackets and strings are followed here;
-/// the value's own reader checks everything else.
-fn element_end(body: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut at = start;
-    while let Some(&byte) = body.get(at) {
-        let next = at.saturating_add(1);
-        if in_string {
-            if escaped {
-                escaped = false;
+    /// Moves the place past `byte`, as the JSON reader counts places.
+    fn advance(&mut self, byte: u8) {
+        if byte == b'\n' {
+            self.at.line = self.at.line.saturating_add(1);
+            self.at.column = 1;
+        } else if byte & 0xc0 != 0x80 {
+            self.at.column = self.at.column.saturating_add(1);
+        }
+    }
+
+    fn byte<E>(
+        &mut self,
+        byte: u8,
+        each: &mut impl FnMut(usize, json::Value) -> Result<(), E>,
+    ) -> Result<(), StreamError<E>> {
+        let space = matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
+        match self.phase {
+            Phase::Start if space => Ok(()),
+            Phase::Start if byte == b'[' => {
+                self.phase = Phase::First;
+                Ok(())
+            }
+            Phase::First | Phase::Next | Phase::After | Phase::Done if space => Ok(()),
+            Phase::First if byte == b']' => {
+                self.phase = Phase::Done;
+                Ok(())
+            }
+            Phase::First | Phase::Next if !matches!(byte, b',' | b']' | b'}') => {
+                self.phase = Phase::Message;
+                self.message.clear();
+                self.depth = 0;
+                self.in_string = false;
+                self.escaped = false;
+                self.in_message(byte, each)
+            }
+            Phase::After if byte == b',' => {
+                self.phase = Phase::Next;
+                Ok(())
+            }
+            Phase::After if byte == b']' => {
+                self.phase = Phase::Done;
+                Ok(())
+            }
+            Phase::Message => self.in_message(byte, each),
+            Phase::Start | Phase::First | Phase::Next | Phase::After | Phase::Done => {
+                Err(self.not_json())
+            }
+        }
+    }
+
+    /// A byte of the message being read; the message ends after its closing bracket or quote,
+    /// or before the `,`, `]` or space that follows a bare token. Only brackets and strings are
+    /// followed here; the message's own reader checks everything else.
+    fn in_message<E>(
+        &mut self,
+        byte: u8,
+        each: &mut impl FnMut(usize, json::Value) -> Result<(), E>,
+    ) -> Result<(), StreamError<E>> {
+        if self.in_string {
+            self.message.push(byte);
+            if self.escaped {
+                self.escaped = false;
             } else if byte == b'\\' {
-                escaped = true;
+                self.escaped = true;
             } else if byte == b'"' {
-                in_string = false;
-                if depth == 0 {
-                    return Some(next);
+                self.in_string = false;
+                if self.depth == 0 {
+                    return self.complete(each);
                 }
             }
-        } else {
-            match byte {
-                b'"' => in_string = true,
-                b'{' | b'[' => depth = depth.saturating_add(1),
-                b'}' | b']' if depth == 0 => return (at > start).then_some(at),
-                b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return Some(next);
-                    }
-                }
-                b',' | b' ' | b'\t' | b'\n' | b'\r' if depth == 0 => {
-                    return (at > start).then_some(at);
-                }
-                _ => {}
-            }
+            return Ok(());
         }
-        at = next;
+        match byte {
+            b'"' => {
+                self.in_string = true;
+                self.message.push(byte);
+            }
+            b'{' | b'[' => {
+                self.depth = self.depth.saturating_add(1);
+                self.message.push(byte);
+            }
+            b'}' | b']' if self.depth > 0 => {
+                self.depth = self.depth.saturating_sub(1);
+                self.message.push(byte);
+                if self.depth == 0 {
+                    return self.complete(each);
+                }
+            }
+            // The end of a bare token: the byte belongs to what follows the message.
+            b',' | b']' | b' ' | b'\t' | b'\n' | b'\r' if self.depth == 0 => {
+                self.complete(each)?;
+                return self.byte(byte, each);
+            }
+            _ => self.message.push(byte),
+        }
+        Ok(())
     }
-    (depth == 0 && !in_string && at > start).then_some(at)
+
+    /// Reads the message whose last byte has arrived and hands it on.
+    fn complete<E>(
+        &mut self,
+        each: &mut impl FnMut(usize, json::Value) -> Result<(), E>,
+    ) -> Result<(), StreamError<E>> {
+        self.phase = Phase::After;
+        let index = self.index;
+        let message = json::read(&self.message, self.limits)
+            .map_err(|read| StreamError::Read(Some(index), read))?;
+        self.message.clear();
+        self.index = self.index.saturating_add(1);
+        each(index, message).map_err(StreamError::Each)
+    }
 }

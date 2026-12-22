@@ -1,21 +1,30 @@
-//! The checks before sending (FS-048, FS-047, FS-305) and the disjunctive normal form they
-//! count in (FS-049).
+//! The checks before sending (FS-048, FS-047, FS-305, FS-042) and the disjunctive normal form
+//! they count in (FS-049).
 //!
 //! The limits are those of KC-034 and KC-492. Google gives them for Standard edition: there a
 //! violation is refused, and on Enterprise it is a warning the user may send past. The rules
 //! that are not edition limits (a sixth aggregation, KC-460; a document name that is not a
-//! reference, FS-305; a list operator without a list; an empty group) are refused on every
-//! edition.
+//! reference, FS-305; a list operator without a list; an empty group; a query whose query JSON
+//! would nest deeper than its reader takes, FS-042; a parameter of the vector type, FS-303; a
+//! limit, offset, `upTo` or cursor the query JSON cannot hold, FS-043, KC-460, KC-469) are
+//! refused on every edition, so that a query that passes can always be saved and read again.
+//!
+//! The checks are linear in the size of the query: the disjunctive normal form is counted
+//! without being built, and built only for a query whose count is within its limit and which
+//! has no empty group.
 
 use std::collections::BTreeSet;
 
 use crate::error::{Category, Error, ErrorCode};
 use crate::firestore::{Edition, FieldPath, Value, check_field_name};
+use crate::json;
 use crate::literal::StaticText;
 
 use super::builder::written_order;
+use super::json::{MAX_LIMIT, MAX_QUERY_DEPTH, query_json};
 use super::model::{
-    Condition, FieldOperator, Filter, GroupOperator, Operand, Query, is_document_name,
+    AggregationFunction, Condition, FieldOperator, Filter, GroupOperator, Operand, Query,
+    is_document_name,
 };
 
 /// The code of a query that breaks a rule before sending (FS-048, FS-047).
@@ -73,6 +82,20 @@ pub enum QueryRule {
     OperandNotList,
     /// A group with no condition, on every edition.
     GroupEmpty,
+    /// Groups, or values, nested so deep that the query JSON would be deeper than the 64 levels
+    /// its reader takes (FS-042, FS-303), on every edition.
+    TooDeep,
+    /// A parameter of the vector type, which FireCraft does not edit (FS-303, FS-094), on
+    /// every edition.
+    ParameterVector,
+    /// A limit outside 1 to 1,000,000 (FS-043), on every edition.
+    LimitRange,
+    /// An offset beyond 32 bits (KC-469), on every edition.
+    OffsetRange,
+    /// A count's `upTo` below 1 (KC-460, KC-461), on every edition.
+    UpToRange,
+    /// A cursor with more values than the query has orders (KC-469, FS-303), on every edition.
+    CursorTooLong,
 }
 
 impl QueryRule {
@@ -96,6 +119,12 @@ impl QueryRule {
             Self::NameNotReference => crate::text!("name_not_reference"),
             Self::OperandNotList => crate::text!("operand_not_list"),
             Self::GroupEmpty => crate::text!("group_empty"),
+            Self::TooDeep => crate::text!("too_deep"),
+            Self::ParameterVector => crate::text!("parameter_vector"),
+            Self::LimitRange => crate::text!("limit_range"),
+            Self::OffsetRange => crate::text!("offset_range"),
+            Self::UpToRange => crate::text!("up_to_range"),
+            Self::CursorTooLong => crate::text!("cursor_too_long"),
         }
     }
 
@@ -110,6 +139,12 @@ impl QueryRule {
                 | Self::NameNotReference
                 | Self::OperandNotList
                 | Self::GroupEmpty
+                | Self::TooDeep
+                | Self::ParameterVector
+                | Self::LimitRange
+                | Self::OffsetRange
+                | Self::UpToRange
+                | Self::CursorTooLong
         )
     }
 }
@@ -235,6 +270,35 @@ pub fn dnf_condition_count(filter: &Filter) -> u64 {
     walk(filter).1
 }
 
+/// The number of disjunctions of `filter` in disjunctive normal form with each empty group
+/// counted as one: never below what building the form takes at any step, since no factor of
+/// zero can hide the size of the products before it. Saturates at `u64::MAX`.
+fn building_bound(filter: &Filter) -> u64 {
+    match filter {
+        Filter::Condition(_) => 1,
+        Filter::Group { filters, .. } if filters.is_empty() => 1,
+        Filter::Group {
+            op: GroupOperator::Or,
+            filters,
+        } => filters.iter().fold(0_u64, |sum, filter| {
+            sum.saturating_add(building_bound(filter))
+        }),
+        Filter::Group {
+            op: GroupOperator::And,
+            filters,
+        } => filters.iter().fold(1_u64, |product, filter| {
+            product.saturating_mul(building_bound(filter))
+        }),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The disjunctions joined while building normal forms on this thread, for the tests that
+    /// show the checks never build a large one.
+    pub(super) static JOINED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// `filter` in disjunctive normal form: a list of disjunctions, each the conditions that must
 /// all hold. An empty list matches nothing (an empty OR); a disjunction with no condition
 /// matches every document (an empty AND). It is built in full: use [`disjunction_count`]
@@ -256,6 +320,8 @@ pub fn disjunctive_normal_form(filter: &Filter) -> Vec<Vec<&Condition>> {
                 .iter()
                 .flat_map(|left| {
                     terms.iter().map(move |right| {
+                        #[cfg(test)]
+                        JOINED.with(|joined| joined.set(joined.get().saturating_add(1)));
                         let mut joined = left.clone();
                         joined.extend(right.iter().copied());
                         joined
@@ -409,6 +475,11 @@ fn disjunction_violations(
         // The per-disjunction rules are checked on a form small enough to build.
         return;
     }
+    // An empty group, refused on its own, multiplies the count by zero: the form is then built
+    // only when the count that ignores the zero is within the limit too (FS-048 stays linear).
+    if has_empty_group(filter) || building_bound(filter) > MAX_DISJUNCTIONS {
+        return;
+    }
     let number = |wanted: &Condition| {
         conditions
             .iter()
@@ -486,7 +557,78 @@ fn cursor_violations(query: &Query, out: &mut Vec<QueryViolation>) {
     }
 }
 
-/// Every rule of FS-048, FS-047 and FS-305 that `query` breaks, in the order of the rows.
+/// The deepest nesting of `value` as the JSON reader counts it: an object or an array is one
+/// level more than the deepest value it holds, anything else none.
+fn json_depth(value: &json::Value) -> usize {
+    match value {
+        json::Value::Array(items) => items
+            .iter()
+            .map(json_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        json::Value::Object(members) => members
+            .iter()
+            .map(|(_, value)| json_depth(value))
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        _ => 0,
+    }
+}
+
+/// The rules that keep a query within what its query JSON can hold (FS-042, FS-303, FS-043,
+/// KC-460, KC-469), so that whatever passes can be saved and read back as the same query.
+fn form_violations(query: &Query, out: &mut Vec<QueryViolation>) {
+    if query
+        .limit
+        .is_some_and(|limit| !(1..=MAX_LIMIT).contains(&limit))
+    {
+        out.push(QueryViolation::of(QueryRule::LimitRange));
+    }
+    if query
+        .offset
+        .is_some_and(|offset| i32::try_from(offset).is_err())
+    {
+        out.push(QueryViolation::of(QueryRule::OffsetRange));
+    }
+    let below_one = query.aggregations.iter().any(|aggregation| {
+        matches!(
+            aggregation.function,
+            AggregationFunction::Count { up_to: Some(bound) } if bound < 1
+        )
+    });
+    if below_one {
+        out.push(QueryViolation::of(QueryRule::UpToRange));
+    }
+    let too_long = [&query.start_at, &query.end_at]
+        .into_iter()
+        .flatten()
+        .any(|cursor| cursor.values.len() > query.orders.len());
+    if too_long {
+        out.push(QueryViolation::of(QueryRule::CursorTooLong));
+    }
+    if query
+        .parameters
+        .iter()
+        .any(|parameter| parameter.kind == crate::firestore::Kind::Vector)
+    {
+        out.push(QueryViolation::of(QueryRule::ParameterVector));
+    }
+    // Measured on the form the query JSON writes, so that a deep value counts as deep groups
+    // do (FS-042).
+    let depth = json_depth(&query_json(query));
+    if depth > MAX_QUERY_DEPTH {
+        out.push(QueryViolation::counted(
+            QueryRule::TooDeep,
+            to_u64(depth),
+            to_u64(MAX_QUERY_DEPTH),
+        ));
+    }
+}
+
+/// Every rule of FS-048, FS-047, FS-305 and FS-042 that `query` breaks, in the order of the
+/// rows.
 #[must_use]
 pub fn query_violations(query: &Query) -> Vec<QueryViolation> {
     let mut out = Vec::new();
@@ -514,6 +656,7 @@ pub fn query_violations(query: &Query) -> Vec<QueryViolation> {
     }
     cursor_violations(query, &mut out);
     aggregation_violations(query, &mut out);
+    form_violations(query, &mut out);
     out
 }
 

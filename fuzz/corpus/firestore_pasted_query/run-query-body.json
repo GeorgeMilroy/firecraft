@@ -1,0 +1,1 @@
+{"parent":"projects/demo-project/databases/(default)/documents/users/{uid}","structuredQuery":{"from":[{"collectionId":"orders"}],"where":{"fieldFilter":{"field":{"fieldPath":"__name__"},"op":"EQUAL","value":{"referenceValue":"projects/demo-project/databases/(default)/documents/users/{uid}/orders/o1"}}}}}

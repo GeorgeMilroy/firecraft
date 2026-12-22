@@ -35,7 +35,8 @@ pub use clients::{
     api_refusal, clients_json, emulator_address, emulator_answers, locator_file, project_listing,
 };
 pub use model::{
-    TYPED_JSON_LIMITS, firestore_paths, firestore_value_text, typed_json_file, typed_json_value,
+    TYPED_JSON_LIMITS, firestore_pasted_query, firestore_paths, firestore_query_json,
+    firestore_value_text, typed_json_file, typed_json_value,
 };
 pub use ports::{egress_url, google_error_answer, http_body};
 pub use store::{settings_file, store_layout, store_records};
@@ -75,6 +76,8 @@ pub const TARGETS: &[&str] = &[
     "typed_json_file",
     "firestore_paths",
     "firestore_value_text",
+    "firestore_query_json",
+    "firestore_pasted_query",
 ];
 
 /// What a parser made of an input, as a harness reports it once every rule held. A fuzz target

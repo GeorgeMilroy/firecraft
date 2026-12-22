@@ -267,6 +267,20 @@ fn made(target: &str) -> Vec<(Vec<u8>, Outcome)> {
                 (framed(mark, file, 16 * MIB - 2), refused),
             ]
         }
+        "firestore_query_json" => {
+            let query = r#"{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{"from":[{"collectionId":"c"}]}}"#;
+            vec![
+                (padded(query, MIB), accepted),
+                (padded(query, MIB + 1), refused),
+            ]
+        }
+        "firestore_pasted_query" => {
+            let query = r#"{"from":[{"collectionId":"c"}]}"#;
+            vec![
+                (padded(query, MIB), accepted),
+                (padded(query, MIB + 1), refused),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -494,6 +508,18 @@ fn the_firestore_value_text_harness_holds_over_its_seeds() {
     holds_over_seeds("firestore_value_text", fuzzing::firestore_value_text);
 }
 
+#[test]
+fn the_firestore_query_json_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("firestore_query_json", fuzzing::firestore_query_json);
+}
+
+#[test]
+fn the_firestore_pasted_query_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("firestore_pasted_query", fuzzing::firestore_pasted_query);
+}
+
 proptest! {
     #![proptest_config(config(CASES))]
 
@@ -663,6 +689,22 @@ proptest! {
     ) {
         covers!(P: "SEC-061", "QA-045");
         fuzzing::firestore_value_text(&data);
+    }
+
+    #[test]
+    fn the_firestore_query_json_harness_holds_for_generated_input(
+        data in input("firestore_query_json"),
+    ) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::firestore_query_json(&data);
+    }
+
+    #[test]
+    fn the_firestore_pasted_query_harness_holds_for_generated_input(
+        data in input("firestore_pasted_query"),
+    ) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::firestore_pasted_query(&data);
     }
 }
 

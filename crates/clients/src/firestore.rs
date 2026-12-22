@@ -16,6 +16,8 @@
 //!   is kept as not known, never an error.
 //! - [`list_collection_ids`]: `listCollectionIds` at the root or under a document (KC-466,
 //!   FS-005, FS-091), one page per call.
+//! - [`list_documents`]: `documents.list` of a collection's documents (FS-006, FS-009, FS-011),
+//!   one page per call, with its own `pageSize`, the page token, and no read time.
 //! - [`list_with_missing`]: `documents.list` with `showMissing` (KC-110, FS-008), one page per
 //!   call, always with its own `pageSize` (FS-009).
 //! - [`batch_get`]: `batchGet` (KC-494): every read of a document by name, so that no document
@@ -41,11 +43,23 @@
 //! KC-531), through `firecraft_model::json` so that no number is rounded. A value FireCraft does not edit
 //! (FS-094) reads and writes back to a value equal to it (JOB-040).
 //!
+//! # Answers
+//!
+//! An answer that carries documents is read as it arrives and refused once it passes 64 MiB;
+//! one of the database listing, `listCollectionIds`, `runAggregationQuery` or `commit` is refused
+//! above 1 MiB; none is read deeper than 200 levels of JSON or with a value deeper than 64
+//! (SEC-061). A member FireCraft does not know, in a document, a page of a listing, a message of
+//! a stream or the result of a write, is passed over, since Google may add one at any time; a
+//! value is held to KC-035, and one with no type member, more than one, or one FireCraft does
+//! not know is refused with its place. An answer that names a document outside the database
+//! asked or, for a listing, outside the collection asked, is refused whole (FS-306).
+//!
 //! # Errors
 //!
-//! A refusal is read by [`crate::refusal`] into the categories of ARC-050 (ARC-051); an answer
-//! that is not what the API documents fails as `clients.answer_unexpected`, with the rule it
-//! breaks and where, never a name or a value of the answer (SEC-091, ARC-081).
+//! A refusal is read by [`crate::refusal`] into the categories of ARC-050 (ARC-051), an error
+//! message inside a streamed answer too (KC-468); an answer that is not what the API documents
+//! fails as `clients.answer_unexpected`, with the rule it breaks and where, never a name or a
+//! value of the answer (SEC-091, ARC-081).
 
 pub mod address;
 mod batch_get;
@@ -87,7 +101,10 @@ pub use databases::{
     ListedDatabase, PointInTimeRecovery, list_databases, list_databases_request,
 };
 pub use firecraft_model::firestore::MAX_VALUE_DEPTH;
-pub use listing::{DocumentsPage, Entry, list_with_missing, list_with_missing_request};
+pub use listing::{
+    DocumentsPage, Entry, list_documents, list_documents_request, list_with_missing,
+    list_with_missing_request,
+};
 pub use query::{
     AGGREGATION_ANSWER_LIMIT, AggregateResult, AggregateValue, Aggregated, PARENT_INVALID,
     QueryFailure, QueryPage, run_aggregation, run_aggregation_request, run_query,
@@ -99,16 +116,16 @@ use crate::emulators::address::EmulatorAddress;
 use crate::request::{ProjectId, Request};
 use crate::retry::Failure;
 
-/// The most bytes of an answer that holds documents: a `batchGet` or a page of `documents.list`.
-/// A page of the largest page size (1,000, FS-009) of Enterprise documents (16 MiB, KC-486) would
-/// be far too large to hold, and no row gives this limit (SEC-061 leaves it to each service's
-/// milestone), so it is a bound of its own: the answer is read up to it and refused above it.
+/// The most bytes of an answer that carries documents (`batchGet`, `documents.list`,
+/// `runQuery`): 64 MiB, as SEC-061 gives it from M2. The answer is read as it arrives and
+/// refused once it has passed the limit, or before a byte is read when it announces more.
 pub const DOCUMENTS_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
 
-/// The most bytes of an answer that lists IDs or databases: the limit SEC-061 gives a listing.
+/// The most bytes of an answer of the database listing or of `listCollectionIds`: 1 MiB
+/// (SEC-061).
 pub const LISTING_ANSWER_LIMIT: usize = 1024 * 1024;
 
-/// The most bytes of a commit's answer: a commit time and a write result per write.
+/// The most bytes of a commit's answer: 1 MiB (SEC-061).
 pub const COMMIT_ANSWER_LIMIT: usize = 1024 * 1024;
 
 /// The page size of the navigator's collection listing (FS-005).
@@ -120,8 +137,9 @@ pub const COLLECTION_PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {
 /// The page size of the check for subcollections before a delete (FS-091).
 pub const SUBCOLLECTION_CHECK_PAGE_SIZE: NonZeroU32 = NonZeroU32::MIN;
 
-/// The deepest JSON an answer may be: each level of value is three levels of JSON (the value,
-/// `mapValue` or `arrayValue`, `fields` or `values`), below the few of the answer's own shape.
+/// The deepest JSON an answer may be: 200 levels (SEC-061). Each level of value is three levels
+/// of JSON (the value, `mapValue` or `arrayValue`, `fields` or `values`), which leaves eight for
+/// the answer's own shape.
 pub(crate) const MAX_JSON_DEPTH: usize = 3 * MAX_VALUE_DEPTH + 8;
 
 /// The code of an invalid database ID (FS-004).
@@ -254,8 +272,32 @@ pub enum FirestoreError {
     /// The answer was a success that is not what the API documents.
     Unreadable(Unreadable),
     /// The answer was a success whose stream ended with an error message after what it had
-    /// sent (KC-468), read as a refusal.
-    StreamEnded(Box<crate::refusal::Refusal>),
+    /// sent (KC-468), read as a refusal by its status.
+    StreamEnded(Box<StreamEnd>),
+}
+
+/// The end of a streamed answer by an error message (KC-468): the refusal it carries, read by
+/// its status as any refusal is (ARC-051), and what arrived before it, which is kept and counted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StreamEnd {
+    /// The refusal.
+    pub refusal: crate::refusal::Refusal,
+    /// What arrived before it, in the order it arrived: the entries of a `batchGet`. A query's
+    /// documents were handed on as they arrived, and its page says how many.
+    pub received: Vec<Entry>,
+    /// What arrived before it counts for the meter (FS-140, FS-142).
+    pub counts: Counts,
+}
+
+/// Shows the refusal, how many entries arrived and the counts: the entries are remote data.
+impl fmt::Debug for StreamEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamEnd")
+            .field("refusal", &self.refusal)
+            .field("received", &self.received.len())
+            .field("counts", &self.counts)
+            .finish()
+    }
 }
 
 impl FirestoreError {
@@ -266,7 +308,7 @@ impl FirestoreError {
             Self::NotSent(error) => error.clone(),
             Self::Failed(failure) => failure.error(),
             Self::Unreadable(unreadable) => unreadable.error.clone(),
-            Self::StreamEnded(refusal) => refusal.error(),
+            Self::StreamEnded(ended) => ended.refusal.error(),
         }
     }
 
@@ -275,7 +317,7 @@ impl FirestoreError {
     pub const fn refusal(&self) -> Option<&crate::refusal::Refusal> {
         match self {
             Self::Failed(failure) => failure.refusal(),
-            Self::StreamEnded(refusal) => Some(refusal),
+            Self::StreamEnded(ended) => Some(&ended.refusal),
             Self::NotSent(_) | Self::Unreadable(_) => None,
         }
     }
@@ -296,7 +338,7 @@ impl fmt::Debug for FirestoreError {
             Self::NotSent(error) => f.debug_tuple("NotSent").field(error).finish(),
             Self::Failed(failure) => f.debug_tuple("Failed").field(failure).finish(),
             Self::Unreadable(unreadable) => f.debug_tuple("Unreadable").field(unreadable).finish(),
-            Self::StreamEnded(refusal) => f.debug_tuple("StreamEnded").field(refusal).finish(),
+            Self::StreamEnded(ended) => f.debug_tuple("StreamEnded").field(ended).finish(),
         }
     }
 }

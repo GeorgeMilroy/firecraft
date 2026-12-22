@@ -20,14 +20,18 @@ use firecraft_testkit::property::{config, hostile_text};
 use super::address::request_line_len;
 use super::support::{Rig, collection, document, emulator, google, name, project};
 use super::{
-    ADDRESS_TOO_LONG, Attribute, COLLECTION_PAGE_SIZE, CommitOutcome, DataAccess, DatabaseMode,
-    Destination, EMULATOR_REQUEST_LINE_LIMIT, EMULATOR_REQUESTS, Entry, FirestoreDatabase,
-    FirestoreError, PageToken, PlaceStep, Precondition, Write, batch_get, batch_get_request,
-    commit, commit_request, encode_id, list_collection_ids, list_collection_ids_request,
-    list_databases, list_with_missing, list_with_missing_request, write_shapes,
+    ADDRESS_TOO_LONG, Attribute, COLLECTION_PAGE_SIZE, COMMIT_ANSWER_LIMIT, CommitOutcome,
+    DataAccess, DatabaseMode, Destination, EMULATOR_REQUEST_LINE_LIMIT, EMULATOR_REQUESTS, Entry,
+    FirestoreDatabase, FirestoreError, LISTING_ANSWER_LIMIT, PageToken, PlaceStep, Precondition,
+    Write, batch_get, batch_get_request, commit, commit_request, encode_id, list_collection_ids,
+    list_collection_ids_request, list_databases, list_documents, list_documents_request,
+    list_with_missing, list_with_missing_request, write_shapes,
 };
 use crate::refusal::RefusalKind;
-use crate::retry::{Idempotence, commit_idempotence};
+use crate::retry::support::{Piece, Scripted, Step, retrier, run_advancing};
+use crate::retry::{Idempotence, RetryWait, commit_idempotence};
+use firecraft_ports::Clock;
+use firecraft_ports::fakes::{FakeClock, FakeRandom};
 
 fn page_size(size: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(size).unwrap()
@@ -553,7 +557,7 @@ fn a_batch_read_answers_in_the_order_asked_with_missing_documents_as_missing() {
 
 #[test]
 fn a_batch_answer_that_leaves_out_a_name_or_names_another_is_refused() {
-    covers!("SEC-061");
+    covers!("FS-306", "SEC-061");
     let rig = Rig::new();
     for answer in [
         "[]".to_owned(),
@@ -564,7 +568,16 @@ fn a_batch_answer_that_leaves_out_a_name_or_names_another_is_refused() {
             name("c/a")
         ),
         format!(r#"[{{"missing":"{}"}}"#, name("c/a")),
-        format!(r#"[{{"missing":"{}","extra":1}}]"#, name("c/a")),
+        // A message both found and missing, or either twice, is no message of the API (KC-494).
+        format!(
+            r#"[{{"found":{{"name":"{a}","createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"missing":"{a}"}}]"#,
+            a = name("c/a")
+        ),
+        format!(r#"[{{"missing":"{a}","missing":"{a}"}}]"#, a = name("c/a")),
+        format!(
+            r#"[{{"found":{{"name":"{a}"}},"found":{{"name":"{a}"}}}}]"#,
+            a = name("c/a")
+        ),
         r#"{"missing":1}"#.to_owned(),
     ] {
         rig.answer(200, &answer);
@@ -610,7 +623,7 @@ fn a_batch_answer_that_leaves_out_a_name_or_names_another_is_refused() {
 
 #[test]
 fn a_read_past_time_is_sent_in_the_body() {
-    covers!("FS-306");
+    covers!("FS-011");
     let time = Timestamp::parse_rfc3339("2026-12-19T10:00:00.5Z").unwrap();
     let built = batch_get_request(&emulator(), &[document("c/d")], Some(time)).unwrap();
     assert_eq!(
@@ -685,6 +698,20 @@ fn a_commit_carries_each_precondition_in_its_body_and_the_mask_as_field_paths() 
             name("c/old"),
             name("c/any")
         )
+    );
+    // A name in a body is sent as it is, never percent-encoded (FS-306).
+    let reserved = "c/plus+sign %25?#";
+    let built = commit_request(
+        &google(),
+        &[Write::Delete {
+            path: document(reserved),
+            precondition: Precondition::None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        body(&built),
+        format!(r#"{{"writes":[{{"delete":"{}"}}]}}"#, name(reserved))
     );
 }
 
@@ -804,6 +831,44 @@ fn a_write_that_must_exist_is_sent_once_and_its_lost_answer_leaves_the_outcome_u
 }
 
 #[test]
+fn a_commit_answered_as_a_success_whose_body_breaks_off_midway_leaves_the_outcome_unknown() {
+    covers!("ARC-052", "ARC-053");
+    let clock = FakeClock::default();
+    let http = Scripted::new(
+        &clock,
+        [Step::Pieces(
+            200,
+            Vec::new(),
+            vec![
+                Piece::text(r#"{"writeResults":[{"updateTime":"2026-12-19T10:00:01Z"}],"#),
+                Piece::Wait(std::time::Duration::from_secs(1)),
+                Piece::Break,
+            ],
+        )],
+    );
+    let random = FakeRandom::with_seed(5);
+    let progress = |_: &RetryWait| {};
+    let cancelled = || false;
+    let runner = retrier(&http, &clock, &random, 5, &progress, &cancelled);
+    let start_by = clock
+        .monotonic()
+        .saturating_add(std::time::Duration::from_secs(30));
+    let outcome = run_advancing(
+        &clock,
+        commit(&runner, &google(), &[edit(Precondition::Exists)], start_by),
+    );
+    let CommitOutcome::Unknown(error, counts) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let failure = error.failure().unwrap();
+    assert!(failure.outcome_unknown());
+    assert_eq!(failure.attempts(), 1);
+    assert_eq!(counts.unknown, 1);
+    assert_eq!((counts.writes, counts.failed), (0, 0));
+    assert_eq!(http.sent().len(), 1);
+}
+
+#[test]
 fn a_retried_write_refused_at_the_retry_is_reported_as_unknown_and_never_as_failed() {
     covers!("ARC-053", "ARC-052");
     for (precondition, refusal) in [
@@ -842,16 +907,602 @@ fn a_retried_write_refused_at_the_retry_is_reported_as_unknown_and_never_as_fail
     }
 }
 
+/// Every form of every error the client returns, and the Debug form of what it reads: none holds
+/// a project, database, collection, document or field name, a value, a token, a time or a
+/// server's message (SEC-091). Each is made recognisable here so that a leak would show.
 #[test]
 fn every_error_and_debug_form_holds_no_name_or_value() {
     covers!("SEC-091");
-    let write = edit(Precondition::UpdateTime(time("2026-12-19T10:00:00Z")));
-    let shown = format!(
-        "{write:?} {:?} {:?}",
-        google(),
-        PageToken::new("secret-token".to_owned())
+    let secrets = [
+        "demo-project",
+        "secret-db",
+        "secret-col",
+        "secret-doc",
+        "secret-field",
+        "secret-value",
+        "secret-token",
+        "secret-message",
+        "2026",
+    ];
+    let project = crate::request::ProjectId::parse("demo-project").unwrap();
+    let database = FirestoreDatabase::new(&project, "secret-db", Destination::Google).unwrap();
+    let full = |path: &str| format!("projects/demo-project/databases/secret-db/documents/{path}");
+    let mut shown = Vec::new();
+    let show_error = |shown: &mut Vec<String>, error: &FirestoreError| {
+        let inner = error.error();
+        shown.push(format!("{error:?}"));
+        shown.push(format!("{inner}"));
+        shown.push(format!("{inner:?}"));
+        for fact in inner.facts() {
+            shown.push(format!("{fact:?}"));
+        }
+    };
+    let collection = collection("secret-col");
+    let asked = [document("secret-col/secret-doc")];
+    // Answers that break a rule, deep in a value, in a name, in a time, beyond a limit; a
+    // refusal with a message; an error inside the stream; a commit refused and one unknown.
+    let batch_answers = [
+        format!(
+            r#"[{{"found":{{"name":"{}","fields":{{"secret-field":{{"stringValue":"secret-value","x":1}}}}}}}}]"#,
+            full("secret-col/secret-doc")
+        ),
+        format!(r#"[{{"missing":"{}"}}]"#, full("secret-col/secret-other")),
+        format!(
+            r#"[{{"missing":"{}","readTime":"2026-secret-value"}}]"#,
+            full("secret-col/secret-doc")
+        ),
+        format!(
+            r#"[{{"missing":"{}"}},{{"error":{{"code":503,"message":"secret-message secret-col","status":"UNAVAILABLE"}}}}]"#,
+            full("secret-col/secret-doc")
+        ),
+        r#"[{"secret-field": secret-value}]"#.to_owned(),
+    ];
+    for answer in &batch_answers {
+        let rig = Rig::new();
+        rig.answer(200, answer);
+        let error = rig
+            .drive(batch_get(&rig.retrier(), &database, &asked, None))
+            .unwrap_err();
+        show_error(&mut shown, &error);
+    }
+    let rig = Rig::new();
+    rig.answer(
+        403,
+        r#"{"error":{"code":403,"message":"secret-message on secret-db","status":"PERMISSION_DENIED"}}"#,
     );
-    for secret in ["demo-project", "c/d", "secret-token", "2026"] {
-        assert!(!shown.contains(secret), "{shown}");
+    show_error(
+        &mut shown,
+        &rig.drive(batch_get(&rig.retrier(), &database, &asked, None))
+            .unwrap_err(),
+    );
+    for answer in [
+        format!(
+            r#"{{"documents":[{{"name":"{}"}}]}}"#,
+            full("elsewhere/secret-doc")
+        ),
+        r#"{"documents":[],"nextPageToken":7}"#.to_owned(),
+        format!(
+            r#"{{"documents":[{{"name":"{}","createTime":"secret-value"}}]}}"#,
+            full("secret-col/secret-doc")
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.answer(200, &answer);
+        let error = rig
+            .drive(list_documents(
+                &rig.retrier(),
+                &database,
+                &collection,
+                page_size(10),
+                Some(&PageToken::new("secret-token".to_owned())),
+            ))
+            .unwrap_err();
+        show_error(&mut shown, &error);
+    }
+    let write = Write::Update {
+        path: document("secret-col/secret-doc"),
+        fields: std::iter::once((
+            "secret-field".to_owned(),
+            Value::String("secret-value".to_owned()),
+        ))
+        .collect(),
+        mask: None,
+        precondition: Precondition::UpdateTime(time("2026-12-19T10:00:00Z")),
+    };
+    for (status, answer) in [
+        (
+            400,
+            r#"{"error":{"code":400,"message":"secret-message","status":"FAILED_PRECONDITION"}}"#,
+        ),
+        (
+            200,
+            r#"{"writeResults":[{"updateTime":"secret-value"}],"commitTime":"2026-12-19T10:00:01Z"}"#,
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.answer(status, answer);
+        let outcome = rig.drive(commit(
+            &rig.retrier(),
+            &database,
+            std::slice::from_ref(&write),
+            rig.start_by(),
+        ));
+        shown.push(format!("{outcome:?}"));
+        match &outcome {
+            CommitOutcome::NotApplied(error, _) | CommitOutcome::Unknown(error, _) => {
+                show_error(&mut shown, error);
+            }
+            CommitOutcome::Applied(_) => panic!("{outcome:?}"),
+        }
+    }
+    // What the client reads, and what it is given.
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        &format!(
+            r#"[{{"found":{{"name":"{}","fields":{{"secret-field":{{"stringValue":"secret-value"}}}},"createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"readTime":"2026-12-19T10:00:01Z"}}]"#,
+            full("secret-col/secret-doc")
+        ),
+    );
+    let got = rig
+        .drive(batch_get(&rig.retrier(), &database, &asked, None))
+        .unwrap();
+    shown.push(format!("{got:?}"));
+    shown.push(format!(
+        "{write:?} {database:?} {:?}",
+        PageToken::new("secret-token".to_owned())
+    ));
+    assert!(shown.len() > 30, "{}", shown.len());
+    for text in &shown {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+}
+
+// ----- the oneof of a batch message, an error inside a stream, unknown members -----------------
+
+#[test]
+fn a_batch_message_both_found_and_missing_is_refused_at_its_entry() {
+    covers!("FS-306", "SEC-061");
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        &format!(
+            r#"[{{"missing":"{b}"}},{{"found":{{"name":"{a}","createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"missing":"{a}","readTime":"2026-12-19T10:00:01Z"}}]"#,
+            a = name("c/a"),
+            b = name("c/b")
+        ),
+    );
+    let error = rig
+        .drive(batch_get(
+            &rig.retrier(),
+            &google(),
+            &[document("c/a"), document("c/b")],
+            None,
+        ))
+        .unwrap_err();
+    let FirestoreError::Unreadable(unreadable) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(unreadable.place(), [PlaceStep::Entry(1)]);
+    assert_eq!(
+        unreadable.error().fact("rule").map(|rule| rule.to_string()),
+        Some("message_invalid".to_owned())
+    );
+    // Either twice is refused where it stands, as JSON with a repeated name.
+    rig.answer(
+        200,
+        &format!(r#"[{{"missing":"{a}","missing":"{a}"}}]"#, a = name("c/a")),
+    );
+    let error = rig
+        .drive(batch_get(
+            &rig.retrier(),
+            &google(),
+            &[document("c/a")],
+            None,
+        ))
+        .unwrap_err();
+    let FirestoreError::Unreadable(unreadable) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(unreadable.place(), [PlaceStep::Entry(0)]);
+    assert!(unreadable.error().fact("line").is_some());
+}
+
+#[test]
+fn an_error_inside_a_batch_answer_is_read_by_its_status_with_what_arrived_before_it() {
+    covers!("ARC-051", "FS-140");
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        &format!(
+            r#"[{{"missing":"{}","readTime":"2026-12-19T10:00:01Z"}},{{"error":{{"code":503,"message":"x","status":"UNAVAILABLE"}}}}]"#,
+            name("c/a")
+        ),
+    );
+    rig.answer(200, "[]");
+    let error = rig
+        .drive(batch_get(
+            &rig.retrier(),
+            &google(),
+            &[document("c/a"), document("c/b")],
+            None,
+        ))
+        .unwrap_err();
+    let FirestoreError::StreamEnded(ended) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(ended.refusal.kind(), RefusalKind::ServerFailed);
+    assert_eq!(error.error().category(), Category::Network);
+    assert_eq!(error.error().code().as_str(), "google.unavailable");
+    assert!(matches!(&ended.received[..], [Entry::Missing(path)] if path.format() == "c/a"));
+    assert_eq!(ended.counts.estimated_reads, 1);
+    // A body was handed on before the error: it is not read twice.
+    assert_eq!(rig.sent().len(), 1);
+}
+
+#[test]
+fn a_member_the_api_may_add_later_is_passed_over_in_every_answer() {
+    covers!("SEC-061");
+    let rig = Rig::new();
+    // A batch message and its document.
+    rig.answer(
+        200,
+        &format!(
+            r#"[{{"found":{{"name":"{}","later":{{"a":[1]}},"fields":{{"x":{{"integerValue":"1"}}}}}},"transaction":"dA==","later":true}}]"#,
+            name("c/a")
+        ),
+    );
+    let got = rig
+        .drive(batch_get(
+            &rig.retrier(),
+            &google(),
+            &[document("c/a")],
+            None,
+        ))
+        .unwrap();
+    assert!(
+        matches!(&got.entries[0], Entry::Found(doc) if doc.fields.get("x") == Some(&Value::Integer(1)))
+    );
+    // A listing page and its entries, of each listing.
+    for missing in [false, true] {
+        rig.answer(
+            200,
+            &format!(
+                r#"{{"documents":[{{"name":"{}","later":1,"updateTime":"2026-12-19T10:00:00Z"}}],"later":{{"b":2}}}}"#,
+                name("c/a")
+            ),
+        );
+        let page = if missing {
+            rig.drive(list_with_missing(
+                &rig.retrier(),
+                &google(),
+                &collection("c"),
+                page_size(10),
+                None,
+            ))
+        } else {
+            rig.drive(list_documents(
+                &rig.retrier(),
+                &google(),
+                &collection("c"),
+                page_size(10),
+                None,
+            ))
+        }
+        .unwrap();
+        assert!(matches!(&page.entries[..], [Entry::Found(_)]));
+    }
+    // A write result and the commit's answer.
+    rig.answer(
+        200,
+        r#"{"writeResults":[{"updateTime":"2026-12-19T10:00:01Z","transformResults":[],"later":1}],"commitTime":"2026-12-19T10:00:01Z","later":{}}"#,
+    );
+    let outcome = rig.drive(commit(
+        &rig.retrier(),
+        &google(),
+        &[edit(Precondition::Exists)],
+        rig.start_by(),
+    ));
+    assert!(matches!(outcome, CommitOutcome::Applied(_)), "{outcome:?}");
+    // A value stays strict: a member it does not know is refused with its place.
+    rig.answer(
+        200,
+        &format!(
+            r#"{{"documents":[{{"name":"{}","fields":{{"x":{{"integerValue":"1","later":1}}}}}}]}}"#,
+            name("c/a")
+        ),
+    );
+    let error = rig
+        .drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ))
+        .unwrap_err();
+    let FirestoreError::Unreadable(unreadable) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(
+        unreadable.place(),
+        [PlaceStep::Entry(0), PlaceStep::Field("x".to_owned())]
+    );
+}
+
+// ----- the listing of documents ----------------------------------------------------------------
+
+#[test]
+fn a_page_of_documents_is_asked_with_its_size_and_token_and_no_read_time() {
+    covers!("FS-009", "FS-011");
+    let token = PageToken::new("next+/=".to_owned());
+    let built = list_documents_request(
+        &google(),
+        &collection("u/a/c"),
+        page_size(300),
+        Some(&token),
+    )
+    .unwrap();
+    assert_eq!(built.method(), Method::Get);
+    assert_eq!(
+        target(&built),
+        "/v1/projects/demo-project/databases/(default)/documents/u/a/c?pageSize=300&pageToken=next%2B%2F%3D"
+    );
+    assert!(built.body().is_empty());
+    let first = list_documents_request(&google(), &collection("c"), page_size(10), None).unwrap();
+    assert_eq!(first.url().query(), Some("pageSize=10"));
+}
+
+#[test]
+fn a_page_of_documents_gives_each_document_and_counts_one_read_each() {
+    covers!("FS-009", "FS-140");
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        &format!(
+            r#"{{"documents":[{{"name":"{}","fields":{{"x":{{"integerValue":"1"}}}},"createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},{{"name":"{}"}}],"nextPageToken":"more"}}"#,
+            name("c/a"),
+            name("c/b")
+        ),
+    );
+    let page = rig
+        .drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ))
+        .unwrap();
+    // Without showMissing every entry is a document, an empty one included.
+    assert!(
+        page.entries
+            .iter()
+            .all(|entry| matches!(entry, Entry::Found(_)))
+    );
+    assert_eq!(page.counts.reads, 2);
+    assert_eq!(page.counts.estimated_reads, 0);
+    assert_eq!(page.next, Some(PageToken::new("more".to_owned())));
+    rig.answer(200, "{}");
+    let page = rig
+        .drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ))
+        .unwrap();
+    assert!(page.entries.is_empty() && page.next.is_none());
+    assert!(target(&rig.sent()[0]).ends_with("/documents/c?pageSize=10"));
+}
+
+#[test]
+fn a_listing_that_names_a_document_outside_the_collection_asked_is_refused_whole() {
+    covers!("FS-306");
+    for (entry, place) in [
+        // Another collection, a subcollection below the one asked, its parent's document.
+        (name("elsewhere/x"), 1),
+        (name("c/a/sub/x"), 1),
+        // Another database.
+        (
+            "projects/demo-project/databases/other-db/documents/c/x".to_owned(),
+            1,
+        ),
+    ] {
+        for missing in [false, true] {
+            let rig = Rig::new();
+            rig.answer(
+                200,
+                &format!(
+                    r#"{{"documents":[{{"name":"{}"}},{{"name":"{entry}"}}]}}"#,
+                    name("c/a")
+                ),
+            );
+            let result = if missing {
+                rig.drive(list_with_missing(
+                    &rig.retrier(),
+                    &google(),
+                    &collection("c"),
+                    page_size(10),
+                    None,
+                ))
+            } else {
+                rig.drive(list_documents(
+                    &rig.retrier(),
+                    &google(),
+                    &collection("c"),
+                    page_size(10),
+                    None,
+                ))
+            };
+            let error = result.unwrap_err();
+            let FirestoreError::Unreadable(unreadable) = &error else {
+                panic!("{error:?}")
+            };
+            assert_eq!(error.error().code().as_str(), "clients.answer_unexpected");
+            assert_eq!(unreadable.place().first(), Some(&PlaceStep::Entry(place)));
+        }
+    }
+    // A batch answer naming a document of another database is refused as well.
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        r#"[{"missing":"projects/demo-project/databases/other-db/documents/c/a"}]"#,
+    );
+    let error = rig
+        .drive(batch_get(
+            &rig.retrier(),
+            &google(),
+            &[document("c/a")],
+            None,
+        ))
+        .unwrap_err();
+    assert_eq!(error.error().code().as_str(), "clients.answer_unexpected");
+}
+
+// ----- the bounds of SEC-061 -------------------------------------------------------------------
+
+/// `body` padded with spaces to `length` bytes.
+fn padded(body: &str, length: usize) -> String {
+    format!("{body}{}", " ".repeat(length - body.len()))
+}
+
+#[test]
+fn a_collection_listing_and_a_commit_answer_are_read_to_one_mebibyte_and_no_more() {
+    covers!("SEC-061");
+    assert_eq!(
+        (LISTING_ANSWER_LIMIT, COMMIT_ANSWER_LIMIT),
+        (1_048_576, 1_048_576)
+    );
+    let ids = r#"{"collectionIds":["a"]}"#;
+    for (length, read) in [
+        (LISTING_ANSWER_LIMIT, true),
+        (LISTING_ANSWER_LIMIT + 1, false),
+    ] {
+        let rig = Rig::new();
+        rig.answer(200, &padded(ids, length));
+        let result = rig.drive(list_collection_ids(
+            &rig.retrier(),
+            &google(),
+            None,
+            page_size(10),
+            None,
+        ));
+        assert_eq!(result.is_ok(), read, "{length}");
+        if let Err(error) = result {
+            assert_eq!(error.error().code().as_str(), "http.body_too_large");
+        }
+    }
+    // A commit answered as a success beyond its limit may have been applied: unknown.
+    let applied = r#"{"writeResults":[{}],"commitTime":"2026-12-19T10:00:01Z"}"#;
+    for (length, read) in [
+        (COMMIT_ANSWER_LIMIT, true),
+        (COMMIT_ANSWER_LIMIT + 1, false),
+    ] {
+        let rig = Rig::new();
+        rig.answer(200, &padded(applied, length));
+        let outcome = rig.drive(commit(
+            &rig.retrier(),
+            &google(),
+            &[edit(Precondition::Exists)],
+            rig.start_by(),
+        ));
+        if read {
+            assert!(matches!(outcome, CommitOutcome::Applied(_)), "{outcome:?}");
+        } else {
+            let CommitOutcome::Unknown(error, _) = &outcome else {
+                panic!("{outcome:?}")
+            };
+            assert_eq!(error.error().code().as_str(), "http.body_too_large");
+        }
+    }
+}
+
+#[test]
+fn a_document_answer_is_refused_once_it_passes_its_limit_or_announces_more() {
+    covers!("SEC-061");
+    assert_eq!(super::DOCUMENTS_ANSWER_LIMIT, 67_108_864);
+    // The 64 MiB of a batch answer and of a listing page, lowered for the test: a stand-in that
+    // repeats a small message passes it.
+    let message = format!(r#"{{"missing":"{}"}}"#, name("c/a"));
+    let paths: Vec<DocumentPath> = (0..50).map(|n| document(&format!("c/d{n}"))).collect();
+    let answer = format!(
+        "[{}]",
+        paths
+            .iter()
+            .map(|path| format!(r#"{{"missing":"{}"}}"#, name(&path.format())))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let rig = Rig::new();
+    rig.answer(200, &answer);
+    let error = rig
+        .drive(super::batch_get::batch_get_within(
+            &rig.retrier(),
+            &google(),
+            &paths,
+            None,
+            10 * message.len(),
+        ))
+        .unwrap_err();
+    assert_eq!(error.error().code().as_str(), "http.body_too_large");
+    let rig = Rig::new();
+    rig.answer(
+        200,
+        &format!(r#"{{"documents":[],"later":"{}"}}"#, "x".repeat(4096)),
+    );
+    let built = list_documents_request(&google(), &collection("c"), page_size(10), None).unwrap();
+    let error = rig
+        .drive(super::listing::read_listing(&rig.retrier(), built, 4096))
+        .unwrap_err();
+    assert_eq!(error.error().code().as_str(), "http.body_too_large");
+    // A length announced beyond the limit is refused before the body is read.
+    let rig = Rig::new();
+    rig.http.respond(
+        firecraft_ports::fakes::ScriptedResponse::new(200)
+            .with_header(
+                "content-length",
+                (super::DOCUMENTS_ANSWER_LIMIT + 1).to_string(),
+            )
+            .unwrap()
+            .with_chunk(b"{}".to_vec()),
+    );
+    let error = rig
+        .drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ))
+        .unwrap_err();
+    assert_eq!(error.error().code().as_str(), "http.body_too_large");
+}
+
+#[test]
+fn a_listing_page_is_read_to_two_hundred_levels_of_json_and_no_deeper() {
+    covers!("SEC-061");
+    // The page is the first level; 199 arrays in a member it does not know make 200.
+    for (arrays, read) in [(199, true), (200, false)] {
+        let rig = Rig::new();
+        rig.answer(
+            200,
+            &format!(
+                r#"{{"later":{}{}}}"#,
+                "[".repeat(arrays),
+                "]".repeat(arrays)
+            ),
+        );
+        let result = rig.drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ));
+        assert_eq!(result.is_ok(), read, "{arrays}");
     }
 }

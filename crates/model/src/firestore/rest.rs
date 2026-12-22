@@ -523,7 +523,7 @@ pub fn read_fields(json: &json::Value) -> Result<Map, WireError> {
 }
 
 /// A document's REST JSON: `name`, `fields` (absent when empty), `createTime`, `updateTime`. The
-/// name must be a document of `database`.
+/// name must be a document of `database`. Any other member is passed over (SEC-061).
 ///
 /// # Errors
 ///
@@ -558,7 +558,9 @@ pub fn read_document(json: &json::Value, database: &DatabaseName) -> Result<Docu
                     place: Vec::new(),
                 })?);
             }
-            _ => return reader.fail(WireRule::UnknownMember),
+            // A member Google adds to a document later is passed over; a value stays strict
+            // (SEC-061).
+            _ => {}
         }
     }
     let Some(path) = path else {

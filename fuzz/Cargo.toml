@@ -224,3 +224,17 @@ path = "fuzz_targets/firestore_value_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "firestore_query_json"
+path = "fuzz_targets/firestore_query_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "firestore_pasted_query"
+path = "fuzz_targets/firestore_pasted_query.rs"
+test = false
+doc = false
+bench = false

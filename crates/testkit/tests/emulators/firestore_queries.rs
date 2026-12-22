@@ -26,8 +26,8 @@ use firecraft_clients::{
 use firecraft_model::Error;
 use firecraft_model::firestore::query::{
     Aggregation, AggregationFunction, Condition, Cursor, Direction, FieldOperator, Filter,
-    GroupOperator, Operand, Order, Page, ParentSegment, Query, SortColumn, SortKey, Target,
-    UnaryOperator, document_name_field, field_value, filter_documents, is_document_name,
+    GroupOperator, MIN_PAGE_SIZE, Operand, Order, Page, ParentSegment, Query, SortColumn, SortKey,
+    Target, UnaryOperator, document_name_field, field_value, filter_documents, is_document_name,
     prepare_aggregation, prepare_page, sort_documents, start_after_document, written_order,
 };
 use firecraft_model::firestore::{
@@ -129,16 +129,23 @@ impl Emulator {
         after: Option<&Document>,
         read_time: Option<Timestamp>,
     ) -> Option<Result<(QueryPage, Vec<Document>), Box<QueryFailure>>> {
-        let prepared = prepare_page(
+        // A page holds 10 to 1,000 documents (FS-009); the contract pages through a few
+        // documents in smaller pages, so a page is prepared at the smallest size and its limit
+        // on the wire lowered to `size`.
+        let mut prepared = prepare_page(
             query,
             self.name(),
             &Page {
-                page_size: size,
+                page_size: size.max(MIN_PAGE_SIZE),
                 loaded,
                 after,
             },
         )
         .unwrap()?;
+        if size < MIN_PAGE_SIZE {
+            let limit = &mut prepared.request.structured_query.limit;
+            *limit = limit.map(|limit| limit.min(size));
+        }
         let mut documents = Vec::new();
         let answer = run_query(
             &self.retrier(),
@@ -648,7 +655,7 @@ async fn projection(emulator: &Emulator) {
         &query,
         emulator.name(),
         &Page {
-            page_size: 2,
+            page_size: MIN_PAGE_SIZE,
             loaded: 0,
             after: None,
         },
@@ -869,7 +876,7 @@ async fn refusals(emulator: &Emulator) {
         &query,
         emulator.name(),
         &Page {
-            page_size: 5,
+            page_size: MIN_PAGE_SIZE,
             loaded: 0,
             after: None,
         },

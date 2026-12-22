@@ -43,17 +43,19 @@ use firecraft_model::firestore::query::wire::{
     RunAggregationQueryRequest, RunQueryRequest, StructuredQuery, WireAggregation,
     WireAggregationFunction, WireCursor, WireFilter,
 };
-use firecraft_model::firestore::{Document, DocumentPath, FieldPath, Timestamp, Value};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, FieldPath, Timestamp, Value,
+};
 use firecraft_model::json::{self, Limits, Number, Style};
 use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 use firecraft_ports::{HttpRequest, Method};
 
 use super::address::{Target, address};
-use super::stream::{StreamError, for_each_message};
+use super::stream::{MessageStream, StreamError, for_each_message};
 use super::wire::{read_document, read_timestamp, read_value, write_timestamp, write_value};
 use super::{
     Counts, DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, MAX_JSON_DEPTH, PlaceStep,
-    unreadable, unreadable_text, unreadable_value,
+    StreamEnd, unreadable, unreadable_text, unreadable_value,
 };
 use crate::refusal::Refusal;
 use crate::request::Request;
@@ -439,6 +441,27 @@ pub async fn run_query(
     read_time: Option<Timestamp>,
     each: impl FnMut(Document) -> ControlFlow<()>,
 ) -> Result<QueryPage, Box<QueryFailure>> {
+    run_query_within(
+        runner,
+        database,
+        request,
+        read_time,
+        DOCUMENTS_ANSWER_LIMIT,
+        each,
+    )
+    .await
+}
+
+/// [`run_query`], refusing the answer once it passes `limit` bytes: the limit is a parameter so
+/// that its tests need not send 64 MiB.
+pub(crate) async fn run_query_within(
+    runner: &Retrier<'_>,
+    database: &FirestoreDatabase,
+    request: &RunQueryRequest,
+    read_time: Option<Timestamp>,
+    limit: usize,
+    mut each: impl FnMut(Document) -> ControlFlow<()>,
+) -> Result<QueryPage, Box<QueryFailure>> {
     let query = &request.structured_query;
     let empty = QueryPage {
         received: 0,
@@ -459,134 +482,194 @@ pub async fn run_query(
             }));
         }
     };
-    let answered = match runner
-        .read(Request::FirestoreRunQuery, built, DOCUMENTS_ANSWER_LIMIT)
-        .await
-    {
-        Ok(answered) => answered,
-        Err(failure) => {
-            return Err(Box::new(QueryFailure {
-                error: FirestoreError::Failed(failure),
-                page: empty,
-            }));
+    let mut reading = PageReading::new(database, query, empty, limit);
+    let mut failed: Option<FirestoreError> = None;
+    // Each document is handed on as soon as the last byte of its message has arrived, and a stop
+    // ends the reading there: the rest of the answer is not read and the connection is dropped
+    // (FS-052, ARC-037). The answer is refused while it is read, once it passes its limit.
+    let mut sink = |chunk: &[u8]| match reading.feed(chunk, &mut each) {
+        Ok(()) if reading.page.stopped => ControlFlow::Break(()),
+        Ok(()) => ControlFlow::Continue(()),
+        Err(error) => {
+            failed = Some(error);
+            ControlFlow::Break(())
         }
     };
-    read_query_answer(&answered.body, database, query, empty, each)
+    let streamed = runner
+        .read_streamed(Request::FirestoreRunQuery, built, limit, &mut sink)
+        .await;
+    let limit_of_page = query.limit;
+    if let Some(error) = failed {
+        return Err(Box::new(QueryFailure {
+            error,
+            page: reading.counted(limit_of_page),
+        }));
+    }
+    match streamed {
+        Ok(_) if reading.page.stopped => Ok(reading.counted(limit_of_page)),
+        Ok(_) => match reading.finish() {
+            Ok(()) => Ok(reading.counted(limit_of_page)),
+            Err(error) => Err(Box::new(QueryFailure {
+                error,
+                page: reading.counted(limit_of_page),
+            })),
+        },
+        Err(failure) => Err(Box::new(QueryFailure {
+            error: FirestoreError::Failed(failure),
+            // A query refused, or lost before its answer began, read nothing.
+            page: if reading.begun {
+                reading.counted(limit_of_page)
+            } else {
+                reading.page
+            },
+        })),
+    }
 }
 
 /// Where the reading of a query's answer stands.
 struct PageReading {
     page: QueryPage,
+    database: DatabaseName,
     emulator: bool,
     offset: u64,
+    /// A byte of the answer arrived.
+    begun: bool,
+    stream: MessageStream,
 }
 
 impl PageReading {
-    /// The page as counted so far (FS-140).
-    fn counted(mut self, limit: Option<u32>) -> QueryPage {
-        let skipped = self.page.skipped.min(self.offset);
-        self.page.skipped = skipped;
-        let empty = u64::from(self.page.received == 0);
-        self.page.counts.reads = self
-            .page
-            .received
-            .saturating_add(skipped)
-            .saturating_add(empty);
-        self.page.more_may_follow =
-            self.page.stopped || limit.is_some_and(|limit| self.page.received >= u64::from(limit));
-        self.page
+    fn new(
+        database: &FirestoreDatabase,
+        query: &StructuredQuery,
+        page: QueryPage,
+        limit: usize,
+    ) -> Self {
+        Self {
+            page,
+            database: database.name().clone(),
+            emulator: database.destination().is_emulator(),
+            offset: query.offset.map_or(0, u64::from),
+            begun: false,
+            stream: MessageStream::new(Limits {
+                max_bytes: limit,
+                max_depth: MAX_JSON_DEPTH,
+            }),
+        }
     }
 
-    fn skipped(&mut self, value: u64) {
-        self.page.skipped = if self.emulator {
-            // The emulator repeats the whole offset on every message but the last (KC-533).
-            self.page.skipped.max(value)
-        } else {
-            self.page.skipped.saturating_add(value)
+    /// The page as counted so far (FS-140).
+    fn counted(&self, limit: Option<u32>) -> QueryPage {
+        let mut page = self.page.clone();
+        let skipped = page.skipped.min(self.offset);
+        page.skipped = skipped;
+        let empty = u64::from(page.received == 0);
+        page.counts.reads = page.received.saturating_add(skipped).saturating_add(empty);
+        page.more_may_follow =
+            page.stopped || limit.is_some_and(|limit| page.received >= u64::from(limit));
+        page
+    }
+
+    /// Reads the next bytes of the answer, handing each document to `each` as its message
+    /// completes; a stop of `each` sets the page's `stopped` and reads no further message.
+    fn feed(
+        &mut self,
+        chunk: &[u8],
+        each: &mut impl FnMut(Document) -> ControlFlow<()>,
+    ) -> Result<(), FirestoreError> {
+        let request = Request::FirestoreRunQuery;
+        let Self {
+            page,
+            database,
+            emulator,
+            offset: _,
+            begun,
+            stream,
+        } = self;
+        *begun = true;
+        let emulator = *emulator;
+        let mut handle = |index: usize, message: json::Value| {
+            read_message(index, &message, page, database, emulator, each)
         };
+        match stream.feed(chunk, &mut handle) {
+            Ok(()) | Err(StreamError::Each(StopReading::Stopped)) => Ok(()),
+            Err(StreamError::Each(StopReading::Failed(error))) => Err(error),
+            Err(StreamError::Read(entry, read)) => Err(unreadable_text(request, entry, read)),
+        }
+    }
+
+    /// The end of the answer: the array must be closed.
+    fn finish(&mut self) -> Result<(), FirestoreError> {
+        match self.stream.finish::<StopReading>() {
+            Ok(()) | Err(StreamError::Each(_)) => Ok(()),
+            Err(StreamError::Read(entry, read)) => {
+                Err(unreadable_text(Request::FirestoreRunQuery, entry, read))
+            }
+        }
     }
 }
 
-/// Reads the answer `body` of `query`, handing each document to `each`.
-pub(crate) fn read_query_answer(
-    body: &[u8],
-    database: &FirestoreDatabase,
-    query: &StructuredQuery,
-    page: QueryPage,
-    mut each: impl FnMut(Document) -> ControlFlow<()>,
-) -> Result<QueryPage, Box<QueryFailure>> {
+/// One message of a query's answer (KC-468): a document, a read time, the results skipped, the
+/// end; an `error` ends the answer as a refusal read by its status; a member FireCraft does not
+/// know is passed over (SEC-061).
+fn read_message(
+    index: usize,
+    message: &json::Value,
+    page: &mut QueryPage,
+    database: &DatabaseName,
+    emulator: bool,
+    each: &mut impl FnMut(Document) -> ControlFlow<()>,
+) -> Result<(), StopReading> {
     let request = Request::FirestoreRunQuery;
-    let mut reading = PageReading {
-        page,
-        emulator: database.destination().is_emulator(),
-        offset: query.offset.map_or(0, u64::from),
+    let place = || vec![PlaceStep::Entry(index)];
+    let Some(members) = message.as_object() else {
+        return Err(unreadable(request, text!("message_invalid"), place()).into());
     };
-    let limits = Limits {
-        max_bytes: DOCUMENTS_ANSWER_LIMIT,
-        max_depth: MAX_JSON_DEPTH,
-    };
-    let read = for_each_message(body, limits, |index, message| {
-        let place = || vec![PlaceStep::Entry(index)];
-        let Some(members) = message.as_object() else {
-            return Err(unreadable(request, text!("message_invalid"), place()).into());
-        };
-        if let [(name, error)] = members
-            && name == "error"
-        {
-            return Err(stream_ended(request, error).into());
-        }
-        let mut document = None;
-        for (name, value) in members {
-            match name.as_str() {
-                "document" => {
-                    document = Some(
-                        read_document(value, database.name())
-                            .map_err(|error| unreadable_value(request, Some(index), error))?,
-                    );
-                }
-                "readTime" => {
-                    let time = read_timestamp(value)
-                        .ok_or_else(|| unreadable(request, text!("read_time_invalid"), place()))?;
-                    reading.page.read_time = Some(time);
-                }
-                "skippedResults" => {
-                    let skipped = value.as_u64().ok_or_else(|| {
-                        unreadable(request, text!("skipped_results_invalid"), place())
-                    })?;
-                    reading.skipped(skipped);
-                }
-                "done" => {
-                    if value.as_bool().is_none() {
-                        return Err(unreadable(request, text!("done_invalid"), place()).into());
-                    }
-                }
-                // A message of a transaction, which a query without one never receives.
-                "transaction" => {}
-                _ => return Err(unreadable(request, text!("member_unknown"), place()).into()),
-            }
-        }
-        if let Some(document) = document {
-            reading.page.received = reading.page.received.saturating_add(1);
-            reading.page.last = Some(document.clone());
-            if each(document).is_break() {
-                reading.page.stopped = true;
-                return Err(StopReading::Stopped);
-            }
-        }
-        Ok(())
-    });
-    let limit = query.limit;
-    match read {
-        Ok(()) | Err(StreamError::Each(StopReading::Stopped)) => Ok(reading.counted(limit)),
-        Err(StreamError::Each(StopReading::Failed(error))) => Err(Box::new(QueryFailure {
-            error,
-            page: reading.counted(limit),
-        })),
-        Err(StreamError::Read(entry, read)) => Err(Box::new(QueryFailure {
-            error: unreadable_text(request, entry, read),
-            page: reading.counted(limit),
-        })),
+    if let Some(error) = message.get("error") {
+        return Err(stream_ended(request, error).into());
     }
+    let mut document = None;
+    for (name, value) in members {
+        match name.as_str() {
+            "document" => {
+                document = Some(
+                    read_document(value, database)
+                        .map_err(|error| unreadable_value(request, Some(index), error))?,
+                );
+            }
+            "readTime" => {
+                let time = read_timestamp(value)
+                    .ok_or_else(|| unreadable(request, text!("read_time_invalid"), place()))?;
+                page.read_time = Some(time);
+            }
+            "skippedResults" => {
+                let skipped = value.as_u64().ok_or_else(|| {
+                    unreadable(request, text!("skipped_results_invalid"), place())
+                })?;
+                page.skipped = if emulator {
+                    // The emulator repeats the whole offset on every message but the last
+                    // (KC-533).
+                    page.skipped.max(skipped)
+                } else {
+                    page.skipped.saturating_add(skipped)
+                };
+            }
+            "done" if value.as_bool().is_none() => {
+                return Err(unreadable(request, text!("done_invalid"), place()).into());
+            }
+            // A transaction's, which a query without one never receives, and any member Google
+            // adds later.
+            _ => {}
+        }
+    }
+    if let Some(document) = document {
+        page.received = page.received.saturating_add(1);
+        page.last = Some(document.clone());
+        if each(document).is_break() {
+            page.stopped = true;
+            return Err(StopReading::Stopped);
+        }
+    }
+    Ok(())
 }
 
 /// Why the reading of a stream stopped before its end.
@@ -604,8 +687,9 @@ impl From<FirestoreError> for StopReading {
 }
 
 /// The error a message of the stream carries (KC-468), read as a refusal: its `code` is the HTTP
-/// status Google gives the same error, its `status` the `google.rpc.Code` name.
-fn stream_ended(request: Request, error: &json::Value) -> FirestoreError {
+/// status Google gives the same error, its `status` the `google.rpc.Code` name. What arrived
+/// before it is the caller's to add.
+pub(super) fn stream_ended(request: Request, error: &json::Value) -> FirestoreError {
     let status = error
         .get("code")
         .and_then(json::Value::as_u64)
@@ -616,7 +700,11 @@ fn stream_ended(request: Request, error: &json::Value) -> FirestoreError {
         &json::Value::Object(vec![("error".to_owned(), error.clone())]),
         Style::Compact,
     );
-    FirestoreError::StreamEnded(Box::new(Refusal::read(request, status, body.as_bytes())))
+    FirestoreError::StreamEnded(Box::new(StreamEnd {
+        refusal: Refusal::read(request, status, body.as_bytes()),
+        received: Vec::new(),
+        counts: Counts::default(),
+    }))
 }
 
 // ----- aggregations ----------------------------------------------------------------------------
@@ -729,9 +817,7 @@ pub(crate) fn read_aggregation_answer(
             let Some(members) = message.as_object() else {
                 return Err(unreadable(request, text!("message_invalid"), place()));
             };
-            if let [(name, error)] = members
-                && name == "error"
-            {
+            if let Some(error) = message.get("error") {
                 return Err(stream_ended(request, error));
             }
             for (name, value) in members {
@@ -740,13 +826,15 @@ pub(crate) fn read_aggregation_answer(
                         if fields.is_some() {
                             return Err(unreadable(request, text!("result_repeated"), place()));
                         }
-                        let found = match value.as_object() {
-                            Some([]) => Some(Vec::new()),
-                            Some([(member, inner)]) if member == "aggregateFields" => {
-                                inner.as_object().map(<[_]>::to_vec)
-                            }
-                            _ => None,
-                        };
+                        // An empty result holds no `aggregateFields`; a member Google adds
+                        // beside it is passed over (SEC-061).
+                        let found =
+                            value
+                                .as_object()
+                                .and_then(|_| match value.get("aggregateFields") {
+                                    None => Some(Vec::new()),
+                                    Some(inner) => inner.as_object().map(<[_]>::to_vec),
+                                });
                         fields = Some(found.ok_or_else(|| {
                             unreadable(request, text!("result_invalid"), place())
                         })?);
@@ -757,13 +845,11 @@ pub(crate) fn read_aggregation_answer(
                         })?);
                     }
                     // The emulator ends its answer with `"done": true`, as it does a query's.
-                    "done" => {
-                        if value.as_bool().is_none() {
-                            return Err(unreadable(request, text!("done_invalid"), place()));
-                        }
+                    "done" if value.as_bool().is_none() => {
+                        return Err(unreadable(request, text!("done_invalid"), place()));
                     }
-                    "transaction" => {}
-                    _ => return Err(unreadable(request, text!("member_unknown"), place())),
+                    // A transaction's, and any member Google adds later (SEC-061).
+                    _ => {}
                 }
             }
             Ok(())

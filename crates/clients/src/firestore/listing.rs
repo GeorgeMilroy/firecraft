@@ -1,13 +1,17 @@
-//! A collection's listing with its paths without documents (FS-008, KC-110):
-//! `GET …/documents/{collection}?pageSize=…&showMissing=true[&pageToken=…]`. A collection's own
-//! documents are read by a query (FS-006); this listing serves **Show paths without documents**
-//! only. It always sends its own `pageSize` and follows `nextPageToken` (FS-009, KC-465), and
-//! sends no `orderBy` (KC-532) and no `readTime` (FS-011, KC-566).
+//! A collection's listing, `GET …/documents/{collection}?pageSize=…[&pageToken=…]`: of its
+//! documents, as the navigator lists them (FS-006), and with its paths without documents
+//! (`showMissing=true`, FS-008, KC-110). Each page always sends its own `pageSize` and follows
+//! `nextPageToken` (FS-009, KC-465), and sends no `orderBy` (KC-532) and no `readTime` (FS-011,
+//! KC-566).
 //!
-//! An entry that holds only its `name` (KC-110, KC-532) is a path without a document, counted as
-//! an estimated read; every other entry is a document, counted as one read (FS-140, FS-142).
+//! With `showMissing`, an entry that holds no field and no time (KC-110, KC-532) is a path without
+//! a document, counted as an estimated read; every other entry is a document, counted as one read
+//! (FS-140, FS-142). An entry outside the collection asked refuses the page whole (FS-306); a
+//! member FireCraft does not know is passed over (SEC-061). A page is refused once it passes
+//! 64 MiB while it arrives (SEC-061).
 
 use std::num::NonZeroU32;
+use std::ops::ControlFlow;
 
 use firecraft_model::firestore::{CollectionPath, Document, DocumentPath};
 use firecraft_model::json::{self, Limits};
@@ -77,6 +81,50 @@ pub fn list_with_missing_request(
     )
 }
 
+/// The request of one page of the documents of `collection` (FS-006, FS-009): its own
+/// `pageSize`, the token of the page when it is not the first, no `orderBy` (KC-532) and no
+/// `readTime`, which the emulator refuses in an address (FS-011, KC-566).
+///
+/// # Errors
+///
+/// The address's ([`super::address`]).
+pub fn list_documents_request(
+    database: &FirestoreDatabase,
+    collection: &CollectionPath,
+    page_size: NonZeroU32,
+    page: Option<&PageToken>,
+) -> Result<HttpRequest, firecraft_model::Error> {
+    let size = page_size.get().to_string();
+    let mut query = vec![("pageSize", size.as_str())];
+    if let Some(page) = page {
+        query.push(("pageToken", page.as_received()));
+    }
+    address(
+        Method::Get,
+        Target::Collection(database, collection),
+        &query,
+    )
+}
+
+/// Reads one page of the documents of `collection` (FS-006, FS-009, FS-011), each counted as one
+/// read; every entry is a document. More exist exactly while the page returns a token.
+///
+/// # Errors
+///
+/// [`FirestoreError`].
+pub async fn list_documents(
+    runner: &Retrier<'_>,
+    database: &FirestoreDatabase,
+    collection: &CollectionPath,
+    page_size: NonZeroU32,
+    page: Option<&PageToken>,
+) -> Result<DocumentsPage, FirestoreError> {
+    let built = list_documents_request(database, collection, page_size, page)
+        .map_err(FirestoreError::NotSent)?;
+    let body = read_listing(runner, built, DOCUMENTS_ANSWER_LIMIT).await?;
+    read_page(&body, database, collection, Listing::Documents)
+}
+
 /// Reads one page of `collection` with its paths without documents (FS-008).
 ///
 /// # Errors
@@ -89,20 +137,47 @@ pub async fn list_with_missing(
     page_size: NonZeroU32,
     page: Option<&PageToken>,
 ) -> Result<DocumentsPage, FirestoreError> {
-    let request = Request::FirestoreDocumentsList;
     let built = list_with_missing_request(database, collection, page_size, page)
         .map_err(FirestoreError::NotSent)?;
-    let answered = runner
-        .read(request, built, DOCUMENTS_ANSWER_LIMIT)
-        .await
-        .map_err(FirestoreError::Failed)?;
-    read_page(&answered.body, database)
+    let body = read_listing(runner, built, DOCUMENTS_ANSWER_LIMIT).await?;
+    read_page(&body, database, collection, Listing::WithMissing)
 }
 
-/// The page in `body`.
+/// The body of a page of the listing, `built`: refused once it passes `limit` bytes while it
+/// arrives, or before a byte of it is read when it announces more (SEC-061). A page is one JSON
+/// object, read once whole.
+pub(crate) async fn read_listing(
+    runner: &Retrier<'_>,
+    built: HttpRequest,
+    limit: usize,
+) -> Result<Vec<u8>, FirestoreError> {
+    let mut body = Vec::new();
+    let mut sink = |chunk: &[u8]| {
+        body.extend_from_slice(chunk);
+        ControlFlow::Continue(())
+    };
+    runner
+        .read_streamed(Request::FirestoreDocumentsList, built, limit, &mut sink)
+        .await
+        .map_err(FirestoreError::Failed)?;
+    Ok(body)
+}
+
+/// Which listing a page is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// The documents alone.
+    Documents,
+    /// The documents and the paths without one (`showMissing`).
+    WithMissing,
+}
+
+/// The page in `body`, a page of the listing of `collection`.
 pub(crate) fn read_page(
     body: &[u8],
     database: &FirestoreDatabase,
+    collection: &CollectionPath,
+    listing: Listing,
 ) -> Result<DocumentsPage, FirestoreError> {
     let request = Request::FirestoreDocumentsList;
     let answer = json::read(
@@ -113,28 +188,36 @@ pub(crate) fn read_page(
         },
     )
     .map_err(|read| unreadable_text(request, None, read))?;
-    let Some(members) = answer.as_object() else {
+    if !answer.is_object() {
         return Err(unreadable(request, text!("not_an_object"), Vec::new()));
-    };
+    }
     let mut entries = Vec::new();
     let mut counts = Counts::default();
-    for (name, value) in members {
-        match (name.as_str(), value) {
-            ("documents", json::Value::Array(items)) => {
-                entries.reserve(items.len());
-                for (index, item) in items.iter().enumerate() {
-                    let entry = read_entry(item, database, index)?;
-                    match entry {
-                        Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
-                        Entry::Missing(_) => {
-                            counts.estimated_reads = counts.estimated_reads.saturating_add(1);
-                        }
-                    }
-                    entries.push(entry);
+    // The documents and the token are read; any member Google adds later is passed over
+    // (SEC-061).
+    if let Some(value) = answer.get("documents") {
+        let Some(items) = value.as_array() else {
+            return Err(unreadable(request, text!("documents_invalid"), Vec::new()));
+        };
+        entries.reserve(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let entry = read_entry(item, database, index, listing)?;
+            // An entry outside the collection asked would be shown, and later written, in the
+            // wrong place: the page is refused whole (FS-306).
+            if entry.path().parent() != *collection {
+                return Err(unreadable(
+                    request,
+                    text!("name_outside_collection"),
+                    vec![PlaceStep::Entry(index)],
+                ));
+            }
+            match entry {
+                Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
+                Entry::Missing(_) => {
+                    counts.estimated_reads = counts.estimated_reads.saturating_add(1);
                 }
             }
-            ("nextPageToken", _) => {}
-            _ => return Err(unreadable(request, text!("member_unknown"), Vec::new())),
+            entries.push(entry);
         }
     }
     Ok(DocumentsPage {
@@ -144,15 +227,21 @@ pub(crate) fn read_page(
     })
 }
 
-/// One entry: a path without a document holds its `name` alone.
+/// One entry. With `showMissing`, a path without a document holds no field and no time (KC-110,
+/// KC-532), whatever other member it may carry; every other entry is a document.
 fn read_entry(
     item: &json::Value,
     database: &FirestoreDatabase,
     index: usize,
+    listing: Listing,
 ) -> Result<Entry, FirestoreError> {
     let request = Request::FirestoreDocumentsList;
-    let only_name = matches!(item.as_object(), Some([(name, _)]) if name == "name");
-    if only_name {
+    let without_document = listing == Listing::WithMissing
+        && item.is_object()
+        && ["fields", "createTime", "updateTime"]
+            .iter()
+            .all(|member| item.get(member).is_none());
+    if without_document {
         return item
             .get("name")
             .and_then(|name| document_path(name, database.name()))

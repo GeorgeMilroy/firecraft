@@ -52,7 +52,10 @@ pub use model::{
     WhenEmpty, document_name_field, is_document_name, is_parameter_name, kind_from_rest_name,
     kind_rest_name,
 };
-pub use wire::{Page, PreparedPage, prepare_aggregation, prepare_page, request_parent};
+pub use wire::{
+    MAX_PAGE_SIZE, MIN_PAGE_SIZE, Page, PreparedPage, prepare_aggregation, prepare_page,
+    request_parent,
+};
 
 #[cfg(test)]
 mod tests;

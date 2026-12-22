@@ -9,6 +9,7 @@ use crate::firestore::{
     DatabaseName, Document, FieldPath, GeoPoint, Map, Reference, Value, compare_integer_double,
 };
 
+use super::builder::rebase_value;
 use super::model::{
     Condition, Direction, FieldOperator, Filter, GroupOperator, Operand, UnaryOperator,
     is_document_name,
@@ -254,7 +255,14 @@ pub fn condition_matches(condition: &Condition, document: &Document, this: &Data
             UnaryOperator::IsNotNan => !is_nan(value) && !matches!(value, Value::Null),
             UnaryOperator::IsNotNull => !matches!(value, Value::Null),
         },
-        Condition::Field { op, operand, .. } => match operand {
+        // A document name stored with another database (FS-303) is moved into `this` before it
+        // is compared, as it is before it is sent, so that it can match a loaded document.
+        Condition::Field { field, op, operand } => match operand {
+            Operand::Value(operand) if is_document_name(field) => {
+                let mut operand = operand.clone();
+                rebase_value(&mut operand, this);
+                field_condition_matches(value, *op, &operand)
+            }
             Operand::Value(operand) => field_condition_matches(value, *op, operand),
             Operand::Parameter(_) => false,
         },

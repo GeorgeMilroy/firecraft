@@ -13,6 +13,10 @@
 //! - [`Retrier::read`] for a read. Reads are idempotent (ARC-053): a `Quota` or `Network`
 //!   failure is retried. A read gets no time limit and no deadline; only cancellation ends it
 //!   early (ARC-037).
+//! - [`Retrier::read_streamed`] for a read whose answer is handed on as it arrives, chunk by
+//!   chunk, to a [`ChunkSink`] (KC-033, FS-052, SEC-061): under the same rules, but a read is
+//!   retried only while nothing of its body was handed on, a failure after that ends the call
+//!   with what arrived, and the sink may stop the reading, which drops the connection.
 //! - [`Retrier::change`] for a request that changes remote data, with a [`Change`]: whether it is
 //!   idempotent ([`Idempotence`], which has no default: a commit's comes from
 //!   [`commit_idempotence`]) and the instant by which its first attempt must start (30 seconds
@@ -88,11 +92,14 @@
 //!   [`START_DEADLINE`], with the fact `waited_ms`, and is not retried. Until one attempt has
 //!   left, every attempt is held to the same deadline.
 //! - An attempt that left and ended without a complete answer (abandoned, a transport error, a
-//!   success whose body broke off) may have been applied: the failure says the outcome is
-//!   unknown ([`Failure::outcome_unknown`]), whatever error a later attempt ended with, and the
-//!   caller settles it by reading (JOB-260). A later attempt that cannot start in time ends the
-//!   retries with the error of the attempt before it, never with [`START_DEADLINE`], which says
-//!   that nothing was written.
+//!   success whose body broke off), or that was answered with a status from 500 to 599, may have
+//!   been applied: Google's statuses let a deadline or an internal error answer a change that
+//!   was applied (KC-622). The failure then says the outcome is unknown
+//!   ([`Failure::outcome_unknown`]), whatever error a later attempt ended with, a retry refused
+//!   because its precondition no longer holds included, and the caller settles it by reading
+//!   (JOB-260, ARC-053). Such an answer is still retried only as ARC-053 allows. A later attempt
+//!   that cannot start in time ends the retries with the error of the attempt before it, never
+//!   with [`START_DEADLINE`], which says that nothing was written.
 
 mod asked;
 mod backoff;
@@ -101,13 +108,15 @@ pub mod writes;
 #[cfg(test)]
 mod properties;
 #[cfg(test)]
-mod support;
+pub(crate) mod support;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 use std::future::{Future, poll_fn};
+use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -328,6 +337,47 @@ impl fmt::Debug for Answered {
     }
 }
 
+/// Where [`Retrier::read_streamed`] hands the body of a successful answer, chunk by chunk as it
+/// arrives. Any `FnMut(&[u8]) -> ControlFlow<()>` is one.
+pub trait ChunkSink {
+    /// The next chunk of the body, never empty. [`ControlFlow::Break`] stops the reading: the
+    /// rest of the body is not read and the connection is dropped.
+    fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()>;
+}
+
+impl<F> ChunkSink for F
+where
+    F: FnMut(&[u8]) -> ControlFlow<()>,
+{
+    fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
+        self(chunk)
+    }
+}
+
+/// The sink of a read whose body is read whole: it never receives a chunk.
+struct Whole;
+
+impl ChunkSink for Whole {
+    fn chunk(&mut self, _: &[u8]) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+}
+
+/// A successful answer whose body was handed on as it arrived ([`Retrier::read_streamed`]).
+#[derive(Debug)]
+pub struct Streamed {
+    /// The status, from 200 to 299.
+    pub status: u16,
+    /// The headers.
+    pub headers: Vec<Header>,
+    /// How many bytes of the body were handed on.
+    pub bytes: u64,
+    /// The sink stopped the reading before the body's end.
+    pub stopped: bool,
+    /// How many attempts it took.
+    pub attempts: u32,
+}
+
 /// A request that failed: the last attempt's error, and what the runner knows of the run.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -411,8 +461,13 @@ struct Received {
     status: u16,
     headers: Vec<Header>,
     redirect: bool,
-    /// The body read to its end; for an error answer, `Err` when it could not be read.
+    /// The body read to its end; for an error answer, `Err` when it could not be read. Empty for
+    /// a success handed on to a sink.
     body: Result<Vec<u8>, Error>,
+    /// How many bytes of a success were handed on to the sink.
+    handed: u64,
+    /// The sink stopped the reading.
+    stopped: bool,
 }
 
 /// How an attempt raced against its limits ended.
@@ -429,13 +484,20 @@ enum Bounded<T> {
 
 /// What one attempt ended with.
 enum Ended {
-    Answered(Answered),
+    Answered {
+        answered: Answered,
+        /// Bytes handed on to the sink, and whether it stopped the reading.
+        handed: u64,
+        stopped: bool,
+    },
     Failed {
         error: ClientError,
         /// It may have been applied.
         unknown: bool,
         /// The wait the answer asked for.
         asked: Option<Duration>,
+        /// Part of its body was handed on to the sink: no retry may follow.
+        handed: bool,
     },
     NotStarted,
     Cancelled {
@@ -590,8 +652,56 @@ impl Retrier<'_> {
         built: HttpRequest,
         answer_limit: usize,
     ) -> Result<Answered, Failure> {
-        self.run(request, built, answer_limit, Idempotence::Idempotent, None)
-            .await
+        self.run(
+            request,
+            built,
+            answer_limit,
+            Idempotence::Idempotent,
+            None,
+            None::<&mut Whole>,
+        )
+        .await
+        .map(|(answered, _, _)| answered)
+    }
+
+    /// Runs the read `request`, built as `built`, handing the body of its successful answer to
+    /// `sink` chunk by chunk as it arrives, and refusing it once it passes `answer_limit` bytes,
+    /// or before a byte is read when it announces more (SEC-061).
+    ///
+    /// The rules of [`Retrier::read`] hold, the same cancellation and the same absence of a time
+    /// limit included, with two more: an attempt is retried only while nothing of its body was
+    /// handed on, so that the sink never receives a body twice; and once a chunk was handed on, a
+    /// failure ends the call, the sink keeping what arrived. When the sink stops the reading,
+    /// the rest of the body is not read, the connection is dropped, and the answer says so.
+    ///
+    /// # Errors
+    ///
+    /// The last attempt's error, as [`Failure`]: an error answer (read whole, within the limit of
+    /// an error answer), a transport error, a body that broke off or passed its limit
+    /// (`http.body_too_large`), a cancellation.
+    pub async fn read_streamed<S: ChunkSink + ?Sized>(
+        &self,
+        request: Request,
+        built: HttpRequest,
+        answer_limit: usize,
+        sink: &mut S,
+    ) -> Result<Streamed, Failure> {
+        self.run(
+            request,
+            built,
+            answer_limit,
+            Idempotence::Idempotent,
+            None,
+            Some(sink),
+        )
+        .await
+        .map(|(answered, bytes, stopped)| Streamed {
+            status: answered.status,
+            headers: answered.headers,
+            bytes,
+            stopped,
+            attempts: answered.attempts,
+        })
     }
 
     /// Runs `request`, built as `built`, which changes remote data, reading a successful answer
@@ -634,18 +744,23 @@ impl Retrier<'_> {
             answer_limit,
             change.idempotence,
             Some((change, watch)),
+            None::<&mut Whole>,
         )
         .await
+        .map(|(answered, _, _)| answered)
     }
 
-    async fn run(
+    /// The attempts of one request; with a `sink`, the body of a success is handed to it as it
+    /// arrives, and the answer says how many bytes were handed on and whether the sink stopped.
+    async fn run<S: ChunkSink + ?Sized>(
         &self,
         request: Request,
         built: HttpRequest,
         answer_limit: usize,
         idempotence: Idempotence,
         changing: Option<(Change, &ChangeWatch)>,
-    ) -> Result<Answered, Failure> {
+        mut sink: Option<&mut S>,
+    ) -> Result<(Answered, u64, bool), Failure> {
         let change = changing.map(|(change, _)| change);
         let watch = changing.map(|(_, watch)| watch);
         let mut run = Run {
@@ -667,12 +782,24 @@ impl Retrier<'_> {
             let start_by =
                 (run.attempts > 1 || change.is_some()).then(|| run.start_limit(change.as_ref()));
             let ended = self
-                .attempt(request, &built, answer_limit, start_by, watch, &mut run)
+                .attempt(
+                    request,
+                    &built,
+                    answer_limit,
+                    start_by,
+                    watch,
+                    &mut run,
+                    sink.as_deref_mut(),
+                )
                 .await;
-            let (error, asked) = match ended {
-                Ended::Answered(mut answered) => {
+            let (error, asked, handed) = match ended {
+                Ended::Answered {
+                    mut answered,
+                    handed,
+                    stopped,
+                } => {
                     answered.attempts = run.attempts;
-                    return Ok(answered);
+                    return Ok((answered, handed, stopped));
                 }
                 Ended::NotStarted => {
                     // It never started, so it is not counted.
@@ -697,9 +824,10 @@ impl Retrier<'_> {
                     error,
                     unknown,
                     asked,
+                    handed,
                 } => {
                     run.unknown |= unknown;
-                    (error, asked)
+                    (error, asked, handed)
                 }
             };
             // No retry follows a cancellation: a change whose attempt was out when the user
@@ -708,7 +836,9 @@ impl Retrier<'_> {
                 return Err(run.failure(error, self.clock.monotonic()));
             }
             let category = error.error().category();
+            // Once part of a body was handed on, a retry would hand it on twice.
             let retried = idempotence == Idempotence::Idempotent
+                && !handed
                 && matches!(category, Category::Quota | Category::Network)
                 && run.attempts < u32::from(self.attempts.get());
             if !retried {
@@ -731,7 +861,11 @@ impl Retrier<'_> {
     /// One attempt: its request, counted and marked, raced against the instant by which it must
     /// start and, for a change, against the limit of each send. A change, and only a change,
     /// comes with the `watch` its attempts are registered with.
-    async fn attempt(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one attempt's request, limits, watch, run and sink, all distinct"
+    )]
+    async fn attempt<S: ChunkSink + ?Sized>(
         &self,
         request: Request,
         built: &HttpRequest,
@@ -739,6 +873,7 @@ impl Retrier<'_> {
         start_by: Option<MonotonicTime>,
         watch: Option<&ChangeWatch>,
         run: &mut Run,
+        sink: Option<&mut S>,
     ) -> Ended {
         let departures = Departures::new();
         let is_change = watch.is_some();
@@ -752,12 +887,15 @@ impl Retrier<'_> {
                 None => RetryCutoff::AfterFirstSend(RETRY_WINDOW),
             });
         }
+        // Bytes handed on to the sink so far, kept outside the attempt's future so that a
+        // cancellation or a failure that drops it still says whether a retry may follow.
+        let handed = AtomicU64::new(0);
         let (bounded, left_at) = self
             .bounded(
                 &departures,
                 start_by,
                 is_change,
-                self.exchange(sent, answer_limit),
+                self.exchange(sent, answer_limit, sink, &handed),
             )
             .await;
         if let Some(left) = left_at {
@@ -779,25 +917,49 @@ impl Retrier<'_> {
                 ),
                 unknown: true,
                 asked: None,
+                handed: handed.load(Ordering::Relaxed) > 0,
             },
             Bounded::Done(Err(error)) => Ended::Failed {
                 error: ClientError::Failed(error),
                 // A send that was out when the failure came may have been applied.
                 unknown: is_change && departures.in_flight(),
                 asked: None,
+                handed: handed.load(Ordering::Relaxed) > 0,
             },
             Bounded::Done(Ok(received)) => self.judge(request, received, is_change),
         }
     }
 
-    /// Sends `sent` and reads its answer to the end: a success within `answer_limit`, an error
-    /// answer within the limit of an error answer.
-    async fn exchange(&self, sent: HttpRequest, answer_limit: usize) -> Result<Received, Error> {
+    /// Sends `sent` and reads its answer to the end: a success within `answer_limit`, handed to
+    /// `sink` as it arrives when there is one, counting into `handed` the bytes handed on; an
+    /// error answer within the limit of an error answer.
+    async fn exchange<S: ChunkSink + ?Sized>(
+        &self,
+        sent: HttpRequest,
+        answer_limit: usize,
+        sink: Option<&mut S>,
+        handed: &AtomicU64,
+    ) -> Result<Received, Error> {
         let response = self.http.send(sent).await?;
         let status = response.status;
         let redirect = response.is_redirect();
         let headers = response.headers.iter().map(Header::duplicate).collect();
-        let limit = if (200..300).contains(&status) {
+        let success = (200..300).contains(&status);
+        if let (true, Some(sink)) = (success, sink) {
+            let (body, stopped) = match hand_on(response, answer_limit, sink, handed).await {
+                Ok(stopped) => (Ok(Vec::new()), stopped),
+                Err(error) => (Err(error), false),
+            };
+            return Ok(Received {
+                status,
+                headers,
+                redirect,
+                body,
+                handed: handed.load(Ordering::Relaxed),
+                stopped,
+            });
+        }
+        let limit = if success {
             answer_limit
         } else {
             ERROR_ANSWER_LIMITS.max_bytes
@@ -808,6 +970,8 @@ impl Retrier<'_> {
             headers,
             redirect,
             body,
+            handed: 0,
+            stopped: false,
         })
     }
 
@@ -818,21 +982,28 @@ impl Retrier<'_> {
             headers,
             redirect,
             body,
+            handed,
+            stopped,
         } = received;
         if (200..300).contains(&status) {
             return match body {
-                Ok(body) => Ended::Answered(Answered {
-                    status,
-                    headers,
-                    body,
-                    attempts: 0,
-                }),
+                Ok(body) => Ended::Answered {
+                    answered: Answered {
+                        status,
+                        headers,
+                        body,
+                        attempts: 0,
+                    },
+                    handed,
+                    stopped,
+                },
                 // The change was answered as a success, but its answer broke off: what it did
                 // is not known.
                 Err(error) => Ended::Failed {
                     error: ClientError::Failed(error),
                     unknown: is_change,
                     asked: None,
+                    handed: handed > 0,
                 },
             };
         }
@@ -841,6 +1012,7 @@ impl Retrier<'_> {
                 error: status_unexpected(request, status, redirect),
                 unknown: false,
                 asked: None,
+                handed: false,
             };
         }
         // An error answer above its limit is read by its status alone.
@@ -859,8 +1031,11 @@ impl Retrier<'_> {
         );
         Ended::Failed {
             error: ClientError::Refused(Box::new(refusal)),
-            unknown: false,
+            // A change answered with a status from 500 to 599 may have been applied: a deadline
+            // or an internal error can answer a change that took effect (KC-622, JOB-260).
+            unknown: is_change && (500..=599).contains(&status),
             asked,
+            handed: false,
         }
     }
 
@@ -924,6 +1099,49 @@ impl Retrier<'_> {
             self.clock.sleep(left.min(WAIT_SLICE)).await;
         }
     }
+}
+
+/// The error of a body above `limit` bytes, as the HTTP port names it.
+fn too_large(limit: usize) -> Error {
+    Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
+        .with_fact(text!("limit"), limit)
+}
+
+/// Reads the body of `response`, a success, handing each chunk to `sink` as it arrives and
+/// counting into `handed` the bytes handed on: refused before a byte is read when it announces
+/// more than `limit` bytes, and as soon as it passes `limit`, before the chunk that passes it is
+/// handed on. True when the sink stopped the reading; the response, and with it the connection,
+/// is then dropped.
+async fn hand_on<S: ChunkSink + ?Sized>(
+    mut response: firecraft_ports::HttpResponse,
+    limit: usize,
+    sink: &mut S,
+    handed: &AtomicU64,
+) -> Result<bool, Error> {
+    if response
+        .content_length()
+        .is_some_and(|announced| u64::try_from(limit).is_ok_and(|limit| announced > limit))
+    {
+        return Err(too_large(limit));
+    }
+    let mut read: usize = 0;
+    while let Some(chunk) = response.body.next_chunk().await? {
+        if chunk.len() > limit.saturating_sub(read) {
+            return Err(too_large(limit));
+        }
+        read = read.saturating_add(chunk.len());
+        if chunk.is_empty() {
+            continue;
+        }
+        handed.fetch_add(
+            u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        if sink.chunk(&chunk).is_break() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The failure of a request whose wait was cancelled.

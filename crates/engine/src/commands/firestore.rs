@@ -9,20 +9,15 @@
 
 use std::collections::BTreeMap;
 
-use firecraft_clients::firestore::wire::read_document;
 use firecraft_clients::firestore::{
-    COLLECTION_PAGE_SIZE, DOCUMENTS_ANSWER_LIMIT, Entry, FirestoreDatabase, FirestoreError,
-    MAX_VALUE_DEPTH, PageToken, batch_get, list_collection_ids, list_databases, list_with_missing,
-    list_with_missing_request,
+    COLLECTION_PAGE_SIZE, Entry, FirestoreError, batch_get, list_collection_ids, list_databases,
+    list_documents, list_with_missing,
 };
-use firecraft_clients::request::Request;
 use firecraft_i18n::key;
 use firecraft_model::firestore::{CollectionPath, DatabaseName, Document};
-use firecraft_model::json::{self, Limits};
-use firecraft_model::{
-    Category, Confirm, Effect, Error, ErrorCode, RunsAs, Scope, StaticText, Undo, error_code, text,
-};
-use firecraft_ports::{BoxFuture, HttpRequest};
+use firecraft_model::json;
+use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, StaticText, Undo, text};
+use firecraft_ports::BoxFuture;
 use firecraft_store::records::DEFAULT_DATABASE;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,13 +32,6 @@ use crate::firestore::{
 };
 use crate::meter::PathKey;
 use crate::spec::{CommandMeta, StoreNeed};
-
-/// An answer that is not what the API documents: as the clients name it.
-const ANSWER_UNEXPECTED: ErrorCode = error_code!("clients.answer_unexpected");
-
-/// The deepest JSON a page of documents may be, as the client bounds it: three levels per level
-/// of value, and a few for the answer's own shape.
-const MAX_JSON_DEPTH: usize = 3 * MAX_VALUE_DEPTH + 8;
 
 /// The meta of a read of this module: a call that nothing undoes, needing the store for the
 /// connection.
@@ -459,72 +447,6 @@ pub struct DocumentsListOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListDocuments;
 
-/// The request of one page of `collection` without the paths that have no document: the client's
-/// request of the listing with `showMissing`, less that one parameter, so that the address is built
-/// and bounded by the client's one builder (FS-306) and nothing else differs.
-fn list_request(
-    database: &FirestoreDatabase,
-    collection: &CollectionPath,
-    size: std::num::NonZeroU32,
-    page: Option<&PageToken>,
-) -> Result<HttpRequest, Error> {
-    let with_missing = list_with_missing_request(database, collection, size, page)?;
-    let mut url = with_missing.url().clone();
-    let kept: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(name, _)| name != "showMissing")
-        .map(|(name, value)| (name.into_owned(), value.into_owned()))
-        .collect();
-    url.query_pairs_mut().clear().extend_pairs(kept);
-    HttpRequest::new(with_missing.class(), with_missing.method(), url)
-}
-
-/// The failure of a page that is not what the API documents, naming the rule only.
-fn unexpected(rule: StaticText) -> Error {
-    Error::new(Category::Internal, ANSWER_UNEXPECTED)
-        .with_fact(text!("request"), Request::FirestoreDocumentsList.name())
-        .with_fact(text!("rule"), rule)
-}
-
-/// A page without `showMissing`: its documents, and the token of the next.
-fn read_page(
-    body: &[u8],
-    database: &FirestoreDatabase,
-) -> Result<(Vec<Document>, Option<PageToken>), Error> {
-    let answer = json::read(
-        body,
-        Limits {
-            max_bytes: DOCUMENTS_ANSWER_LIMIT,
-            max_depth: MAX_JSON_DEPTH,
-        },
-    )
-    .map_err(|_| unexpected(text!("not_json")))?;
-    let Some(members) = answer.as_object() else {
-        return Err(unexpected(text!("not_an_object")));
-    };
-    let mut documents = Vec::new();
-    let mut next = None;
-    for (name, value) in members {
-        match (name.as_str(), value) {
-            ("documents", json::Value::Array(items)) => {
-                for item in items {
-                    documents.push(
-                        read_document(item, database.name())
-                            .map_err(|error| unexpected(error.rule.name()))?,
-                    );
-                }
-            }
-            ("nextPageToken", json::Value::String(token)) => {
-                next = (!token.is_empty()).then(|| PageToken::new(token.clone()));
-            }
-            ("nextPageToken", json::Value::Null) => {}
-            ("nextPageToken", _) => return Err(unexpected(text!("page_token_invalid"))),
-            _ => return Err(unexpected(text!("member_unknown"))),
-        }
-    }
-    Ok((documents, next))
-}
-
 impl Command for ListDocuments {
     type Params = DocumentsListParams;
     type Output = DocumentsListOutput;
@@ -553,8 +475,8 @@ impl Command for ListDocuments {
             let page = token(params.page_token.as_ref());
             let id = database.name().database().to_owned();
             let path = path_key(collection.segments());
-            let (entries, next) = if params.show_missing {
-                let listed = list_with_missing(
+            let listed = if params.show_missing {
+                list_with_missing(
                     &reach.retrier(),
                     &database,
                     &collection,
@@ -562,45 +484,27 @@ impl Command for ListDocuments {
                     page.as_ref(),
                 )
                 .await
-                .map_err(|error| Reach::failed(&error))?;
-                reach.report(&id, path, &listed.counts);
-                let entries = listed
-                    .entries
-                    .iter()
-                    .map(|entry| match entry {
-                        Entry::Found(document) => {
-                            ListedEntry::Found(typed(document, database.name()))
-                        }
-                        Entry::Missing(path) => ListedEntry::Missing(path.format()),
-                    })
-                    .collect();
-                (entries, listed.next)
             } else {
-                let request = list_request(&database, &collection, size, page.as_ref())?;
-                let answered = reach
-                    .retrier()
-                    .read(
-                        Request::FirestoreDocumentsList,
-                        request,
-                        DOCUMENTS_ANSWER_LIMIT,
-                    )
-                    .await
-                    .map_err(|failure| Reach::failed(&FirestoreError::Failed(failure)))?;
-                let (documents, next) = read_page(&answered.body, &database)?;
-                reach.report(
-                    &id,
-                    path,
-                    &firecraft_clients::firestore::Counts {
-                        reads: u64::try_from(documents.len()).unwrap_or(u64::MAX),
-                        ..Default::default()
-                    },
-                );
-                let entries = documents
-                    .iter()
-                    .map(|document| ListedEntry::Found(typed(document, database.name())))
-                    .collect();
-                (entries, next)
-            };
+                list_documents(
+                    &reach.retrier(),
+                    &database,
+                    &collection,
+                    size,
+                    page.as_ref(),
+                )
+                .await
+            }
+            .map_err(|error| Reach::failed(&error))?;
+            reach.report(&id, path, &listed.counts);
+            let entries = listed
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Found(document) => ListedEntry::Found(typed(document, database.name())),
+                    Entry::Missing(path) => ListedEntry::Missing(path.format()),
+                })
+                .collect();
+            let next = listed.next;
             Ok(DocumentsListOutput {
                 entries,
                 page_size: size.get(),

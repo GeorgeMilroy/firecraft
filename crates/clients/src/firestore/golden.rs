@@ -14,7 +14,8 @@ use firecraft_testkit::covers;
 use super::support::{collection, document, emulator, google, project};
 use super::{
     Destination, PageToken, Precondition, Write, batch_get_request, commit_request,
-    list_collection_ids_request, list_databases_request, list_with_missing_request, wire,
+    list_collection_ids_request, list_databases_request, list_documents_request,
+    list_with_missing_request, wire,
 };
 
 fn page_size(size: u32) -> std::num::NonZeroU32 {
@@ -122,6 +123,17 @@ fn cases() -> Vec<(&'static str, String, &'static [u8])> {
         )
         .unwrap(),
         include_bytes!("../../tests/golden/firestore/list_with_missing.txt"),
+    );
+    add(
+        "list_documents.txt",
+        list_documents_request(
+            &google(),
+            &collection("users/a/posts"),
+            page_size(300),
+            Some(&PageToken::new("token+/=".to_owned())),
+        )
+        .unwrap(),
+        include_bytes!("../../tests/golden/firestore/list_documents.txt"),
     );
     let paths: Vec<DocumentPath> = ["users/a", "users/per%cent", "users/a"]
         .into_iter()
@@ -389,7 +401,7 @@ fn query_cases() -> Vec<(&'static str, HttpRequest, &'static [u8])> {
 fn every_request_form_is_sent_byte_for_byte_as_its_golden_file_holds() {
     covers!("QA-062", "FS-306");
     let cases = cases();
-    assert_eq!(cases.len(), 17);
+    assert_eq!(cases.len(), 18);
     for (file, actual, expected) in cases {
         assert_eq!(
             actual.as_bytes(),

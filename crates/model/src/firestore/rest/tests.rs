@@ -285,10 +285,20 @@ fn a_document_is_read_with_its_path_and_times_and_only_in_its_own_database() {
             .fields
             .is_empty()
     );
-    let unknown =
-        r#"{"name":"projects/demo-project/databases/(default)/documents/c/d","etag":"x"}"#;
+    // A member of a document FireCraft does not know is passed over; a value stays strict
+    // (SEC-061).
+    let unknown = r#"{"name":"projects/demo-project/databases/(default)/documents/c/d","etag":"x","fields":{"a":{"integerValue":"1"}},"later":{"deep":[1,2]}}"#;
+    let document = read_document(&parse(unknown), &this()).unwrap();
+    assert_eq!(document.fields.get("a"), Some(&Value::Integer(1)));
+    let unknown_in_a_value = r#"{"name":"projects/demo-project/databases/(default)/documents/c/d","fields":{"a":{"integerValue":"1","later":1}}}"#;
     assert_eq!(
-        read_document(&parse(unknown), &this()).unwrap_err().rule,
-        WireRule::UnknownMember
+        read_document(&parse(unknown_in_a_value), &this())
+            .unwrap_err()
+            .rule,
+        WireRule::TwoMembers
     );
+    let unknown_in_a_point = r#"{"name":"projects/demo-project/databases/(default)/documents/c/d","fields":{"p":{"geoPointValue":{"latitude":1,"altitude":2}}}}"#;
+    let error = read_document(&parse(unknown_in_a_point), &this()).unwrap_err();
+    assert_eq!(error.rule, WireRule::GeoPoint);
+    assert_eq!(error.place, vec![PlaceStep::Field("p".to_owned())]);
 }

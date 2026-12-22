@@ -8,6 +8,7 @@
     reason = "test code: the counts and times here are small and fixed by the test"
 )]
 
+use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -23,7 +24,7 @@ use firecraft_ports::{
 use firecraft_testkit::covers;
 
 use super::support::{
-    BehindDoor, Door, Leg, REQUEST, Scripted, Step, broken, millis, request, retrier,
+    BehindDoor, Door, Leg, Piece, REQUEST, Scripted, Step, broken, millis, request, retrier,
     run_advancing, run_for,
 };
 use super::{
@@ -57,6 +58,14 @@ fn quota(headers: Vec<(&'static str, String)>) -> Step {
         429,
         headers,
         String::from(r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}"#),
+    )
+}
+
+fn server_error(status: u16, name: &str) -> Step {
+    Step::Answer(
+        status,
+        Vec::new(),
+        format!(r#"{{"error":{{"code":{status},"status":"{name}"}}}}"#),
     )
 }
 
@@ -157,8 +166,10 @@ fn other_failures_are_not_retried_and_the_attempts_end_at_the_setting() {
 #[test]
 fn a_change_that_is_not_idempotent_is_never_retried_whatever_the_category() {
     covers!("ARC-053", "ARC-052");
+    // A change answered from 500 to 599 may have been applied (KC-622): its outcome is unknown.
     for (first, unknown) in [
-        (unavailable(), false),
+        (unavailable(), true),
+        (server_error(504, "DEADLINE_EXCEEDED"), true),
         (quota(Vec::new()), false),
         (Step::Fail, true),
     ] {
@@ -353,6 +364,60 @@ fn a_hanging_attempt_of_a_change_is_abandoned_after_sixty_seconds_with_its_outco
     }
 }
 
+/// A change answered from 500 to 599 may have been applied: a deadline or an internal error can
+/// answer a change that took effect (KC-622, JOB-260). A retry that succeeds settles it; one that
+/// is refused, or none, leaves the outcome unknown; a read is never unknown.
+#[test]
+fn a_change_answered_with_a_server_error_has_an_unknown_outcome_until_a_retry_succeeds() {
+    covers!("ARC-053", "ARC-052");
+    // 503, then a success: the change is done.
+    let clock = FakeClock::default();
+    let (result, http) = write(&clock, vec![unavailable(), ok()], Idempotence::Idempotent);
+    assert_eq!(result.unwrap().attempts, 2);
+    assert_eq!(http.sent().len(), 2);
+    // 500, then a retry refused because the first may have been applied: unknown, whatever the
+    // retry said.
+    for refused in [
+        server_error(412, "FAILED_PRECONDITION"),
+        server_error(409, "ALREADY_EXISTS"),
+    ] {
+        let clock = FakeClock::default();
+        let (result, http) = write(
+            &clock,
+            vec![server_error(500, "INTERNAL"), refused, ok()],
+            Idempotence::Idempotent,
+        );
+        let failure = result.unwrap_err();
+        assert_eq!(http.sent().len(), 2);
+        assert!(failure.outcome_unknown());
+        assert_eq!(
+            fact(&failure.error(), "outcome").as_deref(),
+            Some("unknown")
+        );
+    }
+    // 504 on a change that may not be retried: one attempt, unknown.
+    let clock = FakeClock::default();
+    let (result, http) = write(
+        &clock,
+        vec![server_error(504, "DEADLINE_EXCEEDED"), ok()],
+        Idempotence::NotIdempotent,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(http.sent().len(), 1);
+    assert!(failure.outcome_unknown());
+    assert_eq!(
+        fact(&failure.error(), "outcome").as_deref(),
+        Some("unknown")
+    );
+    // 503 on a read: retried, and never unknown.
+    let clock = FakeClock::default();
+    let (result, http) = read(&clock, vec![unavailable(), unavailable()], 2);
+    let failure = result.unwrap_err();
+    assert_eq!(http.sent().len(), 2);
+    assert!(!failure.outcome_unknown());
+    assert_eq!(fact(&failure.error(), "outcome"), None);
+}
+
 #[test]
 fn a_change_whose_answer_breaks_off_after_it_left_has_an_unknown_outcome() {
     covers!("ARC-052");
@@ -363,16 +428,22 @@ fn a_change_whose_answer_breaks_off_after_it_left_has_an_unknown_outcome() {
         Idempotence::NotIdempotent,
     );
     assert!(result.unwrap_err().outcome_unknown());
-    // An error answer is an answer: whatever it says, nothing is unknown.
-    let clock = FakeClock::default();
-    let (result, _) = write(
-        &clock,
-        vec![Step::BreaksOff(503)],
-        Idempotence::NotIdempotent,
-    );
-    let failure = result.unwrap_err();
-    assert!(!failure.outcome_unknown());
-    assert_eq!(failure.error().code().as_str(), "google.unavailable");
+    // A refusal whose body breaks off is read by its status: from 400 to 499 nothing was
+    // applied; from 500 to 599 it may have been (KC-622).
+    for (status, code, unknown) in [
+        (409, "google.already_exists", false),
+        (503, "google.unavailable", true),
+    ] {
+        let clock = FakeClock::default();
+        let (result, _) = write(
+            &clock,
+            vec![Step::BreaksOff(status)],
+            Idempotence::NotIdempotent,
+        );
+        let failure = result.unwrap_err();
+        assert_eq!(failure.outcome_unknown(), unknown, "{status}");
+        assert_eq!(failure.error().code().as_str(), code);
+    }
     // A read never is.
     let clock = FakeClock::default();
     let (result, _) = read(&clock, vec![Step::Fail, Step::BreaksOff(200)], 2);
@@ -702,7 +773,8 @@ fn a_retry_of_a_change_that_cannot_start_reports_the_attempt_before_it() {
     covers!("ARC-052");
     for (first, code, unknown) in [
         (Step::Fail, "test.connection_broken", true),
-        (unavailable(), "google.unavailable", false),
+        (unavailable(), "google.unavailable", true),
+        (quota(Vec::new()), "google.quota", false),
     ] {
         let clock = FakeClock::default();
         let (result, http) = write(
@@ -988,19 +1060,19 @@ fn cancelling_a_change_that_is_out_waits_for_its_answer_and_sends_nothing_more()
     assert_eq!(failure.error().code().as_str(), "test.connection_broken");
     assert!(failure.outcome_unknown());
     assert_eq!(http.sent().len(), 1);
-    // An error answer: known, and not retried.
+    // An error answer from 400 to 499: known, and not retried.
     let clock = FakeClock::default();
     let (result, http) = write_cancelled(
         &clock,
         vec![
-            Step::Late(Duration::from_secs(20), Box::new(unavailable())),
+            Step::Late(Duration::from_secs(20), Box::new(quota(Vec::new()))),
             ok(),
         ],
         Idempotence::Idempotent,
         five,
     );
     let failure = result.unwrap_err();
-    assert_eq!(failure.error().code().as_str(), "google.unavailable");
+    assert_eq!(failure.error().code().as_str(), "google.quota");
     assert!(!failure.outcome_unknown());
     assert_eq!(http.sent().len(), 1);
     // No answer: abandoned at its sixty seconds, unknown.
@@ -1182,4 +1254,201 @@ fn a_request_admitted_before_its_withdrawal_is_one_that_left() {
     assert!(failure.outcome_unknown());
     assert_eq!(failure.attempts(), 1);
     assert_eq!(millis(MonotonicTime::ORIGIN, clock.monotonic()), 95_000);
+}
+
+// ----- a read handed on as it arrives -----------------------------------------------------------
+
+/// What a sink was handed, and when by the fake clock.
+type Handed = Vec<(MonotonicTime, Vec<u8>)>;
+
+/// Runs a streamed read of the scripted `steps` within `limit` bytes, the sink stopping after
+/// `stop_after` chunks when one is given and the user cancelling at `cancel_at` when one is.
+fn read_streamed(
+    clock: &FakeClock,
+    steps: Vec<Step>,
+    limit: usize,
+    stop_after: Option<usize>,
+    cancel_at: Option<Duration>,
+) -> (Result<super::Streamed, Failure>, Handed, Scripted) {
+    let http = Scripted::new(clock, steps);
+    let random = FakeRandom::with_seed(3);
+    let start = clock.monotonic();
+    let cancelled = || cancel_at.is_some_and(|at| clock.monotonic() >= start.saturating_add(at));
+    let runner = retrier(&http, clock, &random, 5, &no_progress, &cancelled);
+    let mut handed = Vec::new();
+    let mut sink = |chunk: &[u8]| {
+        handed.push((clock.monotonic(), chunk.to_vec()));
+        if stop_after.is_some_and(|after| handed.len() >= after) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let result = run_advancing(
+        clock,
+        runner.read_streamed(REQUEST, request(), limit, &mut sink),
+    );
+    (result, handed, http)
+}
+
+fn pieces(pieces: Vec<Piece>) -> Step {
+    Step::Pieces(200, Vec::new(), pieces)
+}
+
+#[test]
+fn a_streamed_read_hands_each_piece_on_as_it_arrives() {
+    covers!("SEC-061", "ARC-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, handed, http) = read_streamed(
+        &clock,
+        vec![pieces(vec![
+            Piece::text("[{"),
+            Piece::Wait(Duration::from_secs(5)),
+            Piece::text("}]"),
+        ])],
+        LIMIT,
+        None,
+        None,
+    );
+    let streamed = result.unwrap();
+    assert_eq!(streamed.status, 200);
+    assert_eq!(streamed.bytes, 4);
+    assert!(!streamed.stopped);
+    assert_eq!(streamed.attempts, 1);
+    assert_eq!(http.sent().len(), 1);
+    // The first piece was handed on before the second arrived.
+    assert_eq!(
+        handed,
+        [
+            (start, b"[{".to_vec()),
+            (start.saturating_add(Duration::from_secs(5)), b"}]".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn a_sink_that_stops_is_handed_nothing_more() {
+    covers!("SEC-061");
+    let clock = FakeClock::default();
+    let (result, handed, _) = read_streamed(
+        &clock,
+        vec![pieces(vec![
+            Piece::text("[{"),
+            Piece::Wait(Duration::from_secs(5)),
+            Piece::text("}]"),
+        ])],
+        LIMIT,
+        Some(1),
+        None,
+    );
+    let streamed = result.unwrap();
+    assert!(streamed.stopped);
+    assert_eq!(streamed.bytes, 2);
+    assert_eq!(handed.len(), 1);
+}
+
+#[test]
+fn a_streamed_answer_is_refused_once_it_passes_its_limit_while_it_arrives() {
+    covers!("SEC-061");
+    // The piece that would pass the limit is never handed on.
+    let clock = FakeClock::default();
+    let (result, handed, _) = read_streamed(
+        &clock,
+        vec![pieces(vec![
+            Piece::text("[{"),
+            Piece::Wait(Duration::from_secs(5)),
+            Piece::text("}]"),
+        ])],
+        3,
+        None,
+        None,
+    );
+    assert_eq!(
+        result.unwrap_err().error().code().as_str(),
+        "http.body_too_large"
+    );
+    assert_eq!(handed.len(), 1);
+    // A length announced above the limit is refused before a byte is read.
+    let clock = FakeClock::default();
+    let (result, handed, _) = read_streamed(
+        &clock,
+        vec![Step::Pieces(
+            200,
+            vec![("content-length", String::from("100"))],
+            vec![Piece::text("[]")],
+        )],
+        10,
+        None,
+        None,
+    );
+    assert_eq!(
+        result.unwrap_err().error().code().as_str(),
+        "http.body_too_large"
+    );
+    assert!(handed.is_empty());
+}
+
+#[test]
+fn a_streamed_read_is_retried_only_while_nothing_of_its_body_was_handed_on() {
+    covers!("ARC-052", "ARC-053");
+    // Broken off before a byte arrived: retried, and the retry's body handed on once.
+    let clock = FakeClock::default();
+    let (result, handed, http) = read_streamed(
+        &clock,
+        vec![
+            pieces(vec![Piece::Wait(Duration::from_secs(1)), Piece::Break]),
+            pieces(vec![Piece::text("[]")]),
+        ],
+        LIMIT,
+        None,
+        None,
+    );
+    assert_eq!(result.unwrap().attempts, 2);
+    assert_eq!(http.sent().len(), 2);
+    assert_eq!(handed.len(), 1);
+    // Broken off after a piece was handed on: the read ends, the sink keeping what arrived.
+    let clock = FakeClock::default();
+    let (result, handed, http) = read_streamed(
+        &clock,
+        vec![
+            pieces(vec![Piece::text("[{"), Piece::Break]),
+            pieces(vec![Piece::text("[]")]),
+        ],
+        LIMIT,
+        None,
+        None,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code().as_str(), "test.connection_broken");
+    assert_eq!(failure.attempts(), 1);
+    assert!(!failure.outcome_unknown());
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(handed.len(), 1);
+}
+
+#[test]
+fn cancelling_a_streamed_read_ends_it_while_its_body_arrives() {
+    covers!("ARC-037");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, handed, http) = read_streamed(
+        &clock,
+        vec![
+            pieces(vec![
+                Piece::text("[{"),
+                Piece::Wait(Duration::from_secs(600)),
+                Piece::text("}]"),
+            ]),
+            ok(),
+        ],
+        LIMIT,
+        None,
+        Some(Duration::from_secs(10)),
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().category(), Category::Cancelled);
+    assert_eq!(handed.len(), 1);
+    assert_eq!(http.sent().len(), 1);
+    assert!(clock.monotonic() < start.saturating_add(Duration::from_secs(12)));
 }

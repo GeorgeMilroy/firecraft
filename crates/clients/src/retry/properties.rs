@@ -244,7 +244,11 @@ proptest! {
                     error.fact("waited_ms").map(|value| value.to_string()),
                     Some(millis(first, sent[made - 1]).to_string())
                 );
-                let broke = script[..made].iter().any(|answer| matches!(answer, Answer::Broken));
+                // Unknown once a send left without a whole answer, or was answered with a status
+                // from 500 to 599 (KC-622).
+                let broke = script[..made].iter().any(|answer| {
+                    matches!(answer, Answer::Broken | Answer::Unavailable | Answer::RetryInfo(_))
+                });
                 prop_assert_eq!(failure.outcome_unknown(), changes && broke);
             }
         }
@@ -298,12 +302,11 @@ proptest! {
         }
         if let Err(failure) = result {
             if changes {
-                // Unknown exactly when a send left and no whole answer came back for it.
-                prop_assert_eq!(failure.outcome_unknown(), http.unanswered());
-                prop_assert_eq!(
-                    failure.error().fact("outcome").is_some(),
-                    http.unanswered()
-                );
+                // Unknown exactly when a send left and no whole answer came back for it, or one
+                // was answered with a status from 500 to 599 (KC-622).
+                let unknown = http.unanswered() || http.server_failed();
+                prop_assert_eq!(failure.outcome_unknown(), unknown);
+                prop_assert_eq!(failure.error().fact("outcome").is_some(), unknown);
                 if legs.is_empty() {
                     prop_assert!(!failure.outcome_unknown());
                 } else {

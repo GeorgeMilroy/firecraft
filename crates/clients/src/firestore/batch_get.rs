@@ -8,10 +8,17 @@
 //! twice being sent once and answered at each place. A document found counts one read, a document
 //! missing one estimated read (FS-140, FS-142).
 //!
+//! The answer is read as it arrives ([`Retrier::read_streamed`]): each message is read once its
+//! last byte is in, and the answer is refused as soon as it passes its limit. A message that
+//! holds both a document and a missing name, or either twice, is refused; a message that carries
+//! an `error` ends the answer as a refusal read by its status, with what arrived before it
+//! (KC-468); a member FireCraft does not know is passed over (SEC-061).
+//!
 //! A read at a past time takes the time in the body (`readTime`, FS-257, KC-121); nothing sets
 //! it in M2.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 use firecraft_model::firestore::{DocumentPath, Timestamp};
 use firecraft_model::json::{self, Limits, Style};
@@ -20,7 +27,8 @@ use firecraft_ports::{HttpRequest, Method};
 
 use super::address::{Target, address};
 use super::listing::Entry;
-use super::stream::{StreamError, for_each_message};
+use super::query::stream_ended;
+use super::stream::{MessageStream, StreamError};
 use super::wire::{document_path, read_document, read_timestamp, write_timestamp};
 use super::{
     Counts, DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, MAX_JSON_DEPTH, PlaceStep,
@@ -75,12 +83,25 @@ pub fn batch_get_request(
 ///
 /// # Errors
 ///
-/// [`FirestoreError`].
+/// [`FirestoreError`]; an error message inside the answer ends it as
+/// [`FirestoreError::StreamEnded`], with what arrived before it (KC-468).
 pub async fn batch_get(
     runner: &Retrier<'_>,
     database: &FirestoreDatabase,
     paths: &[DocumentPath],
     read_time: Option<Timestamp>,
+) -> Result<BatchGot, FirestoreError> {
+    batch_get_within(runner, database, paths, read_time, DOCUMENTS_ANSWER_LIMIT).await
+}
+
+/// [`batch_get`], refusing the answer once it passes `limit` bytes: the limit is a parameter so
+/// that its tests need not send 64 MiB.
+pub(crate) async fn batch_get_within(
+    runner: &Retrier<'_>,
+    database: &FirestoreDatabase,
+    paths: &[DocumentPath],
+    read_time: Option<Timestamp>,
+    limit: usize,
 ) -> Result<BatchGot, FirestoreError> {
     if paths.is_empty() {
         return Ok(BatchGot {
@@ -91,90 +112,191 @@ pub async fn batch_get(
     }
     let request = Request::FirestoreBatchGet;
     let built = batch_get_request(database, paths, read_time).map_err(FirestoreError::NotSent)?;
-    let answered = runner
-        .read(request, built, DOCUMENTS_ANSWER_LIMIT)
-        .await
-        .map_err(FirestoreError::Failed)?;
-    read_answer(&answered.body, database, paths)
+    let mut reading = Reading::new(database, paths, limit);
+    let mut failed: Option<FirestoreError> = None;
+    // Each message is read as soon as its last byte has arrived, and the answer is refused
+    // while it is read, never once it is held whole (SEC-061).
+    let mut sink = |chunk: &[u8]| match reading.feed(chunk) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(error) => {
+            failed = Some(error);
+            ControlFlow::Break(())
+        }
+    };
+    let streamed = runner.read_streamed(request, built, limit, &mut sink).await;
+    if let Some(error) = failed {
+        return Err(reading.ended(error));
+    }
+    streamed.map_err(FirestoreError::Failed)?;
+    reading.finish()
 }
 
-/// The answer in `body` to the names of `paths`.
-pub(crate) fn read_answer(
-    body: &[u8],
-    database: &FirestoreDatabase,
-    paths: &[DocumentPath],
-) -> Result<BatchGot, FirestoreError> {
-    let request = Request::FirestoreBatchGet;
-    let asked: std::collections::BTreeSet<&DocumentPath> = paths.iter().collect();
-    let mut answered: BTreeMap<&DocumentPath, Entry> = BTreeMap::new();
-    let mut read_time: Option<Timestamp> = None;
-    let mut counts = Counts::default();
-    let limits = Limits {
-        max_bytes: DOCUMENTS_ANSWER_LIMIT,
-        max_depth: MAX_JSON_DEPTH,
-    };
-    let read = for_each_message(body, limits, |index, message| {
-        let place = || vec![PlaceStep::Entry(index)];
-        let Some(members) = message.as_object() else {
-            return Err(unreadable(request, text!("message_invalid"), place()));
+/// Where the reading of a `batchGet` answer stands.
+struct Reading<'a> {
+    database: &'a FirestoreDatabase,
+    paths: &'a [DocumentPath],
+    asked: BTreeSet<&'a DocumentPath>,
+    answered: BTreeMap<&'a DocumentPath, Entry>,
+    /// The entries in the order they arrived, for an answer that ends with an error.
+    arrived: Vec<&'a DocumentPath>,
+    read_time: Option<Timestamp>,
+    counts: Counts,
+    stream: MessageStream,
+}
+
+impl<'a> Reading<'a> {
+    fn new(database: &'a FirestoreDatabase, paths: &'a [DocumentPath], limit: usize) -> Self {
+        Self {
+            database,
+            paths,
+            asked: paths.iter().collect(),
+            answered: BTreeMap::new(),
+            arrived: Vec::new(),
+            read_time: None,
+            counts: Counts::default(),
+            stream: MessageStream::new(Limits {
+                max_bytes: limit,
+                max_depth: MAX_JSON_DEPTH,
+            }),
+        }
+    }
+
+    /// Reads the next bytes of the answer.
+    fn feed(&mut self, chunk: &[u8]) -> Result<(), FirestoreError> {
+        let request = Request::FirestoreBatchGet;
+        let Self {
+            database,
+            asked,
+            answered,
+            arrived,
+            read_time,
+            counts,
+            stream,
+            ..
+        } = self;
+        let mut each = |index: usize, message: json::Value| {
+            read_message(
+                index, &message, database, asked, answered, arrived, read_time, counts,
+            )
         };
-        let mut entry = None;
-        for (name, value) in members {
-            match name.as_str() {
-                "found" => {
-                    let document = read_document(value, database.name())
-                        .map_err(|error| unreadable_value(request, Some(index), error))?;
-                    entry = Some(Entry::Found(document));
-                }
-                "missing" => {
-                    let path = document_path(value, database.name()).ok_or_else(|| {
-                        unreadable(request, text!("document_name_invalid"), place())
-                    })?;
-                    entry = Some(Entry::Missing(path));
-                }
-                "readTime" => {
-                    let time = read_timestamp(value)
-                        .ok_or_else(|| unreadable(request, text!("read_time_invalid"), place()))?;
-                    read_time = Some(read_time.map_or(time, |kept| kept.max(time)));
-                }
-                // A message of a transaction, which a read without one never receives.
-                "transaction" => {}
-                _ => return Err(unreadable(request, text!("member_unknown"), place())),
+        match stream.feed(chunk, &mut each) {
+            Ok(()) => Ok(()),
+            Err(StreamError::Each(error)) => Err(error),
+            Err(StreamError::Read(entry, read)) => Err(unreadable_text(request, entry, read)),
+        }
+    }
+
+    /// The failure `error`, with what arrived before it when it is an error message of the
+    /// stream (KC-468).
+    fn ended(&self, error: FirestoreError) -> FirestoreError {
+        match error {
+            FirestoreError::StreamEnded(mut ended) => {
+                ended.received = self
+                    .arrived
+                    .iter()
+                    .filter_map(|path| self.answered.get(*path).cloned())
+                    .collect();
+                ended.counts = self.counts;
+                FirestoreError::StreamEnded(ended)
+            }
+            other => other,
+        }
+    }
+
+    /// The answer, once its last byte has arrived: an entry for each name asked.
+    fn finish(mut self) -> Result<BatchGot, FirestoreError> {
+        let request = Request::FirestoreBatchGet;
+        match self.stream.finish::<FirestoreError>() {
+            Ok(()) | Err(StreamError::Each(_)) => {}
+            Err(StreamError::Read(entry, read)) => {
+                return Err(unreadable_text(request, entry, read));
             }
         }
-        let Some(entry) = entry else {
-            // A message with neither, such as one carrying only a read time, names no document.
-            return Ok(());
-        };
-        let Some(key) = asked.get(entry.path()).copied() else {
-            return Err(unreadable(request, text!("name_not_asked"), place()));
-        };
-        if answered.contains_key(key) {
-            return Err(unreadable(request, text!("name_repeated"), place()));
+        let mut entries = Vec::with_capacity(self.paths.len());
+        for path in self.paths {
+            let entry = self
+                .answered
+                .get(path)
+                .cloned()
+                .ok_or_else(|| unreadable(request, text!("name_not_answered"), Vec::new()))?;
+            entries.push(entry);
         }
-        match entry {
-            Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
-            Entry::Missing(_) => counts.estimated_reads = counts.estimated_reads.saturating_add(1),
+        Ok(BatchGot {
+            entries,
+            read_time: self.read_time,
+            counts: self.counts,
+        })
+    }
+}
+
+/// One message of the answer: a `found` document or a `missing` name, never both and never
+/// either twice (KC-494); an `error` ends the answer (KC-468); a member FireCraft does not know
+/// is passed over (SEC-061).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of the reading one message changes, borrowed apart"
+)]
+fn read_message<'a>(
+    index: usize,
+    message: &json::Value,
+    database: &FirestoreDatabase,
+    asked: &BTreeSet<&'a DocumentPath>,
+    answered: &mut BTreeMap<&'a DocumentPath, Entry>,
+    arrived: &mut Vec<&'a DocumentPath>,
+    read_time: &mut Option<Timestamp>,
+    counts: &mut Counts,
+) -> Result<(), FirestoreError> {
+    let request = Request::FirestoreBatchGet;
+    let place = || vec![PlaceStep::Entry(index)];
+    let Some(members) = message.as_object() else {
+        return Err(unreadable(request, text!("message_invalid"), place()));
+    };
+    if let Some(error) = message.get("error") {
+        return Err(stream_ended(request, error));
+    }
+    let mut entry = None;
+    for (name, value) in members {
+        let read = match name.as_str() {
+            "found" => Entry::Found(
+                read_document(value, database.name())
+                    .map_err(|error| unreadable_value(request, Some(index), error))?,
+            ),
+            "missing" => Entry::Missing(
+                document_path(value, database.name())
+                    .ok_or_else(|| unreadable(request, text!("document_name_invalid"), place()))?,
+            ),
+            "readTime" => {
+                let time = read_timestamp(value)
+                    .ok_or_else(|| unreadable(request, text!("read_time_invalid"), place()))?;
+                *read_time = Some(read_time.map_or(time, |kept| kept.max(time)));
+                continue;
+            }
+            // A transaction's, which a read without one never receives, and any member Google
+            // adds later.
+            _ => continue,
+        };
+        // A message is one document or one missing name: a second would leave open which one
+        // the answer means.
+        if entry.is_some() {
+            return Err(unreadable(request, text!("message_invalid"), place()));
         }
-        answered.insert(key, entry);
-        Ok(())
-    });
-    match read {
-        Ok(()) => {}
-        Err(StreamError::Each(error)) => return Err(error),
-        Err(StreamError::Read(entry, read)) => return Err(unreadable_text(request, entry, read)),
+        entry = Some(read);
     }
-    let mut entries = Vec::with_capacity(paths.len());
-    for path in paths {
-        let entry = answered
-            .get(path)
-            .cloned()
-            .ok_or_else(|| unreadable(request, text!("name_not_answered"), Vec::new()))?;
-        entries.push(entry);
+    let Some(entry) = entry else {
+        // A message with neither, such as one carrying only a read time, names no document.
+        return Ok(());
+    };
+    let Some(key) = asked.get(entry.path()).copied() else {
+        return Err(unreadable(request, text!("name_not_asked"), place()));
+    };
+    if answered.contains_key(key) {
+        return Err(unreadable(request, text!("name_repeated"), place()));
     }
-    Ok(BatchGot {
-        entries,
-        read_time,
-        counts,
-    })
+    match entry {
+        Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
+        Entry::Missing(_) => counts.estimated_reads = counts.estimated_reads.saturating_add(1),
+    }
+    answered.insert(key, entry);
+    arrived.push(key);
+    Ok(())
 }

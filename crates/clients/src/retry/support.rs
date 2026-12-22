@@ -38,6 +38,9 @@ pub(crate) enum Step {
     HangBody(u16),
     /// Answers with this status and a body that breaks off.
     BreaksOff(u16),
+    /// Answers with this status and these headers, and a body that arrives in these pieces, by
+    /// the fake clock.
+    Pieces(u16, Vec<(&'static str, String)>, Vec<Piece>),
     /// Fails before the request leaves, as a token that cannot be had: nothing is admitted.
     FailUnsent,
     /// Waits this long before the request leaves, as in the connection's gate, then plays the
@@ -68,6 +71,24 @@ pub(crate) enum Step {
     },
 }
 
+/// One piece of a body that arrives in pieces.
+#[derive(Clone, Debug)]
+pub(crate) enum Piece {
+    /// These bytes arrive.
+    Bytes(Vec<u8>),
+    /// Nothing arrives for this long.
+    Wait(Duration),
+    /// The body breaks off, as a broken connection does.
+    Break,
+}
+
+impl Piece {
+    /// The bytes of `text`.
+    pub(crate) fn text(text: &str) -> Self {
+        Self::Bytes(text.as_bytes().to_vec())
+    }
+}
+
 /// Which send of a request an admission was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Leg {
@@ -89,6 +110,8 @@ pub(crate) struct Sent {
     pub(crate) leg: Leg,
     /// Whether a whole answer came back for it: one with its body, or a rejection read.
     pub(crate) whole: bool,
+    /// The status of the answer that came back whole for it, if one did.
+    pub(crate) status: Option<u16>,
 }
 
 /// An `HttpClient` that admits every request, as the adapters do, and then follows its script.
@@ -129,10 +152,25 @@ impl Scripted {
         lock(&self.sent).iter().any(|sent| !sent.whole)
     }
 
+    /// Whether a send was answered whole with a status from 500 to 599, which may answer a
+    /// change that took effect (KC-622).
+    pub(crate) fn server_failed(&self) -> bool {
+        lock(&self.sent).iter().any(|sent| {
+            sent.status
+                .is_some_and(|status| (500..=599).contains(&status))
+        })
+    }
+
     /// The latest send was answered whole.
     fn answered(&self) {
+        self.answered_with(None);
+    }
+
+    /// The latest send was answered whole, with `status` when it is known.
+    fn answered_with(&self, status: Option<u16>) {
         if let Some(sent) = lock(&self.sent).last_mut() {
             sent.whole = true;
+            sent.status = status;
         }
     }
 
@@ -157,6 +195,7 @@ impl Scripted {
             cutoff: request.retry_cutoff(),
             leg,
             whole: false,
+            status: None,
         });
         Ok(())
     }
@@ -168,7 +207,7 @@ impl Scripted {
         loop {
             step = match step {
                 Some(Step::Answer(status, headers, body)) => {
-                    self.answered();
+                    self.answered_with(Some(status));
                     return Ok(HttpResponse {
                         status,
                         headers: headers
@@ -176,6 +215,22 @@ impl Scripted {
                             .map(|(name, value)| Header::new(name, value).unwrap())
                             .collect(),
                         body: Box::new(Chunks(Some(body.into_bytes()))),
+                    });
+                }
+                Some(Step::Pieces(status, headers, pieces)) => {
+                    if !pieces.iter().any(|piece| matches!(piece, Piece::Break)) {
+                        self.answered_with(Some(status));
+                    }
+                    return Ok(HttpResponse {
+                        status,
+                        headers: headers
+                            .into_iter()
+                            .map(|(name, value)| Header::new(name, value).unwrap())
+                            .collect(),
+                        body: Box::new(InPieces {
+                            clock: self.clock.clone(),
+                            pieces: pieces.into(),
+                        }),
                     });
                 }
                 Some(Step::Fail | Step::FailUnsent) => return Err(broken()),
@@ -290,6 +345,27 @@ impl BodyStream for Chunks {
     fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
         Box::pin(async move { Ok(chunk) })
+    }
+}
+
+/// A body that arrives in pieces, by the fake clock.
+struct InPieces {
+    clock: FakeClock,
+    pieces: VecDeque<Piece>,
+}
+
+impl BodyStream for InPieces {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async move {
+            loop {
+                match self.pieces.pop_front() {
+                    None => return Ok(None),
+                    Some(Piece::Bytes(bytes)) => return Ok(Some(bytes)),
+                    Some(Piece::Wait(wait)) => self.clock.sleep(wait).await,
+                    Some(Piece::Break) => return Err(broken()),
+                }
+            }
+        })
     }
 }
 

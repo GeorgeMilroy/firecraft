@@ -22,6 +22,10 @@
 //! | [`WireAggregation`] | `Aggregation`: `alias`, and one of `count` (`upTo`), `sum` (`field`), `avg` (`field`) |
 //!
 //! Every [`Value`] is written in the REST form of KC-483 (see [`crate::firestore::rest`]).
+//!
+//! The `readTime` of a page or an aggregation (FS-011) is not part of the tree: it is a
+//! parameter of the client's query calls, which write it into the request body, never into the
+//! address (KC-546), so that the same prepared request can be read at any time.
 
 use std::fmt;
 
@@ -210,6 +214,12 @@ opaque_debug!(
     RunAggregationQueryRequest
 );
 
+/// The smallest page size (FS-009).
+pub const MIN_PAGE_SIZE: u32 = 10;
+
+/// The largest page size (FS-009).
+pub const MAX_PAGE_SIZE: u32 = 1_000;
+
 /// The page to read (FS-009, FS-044).
 #[derive(Clone, Copy)]
 pub struct Page<'a> {
@@ -363,14 +373,22 @@ fn as_built(query: &Query, database: &DatabaseName) -> Result<StructuredQuery, E
 ///
 /// # Errors
 ///
-/// `firestore.query_invalid` with the rule `parameter_unresolved` for a query that still has a
-/// parameter or a wildcard (run [`super::resolve`] first), or `cursor_field_missing` when the
+/// `firestore.query_invalid` with the rule `page_size` for a page size outside
+/// [`MIN_PAGE_SIZE`] to [`MAX_PAGE_SIZE`] (FS-009), which would otherwise be sent as a limit of
+/// 0 or one the server does not page by; `parameter_unresolved` for a query that still has a
+/// parameter or a wildcard (run [`super::resolve`] first); or `cursor_field_missing` when the
 /// last loaded document lacks a field of the order.
 pub fn prepare_page(
     query: &Query,
     database: &DatabaseName,
     page: &Page<'_>,
 ) -> Result<Option<PreparedPage>, Error> {
+    if !(MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(&page.page_size) {
+        return Err(invalid(crate::text!("page_size"))
+            .with_fact(crate::text!("found"), page.page_size)
+            .with_fact(crate::text!("minimum"), MIN_PAGE_SIZE)
+            .with_fact(crate::text!("maximum"), MAX_PAGE_SIZE));
+    }
     let mut limit = page.page_size;
     if let Some(total) = query.limit {
         let left = u64::from(total).saturating_sub(page.loaded);

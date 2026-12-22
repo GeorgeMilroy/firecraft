@@ -30,28 +30,26 @@ mod file;
 mod gcloud;
 mod google;
 mod links;
-pub(crate) mod methods;
 mod report;
 mod secret;
-mod words;
 
 pub(crate) use emulator::{Prefill, store_blocked};
 pub use google::client_secret_fields;
 pub(crate) use google::{Begin, CLIENT_FILES};
-pub(crate) use links::{Links, SERVICE_ACCOUNTS_PAGE, address};
+pub(crate) use links::{Links, address};
 pub(crate) use words::failure as failure_words;
 
 use std::cell::RefCell;
 
 use egui::{Id, RichText, Ui};
 use firecraft_engine::commands::connections::add::KeyNames;
-use firecraft_engine::commands::connections::edit::{PrincipalShown, Principals};
+use firecraft_engine::commands::connections::edit::Principals;
 use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
     AddServiceAccount, AddServiceAccountParams, CheckCredential, CheckCredentialOutput,
     CheckCredentialParams, NotSaved, Notice, SetCredential, SetCredentialParams,
 };
-use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
+use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
@@ -75,6 +73,8 @@ use crate::wire;
 use methods::{Availability, Method};
 use secret::SecretField;
 
+pub(crate) use firecraft_ui_core::app::add::*;
+
 /// The colors of Add connection, on the dialog's raised surface (UX-064).
 pub const INKS: &[Ink] = &[TEXT, SECONDARY, DATA, FIELD_LABEL, FIELD_HINT];
 /// The sentences of the dialog.
@@ -87,14 +87,6 @@ const DATA: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 const FIELD_LABEL: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 /// A field's hint.
 const FIELD_HINT: Ink = Ink::text(Token::TextMuted, &[Token::Raised]);
-
-/// The most a key file may hold (SEC-061, CON-010): the engine's own limit, so that the two never
-/// differ. A file is read up to one byte more, so that the engine refuses a larger one by its
-/// size.
-pub(crate) const KEY_FILE_LIMIT: usize = firecraft_engine::MAX_KEY_FILE_BYTES;
-
-/// The label of the picker's filter, which the host translates ([`super::filter_label`]).
-pub(crate) const KEY_FILES: firecraft_i18n::Key = firecraft_i18n::key!("Service account key files");
 
 /// The IDs of the masked fields, whose memory egui keeps between frames until Add connection
 /// removes it (CON-012): the key's and the token's.
@@ -176,44 +168,6 @@ enum Stage {
     Running,
     /// What the engine answered.
     Result,
-}
-
-/// The settings of the new connection, as typed.
-struct Form {
-    project: String,
-    name: String,
-    label: String,
-    /// The index of the chosen tag in [`words::TAGS`]; none is chosen at first (CON-003).
-    tag: usize,
-    read_only: bool,
-}
-
-impl Default for Form {
-    fn default() -> Self {
-        Self {
-            project: String::new(),
-            name: String::new(),
-            label: String::new(),
-            tag: usize::MAX,
-            read_only: false,
-        }
-    }
-}
-
-impl Form {
-    fn tag(&self) -> Option<Tag> {
-        words::TAGS.get(self.tag).copied()
-    }
-
-    fn name(&self) -> Option<String> {
-        let name = self.name.trim();
-        (!name.is_empty()).then(|| name.to_owned())
-    }
-
-    fn project(&self) -> Option<String> {
-        let project = self.project.trim();
-        (!project.is_empty()).then(|| project.to_owned())
-    }
 }
 
 /// A command the engine is running for the flow.
@@ -1087,7 +1041,7 @@ impl Add {
                  bring the file here."
             ),
         );
-        address(ui, &screens.links(), links::SERVICE_ACCOUNTS_PAGE, DATA);
+        address(ui, &screens.links(), SERVICE_ACCOUNTS_PAGE, DATA);
         ui.add_space(space::S);
         if let Some(path) = self.suggested_key.clone() {
             self.suggested_input(ui, screens, path);
@@ -1700,16 +1654,6 @@ impl Add {
     }
 }
 
-/// A principal as `connections.check_credential` read it: its address, or for a pasted token the
-/// label the user typed; `None` when neither is known.
-fn principal_shown(principal: &PrincipalShown) -> Option<String> {
-    principal
-        .address
-        .as_ref()
-        .or(principal.label.as_ref())
-        .map(|shown| shown.shown.clone())
-}
-
 /// What the actions row decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -1723,40 +1667,6 @@ enum Act {
 /// Whether the store is open for writing: nothing is sent otherwise.
 fn ready(screens: &Screens) -> bool {
     matches!(screens.store.state(), StoreState::Ready { .. })
-}
-
-/// Why a file could not be read.
-fn not_read(error: &Error) -> String {
-    tr!(
-        "The file could not be read: {failure}.",
-        failure = words::failure(error)
-    )
-}
-
-/// The answer to an OAuth client file, which belongs to Google sign-in (CON-129), where it was
-/// given in place of a key: where this build signs in with Google (`signs_in`), that it is not a
-/// key and where a client is supplied; elsewhere, that this build has no Google sign-in.
-fn oauth_client(name: &str, platform: PlatformKind, signs_in: bool) -> String {
-    if signs_in {
-        return tr!(
-            "{name} is an OAuth client file, not a service account key: it is for signing in with \
-             a Google account. Give the key file of the service account here. A client is \
-             supplied when you add a connection with Sign in with a Google account.",
-            name = name
-        );
-    }
-    match platform {
-        PlatformKind::Desktop => tr!(
-            "{name} is an OAuth client file, which is for signing in with a Google account. \
-             Google sign-in is not in this build of FireCraft yet.",
-            name = name
-        ),
-        PlatformKind::Web => tr!(
-            "{name} is an OAuth client file, which is for signing in with a Google account. \
-             Google sign-in arrives in the web version in a later release.",
-            name = name
-        ),
-    }
 }
 
 /// While the engine adds and tests.

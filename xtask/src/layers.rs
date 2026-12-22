@@ -4,10 +4,10 @@
 //!
 //! The rules, with the tables below as their only source:
 //!
-//! - A layered crate (L0 to L5) depends only on layered crates of a strictly lower layer.
+//! - A layered crate (L0 to L6) depends only on layered crates of a strictly lower layer.
 //! - An adapter depends only on `model` and `ports`.
 //! - Only apps depend on adapters, and each app only on the adapter of its platform. The CLI does
-//!   not depend on `ui`.
+//!   not depend on `ui` or `ui-core`.
 //! - `firecraft-testkit` may be a dev-dependency of any crate, and a normal dependency of none, so
 //!   that no release build contains it (ARC-091). The test kit itself may depend on layered crates,
 //!   and its own tests on the desktop adapter: the emulator harness is proven with the app's HTTP
@@ -66,7 +66,7 @@ use crate::process;
 /// Which part of the architecture a workspace crate belongs to (spec 002, section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A layered crate, L0 to L5.
+    /// A layered crate, L0 to L6.
     Layer(u8),
     /// A platform adapter.
     Adapter(Platform),
@@ -89,6 +89,13 @@ pub enum Platform {
     Web,
 }
 
+/// The layer of the part of the interface that draws nothing (`ui-core`), and the lowest one the
+/// CLI may not use.
+const CORE: u8 = 5;
+/// The layer of the interface drawn with a toolkit (`ui`): the only one that may use an interface
+/// library.
+const TOOLKIT: u8 = 6;
+
 /// Every workspace crate and its place in the architecture. A crate missing here fails the check,
 /// so that a new crate cannot appear without a decision about its layer.
 pub const CRATES: &[(&str, Kind)] = &[
@@ -99,7 +106,8 @@ pub const CRATES: &[(&str, Kind)] = &[
     ("firecraft-clients", Kind::Layer(2)),
     ("firecraft-store", Kind::Layer(3)),
     ("firecraft-engine", Kind::Layer(4)),
-    ("firecraft-ui", Kind::Layer(5)),
+    ("firecraft-ui-core", Kind::Layer(CORE)),
+    ("firecraft-ui", Kind::Layer(TOOLKIT)),
     ("firecraft-platform-native", Kind::Adapter(Platform::Native)),
     ("firecraft-platform-web", Kind::Adapter(Platform::Web)),
     ("firecraft-testkit", Kind::TestKit),
@@ -335,7 +343,7 @@ pub const RELEASE_BUILDS: &[(&str, &str)] = &[
     ("firecraft-web", "wasm32-unknown-unknown"),
 ];
 
-/// The crates that must compile for WebAssembly (ARC-012): layers L0 to L5, the web adapter and
+/// The crates that must compile for WebAssembly (ARC-012): layers L0 to L6, the web adapter and
 /// the browser app.
 pub fn wasm_packages() -> Vec<&'static str> {
     CRATES
@@ -758,7 +766,7 @@ fn kind_of(name: &str) -> Option<Kind> {
 fn may_reach_interface(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Layer(5)
+        Kind::Layer(TOOLKIT)
             | Kind::TestKit
             | Kind::App {
                 interface: true,
@@ -1181,7 +1189,7 @@ fn external_violation(
     let to = dependency.name.as_str();
     if INTERFACE_LIBRARIES.contains(&to) {
         let reason = match from_kind {
-            Kind::Layer(5) => None,
+            Kind::Layer(TOOLKIT) => None,
             Kind::TestKit if dependency.dev || (dependency.optional && !dependency.default_on) => {
                 None
             }
@@ -1253,7 +1261,7 @@ fn direct_violation(
         // The test kit's own end-to-end tests (QA-058) send their requests through the desktop
         // HTTP adapter, as the app will. A dev-dependency is never built into the kit itself.
         (Kind::TestKit, Kind::Adapter(Platform::Native)) => dependency.dev,
-        (Kind::App { interface, .. }, Kind::Layer(to_layer)) => interface || to_layer < 5,
+        (Kind::App { interface, .. }, Kind::Layer(to_layer)) => interface || to_layer < CORE,
         (Kind::App { platform, .. }, Kind::Adapter(adapter)) => platform == adapter,
         _ => false,
     };
@@ -1270,9 +1278,9 @@ fn direct_violation(
         (Kind::App { .. }, Kind::Adapter(_)) => {
             String::from("an app may depend only on the adapter of its own platform")
         }
-        (Kind::App { .. }, Kind::Layer(_)) => {
-            String::from("an app without an interface may not depend on `firecraft-ui`")
-        }
+        (Kind::App { .. }, Kind::Layer(_)) => String::from(
+            "an app without an interface may not depend on `firecraft-ui` or `firecraft-ui-core`",
+        ),
         (_, Kind::Adapter(_)) => String::from("only apps may depend on an adapter"),
         (_, Kind::App { .. }) => String::from("nothing may depend on an app"),
         (_, Kind::Tool) => String::from("nothing may depend on xtask"),
@@ -1280,7 +1288,7 @@ fn direct_violation(
             String::from("xtask may depend on no FireCraft crate except the test kit")
         }
         (Kind::TestKit, _) => {
-            String::from("the test kit may depend only on layered crates (L0 to L5)")
+            String::from("the test kit may depend only on layered crates (L0 to L6)")
         }
         _ => format!("{from_kind:?} may not depend on {to_kind:?}"),
     };
@@ -1474,8 +1482,18 @@ mod tests {
                 vec!["firecraft-testkit"],
             ),
             (
+                "firecraft-ui-core",
+                vec!["firecraft-engine", "firecraft-ports"],
+                vec!["firecraft-testkit"],
+            ),
+            (
                 "firecraft-ui",
-                vec!["firecraft-engine", "egui", "egui_tiles"],
+                vec![
+                    "firecraft-ui-core",
+                    "firecraft-engine",
+                    "egui",
+                    "egui_tiles",
+                ],
                 vec![],
             ),
             (
@@ -1669,6 +1687,33 @@ mod tests {
     }
 
     #[test]
+    fn the_interfaces_core_uses_no_interface_library_and_not_the_interface() {
+        covers!("ARC-010", "ARC-011");
+        for library in ["egui", "eframe"] {
+            for dev in [false, true] {
+                let found = with_edge("firecraft-ui-core", library, dev);
+                assert!(
+                    found.iter().any(|message| message
+                        .starts_with(&format!("firecraft-ui-core -> {library}"))
+                        && message.ends_with("[ARC-011]")),
+                    "{library}, dev {dev}: {found:#?}"
+                );
+            }
+        }
+        let found = with_edge("firecraft-ui-core", "firecraft-ui", false);
+        assert!(
+            found.iter().any(
+                |message| message.starts_with("firecraft-ui-core -> firecraft-ui:")
+                    && message.ends_with("[ARC-010]")
+            ),
+            "{found:#?}"
+        );
+        // Nor may the CLI use it: what it holds is the interface's.
+        let found = with_edge("firecraft-cli", "firecraft-ui-core", false);
+        assert_single(&found, "firecraft-cli -> firecraft-ui-core:", "ARC-010");
+    }
+
+    #[test]
     fn nothing_may_depend_on_an_app_or_on_xtask() {
         covers!("ARC-010");
         let found = with_edge("firecraft-ui", "firecraft-cli", false);
@@ -1798,6 +1843,7 @@ mod tests {
                 "firecraft-clients",
                 "firecraft-store",
                 "firecraft-engine",
+                "firecraft-ui-core",
                 "firecraft-ui",
                 "firecraft-platform-web",
                 "firecraft-web",
@@ -2610,6 +2656,7 @@ mod tests {
             "crates/platform-web/src/",
             "crates/engine/src/",
             "crates/ui/src/",
+            "crates/ui-core/src/",
             "crates/auth/src/",
             "crates/clients/src/",
             "crates/store/src/",

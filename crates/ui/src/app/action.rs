@@ -15,7 +15,7 @@
 //! flow (typing, choosing a file, a choice that only moves the flow on, the dialog's own Cancel,
 //! Save or confirmation) acts on nothing outside it.
 
-use egui::{Key, KeyboardShortcut, Modifiers};
+use egui::KeyboardShortcut;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
@@ -197,7 +197,8 @@ pub enum Action {
 }
 
 /// The palette's shortcut: `Mod+K` on every platform (spec 006, section 10).
-pub const PALETTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
+pub const PALETTE: KeyboardShortcut =
+    crate::toolkit::shortcut(firecraft_ui_core::shortcuts::PALETTE);
 
 impl Action {
     /// One of each variant, with sample values where a variant carries one: what the parity

@@ -1,0 +1,184 @@
+//! What a view knows about content it asked the engine for (UX-160), and the one place that
+//! turns an engine error into what the interface shows (ARC-050).
+
+use firecraft_i18n::tr;
+use firecraft_model::{Category, Error};
+
+/// What an error panel says (ARC-050): the kind of error, what happened, what to do next, and
+/// the technical detail, folded away.
+#[derive(Clone, Debug)]
+pub struct ErrorReport {
+    pub category: String,
+    pub message: String,
+    pub next_step: String,
+    pub detail: String,
+    /// The error's category and code, when the report is of an engine error: what the
+    /// diagnostics bundle counts (ARC-082). Never the message or the detail, which may name a
+    /// project or a path.
+    pub source: Option<(firecraft_model::Category, firecraft_model::ErrorCode)>,
+}
+
+/// What a view knows about content it asked the engine for.
+#[derive(Clone, Debug)]
+pub enum Load<T> {
+    /// The engine is working on it.
+    Loading,
+    /// It is here.
+    Ready(T),
+    /// It could not be had; the report says why and what to do.
+    Failed(ErrorReport),
+}
+
+impl<T> Load<T> {
+    /// The content, once it is here.
+    #[must_use]
+    pub const fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+
+    /// Whether the engine is still working on it.
+    #[must_use]
+    pub const fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+}
+
+/// The error report of ARC-050 for an engine `error` met while doing `what`: its category in
+/// words, what failed, the next step, and the code as the detail.
+///
+/// This is the one place that turns an engine error into what the interface shows: every error
+/// panel is built here or by [`cancelled`]. The detail holds the error's code and nothing the
+/// error came with, so no payload reaches the screen unredacted: an engine error carries static
+/// text and numbers only.
+#[must_use]
+pub fn report(error: &Error, what: &str) -> ErrorReport {
+    ErrorReport {
+        category: category_name(error.category()),
+        message: what.to_owned(),
+        next_step: next_step(error.category()),
+        detail: error.code().as_str().to_owned(),
+        source: Some((error.category(), error.code())),
+    }
+}
+
+/// The report of an engine `error` that a screen says in a sentence of its own, `sentence`,
+/// where a short banner fits better than the error panel: the sentence is the message, and the
+/// error's category and code are its source, as for [`report`].
+#[must_use]
+pub fn stated(error: &Error, sentence: String) -> ErrorReport {
+    report(error, &sentence)
+}
+
+/// The report of something a screen refused by itself, with no engine error: nothing to count.
+#[must_use]
+pub fn said(sentence: String) -> ErrorReport {
+    ErrorReport {
+        category: String::new(),
+        message: sentence,
+        next_step: String::new(),
+        detail: String::new(),
+        source: None,
+    }
+}
+
+/// The error report for a request that was cancelled before it finished.
+#[must_use]
+pub fn cancelled(what: &str) -> ErrorReport {
+    ErrorReport {
+        category: category_name(Category::Cancelled),
+        message: what.to_owned(),
+        next_step: next_step(Category::Cancelled),
+        detail: tr!("The request was cancelled before it finished."),
+        source: None,
+    }
+}
+
+pub fn category_name(category: Category) -> String {
+    match category {
+        Category::Auth => tr!("Sign-in problem"),
+        Category::Permission => tr!("Permission problem"),
+        Category::NotFound => tr!("Not found"),
+        Category::Conflict => tr!("Conflict"),
+        Category::Quota => tr!("Limit reached"),
+        Category::Network => tr!("Network problem"),
+        Category::InvalidInput => tr!("Invalid input"),
+        Category::Unsupported => tr!("Not supported here"),
+        Category::Cancelled => tr!("Cancelled"),
+        Category::Internal => tr!("Internal error"),
+    }
+}
+
+fn next_step(category: Category) -> String {
+    match category {
+        Category::Network => tr!("Check the connection and try again."),
+        Category::Cancelled => tr!("Open this view again to retry."),
+        Category::Unsupported => tr!("This platform cannot do this; the reason is in the details."),
+        Category::Auth
+        | Category::Permission
+        | Category::NotFound
+        | Category::Conflict
+        | Category::Quota
+        | Category::InvalidInput
+        | Category::Internal => {
+            tr!("Restart FireCraft. If this happens again, report it with the details below.")
+        }
+    }
+}
+
+/// A file's name as the system or the browser gives it, made safe to show and to speak: every
+/// control and format character (a right-to-left override among them) replaced by a visible
+/// mark, as [`OutsideText`](firecraft_model::OutsideText) does, and cut at
+/// [`FILE_NAME_CHARACTERS`](crate::tokens::FILE_NAME_CHARACTERS) with an ellipsis (SEC-128). Whoever named the file is outside
+/// FireCraft.
+pub fn file_name(raw: &str) -> String {
+    let cleaned = firecraft_model::OutsideText::clean(raw);
+    let shown = cleaned.shown();
+    if shown
+        .chars()
+        .nth(crate::tokens::FILE_NAME_CHARACTERS)
+        .is_none()
+    {
+        return shown.to_owned();
+    }
+    let mut cut: String = shown
+        .chars()
+        .take(crate::tokens::FILE_NAME_CHARACTERS)
+        .collect();
+    cut.push(firecraft_model::outside::ELLIPSIS);
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_model::{Category, Error, error_code};
+
+    use super::{cancelled, report};
+
+    #[test]
+    fn every_category_is_shown_with_its_name_a_message_and_a_next_step_and_only_the_code() {
+        firecraft_testkit::covers!("ARC-050");
+        let mut names = Vec::new();
+        for category in Category::ALL {
+            let error = Error::new(category, error_code!("demo.failed"));
+            let shown = report(&error, "The list could not be read.");
+            assert!(!shown.category.trim().is_empty(), "{category:?}");
+            assert_eq!(shown.message, "The list could not be read.");
+            assert!(!shown.next_step.trim().is_empty(), "{category:?}");
+            // The detail is the code alone: nothing else the error came with.
+            assert_eq!(shown.detail, "demo.failed", "{category:?}");
+            assert_eq!(shown.source, Some((category, error.code())));
+            names.push(shown.category);
+        }
+        // Each category has a name of its own, so that what is shown tells them apart.
+        let mut distinct = names.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        let stopped = cancelled("The list could not be read.");
+        assert!(!stopped.category.is_empty() && !stopped.next_step.is_empty());
+        assert!(stopped.source.is_none());
+    }
+}

@@ -3,7 +3,6 @@
 //! code points are those its glyph names give in `assets/fonts/Lucide.ttf`, and a test draws
 //! each one to prove the font has it.
 
-use egui::{Color32, RichText};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Kind;
 
@@ -125,15 +124,6 @@ impl DataIcon {
             Self::MatchCase => '\u{e3d9}',
             Self::Approximate => '\u{e077}',
         }
-    }
-
-    /// The icon as text of the given size and color.
-    #[must_use]
-    pub fn text(self, size: f32, color: Color32) -> RichText {
-        RichText::new(self.glyph().to_string())
-            .size(size)
-            .family(crate::fonts::icons())
-            .color(color)
     }
 }
 

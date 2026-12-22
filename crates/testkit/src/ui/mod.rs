@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{CornerRadius, Id, LayerId, Rect, Theme, Ui, Vec2};
 use egui_kittest::Harness;
-use firecraft_ui::appearance::{Appearance, Density, Motion, ThemeChoice};
+use firecraft_ui::appearance::{Appearance, Apply as _, Density, Motion, ThemeChoice};
 
 pub use egui_kittest;
 pub use render::{CpuRenderer, SharedRenderer};

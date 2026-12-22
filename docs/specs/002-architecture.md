@@ -70,7 +70,8 @@ crates/
   store             L3  Local persistence: encryption envelope, record schemas, migrations.
   engine            L4  Session, connections, command registry, safety policy, jobs,
                         activity log and undo, cost meter.
-  ui                L5  The egui interface: tokens, components, screens, shell.
+  ui-core           L5  The interface without its drawing: tokens, view models, what screens say.
+  ui                L6  The egui interface: components, screens, shell.
   platform-native   A   Desktop adapters: HTTP, keychain, redb, files, dialogs, processes.
   platform-web      A   Browser adapters: fetch, WebCrypto, IndexedDB, file pickers.
   testkit           T   Emulator harness, fixtures, UI test harness.
@@ -90,7 +91,8 @@ flowchart TD
         W[firecraft-web<br/>browser]
         C[firecraft-cli<br/>headless]
     end
-    UI[ui · L5]
+    UI[ui · L6]
+    UC[ui-core · L5]
     E[engine · L4]
     S[store · L3]
     AU[auth · L2]
@@ -107,7 +109,9 @@ flowchart TD
     C --> PN
     W --> PW
     C --> E
+    UI --> UC
     UI --> E
+    UC --> E
     E --> S
     E --> AU
     E --> CL
@@ -116,6 +120,7 @@ flowchart TD
     CL --> P
     P --> M
     UI --> I
+    UC --> I
     C --> I
     PN -.implements.-> P
     PW -.implements.-> P
@@ -124,8 +129,8 @@ flowchart TD
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-010 | A crate MUST depend only on crates in lower layers. Adapters depend only on `model` and `ports`. Only apps depend on adapters, with one exception: the tests of the test kit may use the desktop adapter as a dev-dependency, so that the emulator harness is proven through the app's own HTTP path. `cargo xtask layers` MUST enforce this and run in continuous integration. | M0 | U |
-| ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library. There are two exceptions: the desktop and browser apps depend on `eframe`, and on nothing else of the kind, to start the application frame; and the test kit's interface test harness depends on the toolkit's test library, behind a feature that only tests turn on (ARC-091). | M0 | U |
-| ARC-012 | Crates in layers L0 to L5 MUST compile for `wasm32-unknown-unknown`. `cargo xtask wasm` MUST check this in continuous integration. | M0 | U |
+| ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library; `ui-core` is the interface without a toolkit, and never names one. There are two exceptions: the desktop and browser apps depend on `eframe`, and on nothing else of the kind, to start the application frame; and the test kit's interface test harness depends on the toolkit's test library, behind a feature that only tests turn on (ARC-091). | M0 | U |
+| ARC-012 | Crates in layers L0 to L6 MUST compile for `wasm32-unknown-unknown`. `cargo xtask wasm` MUST check this in continuous integration. | M0 | U |
 | ARC-013 | Code that differs between desktop and web MUST live in an adapter behind a port. Layers L0 to L4 MUST NOT contain a compile-time branch on the platform (a `cfg` on `target_arch`, `target_os`, `target_family`, `unix`, `windows` or another platform key, `cargo xtask target-cfg`) except for the `Send` bound described in ARC-041. Code of any layer MAY branch at run time on the `PlatformKind` that the composition root takes from its adapters and passes through `ports` (ARC-022): such a branch chooses between rules, words or features by a value it is given, and never calls a platform's interface itself. | M0 | U, R |
 | ARC-014 | `model` MUST have no dependency that performs I/O, reads the clock or generates randomness. Time and randomness reach it as values. | M0 | U |
 

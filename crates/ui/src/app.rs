@@ -33,9 +33,7 @@ pub(crate) mod add;
 pub mod capability;
 pub(crate) mod clipboard;
 pub(crate) mod confirming;
-pub(crate) mod connections;
 pub(crate) mod data;
-pub mod diagnostics;
 pub(crate) mod editing;
 pub(crate) mod emulators;
 pub(crate) mod first_run;
@@ -43,11 +41,8 @@ pub(crate) mod google;
 pub(crate) mod home;
 pub(crate) mod importing;
 pub(crate) mod kept;
-pub mod layout;
 pub(crate) mod overview;
 pub mod palette;
-pub mod persist;
-pub mod preferences;
 pub mod privacy;
 pub(crate) mod screens;
 pub(crate) mod settings;
@@ -62,6 +57,8 @@ pub use about::{Libraries, Library, build_name, trademark_notice};
 pub use add::{client_secret_fields, secret_fields};
 pub use clipboard::ClipboardWriter;
 pub use data::{filter_label, google_permissions_page};
+pub(crate) use firecraft_ui_core::app::connections;
+pub use firecraft_ui_core::app::{System, diagnostics, layout, persist, preferences};
 pub use layout::LayoutClass;
 pub use persist::{Persistence, PersistentStorage};
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
@@ -78,7 +75,7 @@ use firecraft_ports::{
 };
 use std::sync::Arc;
 
-use crate::appearance::{Appearance, Motion, Pointer};
+use crate::appearance::{Appearance, Apply as _};
 use crate::ident;
 use crate::tokens::breakpoint;
 use add::End;
@@ -153,21 +150,6 @@ impl std::fmt::Debug for Host {
             .field(&self.storage.is_some())
             .finish_non_exhaustive()
     }
-}
-
-/// What the platform reports about the user's preferences, passed with every frame because it
-/// may change while the app runs. A platform that cannot tell passes the default. The user's
-/// own settings win over it (see [`Preferences::appearance`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct System {
-    /// Whether the operating system or browser asks for reduced motion, or `None` when the host
-    /// cannot read that setting (Linux at this stage, a browser without `matchMedia`, or
-    /// readings that never succeeded). Then "Follow the system" means full motion, and Settings
-    /// says so (PRD-003). A host that has not read the setting yet passes reduced motion, so
-    /// that a user who asked for it never sees motion while the host finds out.
-    pub motion: Option<Motion>,
-    /// Whether the primary pointer is coarse (a touch screen).
-    pub pointer: Pointer,
 }
 
 /// The engine invocations the app follows, one field per command it is waiting for. Each is

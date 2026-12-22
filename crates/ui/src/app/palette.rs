@@ -20,7 +20,7 @@ use super::connections;
 use super::screens::Screens;
 use super::settings::Setting;
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, TextField};
 use crate::fonts::{self, Type};
@@ -28,6 +28,8 @@ use crate::ident;
 use crate::tokens::color::{Palette as Colors, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::space;
+
+pub use firecraft_ui_core::app::palette::*;
 
 /// The colors of the palette (UX-064).
 pub const INKS: &[Ink] = &[TITLE, DETAIL, COUNT];
@@ -38,29 +40,7 @@ const DETAIL: Ink = Ink::text(Token::TextSecondary, &[Token::Raised, Token::Hove
 /// The number of matches.
 const COUNT: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 
-use crate::tokens::palette::{KIND_ONLY, LATE_START, RECENT, RUN, WORD_START};
-
-/// Where the palette's entries come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// The actions available in the current context, with their shortcuts.
-    Commands,
-    /// The open tabs.
-    Tabs,
-    /// The saved connections.
-    Connections,
-    /// The settings.
-    Settings,
-}
-
-/// The sources of this version, in the order their entries are listed. The known resources of
-/// every connection (UX-316) and saved queries join them in later milestones.
-pub const SOURCES: [Source; 4] = [
-    Source::Commands,
-    Source::Tabs,
-    Source::Connections,
-    Source::Settings,
-];
+use crate::tokens::palette::{KIND_ONLY, RECENT};
 
 /// One entry: what it does, what it is called and what kind of entry it is, with a shortcut
 /// when it has one.
@@ -125,47 +105,6 @@ impl Palette {
         self.recent.insert(0, action.clone());
         self.recent.truncate(RECENT);
     }
-}
-
-/// How well `query` matches `text`, or `None` when it does not: every character of the query
-/// in order, ignoring case. Characters that follow each other, and a match at the start of a
-/// word, score higher; so does a match that starts earlier.
-#[must_use]
-pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
-    let wanted: Vec<char> = query
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if wanted.is_empty() {
-        return Some(0);
-    }
-    let mut score = 0_i32;
-    let mut next = 0_usize;
-    let mut previous: Option<usize> = None;
-    let mut before = ' ';
-    for (index, c) in text.chars().enumerate() {
-        let Some(&want) = wanted.get(next) else {
-            break;
-        };
-        if c.to_lowercase().eq(core::iter::once(want)) {
-            score = score.saturating_add(1);
-            if previous.is_some_and(|at| at.saturating_add(1) == index) {
-                score = score.saturating_add(RUN);
-            }
-            if !before.is_alphanumeric() {
-                score = score.saturating_add(WORD_START);
-            }
-            if next == 0 {
-                let late = index.min(LATE_START);
-                score = score.saturating_sub(i32::try_from(late).unwrap_or(i32::MAX));
-            }
-            previous = Some(index);
-            next = next.saturating_add(1);
-        }
-        before = c;
-    }
-    (next == wanted.len()).then_some(score)
 }
 
 /// The entries matching `query`, those in `recent` first in its order, the rest by score and

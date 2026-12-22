@@ -51,7 +51,7 @@ pub fn cell_count(lines: &[Vec<String>]) -> usize {
 }
 
 /// The cell a pasted text lands in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PasteTarget {
     /// The row's index in the rows the view was handed.
     pub row: usize,
@@ -61,6 +61,22 @@ pub struct PasteTarget {
     pub column: FieldPath,
     /// The value the paste replaces; `None` where the row lacks the field.
     pub before: Option<Value>,
+}
+
+/// Where in the rows, and the kind of value it replaces; never the row's identifier, the field's
+/// name or a value (SEC-091).
+impl std::fmt::Debug for PasteTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("paste_target"))
+            .field(crate::wire!("row"), &self.row)
+            .field(crate::wire!("segments"), &self.column.segments().len())
+            .field(
+                crate::wire!("before"),
+                &self.before.as_ref().map(Value::kind),
+            )
+            .finish()
+    }
 }
 
 /// One cell of a paste, parsed: what the caller shows as a difference (UX-114) and, once
@@ -85,7 +101,7 @@ pub enum Refusal {
 
 /// A cell whose text was refused: it did not parse as its type, or its cell takes no pasted
 /// value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Unparsed {
     /// Where it was to land.
     pub target: PasteTarget,
@@ -95,6 +111,20 @@ pub struct Unparsed {
     pub text: String,
     /// Why it was refused.
     pub reason: Refusal,
+}
+
+/// The target, the kind and the reason, and the length of the pasted text, never the text
+/// (SEC-091).
+impl std::fmt::Debug for Unparsed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("unparsed"))
+            .field(crate::wire!("target"), &self.target)
+            .field(crate::wire!("kind"), &self.kind)
+            .field(crate::wire!("text_bytes"), &self.text.len())
+            .field(crate::wire!("reason"), &self.reason)
+            .finish()
+    }
 }
 
 /// Why a paste is refused.

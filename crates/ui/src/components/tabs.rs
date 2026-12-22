@@ -17,10 +17,10 @@ use egui::{
 };
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::IconButton;
 use crate::components::chip::Environment;
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::tokens::color::{self, Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{self, radius, stroke};

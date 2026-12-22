@@ -1538,6 +1538,18 @@ dependencies = [
  "firecraft-model",
  "firecraft-ports",
  "firecraft-testkit",
+ "firecraft-ui-core",
+]
+
+[[package]]
+name = "firecraft-ui-core"
+version = "0.0.1"
+dependencies = [
+ "firecraft-engine",
+ "firecraft-i18n",
+ "firecraft-model",
+ "firecraft-ports",
+ "firecraft-testkit",
 ]
 
 [[package]]

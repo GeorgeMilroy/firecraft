@@ -24,7 +24,7 @@ use firecraft_ui::app::capability::{reason_text, why_not};
 use firecraft_ui::app::{
     Libraries, MotionChoice, Preferences, Section, System, build_name, trademark_notice,
 };
-use firecraft_ui::appearance::{Density, Look, Motion, ThemeChoice};
+use firecraft_ui::appearance::{Density, Look, LookOf as _, Motion, ThemeChoice};
 
 fn settings(rig: &Rig, width: f32) -> Shell {
     let mut harness = rig.mount(width);

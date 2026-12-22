@@ -27,29 +27,25 @@
 //! as they are.
 
 pub mod cards;
-pub mod copy;
 pub mod find;
 // The JSON view and editor, the typed editors and the difference view.
-pub mod diff;
 pub mod diff_view;
-pub mod editors;
 pub mod editors_view;
-pub mod glyphs;
-pub mod json;
 pub mod json_editor;
 pub mod json_view;
-pub mod layout;
-pub mod paste;
 pub mod settings;
 pub mod table;
 pub mod value;
 
 // The tree view and the record previews (UX-110, UX-208 to UX-211, UX-218).
-pub mod previews;
 pub mod tree;
 
 use crate::tokens::color::Token;
 use crate::tokens::contrast::{Ink, SURFACES};
+
+pub use firecraft_ui_core::data_views::{
+    copy, diff, editors, glyphs, json, layout, paste, previews,
+};
 
 pub use find::{FindEvents, FindState, find_bar};
 pub use layout::{ColumnKey, ColumnLayout, LayoutColumn};

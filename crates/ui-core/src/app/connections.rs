@@ -15,15 +15,15 @@ use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreSta
 use firecraft_i18n::tr;
 use firecraft_model::{Category, UtcTime};
 
-use super::kept::ended;
+use super::following::ended;
 use super::view::{self, Load};
-use crate::components::chip::{Environment, Status};
 use crate::dates;
+use crate::status::{Environment, Status};
 use crate::wire;
 
 /// The saved connections, and the listing on its way.
 #[derive(Default)]
-pub(crate) struct Connections {
+pub struct Connections {
     /// The last listing; `None` while the store is not open.
     load: Option<Load<Listed>>,
     reading: Option<Invocation<ListOutput>>,
@@ -33,7 +33,7 @@ pub(crate) struct Connections {
 
 /// What a listing gave.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Listed {
+pub struct Listed {
     /// Every saved connection, in the user's order.
     pub connections: Vec<ConnectionView>,
     /// How many saved connections cannot be read (LOC-015).
@@ -45,7 +45,7 @@ pub(crate) struct Listed {
 impl Connections {
     /// Takes in this frame's store `state` and `changes`, asks for a listing when the list is
     /// stale, and takes in a listing that has ended.
-    pub(crate) fn follow(
+    pub fn follow(
         &mut self,
         engine: &Invoker,
         state: &StoreState,
@@ -99,12 +99,12 @@ impl Connections {
     }
 
     /// The listing, or `None` while the store is not open.
-    pub(crate) const fn load(&self) -> Option<&Load<Listed>> {
+    pub const fn load(&self) -> Option<&Load<Listed>> {
         self.load.as_ref()
     }
 
     /// The saved connections, once listed.
-    pub(crate) fn listed(&self) -> &[ConnectionView] {
+    pub fn listed(&self) -> &[ConnectionView] {
         match &self.load {
             Some(Load::Ready(listed)) => &listed.connections,
             _ => &[],
@@ -112,7 +112,7 @@ impl Connections {
     }
 
     /// The emulators discovery found, once listed (CON-030).
-    pub(crate) fn found(&self) -> &[firecraft_engine::connections::emulators::FoundView] {
+    pub fn found(&self) -> &[firecraft_engine::connections::emulators::FoundView] {
         match &self.load {
             Some(Load::Ready(listed)) => &listed.found,
             _ => &[],
@@ -120,7 +120,7 @@ impl Connections {
     }
 
     /// The saved connection `id`, once listed.
-    pub(crate) fn get(&self, id: &str) -> Option<&ConnectionView> {
+    pub fn get(&self, id: &str) -> Option<&ConnectionView> {
         self.listed().iter().find(|view| view.id == id)
     }
 }
@@ -128,7 +128,7 @@ impl Connections {
 /// The connections of `listed` in the user's groups and order (CON-061): each group where its
 /// first connection is in the order, with its connections in their order; a connection in no
 /// group is a section of its own, without a heading.
-pub(crate) fn sections(listed: &[&ConnectionView]) -> Vec<(Option<String>, Vec<usize>)> {
+pub fn sections(listed: &[&ConnectionView]) -> Vec<(Option<String>, Vec<usize>)> {
     let mut sections: Vec<(Option<String>, Vec<usize>)> = Vec::new();
     for (index, view) in listed.iter().enumerate() {
         match &view.group {
@@ -154,7 +154,7 @@ pub(crate) fn sections(listed: &[&ConnectionView]) -> Vec<(Option<String>, Vec<u
 // ----- a connection in words ---------------------------------------------------------------
 
 /// The environment tag of `view`, as the chips draw it (SEC-051).
-pub(crate) const fn environment(view: &ConnectionView) -> Environment {
+pub const fn environment(view: &ConnectionView) -> Environment {
     match view.environment {
         Tag::Production => Environment::Production,
         Tag::Staging => Environment::Staging,
@@ -167,7 +167,7 @@ pub(crate) const fn environment(view: &ConnectionView) -> Environment {
 /// credential, cleaned as the engine gives it (SEC-128); for a pasted token, "Unknown (pasted
 /// token)", or the label the user typed with words that say it is a pasted token and was not
 /// checked. The label never counts as a principal (CON-101): it is only shown.
-pub(crate) fn principal(view: &ConnectionView) -> String {
+pub fn principal(view: &ConnectionView) -> String {
     if let Some(principal) = &view.principal {
         return principal.shown.clone();
     }
@@ -185,7 +185,7 @@ pub(crate) fn principal(view: &ConnectionView) -> String {
 /// What a state that is not ready says (UX-360, CON-053, CON-127): how serious it is, what it
 /// is, and the next step.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Said {
+pub struct Said {
     pub status: Status,
     /// The state in a few words, as the entry shows it after the connection's details.
     pub state: String,
@@ -195,7 +195,7 @@ pub(crate) struct Said {
 
 /// Why a service was not tested for a Google sign-in that was not given its scope (CON-105):
 /// nothing was sent, and the test did not fail.
-pub(crate) fn not_granted() -> String {
+pub fn not_granted() -> String {
     tr!(
         "This Google account was not asked for access to this service, so nothing was sent. \
          Grant the service to the account to use it with this connection."
@@ -203,7 +203,7 @@ pub(crate) fn not_granted() -> String {
 }
 
 /// The category named `name`, as the engine gives it on the wire.
-pub(crate) fn category_of(name: &str) -> Option<Category> {
+pub fn category_of(name: &str) -> Option<Category> {
     [
         Category::Auth,
         Category::Permission,
@@ -221,7 +221,7 @@ pub(crate) fn category_of(name: &str) -> Option<Category> {
 }
 
 /// The state of `view` in words, or `None` when it is ready.
-pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
+pub fn said(view: &ConnectionView) -> Option<Said> {
     Some(match &view.state {
         ConnectionState::Ready => return None,
         ConnectionState::NeedsAttention {
@@ -373,7 +373,7 @@ fn attention(view: &ConnectionView, category: &str, code: &str, next: Option<&st
 /// this version does not know, whose connection then gets the step of its kind of credential.
 /// Google answers a deleted key and a deleted service account alike (KC-263, KC-265), so the
 /// step for that answer names both.
-pub(crate) fn key_step(next: &str) -> Option<String> {
+pub fn key_step(next: &str) -> Option<String> {
     Some(if next == wire!("set_clock") {
         tr!("set this computer's clock to the right time, with its time zone, then test it again.")
     } else if next == wire!("set_clock_or_replace_key") {
@@ -403,7 +403,7 @@ pub(crate) fn key_step(next: &str) -> Option<String> {
 /// computer's time when Google answered and, where its answer gave one that could be read,
 /// Google's. Both go through the one date module, so that they follow the user's time zone and
 /// clock (ARC-072). `None` without the device's time, which every such refusal carries.
-pub(crate) fn clock_times(
+pub fn clock_times(
     device: Option<UtcTime>,
     google: Option<UtcTime>,
     formatting: dates::Formatting<'_>,
@@ -424,7 +424,7 @@ pub(crate) fn clock_times(
 
 /// The times of `view`'s state, in words, when it needs attention for a refusal the device's
 /// clock may have caused (CON-015).
-pub(crate) fn state_clock_times(
+pub fn state_clock_times(
     view: &ConnectionView,
     formatting: dates::Formatting<'_>,
 ) -> Option<String> {
@@ -440,7 +440,7 @@ pub(crate) fn state_clock_times(
 
 /// Whether a request can be sent for `view` now: the engine refuses a test of a connection
 /// that has no credential to use or that this build cannot use.
-pub(crate) const fn usable(view: &ConnectionView) -> bool {
+pub const fn usable(view: &ConnectionView) -> bool {
     matches!(
         view.state,
         ConnectionState::Ready | ConnectionState::NeedsAttention { .. }
@@ -449,7 +449,7 @@ pub(crate) const fn usable(view: &ConnectionView) -> bool {
 
 /// The accessible name of an entry (UX-120, UX-364): its name first, as shown, then the project
 /// ID, the tag, the lock and the state.
-pub(crate) fn accessible_name(view: &ConnectionView) -> String {
+pub fn accessible_name(view: &ConnectionView) -> String {
     let mut name = tr!(
         "{name}, project {project}, {tag}",
         name = view.name.as_str(),
@@ -469,7 +469,7 @@ pub(crate) fn accessible_name(view: &ConnectionView) -> String {
 }
 
 /// What the switcher and the rail call a connection: its name and tag, and its lock.
-pub(crate) fn short_name(view: &ConnectionView) -> String {
+pub fn short_name(view: &ConnectionView) -> String {
     let named = tr!(
         "{name} · {tag}",
         name = view.name.as_str(),
@@ -490,7 +490,7 @@ pub(crate) fn short_name(view: &ConnectionView) -> String {
 
 /// Whether `view` matches the search `text` (UX-364, CON-061, SEC-128): in its name, project
 /// ID, tag or account, as they are shown, whatever the case.
-pub(crate) fn matches(view: &ConnectionView, text: &str) -> bool {
+pub fn matches(view: &ConnectionView, text: &str) -> bool {
     let wanted = text.trim().to_lowercase();
     wanted.is_empty()
         || [
@@ -506,7 +506,7 @@ pub(crate) fn matches(view: &ConnectionView, text: &str) -> bool {
 /// A state of its own for a list that holds only connections that cannot be used as they are
 /// (CON-127): every one waits for a credential that was kept for the session only, or every one
 /// needs attention. `None` otherwise, and for an empty list.
-pub(crate) fn whole_list_state(listed: &[ConnectionView]) -> Option<Said> {
+pub fn whole_list_state(listed: &[ConnectionView]) -> Option<Said> {
     if listed.is_empty() {
         return None;
     }
@@ -541,6 +541,142 @@ pub(crate) fn whole_list_state(listed: &[ConnectionView]) -> Option<Said> {
         });
     }
     None
+}
+
+/// The switcher's list in sections by credential (CON-108), in the order of each section's first
+/// connection: each credential's connections under its principal; every pasted-token connection
+/// under "Pasted tokens", whatever its token (CON-029); every emulator connection under
+/// "Emulators". Any other connection without a credential to share is a section of its own,
+/// under its principal.
+///
+/// Two credentials of one principal, such as two keys of one service account or one Google
+/// account signed in with two OAuth clients, would be two sections under the same heading: each
+/// of them then adds what tells them apart, as `apart` says. `client_of` names the OAuth client
+/// of a Google sign-in's connection, where it is known. A heading that is alone keeps the
+/// principal alone.
+pub fn by_credential(
+    listed: &[&ConnectionView],
+    client_of: impl Fn(&ConnectionView) -> Option<String>,
+) -> Vec<(Option<String>, Vec<usize>)> {
+    /// What puts connections in one section.
+    #[derive(PartialEq, Eq)]
+    enum Shared {
+        Credential(String),
+        PastedTokens,
+        Emulators,
+    }
+    let mut sections: Vec<(Option<Shared>, String, Vec<usize>)> = Vec::new();
+    for (index, view) in listed.iter().enumerate() {
+        let shared = match view.method {
+            MethodName::PastedToken => Some(Shared::PastedTokens),
+            MethodName::Emulator => Some(Shared::Emulators),
+            _ => view.credential.clone().map(Shared::Credential),
+        };
+        let found = shared.as_ref().and_then(|shared| {
+            sections
+                .iter_mut()
+                .find(|(key, _, _)| key.as_ref() == Some(shared))
+        });
+        if let Some((_, _, members)) = found {
+            members.push(index);
+            continue;
+        }
+        let heading = match shared {
+            Some(Shared::PastedTokens) => tr!("Pasted tokens"),
+            Some(Shared::Emulators) => tr!("Emulators"),
+            Some(Shared::Credential(_)) | None => principal(view),
+        };
+        sections.push((shared, heading, vec![index]));
+    }
+    // The credentials' sections, by the heading they would carry.
+    let mut alike: Vec<(String, Vec<usize>)> = Vec::new();
+    for (place, (shared, heading, _)) in sections.iter().enumerate() {
+        if !matches!(shared, Some(Shared::Credential(_))) {
+            continue;
+        }
+        match alike.iter_mut().find(|(named, _)| named == heading) {
+            Some((_, places)) => places.push(place),
+            None => alike.push((heading.clone(), vec![place])),
+        }
+    }
+    let mut headings: Vec<String> = sections
+        .iter()
+        .map(|(_, heading, _)| heading.clone())
+        .collect();
+    for (principal, places) in alike.into_iter().filter(|(_, places)| places.len() > 1) {
+        let first = |place: usize| {
+            sections
+                .get(place)
+                .and_then(|(_, _, members)| members.first())
+                .and_then(|index| listed.get(*index))
+                .copied()
+        };
+        let views: Vec<Option<&ConnectionView>> =
+            places.iter().map(|place| first(*place)).collect();
+        for (place, words) in places.iter().zip(apart(&views, &client_of)) {
+            if let Some(heading) = headings.get_mut(*place) {
+                *heading = tr!(
+                    "{principal} · {apart}",
+                    principal = principal.as_str(),
+                    apart = words
+                );
+            }
+        }
+    }
+    sections
+        .into_iter()
+        .zip(headings)
+        .map(|((_, _, members), heading)| (Some(heading), members))
+        .collect()
+}
+
+/// What tells apart credentials of one principal, given by a connection of each (CON-108): for
+/// a key, the end of its ID ("key …a1b2"); for a Google sign-in, its OAuth client's name. Where
+/// one of them has no such words, or two have the same, each is numbered in the order of the
+/// list instead ("key 1", "key 2"; "credential 1" for another kind), so that no two headings are
+/// ever the same.
+fn apart(
+    views: &[Option<&ConnectionView>],
+    client_of: &impl Fn(&ConnectionView) -> Option<String>,
+) -> Vec<String> {
+    let named: Vec<Option<String>> = views
+        .iter()
+        .map(|view| {
+            let view = (*view)?;
+            match view.method {
+                MethodName::ServiceAccountKey => view
+                    .key_ending
+                    .as_deref()
+                    .map(|ending| tr!("key …{ending}", ending = ending)),
+                MethodName::GoogleSignIn => {
+                    client_of(view).map(|client| tr!("client {client}", client = client.as_str()))
+                }
+                MethodName::Gcloud | MethodName::PastedToken | MethodName::Emulator => None,
+            }
+        })
+        .collect();
+    let distinct = named.iter().enumerate().all(|(at, words)| {
+        words.as_ref().is_some_and(|words| {
+            !named
+                .iter()
+                .take(at)
+                .any(|before| before.as_ref() == Some(words))
+        })
+    });
+    if distinct {
+        return named.into_iter().flatten().collect();
+    }
+    views
+        .iter()
+        .enumerate()
+        .map(|(at, view)| {
+            let number = at.saturating_add(1);
+            match view.map(|view| view.method) {
+                Some(MethodName::ServiceAccountKey) => tr!("key {number}", number = number),
+                _ => tr!("credential {number}", number = number),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -689,7 +825,7 @@ mod tests {
             of("Eta", MethodName::ServiceAccountKey, None, None),
         ];
         let listed: Vec<&ConnectionView> = views.iter().collect();
-        let sections = super::super::editing::by_credential(&listed, |_| None);
+        let sections = super::by_credential(&listed, |_| None);
         assert_eq!(
             sections,
             [
@@ -725,7 +861,7 @@ mod tests {
         ];
         let listed: Vec<&ConnectionView> = views.iter().collect();
         assert_eq!(
-            super::super::editing::by_credential(&listed, |_| None),
+            super::by_credential(&listed, |_| None),
             [
                 (Some(format!("{ACCOUNT} · key …a1b2")), vec![0, 2]),
                 (Some(format!("{ACCOUNT} · key …c3d4")), vec![1]),
@@ -743,7 +879,7 @@ mod tests {
         ];
         let listed: Vec<&ConnectionView> = views.iter().collect();
         assert_eq!(
-            super::super::editing::by_credential(&listed, |_| None),
+            super::by_credential(&listed, |_| None),
             [
                 (Some(format!("{ACCOUNT} · key …a1b2")), vec![0]),
                 (Some(OTHER.to_owned()), vec![1]),
@@ -757,7 +893,7 @@ mod tests {
         ];
         let listed: Vec<&ConnectionView> = unknown.iter().collect();
         assert_eq!(
-            super::super::editing::by_credential(&listed, |_| None),
+            super::by_credential(&listed, |_| None),
             [
                 (Some(format!("{ACCOUNT} · key 1")), vec![0]),
                 (Some(format!("{ACCOUNT} · key 2")), vec![1]),
@@ -768,7 +904,7 @@ mod tests {
             key_of("Gamma", ACCOUNT, "key-3", Some("a1b2")),
         ];
         let listed: Vec<&ConnectionView> = alike.iter().collect();
-        let headings: Vec<Option<String>> = super::super::editing::by_credential(&listed, |_| None)
+        let headings: Vec<Option<String>> = super::by_credential(&listed, |_| None)
             .into_iter()
             .map(|(heading, _)| heading)
             .collect();
@@ -791,7 +927,7 @@ mod tests {
         ];
         let listed: Vec<&ConnectionView> = views.iter().collect();
         assert_eq!(
-            super::super::editing::by_credential(&listed, |_| None),
+            super::by_credential(&listed, |_| None),
             [
                 (Some(ACCOUNT.to_owned()), vec![0, 1]),
                 (Some(OTHER.to_owned()), vec![2]),
@@ -815,7 +951,7 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            super::super::editing::by_credential(&listed, client_of),
+            super::by_credential(&listed, client_of),
             [
                 (Some(format!("{address} · client Work laptop")), vec![0]),
                 (Some(format!("{address} · client Team client")), vec![1]),
@@ -823,7 +959,7 @@ mod tests {
         );
         // Clients not known yet: numbered.
         assert_eq!(
-            super::super::editing::by_credential(&listed, |_| None),
+            super::by_credential(&listed, |_| None),
             [
                 (Some(format!("{address} · credential 1")), vec![0]),
                 (Some(format!("{address} · credential 2")), vec![1]),

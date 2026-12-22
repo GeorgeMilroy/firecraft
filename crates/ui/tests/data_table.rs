@@ -27,6 +27,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{press, press_with};
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name, tree};
 use firecraft_ui::appearance::ThemeChoice;
+use firecraft_ui::data_views::settings::DataFace as _;
 use firecraft_ui::data_views::{
     ColumnKey, DataRow, DisplaySettings, FieldAction, MetaValue, MetadataColumn, More, TableAction,
     TableInput, TableState, table,

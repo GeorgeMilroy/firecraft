@@ -7,7 +7,7 @@
 //!
 //! Production code must never depend on this crate: it is allowed only as a dev-dependency
 //! (ARC-091, enforced by `cargo xtask layers`). Behind its features it may later depend on any
-//! crate in layers L0 to L5, but not on an adapter or an app. It is also the one crate besides
+//! crate in layers L0 to L6, but not on an adapter or an app. It is also the one crate besides
 //! `ui` that may depend on an interface library: the interface test harness uses the toolkit's
 //! test library, behind a feature that only tests turn on (ARC-011).
 //!

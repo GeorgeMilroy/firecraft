@@ -16,15 +16,17 @@ use egui::{
 };
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::chip::Status;
 use crate::components::{Button, IconButton};
 use crate::fonts::{self, Type};
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::{GROUNDS, Ink, PANELS, TINTS};
 use crate::tokens::{self, motion, radius, shape, space, stroke};
 use firecraft_i18n::tr;
+
+pub use firecraft_ui_core::app::view::ErrorReport;
 
 /// The colors feedback components draw (UX-064). Status icons and stripes use the status inks
 /// of [`Status::ink`].
@@ -403,20 +405,6 @@ fn empty(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, action: Option
         clicked
     })
     .inner
-}
-
-/// What an error panel says (ARC-050): the kind of error, what happened, what to do next, and
-/// the technical detail, folded away.
-#[derive(Clone, Debug)]
-pub struct ErrorReport {
-    pub category: String,
-    pub message: String,
-    pub next_step: String,
-    pub detail: String,
-    /// The error's category and code, when the report is of an engine error: what the
-    /// diagnostics bundle counts (ARC-082). Never the message or the detail, which may name a
-    /// project or a path.
-    pub source: Option<(firecraft_model::Category, firecraft_model::ErrorCode)>,
 }
 
 /// The key of the errors shown in this session, in the context's memory.

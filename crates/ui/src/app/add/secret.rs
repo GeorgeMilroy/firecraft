@@ -20,7 +20,7 @@ use firecraft_model::secret::erase;
 
 use super::{FIELD_HINT, FIELD_LABEL, KEY_FILE_LIMIT};
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::fonts::Type;
 use crate::tokens;
 use crate::tokens::color::Palette;

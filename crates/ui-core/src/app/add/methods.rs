@@ -10,7 +10,7 @@ use crate::app::capability;
 
 /// A way to connect (spec 005 section 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Method {
+pub enum Method {
     /// A service account key file (CON-010).
     ServiceAccountKey,
     /// A pasted access token (CON-026).
@@ -25,7 +25,7 @@ pub(crate) enum Method {
 
 impl Method {
     /// Every method, in the order the chooser lists them.
-    pub(crate) const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5] = [
         Self::ServiceAccountKey,
         Self::GoogleAccount,
         Self::Gcloud,
@@ -34,7 +34,7 @@ impl Method {
     ];
 
     /// The method's name, which its button carries.
-    pub(crate) fn name(self) -> String {
+    pub fn name(self) -> String {
         match self {
             Self::ServiceAccountKey => tr!("Service account key"),
             Self::PastedToken => tr!("Pasted access token"),
@@ -45,7 +45,7 @@ impl Method {
     }
 
     /// What the method needs, in one sentence (CON-001).
-    pub(crate) fn needs(self) -> String {
+    pub fn needs(self) -> String {
         match self {
             Self::ServiceAccountKey => tr!(
                 "Needs a key file of a service account, which you create in the Google Cloud \
@@ -69,7 +69,7 @@ impl Method {
 
 /// Whether a method can be used here, and if not, why.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Availability {
+pub enum Availability {
     Available,
     /// This build of the desktop app does not have it yet.
     NotInThisBuild,
@@ -82,7 +82,7 @@ pub(crate) enum Availability {
 
 impl Availability {
     /// Why the method cannot be used, in one sentence; `None` when it can.
-    pub(crate) fn reason(&self) -> Option<String> {
+    pub fn reason(&self) -> Option<String> {
         match self {
             Self::Available => None,
             Self::NotInThisBuild => Some(tr!(
@@ -97,7 +97,7 @@ impl Availability {
 }
 
 /// Whether `method` is available on `platform`, whose adapters report `capabilities`.
-pub(crate) fn availability(
+pub fn availability(
     method: Method,
     platform: PlatformKind,
     capabilities: &CapabilityReport,

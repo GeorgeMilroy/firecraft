@@ -22,7 +22,7 @@ use firecraft_engine::commands::connections::{
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
 use firecraft_i18n::tr;
-use firecraft_model::{Category, Error, FactValue};
+use firecraft_model::{Category, Error};
 use firecraft_ports::PlatformKind;
 
 use super::action::Action as ShellAction;
@@ -33,7 +33,7 @@ use super::screens::Screens;
 use super::shell::Via;
 use super::view::{self, Load};
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::chip::{Status, environment_tag};
 use crate::components::feedback::ErrorReport;
 use crate::components::menu::{MenuItem, context_menu, return_focus_on_close};
@@ -45,6 +45,8 @@ use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{self, radius, space, stroke};
 use crate::{ident, wire};
+
+pub(crate) use firecraft_ui_core::app::home::*;
 
 /// The colors Home draws (UX-064).
 pub const INKS: &[Ink] = &[TITLE, GROUP, NAME, DETAIL, MARK, DIALOG_TEXT, DIALOG_DATA];
@@ -69,58 +71,6 @@ enum Outcome {
     Done(String),
     /// What failed, as the one place that reports errors made it (ARC-050).
     Failed(ErrorReport),
-}
-
-/// What the engine said removing a connection would do (CON-054, SEC-007).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Removal {
-    /// The credential is destroyed with the connection.
-    destroyed: bool,
-    /// How many other connections use the credential, which stays.
-    others: u64,
-    /// A pasted token is discarded.
-    token: bool,
-    /// A Google sign-in stays until it is signed out.
-    sign_in_stays: bool,
-}
-
-impl Removal {
-    /// The facts of the engine's refusal of a removal sent without its confirmation.
-    fn of(error: &Error) -> Option<Self> {
-        if error.code() != CONFIRMATION_REQUIRED {
-            return None;
-        }
-        let flag = |name: &str| matches!(error.fact(name), Some(FactValue::Flag(true)));
-        let others = match error.fact(wire!("other_connections")) {
-            Some(FactValue::Unsigned(count)) => count,
-            _ => 0,
-        };
-        Some(Self {
-            destroyed: flag(wire!("credential_destroyed")),
-            others,
-            token: flag(wire!("token_discarded")),
-            sign_in_stays: flag(wire!("google_sign_in_stays")),
-        })
-    }
-
-    /// What happens to the credential, in a sentence.
-    fn sentence(&self) -> String {
-        if self.token {
-            tr!("Its pasted token is discarded with it.")
-        } else if self.destroyed {
-            tr!("Its service account key is destroyed with it: no other connection uses it.")
-        } else if self.others > 0 {
-            tr!(
-                one: "Its credential is kept, because {count} other connection uses it.",
-                other: "Its credential is kept, because {count} other connections use it.",
-                count = self.others,
-            )
-        } else if self.sign_in_stays {
-            tr!("The Google sign-in it uses stays until you sign the account out.")
-        } else {
-            tr!("No credential is removed with it.")
-        }
-    }
 }
 
 /// Removing one connection (CON-109's single-connection case).
@@ -210,37 +160,6 @@ impl Home {
                 Err(error) => Outcome::Failed(failure(&error)),
             });
         }
-    }
-}
-
-/// What a failed action says.
-fn failure(error: &Error) -> ErrorReport {
-    view::stated(
-        error,
-        tr!(
-            "This did not work: {problem}, code {code}.",
-            problem = view::category_name(error.category()).to_lowercase(),
-            code = error.code().as_str()
-        ),
-    )
-}
-
-/// Why nothing can be added or changed now, or `None` when the store keeps changes.
-pub(crate) fn unchangeable(state: &StoreState, platform: PlatformKind) -> Option<String> {
-    match state {
-        StoreState::Ready { .. } => None,
-        StoreState::Absent => Some(match platform {
-            PlatformKind::Web => {
-                tr!("FireCraft keeps nothing in this browser, so it cannot save a project.")
-            }
-            PlatformKind::Desktop => {
-                tr!("This copy of FireCraft keeps no saved data, so it cannot save a project.")
-            }
-        }),
-        StoreState::Closed | StoreState::Opening => Some(tr!("Your saved data is being opened.")),
-        _ => Some(tr!(
-            "Your saved data cannot be changed now; the notice above says why."
-        )),
     }
 }
 

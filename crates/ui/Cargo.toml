@@ -13,6 +13,7 @@ firecraft-engine.workspace = true
 firecraft-i18n.workspace = true
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
+firecraft-ui-core.workspace = true
 egui.workspace = true
 
 [dev-dependencies]

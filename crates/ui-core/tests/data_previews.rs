@@ -25,11 +25,13 @@ use firecraft_model::firestore::{
 };
 use firecraft_model::outside::{ELLIPSIS, MARK};
 use firecraft_testkit::covers;
-use firecraft_ui::data_views::previews::{
+use firecraft_ui_core::data_views::previews::{
     PathStep, PreviewRecord, RecordPreview, SystemField, Template, TemplatePath, TemplateRule,
     one_line, preview_line,
 };
-use firecraft_ui::data_views::{DisplaySettings, MetaValue, ShowContext};
+use firecraft_ui_core::data_views::rows::MetaValue;
+use firecraft_ui_core::data_views::settings::DisplaySettings;
+use firecraft_ui_core::data_views::value::ShowContext;
 
 fn this() -> DatabaseName {
     DatabaseName::new("demo-project", "(default)").unwrap()

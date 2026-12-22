@@ -5,7 +5,7 @@
 //! "follow the system" is used whatever the system says.
 //!
 //! The screens only ever read and write through a [`PreferenceStore`]. The app's is the engine
-//! ([`super::kept::EngineStore`]): the settings are read with `settings.get` and written with
+//! (`super::kept::EngineStore`): the settings are read with `settings.get` and written with
 //! `settings.set`, and while the local store is not open they last for the session, as
 //! [`SessionStore`] keeps them.
 //!

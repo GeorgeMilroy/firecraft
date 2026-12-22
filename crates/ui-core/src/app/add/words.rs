@@ -14,7 +14,7 @@ use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
 
 use crate::app::{stored, view};
-use crate::components::chip::Environment;
+use crate::status::Environment;
 use crate::wire;
 
 /// A number fact of `error`, in digits, or "unknown".
@@ -31,7 +31,7 @@ fn text<'a>(error: &'a Error, fact: &str) -> Option<&'a str> {
 }
 
 /// The sentence of a failure that has no words of its own: its category and code.
-pub(crate) fn failure(error: &Error) -> String {
+pub fn failure(error: &Error) -> String {
     tr!(
         "{problem}, code {code}",
         problem = view::category_name(error.category()).to_lowercase(),
@@ -40,7 +40,7 @@ pub(crate) fn failure(error: &Error) -> String {
 }
 
 /// Why the key in `source` (a file's name, or the pasted text) was not used (CON-010).
-pub(crate) fn key_refusal(error: &Error, source: &str) -> String {
+pub fn key_refusal(error: &Error, source: &str) -> String {
     let code = error.code().as_str();
     let place = match (number(error, wire!("line")), number(error, wire!("column"))) {
         (Some(line), Some(column)) => Some(tr!(
@@ -93,7 +93,7 @@ pub(crate) fn key_refusal(error: &Error, source: &str) -> String {
 }
 
 /// Why a pasted token was not used (CON-026).
-pub(crate) fn token_refusal(error: &Error) -> String {
+pub fn token_refusal(error: &Error) -> String {
     if error.code().as_str() != wire!("auth.pasted_token.refused") {
         return tr!(
             "The token was not used: {failure}.",
@@ -118,7 +118,7 @@ pub(crate) fn token_refusal(error: &Error) -> String {
 }
 
 /// What the engine asks the interface to tell the user beside a new connection.
-pub(crate) fn notice(notice: Notice) -> String {
+pub fn notice(notice: Notice) -> String {
     match notice {
         Notice::KeyIsLongLived => long_lived(),
         Notice::ClearClipboard => tr!(
@@ -138,7 +138,7 @@ pub(crate) fn notice(notice: Notice) -> String {
 }
 
 /// The warning of SEC-013.
-pub(crate) fn long_lived() -> String {
+pub fn long_lived() -> String {
     tr!(
         "A service account key is long-lived and powerful: whoever holds the file can act as the \
          service account until the key is deleted. Give the account the least-privileged role \
@@ -148,7 +148,7 @@ pub(crate) fn long_lived() -> String {
 }
 
 /// That read-only is enforced by the engine alone (SEC-008, CON-029).
-pub(crate) fn read_only_by_engine() -> String {
+pub fn read_only_by_engine() -> String {
     tr!(
         "With a pasted token, read-only is enforced by FireCraft alone: the token itself still \
          allows writing."
@@ -156,7 +156,7 @@ pub(crate) fn read_only_by_engine() -> String {
 }
 
 /// That Security Rules do not apply to what FireCraft does (CON-107).
-pub(crate) fn rules_do_not_apply() -> String {
+pub fn rules_do_not_apply() -> String {
     tr!(
         "FireCraft acts with the IAM permissions of the connection's credential in Google Cloud, \
          so your Security Rules do not apply to what it reads or writes."
@@ -165,7 +165,7 @@ pub(crate) fn rules_do_not_apply() -> String {
 
 /// That the Firebase CLI's sign-in is not used, and what to use instead (CON-124): in the web
 /// app, which cannot run the Google Cloud CLI, its sign-in is in the desktop app.
-pub(crate) fn firebase_cli_not_used(platform: PlatformKind) -> String {
+pub fn firebase_cli_not_used(platform: PlatformKind) -> String {
     match platform {
         PlatformKind::Desktop => tr!(
             "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no \
@@ -180,7 +180,7 @@ pub(crate) fn firebase_cli_not_used(platform: PlatformKind) -> String {
 }
 
 /// Why a connection cannot be added while the store is in `state`, or `None` when it can.
-pub(crate) fn store_reason(state: &StoreState, platform: PlatformKind) -> Option<String> {
+pub fn store_reason(state: &StoreState, platform: PlatformKind) -> Option<String> {
     match state {
         StoreState::Ready { .. } => None,
         StoreState::Absent => Some(match platform {
@@ -207,10 +207,10 @@ pub(crate) fn store_reason(state: &StoreState, platform: PlatformKind) -> Option
 }
 
 /// The tags a real project's connection may have: Local is the emulators' (CON-033).
-pub(crate) const TAGS: [Tag; 3] = [Tag::Production, Tag::Staging, Tag::Development];
+pub const TAGS: [Tag; 3] = [Tag::Production, Tag::Staging, Tag::Development];
 
 /// The design system's environment of `tag`.
-pub(crate) const fn environment(tag: Tag) -> Environment {
+pub const fn environment(tag: Tag) -> Environment {
     match tag {
         Tag::Production => Environment::Production,
         Tag::Staging => Environment::Staging,

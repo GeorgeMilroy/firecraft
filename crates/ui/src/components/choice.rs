@@ -21,10 +21,10 @@ use egui::{
 };
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::IconButton;
 use crate::fonts::{self, Type};
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::ident;
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::{GROUNDS, Ink, PANELS};

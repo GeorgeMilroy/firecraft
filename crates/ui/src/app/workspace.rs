@@ -18,8 +18,9 @@
 pub(crate) mod bar;
 pub(crate) mod dialogs;
 mod kind;
-pub mod model;
 pub(crate) mod overview_tab;
+
+pub use firecraft_ui_core::app::workspace::model;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

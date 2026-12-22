@@ -13,7 +13,7 @@ use egui::{
 use core::ops::RangeInclusive;
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::IconButton;
 use crate::fonts::Type;
 use crate::icons::Icon;

@@ -19,12 +19,23 @@ use firecraft_model::typed_json::{encode, plain};
 /// Cells to copy: a name for each column (a field path as UX-200 writes it, or the label of the
 /// identifier or a metadata column), and the rows, each with one value per column, `None`
 /// where the row lacks the field.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Copied {
     /// The columns' names.
     pub headers: Vec<String>,
     /// The rows' values, in the order of `headers`.
     pub rows: Vec<Vec<Option<Value>>>,
+}
+
+/// Counts only: the names and values are remote data (SEC-091).
+impl std::fmt::Debug for Copied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("copied"))
+            .field(crate::wire!("columns"), &self.headers.len())
+            .field(crate::wire!("rows"), &self.rows.len())
+            .finish()
+    }
 }
 
 impl Copied {

@@ -52,7 +52,7 @@ impl SystemTime {
 
     /// The host's port, which reads the system each time it is asked.
     #[must_use]
-    pub(crate) fn port(&self) -> Arc<dyn LocalTimeFormat> {
+    pub fn port(&self) -> Arc<dyn LocalTimeFormat> {
         Arc::clone(&self.port)
     }
 

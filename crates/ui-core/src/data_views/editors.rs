@@ -420,7 +420,7 @@ pub struct TypeChange {
 }
 
 /// What a value becomes in another type.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Outcome {
     /// Exactly this value, applied at once.
     Exact(Value),
@@ -428,6 +428,26 @@ pub enum Outcome {
     Lossy(Value),
     /// Refused, for this reason.
     Refused(String),
+}
+
+/// A value and the reason it is refused may hold remote data (SEC-091).
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exact(value) => formatter
+                .debug_tuple(crate::wire!("exact"))
+                .field(value)
+                .finish(),
+            Self::Lossy(value) => formatter
+                .debug_tuple(crate::wire!("lossy"))
+                .field(value)
+                .finish(),
+            Self::Refused(reason) => formatter
+                .debug_tuple(crate::wire!("refused"))
+                .field(&reason.len())
+                .finish(),
+        }
+    }
 }
 
 /// Every change of type `value` may make, in the order of `kinds`: those FS-085 offers, exact,

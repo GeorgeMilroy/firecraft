@@ -13,13 +13,15 @@
 
 use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams, SettingsOutput};
 use firecraft_engine::settings::{Settings, TABLE};
-use firecraft_engine::{CANCELLED, Changes, Event, Invocation, Invoker, StoreState};
-use firecraft_model::{Category, Error};
+use firecraft_engine::{Changes, Invocation, Invoker, StoreState};
+use firecraft_model::Error;
 use std::collections::BTreeMap;
 
 use super::confirming::Statement;
 use super::preferences::{PreferenceStore, Preferences};
 use super::settings::Setting;
+
+pub(crate) use firecraft_ui_core::app::following::ended;
 
 /// A `settings.set` on its way.
 struct Write {
@@ -320,19 +322,6 @@ const fn readable(state: &StoreState) -> bool {
             | StoreState::Ready { .. }
             | StoreState::ReadOnly { .. }
     )
-}
-
-/// The end of `invocation`, if it has ended, without waiting.
-pub(crate) fn ended<T>(invocation: &mut Invocation<T>) -> Option<Result<T, Error>> {
-    while let Some(event) = invocation.try_next() {
-        match event {
-            Event::Finished(value) => return Some(Ok(value)),
-            Event::Failed(error) => return Some(Err(error)),
-            Event::Cancelled => return Some(Err(Error::new(Category::Cancelled, CANCELLED))),
-            Event::Started | Event::Progress(_) | Event::PartialResult(_) => {}
-        }
-    }
-    None
 }
 
 /// The engine's key of `setting`: the one key whose value changes when only that setting does.

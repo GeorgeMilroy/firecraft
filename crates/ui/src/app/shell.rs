@@ -30,7 +30,7 @@ use super::editing::arrange::{self, Move};
 use super::layout::{LayoutClass, PerClass};
 use super::palette;
 use super::screens::Screens;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::layout::{Split, splitter};
 use crate::components::menu::{MenuItem, menu_button};
 use crate::components::{Button, IconButton};
@@ -41,6 +41,8 @@ use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{self, shape, shell, space, stroke};
 
+pub use firecraft_ui_core::app::shell::*;
+
 /// The colors the shell draws itself (UX-064).
 pub const INKS: &[Ink] = &[PRODUCT, REGION_TITLE, STATUS];
 /// The product's name in the top bar.
@@ -50,96 +52,45 @@ const REGION_TITLE: Ink = Ink::text(Token::Text, &[Token::Surface, Token::Raised
 /// What the status bar says.
 const STATUS: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
 
-/// The shell's keyboard shortcuts (spec 006, section 10). `Mod` is Command on macOS and Ctrl
-/// elsewhere, on the web as well.
+/// The shell's keyboard shortcuts (spec 006, section 10), as egui reads them; each is said at its
+/// entry of [`firecraft_ui_core::shortcuts`].
 pub mod shortcuts {
-    use egui::{Key, KeyboardShortcut, Modifiers};
+    use egui::KeyboardShortcut;
+    use firecraft_ui_core::shortcuts as core;
 
-    /// Opens or closes the navigator.
-    pub const TOGGLE_NAVIGATOR: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
-    /// Opens or closes the inspector.
-    pub const TOGGLE_INSPECTOR: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
-    /// Opens Settings.
-    pub const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
-    /// Minimizes the window: the desktop app on macOS only (UX-007).
-    pub const MINIMIZE_WINDOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
-    /// Closes the window, which ends the app: the desktop app on macOS only (UX-007), while no
-    /// tab claims the key first.
-    pub const CLOSE_WINDOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+    use crate::toolkit::shortcut;
 
-    /// Closes the focused tab (UX-021); on the web, where the browser keeps `Mod+W`, `Alt+W`.
-    pub const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
-    pub const CLOSE_TAB_WEB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::W);
-    /// The next and the previous tab of the focused pane: Ctrl, also on macOS, as the system's
-    /// own tab bars have it; on the web `Alt+]` and `Alt+[`.
-    pub const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
-    pub const PREVIOUS_TAB: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Tab);
-    pub const NEXT_TAB_WEB: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::ALT, Key::CloseBracket);
-    pub const PREVIOUS_TAB_WEB: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::ALT, Key::OpenBracket);
-    /// Reopens the tab closed last (UX-308); no default on the web.
-    pub const REOPEN_CLOSED_TAB: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
-    /// Back and forward in a tab (UX-023): `Alt+Left` and `Alt+Right` on Windows and Linux,
-    /// `Cmd+[` and `Cmd+]` on macOS; no default on the web.
-    pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
-    pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
-    pub const BACK_MAC: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::OpenBracket);
-    pub const FORWARD_MAC: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket);
-    /// Focus the next and the previous pane, and move the focused tab to the next pane
-    /// (UX-310), the same on the web.
-    pub const FOCUS_NEXT_PANE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::CloseBracket);
-    pub const FOCUS_PREVIOUS_PANE: KeyboardShortcut =
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::OpenBracket);
-    pub const MOVE_TAB_TO_NEXT_PANE: KeyboardShortcut = KeyboardShortcut::new(
-        Modifiers::COMMAND
-            .plus(Modifiers::ALT)
-            .plus(Modifiers::SHIFT),
-        Key::CloseBracket,
-    );
-    /// Splits the focused pane to the right (UX-022), the same on the web.
-    pub const SPLIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Backslash);
-
-    /// The keys of the numbered tabs, `1` to `8` (section 10).
-    const NUMBERS: [Key; crate::tokens::workspace::NUMBERED_TABS] = [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-    ];
-
-    /// The modifiers of the tab shortcuts: `Mod` on desktop, `Alt` on the web, where the
-    /// browser keeps `Mod` with these keys for its own tabs.
-    const fn tab_modifiers(web: bool) -> Modifiers {
-        if web {
-            Modifiers::ALT
-        } else {
-            Modifiers::COMMAND
-        }
-    }
+    pub const TOGGLE_NAVIGATOR: KeyboardShortcut = shortcut(core::TOGGLE_NAVIGATOR);
+    pub const TOGGLE_INSPECTOR: KeyboardShortcut = shortcut(core::TOGGLE_INSPECTOR);
+    pub const SETTINGS: KeyboardShortcut = shortcut(core::SETTINGS);
+    pub const MINIMIZE_WINDOW: KeyboardShortcut = shortcut(core::MINIMIZE_WINDOW);
+    pub const CLOSE_WINDOW: KeyboardShortcut = shortcut(core::CLOSE_WINDOW);
+    pub const CLOSE_TAB: KeyboardShortcut = shortcut(core::CLOSE_TAB);
+    pub const CLOSE_TAB_WEB: KeyboardShortcut = shortcut(core::CLOSE_TAB_WEB);
+    pub const NEXT_TAB: KeyboardShortcut = shortcut(core::NEXT_TAB);
+    pub const PREVIOUS_TAB: KeyboardShortcut = shortcut(core::PREVIOUS_TAB);
+    pub const NEXT_TAB_WEB: KeyboardShortcut = shortcut(core::NEXT_TAB_WEB);
+    pub const PREVIOUS_TAB_WEB: KeyboardShortcut = shortcut(core::PREVIOUS_TAB_WEB);
+    pub const REOPEN_CLOSED_TAB: KeyboardShortcut = shortcut(core::REOPEN_CLOSED_TAB);
+    pub const BACK: KeyboardShortcut = shortcut(core::BACK);
+    pub const FORWARD: KeyboardShortcut = shortcut(core::FORWARD);
+    pub const BACK_MAC: KeyboardShortcut = shortcut(core::BACK_MAC);
+    pub const FORWARD_MAC: KeyboardShortcut = shortcut(core::FORWARD_MAC);
+    pub const FOCUS_NEXT_PANE: KeyboardShortcut = shortcut(core::FOCUS_NEXT_PANE);
+    pub const FOCUS_PREVIOUS_PANE: KeyboardShortcut = shortcut(core::FOCUS_PREVIOUS_PANE);
+    pub const MOVE_TAB_TO_NEXT_PANE: KeyboardShortcut = shortcut(core::MOVE_TAB_TO_NEXT_PANE);
+    pub const SPLIT: KeyboardShortcut = shortcut(core::SPLIT);
 
     /// Goes to the tab `number`, from 1 to 8, of the focused pane.
     #[must_use]
     pub fn numbered_tab(number: usize, web: bool) -> Option<KeyboardShortcut> {
-        let key = number.checked_sub(1).and_then(|at| NUMBERS.get(at))?;
-        Some(KeyboardShortcut::new(tab_modifiers(web), *key))
+        core::numbered_tab(number, web).map(shortcut)
     }
 
     /// Goes to the last tab of the focused pane.
     #[must_use]
     pub const fn last_tab(web: bool) -> KeyboardShortcut {
-        KeyboardShortcut::new(tab_modifiers(web), Key::Num9)
+        shortcut(core::last_tab(web))
     }
 }
 
@@ -249,79 +200,6 @@ fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
     })
 }
 
-/// Where the workspace is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Destination {
-    /// Home, the list of projects, where the app starts (UX-360).
-    #[default]
-    Start,
-    /// The overview of the active connection (UX-361).
-    Overview,
-    /// Settings, About among its sections (UX-164).
-    Settings,
-}
-
-/// One side region: whether it is open, and how wide.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Side {
-    /// Whether it is shown.
-    pub open: bool,
-    /// Its width in layout points, as the user left it.
-    pub width: f32,
-}
-
-/// The navigator and the inspector of one layout class.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Sides {
-    pub(crate) navigator: Side,
-    pub(crate) inspector: Side,
-}
-
-impl Sides {
-    const fn new(navigator: bool, inspector: bool) -> Self {
-        Self {
-            navigator: Side {
-                open: navigator,
-                width: shell::NAVIGATOR,
-            },
-            inspector: Side {
-                open: inspector,
-                width: shell::INSPECTOR,
-            },
-        }
-    }
-}
-
-/// Which side region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Which {
-    Navigator,
-    Inspector,
-}
-
-/// A value for each side region.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct BySide<T> {
-    navigator: T,
-    inspector: T,
-}
-
-impl<T> BySide<T> {
-    const fn get(&self, which: Which) -> &T {
-        match which {
-            Which::Navigator => &self.navigator,
-            Which::Inspector => &self.inspector,
-        }
-    }
-
-    const fn get_mut(&mut self, which: Which) -> &mut T {
-        match which {
-            Which::Navigator => &mut self.navigator,
-            Which::Inspector => &mut self.inspector,
-        }
-    }
-}
-
 /// The shell's own state.
 #[derive(Debug)]
 pub(crate) struct Shell {
@@ -403,42 +281,6 @@ fn region_id(which: Region) -> Id {
         Region::Inspector => ident!("shell-inspector"),
         Region::StatusBar => ident!("shell-status-bar"),
     })
-}
-
-/// The regions of spec 006, section 3.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Region {
-    TopBar,
-    Rail,
-    Navigator,
-    Workspace,
-    Inspector,
-    StatusBar,
-}
-
-impl Region {
-    /// The region's accessible name.
-    #[must_use]
-    pub fn name(self) -> String {
-        match self {
-            Self::TopBar => tr!("Top bar"),
-            Self::Rail => tr!("Rail"),
-            Self::Navigator => tr!("Navigator"),
-            Self::Workspace => tr!("Workspace"),
-            Self::Inspector => tr!("Inspector"),
-            Self::StatusBar => tr!("Status bar"),
-        }
-    }
-
-    const fn role(self) -> Role {
-        match self {
-            Self::TopBar => Role::Banner,
-            Self::Rail | Self::Navigator => Role::Navigation,
-            Self::Workspace => Role::Main,
-            Self::Inspector => Role::Complementary,
-            Self::StatusBar => Role::ContentInfo,
-        }
-    }
 }
 
 impl Shell {
@@ -1380,8 +1222,15 @@ impl Shell {
     }
 }
 
-const fn overlays(class: LayoutClass) -> bool {
-    matches!(class, LayoutClass::Compact | LayoutClass::Medium)
+/// The role `region` has for assistive technology.
+const fn role_of(region: Region) -> Role {
+    match region {
+        Region::TopBar => Role::Banner,
+        Region::Rail | Region::Navigator => Role::Navigation,
+        Region::Workspace => Role::Main,
+        Region::Inspector => Role::Complementary,
+        Region::StatusBar => Role::ContentInfo,
+    }
 }
 
 /// The layer of the page or drawer that shows `which`.
@@ -1422,7 +1271,7 @@ fn region_ui(ui: &mut Ui, region: Region, rect: Rect, layout: Layout) -> Ui {
             .scope_id(region_id(region))
             .max_rect(rect)
             .layout(layout)
-            .accessibility_role(region.role())
+            .accessibility_role(role_of(region))
             .accessibility_label(region.name()),
     )
 }

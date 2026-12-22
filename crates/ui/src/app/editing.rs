@@ -11,9 +11,10 @@ pub(crate) mod credential;
 pub(crate) mod settings_of;
 
 use egui::Ui;
-use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
+use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_i18n::tr;
 
+pub(crate) use super::connections::by_credential;
 use super::screens::Screens;
 use crate::components::chip::{Environment, Status};
 use crate::components::feedback;
@@ -169,140 +170,4 @@ pub(crate) fn menu_items(
         );
     }
     chosen
-}
-
-/// The switcher's list in sections by credential (CON-108), in the order of each section's first
-/// connection: each credential's connections under its principal; every pasted-token connection
-/// under "Pasted tokens", whatever its token (CON-029); every emulator connection under
-/// "Emulators". Any other connection without a credential to share is a section of its own,
-/// under its principal.
-///
-/// Two credentials of one principal, such as two keys of one service account or one Google
-/// account signed in with two OAuth clients, would be two sections under the same heading: each
-/// of them then adds what tells them apart, as [`apart`] says. `client_of` names the OAuth client
-/// of a Google sign-in's connection, where it is known. A heading that is alone keeps the
-/// principal alone.
-pub(crate) fn by_credential(
-    listed: &[&ConnectionView],
-    client_of: impl Fn(&ConnectionView) -> Option<String>,
-) -> Vec<(Option<String>, Vec<usize>)> {
-    /// What puts connections in one section.
-    #[derive(PartialEq, Eq)]
-    enum Shared {
-        Credential(String),
-        PastedTokens,
-        Emulators,
-    }
-    let mut sections: Vec<(Option<Shared>, String, Vec<usize>)> = Vec::new();
-    for (index, view) in listed.iter().enumerate() {
-        let shared = match view.method {
-            MethodName::PastedToken => Some(Shared::PastedTokens),
-            MethodName::Emulator => Some(Shared::Emulators),
-            _ => view.credential.clone().map(Shared::Credential),
-        };
-        let found = shared.as_ref().and_then(|shared| {
-            sections
-                .iter_mut()
-                .find(|(key, _, _)| key.as_ref() == Some(shared))
-        });
-        if let Some((_, _, members)) = found {
-            members.push(index);
-            continue;
-        }
-        let heading = match shared {
-            Some(Shared::PastedTokens) => tr!("Pasted tokens"),
-            Some(Shared::Emulators) => tr!("Emulators"),
-            Some(Shared::Credential(_)) | None => super::connections::principal(view),
-        };
-        sections.push((shared, heading, vec![index]));
-    }
-    // The credentials' sections, by the heading they would carry.
-    let mut alike: Vec<(String, Vec<usize>)> = Vec::new();
-    for (place, (shared, heading, _)) in sections.iter().enumerate() {
-        if !matches!(shared, Some(Shared::Credential(_))) {
-            continue;
-        }
-        match alike.iter_mut().find(|(named, _)| named == heading) {
-            Some((_, places)) => places.push(place),
-            None => alike.push((heading.clone(), vec![place])),
-        }
-    }
-    let mut headings: Vec<String> = sections
-        .iter()
-        .map(|(_, heading, _)| heading.clone())
-        .collect();
-    for (principal, places) in alike.into_iter().filter(|(_, places)| places.len() > 1) {
-        let first = |place: usize| {
-            sections
-                .get(place)
-                .and_then(|(_, _, members)| members.first())
-                .and_then(|index| listed.get(*index))
-                .copied()
-        };
-        let views: Vec<Option<&ConnectionView>> =
-            places.iter().map(|place| first(*place)).collect();
-        for (place, words) in places.iter().zip(apart(&views, &client_of)) {
-            if let Some(heading) = headings.get_mut(*place) {
-                *heading = tr!(
-                    "{principal} · {apart}",
-                    principal = principal.as_str(),
-                    apart = words
-                );
-            }
-        }
-    }
-    sections
-        .into_iter()
-        .zip(headings)
-        .map(|((_, _, members), heading)| (Some(heading), members))
-        .collect()
-}
-
-/// What tells apart credentials of one principal, given by a connection of each (CON-108): for
-/// a key, the end of its ID ("key …a1b2"); for a Google sign-in, its OAuth client's name. Where
-/// one of them has no such words, or two have the same, each is numbered in the order of the
-/// list instead ("key 1", "key 2"; "credential 1" for another kind), so that no two headings are
-/// ever the same.
-fn apart(
-    views: &[Option<&ConnectionView>],
-    client_of: &impl Fn(&ConnectionView) -> Option<String>,
-) -> Vec<String> {
-    let named: Vec<Option<String>> = views
-        .iter()
-        .map(|view| {
-            let view = (*view)?;
-            match view.method {
-                MethodName::ServiceAccountKey => view
-                    .key_ending
-                    .as_deref()
-                    .map(|ending| tr!("key …{ending}", ending = ending)),
-                MethodName::GoogleSignIn => {
-                    client_of(view).map(|client| tr!("client {client}", client = client.as_str()))
-                }
-                MethodName::Gcloud | MethodName::PastedToken | MethodName::Emulator => None,
-            }
-        })
-        .collect();
-    let distinct = named.iter().enumerate().all(|(at, words)| {
-        words.as_ref().is_some_and(|words| {
-            !named
-                .iter()
-                .take(at)
-                .any(|before| before.as_ref() == Some(words))
-        })
-    });
-    if distinct {
-        return named.into_iter().flatten().collect();
-    }
-    views
-        .iter()
-        .enumerate()
-        .map(|(at, view)| {
-            let number = at.saturating_add(1);
-            match view.map(|view| view.method) {
-                Some(MethodName::ServiceAccountKey) => tr!("key {number}", number = number),
-                _ => tr!("credential {number}", number = number),
-            }
-        })
-        .collect()
 }

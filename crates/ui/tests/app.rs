@@ -22,7 +22,7 @@ use firecraft_ports::{CapabilityReport, Logger, PlatformKind};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::Mount;
 use firecraft_ui::app::{App, Host, System, page};
-use firecraft_ui::appearance::{Look, Motion, Pointer};
+use firecraft_ui::appearance::{Look, LookOf as _, Motion, Pointer};
 
 /// The version the test build reports through `app.info`.
 const VERSION: &str = "9.8.7";

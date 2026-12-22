@@ -1,9 +1,9 @@
-//! Rules on the `ui` crate's own sources: no hard-coded interface text (ARC-070, ARC-074), no
-//! design literal outside the tokens (UX-062), and no foreground color drawn without a declared
-//! contrast pair (UX-064).
+//! Rules on the sources of the interface, `ui` and `ui-core`: no hard-coded interface text
+//! (ARC-070, ARC-074), no design literal outside the tokens (UX-062), and no foreground color
+//! drawn without a declared contrast pair (UX-064).
 //!
-//! Both rules read every `.rs` file under `src/` as a token stream, the way the compiler reads
-//! it, and skip what is not production code or not a literal of interest:
+//! The rules read every `.rs` file under `src/` of both crates as a token stream, the way the
+//! compiler reads it, and skip what is not production code or not a literal of interest:
 //!
 //! - attributes, which include doc comments (`#[doc = "..."]`), `#[allow(reason = "...")]` and
 //!   `#[cfg(...)]`;
@@ -34,7 +34,7 @@
 //! **UX-062** flags, outside `src/tokens/`, a numeric literal other than 0 and 1 (in any type or
 //! suffix: `0`, `1_usize`, `0.0`, `1.0`) except an array length or repeat count (`[T; 4]`,
 //! `[0.0; 4]`), and any use of a color constructor or constant:
-//! `Color32::` followed by anything but `PLACEHOLDER` (a marker, not a color), and `Rgba::`,
+//! `Color::`, the design system's own, `Color32::` followed by anything but `PLACEHOLDER` (a marker, not a color), and `Rgba::`,
 //! `Hsva::` and `HsvaGamma::`. That is stricter than spec 006 asks in two ways: the component
 //! modules are scanned too, and every number counts, not only sizes, spacings, radii and
 //! durations, because a scan cannot tell those apart from other numbers reliably.
@@ -74,15 +74,20 @@ const SKIPPED_MACROS: [&str; 9] = [
 /// The files that may turn an `ident!` into a `&str`: font family names (`fonts.rs`), debug
 /// names (`focus.rs`), token names (`tokens/`) and snapshot file names (`gallery/`). Nothing in
 /// them reaches a reader as interface text.
-const IDENT_TEXT_FILES: [&str; 4] = [
-    "src/fonts.rs",
-    "src/focus.rs",
-    "src/tokens/",
-    "src/gallery/",
+const IDENT_TEXT_FILES: [&str; 5] = [
+    "ui/src/fonts.rs",
+    "ui/src/focus.rs",
+    "ui/src/tokens/",
+    "ui-core/src/tokens/",
+    "ui/src/gallery/",
 ];
 
+/// The one file that converts a color of the design system to egui's and back, and so calls the
+/// constructors of both; a number in it is flagged like anywhere else.
+const CONVERSION_FILE: &str = "ui/src/toolkit.rs";
+
 /// The only place sample data is shown.
-const DATA_FILES: [&str; 1] = ["src/gallery/"];
+const DATA_FILES: [&str; 1] = ["ui/src/gallery/"];
 
 /// The palette fields that are foregrounds: text, marks, edges and inks.
 const FOREGROUND_FIELDS: [&str; 11] = [
@@ -115,7 +120,7 @@ const FOREGROUND_TOKENS: [&str; 11] = [
 ];
 
 /// Color types whose constructors and constants are color literals.
-const COLOR_TYPES: [&str; 4] = ["Color32", "Rgba", "Hsva", "HsvaGamma"];
+const COLOR_TYPES: [&str; 5] = ["Color", "Color32", "Rgba", "Hsva", "HsvaGamma"];
 
 /// What a rule found, at a place in a file.
 #[derive(Debug)]
@@ -159,11 +164,17 @@ impl Allowed {
     };
 }
 
-/// Every Rust source of the crate, with its path relative to the crate.
+/// The crates that make the interface, by their folder in `crates/`.
+const CRATES: [&str; 2] = ["ui", "ui-core"];
+
+/// Every Rust source of the interface's crates, with its path relative to `crates/`.
 fn sources() -> Vec<(PathBuf, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut found = Vec::new();
-    let mut pending = vec![root.join("src")];
+    let mut pending: Vec<PathBuf> = CRATES
+        .iter()
+        .map(|name| root.join(name).join("src"))
+        .collect();
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
@@ -176,7 +187,20 @@ fn sources() -> Vec<(PathBuf, String)> {
         }
     }
     found.sort();
+    for name in CRATES {
+        assert!(
+            found.iter().any(|(path, _)| path.starts_with(name)),
+            "no source of {name} was read"
+        );
+    }
     found
+}
+
+/// Whether `file` declares design tokens, where their literals belong.
+fn declares_tokens(file: &Path) -> bool {
+    CRATES
+        .iter()
+        .any(|name| file.starts_with(Path::new(name).join("src").join("tokens")))
 }
 
 /// The line ranges of items marked `#[cfg(test)]` or `#[test]`, at any depth of inline modules.
@@ -441,7 +465,7 @@ fn report(findings: &[(PathBuf, Finding)]) -> String {
         .iter()
         .map(|(file, finding)| {
             format!(
-                "crates/ui/{}:{}:{}: {}",
+                "crates/{}:{}:{}: {}",
                 file.display().to_string().replace('\\', "/"),
                 finding.line,
                 finding.column,
@@ -485,10 +509,13 @@ fn design_literals_only_in_the_tokens() {
     covers!("UX-062");
     let mut findings = Vec::new();
     for (file, source) in sources() {
-        if file.starts_with(Path::new("src").join("tokens")) {
+        if declares_tokens(&file) {
             continue;
         }
         for finding in scan(&source, Rule::Tokens, Allowed::for_file(&file)) {
+            if file == Path::new(CONVERSION_FILE) && finding.what.starts_with("color literal") {
+                continue;
+            }
             findings.push((file.clone(), finding));
         }
     }
@@ -504,7 +531,7 @@ fn every_foreground_is_drawn_through_a_declared_ink() {
     covers!("UX-064");
     let mut findings = Vec::new();
     for (file, source) in sources() {
-        if file.starts_with(Path::new("src").join("tokens")) {
+        if declares_tokens(&file) {
             continue;
         }
         for finding in scan(&source, Rule::Inks, Allowed::for_file(&file)) {
@@ -541,6 +568,7 @@ fn the_scanner_flags_what_it_should_and_nothing_else() {
             let _ = palette.get(Token::Danger);
             const LABEL: Ink = Ink::text(Token::Text, &[Token::Surface]);
             let _ = ui.id().with(ident!("fine"));
+            let _ = Color::BLACK;
         }
         #[cfg(test)]
         mod tests {
@@ -565,6 +593,6 @@ fn the_scanner_flags_what_it_should_and_nothing_else() {
         .map(|finding| (finding.line, finding.what))
         .collect::<Vec<_>>();
     let token_lines = tokens.iter().map(|(line, _)| *line).collect::<Vec<_>>();
-    assert_eq!(token_lines, [8, 10, 10, 10], "{tokens:#?}");
+    assert_eq!(token_lines, [8, 10, 10, 10, 20], "{tokens:#?}");
     assert_eq!(lines(Rule::Inks, gallery), [14, 15, 17]);
 }

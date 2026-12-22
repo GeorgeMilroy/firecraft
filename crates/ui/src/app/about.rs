@@ -35,6 +35,8 @@ use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{shape, shell, space};
 
+pub use firecraft_ui_core::app::about::*;
+
 /// The colors of About (UX-064).
 pub const INKS: &[Ink] = &[HEADING, BODY, LICENSE_TEXT, LIBRARY, LIBRARY_LICENSE];
 const HEADING: Ink = Ink::text(Token::Text, &[Token::Surface]);
@@ -136,28 +138,6 @@ impl Libraries {
             names,
             fingerprint: hasher.finish(),
         }
-    }
-}
-
-/// The trademark notice of PRD-041, as the README carries it.
-#[must_use]
-pub fn trademark_notice() -> String {
-    tr!(
-        "FireCraft is an independent open-source project. It is not affiliated with, endorsed by \
-         or sponsored by Google LLC. Firebase, Cloud Firestore and Google Cloud are trademarks of \
-         Google LLC and are used only to describe the services this tool works with."
-    )
-}
-
-/// How About names a build: the start of the commit hash it was built from, or a development
-/// build when the build recorded none.
-#[must_use]
-pub fn build_name(commit: &str) -> String {
-    if commit == BuildInfo::UNKNOWN || commit.is_empty() {
-        tr!("Development build")
-    } else {
-        let short = commit.get(..shell::SHORT_HASH).unwrap_or(commit);
-        short.to_owned()
     }
 }
 
@@ -411,7 +391,7 @@ fn diagnostics(ui: &mut Ui, screens: &mut Screens) {
         version: screens.info.ready().map(|info| info.version),
         commit: screens.info.ready().map(|info| info.commit),
         platform: screens.platform,
-        system: ui.ctx().os(),
+        system: crate::toolkit::system_family(ui.ctx().os()),
         renderer: screens.renderer.as_deref(),
         capabilities: &screens.capabilities,
         verbose: screens.engine.engine().logger().is_verbose(),

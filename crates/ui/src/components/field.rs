@@ -19,10 +19,10 @@ use egui::accesskit::Invalid;
 use egui::{Atom, Color32, Margin, Rect, Response, RichText, Stroke, TextEdit, Ui, UiBuilder};
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::IconButton;
 use crate::fonts::Type;
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::{Ink, PANELS};
 use crate::tokens::{self, space, stroke};

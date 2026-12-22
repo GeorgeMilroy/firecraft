@@ -26,8 +26,8 @@ use firecraft_model::error::{Category, Error};
 use firecraft_model::firestore::{FieldPath, FieldPathRule, Map, Value};
 use firecraft_model::outside::ELLIPSIS;
 
+use super::rows::MetaValue;
 use super::settings::{DisplaySettings, FractionDigits, TimestampFormat};
-use super::table::MetaValue;
 use super::value::{self, ShowContext};
 use crate::tokens::data::{FRACTION_DIGITS_MAX, SHOWN_CHARACTERS};
 
@@ -93,7 +93,7 @@ impl SystemField {
 }
 
 /// What a collapsed record node shows on its line (UX-209).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum RecordPreview {
     /// Nothing: the default.
     #[default]
@@ -106,8 +106,26 @@ pub enum RecordPreview {
     Template(String),
 }
 
+/// A template holds field names and the user's own text (SEC-091): its length only.
+impl std::fmt::Debug for RecordPreview {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => formatter.write_str(crate::wire!("none")),
+            Self::Whole => formatter.write_str(crate::wire!("whole")),
+            Self::Fields(paths) => formatter
+                .debug_tuple(crate::wire!("fields"))
+                .field(&paths.len())
+                .finish(),
+            Self::Template(text) => formatter
+                .debug_tuple(crate::wire!("template"))
+                .field(&text.len())
+                .finish(),
+        }
+    }
+}
+
 /// One step of a template's path: a field of a map, or an element of an array.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PathStep {
     /// A field by name.
     Field(String),
@@ -115,10 +133,36 @@ pub enum PathStep {
     Index(usize),
 }
 
+/// A field's name is remote data (SEC-091): its length only.
+impl std::fmt::Debug for PathStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Field(name) => formatter
+                .debug_tuple(crate::wire!("field"))
+                .field(&name.len())
+                .finish(),
+            Self::Index(index) => formatter
+                .debug_tuple(crate::wire!("index"))
+                .field(index)
+                .finish(),
+        }
+    }
+}
+
 /// A path to a value in a record: the form of UX-200 with `[n]` for an array's element.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TemplatePath {
     steps: Vec<PathStep>,
+}
+
+/// Field names are remote data (SEC-091): the number of steps only.
+impl std::fmt::Debug for TemplatePath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("template_path"))
+            .field(crate::wire!("steps"), &self.steps.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TemplatePath {
@@ -256,13 +300,26 @@ enum Source {
 }
 
 /// A part of a parsed template.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Part {
     Text(String),
     Value {
         source: Source,
         format: Option<Format>,
     },
+}
+
+/// The user's own text (SEC-091): its length only.
+impl std::fmt::Debug for Part {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => formatter
+                .debug_tuple(crate::wire!("text"))
+                .field(&text.len())
+                .finish(),
+            Self::Value { .. } => formatter.write_str(crate::wire!("value")),
+        }
+    }
 }
 
 /// The rule a template breaks.
@@ -375,9 +432,19 @@ impl TemplateError {
 }
 
 /// A template, parsed (UX-210).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Template {
     parts: Vec<Part>,
+}
+
+/// A template holds field names and the user's own text (SEC-091): its size only.
+impl std::fmt::Debug for Template {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("template"))
+            .field(crate::wire!("parts"), &self.parts.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The values a template reads from one record: its fields, and the system fields the

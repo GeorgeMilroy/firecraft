@@ -18,7 +18,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::focused;
 use firecraft_testkit::ui::{Mount, fit_height, render, tree, used_rect};
-use firecraft_ui::appearance::{Appearance, Density, Motion, ThemeChoice};
+use firecraft_ui::appearance::{Appearance, Apply as _, Density, Motion, ThemeChoice};
 use firecraft_ui::components::{Button, feedback};
 use firecraft_ui::gallery::{self, GalleryState};
 use firecraft_ui::tokens::color::Palette;

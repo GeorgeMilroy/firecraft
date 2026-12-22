@@ -19,26 +19,24 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{compare_ids, compare_values};
-use firecraft_model::firestore::{DatabaseName, FieldPath, FieldPathRule, Kind, Map, Value};
+use firecraft_model::firestore::{FieldPath, Kind, Value};
 
 use super::copy::{self, Copied};
 use super::find::{self, FindState};
 use super::glyphs::{DataIcon, KINDS, type_name};
 use super::layout::{ColumnKey, ColumnLayout, Discovery, nested_names, value_at};
-use super::paste::{self, PasteError, PasteTarget, PastedCell, Refusal};
-use super::settings::DisplaySettings;
+use super::paste::{self, PasteError, PasteTarget, Refusal};
+use super::settings::{DataFace as _, DisplaySettings};
 use super::value::{self, ShowContext, Shown};
 use super::{
     APPROXIMATE_MARK, CELL_TEXT, CURRENT_MATCH, HEADER_TEXT, MATCH_FRAME, SELECTED_EDGE_INK,
     SORT_MARK, STAND_IN_TEXT, TYPE_ICON,
 };
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::chip::{self, Status, Tone};
 use crate::components::menu::MenuItem;
 use crate::components::{Button, TextField, choice, feedback};
-use crate::dates::SystemTime;
 use crate::fonts::Type;
 use crate::icons::Icon;
 use crate::ident;
@@ -49,174 +47,7 @@ use crate::tokens::data::{
 };
 use crate::tokens::{self, SEARCH_ABOVE, shape, space, stroke};
 
-/// One row handed to the table: its identifier, its fields, and the values of the metadata
-/// columns the caller supplies, in the order of [`TableInput::metadata`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DataRow {
-    /// The identifier (for Firestore, the document ID).
-    pub id: String,
-    /// The fields.
-    pub fields: Map,
-    /// One value per metadata column; `None` where the row has none.
-    pub metadata: Vec<Option<MetaValue>>,
-}
-
-/// The value of a metadata column for one row (FS-203).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MetaValue {
-    /// A value.
-    Value(Value),
-    /// Not known for this row: the read time of a page read by listing (FS-011).
-    NotKnown,
-}
-
-/// A metadata column a service supplies (UX-203, FS-203): offered in the column chooser,
-/// hidden by default.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MetadataColumn {
-    /// Its key, which a layout names it by.
-    pub key: String,
-    /// Its name in the header, translated.
-    pub label: String,
-    /// Whether its values are estimates, which the header says (FS-203).
-    pub estimate: bool,
-}
-
-/// Whether rows beyond those loaded exist (FS-009, UX-161).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum More {
-    /// Every row of the result is loaded.
-    #[default]
-    None,
-    /// More may exist: the last page came back full.
-    MayExist,
-    /// More exist: the listing returned a token.
-    Exist,
-}
-
-/// What the caller hands the table each frame.
-#[derive(Clone, Copy, Debug)]
-pub struct TableInput<'a> {
-    /// The table's accessible name, such as the collection's path.
-    pub label: &'a str,
-    /// The loaded rows, in the order they were loaded.
-    pub rows: &'a [DataRow],
-    /// Whether more rows exist beyond them.
-    pub more: More,
-    /// The count of the whole result, when one was taken (FS-010).
-    pub count: Option<u64>,
-    /// Whether the result can be queried again: then a sort or a filter can go to the server
-    /// (UX-103, UX-205); otherwise both are local.
-    pub requeryable: bool,
-    /// Whether the service allows editing cells in place (UX-105, FS-095).
-    pub editable: bool,
-    /// Whether the service offers field actions from a column header (FS-218).
-    pub field_actions: bool,
-    /// The metadata columns the service supplies (UX-203).
-    pub metadata: &'a [MetadataColumn],
-    /// How many field columns a card of the Compact class shows (UX-043; FS-021 says 4).
-    pub card_fields: usize,
-    /// Whether the layout is in the Compact class, where the table defaults to cards.
-    pub compact: bool,
-    /// The display settings (UX-212).
-    pub settings: &'a DisplaySettings,
-    /// The database references are written relative to.
-    pub this: &'a DatabaseName,
-    /// The system's time zone, for timestamps that follow it.
-    pub system: Option<&'a SystemTime>,
-}
-
-/// One key of a sort.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SortKey {
-    /// The column.
-    pub column: ColumnKey,
-    /// Whether it sorts descending.
-    pub descending: bool,
-}
-
-/// A field action of a column header (FS-218).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FieldAction {
-    /// Add a field with a typed value.
-    Add,
-    /// Rename the field.
-    Rename,
-    /// Remove the field.
-    Remove,
-}
-
-/// A paste parsed and ready to be shown as a difference and confirmed (UX-206).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PastePlan {
-    /// Every cell, with the value it replaces and the new one.
-    pub cells: Vec<PastedCell>,
-    /// How many pasted cells fell outside the loaded rows and columns or on cells that cannot
-    /// take a value (the identifier, a metadata column), and were left out. A cell that holds a
-    /// value FireCraft does not edit is never left out: it refuses the whole paste (UX-206).
-    pub left_out: usize,
-}
-
-/// What the user asked of the table that the caller carries out.
-#[derive(Clone, Debug, PartialEq)]
-pub enum TableAction {
-    /// Add this order to the query and run it again (UX-103): it reads the first page again
-    /// and may need an index.
-    SortOnServer(Vec<SortKey>),
-    /// Open a condition on this field (UX-205): in the query builder when `in_query`, as a
-    /// local filter otherwise.
-    FilterByColumn {
-        /// The field.
-        column: FieldPath,
-        /// Whether it goes into the query builder.
-        in_query: bool,
-    },
-    /// Start editing a cell in place (UX-105): Enter, F2 or a double click.
-    StartEdit {
-        /// The row's index in the rows handed in.
-        row: usize,
-        /// The field.
-        column: FieldPath,
-    },
-    /// Commit the edit (Enter or `Mod+S`).
-    CommitEdit,
-    /// Cancel the edit (Escape).
-    CancelEdit,
-    /// A parsed paste, to show as a difference, confirm and write (UX-206).
-    Paste(PastePlan),
-    /// A field action on a column (FS-218), for these rows (the selected ones, or every loaded
-    /// row when none is selected).
-    Field {
-        /// Which.
-        action: FieldAction,
-        /// The field.
-        column: FieldPath,
-        /// The rows' indexes in the rows handed in.
-        rows: Vec<usize>,
-    },
-    /// Follow the reference in this cell (FS-024, FS-089).
-    FollowReference {
-        /// The row's index.
-        row: usize,
-        /// The field holding the reference.
-        column: FieldPath,
-    },
-    /// Open the link in this cell, after the confirmation of SEC-032.
-    OpenLink(String),
-    /// The column layout changed: the caller may remember it (UX-101).
-    LayoutChanged(ColumnLayout),
-}
-
-/// Where the selection is: the selected rows, and the cell the keyboard is on.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Selection {
-    /// Selected rows, by index in the rows handed in.
-    rows: BTreeSet<usize>,
-    /// The cell a range starts from: (position in the view, column).
-    anchor: Option<(usize, usize)>,
-    /// The cell the keyboard is on.
-    focus: Option<(usize, usize)>,
-}
+pub use firecraft_ui_core::data_views::rows::*;
 
 /// A rectangle being dragged to select rows (UX-207).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,64 +228,6 @@ pub(crate) struct Col {
     pinned: bool,
 }
 
-/// What a cell holds.
-enum CellValue<'a> {
-    Id(&'a str),
-    Value(Option<&'a Value>),
-    NotKnown,
-}
-
-/// The value of `key` in `row`.
-fn cell_of<'a>(row: &'a DataRow, key: &ColumnKey, metadata: &[MetadataColumn]) -> CellValue<'a> {
-    match key {
-        ColumnKey::Id => CellValue::Id(&row.id),
-        ColumnKey::Field(path) => CellValue::Value(value_at(&row.fields, path)),
-        ColumnKey::Metadata(name) => {
-            let index = metadata.iter().position(|column| &column.key == name);
-            match index
-                .and_then(|index| row.metadata.get(index))
-                .and_then(Option::as_ref)
-            {
-                Some(MetaValue::Value(value)) => CellValue::Value(Some(value)),
-                Some(MetaValue::NotKnown) => CellValue::NotKnown,
-                None => CellValue::Value(None),
-            }
-        }
-    }
-}
-
-/// The value of `key` in `row`, owned, as a copy writes it: the identifier as a string.
-fn owned_value(row: &DataRow, key: &ColumnKey, metadata: &[MetadataColumn]) -> Option<Value> {
-    match cell_of(row, key, metadata) {
-        CellValue::Id(id) => Some(Value::String(id.to_owned())),
-        CellValue::Value(value) => value.cloned(),
-        CellValue::NotKnown => None,
-    }
-}
-
-/// How a cell shows.
-fn shown_of(cell: &CellValue<'_>, cx: &ShowContext<'_>) -> Shown {
-    match cell {
-        CellValue::Id(id) => value::show_id(id, cx.settings),
-        CellValue::Value(value) => value::show(*value, cx),
-        CellValue::NotKnown => {
-            let mut shown = value::show(None, cx);
-            shown.text = tr!("not known");
-            shown.accessible = shown.text.clone();
-            shown.stand_in = true;
-            shown
-        }
-    }
-}
-
-/// The text Find searches in a cell (UX-108).
-fn searched_text(cell: &CellValue<'_>, cx: &ShowContext<'_>) -> String {
-    match cell {
-        CellValue::Value(value) => value::display_text(*value, cx),
-        other => shown_of(other, cx).text,
-    }
-}
-
 /// The settings with the view's own choice of previews applied.
 fn effective_settings(state: &TableState, input: &TableInput<'_>) -> DisplaySettings {
     let mut settings = input.settings.clone();
@@ -462,27 +235,6 @@ fn effective_settings(state: &TableState, input: &TableInput<'_>) -> DisplaySett
         settings.inline_previews = previews;
     }
     settings
-}
-
-/// The header of a column.
-fn title_of(key: &ColumnKey, metadata: &[MetadataColumn]) -> String {
-    match key {
-        ColumnKey::Id => tr!(context: "the identifier column", "ID"),
-        ColumnKey::Field(path) => value::inert(&path.format()).0,
-        ColumnKey::Metadata(name) => metadata
-            .iter()
-            .find(|column| &column.key == name)
-            .map_or_else(
-                || value::inert(name).0,
-                |column| {
-                    if column.estimate {
-                        tr!("{name} (estimate)", name = column.label.as_str())
-                    } else {
-                        column.label.clone()
-                    }
-                },
-            ),
-    }
 }
 
 /// Reads the rows: new field names become columns at the end (FS-022), metadata columns are
@@ -530,84 +282,7 @@ fn sort_rows(state: &mut TableState, input: &TableInput<'_>) {
         state.sort_notes.clear();
         return;
     }
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    let keys = state.sort.clone();
-    order.sort_by(|left, right| {
-        let (Some(left_row), Some(right_row)) = (rows.get(*left), rows.get(*right)) else {
-            return std::cmp::Ordering::Equal;
-        };
-        for key in &keys {
-            let directed = |order: std::cmp::Ordering| {
-                if key.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            };
-            // The model's order of values (KC-489) and of identifiers (UX-202); a row that
-            // lacks the field comes first in either direction, as the model's
-            // `compare_documents` puts it.
-            let order = match &key.column {
-                ColumnKey::Id => directed(compare_ids(&left_row.id, &right_row.id)),
-                other => match (
-                    owned_ref(left_row, other, input.metadata),
-                    owned_ref(right_row, other, input.metadata),
-                ) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                    (Some(left), Some(right)) => directed(compare_values(&left, &right)),
-                },
-            };
-            if order != std::cmp::Ordering::Equal {
-                return order;
-            }
-        }
-        std::cmp::Ordering::Equal
-    });
-    state.order = order;
-    let mut notes = Vec::new();
-    if keys.iter().any(|key| key.column == ColumnKey::Id)
-        && rows.iter().any(|row| is_numeric_id(&row.id))
-    {
-        notes.push(tr!(
-            "Identifiers of digits only come first, in numeric order: FireCraft's own order."
-        ));
-    }
-    let lacking = keys.iter().any(|key| {
-        key.column.field().is_some()
-            && rows.iter().any(|row| {
-                matches!(
-                    cell_of(row, &key.column, input.metadata),
-                    CellValue::Value(None)
-                )
-            })
-    });
-    if lacking {
-        notes.push(tr!(
-            "Rows without the field come first: FireCraft's own order. A sort on the server leaves them out."
-        ));
-    }
-    state.sort_notes = notes;
-}
-
-/// Whether an identifier holds only digits, which the sort orders by numeric value: FireCraft's
-/// own order, which the view states (UX-202).
-fn is_numeric_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// A cell's value for the sort, borrowed where it can be.
-fn owned_ref<'a>(
-    row: &'a DataRow,
-    key: &ColumnKey,
-    metadata: &[MetadataColumn],
-) -> Option<std::borrow::Cow<'a, Value>> {
-    match cell_of(row, key, metadata) {
-        CellValue::Id(id) => Some(std::borrow::Cow::Owned(Value::String(id.to_owned()))),
-        CellValue::Value(value) => value.map(std::borrow::Cow::Borrowed),
-        CellValue::NotKnown => None,
-    }
+    (state.order, state.sort_notes) = sorted(rows, &state.sort, input.metadata);
 }
 
 /// The automatic width of a column (UX-201): its header and the values of the first page,
@@ -1754,32 +1429,12 @@ fn is_cut(ui: &Ui, row: &DataRow, col: &Col, input: &TableInput<'_>) -> bool {
 
 /// A click on a cell, with the modifiers held (UX-104).
 fn click_cell(state: &mut TableState, position: usize, column: usize, modifiers: Modifiers) {
-    let Some(row) = state.order.get(position).copied() else {
-        return;
-    };
-    if modifiers.shift
-        && let Some((anchor, _)) = state.selection.anchor
-    {
-        let (low, high) = (anchor.min(position), anchor.max(position));
-        state.selection.rows = state
-            .order
-            .get(low..=high)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect();
-        state.selection.focus = Some((position, column));
-    } else if modifiers.command {
-        if !state.selection.rows.remove(&row) {
-            state.selection.rows.insert(row);
-        }
-        state.selection.anchor = Some((position, column));
-        state.selection.focus = Some((position, column));
-    } else {
-        state.selection.rows = BTreeSet::from([row]);
-        state.selection.anchor = Some((position, column));
-        state.selection.focus = Some((position, column));
-    }
+    state.selection.click(
+        &state.order,
+        (position, column),
+        modifiers.shift,
+        modifiers.command,
+    );
 }
 
 /// Starts editing a cell, where the service allows it and the value is a scalar that is not
@@ -2612,28 +2267,6 @@ fn column_items(
                 *close = true;
             }
         }
-    }
-}
-
-/// The words of a field path that does not parse (UX-200).
-fn path_error(rule: FieldPathRule, at: usize) -> String {
-    let at = at.to_string();
-    match rule {
-        FieldPathRule::EmptySegment => tr!("A segment is empty, at character {at}.", at = at),
-        FieldPathRule::UnquotedCharacter => tr!(
-            "At character {at}: a segment other than letters, digits and underscores, or one that starts with a digit, goes in backquotes.",
-            at = at
-        ),
-        FieldPathRule::Unclosed => tr!("The backquote at character {at} is not closed.", at = at),
-        FieldPathRule::Escape => tr!(
-            "At character {at}: inside backquotes, a backslash may only come before a backslash or a backquote.",
-            at = at
-        ),
-        FieldPathRule::AfterQuote => tr!(
-            "At character {at}: a dot or the end must follow a closing backquote.",
-            at = at
-        ),
-        FieldPathRule::TooLong => tr!("The path is longer than 1,500 bytes."),
     }
 }
 

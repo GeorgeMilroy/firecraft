@@ -271,12 +271,24 @@ pub fn value_at<'a>(fields: &'a Map, path: &FieldPath) -> Option<&'a Value> {
 
 /// The top-level field names of the loaded rows, in the order each first appears, at most
 /// 500 (FS-022). Rows are scanned once: a later page adds only its new names, at the end.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Discovery {
     names: Vec<String>,
     seen: HashSet<String>,
     beyond: HashSet<String>,
     scanned: usize,
+}
+
+/// Field names are remote data (SEC-091): their counts only.
+impl std::fmt::Debug for Discovery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(crate::wire!("discovery"))
+            .field(crate::wire!("names"), &self.names.len())
+            .field(crate::wire!("beyond"), &self.beyond.len())
+            .field(crate::wire!("scanned"), &self.scanned)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Discovery {

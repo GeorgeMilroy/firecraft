@@ -20,12 +20,11 @@
 use egui::Ui;
 use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{
-    AddEmulator, AddEmulatorOutput, AddEmulatorParams, AddressCheck, CheckEmulatorAddresses,
-    CheckEmulatorOutput,
+    AddEmulator, AddEmulatorOutput, AddEmulatorParams, CheckEmulatorAddresses, CheckEmulatorOutput,
 };
 use firecraft_engine::connections::view::ServiceName;
 use firecraft_i18n::tr;
-use firecraft_model::{Category, Error};
+use firecraft_model::Error;
 use firecraft_ports::PlatformKind;
 
 use super::{SECONDARY, TEXT, fact, report, sentence, words};
@@ -43,28 +42,7 @@ use crate::tokens::color::Palette;
 use crate::tokens::space;
 use crate::wire;
 
-/// The services, in the order the form lists them.
-const SERVICES: [ServiceName; 4] = [
-    ServiceName::Firestore,
-    ServiceName::Authentication,
-    ServiceName::RealtimeDatabase,
-    ServiceName::CloudStorage,
-];
-
-/// Each service's default address on loopback (KC-017), in the order of [`SERVICES`].
-const DEFAULTS: [&str; 4] = [
-    "127.0.0.1:8080",
-    "127.0.0.1:9099",
-    "127.0.0.1:9000",
-    "127.0.0.1:9199",
-];
-
-/// What Add connection starts with when a found emulator's **Add** was chosen.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Prefill {
-    /// The services to use, each with its address as the form shows it.
-    pub addresses: Vec<(ServiceName, String)>,
-}
+pub(crate) use firecraft_ui_core::app::add::emulator::*;
 
 /// Why nothing can be added now, from the store's state; `None` when it can.
 pub(crate) fn store_blocked(screens: &Screens) -> Option<String> {
@@ -542,7 +520,8 @@ impl Flow {
                 ui.add_space(space::XS);
             }
         }
-        if let Some(asked) = screens.emulators.discovery.controls(ui, TEXT, SECONDARY) {
+        if let Some(asked) = emulators::controls(&screens.emulators.discovery, ui, TEXT, SECONDARY)
+        {
             screens.asked.push(asked);
         }
         // On the web, the emulators that do not grant the private network on a preflight may
@@ -711,60 +690,4 @@ impl Flow {
         }
         false
     }
-}
-
-/// Why the web build reaches emulators on this computer only (CON-035, SEC-070).
-fn web_hosts() -> String {
-    tr!(
-        "The web version reaches emulators on this computer only, at 127.0.0.1, [::1] or \
-         localhost over http: its security policy is fixed when it is built, so it cannot reach \
-         another host. The desktop app can."
-    )
-}
-
-/// A service as the fact `service` of a refused address names it.
-fn fact_service(fact: &str) -> String {
-    let service = if fact == wire!("firestore") {
-        ServiceName::Firestore
-    } else if fact == wire!("authentication") {
-        ServiceName::Authentication
-    } else if fact == wire!("realtime_database") {
-        ServiceName::RealtimeDatabase
-    } else if fact == wire!("cloud_storage") {
-        ServiceName::CloudStorage
-    } else {
-        return fact.to_owned();
-    };
-    service_name(service)
-}
-
-/// Why the engine refuses the address of `checked`, in words, or `None` when it reads it
-/// (CON-031, CON-035, CON-122).
-fn address_refusal(checked: &AddressCheck) -> Option<String> {
-    let refused = checked.refused.as_ref()?;
-    if refused.code == wire!("egress.emulator_hosts_fixed") {
-        return Some(web_hosts());
-    }
-    let category = Category::ALL
-        .into_iter()
-        .find(|category| category.as_str() == refused.category)
-        .unwrap_or(Category::InvalidInput);
-    let reason = tr!(
-        "The address of {service} cannot be used ({failure}). Write it as host:port, such as \
-         127.0.0.1:8080, or as https://host:port for an emulator behind a TLS proxy.",
-        service = service_name(checked.service),
-        failure = tr!(
-            "{problem}, code {code}",
-            problem = view::category_name(category).to_lowercase(),
-            code = refused.code
-        )
-    );
-    Some(match refused.column {
-        Some(column) => tr!(
-            "{reason} The problem is at character {column}.",
-            reason = reason,
-            column = column
-        ),
-        None => reason,
-    })
 }

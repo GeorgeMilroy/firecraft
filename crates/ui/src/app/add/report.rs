@@ -15,7 +15,7 @@ use firecraft_i18n::tr;
 use super::links::{self, Links};
 use super::{DATA, SECONDARY, TEXT};
 use crate::components::Button;
-use crate::components::chip::{Status, Tone, chip};
+use crate::components::chip::{Tone, chip};
 use crate::components::feedback::disclosure_icon;
 use crate::dates;
 use crate::fonts::{self, Type};
@@ -24,6 +24,8 @@ use crate::tokens::color::Palette;
 use crate::tokens::space;
 use crate::wire;
 
+pub(crate) use firecraft_ui_core::app::add::report::*;
+
 /// A service's name.
 pub(crate) fn service_name(service: ServiceName) -> String {
     match service {
@@ -31,17 +33,6 @@ pub(crate) fn service_name(service: ServiceName) -> String {
         ServiceName::Authentication => tr!("Authentication"),
         ServiceName::CloudStorage => tr!("Cloud Storage"),
         ServiceName::RealtimeDatabase => tr!("Realtime Database"),
-    }
-}
-
-/// What a probe found, in a word or two, and how serious it is.
-fn outcome(service: &ServiceReport) -> (Status, String) {
-    match service.outcome {
-        Outcome::Reachable => (Status::Success, tr!("Reachable")),
-        Outcome::ListingWorksDataUnknown => (Status::Info, tr!("Listing works")),
-        Outcome::Refused => (Status::Danger, tr!("Refused")),
-        Outcome::NotGranted => (Status::Info, tr!("Not granted")),
-        Outcome::Failed => (Status::Warning, tr!("Failed")),
     }
 }
 
@@ -120,20 +111,6 @@ fn service_row(
     {
         say(ui, times);
     }
-}
-
-/// The category of a service's error, in words.
-fn category(service: &ServiceReport) -> String {
-    service
-        .category
-        .map(|category| {
-            firecraft_model::Category::ALL
-                .into_iter()
-                .find(|known| known.as_str() == category)
-                .map_or_else(|| category.to_owned(), crate::app::view::category_name)
-                .to_lowercase()
-        })
-        .unwrap_or_default()
 }
 
 fn refused(ui: &mut Ui, links: &Links, service: &ServiceReport, principal: &str, project: &str) {

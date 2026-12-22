@@ -9,7 +9,7 @@ use egui::accesskit::{self, NodeId, Role, Toggled};
 use egui::{Color32, Response, Sense, Ui, WidgetInfo};
 use firecraft_i18n::tr;
 
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::ident;
 
 /// Changes the accessibility node of `response`, if the tree is being built this frame.

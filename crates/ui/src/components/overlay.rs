@@ -23,7 +23,7 @@ use egui::{
     RichText, ScrollArea, Stroke, Ui, Vec2, emath::easing,
 };
 
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::chip::{Environment, environment_tag};
 use crate::components::{Button, IconButton};
 use crate::fonts::{self, Type};

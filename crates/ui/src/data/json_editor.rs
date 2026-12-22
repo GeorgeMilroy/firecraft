@@ -38,10 +38,10 @@ use super::json::{
     link_at,
 };
 use super::json_view::{JSON_MUTED, LineLook, append_line, find_in};
-use super::settings::DisplaySettings;
+use super::settings::{DataFace as _, DisplaySettings};
 use super::value::ShowContext;
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::menu::{MenuItem, menu_button};
 use crate::components::{Button, choice};
 use crate::dates::SystemTime;

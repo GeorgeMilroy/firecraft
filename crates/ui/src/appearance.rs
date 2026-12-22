@@ -1,8 +1,8 @@
 //! The appearance settings and how they reach egui: theme (UX-060), density (UX-063), interface
 //! scale (UX-068), pointer (UX-044) and motion (UX-125).
 //!
-//! [`Appearance`] is a small value that the shell owns, with the rest of the settings. Nothing
-//! here is global: [`Appearance::apply`] writes the styles of both themes into one egui context
+//! [`Appearance`] is a small value that the shell owns, with the rest of the settings
+//! (`firecraft_ui_core::appearance`). Nothing here is global: [`Apply::apply`] writes the styles of both themes into one egui context
 //! and chooses between them, and records the few facts components need that egui's style has
 //! no place for ([`Look`]) in that context's memory. Applying takes effect on the next frame,
 //! without a restart, and touches no other state (UX-061).
@@ -31,84 +31,42 @@ const EDGE: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
 const ACCENT_EDGE: Ink = Ink::graphic(Token::Accent, GROUNDS);
 const CURSOR: Ink = Ink::graphic(Token::Text, &[Token::Field]);
 
-/// Light, Dark, or follow the operating system or browser (UX-060).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ThemeChoice {
-    Light,
-    Dark,
-    /// Follows the system, and changes live when it changes: egui reads the system theme from
-    /// each frame's input, which the desktop and browser frames fill in.
-    #[default]
-    System,
-}
-
-/// Row and control heights (UX-063).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Density {
-    #[default]
-    Comfortable,
-    Compact,
-}
-
-/// The kind of pointer in use (UX-044). Coarse pointers get 44-point targets.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Pointer {
-    #[default]
-    Fine,
-    Coarse,
-}
-
-/// Whether the system asks for reduced motion (UX-125).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Motion {
-    #[default]
-    Full,
-    /// Transitions are removed, and the busy spinner stands still.
-    Reduced,
-}
-
-/// Everything about how the interface looks, as the user and the system set it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Appearance {
-    pub theme: ThemeChoice,
-    pub density: Density,
-    /// The interface scale, a factor from 0.8 to 2.0 on top of the system's display scale.
-    /// [`Appearance::apply`] clamps it to that range.
-    pub scale: f32,
-    /// Set by the frame from the platform: a touch screen, or the browser's `pointer: coarse`.
-    pub pointer: Pointer,
-    /// Set by the frame from the platform's reduced-motion preference.
-    pub motion: Motion,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self {
-            theme: ThemeChoice::default(),
-            density: Density::default(),
-            scale: tokens::scale::DEFAULT,
-            pointer: Pointer::default(),
-            motion: Motion::default(),
-        }
-    }
-}
+pub use firecraft_ui_core::appearance::{Appearance, Density, Look, Motion, Pointer, ThemeChoice};
 
 /// The keyboard shortcuts of the interface scale (spec 006, section 10: "Zoom in / out /
 /// reset"). `Mod` is Command on macOS and Ctrl elsewhere.
 pub mod shortcuts {
-    pub use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
+    use firecraft_ui_core::shortcuts as core;
+
+    use crate::toolkit::shortcut;
+
+    pub const ZOOM_IN: egui::KeyboardShortcut = shortcut(core::ZOOM_IN);
+    pub const ZOOM_IN_SECONDARY: egui::KeyboardShortcut = shortcut(core::ZOOM_IN_SECONDARY);
+    pub const ZOOM_OUT: egui::KeyboardShortcut = shortcut(core::ZOOM_OUT);
+    pub const ZOOM_RESET: egui::KeyboardShortcut = shortcut(core::ZOOM_RESET);
 }
 
-impl Appearance {
+/// How an [`Appearance`] reaches egui.
+pub trait Apply {
     /// Writes this appearance into `ctx`, for the next frame and every one after it.
     ///
     /// It replaces the style of both themes, chooses the theme, sets the interface scale and
     /// records the [`Look`]. It does not touch fonts, so it is cheap enough to call whenever a
     /// setting changes.
-    pub fn apply(&self, ctx: &Context) {
+    fn apply(&self, ctx: &Context);
+
+    /// Consumes the zoom shortcuts of this frame's input and changes the scale. Returns whether
+    /// it changed, so that the caller can apply and save the setting.
+    fn handle_shortcuts(&mut self, ctx: &Context) -> bool;
+}
+
+impl Apply for Appearance {
+    fn apply(&self, ctx: &Context) {
         let look = self.look();
         ctx.set_style_of(Theme::Dark, style(&tokens::color::DARK, true, look));
         ctx.set_style_of(Theme::Light, style(&tokens::color::LIGHT, false, look));
+        // egui reads the system theme from each frame's input, which the desktop and browser
+        // frames fill in, so `System` follows it live.
         ctx.set_theme(match self.theme {
             ThemeChoice::Light => ThemePreference::Light,
             ThemeChoice::Dark => ThemePreference::Dark,
@@ -118,49 +76,10 @@ impl Appearance {
         // behind the settings' back. `handle_shortcuts` takes their place.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         ctx.set_zoom_factor(self.clamped_scale());
-        ctx.data_mut(|data| data.insert_temp(Look::id(), look));
+        ctx.data_mut(|data| data.insert_temp(look_id(), look));
     }
 
-    /// The facts about this appearance that components read while drawing.
-    #[must_use]
-    pub const fn look(&self) -> Look {
-        Look {
-            density: self.density,
-            pointer: self.pointer,
-            motion: self.motion,
-        }
-    }
-
-    /// The scale, within 80% to 200% and on a 10% step. A scale that is not a number is 100%.
-    #[must_use]
-    pub fn clamped_scale(&self) -> f32 {
-        if self.scale.is_nan() {
-            return tokens::scale::DEFAULT;
-        }
-        let steps = (self.scale / tokens::scale::STEP).round();
-        (steps * tokens::scale::STEP).clamp(tokens::scale::MIN, tokens::scale::MAX)
-    }
-
-    /// One step larger, up to 200%.
-    pub fn zoom_in(&mut self) {
-        self.scale = (self.clamped_scale() + tokens::scale::STEP).min(tokens::scale::MAX);
-        self.scale = self.clamped_scale();
-    }
-
-    /// One step smaller, down to 80%.
-    pub fn zoom_out(&mut self) {
-        self.scale = (self.clamped_scale() - tokens::scale::STEP).max(tokens::scale::MIN);
-        self.scale = self.clamped_scale();
-    }
-
-    /// Back to 100%.
-    pub fn reset_zoom(&mut self) {
-        self.scale = tokens::scale::DEFAULT;
-    }
-
-    /// Consumes the zoom shortcuts of this frame's input and changes the scale. Returns whether
-    /// it changed, so that the caller can apply and save the setting.
-    pub fn handle_shortcuts(&mut self, ctx: &Context) -> bool {
+    fn handle_shortcuts(&mut self, ctx: &Context) -> bool {
         let pressed =
             |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
         let before = self.clamped_scale();
@@ -179,60 +98,23 @@ impl Appearance {
     }
 }
 
-/// What components need to know about the appearance that egui's style does not hold.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Look {
-    pub density: Density,
-    pub pointer: Pointer,
-    pub motion: Motion,
-}
-
-impl Look {
-    fn id() -> Id {
-        Id::unique(ident!("firecraft-look"))
-    }
-
+/// The [`Look`] of an egui context: what components read about the appearance that egui's style
+/// does not hold.
+pub trait LookOf {
     /// The look last applied to `ctx`, or the default one.
     #[must_use]
-    pub fn of(ctx: &Context) -> Self {
-        ctx.data(|data| data.get_temp(Self::id()))
+    fn of(ctx: &Context) -> Self;
+}
+
+impl LookOf for Look {
+    fn of(ctx: &Context) -> Self {
+        ctx.data(|data| data.get_temp(look_id()))
             .unwrap_or_default()
     }
+}
 
-    /// The height of a regular control at this density.
-    #[must_use]
-    pub fn control_height(self) -> f32 {
-        let height = match self.density {
-            Density::Comfortable => tokens::control::REGULAR,
-            Density::Compact => tokens::control::COMPACT,
-        };
-        height.max(self.min_target())
-    }
-
-    /// The height of a row in a list, table or menu at this density.
-    #[must_use]
-    pub fn row_height(self) -> f32 {
-        let height = match self.density {
-            Density::Comfortable => tokens::row::COMFORTABLE,
-            Density::Compact => tokens::row::COMPACT,
-        };
-        height.max(self.min_target())
-    }
-
-    /// The smallest a pointer target may be in either direction (UX-126, UX-044).
-    #[must_use]
-    pub fn min_target(self) -> f32 {
-        match self.pointer {
-            Pointer::Fine => tokens::target::FINE,
-            Pointer::Coarse => tokens::target::COARSE,
-        }
-    }
-
-    /// Whether transitions run.
-    #[must_use]
-    pub fn animates(self) -> bool {
-        self.motion == Motion::Full
-    }
+fn look_id() -> Id {
+    Id::unique(ident!("firecraft-look"))
 }
 
 /// The egui style of one theme, built from its palette and the look.

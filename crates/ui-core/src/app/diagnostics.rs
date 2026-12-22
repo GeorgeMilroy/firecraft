@@ -20,9 +20,21 @@ use super::view;
 
 /// What About keeps of the diagnostics between frames.
 #[derive(Debug, Default)]
-pub(crate) struct Diagnostics {
+pub struct Diagnostics {
     /// Whether the bundle is shown, to select and copy.
     pub shown: bool,
+}
+
+/// The family of operating systems the interface runs on, as far as its host can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemFamily {
+    Windows,
+    Mac,
+    /// Linux or another Unix.
+    Nix,
+    Android,
+    Ios,
+    Unknown,
 }
 
 /// The facts a bundle is made of.
@@ -33,8 +45,8 @@ pub struct Facts<'a> {
     /// The commit the app was built from, once `app.info` has answered.
     pub commit: Option<&'a str>,
     pub platform: PlatformKind,
-    /// The operating system the interface runs on, as egui reports its family.
-    pub system: egui::os::OperatingSystem,
+    /// The operating system the interface runs on, by its family.
+    pub system: SystemFamily,
     /// What draws the window, when the host says.
     pub renderer: Option<&'a str>,
     pub capabilities: &'a CapabilityReport,
@@ -56,7 +68,7 @@ pub fn bundle(facts: &Facts<'_>) -> String {
         ),
         tr!(
             "Build: {build}",
-            build = facts.commit.map_or_else(unknown, super::build_name)
+            build = facts.commit.map_or_else(unknown, super::about::build_name)
         ),
         tr!(
             "Platform: {platform}, {system}",
@@ -122,15 +134,14 @@ fn platform_name(platform: PlatformKind) -> String {
     }
 }
 
-fn system_name(system: egui::os::OperatingSystem) -> String {
-    use egui::os::OperatingSystem;
+fn system_name(system: SystemFamily) -> String {
     match system {
-        OperatingSystem::Windows => tr!("Windows"),
-        OperatingSystem::Mac => tr!("macOS"),
-        OperatingSystem::Nix => tr!("Linux or another Unix"),
-        OperatingSystem::Android => tr!("Android"),
-        OperatingSystem::IOS => tr!("iOS"),
-        OperatingSystem::Unknown => tr!("an unknown system"),
+        SystemFamily::Windows => tr!("Windows"),
+        SystemFamily::Mac => tr!("macOS"),
+        SystemFamily::Nix => tr!("Linux or another Unix"),
+        SystemFamily::Android => tr!("Android"),
+        SystemFamily::Ios => tr!("iOS"),
+        SystemFamily::Unknown => tr!("an unknown system"),
     }
 }
 
@@ -146,7 +157,7 @@ mod tests {
     use firecraft_ports::capability::reasons;
     use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 
-    use super::{Facts, bundle};
+    use super::{Facts, SystemFamily, bundle};
     use crate::app::view;
 
     /// Identifiers a screen's error messages could hold: a project ID, a resource path, an
@@ -188,7 +199,7 @@ mod tests {
                 version: Some("9.8.7"),
                 commit: Some("0123456789abcdef"),
                 platform: PlatformKind::Web,
-                system: egui::os::OperatingSystem::Mac,
+                system: SystemFamily::Mac,
                 renderer: Some("wgpu, WebGPU"),
                 capabilities: &capabilities,
                 verbose,
@@ -225,7 +236,7 @@ mod tests {
             version: None,
             commit: None,
             platform: PlatformKind::Desktop,
-            system: egui::os::OperatingSystem::Windows,
+            system: SystemFamily::Windows,
             renderer: None,
             capabilities: &CapabilityReport::new(),
             verbose: false,

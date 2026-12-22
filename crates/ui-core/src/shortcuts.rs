@@ -1,0 +1,96 @@
+//! The shell's keyboard shortcuts (spec 006, section 10). `Mod` is Command on macOS and Ctrl
+//! elsewhere, on the web as well.
+
+use crate::keys::{Key, Modifiers, Shortcut};
+
+/// Makes the interface one step larger (UX-068): `Mod` with `+`, or with `=`, the key that types
+/// `+` with Shift on an English keyboard.
+pub const ZOOM_IN: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Plus);
+pub const ZOOM_IN_SECONDARY: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Equals);
+/// Makes the interface one step smaller.
+pub const ZOOM_OUT: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Minus);
+/// Gives the interface its default scale.
+pub const ZOOM_RESET: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Num0);
+
+/// The palette's shortcut: `Mod+K` on every platform.
+pub const PALETTE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::K);
+
+/// Opens or closes the navigator.
+pub const TOGGLE_NAVIGATOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B);
+/// Opens or closes the inspector.
+pub const TOGGLE_INSPECTOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::I);
+/// Opens Settings.
+pub const SETTINGS: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Comma);
+/// Minimizes the window: the desktop app on macOS only (UX-007).
+pub const MINIMIZE_WINDOW: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::M);
+/// Closes the window, which ends the app: the desktop app on macOS only (UX-007), while no
+/// tab claims the key first.
+pub const CLOSE_WINDOW: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::W);
+
+/// Closes the focused tab (UX-021); on the web, where the browser keeps `Mod+W`, `Alt+W`.
+pub const CLOSE_TAB: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::W);
+pub const CLOSE_TAB_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::W);
+/// The next and the previous tab of the focused pane: Ctrl, also on macOS, as the system's
+/// own tab bars have it; on the web `Alt+]` and `Alt+[`.
+pub const NEXT_TAB: Shortcut = Shortcut::new(Modifiers::CTRL, Key::Tab);
+pub const PREVIOUS_TAB: Shortcut = Shortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Tab);
+pub const NEXT_TAB_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::CloseBracket);
+pub const PREVIOUS_TAB_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::OpenBracket);
+/// Reopens the tab closed last (UX-308); no default on the web.
+pub const REOPEN_CLOSED_TAB: Shortcut =
+    Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+/// Back and forward in a tab (UX-023): `Alt+Left` and `Alt+Right` on Windows and Linux,
+/// `Cmd+[` and `Cmd+]` on macOS; no default on the web.
+pub const BACK: Shortcut = Shortcut::new(Modifiers::ALT, Key::ArrowLeft);
+pub const FORWARD: Shortcut = Shortcut::new(Modifiers::ALT, Key::ArrowRight);
+pub const BACK_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::OpenBracket);
+pub const FORWARD_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::CloseBracket);
+/// Focus the next and the previous pane, and move the focused tab to the next pane
+/// (UX-310), the same on the web.
+pub const FOCUS_NEXT_PANE: Shortcut =
+    Shortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::CloseBracket);
+pub const FOCUS_PREVIOUS_PANE: Shortcut =
+    Shortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::OpenBracket);
+pub const MOVE_TAB_TO_NEXT_PANE: Shortcut = Shortcut::new(
+    Modifiers::COMMAND
+        .plus(Modifiers::ALT)
+        .plus(Modifiers::SHIFT),
+    Key::CloseBracket,
+);
+/// Splits the focused pane to the right (UX-022), the same on the web.
+pub const SPLIT: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Backslash);
+
+/// The keys of the numbered tabs, `1` to `8` (section 10).
+const NUMBERS: [Key; crate::tokens::workspace::NUMBERED_TABS] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+];
+
+/// The modifiers of the tab shortcuts: `Mod` on desktop, `Alt` on the web, where the
+/// browser keeps `Mod` with these keys for its own tabs.
+const fn tab_modifiers(web: bool) -> Modifiers {
+    if web {
+        Modifiers::ALT
+    } else {
+        Modifiers::COMMAND
+    }
+}
+
+/// Goes to the tab `number`, from 1 to 8, of the focused pane.
+#[must_use]
+pub fn numbered_tab(number: usize, web: bool) -> Option<Shortcut> {
+    let key = number.checked_sub(1).and_then(|at| NUMBERS.get(at))?;
+    Some(Shortcut::new(tab_modifiers(web), *key))
+}
+
+/// Goes to the last tab of the focused pane.
+#[must_use]
+pub const fn last_tab(web: bool) -> Shortcut {
+    Shortcut::new(tab_modifiers(web), Key::Num9)
+}

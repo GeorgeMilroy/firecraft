@@ -3,7 +3,7 @@
 //! it, and where the platform has an [`Opener`] a button that opens it.
 //!
 //! Only two kinds of address reach [`address`]: the ones FireCraft holds as constants
-//! ([`web_page!`](crate::web_page)), and the enable link that the engine passes on in a remedy, which it
+//! ([`web_page!`](firecraft_ui_core::web_page)), and the enable link that the engine passes on in a remedy, which it
 //! has already checked against the one form CON-103 allows. Nothing typed or read from a file is
 //! ever opened.
 
@@ -18,13 +18,6 @@ use crate::fonts::Type;
 use crate::icons::Icon;
 use crate::tokens::color::Palette;
 use crate::tokens::contrast::Ink;
-use crate::web_page;
-
-/// The console page where service accounts and their keys are created (CON-100). Google's own
-/// pages give this address; whether a `project` parameter selects the project the user named is
-/// not settled (KC-184), so none is added and the console asks for the project itself.
-pub(crate) const SERVICE_ACCOUNTS_PAGE: &str =
-    web_page!("https://console.cloud.google.com/iam-admin/serviceaccounts");
 
 /// What opening an address needs: the platform's opener, where there is one, and the spawner
 /// that waits for it off the interface thread (ARC-040).

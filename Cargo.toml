@@ -8,6 +8,7 @@ members = [
   "crates/clients",
   "crates/store",
   "crates/engine",
+  "crates/ui-core",
   "crates/ui",
   "crates/platform-native",
   "crates/platform-web",
@@ -40,6 +41,7 @@ firecraft-auth = { path = "crates/auth" }
 firecraft-clients = { path = "crates/clients" }
 firecraft-store = { path = "crates/store" }
 firecraft-engine = { path = "crates/engine" }
+firecraft-ui-core = { path = "crates/ui-core" }
 firecraft-ui = { path = "crates/ui" }
 firecraft-platform-native = { path = "crates/platform-native" }
 firecraft-platform-web = { path = "crates/platform-web" }

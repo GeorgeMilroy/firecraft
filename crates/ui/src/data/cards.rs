@@ -12,6 +12,7 @@ use firecraft_i18n::tr;
 
 use super::glyphs::DataIcon;
 use super::layout::ColumnKey;
+use super::settings::DataFace as _;
 use super::table::{
     Column, TableAction, TableInput, TableState, card_cell, col_parts, copy_selection, is_selected,
     order, select_all, select_only,
@@ -19,7 +20,7 @@ use super::table::{
 use super::value::{self, ShowContext};
 use super::{CARD_LABEL, CELL_TEXT, SELECTED_EDGE_INK, STAND_IN_TEXT, TYPE_ICON};
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::fonts::Type;
 use crate::ident;
 use crate::tokens::color::Palette;

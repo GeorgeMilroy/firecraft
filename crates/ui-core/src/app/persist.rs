@@ -38,7 +38,7 @@ type Slot = Arc<Mutex<Option<Result<Persistence, ()>>>>;
 
 /// The request made at the first save, and the state read for Settings → Data.
 #[derive(Default)]
-pub(crate) struct Persist {
+pub struct Persist {
     port: Option<Arc<dyn PersistentStorage>>,
     /// The request was made in this page.
     asked: bool,
@@ -50,7 +50,7 @@ pub(crate) struct Persist {
 }
 
 impl Persist {
-    pub(crate) fn new(port: Option<Arc<dyn PersistentStorage>>) -> Self {
+    pub fn new(port: Option<Arc<dyn PersistentStorage>>) -> Self {
         Self {
             port,
             ..Self::default()
@@ -58,12 +58,12 @@ impl Persist {
     }
 
     /// Whether the host keeps data in a browser that can be asked.
-    pub(crate) fn offered(&self) -> bool {
+    pub fn offered(&self) -> bool {
         self.port.is_some()
     }
 
     /// Asks the browser once, the first time the user saves something in this page (SEC-077).
-    pub(crate) fn saved(&mut self, spawner: &Arc<dyn Spawner>) {
+    pub fn saved(&mut self, spawner: &Arc<dyn Spawner>) {
         let Some(port) = &self.port else {
             return;
         };
@@ -84,7 +84,7 @@ impl Persist {
     }
 
     /// The sentence that says what the browser answered to the request, once it has.
-    pub(crate) fn answer(&self) -> Option<String> {
+    pub fn answer(&self) -> Option<String> {
         let answer = *self.answered.lock().unwrap_or_else(PoisonError::into_inner);
         answer.map(|answer| match answer {
             Ok(Persistence::Granted) => {
@@ -102,7 +102,7 @@ impl Persist {
     }
 
     /// Reads the state again, for Settings → Data.
-    pub(crate) fn read_again(&mut self, spawner: &Arc<dyn Spawner>) {
+    pub fn read_again(&mut self, spawner: &Arc<dyn Spawner>) {
         let Some(port) = &self.port else {
             return;
         };
@@ -120,7 +120,7 @@ impl Persist {
 
     /// What Settings → Data says: the state, once read, and the warnings; empty where the host
     /// keeps no data in a browser.
-    pub(crate) fn sentences(&self) -> Vec<String> {
+    pub fn sentences(&self) -> Vec<String> {
         let Some(port) = &self.port else {
             return Vec::new();
         };

@@ -19,7 +19,7 @@ use crate::app::connections;
 use crate::app::layout::LayoutClass;
 use crate::app::screens::Screens;
 use crate::app::shell::Via;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::layout::{Split, splitter};
 use crate::components::menu::{MenuItem, context_menu};
 use crate::components::tabs::{TabMarks, marked_workspace_tab};

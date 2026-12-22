@@ -11,10 +11,10 @@ use egui::accesskit::Role;
 use egui::{Atom, Response, RichText, Stroke, Ui, Vec2, Visuals};
 
 use crate::a11y;
-use crate::appearance::Look;
+use crate::appearance::{Look, LookOf as _};
 use crate::components::feedback::paint_spinner;
 use crate::fonts::Type;
-use crate::icons::Icon;
+use crate::icons::{Icon, IconText as _};
 use crate::tokens::contrast::{GROUNDS, Ink, SURFACES};
 use crate::tokens::{self, color::Palette, color::Token, stroke};
 

@@ -1,0 +1,25 @@
+[package]
+name = "firecraft-ui-core"
+description = "FireCraft interface core: tokens, view models and texts, with no interface toolkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No interface toolkit, not even in tests: `cargo xtask layers` refuses one here (ARC-011).
+[dependencies]
+firecraft-engine.workspace = true
+firecraft-i18n.workspace = true
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+
+[dev-dependencies]
+firecraft-testkit = { workspace = true, features = ["property"] }
+# The tests of dates and of what is followed over frames run on the fake clock and spawner
+# (ARC-020).
+firecraft-ports = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true

@@ -16,11 +16,10 @@ use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{Context, Div, div};
 
-use super::{Inputs, Main, column, data, named, note, rule, text};
+use super::{Inputs, Main, any, column, data, named, note, rule, text};
 use crate::app::AppView;
-use crate::app::dialogs::labelled;
 use crate::app::home::guarded;
-use crate::app::parts::{banner, card, facts, line, loading, say, tone};
+use crate::app::parts::{banner, card, facts, labelled, line, loading, rows_of, say, tone};
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::components::tag::Tag;
@@ -223,6 +222,7 @@ impl AppView {
                         );
                     },
                 )),
+                self.class == LayoutClass::Compact,
                 theme,
             ));
         let Some(client) = flow.client() else {
@@ -365,8 +365,13 @@ impl AppView {
             &tr!("Or type the client ID and the client secret:"),
             theme,
         ))
-        .children(inputs.text(Field::ClientId))
-        .children(inputs.secret(Secret::ClientSecret))
+        .child(rows_of(
+            any(inputs
+                .text(Field::ClientId)
+                .into_iter()
+                .chain(inputs.secret(Secret::ClientSecret))),
+            theme,
+        ))
         .child(guarded(
             Button::new("use-typed", tr!("Use this ID and secret")).on_click(
                 cx.listener(|this, _, window, cx| this.supply(Secret::ClientSecret, window, cx)),
@@ -491,21 +496,17 @@ impl AppView {
                 }
                 .into_any_element()
             };
-            list = list
-                .when(at > 0, |el| {
-                    el.child(div().px(theme.space.l).child(line(theme)))
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(theme.space.xs)
-                        .px(theme.space.l)
-                        .py(theme.space.m)
-                        .child(choice)
-                        .child(note(&allows(service), theme)),
-                );
+            list = list.when(at > 0, |el| el.child(line(theme))).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.xs)
+                    .px(theme.space.l)
+                    .py(theme.space.m)
+                    .child(choice)
+                    .child(note(&allows(service), theme)),
+            );
         }
         body.child(list)
             .when(*flow.purpose() == Purpose::New, |el| {
@@ -622,7 +623,7 @@ fn review_step(body: Div, flow: &Flow, supplied: &Supplied, inputs: &Inputs, the
         ),
         theme,
     ))
-    .children(inputs.text(Field::ClientName))
+    .child(rows_of(any(inputs.text(Field::ClientName)), theme))
     .when(flow.is_saving(), |el| {
         el.child(loading("saving", &tr!("Saving the client"), theme))
     })
@@ -653,22 +654,18 @@ fn decision_step(body: Div, decision: &DecisionView, theme: &Theme) -> Div {
     };
     let mut list = card(theme);
     for (at, grant) in decision.services.iter().enumerate() {
-        list = list
-            .when(at > 0, |el| {
-                el.child(div().px(theme.space.l).child(line(theme)))
-            })
-            .child(
-                div()
-                    .id(("decided", at))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.m)
-                    .px(theme.space.l)
-                    .py(theme.space.m)
-                    .child(text(&service_name(grant.service), theme).flex_1().min_w_0())
-                    .child(granted_tag(grant.granted)),
-            );
+        list = list.when(at > 0, |el| el.child(line(theme))).child(
+            div()
+                .id(("decided", at))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(theme.space.m)
+                .px(theme.space.m)
+                .py(theme.space.s)
+                .child(text(&service_name(grant.service), theme).flex_1().min_w_0())
+                .child(granted_tag(grant.granted)),
+        );
     }
     body.child(text(&sentence, theme))
         .child(list)

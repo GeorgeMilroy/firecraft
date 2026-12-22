@@ -21,10 +21,11 @@ use gpui::{
 
 use super::scroll::{Axis, Extent, ScrollBar};
 use super::spinner::spinner;
+use super::value::Value;
 use super::{Look, Use, inner_ring, is_ringed};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, inert, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert, spoken};
 use crate::theme::Theme;
 
 /// How a cell is drawn.
@@ -32,10 +33,9 @@ use crate::theme::Theme;
 pub enum Manner {
     #[default]
     Plain,
-    /// Drawn to the right, with digits that line up.
-    Number,
-    /// Something that stands for no value, such as `null`.
-    Quiet,
+    /// A value in the color of its type. Numbers are drawn to the right, with digits that line
+    /// up.
+    Data(Value),
     /// The name of the row.
     Strong,
 }
@@ -72,6 +72,12 @@ impl Cell {
         self
     }
 
+    /// The text as it is drawn.
+    #[must_use]
+    pub fn shown(self) -> SharedString {
+        self.text
+    }
+
     /// The icon of the value's type.
     #[must_use]
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -103,6 +109,7 @@ pub struct Column {
     pinned: bool,
     order: Option<Order>,
     icon: Option<Icon>,
+    kind: SharedString,
 }
 
 impl Column {
@@ -115,6 +122,7 @@ impl Column {
             pinned: false,
             order: None,
             icon: None,
+            kind: SharedString::default(),
         }
     }
 
@@ -135,6 +143,13 @@ impl Column {
     #[must_use]
     pub fn is(&self, id: &str) -> bool {
         self.id == id
+    }
+
+    /// The type of the values, said beside the name.
+    #[must_use]
+    pub fn kind(mut self, kind: impl Into<SharedString>) -> Self {
+        self.kind = kind.into();
+        self
     }
 
     #[must_use]
@@ -180,7 +195,8 @@ pub struct Place {
 /// The sizes everything in the table is placed by, for one size of the element.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Frame {
-    /// The left edge of each column in the content, and the right edge of the last.
+    /// The left edge of each column in the content, and the right edge of the last. The numbers
+    /// of the rows are before the first.
     edges: Vec<f64>,
     /// How many columns stay at the left.
     pinned: usize,
@@ -197,6 +213,7 @@ impl Frame {
     fn new(
         columns: &[Column],
         rows: usize,
+        numbered: bool,
         offset: (f64, f64),
         size: Size<Pixels>,
         theme: &Theme,
@@ -208,8 +225,8 @@ impl Frame {
             f64::from(f32::from(size.width)),
             f64::from(f32::from(size.height)),
         );
-        let mut edges = vec![0.0];
-        let mut edge = 0.0;
+        let mut edge = if numbered { gutter(rows, theme) } else { 0.0 };
+        let mut edges = vec![edge];
         for column in columns {
             edge += f64::from(column.width);
             edges.push(edge);
@@ -230,7 +247,11 @@ impl Frame {
         } else {
             pinned
         };
-        let held = if pinned == 0 { 0.0 } else { held };
+        let held = if pinned == 0 {
+            edges.first().copied().unwrap_or(0.0)
+        } else {
+            held
+        };
         let mut frame = Self {
             edges,
             pinned,
@@ -264,6 +285,11 @@ impl Frame {
 
     fn column_width(&self, column: usize) -> f64 {
         self.edge(column.saturating_add(1)) - self.edge(column)
+    }
+
+    /// The width of the numbers of the rows.
+    fn gutter(&self) -> f64 {
+        self.edge(0)
     }
 
     /// The columns that scroll and are in view.
@@ -325,6 +351,16 @@ impl Frame {
 
 /// The most of the width that pinned columns take.
 const MOST_PINNED: f64 = 0.6;
+/// The width of a digit in the monospace face, as a share of its size.
+const DIGIT: f32 = 0.62;
+
+/// The width that the numbers of `rows` rows take.
+fn gutter(rows: usize, theme: &Theme) -> f64 {
+    let digits = rows.max(1).to_string().chars().map(|_| DIGIT).sum::<f32>();
+    let size = f32::from(Type::MonoSmall.size(theme));
+    f64::from(digits * size + 2.0 * f32::from(theme.space.s))
+}
+
 /// How far the arrow keys change the width of a column.
 const WIDTH_STEP: f32 = 1.25;
 
@@ -370,6 +406,7 @@ pub struct Table {
     rows: Rc<dyn Rows>,
     usable: Use,
     look: Look,
+    numbered: bool,
     /// Across and down.
     offset: (f64, f64),
     active: Place,
@@ -406,6 +443,7 @@ impl Table {
             rows,
             usable: Use::default(),
             look: Look::default(),
+            numbered: false,
             offset: (0.0, 0.0),
             active: Place {
                 row: Some(0),
@@ -440,6 +478,13 @@ impl Table {
     #[must_use]
     pub fn look(mut self, look: Look) -> Self {
         self.look = look;
+        self
+    }
+
+    /// Draws the number of each row before it.
+    #[must_use]
+    pub fn numbered(mut self) -> Self {
+        self.numbered = true;
         self
     }
 
@@ -745,7 +790,13 @@ impl Table {
         let x = f64::from(f32::from(at.x) - f32::from(self.bounds.left()));
         let y = f64::from(f32::from(at.y) - f32::from(self.bounds.top()));
         let row = self.frame.row_at(y, self.rows.count())?;
-        Some((row, self.frame.column_at(x)?))
+        // The number of a row stands for the row: the active column stays.
+        let column = if (0.0..self.frame.gutter()).contains(&x) {
+            self.active.column
+        } else {
+            self.frame.column_at(x)?
+        };
+        Some((row, column))
     }
 
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -849,7 +900,9 @@ impl Draw<'_> {
             .flex()
             .items_center()
             .gap(self.theme.space.s)
-            .px(self.theme.space.m)
+            .px(self.theme.space.s)
+            .border_r(self.theme.hairline)
+            .border_color(self.theme.colors.border)
     }
 
     /// Marks the cell the keys act on.
@@ -896,6 +949,9 @@ impl Draw<'_> {
                     ..States::default()
                 },
             )
+            .when(!column.kind.is_empty(), |el| {
+                el.described(column.kind.clone())
+            })
             .aria_column_index(at)
             .cursor_pointer()
             .hover(move |style| style.bg(c.hover))
@@ -934,6 +990,15 @@ impl Draw<'_> {
                     .map(|icon| icon.draw(theme.icon_xs, c.text_muted)),
             )
             .child(div().min_w_0().truncate().child(inert(&column.label)))
+            .when(!column.kind.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .typeset(Type::Label, theme)
+                        .text_color(c.text_muted)
+                        .child(inert(&capitals(&column.kind))),
+                )
+            })
             .children(sorted.map(|(icon, _)| icon.draw(theme.icon_xs, c.accent)))
             .child(self.grip(column));
         Some(self.mark(cell, self.is_active(None, at)).into_any_element())
@@ -967,8 +1032,8 @@ impl Draw<'_> {
             .child(
                 div()
                     .w(if dragged { theme.mark } else { theme.hairline })
-                    .h(theme.icon_s)
-                    .bg(if dragged { c.accent } else { c.border })
+                    .h_full()
+                    .when(dragged, |el| el.bg(c.accent))
                     .group_hover("grip", move |style| style.bg(c.accent)),
             )
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -1022,8 +1087,8 @@ impl Draw<'_> {
         let column = self.table.columns.get(at)?;
         let cell = self.table.rows.cell(row, &column.id);
         let (step, ink) = match cell.manner {
-            Manner::Plain | Manner::Number => (Type::Mono, c.text),
-            Manner::Quiet => (Type::Mono, c.text_muted),
+            Manner::Plain => (Type::MonoSmall, c.text),
+            Manner::Data(value) => (Type::MonoSmall, value.ink(&c)),
             Manner::Strong => (Type::Button, c.text),
         };
         let name = cell.spoken.clone().unwrap_or_else(|| spoken(&cell.text));
@@ -1035,7 +1100,11 @@ impl Draw<'_> {
             .aria_column_index(at)
             .typeset(step, theme)
             .text_color(ink)
-            .when(cell.manner == Manner::Number, Styled::justify_end)
+            .when(
+                cell.manner == Manner::Data(Value::Number),
+                Styled::justify_end,
+            )
+            .when(cell.manner == Manner::Data(Value::Null), Styled::italic)
             .children(cell.icon.map(|icon| icon.draw(theme.icon_xs, c.text_muted)))
             .child(div().min_w_0().truncate().child(inert(&cell.text)));
         Some(
@@ -1075,6 +1144,25 @@ impl Draw<'_> {
                 } else {
                     el.hover(move |style| style.bg(c.hover))
                 }
+            })
+            .when(self.table.numbered, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(near(self.frame.gutter()))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .px(theme.space.s)
+                        .border_r(theme.hairline)
+                        .border_color(c.border)
+                        .typeset(Type::MonoSmall, theme)
+                        .text_color(c.text_muted)
+                        .child(row.saturating_add(1).to_string()),
+                )
             })
             .children(self.columns(|at| self.cell(row, at)))
             // A selected row is told by its stripe as well as by its color (UX-080).
@@ -1192,6 +1280,7 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
         Frame::new(
             &table.columns,
             table.rows.count(),
+            table.numbered,
             table.offset,
             size,
             &theme,
@@ -1313,6 +1402,7 @@ mod tests {
         Frame::new(
             &columns,
             1_000_000_000,
+            false,
             offset,
             size(px(width), px(380.0)),
             &theme,
@@ -1322,19 +1412,19 @@ mod tests {
     #[test]
     fn only_what_is_in_view_is_counted() {
         let top = frame((0.0, 0.0), 524.0);
-        // 380 less the header of 36 and the bar of 24 is ten rows of 32.
-        assert_eq!(top.rows(1_000_000_000), 0..10);
+        // 380 less the header of 32 and the bar of 24 is eleven rows of 28 and a part of one.
+        assert_eq!(top.rows(1_000_000_000), 0..12);
         assert_eq!(top.columns(), 1..5);
         let half = frame((50.0, 16.0), 524.0);
-        assert_eq!(half.rows(1_000_000_000), 0..11);
+        assert_eq!(half.rows(1_000_000_000), 0..13);
         assert_eq!(half.columns(), 1..6);
         let end = frame((f64::MAX, f64::MAX), 524.0);
-        assert_eq!(end.rows(1_000_000_000), 999_999_990..1_000_000_000);
+        assert_eq!(end.rows(1_000_000_000), 999_999_988..1_000_000_000);
         assert_eq!(end.columns(), 46..50);
         assert_eq!(end.column_at(50.0), Some(0));
         assert_eq!(end.column_at(499.0), Some(49));
         assert_eq!(end.column_at(505.0), None);
-        assert_eq!(end.row_at(36.0, 1_000_000_000), Some(999_999_990));
+        assert_eq!(end.row_at(32.0, 1_000_000_000), Some(999_999_988));
         assert_eq!(end.row_at(30.0, 1_000_000_000), None);
     }
 

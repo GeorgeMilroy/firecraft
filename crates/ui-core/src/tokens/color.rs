@@ -271,6 +271,42 @@ pub const LIGHT: Palette = Palette {
     ],
 };
 
+/// The colors of data values by their type, which only data views draw and always beside the
+/// type's name or icon (spec 006, "Color tokens"). Each reaches 4.5:1 as text on the grounds a
+/// data view has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataInks {
+    pub string: Color,
+    pub number: Color,
+    pub boolean: Color,
+    pub time: Color,
+    pub reference: Color,
+}
+
+impl DataInks {
+    /// The colors of a theme.
+    #[must_use]
+    pub const fn of(dark: bool) -> Self {
+        if dark {
+            Self {
+                string: hex(0x9A_D6_A4),
+                number: hex(0x8C_C8_FF),
+                boolean: hex(0xE4_AE_F2),
+                time: hex(0xF2_BC_88),
+                reference: hex(0x7C_DC_D2),
+            }
+        } else {
+            Self {
+                string: hex(0x1B_68_3C),
+                number: hex(0x15_55_A6),
+                boolean: hex(0x7A_2F_A0),
+                time: hex(0x84_41_00),
+                reference: hex(0x00_62_5C),
+            }
+        }
+    }
+}
+
 /// A color token by name, including the colors derived from the named ones. The contrast
 /// table refers to colors this way, so that the test and the documentation read the same
 /// names.

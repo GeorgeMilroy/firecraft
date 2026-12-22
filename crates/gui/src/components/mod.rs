@@ -2,7 +2,7 @@
 //!
 //! Small controls ([`button`], [`toggle`], [`choice`], [`tag`]) are built where they are drawn
 //! and keep nothing but their focus. Those with a state of their own ([`field`], [`select`],
-//! [`menu`], [`dialog`], [`toast`], [`table`]) are entities that a view creates once and that
+//! [`menu`], [`dialog`], [`toast`], [`table`], [`details`], [`palette`]) are entities that a view creates once and that
 //! emit events.
 //!
 //! Every control has an id that is unique among its siblings, a name for assistive technology,
@@ -11,9 +11,12 @@
 
 pub mod button;
 pub mod choice;
+pub mod details;
 pub mod dialog;
 pub mod field;
+pub mod form;
 pub mod menu;
+pub mod palette;
 pub(crate) mod popup;
 mod reveal;
 pub mod scroll;
@@ -23,7 +26,10 @@ pub mod table;
 pub mod tag;
 pub mod toast;
 pub mod toggle;
+pub mod toolbar;
 pub mod tooltip;
+pub mod tree;
+pub mod value;
 
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, div};

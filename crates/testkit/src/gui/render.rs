@@ -296,6 +296,16 @@ fn coverage(distance: f32) -> f32 {
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
+/// What `at` gives between the four places around `u`, `v`, each by its share.
+fn between(u: f32, v: f32, at: impl Fn(f32, f32) -> f32) -> f32 {
+    let (left, top) = (u.floor(), v.floor());
+    let (right, low) = (u - left, v - top);
+    at(left, top) * (1.0 - right) * (1.0 - low)
+        + at(left + 1.0, top) * right * (1.0 - low)
+        + at(left, top + 1.0) * (1.0 - right) * low
+        + at(left + 1.0, top + 1.0) * right * low
+}
+
 /// `e` to the power `x`, for `x` up to 0, from multiplications alone, so that it is the same
 /// everywhere: (1 + x / 2^10) ^ 2^10.
 fn exp(x: f32) -> f32 {
@@ -491,7 +501,9 @@ impl Canvas {
         }
     }
 
-    /// Glyphs lie on whole pixels at their own size, so each pixel takes one sample.
+    /// A glyph, or a vector picture in one color, sampled between the four nearest places. A glyph
+    /// lies on whole pixels at its own size, where that is one sample; a vector picture is kept
+    /// at twice the size it is drawn at.
     fn glyph(
         &mut self,
         bounds: Bounds<ScaledPixels>,
@@ -504,15 +516,25 @@ impl Canvas {
         let frame = Frame::new(bounds);
         let ink = color.to_rgb();
         let color = premultiplied(color);
+        let height = bytes.len().checked_div(width).unwrap_or(0);
+        let across = width as f32 / (frame.right - frame.left).max(1.0);
+        let down = height as f32 / (frame.bottom - frame.top).max(1.0);
+        let texel = |column: f32, row: f32| -> f32 {
+            let column = (column.max(0.0) as usize).min(width.saturating_sub(1));
+            let row = (row.max(0.0) as usize).min(height.saturating_sub(1));
+            let at = row.saturating_mul(width).saturating_add(column);
+            f32::from(bytes.get(at).copied().unwrap_or(0))
+        };
         self.each(frame, 0.0, clip, |x, y| {
-            let column = (x - frame.left).max(0.0) as usize;
-            let row = (y - frame.top).max(0.0) as usize;
-            let index = row.saturating_mul(width).saturating_add(column);
-            let sample = bytes.get(index).copied().unwrap_or(0);
-            if sample == 0 || column >= width {
+            let sample = between(
+                (x - frame.left) * across - 0.5,
+                (y - frame.top) * down - 0.5,
+                texel,
+            );
+            if sample <= 0.0 {
                 return [0.0; 4];
             }
-            scaled(color, corrected(f32::from(sample) / 255.0, &ink, ratios))
+            scaled(color, corrected(sample / 255.0, &ink, ratios))
         });
     }
 
@@ -586,8 +608,26 @@ impl Canvas {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, below, blurred, coverage, exp};
-    use gpui::{Bounds, Corners, ScaledPixels, point, size};
+    use super::{Canvas, Frame, below, blurred, coverage, exp};
+    use gpui::{Bounds, Corners, DevicePixels, ScaledPixels, point, size};
+
+    /// A mark kept at twice its size is drawn whole, not its first quarter.
+    #[test]
+    fn a_mark_kept_larger_than_it_is_drawn_is_scaled_down() {
+        let mut canvas = Canvas::new(size(DevicePixels(2), DevicePixels(2)));
+        let place = Bounds {
+            origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
+            size: size(ScaledPixels(2.0), ScaledPixels(2.0)),
+        };
+        // Four by four, inked in its last quarter alone.
+        let mut kept = [0_u8; 16];
+        for at in [10, 11, 14, 15] {
+            kept[at] = 255;
+        }
+        canvas.glyph(place, place, gpui::black(), 4, &kept, [0.0; 4]);
+        let inked: Vec<bool> = canvas.pixels.iter().map(|pixel| pixel[3] > 0.5).collect();
+        assert_eq!(inked, [false, false, false, true]);
+    }
 
     #[test]
     fn the_curves_are_close_to_the_real_ones() {

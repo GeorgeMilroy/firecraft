@@ -9,6 +9,7 @@
 pub mod color;
 pub mod contrast;
 pub mod data;
+pub mod workbench;
 
 use core::time::Duration;
 
@@ -192,25 +193,25 @@ pub mod part {
     /// The tallest a list that opens over the view grows before it scrolls.
     pub const LIST_HEIGHT: f32 = 320.0;
     /// The narrowest and the widest a tab is drawn.
-    pub const TAB: [f32; 2] = [96.0, 220.0];
+    pub const TAB: [f32; 2] = [96.0, 208.0];
     /// The width of the grip at a table column's edge.
     pub const GRIP: f32 = 8.0;
     /// The thickness of a scroll bar's thumb, and the shortest it gets. The bar itself is as
     /// wide as a pointer target (UX-126).
     pub const SCROLL_THUMB: [f32; 2] = [6.0, 28.0];
     /// The switch's track.
-    pub const SWITCH: [f32; 2] = [36.0, 20.0];
+    pub const SWITCH: [f32; 2] = [32.0, 18.0];
     /// The box of a checkbox or a radio button.
-    pub const MARK: f32 = 18.0;
+    pub const MARK: f32 = 16.0;
     /// The dot in a radio button, and the dot of a tag.
     pub const DOT: [f32; 2] = [8.0, 6.0];
     /// The height of a tag.
-    pub const TAG: f32 = 24.0;
+    pub const TAG: f32 = 20.0;
     /// The tile that carries a project's mark, and the brand mark in the top bar.
-    pub const TILE: f32 = 40.0;
-    pub const BRAND: f32 = 32.0;
-    /// The widest the workspace's lists grow, such as Home's.
-    pub const LIST_COLUMN: f32 = 960.0;
+    pub const TILE: f32 = 28.0;
+    pub const BRAND: f32 = 20.0;
+    /// The widest a page of grouped settings and facts grows, such as a connection's overview.
+    pub const LIST_COLUMN: f32 = 760.0;
     /// The share of black in a quiet control being pressed, whose ink may be the danger color.
     pub const QUIET_PRESS_MIX: f32 = 0.06;
     /// The opacity of the wash behind selected text.

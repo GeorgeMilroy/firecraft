@@ -1,10 +1,11 @@
 //! Pictures of every screen of the application, at every width class and in both themes.
 
 use firecraft_engine::connections::view::Tag;
+use firecraft_gui::app::AppView;
 use firecraft_gui::theme::{Mode, Pointer};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::PlatformKind;
-use firecraft_testkit::gui::Setup;
+use firecraft_testkit::gui::{Setup, Stage};
 
 use crate::rig::network::Answer;
 use crate::rig::{OTHER_PROJECT, PROJECT, Rig, Saved};
@@ -18,16 +19,42 @@ const SIZES: [(f32, f32); 4] = [
 ];
 const MODES: [(Mode, &str); 2] = [(Mode::Dark, "dark"), (Mode::Light, "light")];
 
-/// Runs `each` for every window and theme, with the ending of the picture's name.
-pub fn everywhere(mut each: impl FnMut(Setup, &str)) {
-    for (mode, theme) in MODES {
-        for (width, height) in SIZES {
-            each(
-                Setup::new(width, height).mode(mode),
-                &format!("{theme}-{width}"),
-            );
+/// Every window in both themes.
+pub fn everywhere() -> Vec<Setup> {
+    MODES
+        .iter()
+        .flat_map(|(mode, _)| SIZES.map(|(width, height)| Setup::new(width, height).mode(*mode)))
+        .collect()
+}
+
+/// The two windows that stand for all where a screen differs from another in its content alone:
+/// the narrowest in the dark theme and a common one in the light theme.
+pub fn is_brief(setup: Setup) -> bool {
+    [(Mode::Dark, SIZES[0].0), (Mode::Light, SIZES[2].0)].contains(&(setup.mode, setup.width))
+}
+
+/// The ending of a picture's name.
+pub fn ending(setup: Setup) -> String {
+    let theme = MODES
+        .iter()
+        .find(|(mode, _)| *mode == setup.mode)
+        .map_or("", |(_, name)| name);
+    format!("{theme}-{}", setup.width)
+}
+
+/// Takes a picture of what `stage` shows in every window, or in the two of [`is_brief`].
+fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
+    for setup in everywhere() {
+        if !brief || is_brief(setup) {
+            rig.adapt(stage, setup);
+            stage.matches(&format!("{name}-{}", ending(setup)));
         }
     }
+}
+
+/// The window the pictures are led up to in.
+fn first() -> Setup {
+    Setup::new(1_280.0, 800.0)
 }
 
 /// A device with a few projects of every kind.
@@ -50,125 +77,118 @@ pub fn furnished() -> Rig {
 #[test]
 fn home() {
     let rig = furnished();
-    everywhere(|setup, at| {
-        rig.mount(setup).matches(&format!("home-{at}"));
-    });
+    pictures(&rig, &mut rig.mount(first()), "home", false);
 }
 
 #[test]
 fn home_with_nothing_saved() {
-    everywhere(|setup, at| {
-        Rig::open()
-            .mount(setup)
-            .matches(&format!("home-empty-{at}"));
-    });
+    let rig = Rig::open();
+    pictures(&rig, &mut rig.mount(first()), "home-empty", false);
 }
 
 #[test]
 fn home_with_the_projects_of_an_account() {
     let rig = Rig::open();
     rig.sign_in();
-    everywhere(|setup, at| {
-        let mut stage = rig.mount(setup);
-        let row = stage.tree().starting("Button", "someone@example.com");
-        stage.click(&row);
-        rig.settle(&mut stage);
-        stage.matches(&format!("home-projects-{at}"));
-    });
+    let mut stage = rig.mount(first());
+    let row = stage.tree().starting("Button", "someone@example.com");
+    stage.click(&row);
+    rig.settle(&mut stage);
+    pictures(&rig, &mut stage, "home-projects", false);
 }
 
 #[test]
 fn overview() {
     let rig = furnished();
-    everywhere(|setup, at| {
-        let mut stage = rig.mount(setup);
-        rig.open_project(&mut stage, "Shop, live");
-        rig.click(&mut stage, "Button", "Test again");
-        stage.matches(&format!("overview-{at}"));
-    });
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, live");
+    rig.click(&mut stage, "Button", "Test again");
+    pictures(&rig, &mut stage, "overview", false);
 }
 
 #[test]
-fn switcher() {
+fn what_opens_over_a_screen() {
     let rig = furnished();
-    everywhere(|setup, at| {
-        let mut stage = rig.mount(setup);
-        rig.open_project(&mut stage, "Shop, staging");
-        let button = stage.tree().starting("Button", "Shop, staging · ");
-        stage.click(&button);
-        stage.matches(&format!("switcher-{at}"));
-    });
-}
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, staging");
+    let button = stage.tree().starting("Button", "Shop, staging · ");
+    stage.click(&button);
+    pictures(&rig, &mut stage, "switcher", true);
 
-#[test]
-fn menus() {
-    let rig = furnished();
-    everywhere(|setup, at| {
+    // A menu opens where its button is, so each window opens it itself.
+    for setup in everywhere().into_iter().filter(|setup| is_brief(*setup)) {
         let mut stage = rig.mount(setup);
         rig.click(&mut stage, "Button", "Actions for Shop, live");
-        stage.matches(&format!("home-menu-{at}"));
-    });
+        stage.matches(&format!("home-menu-{}", ending(setup)));
+    }
 }
 
 #[test]
 fn dialogs() {
     let rig = furnished();
-    everywhere(|setup, at| {
-        for (offer, name) in [
-            ("Settings", "dialog-settings"),
-            ("Move to group…", "dialog-group"),
-            ("Remove key and its connections", "dialog-credential"),
-            ("Remove", "dialog-remove"),
-        ] {
-            let mut stage = rig.mount(setup);
-            rig.click(&mut stage, "Button", "Actions for Shop, live");
-            rig.click(&mut stage, "MenuItem", offer);
-            stage.matches(&format!("{name}-{at}"));
-        }
-    });
+    for (offer, name, brief) in [
+        ("Settings", "dialog-settings", false),
+        ("Move to group…", "dialog-group", true),
+        ("Remove key and its connections", "dialog-credential", true),
+        ("Remove", "dialog-remove", true),
+    ] {
+        let mut stage = rig.mount(first());
+        rig.click(&mut stage, "Button", "Actions for Shop, live");
+        rig.click(&mut stage, "MenuItem", offer);
+        pictures(&rig, &mut stage, name, brief);
+    }
 }
 
+/// The sidebar as a page and as a drawer, and more tabs than a narrow window has room for. In a
+/// wide window the pictures of the overview show the sidebar.
 #[test]
-fn navigator_and_tabs() {
+fn sidebar_and_tabs() {
     let rig = furnished();
-    everywhere(|setup, at| {
-        let mut stage = rig.mount(setup);
-        for name in [
-            "Shop, live",
-            "Shop, staging",
-            "Analytics",
-            "On this machine",
-        ] {
-            rig.click(&mut stage, "Button", "Home");
-            rig.open_project(&mut stage, name);
+    let mut stage = rig.mount(first());
+    for name in [
+        "Shop, live",
+        "Shop, staging",
+        "Analytics",
+        "On this machine",
+    ] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    for setup in everywhere() {
+        rig.adapt(&mut stage, setup);
+        let shut = stage.tree().find("Navigation", "Navigator").is_none();
+        if shut {
+            stage.press("secondary-b");
         }
-        stage.press("secondary-b");
-        stage.matches(&format!("navigator-{at}"));
-    });
+        if shut || is_brief(setup) {
+            stage.matches(&format!("sidebar-{}", ending(setup)));
+        }
+        if shut {
+            stage.press("secondary-b");
+        }
+    }
 }
 
 #[test]
 fn what_went_wrong() {
-    everywhere(|setup, at| {
-        let rig = furnished();
-        rig.network.answer(Answer::Unreachable);
-        let mut stage = rig.mount(setup);
-        rig.open_project(&mut stage, "Shop, live");
-        rig.click(&mut stage, "Button", "Test again");
-        stage.matches(&format!("overview-offline-{at}"));
+    let rig = furnished();
+    rig.network.answer(Answer::Unreachable);
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, live");
+    rig.click(&mut stage, "Button", "Test again");
+    pictures(&rig, &mut stage, "overview-offline", true);
 
-        rig.network.answer(Answer::RefuseTokens);
-        rig.click(&mut stage, "Button", "Test again");
-        stage.matches(&format!("overview-refused-{at}"));
+    rig.network.answer(Answer::RefuseTokens);
+    rig.click(&mut stage, "Button", "Test again");
+    pictures(&rig, &mut stage, "overview-refused", true);
 
-        let saved = Saved::new();
-        let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
-        *saved.open_fails.lock().unwrap() = Some(Error::new(
-            Category::Internal,
-            error_code!("store.unreadable"),
-        ));
-        rig.mount(setup).matches(&format!("store-failed-{at}"));
-    });
+    let saved = Saved::new();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    *saved.open_fails.lock().unwrap() = Some(Error::new(
+        Category::Internal,
+        error_code!("store.unreadable"),
+    ));
+    pictures(&rig, &mut rig.mount(first()), "store-failed", true);
 }
 
 #[test]

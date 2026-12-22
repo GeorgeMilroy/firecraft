@@ -58,12 +58,14 @@ pub enum Type {
     Button,
     Small,
     Caption,
+    /// The label over a section, which the caller writes in capitals ([`capitals`]).
+    Label,
     Mono,
     MonoSmall,
 }
 
 impl Type {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Display,
         Self::Title,
         Self::Heading,
@@ -71,6 +73,7 @@ impl Type {
         Self::Button,
         Self::Small,
         Self::Caption,
+        Self::Label,
         Self::Mono,
         Self::MonoSmall,
     ];
@@ -86,6 +89,7 @@ impl Type {
             Self::Button => text.button,
             Self::Small => text.small,
             Self::Caption => text.caption,
+            Self::Label => text.label,
             Self::Mono => text.mono,
             Self::MonoSmall => text.mono_small,
         }
@@ -96,7 +100,12 @@ impl Type {
         match self {
             Self::Display | Self::Title => TITLES,
             Self::Mono | Self::MonoSmall => MONO,
-            Self::Heading | Self::Body | Self::Button | Self::Small | Self::Caption => SANS,
+            Self::Heading
+            | Self::Body
+            | Self::Button
+            | Self::Small
+            | Self::Caption
+            | Self::Label => SANS,
         }
     }
 
@@ -104,7 +113,7 @@ impl Type {
     pub const fn weight(self) -> FontWeight {
         match self {
             Self::Display | Self::Title | Self::Heading => FontWeight::BOLD,
-            Self::Button => FontWeight::SEMIBOLD,
+            Self::Button | Self::Label => FontWeight::SEMIBOLD,
             Self::Body | Self::Small | Self::Caption | Self::Mono | Self::MonoSmall => {
                 FontWeight::NORMAL
             }
@@ -125,6 +134,12 @@ pub trait Typeset: Styled + Sized {
 }
 
 impl<T: Styled> Typeset for T {}
+
+/// `text` as the label over a section is drawn. Assistive technology is given `text` itself.
+#[must_use]
+pub fn capitals(text: &str) -> String {
+    text.to_uppercase()
+}
 
 /// The most characters of one text that are laid out: a longer one is cut with an ellipsis, so
 /// that a hostile value cannot hold up a frame (UX-107). What it stands for stays whole.

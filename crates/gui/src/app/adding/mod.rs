@@ -36,19 +36,18 @@ use gpui::{
 };
 
 use super::AppView;
-use super::dialogs::{Fields, Kind, labelled};
+use super::dialogs::{Fields, Kind, environments};
 use super::home::guarded;
 use super::parts::{
-    banner, card, environment_tag, facts, heading, id_of, line, loading, say, tile, words,
+    banner, card, environment_tag, facts, heading, id_of, labelled, line, loading, rows_of, say,
+    titled, words,
 };
 use super::rows::{self, Rows};
 use crate::clipboard;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
-use crate::components::choice::{Choice, Item};
 use crate::components::dialog::Dialog;
 use crate::components::field::{Event, TextField};
-use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
 use crate::icons::{Draw as _, Icon};
 use crate::text::Type;
@@ -137,7 +136,7 @@ fn use_method(method: Method) -> String {
     }
 }
 
-const fn method_icon(method: Method) -> Icon {
+pub(super) const fn method_icon(method: Method) -> Icon {
     match method {
         Method::ServiceAccountKey => Icon::FileText,
         Method::PastedToken => Icon::Copy,
@@ -312,7 +311,14 @@ impl AppView {
                     let shown = cx.new(|cx| {
                         let field = TextField::new(label, window, cx)
                             .text(adding.text(of))
-                            .hint(hint);
+                            .hint(hint)
+                            .beside();
+                        // The checkbox beside an emulator's address names it.
+                        let field = if matches!(of, Field::Address(_)) {
+                            field.label_hidden()
+                        } else {
+                            field
+                        };
                         match of {
                             Field::Name | Field::Label | Field::ClientName => field,
                             _ => field.mono(),
@@ -379,6 +385,7 @@ impl AppView {
                 .masked(None)
                 .limit(KEY_FILE_LIMIT)
                 .hint(hint)
+                .beside()
         });
         let events =
             cx.subscribe_in(
@@ -678,11 +685,11 @@ impl AppView {
             Page::Key => self.key_step(body, adding, inputs, theme, cx),
             Page::KeyDetails => self.key_details(body, adding, inputs, theme, cx),
             Page::Token => body
-                .children(inputs.secret(Secret::Token))
-                .child(rule(theme))
-                .children(inputs.text(Field::Project))
-                .children(inputs.text(Field::Label))
-                .map(|el| self.common_settings(el, adding, inputs, theme, cx))
+                .child(rows_of(any(inputs.secret(Secret::Token)), theme))
+                .map(|el| {
+                    let first = [Field::Project, Field::Label];
+                    self.common_settings(el, &first, adding, inputs, theme, cx)
+                })
                 .child(note(&said::read_only_by_engine(), theme)),
             Page::Project(from) => body
                 .child(text(
@@ -693,8 +700,7 @@ impl AppView {
                     ),
                     theme,
                 ))
-                .children(inputs.text(Field::Project))
-                .map(|el| self.common_settings(el, adding, inputs, theme, cx)),
+                .map(|el| self.common_settings(el, &[Field::Project], adding, inputs, theme, cx)),
             Page::Credential(view) => self.credential_step(body, view, adding, inputs, theme, cx),
             Page::Testing => body
                 .child(loading(
@@ -742,8 +748,13 @@ impl AppView {
             let content = |el: gpui::Stateful<Div>| {
                 el.items_start()
                     .gap(theme.space.m)
-                    .p(theme.space.m)
-                    .child(tile(method_icon(method), Tone::Neutral, theme))
+                    .p(theme.space.s)
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(theme.space.xxs)
+                            .child(method_icon(method).draw(theme.icon_m, c.text_secondary)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -781,9 +792,7 @@ impl AppView {
                 content(div().id(id_of("method", &label)).w_full().flex())
             };
             list = list
-                .when(at > 0, |el| {
-                    el.child(div().px(theme.space.l).child(line(theme)))
-                })
+                .when(at > 0, |el| el.child(line(theme)))
                 .child(div().w_full().p(theme.space.xs).child(row));
         }
         body.children(self.suggested(adding, blocked.as_deref(), theme, cx))
@@ -1022,7 +1031,7 @@ impl AppView {
                 .flex_col()
                 .items_start()
                 .gap(theme.space.s)
-                .child(field)
+                .child(rows_of([field.into_any_element()], theme))
                 .child(guarded(
                     Button::new(id_of("use-pasted", &label), label).on_click(
                         cx.listener(move |this, _, window, cx| this.supply(secret, window, cx)),
@@ -1071,9 +1080,7 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.adds(|adding, _| adding.forget_key(), cx)),
         )
-        .child(rule(theme))
-        .children(inputs.text(Field::Project))
-        .map(|el| self.common_settings(el, adding, inputs, theme, cx))
+        .map(|el| self.common_settings(el, &[Field::Project], adding, inputs, theme, cx))
         .when(self.front.platform == PlatformKind::Web, |el| {
             el.child(
                 Toggle::checkbox("save", tr!("Save on this device"), false).disabled(tr!(
@@ -1084,39 +1091,44 @@ impl AppView {
         })
     }
 
-    /// The name, the environment and whether it is read-only.
+    /// The fields of `first`, the name, the environment and whether it is read-only.
     fn common_settings(
         &self,
         body: Div,
+        first: &[Field],
         adding: &Adding,
         inputs: &Inputs,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tags = said::TAGS
-            .iter()
-            .enumerate()
-            .map(|(at, tag)| {
-                let environment = said::environment(*tag);
-                Item::new(at.to_string(), environment.name()).icon(environment.icon())
-            })
-            .collect();
         let chosen = Some(adding.form.tag).filter(|at| *at < said::TAGS.len());
-        body.children(inputs.text(Field::Name))
-            .child(labelled(
-                &tr!("Environment"),
-                Choice::radios("environment-choice", tr!("Environment"), tags, chosen).on_choose(
-                    cx.processor(|this: &mut Self, at: usize, window, cx| {
-                        this.on_adding(|adding, _| adding.form.tag = at, window, cx);
-                    }),
-                ),
-                theme,
-            ))
+        let environment = labelled(
+            &tr!("Environment"),
+            environments(
+                said::TAGS.iter().map(|tag| said::environment(*tag)),
+                chosen,
+                self.class,
+            )
+            .on_choose(cx.processor(|this: &mut Self, at: usize, window, cx| {
+                this.on_adding(|adding, _| adding.form.tag = at, window, cx);
+            })),
+            self.class == LayoutClass::Compact,
+            theme,
+        );
+        let rows = first
+            .iter()
+            .chain(&[Field::Name])
+            .filter_map(|field| inputs.text(*field))
+            .map(IntoElement::into_any_element)
+            .chain([
+                environment.into_any_element(),
+                self.read_only(adding.form.read_only, cx).into_any_element(),
+            ]);
+        body.child(titled(&tr!("Connection"), rows_of(rows, theme), theme))
             .child(note(
                 &tr!("Local is the tag of emulator connections, so it is not offered here."),
                 theme,
             ))
-            .child(self.read_only(adding.form.read_only, cx))
     }
 
     fn read_only(&self, on: bool, cx: &mut Context<Self>) -> Toggle {
@@ -1148,7 +1160,7 @@ impl AppView {
                     ),
                     theme,
                 ))
-                .children(inputs.secret(Secret::Token));
+                .child(rows_of(any(inputs.secret(Secret::Token)), theme));
         }
         body.child(text(
             &tr!(
@@ -1304,7 +1316,7 @@ impl AppView {
                         Vec::new(),
                         theme,
                     ))
-                    .children(inputs.text(Field::Project))
+                    .child(rows_of(any(inputs.text(Field::Project)), theme))
                 })
                 .map(|el| self.saved(el, output, adding.form.project.trim(), theme, cx))
                 .children(not_needed)
@@ -1374,6 +1386,14 @@ fn marks(view: &ConnectionView, theme: &Theme) -> Div {
         .when(view.read_only, |el| {
             el.child(note(&tr!("Read-only"), theme))
         })
+}
+
+/// What there is of `shown`, as rows of a form.
+fn any(shown: impl IntoIterator<Item = Entity<TextField>>) -> Vec<AnyElement> {
+    shown
+        .into_iter()
+        .map(IntoElement::into_any_element)
+        .collect()
 }
 
 /// A line with room around it, between two parts of a step.

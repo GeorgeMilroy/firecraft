@@ -46,11 +46,7 @@ impl AppView {
         });
         let mut list = card(theme);
         for (at, row) in services.chain(emulators).enumerate() {
-            list = list
-                .when(at > 0, |el| {
-                    el.child(div().px(theme.space.l).child(line(theme)))
-                })
-                .child(row);
+            list = list.when(at > 0, |el| el.child(line(theme))).child(row);
         }
         column(theme)
             .gap(theme.space.s)

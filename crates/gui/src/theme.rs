@@ -13,10 +13,11 @@ use core::time::Duration;
 
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::appearance::{Look, ThemeChoice};
-use firecraft_ui_core::tokens::color::{self, Color, Palette, Token};
+use firecraft_ui_core::status::Environment;
+use firecraft_ui_core::tokens::color::{self, Color, DataInks, Palette, Token};
+use firecraft_ui_core::tokens::workbench::{self, control, home, icon, palette, radius, row, text};
 use firecraft_ui_core::tokens::{
-    self, control, data, elevation, focus, icon, motion, part, radius, shape, shell, space, stroke,
-    target, text,
+    self, data, elevation, focus, motion, part, shape, shell, space, stroke, target,
 };
 use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, px};
 
@@ -79,9 +80,22 @@ pub struct Widths {
     /// The tile with a project's mark.
     pub tile: f32,
     pub brand: f32,
-    /// The widest a column of reading text, and the widest a list, grows in the workspace.
-    pub reading: f32,
+    /// The widest a page of grouped settings and facts grows in the workspace.
     pub list: f32,
+    /// The search field of a list's toolbar.
+    pub filter: f32,
+    /// A dialog whose content is a form of several rows.
+    pub form: f32,
+    /// The label column of a form.
+    pub label: f32,
+    /// The columns of a project's row on Home: its ID, last use and environment.
+    pub project: [f32; 3],
+    /// The panel Home starts with.
+    pub start: f32,
+    pub start_mark: f32,
+    /// The panel with the details of a row.
+    pub details: f32,
+    pub palette: f32,
 }
 
 /// The shell's regions, in points at the scale in force (spec 006, section 3).
@@ -89,9 +103,9 @@ pub struct Widths {
 pub struct Shell {
     pub top_bar: f32,
     pub status_bar: f32,
-    pub rail: f32,
-    pub bottom_bar: f32,
     pub side_min: f32,
+    /// How far each level of the sidebar's tree is indented.
+    pub indent: f32,
     pub splitter: f32,
 }
 
@@ -133,12 +147,26 @@ pub struct Colors {
     pub success_tint: Rgba,
     pub info_tint: Rgba,
     pub connection: [Rgba; 8],
+    /// The top bar while a connection is open, tinted by its environment.
+    bars: [Rgba; 4],
+    /// The colors of data values by their type.
+    pub data: Data,
     /// The wash behind selected text.
     pub wash: Rgba,
     pub shadow: Hsla,
     pub backdrop: Hsla,
     /// No color at all.
     pub clear: Hsla,
+}
+
+/// The colors of data values, drawn beside the name or the icon of their type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Data {
+    pub string: Rgba,
+    pub number: Rgba,
+    pub boolean: Rgba,
+    pub time: Rgba,
+    pub reference: Rgba,
 }
 
 /// The spacing scale.
@@ -165,6 +193,7 @@ pub struct TextSizes {
     pub button: Pixels,
     pub small: Pixels,
     pub caption: Pixels,
+    pub label: Pixels,
     pub mono: Pixels,
     pub mono_small: Pixels,
 }
@@ -191,6 +220,8 @@ pub struct Theme {
     pub control_large: Pixels,
     /// The height of a row at this density.
     pub row: Pixels,
+    /// The height of a row of the sidebar's tree.
+    pub row_side: Pixels,
     pub icon_xs: Pixels,
     pub icon_s: Pixels,
     pub icon_m: Pixels,
@@ -223,18 +254,26 @@ impl Theme {
         let long = |points: f32| px(points * by);
         let wide = |points: f32| points * by;
         let least = look.min_target();
-        let compact = look.density == Density::Compact;
-        let large = if compact {
-            control::REGULAR
-        } else {
-            control::LARGE
+        let [regular, large, line, side] = match look.density {
+            Density::Comfortable => [
+                control::REGULAR,
+                control::LARGE,
+                row::COMFORTABLE,
+                row::SIDE,
+            ],
+            Density::Compact => [
+                control::COMPACT,
+                control::REGULAR,
+                row::COMPACT,
+                row::COMPACT,
+            ],
         };
         Self {
             mode,
             density: look.density,
             pointer: look.pointer,
             scale: by,
-            colors: Colors::new(mode.palette()),
+            colors: Colors::new(mode),
             space: Space {
                 xxs: long(space::XXS),
                 xs: long(space::XS),
@@ -253,17 +292,19 @@ impl Theme {
                 button: long(text::BUTTON),
                 small: long(text::SMALL),
                 caption: long(text::CAPTION),
+                label: long(text::LABEL),
                 mono: long(text::MONO),
                 mono_small: long(text::MONO_SMALL),
             },
-            line_height: text::LINE_HEIGHT,
-            radius_row: long(f32::from(radius::ROW)),
-            radius_control: long(f32::from(radius::CONTROL)),
-            radius_card: long(f32::from(radius::CARD)),
+            line_height: tokens::text::LINE_HEIGHT,
+            radius_row: long(radius::ROW),
+            radius_control: long(radius::CONTROL),
+            radius_card: long(radius::CARD),
             control_compact: long(control::COMPACT.max(least)),
-            control: long(look.control_height()),
+            control: long(regular.max(least)),
             control_large: long(large.max(least)),
-            row: long(look.row_height()),
+            row: long(line.max(least)),
+            row_side: long(side.max(least)),
             icon_xs: long(icon::XS),
             icon_s: long(icon::S),
             icon_m: long(icon::M),
@@ -280,7 +321,7 @@ impl Theme {
             mark: long(stroke::MARK),
             stripe: long(stroke::STRIPE),
             widths: Widths {
-                field: wide(text::FIELD_WIDTH),
+                field: wide(tokens::text::FIELD_WIDTH),
                 menu: wide(shape::MENU_WIDTH),
                 tooltip: wide(part::TOOLTIP),
                 toast: wide(part::TOAST),
@@ -302,15 +343,21 @@ impl Theme {
                 key_column: wide(shape::KEY_COLUMN),
                 tile: wide(part::TILE),
                 brand: wide(part::BRAND),
-                reading: wide(shell::COLUMN),
                 list: wide(part::LIST_COLUMN),
+                filter: wide(workbench::shell::FILTER),
+                form: wide(workbench::shell::FORM),
+                label: wide(workbench::shell::LABEL),
+                project: home::COLUMNS.map(wide),
+                start: wide(home::START),
+                start_mark: wide(home::MARK),
+                details: wide(workbench::shell::DETAILS),
+                palette: wide(palette::WIDTH),
             },
             shell: Shell {
-                top_bar: wide(shell::TOP_BAR.max(least + space::S)),
-                status_bar: wide(shell::STATUS_BAR),
-                rail: wide(shell::RAIL),
-                bottom_bar: wide(shell::BOTTOM_BAR),
+                top_bar: wide(workbench::shell::TOP_BAR.max(least + space::S)),
+                status_bar: wide(workbench::shell::STATUS_BAR),
                 side_min: wide(shell::SIDE_MIN),
+                indent: wide(workbench::shell::INDENT),
                 splitter: wide(shape::SPLITTER_GRAB.max(match look.pointer {
                     Pointer::Fine => 0.0,
                     Pointer::Coarse => target::FINE,
@@ -392,7 +439,9 @@ impl Theme {
 }
 
 impl Colors {
-    fn new(palette: &Palette) -> Self {
+    fn new(mode: Mode) -> Self {
+        let palette = mode.palette();
+        let data = DataInks::of(mode == Mode::Dark);
         let of = |token: Token| solid(palette.get(token));
         let black = |share: f32| Hsla::from(alpha(solid(Color::BLACK), share));
         Self {
@@ -430,10 +479,37 @@ impl Colors {
             success_tint: of(Token::SuccessTint),
             info_tint: of(Token::InfoTint),
             connection: Token::CONNECTION.map(of),
+            bars: core::array::from_fn(|at| {
+                let share = workbench::BAR_TINT.get(at).copied().unwrap_or_default();
+                let tint = Environment::ALL
+                    .get(at)
+                    .map_or(palette.surface, |of| of.status().color(palette));
+                solid(color::mix(tint, palette.surface, share))
+            }),
+            data: Data {
+                string: solid(data.string),
+                number: solid(data.number),
+                boolean: solid(data.boolean),
+                time: solid(data.time),
+                reference: solid(data.reference),
+            },
             wash: alpha(of(Token::AccentFill), part::WASH),
             shadow: black(share(palette.shadow.a())),
             backdrop: black(share(palette.backdrop.a())),
             clear: black(0.0),
+        }
+    }
+
+    /// The top bar while a connection to `environment` is open. The bar says the environment in
+    /// words and with its icon as well (UX-123).
+    #[must_use]
+    pub fn bar(&self, environment: Environment) -> Rgba {
+        let [production, staging, development, local] = self.bars;
+        match environment {
+            Environment::Production => production,
+            Environment::Staging => staging,
+            Environment::Development => development,
+            Environment::Local => local,
         }
     }
 }
@@ -518,6 +594,26 @@ mod tests {
             for fill in [c.danger_fill, c.danger_fill_hover, c.danger_fill_pressed] {
                 pairs.push((c.danger_ink, fill, 4.5));
             }
+            for bar in c.bars {
+                for text in [c.text, c.text_secondary] {
+                    pairs.push((text, bar, 4.5));
+                }
+                for mark in [c.accent, c.danger, c.warning, c.success, c.info] {
+                    pairs.push((mark, bar, 3.0));
+                }
+            }
+            let data = c.data;
+            for ink in [
+                data.string,
+                data.number,
+                data.boolean,
+                data.time,
+                data.reference,
+            ] {
+                for ground in [c.canvas, c.surface, c.raised, c.hover, c.selected] {
+                    pairs.push((ink, ground, 4.5));
+                }
+            }
             for text in [c.text, c.danger] {
                 pairs.push((text, c.pressed, 4.5));
             }
@@ -540,6 +636,7 @@ mod tests {
         let same = Theme {
             density: wide.density,
             row: wide.row,
+            row_side: wide.row_side,
             control: wide.control,
             control_large: wide.control_large,
             ..dense
@@ -565,6 +662,7 @@ mod tests {
                 theme.control,
                 theme.control_large,
                 theme.row,
+                theme.row_side,
             ] {
                 assert!(size >= px(44.0), "{size:?}");
             }
@@ -583,7 +681,7 @@ mod tests {
                 },
             )
         };
-        assert_eq!(at(2.0).text.body, px(32.0));
+        assert_eq!(at(2.0).text.body, px(26.0));
         assert_eq!(at(0.8).space.l, px(16.0 * 0.8));
         // Out of the range is the end of the range.
         assert_eq!(at(9.0), at(2.0));

@@ -5,19 +5,28 @@ use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, ElementId, Pixels, Rgba, Role, Stateful, div, px};
 
+use firecraft_ui_core::app::shell::Region;
 use firecraft_ui_core::app::view::ErrorReport;
 use firecraft_ui_core::status::{Environment, Status};
 
+use crate::components::form;
 use crate::components::spinner::spinner;
 use crate::components::tag::{Tag, Tone};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, inert_lines, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert_lines, spoken};
 use crate::theme::Theme;
 
 /// A place `by` further on.
 pub(super) fn plus(at: Pixels, by: Pixels) -> Pixels {
     px(f32::from(at) + f32::from(by))
+}
+
+/// A region of the window.
+pub(super) fn region(id: &'static str, region: Region, role: Role) -> Stateful<Div> {
+    div()
+        .id(id)
+        .semantics(role, region.name(), States::default())
 }
 
 /// The identity of something that stands for `text`, such as an ID, among others of its `kind`.
@@ -56,9 +65,9 @@ pub(super) fn heading(text: &str, step: Type, theme: &Theme) -> Stateful<Div> {
         .semantics(Role::Heading, spoken(text), States::default())
 }
 
-/// The heading over a group of rows.
+/// The heading over a group of rows, drawn small and in capitals.
 pub(super) fn caption(text: &str, theme: &Theme) -> Stateful<Div> {
-    words(text, Type::Button, theme.colors.text_secondary, theme)
+    words(&capitals(text), Type::Label, theme.colors.text_muted, theme)
         .id(id_of("caption", text))
         .semantics(Role::Heading, spoken(text), States::default())
 }
@@ -275,36 +284,80 @@ pub(super) fn empty(
         .children(action.map(|action| div().pt(theme.space.m).child(action)))
 }
 
-/// Facts as names and values, side by side where there is room.
-pub(super) fn facts(rows: &[(String, String, Type)], stacked: bool, theme: &Theme) -> Div {
-    let c = theme.colors;
+/// Rows in one rounded group, with a fine line between them: settings, facts and services.
+pub(super) fn rows_of(rows: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
+    let mut group = card(theme);
+    for (at, row) in rows.into_iter().enumerate() {
+        group = group.when(at > 0, |el| el.child(line(theme))).child(
+            div()
+                .w_full()
+                .px(theme.space.m)
+                .py(theme.space.s)
+                .child(row),
+        );
+    }
+    group
+}
+
+/// A group under its small label.
+pub(super) fn titled(title: &str, group: Div, theme: &Theme) -> Div {
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(theme.space.s)
-        .children(rows.iter().map(|(name, value, step)| {
-            div()
-                .id(id_of("fact", name))
-                .semantics(
-                    Role::Label,
-                    spoken(&format!("{name}: {value}")),
-                    States::default(),
-                )
-                .flex()
-                .items_start()
-                .map(|el| {
-                    if stacked {
-                        el.flex_col().gap(theme.space.xxs)
-                    } else {
-                        el.gap(theme.space.l)
-                    }
-                })
-                .child(
-                    words(name, Type::Small, c.text_secondary, theme)
-                        .flex_none()
-                        .when(!stacked, |el| el.w(px(theme.widths.key_column))),
-                )
-                .child(words(value, *step, c.text, theme).flex_1())
-        }))
+        .child(caption(title, theme))
+        .child(group)
+}
+
+/// `control` with its name, which it says itself too: beside it, or above it when `stacked`.
+pub(super) fn labelled(name: &str, control: impl IntoElement, stacked: bool, theme: &Theme) -> Div {
+    let row = div().w_full().flex();
+    if stacked {
+        row.flex_col()
+            .items_start()
+            .gap(theme.space.xs)
+            .child(words(name, Type::Button, theme.colors.text, theme))
+            .child(control)
+    } else {
+        row.items_start()
+            .gap(theme.space.m)
+            .child(form::beside(name, theme))
+            .child(div().flex_1().min_w_0().flex().child(control))
+    }
+}
+
+/// Facts in a group, each a name and its value, side by side where there is room.
+pub(super) fn facts(rows: &[(String, String, Type)], stacked: bool, theme: &Theme) -> Div {
+    let c = theme.colors;
+    let rows = rows.iter().map(|(name, value, step)| {
+        div()
+            .id(id_of("fact", name))
+            .semantics(
+                Role::Label,
+                spoken(&format!("{name}: {value}")),
+                States::default(),
+            )
+            .w_full()
+            .flex()
+            .map(|el| {
+                if stacked {
+                    el.flex_col().items_start().gap(theme.space.xxs)
+                } else {
+                    el.items_center().gap(theme.space.m)
+                }
+            })
+            .child(
+                words(name, Type::Small, c.text_secondary, theme)
+                    .flex_none()
+                    .when(!stacked, |el| el.w(px(theme.widths.label))),
+            )
+            .child(
+                words(value, *step, c.text, theme)
+                    .max_w_full()
+                    .when(!stacked, Styled::flex_1),
+            )
+            .into_any_element()
+    });
+    rows_of(rows, theme)
 }

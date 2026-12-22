@@ -1,0 +1,328 @@
+//! The sidebar (the navigator of spec 006): a filter, and the tree of the connection the
+//! workspace shows. From the Expanded class up it stands beside the workspace. In Medium it is a
+//! drawer over it, and in Compact a page of its own.
+
+use firecraft_engine::connections::view::{ConnectionView, MethodName};
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::emulators::{running_word, service_name as emulator_name};
+use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::shell::{Region, Which, overlays};
+use firecraft_ui_core::tokens::shape::{HALF, SPLITTER_STEP, SPLITTER_STEP_LARGE};
+use firecraft_ui_core::tokens::shell::SIDE_MAX_SHARE;
+use gpui::prelude::*;
+use gpui::{
+    Context, Div, DragMoveEvent, Empty, KeyDownEvent, Orientation, Role, Stateful, Window, div, px,
+};
+
+use super::AppView;
+use super::overview::{outcome_word, service_icon, service_name};
+use super::parts::{region, say, tone};
+use crate::components::button::{Button, Kind};
+use crate::components::scroll::ScrollArea;
+use crate::components::tree::{Node, Section, Tree};
+use crate::components::{inner_ring, is_ringed};
+use crate::icons::Icon;
+use crate::keys;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// What is dragged when the sidebar's edge is.
+struct Edge;
+
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The services of a connection with how each answered last.
+fn services(view: &ConnectionView) -> Vec<Node> {
+    if view.method == MethodName::Emulator {
+        return view
+            .emulators
+            .iter()
+            .enumerate()
+            .map(|(at, emulator)| {
+                let (status, word) = running_word(emulator.running);
+                Node::new(
+                    format!("emulator-{at}"),
+                    emulator_name(emulator.service),
+                    Icon::Laptop,
+                )
+                .tone(tone(status))
+                .detail(word)
+            })
+            .collect();
+    }
+    let Some(last) = &view.last_test else {
+        return Vec::new();
+    };
+    last.test
+        .services
+        .iter()
+        .enumerate()
+        .map(|(at, service)| {
+            let (status, word) = outcome_word(service.outcome);
+            Node::new(
+                format!("service-{at}"),
+                service_name(service.service),
+                service_icon(service.service),
+            )
+            .tone(tone(status))
+            .detail(word)
+        })
+        .collect()
+}
+
+impl AppView {
+    /// Opens or closes the sidebar, and moves the focus to where the user goes on. Home has none.
+    pub(super) fn toggle_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.front.shown().is_none() {
+            return;
+        }
+        let held = self.handles.side.contains_focused(window, cx);
+        self.perform(Action::ToggleNavigator, window, cx);
+        let open = self.front.sides.get(self.class).navigator.open;
+        if open && overlays(self.class) {
+            window.focus(&self.handles.close_side, cx);
+        } else if held && !open {
+            window.focus(&self.handles.toggle, cx);
+        }
+    }
+
+    /// How wide the sidebar is drawn: as the user left it, within what the window allows.
+    pub(super) fn side_width(&self, theme: &Theme, window: &Window) -> f32 {
+        let wanted = self.front.sides.get(self.class).navigator.width * theme.scale;
+        let least = theme.shell.side_min;
+        wanted.clamp(least, Self::widest_side(theme, window))
+    }
+
+    fn widest_side(theme: &Theme, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().width) * SIDE_MAX_SHARE).max(theme.shell.side_min)
+    }
+
+    fn set_side_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
+        let theme = Theme::of(cx);
+        let width = width.clamp(theme.shell.side_min, Self::widest_side(&theme, window));
+        self.front
+            .set_side_width(self.class, Which::Navigator, width / theme.scale);
+        cx.notify();
+    }
+
+    /// The edge between the sidebar and the workspace, moved by dragging and with the keys.
+    pub(super) fn splitter(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = theme.colors;
+        let now = self.side_width(theme, window);
+        let [least, most] = [theme.shell.side_min, Self::widest_side(theme, window)];
+        let focus = self.handles.splitter.clone().tab_stop(true);
+        let ringed = is_ringed(&focus, crate::components::Look::Live, window);
+        let step = SPLITTER_STEP * theme.scale;
+        let large = SPLITTER_STEP_LARGE * theme.scale;
+        div()
+            .id("navigator-width")
+            .semantics(Role::Splitter, tr!("Navigator width"), States::default())
+            .aria_orientation(Orientation::Vertical)
+            .aria_numeric_value(f64::from(now))
+            .aria_min_numeric_value(f64::from(least))
+            .aria_max_numeric_value(f64::from(most))
+            .track_focus(&focus)
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(px(theme.shell.splitter))
+            .ml(px(-theme.shell.splitter * HALF))
+            .mr(px(-theme.shell.splitter * HALF))
+            .cursor_col_resize()
+            .group("edge")
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(theme.shell.splitter * HALF))
+                    .w(theme.hairline)
+                    .bg(c.border)
+                    .group_hover("edge", move |style| style.bg(c.accent)),
+            )
+            .on_drag(Edge, |_, _, _, cx| cx.new(|_| Edge))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Edge>, window, cx| {
+                    this.set_side_width(f32::from(event.event.position.x), window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let by = if event.keystroke.modifiers.shift {
+                    large
+                } else {
+                    step
+                };
+                let width = match event.keystroke.key.as_str() {
+                    "left" => now - by,
+                    "right" => now + by,
+                    "home" => least,
+                    "end" => most,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.set_side_width(width, window, cx);
+            }))
+            .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row)))
+    }
+
+    pub(super) fn navigator(
+        &self,
+        view: &ConnectionView,
+        theme: &Theme,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = theme.colors;
+        let close = |button: Button| {
+            button
+                .focus(self.handles.close_side.clone())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_navigator(window, cx)))
+        };
+        let back = (self.class == LayoutClass::Compact).then(|| {
+            close(
+                Button::new("back", tr!("Back"))
+                    .icon(Icon::ChevronLeft)
+                    .kind(Kind::Quiet),
+            )
+        });
+        let shut = (self.class == LayoutClass::Medium)
+            .then(|| close(Button::icon_only("close", Icon::X, tr!("Close navigator"))));
+        region("navigator", Region::Navigator, Role::Navigation)
+            .track_focus(&self.handles.side)
+            .flex_none()
+            .w(width)
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(c.surface)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .p(theme.space.s)
+                    .children(back)
+                    .child(div().flex_1().min_w_0().child(self.filter.clone()))
+                    .children(shut),
+            )
+            .child(
+                ScrollArea::new(
+                    "navigator-scroll",
+                    [tr!("Navigator").into(), tr!("Navigator, across").into()],
+                    self.side_tree(view, theme, cx),
+                )
+                .down_only(),
+            )
+    }
+
+    fn side_tree(&self, view: &ConnectionView, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let c = theme.colors;
+        let typed = self.filter.read(cx).value().trim().to_lowercase();
+        let fits = |label: &str| typed.is_empty() || label.to_lowercase().contains(&typed);
+        let overview = tr!("Overview");
+        let mut sections = Vec::new();
+        if fits(&overview) {
+            sections.push(Section {
+                label: view.project_id.clone().into(),
+                nodes: vec![
+                    Node::new("overview", overview, Icon::Info)
+                        .here(true)
+                        .leads(),
+                ],
+            });
+        }
+        let services: Vec<Node> = services(view)
+            .into_iter()
+            .filter(|node| fits(node.label()))
+            .collect();
+        if !services.is_empty() {
+            sections.push(Section {
+                label: tr!("Services").into(),
+                nodes: services,
+            });
+        }
+        let note = |text: &str| say(text, Type::Caption, c.text_muted, theme).px(theme.space.s);
+        let part = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.l)
+            .px(theme.space.s)
+            .pt(theme.space.xs)
+            .pb(theme.space.l);
+        if sections.is_empty() {
+            return part.child(note(&tr!("Nothing here matches.")));
+        }
+        let id = view.id.clone();
+        part.child(
+            Tree::new("side-tree", tr!("What the connection holds"), sections).on_go(cx.listener(
+                move |this, _: &gpui::SharedString, window, cx| {
+                    this.perform(Action::OpenConnection(id.clone()), window, cx);
+                },
+            )),
+        )
+        .when(typed.is_empty(), |el| {
+            el.child(note(&tr!(
+                "Browsing collections, users, files and data comes in a later version of \
+                 FireCraft."
+            )))
+        })
+    }
+
+    /// The sidebar over the workspace, with what is outside it closing it.
+    pub(super) fn drawer(
+        &self,
+        view: &ConnectionView,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = theme.colors;
+        let focus = self.handles.side.clone();
+        let back = focus.clone();
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .left_0()
+            .flex()
+            .occlude()
+            .bg(c.backdrop)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.toggle_navigator(window, cx);
+                }
+            }))
+            .on_action(move |_: &keys::FocusNext, window, cx| {
+                crate::components::popup::walk(&focus, true, window, cx);
+            })
+            .on_action(move |_: &keys::FocusPrevious, window, cx| {
+                crate::components::popup::walk(&back, false, window, cx);
+            })
+            .child(
+                self.navigator(view, theme, px(self.side_width(theme, window)), cx)
+                    .shadow(theme.dialog_shadow()),
+            )
+            .child(
+                div()
+                    .id("outside-navigator")
+                    .flex_1()
+                    .h_full()
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_navigator(window, cx))),
+            )
+    }
+}

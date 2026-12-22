@@ -117,7 +117,7 @@ fn a_million_rows_and_a_thousand_columns_build_only_what_is_in_view() {
     assert_eq!((last.row, last.column), (Some(1_000_000), Some(999)));
     let [left, top, right, bottom] = last.bounds.unwrap();
     assert!(
-        left >= 100.0 && top >= 36.0 && right <= 500.5 && bottom <= 356.5,
+        left >= 100.0 && top >= 32.0 && right <= 500.5 && bottom <= 356.5,
         "{last}"
     );
     // The pinned column is still there.
@@ -137,23 +137,23 @@ fn the_keys_move_select_sort_resize_and_open() {
     assert_eq!(
         active(&mut stage),
         Place {
-            row: Some(11),
+            row: Some(12),
             column: 1
         }
     );
     stage.press("space");
-    assert_eq!(selected(&mut stage), [11]);
+    assert_eq!(selected(&mut stage), [12]);
     stage.press("shift-down shift-down");
-    assert_eq!(selected(&mut stage), [11, 12, 13]);
+    assert_eq!(selected(&mut stage), [12, 13, 14]);
     stage.press("shift-up");
-    assert_eq!(selected(&mut stage), [11, 12]);
+    assert_eq!(selected(&mut stage), [12, 13]);
     stage.press("end enter secondary-c");
     let happened = events(&mut stage);
     assert_eq!(
         happened[happened.len() - 2..],
         [
             Event::Opened {
-                row: 12,
+                row: 13,
                 column: "7".into()
             },
             Event::Copy
@@ -198,7 +198,7 @@ fn the_keys_move_select_sort_resize_and_open() {
 #[test]
 fn the_pointer_selects_opens_scrolls_and_resizes() {
     let mut stage = stage(100, 8, &Rc::default());
-    let at = |row: f32, column: f32| (column * 100.0 + 50.0, 36.0 + row * 32.0 + 16.0);
+    let at = |row: f32, column: f32| (column * 100.0 + 50.0, 32.0 + row * 28.0 + 14.0);
     stage.click_at(at(2.0, 1.0));
     assert_eq!(selected(&mut stage), [2]);
     assert_eq!(
@@ -236,7 +236,7 @@ fn the_pointer_selects_opens_scrolls_and_resizes() {
         })
     );
 
-    stage.scroll(at(3.0, 2.0), (-100.0, -320.0));
+    stage.scroll(at(3.0, 2.0), (-100.0, -280.0));
     stage.click_at(at(0.0, 1.0));
     assert_eq!(
         active(&mut stage),

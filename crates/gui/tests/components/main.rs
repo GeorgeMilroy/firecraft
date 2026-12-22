@@ -10,6 +10,7 @@ mod scroll;
 mod select;
 mod table;
 mod toggle;
+mod workbench;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -8,16 +8,16 @@ use firecraft_ui_core::app::add::{Form, words as said};
 use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::gcloud::{Flow, Listing, Step};
 use firecraft_ui_core::app::front::adding::{Adding, Field};
+use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{Context, Div};
 
-use super::{Inputs, Main, data, named, note, rule, text};
+use super::{Inputs, Main, any, data, named, note, rule, text};
 use crate::app::AppView;
-use crate::app::dialogs::labelled;
 use crate::app::home::guarded;
 use crate::app::overview::copy_button;
-use crate::app::parts::{banner, loading};
+use crate::app::parts::{banner, labelled, loading, rows_of};
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::icons::Icon;
@@ -165,18 +165,25 @@ impl AppView {
         }
     }
 
-    fn other_location(&self, body: Div, inputs: &Inputs, _: &Theme, cx: &mut Context<Self>) -> Div {
+    fn other_location(
+        &self,
+        body: Div,
+        inputs: &Inputs,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let empty = inputs
             .text(Field::Location)
             .is_none_or(|field| field.read(cx).is_blank())
             .then(|| tr!("Type the full path first."));
-        body.children(inputs.text(Field::Location)).child(guarded(
-            Button::new("use-location", tr!("Use this location")).on_click(self.adds(
-                |adding, front| adding.on_gcloud(|flow, _| flow.use_location(front)),
-                cx,
-            )),
-            empty.as_deref(),
-        ))
+        body.child(rows_of(any(inputs.text(Field::Location)), theme))
+            .child(guarded(
+                Button::new("use-location", tr!("Use this location")).on_click(self.adds(
+                    |adding, front| adding.on_gcloud(|flow, _| flow.use_location(front)),
+                    cx,
+                )),
+                empty.as_deref(),
+            ))
     }
 
     #[expect(
@@ -224,8 +231,7 @@ impl AppView {
         ))
         .child(rule(theme))
         .map(|el| self.account_projects(el, flow, adding, theme, cx))
-        .children(inputs.text(Field::Project))
-        .map(|el| self.common_settings(el, adding, inputs, theme, cx))
+        .map(|el| self.common_settings(el, &[Field::Project], adding, inputs, theme, cx))
     }
 
     /// The projects of the account, once they were asked for.
@@ -289,6 +295,7 @@ impl AppView {
                             this.on_adding(|adding, _| adding.form.project = project, window, cx);
                         },
                     )),
+                    self.class == LayoutClass::Compact,
                     theme,
                 ))
                 .when(!complete, |el| {

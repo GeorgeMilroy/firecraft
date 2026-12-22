@@ -6,6 +6,7 @@
 //! (ARC-040).
 
 mod adding;
+mod bar;
 mod dialogs;
 mod home;
 mod offers;
@@ -13,6 +14,7 @@ mod overview;
 mod parts;
 mod rows;
 mod shell;
+mod side;
 mod switcher;
 mod wake;
 
@@ -52,14 +54,16 @@ pub struct AppView {
     dialog: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
     search: Entity<TextField>,
+    /// The sidebar's filter.
+    filter: Entity<TextField>,
     rows: Rows,
     /// Where the tab strip was drawn, for a menu asked for with the keyboard.
     strip: Bounds<Pixels>,
-    /// Where the switcher's button was drawn.
-    switcher_at: Bounds<Pixels>,
+    /// Where the buttons that open the switcher were drawn: the path's, and the tab strip's.
+    switcher_at: [Bounds<Pixels>; 2],
     handles: Handles,
     _woken: Task<()>,
-    _watched: [Subscription; 3],
+    _watched: [Subscription; 4],
 }
 
 /// The controls the view moves the focus to itself.
@@ -109,6 +113,13 @@ impl AppView {
                 .search()
         });
         let searched = cx.observe(&search, |_, _, cx| cx.notify());
+        let filter = cx.new(|cx| {
+            TextField::new(tr!("Filter the navigator"), window, cx)
+                .label_hidden()
+                .placeholder(tr!("Filter"))
+                .search()
+        });
+        let filtered = cx.observe(&filter, |_, _, cx| cx.notify());
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.handles.workspace, cx);
         });
@@ -133,9 +144,10 @@ impl AppView {
             dialog: None,
             switcher: None,
             search,
+            filter,
             rows: Rows::default(),
             strip: Bounds::default(),
-            switcher_at: Bounds::default(),
+            switcher_at: [Bounds::default(); 2],
             handles: Handles {
                 toggle: cx.focus_handle(),
                 side: cx.focus_handle(),
@@ -146,7 +158,7 @@ impl AppView {
                 workspace: cx.focus_handle(),
             },
             _woken: woken,
-            _watched: [appearance, searched, unfocused],
+            _watched: [appearance, searched, filtered, unfocused],
         };
         window.focus(&this.handles.workspace, cx);
         this.follow(window, cx);

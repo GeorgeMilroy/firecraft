@@ -1,0 +1,282 @@
+//! The bar along the top: the way back to Home, the path to what the workspace shows, whose parts
+//! are small menus, and what may be done there. While a connection is shown the bar has a tint of
+//! its environment, which the bar also says with a word and an icon (UX-123).
+
+use firecraft_engine::connections::view::ConnectionView;
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::shell::Region;
+use firecraft_ui_core::app::{connections, emulators};
+use firecraft_ui_core::shortcuts;
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{Context, Div, Role, Stateful, div, px};
+
+use super::home::colour_mark;
+use super::offers::{Deed, Offer};
+use super::parts::{region, tone, words};
+use super::{AppView, switcher};
+use crate::components::button::{Button, Height, Kind};
+use crate::icons::{Draw as _, Icon};
+use crate::keys;
+use crate::semantics::{Describe as _, States};
+use crate::text::{Type, spoken};
+use crate::theme::Theme;
+
+/// The brand's mark in one color, which has a clear ground (`brand/README.md`). It is drawn in
+/// the color of the text around it.
+pub(super) const MARK: &[u8] = include_bytes!("../../../../brand/logos/mono-dark.svg");
+
+/// What stands between two parts of the path.
+fn slash(theme: &Theme) -> Div {
+    words("/", Type::Small, theme.colors.text_muted, theme).flex_none()
+}
+
+impl AppView {
+    pub(super) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = theme.colors;
+        let shown = self.front.shown();
+        let ground = shown.map_or(c.surface, |view| c.bar(connections::environment(view)));
+        let open = self.front.sides.get(self.class).navigator.open;
+        let toggle = shown.map(|_| {
+            Button::icon_only(
+                "navigator-toggle",
+                Icon::ListTree,
+                if open {
+                    tr!("Hide navigator")
+                } else {
+                    tr!("Show navigator")
+                },
+            )
+            .height(Height::Compact)
+            .shortcut(keys::shown(shortcuts::TOGGLE_NAVIGATOR))
+            .focus(self.handles.toggle.clone())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_navigator(window, cx)))
+        });
+        let home = Button::picture_only("home", MARK, tr!("Home"))
+            .height(Height::Compact)
+            .place(shown.is_none())
+            .focus(self.handles.home.clone())
+            .on_click(self.on(Action::GoHome, cx));
+        let middle = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(theme.space.xs);
+        let middle = match shown {
+            Some(view) => middle
+                .children(self.path(view, theme, cx))
+                .child(self.access(view, theme)),
+            None => {
+                let name = tr!("FireCraft");
+                middle.child(
+                    words(&name, Type::Heading, c.text, theme)
+                        .id("product")
+                        .semantics(Role::Label, spoken(&name), States::default()),
+                )
+            }
+        };
+        region("top-bar", Region::TopBar, Role::Banner)
+            .flex_none()
+            .h(px(theme.shell.top_bar))
+            .flex()
+            .items_center()
+            .gap(theme.space.xs)
+            .px(theme.space.s)
+            .bg(ground)
+            .border_b(theme.hairline)
+            .border_color(c.border)
+            .children(toggle)
+            .child(home)
+            .child(middle)
+            // The command palette's place, once there is one.
+            .child(
+                Button::icon_only("menu", Icon::Menu, tr!("Menu"))
+                    .height(Height::Compact)
+                    .on_click(self.opens_menu(tr!("Menu").into(), Self::menu_offers, cx)),
+            )
+    }
+
+    /// The group, the connection and the database of what the workspace shows.
+    fn path(
+        &self,
+        view: &ConnectionView,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let compact = self.class == LayoutClass::Compact;
+        let mut path = Vec::new();
+        if let Some(group) = view.group.as_ref().filter(|_| !compact) {
+            let title = tr!("Projects by group");
+            path.push(
+                Button::new("group", group.clone())
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .trailing(Icon::ChevronDown)
+                    .fits()
+                    .tip(title.clone())
+                    .on_click(self.opens_menu(title.into(), Self::groups_offers, cx))
+                    .into_any_element(),
+            );
+            path.push(slash(theme).into_any_element());
+        }
+        path.extend(colour_mark(view, theme));
+        path.push(switcher::button(self, view, cx));
+        if !compact {
+            let database = tr!(
+                "Database {database}",
+                database = view.default_database.as_str()
+            );
+            path.push(slash(theme).into_any_element());
+            path.push(
+                words(
+                    &view.default_database,
+                    Type::MonoSmall,
+                    theme.colors.text_secondary,
+                    theme,
+                )
+                .id("database")
+                .semantics(Role::Label, spoken(&database), States::default())
+                .truncate()
+                .px(theme.space.s)
+                .into_any_element(),
+            );
+        }
+        path
+    }
+
+    /// The groups, each with its connections.
+    fn groups_offers(&self) -> Vec<Offer> {
+        let listed: Vec<&ConnectionView> = self.front.connections.listed().iter().collect();
+        connections::sections(&listed)
+            .into_iter()
+            .map(|(group, members)| {
+                let inner = members
+                    .into_iter()
+                    .filter_map(|at| listed.get(at))
+                    .map(|view| {
+                        Deed::new(
+                            connections::short_name(view),
+                            Some(connections::environment(view).icon()),
+                            vec![Action::OpenConnection(view.id.clone())],
+                        )
+                        .into()
+                    })
+                    .collect();
+                let name = group.unwrap_or_else(|| tr!("In no group"));
+                Deed::new(name, Some(Icon::Folder), Vec::new())
+                    .inner(inner)
+                    .into()
+            })
+            .collect()
+    }
+
+    /// Which environment this is, and whether anything can be changed there.
+    fn access(&self, view: &ConnectionView, theme: &Theme) -> Stateful<Div> {
+        let c = theme.colors;
+        let compact = self.class == LayoutClass::Compact;
+        let environment = connections::environment(view);
+        let (mark, _) = tone(environment.status()).colors(&c);
+        let (icon, access) = if view.read_only {
+            (Icon::Lock, tr!("Read-only"))
+        } else {
+            (Icon::Pencil, tr!("Read and write"))
+        };
+        let open = emulators::not_encrypted(view).then(|| tr!("Not encrypted"));
+        let mut said = tr!(
+            "{environment} · {access}",
+            environment = environment.name(),
+            access = access.as_str()
+        );
+        if let Some(open) = &open {
+            said = tr!("{before} · {state}", before = said, state = open.as_str());
+        }
+        let part = |icon: Icon, color: gpui::Rgba, word: &str, worded: bool| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(theme.space.xs)
+                .child(icon.draw(theme.icon_xs, color))
+                .when(worded, |el| {
+                    el.child(words(word, Type::Caption, c.text, theme))
+                })
+        };
+        // In Compact the word of the environment stays and that of the access goes: the lock is
+        // drawn, and the status bar says it in words.
+        div()
+            .id("access")
+            .semantics(Role::Label, spoken(&said), States::default())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space.s)
+            .h(px(theme.widths.tag))
+            .ml(theme.space.xs)
+            .px(theme.space.s)
+            .rounded(theme.radius_row)
+            .border(theme.hairline)
+            .border_color(c.border)
+            .bg(c.surface)
+            .child(part(environment.icon(), mark, &environment.name(), true))
+            .when(!compact || view.read_only, |el| {
+                el.child(part(icon, c.text_muted, &access, !compact))
+            })
+            .children(open.as_deref().map(|open| {
+                let (mark, _) = tone(Status::Warning).colors(&c);
+                part(Status::Warning.icon(), mark, open, !compact)
+            }))
+    }
+
+    fn menu_offers(&self) -> Vec<Offer> {
+        let web = self.front.platform == firecraft_ports::PlatformKind::Web;
+        let keys_of = |shortcut| (!web).then(|| keys::shown(shortcut));
+        let closed: Vec<Offer> = self
+            .front
+            .workspace
+            .closed()
+            .iter()
+            .enumerate()
+            .map(|(place, closed)| {
+                Deed::new(
+                    closed.shown_title.clone(),
+                    None,
+                    vec![Action::ReopenTab(place)],
+                )
+                .into()
+            })
+            .collect();
+        let none = closed
+            .is_empty()
+            .then(|| tr!("No tab was closed in this session."));
+        vec![
+            Deed::new(tr!("Home"), Some(Icon::House), vec![Action::GoHome]).into(),
+            Deed::new(
+                tr!("Find emulators"),
+                Some(Icon::Search),
+                vec![Action::GoHome, Action::FindEmulators],
+            )
+            .into(),
+            Deed::new(tr!("Recently closed"), Some(Icon::History), Vec::new())
+                .inner(closed)
+                .unless(none)
+                .into(),
+            Offer::Line,
+            Deed::new(tr!("Larger interface"), None, vec![Action::ZoomIn])
+                .shortcut(keys_of(shortcuts::ZOOM_IN))
+                .into(),
+            Deed::new(tr!("Smaller interface"), None, vec![Action::ZoomOut])
+                .shortcut(keys_of(shortcuts::ZOOM_OUT))
+                .into(),
+            Deed::new(
+                tr!("Default interface scale"),
+                None,
+                vec![Action::ZoomReset],
+            )
+            .shortcut(keys_of(shortcuts::ZOOM_RESET))
+            .into(),
+        ]
+    }
+}

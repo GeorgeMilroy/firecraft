@@ -10,15 +10,15 @@ use firecraft_ui_core::app::front::editing::with_colour;
 use firecraft_ui_core::tokens::SEARCH_ABOVE;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Point,
-    Role, ScrollHandle, Subscription, Window, anchored, canvas, deferred, div, point, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Point, Role,
+    ScrollHandle, Subscription, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::AppView;
 use super::home::colour_dot;
 use super::parts::{caption, id_of, line, plus, say, tone, words};
 use super::rows::{self, Rows};
-use crate::components::button::{Button, Kind};
+use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
 use crate::components::field::TextField;
 use crate::components::popup::{self, Opener, list_height, panel, walk};
@@ -31,6 +31,7 @@ use crate::theme::Theme;
 
 /// The switcher while it is open.
 pub(super) struct Open {
+    from: From,
     focus: FocusHandle,
     opener: Opener,
     search: Entity<TextField>,
@@ -39,56 +40,87 @@ pub(super) struct Open {
     _searched: Subscription,
 }
 
-/// The button that shows the connection in use, or `None` while there is no connection.
+/// Which button opened the switcher, under which it lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum From {
+    Path,
+    Strip,
+}
+
+/// Remembers where the button `from`, which this lies in, is drawn.
+fn measure(from: From, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
+    let measured = cx.entity();
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), _, cx| {
+            measured.update(cx, |this, _| {
+                let [path, strip] = &mut this.switcher_at;
+                *match from {
+                    From::Path => path,
+                    From::Strip => strip,
+                } = bounds;
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The part of the path that names the connection shown, and goes to another.
 pub(super) fn button(
     this: &AppView,
-    theme: &Theme,
+    view: &ConnectionView,
     cx: &mut Context<AppView>,
-) -> Option<AnyElement> {
-    if this.front.connections.listed().is_empty() {
-        return None;
-    }
-    let (label, icon) = match this.front.active() {
-        Some(view) => (
-            connections::short_name(view),
-            connections::environment(view).icon(),
-        ),
-        None => (tr!("Choose a connection"), Icon::Database),
-    };
-    let measured = cx.entity();
-    Some(
-        div()
-            .relative()
-            .min_w_0()
-            .max_w(px(theme.widths.switcher))
-            .child(
-                Button::new("switcher", label)
-                    .icon(icon)
-                    .trailing(Icon::ChevronDown)
-                    .kind(Kind::Secondary)
-                    .fits()
-                    .expanded(this.switcher.is_some())
-                    .focus(this.handles.switcher.clone())
-                    .on_click(cx.listener(AppView::open_switcher)),
-            )
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), _, cx| {
-                        measured.update(cx, |this, _| this.switcher_at = bounds);
-                    },
+) -> AnyElement {
+    div()
+        .relative()
+        .min_w_0()
+        .child(
+            Button::new("switcher", connections::short_name(view))
+                .shown(view.name.clone())
+                .trailing(Icon::ChevronDown)
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .fits()
+                .expanded(
+                    this.switcher
+                        .as_ref()
+                        .is_some_and(|open| open.from == From::Path),
                 )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .into_any_element(),
-    )
+                .focus(this.handles.switcher.clone())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_switcher(From::Path, window, cx);
+                })),
+        )
+        .child(measure(From::Path, cx))
+        .into_any_element()
+}
+
+/// The button after the last tab, which opens a project in a tab of its own.
+pub(super) fn plus_button(this: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    div()
+        .relative()
+        .flex_none()
+        .child(
+            Button::icon_only("open-project", Icon::Plus, tr!("Open a project"))
+                .height(Height::Compact)
+                .expanded(
+                    this.switcher
+                        .as_ref()
+                        .is_some_and(|open| open.from == From::Strip),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_switcher(From::Strip, window, cx);
+                })),
+        )
+        .child(measure(From::Strip, cx))
+        .into_any_element()
 }
 
 impl AppView {
-    fn open_switcher(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_switcher(&mut self, from: From, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
             TextField::new(tr!("Search connections"), window, cx)
@@ -105,6 +137,7 @@ impl AppView {
             window.focus(&focus, cx);
         }
         self.switcher = Some(Open {
+            from,
             focus,
             opener,
             search,
@@ -270,10 +303,12 @@ impl AppView {
                         .down_only(),
                     ),
             );
-        let under = point(
-            self.switcher_at.left(),
-            plus(self.switcher_at.bottom(), theme.space.xs),
-        );
+        let [path, strip] = self.switcher_at;
+        let opener = match open.from {
+            From::Path => path,
+            From::Strip => strip,
+        };
+        let under = point(opener.left(), plus(opener.bottom(), theme.space.xs));
         Some(
             deferred(
                 div()

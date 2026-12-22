@@ -90,7 +90,7 @@ fn every_button_is_a_tab_stop_with_a_role_and_a_name() {
     assert_eq!(tree.problems(), Vec::<String>::new());
     let save = tree.get("Button", "Save");
     assert_eq!(save.shortcut, "Ctrl+S");
-    assert!((save.height() - 32.0).abs() < 0.01, "{save}");
+    assert!((save.height() - 28.0).abs() < 0.01, "{save}");
 }
 
 #[test]

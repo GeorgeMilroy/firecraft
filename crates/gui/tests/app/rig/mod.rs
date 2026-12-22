@@ -515,6 +515,20 @@ impl Rig {
         stage
     }
 
+    /// Gives the window of `stage` the size, the theme and the pointer of `setup`, as a user does
+    /// who resizes it or whose system changes. What the window shows stays.
+    pub fn adapt(&self, stage: &mut Stage<AppView>, setup: Setup) {
+        let system = System {
+            pointer: setup.pointer,
+            ..self.system
+        };
+        stage.change(|view, _, cx| {
+            view.set_system(system, cx);
+            view.set_system_mode(setup.mode, cx);
+        });
+        stage.resize(setup.width, setup.height);
+    }
+
     /// Runs the engine and the view until neither has more to do.
     pub fn settle(&self, stage: &mut Stage<AppView>) {
         for _ in 0..8 {

@@ -8,6 +8,7 @@ use firecraft_engine::connections::google::{AccountView, ServiceName};
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
+use firecraft_ui_core::app::add::methods::{self, Availability, Method};
 use firecraft_ui_core::app::emulators::{self, Ran, address_text, none_found, service_name};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::editing::{
@@ -23,13 +24,13 @@ use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{capability, connections, front};
 use firecraft_ui_core::dates;
 use firecraft_ui_core::status::Status;
-use firecraft_ui_core::tokens::SEARCH_ABOVE;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Role, Stateful, Window,
-    div, point, px,
+    div, point, px, svg,
 };
 
+use super::adding::method_icon;
 use super::offers::{Deed, Offer};
 use super::parts::{
     banner, caption, card, empty, environment_tag, failure, heading, id_of, line, loading, plus,
@@ -44,6 +45,17 @@ use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
 use crate::theme::Theme;
+
+/// What a button that begins with `method` on an empty Home says.
+fn start_with(method: Method) -> String {
+    match method {
+        Method::GoogleAccount => tr!("Sign in with Google"),
+        Method::ServiceAccountKey => tr!("Add a key file"),
+        Method::Emulator => tr!("Emulators on this computer"),
+        Method::Gcloud => tr!("Use the Google Cloud CLI"),
+        Method::PastedToken => tr!("Paste an access token"),
+    }
+}
 
 /// The dot in the color the user gave a connection.
 pub(super) fn colour_dot(view: &ConnectionView, theme: &Theme) -> Option<Div> {
@@ -81,6 +93,20 @@ impl AppView {
     ) -> AnyElement {
         let blocked = self.front.blocked();
         let add = self.add_button("add-project", blocked.clone(), cx);
+        let compact = self.class == LayoutClass::Compact;
+        let listed =
+            !self.front.connections.listed().is_empty() || !self.front.accounts.listed().is_empty();
+        let search = || {
+            div()
+                .map(|el| {
+                    if compact {
+                        el.w_full()
+                    } else {
+                        el.w(px(theme.widths.filter))
+                    }
+                })
+                .child(self.search.clone())
+        };
         let mut page = div()
             .w_full()
             .flex()
@@ -90,13 +116,13 @@ impl AppView {
                 div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
                     .gap(theme.space.m)
-                    .child(heading(&tr!("Projects"), Type::Display, theme))
+                    .child(heading(&tr!("Projects"), Type::Title, theme).flex_1())
+                    .when(listed && !compact, |el| el.child(search()))
                     .child(add),
             )
+            .when(listed && compact, |el| el.child(search()))
             .children(self.web_notices(theme))
             .children(self.outcomes(theme, cx));
         page = match self.front.connections.load() {
@@ -251,16 +277,7 @@ impl AppView {
     ) -> Div {
         let page = div().w_full().flex().flex_col().gap(theme.space.l);
         if listed.is_empty() && self.front.accounts.listed().is_empty() {
-            return page.child(card(theme).child(empty(
-                Icon::Database,
-                &tr!("No projects yet"),
-                &tr!(
-                    "Connect to a Firebase project or to the emulators on this machine to browse \
-                     and edit its data: choose Add project."
-                ),
-                None,
-                theme,
-            )));
+            return page.child(self.start(theme, window, cx));
         }
         let whole = connections::whole_list_state(listed).map(|said| {
             banner(
@@ -275,18 +292,8 @@ impl AppView {
                 theme,
             )
         });
-        let count = listed
-            .len()
-            .saturating_add(self.front.accounts.entry_count());
-        let many = count > SEARCH_ABOVE;
-        let search = if many {
-            self.search.read(cx).value().to_owned()
-        } else {
-            String::new()
-        };
-        let page = page
-            .children(whole)
-            .when(many, |el| el.child(self.search.clone()));
+        let search = self.search.read(cx).value().to_owned();
+        let page = page.children(whole);
         let shown: Vec<&ConnectionView> = listed
             .iter()
             .filter(|view| connections::matches(view, &search))
@@ -336,6 +343,89 @@ impl AppView {
         })
     }
 
+    /// What a device with nothing saved begins with: the ways to connect that it has, the ones
+    /// most people need first.
+    fn start(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let c = theme.colors;
+        let mut ways = card(theme);
+        let mut quieter = div().w_full().flex().flex_wrap().justify_center();
+        let has = |method: &Method| {
+            methods::availability(*method, self.front.platform, &self.front.capabilities)
+                == Availability::Available
+        };
+        let first = [
+            Method::GoogleAccount,
+            Method::ServiceAccountKey,
+            Method::Emulator,
+        ];
+        for (at, method) in first.into_iter().filter(has).enumerate() {
+            let label = start_with(method);
+            ways = ways.when(at > 0, |el| el.child(line(theme))).child(
+                div().w_full().p(theme.space.xs).child(
+                    rows::row(
+                        id_of("start", &label),
+                        &label,
+                        &self.rows,
+                        theme,
+                        window,
+                        cx,
+                    )
+                    .gap(theme.space.m)
+                    .px(theme.space.s)
+                    .min_h(theme.control_large)
+                    .child(method_icon(method).draw(theme.icon_m, c.text_secondary))
+                    .child(words(&label, Type::Button, c.text, theme).flex_1())
+                    .child(Icon::ChevronRight.draw(theme.icon_s, c.text_muted))
+                    .on_click(self.on(Action::AddWith(method), cx)),
+                ),
+            );
+        }
+        for method in [Method::Gcloud, Method::PastedToken]
+            .into_iter()
+            .filter(has)
+        {
+            let label = start_with(method);
+            quieter = quieter.child(
+                Button::new(id_of("start", &label), label)
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::AddWith(method), cx)),
+            );
+        }
+        div().w_full().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(theme.widths.start))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(theme.space.m)
+                .py(theme.space.xxxl)
+                .child(
+                    svg()
+                        .data(super::bar::MARK)
+                        .size(px(theme.widths.start_mark))
+                        .text_color(c.text),
+                )
+                .child(heading(&tr!("No projects yet"), Type::Display, theme).text_center())
+                .child(
+                    say(
+                        &tr!(
+                            "Connect to a Firebase project or to the emulators on this machine to \
+                             browse and edit its data."
+                        ),
+                        Type::Small,
+                        c.text_secondary,
+                        theme,
+                    )
+                    .text_center()
+                    .pb(theme.space.m),
+                )
+                .child(ways)
+                .child(quieter),
+        )
+    }
+
     fn group(
         &self,
         at: usize,
@@ -348,7 +438,7 @@ impl AppView {
         let mut list = card(theme);
         for (place, view) in members.iter().enumerate() {
             if place > 0 {
-                list = list.child(div().px(theme.space.l).child(line(theme)));
+                list = list.child(line(theme));
             }
             list = list.child(self.connection(view, theme, window, cx));
         }
@@ -411,13 +501,15 @@ impl AppView {
         let used = view
             .last_used
             .map(|at| tr!("Used {when}", when = dates::ago(at, self.front.now())));
-        let tag = environment_tag(environment);
+        // From Expanded up each fact has a column of its own.
+        let columns = matches!(self.class, LayoutClass::Expanded | LayoutClass::Wide);
+        let [project_column, used_column, tag_column] = theme.widths.project;
         let title = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(theme.space.s)
-            .child(words(&view.name, Type::Heading, c.text, theme).truncate())
+            .child(words(&view.name, Type::Button, c.text, theme).truncate())
             .children(colour_dot(view, theme))
             .when(view.read_only, |el| {
                 el.child(
@@ -438,47 +530,75 @@ impl AppView {
                 emulators::not_encrypted(view)
                     .then(|| Tag::new("unencrypted", tr!("Not encrypted")).tone(Tone::Warning)),
             );
-        let details = div()
+        let project = words(&view.project_id, Type::MonoSmall, c.text_secondary, theme).truncate();
+        let account = words(&principal, Type::Caption, c.text_muted, theme).truncate();
+        let when = used
+            .as_ref()
+            .map(|used| words(used, Type::Caption, c.text_muted, theme));
+        let tag = environment_tag(environment);
+        let line = div()
+            .w_full()
             .flex()
-            .map(|el| {
-                if compact {
-                    el.flex_col()
-                } else {
-                    el.items_center().gap(theme.space.m)
-                }
-            })
-            .child(
-                // The project is what the row is for: the account gives way first.
-                words(&view.project_id, Type::MonoSmall, c.text_secondary, theme)
-                    .max_w_full()
-                    .truncate()
-                    .when(!compact, gpui::Styled::flex_none),
-            )
-            .child(words(&principal, Type::Small, c.text_muted, theme).truncate());
-        let body = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(theme.space.xxs)
-            .child(title)
-            .child(details)
-            .when(compact, |el| {
-                el.child(
+            .items_center()
+            .gap(theme.space.m)
+            .when(!compact, |el| el.min_h(theme.control_compact));
+        let facts = if columns {
+            line.child(title.flex_1().min_w_0())
+                .child(project.flex_none().w(px(project_column)))
+                .child(account.flex_1())
+                .child(div().flex_none().w(px(used_column)).children(when))
+                .child(div().flex_none().w(px(tag_column)).flex().child(tag))
+        } else if compact {
+            line.flex_col()
+                .items_start()
+                .gap(theme.space.xxs)
+                .child(title.min_h(theme.control_compact))
+                .child(project.max_w_full())
+                .child(account.max_w_full())
+                .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(theme.space.s)
-                        .pt(theme.space.xs)
-                        .child(environment_tag(environment))
-                        .children(
-                            used.as_ref()
-                                .map(|used| words(used, Type::Caption, c.text_muted, theme)),
-                        ),
+                        .child(tag)
+                        .children(when),
                 )
-            })
+        } else {
+            let names = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.m)
+                        // The project is what the row is for: the account gives way first.
+                        .child(project.flex_none().max_w_full())
+                        .child(account),
+                );
+            line.child(names).children(when).child(tag)
+        };
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(facts)
             .children(self.trouble(view, theme));
+        let mark = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(theme.control_compact)
+            .child(
+                environment
+                    .icon()
+                    .draw(theme.icon_m, tone(environment.status()).colors(&c).0),
+            );
         let (open, menu) = (view.id.clone(), view.id.clone());
         let keys = view.id.clone();
         let menu_title = tr!("Actions for {name}", name = view.name.as_str());
@@ -495,21 +615,10 @@ impl AppView {
         .min_w_0()
         .items_start()
         .gap(theme.space.m)
-        .p(theme.space.m)
-        .child(tile(environment.icon(), tone(environment.status()), theme))
+        .px(theme.space.s)
+        .py(theme.space.xs)
+        .child(mark)
         .child(body)
-        .when(!compact, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.l)
-                    .h(px(theme.widths.tile))
-                    .children(used.map(|used| words(&used, Type::Caption, c.text_muted, theme)))
-                    .child(tag),
-            )
-        })
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -534,14 +643,15 @@ impl AppView {
             .flex()
             .items_start()
             .gap(theme.space.xs)
-            .p(theme.space.xs)
+            .px(theme.space.xs)
+            .py(theme.space.xxs)
             .child(row)
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .h(px(theme.widths.tile + 2.0 * f32::from(theme.space.m)))
+                    .py(theme.space.xs)
                     .child(self.menu_button(
                         id_of("connection-menu", &view.id),
                         menu_title,
@@ -795,8 +905,16 @@ impl AppView {
             .min_w_0()
             .items_start()
             .gap(theme.space.m)
-            .p(theme.space.m)
-            .child(tile(Icon::User, Tone::Neutral, theme))
+            .px(theme.space.s)
+            .py(theme.space.xs)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(theme.control_compact)
+                    .child(Icon::User.draw(theme.icon_m, c.text_secondary)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -804,14 +922,14 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap(theme.space.xxs)
-                    .child(words(&address(account), Type::Heading, c.text, theme).truncate())
+                    .child(words(&address(account), Type::Button, c.text, theme).truncate())
                     .child(words(
                         &tr!(
                             "Google account · client {client}",
                             client = client_name(account)
                         ),
-                        Type::Small,
-                        c.text_secondary,
+                        Type::Caption,
+                        c.text_muted,
                         theme,
                     ))
                     .children(state.as_ref().map(|(status, text, _)| {
@@ -863,7 +981,7 @@ impl AppView {
                             .flex()
                             .items_center()
                             .gap(theme.space.s)
-                            .h(px(theme.widths.tile + 2.0 * f32::from(theme.space.m)))
+                            .py(theme.space.xs)
                             .map(|el| {
                                 if compact {
                                     el.child(self.menu_button(
@@ -943,7 +1061,7 @@ impl AppView {
             .items_start()
             .gap(theme.space.s);
         // What is no row lines up with what the rows hold.
-        let inset = || div().w_full().px(theme.space.m);
+        let inset = || div().w_full().px(theme.space.s);
         let typed = guarded(
             Button::new("type-project", tr!("Type a project ID"))
                 .icon(Icon::Pencil)
@@ -1089,13 +1207,13 @@ impl AppView {
             cx,
         )
         .gap(theme.space.m)
-        .px(theme.space.m)
+        .px(theme.space.s)
         .min_h(theme.row)
         .py(theme.space.xs)
-        // As wide as the tile of the account, so that the names line up.
+        // As wide as the icon of the account, so that the names line up.
         .child(
             div()
-                .w(px(theme.widths.tile))
+                .w(theme.icon_m)
                 .flex_none()
                 .flex()
                 .justify_center()

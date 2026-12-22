@@ -11,13 +11,13 @@ use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
-use crate::pictures::everywhere;
+use crate::pictures::{ending, everywhere, is_brief};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
 use crate::rig::network::Answer;
 use crate::rig::{ACCOUNT, ADDRESS, CLIENT_ID, GCLOUD, OTHER_PROJECT, PROJECT, Rig, Saved};
 use crate::rig::{client_file, window};
-use crate::shell::{WIDTHS, is_sound, is_walked};
+use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 
 const TOKEN: &str = "synthetic-pasted-token";
 const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
@@ -928,48 +928,55 @@ const STEPS: &[(&str, Step)] = &[
     }),
 ];
 
-/// Reaches each step in a tall window as wide as `setup`, then gives it the height of `setup`.
-fn each_step(setup: Setup, mut check: impl FnMut(&str, &mut Stage<AppView>)) {
+/// Reaches each step once, in a tall window as wide as `first` and with its pointer, and sees it
+/// as each of `setups`.
+fn each_step(
+    first: Setup,
+    setups: &[Setup],
+    mut check: impl FnMut(&str, Setup, &mut Stage<AppView>),
+) {
     for (name, step) in STEPS {
         let rig = Rig::open();
         let mut stage = step(
             &rig,
             Setup {
                 height: 3_000.0,
-                ..setup
+                ..first
             },
         );
-        stage.resize(setup.width, setup.height);
-        check(name, &mut stage);
+        for setup in setups {
+            rig.adapt(&mut stage, *setup);
+            check(name, *setup, &mut stage);
+        }
     }
 }
 
 #[test]
 fn every_step_speaks_and_every_target_is_large_enough() {
     covers!(UI: "UX-044");
-    for pointer in [Pointer::Fine, Pointer::Coarse] {
-        for width in WIDTHS {
-            let setup = window(width, 900.0).pointer(pointer);
-            each_step(setup, |name, stage| is_sound(name, setup, stage));
-        }
-    }
+    // Reached in the narrowest window with a finger, and below in the widest.
+    let first = window(WIDTHS[0], 900.0).pointer(Pointer::Coarse);
+    let setups = windows(&[Pointer::Fine, Pointer::Coarse]);
+    each_step(first, &setups, is_sound);
 }
 
 #[test]
 fn the_keyboard_walks_every_step_round_and_back() {
     covers!(UI: "UX-121");
-    for width in WIDTHS {
-        each_step(window(width, 900.0), |name, stage| {
-            is_walked(name, width, stage);
-        });
-    }
+    let first = window(WIDTHS[3], 900.0);
+    let setups = windows(&[Pointer::Fine]);
+    each_step(first, &setups, |name, setup, stage| {
+        is_walked(name, setup.width, stage);
+    });
 }
 
 #[test]
 fn pictures() {
-    everywhere(|setup, at| {
-        each_step(setup, |name, stage| {
-            stage.matches(&format!("add-{name}-{at}"));
-        });
+    let first = window(1_280.0, 900.0);
+    each_step(first, &everywhere(), |name, setup, stage| {
+        // The first step stands for the dialog in every window. The others differ in content.
+        if name == "methods" || is_brief(setup) {
+            stage.matches(&format!("add-{name}-{}", ending(setup)));
+        }
     });
 }

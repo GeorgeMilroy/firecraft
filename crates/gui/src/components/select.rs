@@ -10,7 +10,8 @@ use gpui::{
     deferred, div, point, px,
 };
 
-use super::field::{frame, label, message};
+use super::field::{frame, message};
+use super::form::Label;
 use super::menu::TYPING;
 use super::popup::{self, Opener, list_height, typeahead};
 use super::spinner::spinner;
@@ -72,7 +73,7 @@ struct Open {
 pub struct Select {
     focus: FocusHandle,
     label: SharedString,
-    label_hidden: bool,
+    label_at: Label,
     placeholder: SharedString,
     hint: SharedString,
     error: Option<SharedString>,
@@ -97,7 +98,7 @@ impl Select {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             label: label.into(),
-            label_hidden: false,
+            label_at: Label::default(),
             placeholder: SharedString::default(),
             hint: SharedString::default(),
             error: None,
@@ -113,7 +114,14 @@ impl Select {
     /// Does not draw the label. It stays the name.
     #[must_use]
     pub fn label_hidden(mut self) -> Self {
-        self.label_hidden = true;
+        self.label_at = Label::Hidden;
+        self
+    }
+
+    /// Draws the label beside it, as a row of a form.
+    #[must_use]
+    pub fn beside(mut self) -> Self {
+        self.label_at = Label::Beside;
         self
     }
 
@@ -507,16 +515,14 @@ impl Render for Select {
             ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
         let control = attach(control, tip, tipped, &theme);
         let list = self.list(&theme, window, cx);
-        div()
-            .id(("select", cx.entity_id()))
-            .w_full()
-            .flex()
-            .flex_col()
-            .when(!self.label_hidden, |el| {
-                el.child(label(&self.label, &theme))
-            })
-            .child(control)
-            .children(list)
-            .children(below.map(|text| message(&text, invalid, &theme)))
+        self.label_at.within(&theme, window).place(
+            div().id(("select", cx.entity_id())),
+            &self.label,
+            div()
+                .child(control)
+                .children(list)
+                .children(below.map(|text| message(&text, invalid, &theme))),
+            &theme,
+        )
     }
 }

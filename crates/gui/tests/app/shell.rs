@@ -7,6 +7,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage, Tree};
 
 use crate::pictures::furnished;
+use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
 
 pub const WIDTHS: [f32; 4] = [360.0, 800.0, 1_280.0, 1_920.0];
@@ -24,12 +25,25 @@ fn title(stage: &mut Stage<AppView>, name: &str) -> bool {
     stage.tree().find("Heading", name).is_some()
 }
 
-/// Every screen a user reaches without adding anything, opened in `stage` one after another.
-fn each_screen(rig: &Rig, setup: Setup, mut check: impl FnMut(&str, &mut Stage<AppView>)) {
-    let mut stage = rig.mount(setup);
-    check("home", &mut stage);
+/// Every screen a user reaches without adding anything, opened one after another in a window as
+/// `first`, and seen as each of `setups`.
+fn each_screen(
+    rig: &Rig,
+    first: Setup,
+    setups: &[Setup],
+    mut check: impl FnMut(&str, Setup, &mut Stage<AppView>),
+) {
+    let mut stage = rig.mount(first);
+    let mut everywhere = |screen: &str, stage: &mut Stage<AppView>| {
+        for setup in setups {
+            rig.adapt(stage, *setup);
+            check(screen, *setup, stage);
+        }
+        rig.adapt(stage, first);
+    };
+    everywhere("home", &mut stage);
     rig.click(&mut stage, "Button", "Actions for Shop, live");
-    check("menu", &mut stage);
+    everywhere("menu", &mut stage);
     for (offer, screen) in [
         ("Settings", "settings"),
         ("Move to group…", "group"),
@@ -40,15 +54,24 @@ fn each_screen(rig: &Rig, setup: Setup, mut check: impl FnMut(&str, &mut Stage<A
             rig.click(&mut stage, "Button", "Actions for Shop, live");
         }
         rig.click(&mut stage, "MenuItem", offer);
-        check(screen, &mut stage);
+        everywhere(screen, &mut stage);
         stage.press("escape");
     }
     rig.open_project(&mut stage, "Shop, live");
-    check("overview", &mut stage);
+    everywhere("overview", &mut stage);
     let button = stage.tree().starting("Button", "Shop, live · ");
     stage.click(&button);
-    check("switcher", &mut stage);
+    everywhere("switcher", &mut stage);
     stage.press("escape");
+    // From Expanded up the sidebar was there from the start.
+    for setup in setups {
+        rig.adapt(&mut stage, *setup);
+        if stage.tree().find("Navigation", "Navigator").is_none() {
+            stage.press("secondary-b");
+            check("sidebar", *setup, &mut stage);
+            stage.press("secondary-b");
+        }
+    }
 }
 
 /// Everything in `stage` has a name, and every target the size `pointer` needs.
@@ -91,30 +114,36 @@ pub fn is_walked(screen: &str, width: f32, stage: &mut Stage<AppView>) {
     assert!(!there.is_empty(), "{screen} at {width}");
 }
 
+/// Windows of every width class, for a mouse and for a finger.
+pub fn windows(pointers: &[Pointer]) -> Vec<Setup> {
+    pointers
+        .iter()
+        .flat_map(|pointer| WIDTHS.map(|width| window(width, 900.0).pointer(*pointer)))
+        .collect()
+}
+
 #[test]
 fn every_screen_speaks_and_every_target_is_large_enough() {
     covers!(UI: "UX-044");
     let rig = furnished();
-    for pointer in [Pointer::Fine, Pointer::Coarse] {
-        for width in WIDTHS {
-            let setup = window(width, 900.0).pointer(pointer);
-            each_screen(&rig, setup, |screen, stage| is_sound(screen, setup, stage));
-        }
-    }
+    // Opened in the narrowest window with a finger, and walked below in the widest.
+    let first = window(WIDTHS[0], 900.0).pointer(Pointer::Coarse);
+    let setups = windows(&[Pointer::Fine, Pointer::Coarse]);
+    each_screen(&rig, first, &setups, is_sound);
 }
 
 #[test]
 fn the_keyboard_walks_every_screen_round_and_back() {
     covers!(UI: "UX-121");
     let rig = furnished();
-    for width in WIDTHS {
-        each_screen(&rig, window(width, 900.0), |screen, stage| {
-            // A menu is walked with the arrows; Tab leaves it.
-            if screen != "menu" {
-                is_walked(screen, width, stage);
-            }
-        });
-    }
+    let first = window(WIDTHS[3], 900.0);
+    let setups = windows(&[Pointer::Fine]);
+    each_screen(&rig, first, &setups, |screen, setup, stage| {
+        // A menu is walked with the arrows; Tab leaves it.
+        if screen != "menu" {
+            is_walked(screen, setup.width, stage);
+        }
+    });
 }
 
 #[test]
@@ -138,6 +167,11 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
 
     // Beside it, resizable, from the start.
     let mut stage = rig.mount(window(1_280.0, 800.0));
+    // Home uses the whole window.
+    assert!(stage.tree().find("Navigation", "Navigator").is_none());
+    assert!(stage.tree().find("Button", "Hide navigator").is_none());
+    stage.press("secondary-b");
+    rig.open_project(&mut stage, "Shop, live");
     let navigator = stage.node("Navigation", "Navigator");
     let workspace = stage.node("Main", "Workspace");
     assert!((right(&stage.tree(), "Navigation", "Navigator") - left(&workspace)).abs() < 1.0);
@@ -148,6 +182,7 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
 
     // Over it, until it is closed.
     let mut stage = rig.mount(window(800.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
     assert!(stage.tree().find("Navigation", "Navigator").is_none());
     let before = stage.node("Main", "Workspace");
     stage.click_on("Button", "Show navigator");
@@ -159,6 +194,7 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
 
     // In its place.
     let mut stage = rig.mount(window(360.0, 760.0));
+    rig.open_project(&mut stage, "Shop, live");
     stage.click_on("Button", "Show navigator");
     assert!(stage.tree().find("Main", "Workspace").is_none());
     stage.click_on("Button", "Back");
@@ -177,6 +213,7 @@ fn right(tree: &Tree, role: &str, name: &str) -> f32 {
 fn the_navigator_is_resized_by_dragging_and_by_keys() {
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
     let before = stage.node("Navigation", "Navigator").width();
     let bar = stage.node("Splitter", "Navigator width");
     let (x, y) = bar.middle();
@@ -256,7 +293,8 @@ fn tabs_open_switch_move_pin_and_close() {
 fn the_switcher_goes_to_another_project_and_groups_by_credential() {
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
-    rig.click(&mut stage, "Button", "Choose a connection");
+    rig.open_project(&mut stage, "Analytics");
+    rig.click(&mut stage, "Button", "Open a project");
     let tree = stage.tree();
     let dialog = tree.get("Dialog", "Connections");
     assert!(
@@ -269,8 +307,70 @@ fn the_switcher_goes_to_another_project_and_groups_by_credential() {
     );
     stage.press("down down enter");
     rig.settle(&mut stage);
-    assert_eq!(tabs(&mut stage).len(), 1);
+    assert_eq!(tabs(&mut stage).len(), 2);
     assert!(stage.tree().find("Dialog", "Connections").is_none());
+
+    // The part of the path that names the connection opens the same list.
+    rig.click(&mut stage, "Tab", "Analytics");
+    let button = stage.tree().starting("Button", "Analytics · ");
+    stage.click(&button);
+    assert!(stage.tree().find("Dialog", "Connections").is_some());
+}
+
+#[test]
+fn the_path_says_what_is_open_and_goes_to_the_projects_of_a_group() {
+    covers!(UI: "UX-123");
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    assert!(says(&mut stage, "Status", "No connection"));
+    rig.open_project(&mut stage, "Shop, staging");
+    assert!(says(&mut stage, "Label", "Staging · Read-only"));
+    assert!(says(&mut stage, "Label", "Database (default)"));
+    let status = stage.tree().starting("Status", "Online · ");
+    assert!(status.name.contains("Shop, staging · Staging · read-only"));
+
+    rig.click(&mut stage, "Button", "Shop");
+    rig.click(&mut stage, "MenuItem", "Shop");
+    let live = stage.tree().starting("MenuItem", "Shop, live");
+    stage.click(&live);
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage), ["Shop, staging", "Shop, live"]);
+    assert!(says(&mut stage, "Label", "Production · Read and write"));
+    rig.click(&mut stage, "Button", "Home");
+    assert!(says(&mut stage, "Status", "No connection"));
+    assert!(!says(&mut stage, "Label", "Production · Read and write"));
+}
+
+fn says(stage: &mut Stage<AppView>, role: &str, name: &str) -> bool {
+    stage.tree().find(role, name).is_some()
+}
+
+#[test]
+fn the_sidebar_shows_how_each_service_answered_and_is_filtered() {
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
+    let items = |stage: &mut Stage<AppView>| -> Vec<String> {
+        let tree = stage.tree();
+        tree.all("TreeItem").map(|item| item.name.clone()).collect()
+    };
+    assert_eq!(items(&mut stage)[..2], ["Overview", "Cloud Firestore"]);
+    for (answer, word) in [
+        (Answer::Refused, "Refused"),
+        (Answer::Reachable, "Reachable"),
+    ] {
+        rig.network.answer(answer);
+        rig.click(&mut stage, "Button", "Test connection");
+        let firestore = stage.node("TreeItem", "Cloud Firestore");
+        assert_eq!(firestore.description, word);
+    }
+
+    stage.click_on("SearchInput", "Filter the navigator");
+    stage.enter("fire");
+    assert_eq!(items(&mut stage), ["Cloud Firestore"]);
+    stage.enter("nothing like it");
+    assert_eq!(items(&mut stage), Vec::<String>::new());
+    assert!(says(&mut stage, "Label", "Nothing here matches."));
 }
 
 #[test]
@@ -279,17 +379,16 @@ fn the_interface_scales_with_its_shortcut_and_holds_together() {
     for percent in [80_u8, 200] {
         let rig = furnished();
         rig.set("appearance.scale_percent", percent);
-        for width in WIDTHS {
-            // At twice the size, the narrowest layout needs a window twice as wide (UX-042).
-            let width = width.max(f32::from(percent) * 3.6);
-            each_screen(&rig, window(width, 900.0), |screen, stage| {
-                assert_eq!(
-                    stage.tree().problems(),
-                    Vec::<String>::new(),
-                    "{screen} at {width}, {percent}%"
-                );
-            });
-        }
+        // At twice the size, the narrowest layout needs a window twice as wide (UX-042).
+        let setups = WIDTHS.map(|width| window(width.max(f32::from(percent) * 3.6), 900.0));
+        each_screen(&rig, setups[0], &setups, |screen, setup, stage| {
+            assert_eq!(
+                stage.tree().problems(),
+                Vec::<String>::new(),
+                "{screen} at {}, {percent}%",
+                setup.width
+            );
+        });
     }
     let rig = Rig::open();
     rig.add_key("Shop", Tag::Production, PROJECT);

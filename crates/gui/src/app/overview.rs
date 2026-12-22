@@ -26,8 +26,8 @@ use gpui::{AnyElement, Context, Div, Role, Stateful, Window, div, px};
 use super::AppView;
 use super::home::{colour_mark, guarded};
 use super::parts::{
-    banner, card, empty, environment_tag, facts, failure, heading, id_of, line, loading, say, tile,
-    tone,
+    banner, caption, card, empty, environment_tag, facts, failure, heading, id_of, line, loading,
+    say, tone,
 };
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
@@ -37,7 +37,7 @@ use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
 use crate::theme::Theme;
 
-fn service_name(service: ServiceName) -> String {
+pub(super) fn service_name(service: ServiceName) -> String {
     match service {
         ServiceName::Firestore => tr!("Cloud Firestore"),
         ServiceName::Authentication => tr!("Authentication"),
@@ -46,7 +46,7 @@ fn service_name(service: ServiceName) -> String {
     }
 }
 
-const fn service_icon(service: ServiceName) -> Icon {
+pub(super) const fn service_icon(service: ServiceName) -> Icon {
     match service {
         ServiceName::Firestore => Icon::Database,
         ServiceName::Authentication => Icon::User,
@@ -55,8 +55,19 @@ const fn service_icon(service: ServiceName) -> Icon {
     }
 }
 
+/// How a service answered, in a word.
+pub(super) fn outcome_word(outcome: Outcome) -> (Status, String) {
+    match outcome {
+        Outcome::Reachable => (Status::Success, tr!("Reachable")),
+        Outcome::ListingWorksDataUnknown => (Status::Info, tr!("Listing works")),
+        Outcome::Refused => (Status::Danger, tr!("Refused")),
+        Outcome::NotGranted => (Status::Info, tr!("Not granted")),
+        Outcome::Failed => (Status::Warning, tr!("Failed")),
+    }
+}
+
 /// Whether nothing of the last test could be reached over the network (UX-006).
-fn is_offline(last: &LastTest) -> bool {
+pub(super) fn is_offline(last: &LastTest) -> bool {
     !last.test.services.is_empty()
         && last.test.services.iter().all(|service| {
             service.outcome == Outcome::Failed
@@ -70,15 +81,15 @@ fn part(title: &str, theme: &Theme) -> Div {
         .w_full()
         .flex()
         .flex_col()
-        .gap(theme.space.m)
-        .child(heading(title, Type::Heading, theme))
+        .gap(theme.space.s)
+        .child(caption(title, theme))
 }
 
 /// What a part says, on its surface.
 fn sheet(theme: &Theme) -> Div {
     card(theme)
-        .p(theme.space.l)
-        .gap(theme.space.m)
+        .p(theme.space.m)
+        .gap(theme.space.s)
         .items_start()
 }
 
@@ -118,15 +129,15 @@ impl AppView {
             .flex_wrap()
             .items_center()
             .gap(theme.space.m)
-            .child(tile(environment.icon(), tone(environment.status()), theme))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(theme.widths.field))
                     .flex()
-                    .flex_col()
-                    .gap(theme.space.xs)
-                    .child(heading(&view.name, Type::Title, theme))
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.space.m)
+                    .child(heading(&view.name, Type::Display, theme))
                     .child(
                         div()
                             .flex()
@@ -146,6 +157,7 @@ impl AppView {
             .child(
                 Button::new("connection-settings", tr!("Connection settings"))
                     .icon(Icon::Settings)
+                    .height(Height::Compact)
                     .on_click(self.on(Action::ConnectionSettings(id), cx)),
             )
             .child(self.menu_button(
@@ -268,7 +280,7 @@ impl AppView {
             .items_center()
             .justify_between()
             .gap(theme.space.s)
-            .child(heading(&tr!("Connection test"), Type::Heading, theme))
+            .child(caption(&tr!("Connection test"), theme))
             .when(!running, |el| el.child(test));
         let failed = self
             .front
@@ -297,9 +309,7 @@ impl AppView {
         } else if let Some(last) = &view.last_test {
             for (at, service) in last.test.services.iter().enumerate() {
                 list = list
-                    .when(at > 0, |el| {
-                        el.child(div().px(theme.space.l).child(line(theme)))
-                    })
+                    .when(at > 0, |el| el.child(line(theme)))
                     .child(self.service(view, service, theme, cx));
             }
             if !last.test.services.is_empty() {
@@ -312,7 +322,7 @@ impl AppView {
                     c.text_secondary,
                     theme,
                 )
-                .px(theme.space.l)
+                .px(theme.space.m)
                 .py(theme.space.s),
             );
         } else {
@@ -333,7 +343,7 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(theme.space.m)
+            .gap(theme.space.s)
             .child(head)
             .children(failed)
             .child(list)
@@ -348,13 +358,7 @@ impl AppView {
     ) -> Stateful<Div> {
         let c = theme.colors;
         let name = service_name(service.service);
-        let (status, outcome) = match service.outcome {
-            Outcome::Reachable => (Status::Success, tr!("Reachable")),
-            Outcome::ListingWorksDataUnknown => (Status::Info, tr!("Listing works")),
-            Outcome::Refused => (Status::Danger, tr!("Refused")),
-            Outcome::NotGranted => (Status::Info, tr!("Not granted")),
-            Outcome::Failed => (Status::Warning, tr!("Failed")),
-        };
+        let (status, outcome) = outcome_word(service.outcome);
         let grant = (service.outcome == Outcome::NotGranted
             && view.method == MethodName::GoogleSignIn)
             .then(|| view.credential.clone())
@@ -387,11 +391,11 @@ impl AppView {
             .flex()
             .items_start()
             .gap(theme.space.m)
-            .px(theme.space.l)
-            .py(theme.space.m)
+            .px(theme.space.m)
+            .py(theme.space.s)
             .child(
                 div()
-                    .pt(theme.space.xs)
+                    .pt(theme.space.xxs)
                     .child(service_icon(service.service).draw(theme.icon_s, c.text_secondary)),
             )
             .child(
@@ -443,55 +447,51 @@ impl AppView {
         let mut list = card(theme);
         for (at, emulator) in view.emulators.iter().enumerate() {
             let (status, word) = running_word(emulator.running);
-            list = list
-                .when(at > 0, |el| {
-                    el.child(div().px(theme.space.l).child(line(theme)))
-                })
-                .child(
-                    div()
-                        .id(("emulator", at))
-                        .w_full()
-                        .flex()
-                        .items_start()
-                        .gap(theme.space.m)
-                        .px(theme.space.l)
-                        .py(theme.space.m)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(theme.space.xs)
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .gap(theme.space.m)
-                                        .child(
-                                            say(
-                                                &emulator_name(emulator.service),
-                                                Type::Button,
-                                                c.text,
-                                                theme,
-                                            )
-                                            .flex_1()
-                                            .min_w_0(),
+            list = list.when(at > 0, |el| el.child(line(theme))).child(
+                div()
+                    .id(("emulator", at))
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(theme.space.m)
+                    .px(theme.space.m)
+                    .py(theme.space.s)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(theme.space.xs)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme.space.m)
+                                    .child(
+                                        say(
+                                            &emulator_name(emulator.service),
+                                            Type::Button,
+                                            c.text,
+                                            theme,
                                         )
-                                        .child(Tag::new("running", word).tone(tone(status))),
-                                )
-                                .child(say(
-                                    &address_text(&emulator.address),
-                                    Type::MonoSmall,
-                                    c.text_secondary,
-                                    theme,
-                                ))
-                                .children(running_sentence(emulator).map(|sentence| {
-                                    say(&sentence, Type::Small, c.text_secondary, theme)
-                                })),
-                        ),
-                );
+                                        .flex_1()
+                                        .min_w_0(),
+                                    )
+                                    .child(Tag::new("running", word).tone(tone(status))),
+                            )
+                            .child(say(
+                                &address_text(&emulator.address),
+                                Type::MonoSmall,
+                                c.text_secondary,
+                                theme,
+                            ))
+                            .children(running_sentence(emulator).map(|sentence| {
+                                say(&sentence, Type::Small, c.text_secondary, theme)
+                            })),
+                    ),
+            );
         }
         Some(part(&tr!("Emulators"), theme).children(warning).child(list))
     }
@@ -534,23 +534,20 @@ impl AppView {
         part(&tr!("Project"), theme)
             .children(gone)
             .children(refreshed)
-            .child(
-                sheet(theme)
-                    .child(facts(
-                        &[
-                            (tr!("Project ID"), view.project_id.clone(), Type::Mono),
-                            (tr!("Account"), connections::principal(view), Type::Small),
-                            (
-                                tr!("Default database"),
-                                view.default_database.clone(),
-                                Type::Mono,
-                            ),
-                        ],
-                        self.class == LayoutClass::Compact,
-                        theme,
-                    ))
-                    .children(refresh),
-            )
+            .child(facts(
+                &[
+                    (tr!("Project ID"), view.project_id.clone(), Type::Mono),
+                    (tr!("Account"), connections::principal(view), Type::Small),
+                    (
+                        tr!("Default database"),
+                        view.default_database.clone(),
+                        Type::Mono,
+                    ),
+                ],
+                self.class == LayoutClass::Compact,
+                theme,
+            ))
+            .children(refresh.map(|refresh| div().flex().child(refresh)))
     }
 
     fn credential_part(&self, view: &ConnectionView, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -588,13 +585,9 @@ impl AppView {
         let (sentence, page) = revoking(view.method);
         part(&tr!("Credential"), theme)
             .children(self.gcloud(view, theme, cx))
-            .child(
-                sheet(theme)
-                    .child(facts(&rows, self.class == LayoutClass::Compact, theme))
-                    .child(line(theme))
-                    .child(say(&sentence, Type::Small, c.text_secondary, theme))
-                    .children(page.map(|page| self.page(page, theme, cx))),
-            )
+            .child(facts(&rows, self.class == LayoutClass::Compact, theme))
+            .child(say(&sentence, Type::Small, c.text_secondary, theme).pt(theme.space.xs))
+            .children(page.map(|page| self.page(page, theme, cx)))
     }
 
     /// What the Google Cloud CLI's account asks of the user.

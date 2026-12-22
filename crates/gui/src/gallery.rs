@@ -8,9 +8,11 @@ use gpui::{AnyElement, App, Context, Div, Entity, SharedString, Subscription, Wi
 
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
+use crate::components::details::{self, Details};
 use crate::components::dialog::{self, Dialog, Dismissed};
 use crate::components::field::TextField;
 use crate::components::menu::{self, Entry, MenuButton};
+use crate::components::palette::{self, Palette};
 use crate::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
 use crate::components::select::{self, Select};
 use crate::components::spinner::spinner;
@@ -18,7 +20,10 @@ use crate::components::table::{Cell, Column, Event, Manner, Order, Rows, Table};
 use crate::components::tag::{Tag, Tone};
 use crate::components::toast::{Toast, Toasts};
 use crate::components::toggle::{On, Toggle};
+use crate::components::toolbar::Toolbar;
 use crate::components::tooltip::{self, Tip};
+use crate::components::tree::{Node, Section, Tree};
+use crate::components::value::Value;
 use crate::components::{Look, Use};
 use crate::icons::{Draw as _, Icon};
 use crate::keys;
@@ -34,16 +39,18 @@ pub enum Page {
     Choices,
     Messages,
     Data,
+    Workbench,
     Foundations,
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Actions,
         Self::Fields,
         Self::Choices,
         Self::Messages,
         Self::Data,
+        Self::Workbench,
         Self::Foundations,
     ];
 
@@ -56,6 +63,7 @@ impl Page {
             Self::Choices => "choices",
             Self::Messages => "messages",
             Self::Data => "data",
+            Self::Workbench => "workbench",
             Self::Foundations => "foundations",
         }
     }
@@ -67,6 +75,7 @@ impl Page {
             Self::Choices => "Choices",
             Self::Messages => "Messages",
             Self::Data => "Data",
+            Self::Workbench => "Workbench",
             Self::Foundations => "Foundations",
         }
     }
@@ -78,6 +87,7 @@ impl Page {
             Self::Choices => "Switches, checkboxes, radio buttons, segments and tabs.",
             Self::Messages => "What the app says: tags, tooltips, toasts and dialogs.",
             Self::Data => "The table draws only the rows and columns in view.",
+            Self::Workbench => "How a view of data is put together, with made-up data.",
             Self::Foundations => "Type, color, spacing and icons that everything is made of.",
         }
     }
@@ -89,6 +99,7 @@ impl Page {
             Self::Choices => Icon::ListTree,
             Self::Messages => Icon::Bell,
             Self::Data => Icon::Table,
+            Self::Workbench => Icon::Folder,
             Self::Foundations => Icon::Hash,
         }
     }
@@ -124,15 +135,19 @@ impl Rows for People {
         };
         match column {
             "id" => Cell::new(format!("{id}-{row:05}")).manner(Manner::Strong),
-            "name" => Cell::new(name),
-            "born" => Cell::new(born.to_string()).manner(Manner::Number),
-            "city" => Cell::new(city),
-            "nickname" if place == 3 => Cell::new("null").manner(Manner::Quiet).icon(Icon::Minus),
+            "name" => Cell::new(name).manner(Manner::Data(Value::Text)),
+            "born" => Cell::new(born.to_string()).manner(Manner::Data(Value::Number)),
+            "city" => Cell::new(city).manner(Manner::Data(Value::Text)),
+            "nickname" if place == 3 => Cell::new("null").manner(Manner::Data(Value::Null)),
             "nickname" => Cell::default().spoken("absent"),
-            "active" => Cell::new(if place == 5 { "false" } else { "true" }),
+            "active" => Cell::new(if place == 5 { "false" } else { "true" })
+                .manner(Manner::Data(Value::Truth)),
+            "seen" => Cell::new(format!("2026-01-{:02} 12:00", place.saturating_add(10)))
+                .manner(Manner::Data(Value::Time)),
             _ => Cell::new(format!(
                 "projects/demo-sample/databases/default/documents/people/{id}"
-            )),
+            ))
+            .manner(Manner::Data(Value::Reference)),
         }
     }
 }
@@ -145,13 +160,21 @@ pub struct Gallery {
     menus: Vec<Entity<MenuButton>>,
     table: Entity<Table>,
     empty: Entity<Table>,
+    sample: Entity<Table>,
+    filter: Entity<TextField>,
+    details: Entity<Details>,
+    /// Whether the details are open beside the table.
+    beside: bool,
+    palette: Entity<Palette>,
+    way: usize,
+    folded: bool,
     specimen: Entity<Dialog>,
     still: Entity<Toasts>,
     toasts: Entity<Toasts>,
     open: Option<(Entity<Dialog>, Subscription)>,
     choices: [usize; 4],
     on: [bool; 2],
-    _events: Subscription,
+    _events: [Subscription; 4],
 }
 
 fn actions() -> Vec<Entry> {
@@ -190,6 +213,72 @@ fn places() -> Vec<select::Choice> {
     ]
 }
 
+fn row_name(row: usize) -> String {
+    format!("Row {} of 100000", row.saturating_add(1))
+}
+
+/// The fields of a row, as the panel beside the table shows them.
+fn row_fields(row: usize) -> Vec<details::Field> {
+    use details::Field;
+
+    let text = |column: &str| People.cell(row, column).shown();
+    vec![
+        Field::new("name", "string", text("name"), Value::Text),
+        Field::new("born", "number", text("born"), Value::Number),
+        Field::json(
+            "address",
+            "map",
+            "{\n  \"city\": \"London\",\n  \"floor\": 3,\n  \"lift\": true,\n  \"door\": null\n}",
+        ),
+        Field::json("tags", "array", "[\"early\", \"reader\"]"),
+        Field::new("nickname", "null", "null", Value::Null),
+        Field::new("active", "boolean", text("active"), Value::Truth),
+        Field::new("last seen", "timestamp", text("seen"), Value::Time),
+        Field::new("path", "reference", text("path"), Value::Reference),
+    ]
+}
+
+/// What the palette finds for `words`.
+fn found(words: &str) -> Vec<palette::Group> {
+    use palette::Entry;
+
+    let groups = [
+        (
+            "Collections",
+            vec![
+                Entry::new("people", "people", Icon::Folder).detail("Shop, live"),
+                Entry::new("orders", "orders", Icon::Folder).detail("Shop, live"),
+                Entry::new("invoices", "orders/invoices", Icon::Folder).detail("Shop, staging"),
+            ],
+        ),
+        (
+            "Projects",
+            vec![
+                Entry::new("live", "Shop, live", Icon::Flame).detail("demo-project"),
+                Entry::new("staging", "Shop, staging", Icon::Flame).detail("demo-project"),
+            ],
+        ),
+        (
+            "Actions",
+            vec![
+                Entry::new("test", "Test connection", Icon::RefreshCw),
+                Entry::new("settings", "Connection settings", Icon::Settings).shortcut("Ctrl+,"),
+            ],
+        ),
+    ];
+    groups
+        .into_iter()
+        .map(|(label, mut entries)| {
+            entries.retain(|entry| entry.label().to_lowercase().contains(words));
+            palette::Group {
+                label: label.into(),
+                entries,
+            }
+        })
+        .filter(|group| !group.entries.is_empty())
+        .collect()
+}
+
 impl Gallery {
     pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = Self::sample_fields(window, cx);
@@ -203,20 +292,84 @@ impl Gallery {
                 Column::new("id", "Document", 160.0)
                     .pinned()
                     .order(Some(Order::Rising)),
-                Column::new("name", "name", 184.0),
-                Column::new("born", "born", 96.0),
-                Column::new("city", "city", 200.0),
-                Column::new("nickname", "nickname", 128.0),
-                Column::new("active", "active", 96.0),
-                Column::new("path", "path", 360.0),
-                Column::new("again", "reference", 360.0),
+                Column::new("name", "name", 184.0).kind("string"),
+                Column::new("born", "born", 112.0).kind("number"),
+                Column::new("city", "city", 200.0).kind("string"),
+                Column::new("nickname", "nickname", 144.0).kind("string"),
+                Column::new("active", "active", 128.0).kind("boolean"),
+                Column::new("seen", "last seen", 176.0).kind("timestamp"),
+                Column::new("path", "path", 360.0).kind("reference"),
             ];
             let names = ["Rows".into(), "Columns".into()];
             Table::new("People", names, columns, Rc::new(People), cx)
                 .description("100,000 documents loaded.")
+                .numbered()
                 .selected_rows([2, 3])
         });
-        let events = cx.subscribe(&table, Self::sort);
+        let sample = cx.new(|cx| {
+            let columns = vec![
+                Column::new("id", "Document", 152.0).pinned(),
+                Column::new("name", "name", 176.0).kind("string"),
+                Column::new("born", "born", 112.0).kind("number"),
+                Column::new("nickname", "nickname", 144.0).kind("string"),
+                Column::new("active", "active", 128.0).kind("boolean"),
+                Column::new("seen", "last seen", 176.0).kind("timestamp"),
+            ];
+            let names = ["Rows".into(), "Columns".into()];
+            Table::new("Sample", names, columns, Rc::new(People), cx)
+                .description("100,000 documents loaded.")
+                .numbered()
+                .selected_rows([3])
+        });
+        let details = cx.new(|cx| Details::new(row_name(3), row_fields(3), window, cx));
+        let palette = cx.new(|cx| {
+            let scopes = ["Everything", "Projects", "Collections", "Actions"];
+            Palette::new(
+                "Search or type a command",
+                scopes.map(SharedString::from).to_vec(),
+                found(""),
+                window,
+                cx,
+            )
+        });
+        let filter = cx.new(|cx| {
+            TextField::new("Filter documents", window, cx)
+                .search()
+                .label_hidden()
+                .placeholder("Filter documents")
+        });
+        let events = [
+            cx.subscribe(&table, Self::sort),
+            cx.subscribe(&sample, |this: &mut Self, table, event: &Event, cx| {
+                if *event == Event::Selected
+                    && let Some(row) = table.read(cx).selected().first().copied()
+                {
+                    this.details.update(cx, |details, cx| {
+                        details.set(row_name(row), row_fields(row), cx);
+                    });
+                    this.beside = true;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(
+                &details,
+                |this: &mut Self, _, _: &details::Dismissed, cx| {
+                    this.beside = false;
+                    cx.notify();
+                },
+            ),
+            cx.subscribe(
+                &palette,
+                |_: &mut Self, palette, event: &palette::Event, cx| {
+                    if *event == palette::Event::Searched {
+                        palette.update(cx, |palette, cx| {
+                            let words = palette.words(cx).to_lowercase();
+                            palette.set(found(&words), cx);
+                        });
+                    }
+                },
+            ),
+        ];
         let empty = cx.new(|cx| {
             let columns = vec![Column::new("id", "Document", 160.0)];
             let names = ["Rows".into(), "Columns".into()];
@@ -251,6 +404,13 @@ impl Gallery {
             menus,
             table,
             empty,
+            sample,
+            filter,
+            details,
+            beside: true,
+            palette,
+            way: 0,
+            folded: false,
             specimen,
             still,
             toasts: cx.new(|cx| Toasts::new("Dismiss", cx)),
@@ -797,6 +957,150 @@ impl Gallery {
         ]
     }
 
+    fn workbench_page(
+        &self,
+        narrow: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let c = theme.colors;
+        let framed = || {
+            div()
+                .w_full()
+                .rounded(theme.radius_card)
+                .border(theme.hairline)
+                .border_color(c.border)
+                .overflow_hidden()
+        };
+        let ways = Choice::segments(
+            "ways",
+            "View as",
+            vec![
+                Item::new("table", "Table").icon(Icon::Table),
+                Item::new("tree", "Tree").icon(Icon::ListTree),
+                Item::new("json", "JSON").icon(Icon::Braces),
+            ],
+            self.way,
+        )
+        .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
+            this.way = at;
+            cx.notify();
+        }));
+        let open = Button::new("beside", "Details")
+            .pressed(self.beside)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.beside = !this.beside;
+                cx.notify();
+            }));
+        let toolbar = Toolbar::new("Documents", self.filter.clone())
+            .end(ways)
+            .end(open)
+            .end(
+                Button::new("add", "Add document")
+                    .kind(Kind::Primary)
+                    .icon(Icon::Plus),
+            );
+        let height = px(theme.widths.list_height);
+        let details = self.beside.then(|| {
+            div()
+                .flex_none()
+                .map(|el| {
+                    if narrow {
+                        el.w_full().h(height).border_t(theme.hairline)
+                    } else {
+                        el.w(px(theme.widths.details))
+                            .h_full()
+                            .border_l(theme.hairline)
+                    }
+                })
+                .border_color(c.border)
+                .child(self.details.clone())
+        });
+        let table = div()
+            .min_w_0()
+            .map(|el| {
+                if narrow {
+                    el.w_full().h(height)
+                } else {
+                    el.flex_1().h_full()
+                }
+            })
+            .child(self.sample.clone());
+        let view = framed().id("view").flex().flex_col().child(toolbar).child(
+            div()
+                .w_full()
+                .flex()
+                .map(|el| if narrow { el.flex_col() } else { el.h(height) })
+                .child(table)
+                .children(details),
+        );
+        vec![
+            section(theme, "Table with the details of a row", [view]),
+            section(
+                theme,
+                "Command palette",
+                [div()
+                    .id("palette-place")
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(self.palette.clone())],
+            ),
+            section(
+                theme,
+                "Tree",
+                [framed()
+                    .id("tree-place")
+                    .max_w(px(theme.widths.details))
+                    .p(theme.space.s)
+                    .child(self.tree(cx))],
+            ),
+        ]
+    }
+
+    fn tree(&self, cx: &mut Context<Self>) -> Tree {
+        let mut people = vec![
+            Node::new("people", "people", Icon::Folder)
+                .detail("1,204")
+                .data()
+                .open(!self.folded),
+        ];
+        if !self.folded {
+            people.extend([
+                Node::new("letters", "letters", Icon::Folder)
+                    .detail("88")
+                    .data()
+                    .level(1)
+                    .here(true),
+                Node::new("notes", "notes", Icon::Folder)
+                    .detail("12")
+                    .data()
+                    .level(1),
+            ]);
+        }
+        people.push(
+            Node::new("orders", "orders", Icon::Folder)
+                .detail("56,310")
+                .data(),
+        );
+        let sections = vec![
+            Section {
+                label: "Collections".into(),
+                nodes: people,
+            },
+            Section {
+                label: "Indexes".into(),
+                nodes: vec![Node::new("indexes", "Composite", Icon::ListTree).detail("4")],
+            },
+        ];
+        Tree::new("sample-tree", "Shop, live", sections).on_fold(cx.listener(
+            |this, _: &SharedString, _, cx| {
+                this.folded = !this.folded;
+                cx.notify();
+            },
+        ))
+    }
+
     fn foundations_page(theme: &Theme) -> Vec<AnyElement> {
         let c = theme.colors;
         let steps = [
@@ -807,6 +1111,7 @@ impl Gallery {
             (Type::Button, "Button, in semibold"),
             (Type::Small, "Small text for controls"),
             (Type::Caption, "Caption below a field"),
+            (Type::Label, "LABEL OVER A SECTION"),
             (Type::Mono, "users/ada 0O1lI {}"),
             (Type::MonoSmall, "2026-01-31T12:00:00Z"),
         ];
@@ -822,6 +1127,11 @@ impl Gallery {
             ("Warning", c.warning),
             ("Success", c.success),
             ("Info", c.info),
+            ("String", c.data.string),
+            ("Number", c.data.number),
+            ("Boolean", c.data.boolean),
+            ("Timestamp", c.data.time),
+            ("Reference", c.data.reference),
         ]
         .map(|(name, color)| {
             let swatch = div()
@@ -992,6 +1302,7 @@ impl Render for Gallery {
             Page::Choices => self.choices_page(&theme, cx),
             Page::Messages => self.messages_page(&theme, cx),
             Page::Data => self.data_page(&theme),
+            Page::Workbench => self.workbench_page(narrow, &theme, cx),
             Page::Foundations => Self::foundations_page(&theme),
         };
         let turn = cx.listener(|this, at: &usize, _, cx| {
@@ -1070,7 +1381,10 @@ impl Render for Gallery {
                         .flex_none()
                         .pt(theme.space.s)
                         .px(theme.space.s)
+                        .pb(theme.space.s)
                         .bg(c.surface)
+                        .border_b(theme.hairline)
+                        .border_color(c.border)
                         .child(pages),
                 )
                 .child(div().flex_1().min_h_0().child(ScrollArea::new(

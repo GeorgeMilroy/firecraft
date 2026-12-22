@@ -29,6 +29,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::button::{Button, Height};
+use super::form::Label;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, is_ringed};
@@ -170,7 +171,7 @@ struct History {
 pub struct TextField {
     focus: FocusHandle,
     label: SharedString,
-    label_hidden: bool,
+    label_at: Label,
     placeholder: SharedString,
     hint: SharedString,
     error: Option<SharedString>,
@@ -228,7 +229,7 @@ impl TextField {
         Self {
             focus,
             label: label.into(),
-            label_hidden: false,
+            label_at: Label::default(),
             placeholder: SharedString::default(),
             hint: SharedString::default(),
             error: None,
@@ -265,7 +266,14 @@ impl TextField {
     /// Does not draw the label. It stays the field's name.
     #[must_use]
     pub fn label_hidden(mut self) -> Self {
-        self.label_hidden = true;
+        self.label_at = Label::Hidden;
+        self
+    }
+
+    /// Draws the label beside it, as a row of a form.
+    #[must_use]
+    pub fn beside(mut self) -> Self {
+        self.label_at = Label::Beside;
         self
     }
 
@@ -1375,15 +1383,13 @@ impl Render for TextField {
             .when(ringed, |el| {
                 el.child(super::ring(&theme, theme.radius_control))
             });
-        div()
-            .id(ElementId::from(("field", cx.entity_id())))
-            .w_full()
-            .flex()
-            .flex_col()
-            .when(!self.label_hidden, |el| {
-                el.child(label(&self.label, &theme))
-            })
-            .child(frame)
-            .children(below.map(|text| message(&text, invalid, &theme)))
+        self.label_at.within(&theme, window).place(
+            div().id(ElementId::from(("field", cx.entity_id()))),
+            &self.label,
+            div()
+                .child(frame)
+                .children(below.map(|text| message(&text, invalid, &theme))),
+            &theme,
+        )
     }
 }

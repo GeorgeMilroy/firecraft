@@ -18,6 +18,12 @@ fn gallery(page: Page, setup: Setup) -> Stage<Gallery> {
 fn pictures(page: Page) {
     for (mode, theme) in MODES {
         for (width, height) in SIZES {
+            // This page is longer than the others and is shown whole.
+            let height = if page == Page::Workbench {
+                height + 700.0
+            } else {
+                height
+            };
             let mut stage = gallery(page, Setup::new(width, height).mode(mode));
             stage.matches(&format!("{}-{theme}-{width}", page.id()));
         }
@@ -50,6 +56,12 @@ fn pictures_of_messages() {
 #[test]
 fn pictures_of_data() {
     pictures(Page::Data);
+}
+
+#[test]
+fn pictures_of_the_workbench() {
+    covers!(UI: "UX-080");
+    pictures(Page::Workbench);
 }
 
 #[test]

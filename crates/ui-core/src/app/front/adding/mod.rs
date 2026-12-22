@@ -1228,6 +1228,11 @@ impl Front {
     /// Does an action that opens the dialog.
     pub(super) fn perform_adding(&mut self, action: super::Action) {
         use super::Action;
+        if let Action::AddWith(method) = action {
+            self.begin_adding(Start::Methods);
+            self.with_adding(|adding, front| adding.choose(method, front));
+            return;
+        }
         let view = |id: &str| self.connections.get(id).cloned().map(Box::new);
         let start = match action {
             Action::AddConnection => Some(Start::Methods),

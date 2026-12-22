@@ -33,6 +33,7 @@ use self::editing::{CredentialRemoval, Editing, Move, Naming};
 use self::home::Home;
 use self::overview::Overview;
 use self::settings::Kept;
+use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
 use super::connections::{self, Connections};
 use super::emulators::Emulators;
@@ -124,6 +125,8 @@ pub enum Action {
     /// Adds a project of the account: the listed one named, or one whose ID is typed.
     AddFromAccount(String, Option<String>),
     AddConnection,
+    /// Adds a connection by a method, without asking which.
+    AddWith(Method),
     AddProjectWith(String),
     GiveCredential(String),
     AddFoundEmulator(usize),
@@ -325,10 +328,18 @@ impl Front {
             .and_then(|id| self.connections.get(id))
     }
 
+    /// The connection the workspace shows, which the top bar and the status bar name. Home and
+    /// Settings belong to none (UX-005).
+    #[must_use]
+    pub fn shown(&self) -> Option<&ConnectionView> {
+        self.active()
+            .filter(|_| self.destination == Destination::Overview)
+    }
+
     /// What the status bar says.
     #[must_use]
     pub fn status(&self) -> String {
-        self.active()
+        self.shown()
             .map_or_else(|| tr!("No connection"), connections::short_name)
     }
 
@@ -512,6 +523,7 @@ impl Front {
                 self.accounts.ask_add(&account, project.as_deref());
             }
             Action::AddConnection
+            | Action::AddWith(_)
             | Action::AddFoundEmulator(_)
             | Action::SignInAgain(_)
             | Action::SupplyClient(_)

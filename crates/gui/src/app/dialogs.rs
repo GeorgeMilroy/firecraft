@@ -22,7 +22,9 @@ use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, 
 use super::AppView;
 use super::adding::{Inputs, replace_body};
 use super::home::guarded;
-use super::parts::{banner, environment_tag, facts, failure, id_of, line, loading, say};
+use super::parts::{
+    banner, environment_tag, facts, failure, id_of, labelled, loading, rows_of, say, titled,
+};
 use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
 use crate::components::choice::{Choice, Item};
@@ -458,7 +460,7 @@ impl AppView {
             let actions = self.adding_actions(&shown.cancel, cx);
             return Some(
                 dialog::layer(&shown.dialog, Some(content), actions)
-                    .width(theme.widths.reading)
+                    .width(theme.widths.form)
                     .on_files(cx.listener(
                         |this: &mut Self, paths: &gpui::ExternalPaths, window, cx| {
                             this.take_drop(paths, window, cx);
@@ -477,9 +479,15 @@ impl AppView {
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_dialog(window, cx)))
                 .into_any_element(),
         ];
+        let layer = dialog::layer(&shown.dialog, Some(content.into_any_element()), actions);
+        let form = matches!(shown.kind, Kind::Settings(_) | Kind::AddFrom(..));
         Some(
-            dialog::layer(&shown.dialog, Some(content.into_any_element()), actions)
-                .into_any_element(),
+            if form {
+                layer.width(theme.widths.form)
+            } else {
+                layer
+            }
+            .into_any_element(),
         )
     }
 
@@ -802,17 +810,10 @@ impl AppView {
     ) -> Div {
         labelled(
             &tr!("Environment"),
-            Choice::radios(
-                "environment-choice",
-                tr!("Environment"),
-                tags.iter()
-                    .enumerate()
-                    .map(|(at, tag)| {
-                        let environment = environment_of(*tag);
-                        Item::new(at.to_string(), environment.name()).icon(environment.icon())
-                    })
-                    .collect(),
+            environments(
+                tags.iter().map(|tag| environment_of(*tag)),
                 chosen,
+                self.class,
             )
             .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
                 match this.dialog.as_mut().map(|shown| &mut shown.fields) {
@@ -822,6 +823,7 @@ impl AppView {
                 }
                 cx.notify();
             })),
+            self.class == LayoutClass::Compact,
             theme,
         )
     }
@@ -896,7 +898,12 @@ impl AppView {
         let form = Form::of(view);
         let mut field = |label: String, text: &str, hint: String| {
             let text = text.to_owned();
-            cx.new(|cx| TextField::new(label, window, cx).text(text).hint(hint))
+            cx.new(|cx| {
+                TextField::new(label, window, cx)
+                    .text(text)
+                    .hint(hint)
+                    .beside()
+            })
         };
         let name = field(Field::Name.label(), &form.name, String::new());
         let database = field(
@@ -915,7 +922,8 @@ impl AppView {
             .map(|colour| select::Choice::new(colour_name(colour)))
             .collect();
         let chosen = colour_place(form.colour).map_or(0, |place| place.saturating_add(1));
-        let colour = cx.new(|cx| Select::new(Field::Colour.label(), options, Some(chosen), cx));
+        let colour =
+            cx.new(|cx| Select::new(Field::Colour.label(), options, Some(chosen), cx).beside());
         let mut events = vec![
             cx.subscribe(&colour, |this, _, event: &select::Chosen, cx| {
                 if let Some(Fields::Settings(settings)) =
@@ -988,7 +996,7 @@ impl AppView {
             return body;
         };
         let form = &settings.form;
-        let note = |text: &str| say(text, Type::Small, c.text_secondary, theme);
+        let note = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
         let stacked = self.class == LayoutClass::Compact;
         let refusal = self.front.editing.settings.refusal.as_ref().map(|refusal| {
             banner(
@@ -1021,55 +1029,85 @@ impl AppView {
                  project."
             )
         });
-        body.children(refusal)
-            .child(settings.name.clone())
-            .map(|el| {
-                if emulator {
-                    el.child(environment_tag(environment_of(tag)))
-                        .child(note(&tr!("An emulator connection is always Local.")))
-                } else {
-                    el.child(self.tag_choice(&REAL_TAGS, Some(form.tag), theme, cx))
-                }
-            })
-            .children(warned.map(|warned| note(&warned)))
-            .child(
-                Toggle::checkbox(
-                    "read-only",
-                    tr!("Read-only: refuse every change to this project's data"),
-                    form.read_only,
-                )
-                .on_change(cx.processor(|this: &mut Self, on: bool, _, cx| {
-                    this.edit(|form| form.read_only = on, cx);
-                })),
-            )
-            .children(unlocked.map(|unlocked| note(&unlocked)))
-            .child(settings.colour.clone())
-            .child(settings.database.clone())
-            .when(takes_quota(view), |el| {
-                el.child(self.quota_choice(view, form.quota, theme, cx))
-                    .child(note(&tr!(
-                        "Requests made with a user's credentials name a project that Google counts \
-                         them against."
-                    )))
-                    .when(form.quota == Quota::Another, |el| {
-                        el.child(settings.quota_project.clone())
-                    })
-            })
-            .child(settings.concurrency.clone())
-            .child(line(theme))
-            .child(facts(
-                &[
-                    (tr!("Project"), view.project_id.clone(), Type::MonoSmall),
-                    (tr!("Hosts"), hosts(view), Type::MonoSmall),
-                ],
+        let environment = if emulator {
+            labelled(
+                &tr!("Environment"),
+                div()
+                    .min_h(theme.control)
+                    .flex()
+                    .items_center()
+                    .child(environment_tag(environment_of(tag))),
                 stacked,
                 theme,
-            ))
-            .child(note(&tr!(
-                "The project and the hosts are fixed when a connection is created, so that its \
-                 requests never go anywhere else. To reach another project, add a connection for \
-                 it."
-            )))
+            )
+        } else {
+            self.tag_choice(&REAL_TAGS, Some(form.tag), theme, cx)
+        };
+        let read_only = Toggle::checkbox(
+            "read-only",
+            tr!("Read-only: refuse every change to this project's data"),
+            form.read_only,
+        )
+        .on_change(cx.processor(|this: &mut Self, on: bool, _, cx| {
+            this.edit(|form| form.read_only = on, cx);
+        }));
+        let mut requests = vec![settings.database.clone().into_any_element()];
+        if takes_quota(view) {
+            requests.push(
+                self.quota_choice(view, form.quota, theme, cx)
+                    .into_any_element(),
+            );
+            if form.quota == Quota::Another {
+                requests.push(settings.quota_project.clone().into_any_element());
+            }
+        }
+        requests.push(settings.concurrency.clone().into_any_element());
+        let connection = [
+            settings.name.clone().into_any_element(),
+            settings.colour.clone().into_any_element(),
+            environment.into_any_element(),
+            read_only.into_any_element(),
+        ];
+        body.gap(theme.space.l)
+            .children(refusal)
+            .child(
+                titled(&tr!("Connection"), rows_of(connection, theme), theme)
+                    .when(emulator, |el| {
+                        el.child(note(&tr!("An emulator connection is always Local.")))
+                    })
+                    .children(warned.map(|warned| note(&warned)))
+                    .children(unlocked.map(|unlocked| note(&unlocked))),
+            )
+            .child(
+                titled(&tr!("Requests"), rows_of(requests, theme), theme).when(
+                    takes_quota(view),
+                    |el| {
+                        el.child(note(&tr!(
+                            "Requests made with a user's credentials name a project that Google \
+                             counts them against."
+                        )))
+                    },
+                ),
+            )
+            .child(
+                titled(
+                    &tr!("Fixed"),
+                    facts(
+                        &[
+                            (tr!("Project"), view.project_id.clone(), Type::MonoSmall),
+                            (tr!("Hosts"), hosts(view), Type::MonoSmall),
+                        ],
+                        stacked,
+                        theme,
+                    ),
+                    theme,
+                )
+                .child(note(&tr!(
+                    "The project and the hosts are fixed when a connection is created, so that its \
+                     requests never go anywhere else. To reach another project, add a connection \
+                     for it."
+                ))),
+            )
     }
 
     fn edit(&mut self, change: impl FnOnce(&mut Form), cx: &mut Context<Self>) {
@@ -1117,8 +1155,29 @@ impl AppView {
                     }
                 }),
             ),
+            self.class == LayoutClass::Compact,
             theme,
         )
+    }
+}
+
+/// The environments to choose from: side by side, or one below the other in Compact.
+pub(super) fn environments(
+    from: impl Iterator<Item = firecraft_ui_core::status::Environment>,
+    chosen: Option<usize>,
+    class: LayoutClass,
+) -> Choice {
+    let items = from
+        .enumerate()
+        .map(|(at, environment)| {
+            Item::new(at.to_string(), environment.name()).icon(environment.icon())
+        })
+        .collect();
+    let (id, name) = ("environment-choice", tr!("Environment"));
+    if class == LayoutClass::Compact {
+        Choice::radios(id, name, items, chosen)
+    } else {
+        Choice::segments(id, name, items, chosen.unwrap_or(usize::MAX))
     }
 }
 
@@ -1134,22 +1193,6 @@ impl Settings {
             ..self.form.clone()
         }
     }
-}
-
-/// `control` under its name, which it says itself too.
-pub(super) fn labelled(name: &str, control: impl IntoElement, theme: &Theme) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(theme.space.s)
-        .child(super::parts::words(
-            name,
-            Type::Button,
-            theme.colors.text,
-            theme,
-        ))
-        .child(control)
 }
 
 /// A connection by its name, project and tag.

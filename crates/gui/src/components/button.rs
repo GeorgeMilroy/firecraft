@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, Role, SharedString, Window, div,
+    px, svg,
 };
 
 use super::spinner::spinner;
@@ -46,7 +47,10 @@ pub struct Button {
     id: ElementId,
     name: SharedString,
     label: bool,
+    /// What is drawn as the label where the name says more.
+    shown: Option<SharedString>,
     icon: Option<Icon>,
+    picture: Option<&'static [u8]>,
     trailing: Option<Icon>,
     kind: Kind,
     height: Height,
@@ -70,7 +74,9 @@ impl Button {
             id: id.into(),
             name: label.into(),
             label: true,
+            shown: None,
             icon: None,
+            picture: None,
             trailing: None,
             kind: Kind::default(),
             height: Height::default(),
@@ -96,6 +102,31 @@ impl Button {
             icon: Some(icon),
             kind: Kind::Quiet,
             ..Self::new(id, name)
+        }
+    }
+
+    /// As [`Self::icon_only`], with an SVG in place of the icon, drawn in the color of the
+    /// text.
+    #[must_use]
+    pub fn picture_only(
+        id: impl Into<ElementId>,
+        picture: &'static [u8],
+        name: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            label: false,
+            picture: Some(picture),
+            kind: Kind::Quiet,
+            ..Self::new(id, name)
+        }
+    }
+
+    /// Draws `label`, with which the name must begin: the name says more than there is room for.
+    #[must_use]
+    pub fn shown(self, label: impl Into<SharedString>) -> Self {
+        Self {
+            shown: Some(label.into()),
+            ..self
         }
     }
 
@@ -334,6 +365,14 @@ impl RenderOnce for Button {
         } else {
             self.icon.map(|icon| icon.draw(icon_size, paint.ink))
         };
+        let picture = self.picture.map(|picture| {
+            svg()
+                .data(picture)
+                .flex_none()
+                .size(px(theme.widths.brand))
+                .text_color(paint.ink)
+        });
+        let label = inert(self.shown.as_ref().unwrap_or(&self.name));
         let mut control = div()
             .id(self.id)
             .semantics(Role::Button, spoken(&self.name), self.usable.states())
@@ -366,11 +405,12 @@ impl RenderOnce for Button {
                 }
             })
             .children(leading)
+            .children(picture)
             .when(self.label, |el| {
                 if self.shrinks {
-                    el.child(div().min_w_0().truncate().child(inert(&self.name)))
+                    el.child(div().min_w_0().truncate().child(label))
                 } else {
-                    el.child(inert(&self.name))
+                    el.child(label)
                 }
             })
             .children(self.trailing.map(|icon| icon.draw(icon_size, paint.ink)))

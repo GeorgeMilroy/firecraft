@@ -19,11 +19,13 @@ use firecraft_ui_core::app::front::adding::emulator::{Flow, Stage};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::status::{Environment, Status};
 use gpui::prelude::*;
-use gpui::{Context, Div, div};
+use gpui::{Context, Div, div, px};
 
-use super::{Inputs, Main, column, marks, note, rule, text};
+use super::{Inputs, Main, any, column, marks, note, rule, text};
 use crate::app::AppView;
-use crate::app::parts::{banner, environment_tag, facts, failure, heading, id_of, loading};
+use crate::app::parts::{
+    banner, environment_tag, facts, failure, heading, id_of, loading, rows_of, titled,
+};
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::toggle::Toggle;
 use crate::text::Type;
@@ -152,23 +154,42 @@ impl AppView {
             })
         });
         let services = SERVICES.into_iter().enumerate().map(|(at, service)| {
-            column(theme)
-                .gap(theme.space.s)
+            let stacked = self.class == LayoutClass::Compact;
+            div()
+                .w_full()
+                .flex()
+                .gap(theme.space.m)
+                .map(|el| {
+                    if stacked {
+                        el.flex_col()
+                    } else {
+                        el.items_center()
+                    }
+                })
                 .child(
-                    Toggle::checkbox(("use", at), service_name(service), flow.is_on(service))
-                        .on_change(cx.processor(move |this: &mut Self, on: bool, window, cx| {
-                            this.on_adding(
-                                |adding, _| {
-                                    adding.on_emulators(|flow, _| flow.turn(service, on));
+                    div().flex_none().w(px(theme.widths.label)).child(
+                        Toggle::checkbox(("use", at), service_name(service), flow.is_on(service))
+                            .on_change(cx.processor(
+                                move |this: &mut Self, on: bool, window, cx| {
+                                    this.on_adding(
+                                        |adding, _| {
+                                            adding.on_emulators(|flow, _| flow.turn(service, on));
+                                        },
+                                        window,
+                                        cx,
+                                    );
                                 },
-                                window,
-                                cx,
-                            );
-                        })),
+                            )),
+                    ),
                 )
-                .children(inputs.text(Field::Address(service)))
+                .children(
+                    inputs
+                        .text(Field::Address(service))
+                        .map(|address| div().flex_1().min_w_0().child(address)),
+                )
+                .into_any_element()
         });
-        let services: Vec<Div> = services.collect();
+        let services: Vec<gpui::AnyElement> = services.collect();
         body.child(text(
             &tr!(
                 "Connects to the Firebase emulators. Choose the emulators to use and their \
@@ -178,7 +199,7 @@ impl AppView {
         ))
         .child(self.found_here(theme, cx))
         .child(rule(theme))
-        .children(services)
+        .child(titled(&tr!("Emulators"), rows_of(services, theme), theme))
         .children(unencrypted(&flow.unencrypted(form), theme))
         .child(note(
             &match self.front.platform {
@@ -190,10 +211,20 @@ impl AppView {
             },
             theme,
         ))
-        .child(rule(theme))
-        .children(inputs.text(Field::Project))
+        .child(titled(
+            &tr!("Connection"),
+            rows_of(
+                any(inputs
+                    .text(Field::Project)
+                    .into_iter()
+                    .chain(inputs.text(Field::Name)))
+                .into_iter()
+                .chain([self.read_only(form.read_only, cx).into_any_element()]),
+                theme,
+            ),
+            theme,
+        ))
         .children(project)
-        .children(inputs.text(Field::Name))
         .child(
             div()
                 .flex()
@@ -209,7 +240,6 @@ impl AppView {
                     theme,
                 )),
         )
-        .child(self.read_only(form.read_only, cx))
     }
 
     /// The emulators that were found, and the search for them.

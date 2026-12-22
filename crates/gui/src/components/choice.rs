@@ -484,16 +484,17 @@ impl Group {
             } else {
                 theme.space.m
             })
-            .rounded_t(theme.radius_control)
-            .typeset(Type::Button, theme)
+            .rounded(theme.radius_control)
+            .typeset(Type::Small, theme)
             .text_color(ink)
             .map(|el| match item.look {
                 Look::Hovered => el.bg(c.hover),
                 Look::Pressed => el.bg(c.pressed),
+                Look::Live | Look::Focused if chosen => el.bg(c.selected),
                 Look::Live | Look::Focused => el,
             })
             .when(item.usable.is_ready() && item.look == Look::Live, |el| {
-                el.hover(move |style| style.bg(c.hover))
+                el.when(!chosen, |el| el.hover(move |style| style.bg(c.hover)))
                     .active(move |style| style.bg(c.pressed))
             })
             .when_some(close, |el, close| {
@@ -524,18 +525,6 @@ impl Group {
                     .then(|| Icon::Pin.draw(theme.icon_xs, c.text_muted)),
             )
             .children(cross)
-            .when(chosen, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left(theme.space.s)
-                        .right(theme.space.s)
-                        .h(theme.mark)
-                        .rounded_full()
-                        .bg(c.accent),
-                )
-            })
             .when(ringed, |el| {
                 el.child(inner_ring(theme, theme.radius_control))
             });
@@ -641,10 +630,12 @@ impl RenderOnce for Choice {
                     scroll.update(cx, |state, _| state.1 = Some(current));
                 }
                 element
-                    .w_full()
-                    .h(px(f32::from(theme.control) + f32::from(theme.space.s)))
-                    .border_b(theme.hairline)
-                    .border_color(theme.colors.border)
+                    .min_w_0()
+                    .h(px(
+                        f32::from(theme.control) + 2.0 * f32::from(theme.space.xxs)
+                    ))
+                    .py(theme.space.xxs)
+                    .gap(theme.space.xxs)
                     .overflow_x_scroll()
                     .track_scroll(&handle)
                     .children(items)

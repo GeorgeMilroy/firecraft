@@ -90,7 +90,9 @@ impl AppView {
         let number = at.saturating_add(1).to_string();
         let function = drawn.inputs.functions.get(&id);
         let field = drawn.inputs.paths.get(&id);
-        let field = field.filter(|_| aggregation.function != Function::Count);
+        let counts = aggregation.function == Function::Count;
+        let field = field.filter(|_| !counts);
+        let up_to = aggregation.up_to.filter(|_| counts);
         div()
             .id(("total", id))
             .semantics(
@@ -123,7 +125,7 @@ impl AppView {
                         this.change_parts(tab, |form| form.remove_field(id), window, cx);
                     })),
             )
-            .children(aggregation.up_to.map(|most| {
+            .children(up_to.map(|most| {
                 let words = tr!("up to {most}", most = most.to_string());
                 div()
                     .h(theme.control_compact)

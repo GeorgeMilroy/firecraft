@@ -465,25 +465,6 @@ impl Form {
         self.cursors_cut
     }
 
-    /// The declarations of the values that are asked for: those whose condition is gone are
-    /// not among them, since a query that declares more than it uses is refused (FS-057).
-    pub(super) fn used_parameters(&self) -> Vec<Parameter> {
-        let conditions = self.conditions();
-        let cursors = [&self.start_at, &self.end_at];
-        let cursors = cursors.into_iter().flatten().flat_map(|it| &it.values);
-        let cursors: Vec<&Operand> = cursors.collect();
-        let used = |name: &str| {
-            conditions.iter().any(|it| {
-                it.operator.takes_value()
-                    && matches!(&it.compared, Compared::Asked { name: asked, .. } if asked == name)
-            }) || cursors
-                .iter()
-                .any(|it| matches!(it, Operand::Parameter(asked) if asked == name))
-        };
-        let all = self.parameters.iter().filter(|it| used(&it.name));
-        all.cloned().collect()
-    }
-
     /// Whether an empty answer to the parameter `name` leaves its condition out (FS-208).
     #[must_use]
     pub fn may_be_left_empty(&self, name: &str) -> bool {

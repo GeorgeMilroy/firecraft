@@ -153,7 +153,7 @@ impl AppView {
         let missed = collection.filter_misses();
         let missed = (!missed.is_empty()).then(|| {
             let words = tr!(
-                "The query did not ask for {fields}, so no loaded row can match.",
+                "The query did not ask for {fields}: no loaded row meets a condition on it.",
                 fields = missed.join(", ")
             );
             say(&words, Type::Caption, c.warning, theme)

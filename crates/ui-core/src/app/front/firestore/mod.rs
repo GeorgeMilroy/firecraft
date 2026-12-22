@@ -694,9 +694,10 @@ impl Firestore {
     }
 
     fn refresh(&mut self, engine: &Reader, workspace: &Workspace, tab: TabId) {
+        let edition = self.edition_in(tab);
         let of_tab = engine.in_tab(tab_name(tab));
         match self.tabs.get_mut(&tab) {
-            Some(Content::Collection(collection)) => collection.refresh(&of_tab),
+            Some(Content::Collection(collection)) => collection.refresh(&of_tab, edition),
             Some(Content::Document(document)) => document.read(&of_tab),
             None => {
                 let shown = workspace.tab(tab).filter(|tab| tab.loaded());

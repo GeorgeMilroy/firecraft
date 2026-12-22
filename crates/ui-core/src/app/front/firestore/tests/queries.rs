@@ -330,6 +330,7 @@ mod written {
 
     #[test]
     fn fields_are_completed_from_what_is_loaded_and_nothing_is_sent() {
+        // The ID of the document is offered as a field too.
         covers!("FS-305");
         let mut rig = Rig::with_orders();
         let tab = rig.open("orders");
@@ -492,6 +493,7 @@ mod written {
 
     #[test]
     fn a_projection_marks_the_documents_and_a_group_names_them_by_path() {
+        // Documents that hold only some of their fields are not given for whole ones.
         covers!("PRD-014");
         let mut rig = Rig::with_orders();
         rig.put(
@@ -596,6 +598,38 @@ mod written {
         assert_eq!(rig.ids(tab).len(), 10);
     }
 
+    #[test]
+    fn a_cursor_keeps_the_values_of_the_orders_before_a_change() {
+        // The JSON shows what the change of an order in the parts did to it.
+        covers!("FS-050");
+        let mut builder = builder();
+        let value = |number: &str| json!({"integerValue": number});
+        let order = |field: &str| json!({"field": {"fieldPath": field}});
+        builder.paste(
+            &json!({"from": [{"collectionId": "orders"}], "orderBy": [order("a"), order("b")],
+            "startAt": {"values": [value("1"), value("2")], "before": true}})
+            .to_string(),
+        );
+        let second = builder.form().orders[1].field.id;
+        let kept = |builder: &Builder| builder.form().start_at.as_ref().map(|it| it.values.len());
+        assert_eq!(
+            (kept(&builder), builder.form().cursors_cut()),
+            (Some(2), false)
+        );
+        builder.change(|form| form.set_direction(second, Direction::Descending));
+        assert_eq!(
+            (kept(&builder), builder.form().cursors_cut()),
+            (Some(1), true)
+        );
+        let start = |builder: &Builder| {
+            json_of(&query(builder))["structuredQuery"]["startAt"]["values"].clone()
+        };
+        assert_eq!(start(&builder), json!([value("1")]));
+        builder.change(|form| form.shift_order(second, true));
+        assert_eq!(kept(&builder), None);
+        assert!(start(&builder).is_null());
+    }
+
     /// The query JSON of `collection` with one condition for each of `asked`, on the value `s`.
     fn asking(parent: &str, collection: &str, asked: &[&str], when_empty: &str) -> String {
         let conditions = asked.iter().map(|field| {
@@ -693,6 +727,39 @@ mod written {
     }
 
     #[test]
+    fn a_tab_whose_query_waits_for_an_answer_reads_nothing_when_refreshed() {
+        covers!("FS-057", "FS-303");
+        let mut rig = Rig::with_orders();
+        rig.put("users/ada", json!({}));
+        let tab = rig.open("orders");
+        let builder = &mut rig.collection(tab).builder;
+        builder.paste(&asking("", "users", &["status"], "error"));
+        rig.forget();
+        rig.read(Reading::RunThere(tab));
+        let there = rig.front.firestore_tab().unwrap().0;
+        assert_ne!(there, tab);
+        rig.read(Reading::Refresh(there));
+        assert_eq!(rig.sent(), 0);
+        let id = rig.collection(there).builder.form().conditions()[0].id;
+        rig.change(there, |form| form.set_draft(id, text("paid")));
+        rig.read(Reading::Refresh(there));
+        assert_eq!((rig.sent(), rig.ids(there).len()), (1, 0));
+    }
+
+    #[test]
+    fn a_declaration_that_nothing_uses_is_no_part_of_the_json_query_either() {
+        covers!("FS-050");
+        let mut builder = builder();
+        let unused = asking("", "orders", &["status"], "error")
+            .replace("{\"$parameter\":\"s\"}", "{\"stringValue\":\"paid\"}");
+        builder.paste("{\"from\": [{\"collectionId\": \"orders\"}]}");
+        builder.set_mode(Mode::Json, Edition::Standard);
+        builder.set_text(&unused);
+        assert!(builder.text().contains("whenEmpty"));
+        assert!(query(&builder).parameters.is_empty());
+    }
+
+    #[test]
     fn a_space_in_an_id_is_a_part_of_it() {
         covers!("FS-305");
         let mut builder = builder();
@@ -782,6 +849,12 @@ mod written {
         rig.read(Reading::Run(tab));
         assert_eq!((rig.ids(tab).len(), rig.why(tab)), (10, None));
         // They are of the query they were calculated of, and of no other that is run.
+        assert!(rig.collection(tab).totals_are_of_the_rows());
+        rig.change(tab, |form| {
+            let id = form.add_field();
+            form.set_text(id, "total");
+        });
+        rig.read(Reading::Run(tab));
         assert!(rig.collection(tab).totals_are_of_the_rows());
         rig.collection(tab).builder.clear();
         rig.only(tab, "total", EQUAL, whole(10));

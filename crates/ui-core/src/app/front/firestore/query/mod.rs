@@ -22,7 +22,7 @@ use firecraft_model::firestore::query::{
 use firecraft_model::firestore::{DatabaseName, Edition, rest};
 use firecraft_model::json::{self, Style};
 
-use self::check::{At, Checked, Problem, Severity, check, elsewhere, rule_words};
+use self::check::{At, Checked, Problem, Severity, check, elsewhere, rule_words, without_unused};
 use self::form::Form;
 use self::text::{Unread, read_text};
 use crate::app::front::firestore::spot::Spot;
@@ -259,7 +259,7 @@ impl Builder {
 
     fn check_text(&self, edition: Edition) -> Checked {
         let query = match read_text(&self.text, &self.this) {
-            Ok(query) => query,
+            Ok(query) => without_unused(query),
             Err(unread) => {
                 let problems = unread.into_iter().map(|unread| Problem {
                     at: At::Text(unread.at.map(|at| at.offset)),

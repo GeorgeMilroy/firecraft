@@ -1,6 +1,8 @@
 //! What a written query asks, and what is still wrong with it, each problem at its part
 //! (FS-048). Nothing is sent to find out.
 
+use std::collections::BTreeSet;
+
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
     Aggregation, AggregationFunction, Answers, Condition, Filter, MAX_LIMIT, Operand,
@@ -226,7 +228,10 @@ impl Reads<'_> {
                 if !left_empty && let Some(value) = self.value(form, answer) {
                     let before = self.out.answers.values.insert(name.clone(), value.clone());
                     if before.is_some_and(|before| before != value) {
-                        let message = tr!("Another condition gives this value another answer.");
+                        let message = tr!(
+                            "This value is asked for as the ID of a document and as the value of \
+                             a field. Use two values."
+                        );
                         self.add(At::Value(form.id), Severity::Wrong, message);
                     }
                 }
@@ -480,10 +485,11 @@ pub fn check(
         offset: offset.and_then(Result::ok),
         limit: limit.and_then(Result::ok),
         projection: (!fields.is_empty()).then_some(fields),
-        parameters: form.used_parameters(),
+        parameters: form.parameters.clone(),
         aggregations,
         ..Query::new(target)
     });
+    let query = query.map(without_unused);
     if let Some(query) = query.filter(|_| reads.out.refusal().is_none()) {
         if !local {
             for violation in query_violations(&query) {
@@ -494,6 +500,27 @@ pub fn check(
         reads.out.query = Some(query);
     }
     reads.out
+}
+
+/// `query` without the declarations that nothing in it uses: one that declares more than it asks
+/// for is refused (FS-057).
+pub(super) fn without_unused(mut query: Query) -> Query {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut note = |operand: &Operand| {
+        if let Operand::Parameter(name) = operand {
+            used.insert(name.clone());
+        }
+    };
+    for condition in query.conditions() {
+        if let Condition::Field { operand, .. } = condition {
+            note(operand);
+        }
+    }
+    for cursor in [&query.start_at, &query.end_at].into_iter().flatten() {
+        cursor.values.iter().for_each(&mut note);
+    }
+    query.parameters.retain(|it| used.contains(&it.name));
+    query
 }
 
 /// The answers that are still missing.

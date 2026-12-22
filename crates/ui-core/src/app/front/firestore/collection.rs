@@ -342,12 +342,13 @@ impl Collection {
 
     /// Reads as many pages again as are there, from a new first one (FS-012). What is shown
     /// stays until they have come.
-    pub(super) fn refresh(&mut self, engine: &Reader) {
+    pub(super) fn refresh(&mut self, engine: &Reader, edition: Edition) {
         let by = match &self.aim {
             _ if self.read => self.shown.by.clone(),
             // Nothing was read yet: what the tab was opened for is still what is wanted.
             Aim::Anew { by, .. } => by.clone(),
-            Aim::More => self.plain(),
+            // Nothing was asked for either: the query is written and could not be sent yet.
+            Aim::More => return self.run(engine, edition),
         };
         self.read_anew(engine, by, self.shown.pages.max(1), false);
     }
@@ -398,8 +399,10 @@ impl Collection {
         let Some((query, answers)) = self.totals.asked() else {
             return true;
         };
-        let query = Query {
+        // What is calculated, and which fields are returned, change no document.
+        let documents = |query: &Query| Query {
             aggregations: Vec::new(),
+            projection: None,
             ..query.clone()
         };
         let plain = self.plain();
@@ -407,7 +410,7 @@ impl Collection {
             (Source::Query(shown), _) | (Source::Listing, Source::Query(shown)) => shown,
             _ => return false,
         };
-        shown.query == query && shown.answers == *answers
+        documents(&shown.query) == documents(query) && shown.answers == *answers
     }
 
     fn read_anew(&mut self, engine: &Reader, by: Source, pages: usize, run: bool) {
@@ -937,8 +940,8 @@ impl Collection {
         self.passes.as_ref()
     }
 
-    /// The fields that the conditions of the local filter are on and the query did not ask for,
-    /// so that no row can meet them.
+    /// The fields that conditions of the local filter are on and the query did not ask for, so
+    /// that no row can meet those conditions.
     #[must_use]
     pub fn filter_misses(&self) -> Vec<String> {
         let asked = self.shown.query().and_then(Query::projected_fields);

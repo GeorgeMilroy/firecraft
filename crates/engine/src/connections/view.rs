@@ -516,7 +516,9 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
     match held.holding {
         Holding::Missing => ConnectionState::CredentialNeeded {
             reason: match home {
-                CredentialHome::Session => CredentialNeed::SessionEnded,
+                CredentialHome::Session | CredentialHome::Passphrase => {
+                    CredentialNeed::SessionEnded
+                }
                 CredentialHome::Vault => CredentialNeed::Missing,
             },
         },

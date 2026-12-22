@@ -38,7 +38,7 @@ pub use model::{
     TYPED_JSON_LIMITS, firestore_pasted_query, firestore_paths, firestore_query_json,
     firestore_value_text, typed_json_file, typed_json_value,
 };
-pub use ports::{egress_url, google_error_answer, http_body};
+pub use ports::{egress_url, google_error_answer, http_body, passphrase_record};
 pub use store::{settings_file, store_layout, store_records};
 
 use std::future::Future;
@@ -78,6 +78,7 @@ pub const TARGETS: &[&str] = &[
     "firestore_value_text",
     "firestore_query_json",
     "firestore_pasted_query",
+    "passphrase_record",
 ];
 
 /// What a parser made of an input, as a harness reports it once every rule held. A fuzz target

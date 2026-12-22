@@ -177,6 +177,11 @@ impl Engine {
         Box::pin(async move { background.settle().await })
     }
 
+    /// The engine's part of the store, for the methods of the vault (SEC-129).
+    pub(crate) fn local_shared(&self) -> &Arc<Local> {
+        &self.inner.local
+    }
+
     /// What runs retention (LOC-032), for its own methods of the engine.
     pub(crate) fn runner(&self) -> &crate::local::retention::Runner {
         &self.inner.local.runner

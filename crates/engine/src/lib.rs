@@ -58,6 +58,10 @@
 //!   `usage.session.*` ([`commands::usage`]); an invocation names its tab through
 //!   [`Invoker::in_tab`] (PRD-050).
 //!
+//! - The web vault ([`commands::vault`]): `vault.status`, `vault.unlock` and `vault.passphrase.*`,
+//!   and `connections.save_credential`; a locked tab's store fails with `vault.locked`, and
+//!   [`Engine::vault_state`] says which state the vault is in (SEC-129).
+//!
 //! The engine uses no runtime directly: tasks go to the `Spawner` port, time comes from the
 //! `Clock` port, so the same code runs on desktop, in the browser and under the fakes.
 
@@ -86,6 +90,8 @@ pub use engine::{Engine, Invoker, NOT_FOUND};
 /// The most bytes a service account key file or an OAuth client file may hold (CON-010,
 /// CON-129, SEC-061): a larger one is refused before it is read.
 pub use firecraft_auth::MAX_KEY_FILE_BYTES;
+/// The state of the web vault, for [`Engine::vault_state`].
+pub use firecraft_ports::VaultState;
 /// How the store keeps a second instance from writing, for [`StorePorts`].
 pub use firecraft_store::Fencing;
 /// Where credentials are kept, for [`StorePorts`].

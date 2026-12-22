@@ -81,9 +81,14 @@ fn secrets() -> Result<Vec<u8>, String> {
     .into_bytes())
 }
 
+/// The secrets file and where the probe reads it, for a session that serves it.
+pub(super) fn secrets_file() -> Result<(String, Vec<u8>), String> {
+    Ok((SECRETS_FILE.to_owned(), secrets()?))
+}
+
 /// `session_keep` with `kind`, a reload, then `session_reloaded`; both lines recorded.
 fn kept_then_reloaded(kind: &str) -> Result<(), String> {
-    let mut session = session_with(vec![(SECRETS_FILE.to_owned(), secrets()?)])?;
+    let mut session = session_with(vec![secrets_file()?])?;
     let kept = line_of(&mut session, "session_keep", kind);
     let kept = record(&session, "session_keep", &kept);
     let reloaded = reload(&mut session);

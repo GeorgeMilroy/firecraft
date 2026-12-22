@@ -6,11 +6,16 @@ use std::sync::{Arc, Mutex};
 use firecraft_model::{Category, Error, error_code};
 
 use super::{Faults, lock};
+use crate::keys::no_such_key;
 use crate::kv::{
-    KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp, backup_unfenced,
-    precondition_failed,
+    CopyChange, KeyChange, KeyRange, KvEntry, KvStore, Precondition, Table, WholeBatch,
+    WholeStoreWrite, WriteBatch, WriteOp, backup_unfenced, precondition_failed,
 };
 use crate::maybe_send::BoxFuture;
+
+/// The table in which a store with [`WholeStoreWrite`] keeps its keys beside its records, as the
+/// web's object store `keys` is in the same database.
+pub(crate) const KEYS: Table = Table::new("keys");
 
 type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
 type Tables = BTreeMap<&'static str, Entries>;
@@ -32,6 +37,10 @@ struct State {
     cut_copy: bool,
     /// Whether the copy is made and removed only under a condition, as on the web.
     fenced: bool,
+    /// Whether the store offers [`WholeStoreWrite`], as the web's does.
+    whole: bool,
+    /// What a [`KeyChange::PutHeld`] stands for, by name: what the key protector holds.
+    held: Entries,
     /// How many more batches may commit before every write fails, as after a crash: `None` for
     /// no limit.
     writes_left: Option<usize>,
@@ -80,6 +89,9 @@ impl FakeKvStore {
     /// The operation name of `destroy`, for a fault.
     pub const DESTROY: &'static str = "destroy";
 
+    /// The operation name of `write_whole`: a queued failure rejects the whole batch.
+    pub const WRITE_WHOLE: &'static str = "write_whole";
+
     /// An empty store.
     #[must_use]
     pub fn new() -> Self {
@@ -94,6 +106,36 @@ impl FakeKvStore {
         let store = Self::default();
         lock(&store.state).fenced = true;
         store
+    }
+
+    /// A store fenced as [`FakeKvStore::fenced`], which also keeps the keys beside its records
+    /// and offers [`WholeStoreWrite`], as the web's database does (ARC-024).
+    #[must_use]
+    pub fn whole_store() -> Self {
+        let store = Self::fenced();
+        lock(&store.state).whole = true;
+        store
+    }
+
+    /// Reads or changes the keys kept beside the records, those of the copy when `copy`, if
+    /// there is one.
+    pub(crate) fn with_keys<T>(
+        &self,
+        copy: bool,
+        work: impl FnOnce(&mut Entries) -> T,
+    ) -> Option<T> {
+        let mut state = lock(&self.state);
+        let tables = if copy {
+            &mut state.backup.as_mut()?.tables
+        } else {
+            &mut state.tables
+        };
+        Some(work(tables.entry(KEYS.name()).or_default()))
+    }
+
+    /// What [`KeyChange::PutHeld`] stores for each name.
+    pub(crate) fn hold(&self, held: Entries) {
+        lock(&self.state).held = held;
     }
 
     /// Cuts the next copy of `make_backup` short: it is left unfinished and the call fails, as
@@ -294,6 +336,87 @@ fn apply(tables: &Tables, batch: &WriteBatch) -> Result<Tables, Error> {
     Ok(next)
 }
 
+/// Applies one change to `entries`, the keys of the store or of its copy.
+fn apply_key(entries: &mut Entries, change: &KeyChange, held: &Entries) -> Result<(), Error> {
+    match change {
+        KeyChange::PutBytes { name, value } => {
+            entries.insert(name.clone().into_bytes(), value.clone());
+        }
+        KeyChange::PutHeld { name } => {
+            let value = held.get(name.as_bytes()).ok_or_else(no_such_key)?;
+            entries.insert(name.clone().into_bytes(), value.clone());
+        }
+        KeyChange::Delete { name } => {
+            entries.remove(name.as_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// The state after `batch`: every change applied to copies, which take the place of the data
+/// only when all of them succeeded.
+fn apply_whole(state: &State, batch: &WholeBatch) -> Result<(Tables, Option<Copy>), Error> {
+    if batch.records.precondition().is_none() {
+        return Err(backup_unfenced());
+    }
+    let mut tables = apply(&state.tables, &batch.records)?;
+    for change in &batch.keys {
+        apply_key(tables.entry(KEYS.name()).or_default(), change, &state.held)?;
+    }
+    let mut copy = state.backup.as_ref().map(|copy| Copy {
+        tables: copy.tables.clone(),
+        whole: copy.whole,
+    });
+    for change in &batch.copy {
+        match change {
+            CopyChange::Clear => copy = None,
+            CopyChange::Record(op) => {
+                if let Some(copy) = &mut copy {
+                    let (table, key, value) = match op {
+                        WriteOp::Put { table, key, value } => (table, key, Some(value)),
+                        WriteOp::Delete { table, key } => (table, key, None),
+                    };
+                    let entries = copy.tables.entry(table.name()).or_default();
+                    match value {
+                        Some(value) => entries.insert(key.clone(), value.clone()),
+                        None => entries.remove(key),
+                    };
+                }
+            }
+            CopyChange::Key(change) => {
+                if let Some(copy) = &mut copy {
+                    let entries = copy.tables.entry(KEYS.name()).or_default();
+                    apply_key(entries, change, &state.held)?;
+                }
+            }
+        }
+    }
+    Ok((tables, copy))
+}
+
+impl WholeStoreWrite for FakeKvStore {
+    fn write_whole(&self, batch: WholeBatch) -> BoxFuture<'_, Result<(), Error>> {
+        let result = match self.faults.take(Self::WRITE_WHOLE) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                // Another writer's batch lands before this one as before any other.
+                Self::land(&mut state, Self::WRITE);
+                match state.writes_left {
+                    Some(0) => Err(cut()),
+                    left => apply_whole(&state, &batch).map(|(tables, copy)| {
+                        state.tables = tables;
+                        state.backup = copy;
+                        state.writes_left = left.map(|left| left.saturating_sub(1));
+                        state.committed = state.committed.saturating_add(1);
+                    }),
+                }
+            }
+        };
+        Box::pin(async move { result })
+    }
+}
+
 impl KvStore for FakeKvStore {
     fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         let result = match self.faults.take(Self::GET) {
@@ -397,6 +520,30 @@ impl KvStore for FakeKvStore {
             }
         };
         Box::pin(async move { result })
+    }
+
+    fn backup_size(&self) -> BoxFuture<'_, Result<Option<u64>, Error>> {
+        let size = lock(&self.state)
+            .backup
+            .as_ref()
+            .filter(|copy| copy.whole)
+            .map(|copy| {
+                copy.tables
+                    .iter()
+                    .filter(|(table, _)| **table != KEYS.name())
+                    .flat_map(|(_, entries)| entries)
+                    .fold(0_u64, |total, (key, value)| {
+                        let size = key.len().saturating_add(value.len());
+                        total.saturating_add(u64::try_from(size).unwrap_or(u64::MAX))
+                    })
+            });
+        Box::pin(async move { Ok(size) })
+    }
+
+    fn whole(&self) -> Option<&dyn WholeStoreWrite> {
+        lock(&self.state)
+            .whole
+            .then_some(self as &dyn WholeStoreWrite)
     }
 
     fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {

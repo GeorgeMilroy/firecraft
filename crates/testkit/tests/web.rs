@@ -41,6 +41,10 @@ mod app_store;
 #[path = "web/session.rs"]
 mod session;
 
+// The passphrase of the web vault, through the probe (`web/web_vault.rs`).
+#[path = "web/web_vault.rs"]
+mod web_vault;
+
 // A page left with a write in flight, and the app shown again after it was left
 // (`web/leaving.rs`), through the probe (LOC-069).
 #[path = "web/leaving.rs"]

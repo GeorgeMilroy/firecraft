@@ -21,6 +21,7 @@ pub mod store;
 pub mod usage;
 pub mod usage_history;
 pub mod utilities;
+pub mod vault;
 pub mod view_state;
 pub mod workspace_session;
 
@@ -124,6 +125,13 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(data_views::GetLayout)?;
     registry.register(data_views::SaveLayout)?;
     registry.register(utilities::Generate)?;
+    // The web vault's passphrase, and what it lets the user save (SEC-129, SEC-130, SEC-076).
+    registry.register(vault::Status)?;
+    registry.register(vault::Unlock)?;
+    registry.register(vault::Set)?;
+    registry.register(vault::Change)?;
+    registry.register(vault::Remove)?;
+    registry.register(connections::SaveCredential)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

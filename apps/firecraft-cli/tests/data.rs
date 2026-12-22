@@ -570,3 +570,54 @@ fn the_safety_policy_refuses_the_test_write_command_in_the_binary() {
         assert_eq!(family["records"], 0, "{family}");
     }
 }
+
+/// A passphrase exists in the browser alone until SEC-004: here every command that takes one is
+/// refused as unsupported, before the store or its key is made, and the refusal repeats nothing
+/// of what was given (ARC-022, SEC-129, SEC-040).
+#[test]
+fn the_passphrase_commands_are_unsupported_and_open_nothing() {
+    covers!("ARC-022", "SEC-129", "SEC-040");
+    const PASS: &str = "synthetic passphrase";
+    let home = folder();
+    assert_eq!(
+        ok(&run(home.path(), "vault.status", &json!({}), None))["state"],
+        "unsupported"
+    );
+    for (id, params) in [
+        ("vault.unlock", json!({ "passphrase": PASS })),
+        ("vault.passphrase.set", json!({ "passphrase": PASS })),
+        (
+            "vault.passphrase.change",
+            json!({ "current_passphrase": PASS, "new_passphrase": PASS }),
+        ),
+        (
+            "vault.passphrase.remove",
+            json!({ "current_passphrase": PASS }),
+        ),
+        (
+            "connections.save_credential",
+            json!({
+                "connection": "3c1d2e4f-0000-4000-8000-000000000001",
+                "key": "{}",
+                "passphrase": PASS,
+            }),
+        ),
+    ] {
+        let output = run(home.path(), id, &params, Some("remove"));
+        let error = failed(&output);
+        assert_eq!(error["code"], "vault.unsupported", "{id}: {error}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(PASS));
+    }
+    assert!(
+        !home.path().join(TEST_KEY_FILE).exists(),
+        "no device key was made"
+    );
+    let stores: Vec<PathBuf> = files_under(home.path())
+        .into_iter()
+        .filter(|file| {
+            file.extension()
+                .is_some_and(|extension| extension == "redb")
+        })
+        .collect();
+    assert!(stores.is_empty(), "no store was made: {stores:?}");
+}

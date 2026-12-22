@@ -43,8 +43,9 @@ pub const DATABASE: &str = "firecraft";
 pub const SCHEMA_VERSION: u32 = 2;
 /// The object store of the records, and the port's table of the store (LOC-063).
 pub const RECORDS: &str = "records";
-/// The object store of the WebCrypto keys (LOC-067). Empty until the web vault is built; the
-/// copy before a migration copies it with the records.
+/// The object store of the WebCrypto keys (LOC-067): key objects while no passphrase is set, and
+/// under one the wrapped keys, the saved service account keys and the `passphrase` record
+/// (SEC-078). The copy before a migration copies it with the records.
 pub const KEYS: &str = "keys";
 /// The object store of the copy of `records` (LOC-022).
 pub const COPY_RECORDS: &str = "premigration_records";

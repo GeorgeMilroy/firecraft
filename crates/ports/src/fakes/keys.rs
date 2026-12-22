@@ -260,7 +260,7 @@ impl FakeKeyProtector {
         name
     }
 
-    fn keystream(
+    pub(super) fn keystream(
         device: u64,
         key: KeyId,
         instance: Option<u64>,
@@ -287,7 +287,7 @@ impl FakeKeyProtector {
         stream
     }
 
-    fn tag(
+    pub(super) fn tag(
         device: u64,
         key: (KeyId, Option<u64>),
         nonce: &[u8; NONCE_LEN],
@@ -314,7 +314,7 @@ impl FakeKeyProtector {
     }
 }
 
-fn ready<T: 'static + MaybeSend>(result: T) -> BoxFuture<'static, T> {
+pub(super) fn ready<T: 'static + MaybeSend>(result: T) -> BoxFuture<'static, T> {
     Box::pin(async move { result })
 }
 

@@ -12,6 +12,9 @@
 
 use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::keys::authentication_failed;
+use firecraft_ports::vault::{
+    IV_LEN, WRAPPED_KEY_LEN, signer_credential, signer_key_name, split_wrapped,
+};
 use firecraft_ports::{KeyFamily, KeyId, Url};
 
 /// The name of the index key, the HMAC-SHA-256 key of the keyed hash (LOC-067). On the web it is
@@ -251,6 +254,128 @@ pub fn handle_id(bytes: &[u8]) -> Option<[u8; HANDLE_ID_BYTES]> {
     }
 }
 
+/// The name of the signer's entry of the saved service account key of the credential
+/// `credential_id` (SEC-078): the 16 bytes of its ID, so that the credential's record, which holds
+/// the handle, names the same key after every unlock. `None` for a text that is no credential's
+/// ID.
+#[must_use]
+pub fn saved_handle_id(credential_id: &str) -> Option<[u8; HANDLE_ID_BYTES]> {
+    signer_key_name(credential_id)?;
+    let digits: Vec<u8> = credential_id
+        .chars()
+        .filter_map(|digit| digit.to_digit(16))
+        .filter_map(|digit| u8::try_from(digit).ok())
+        .collect();
+    let (pairs, _) = digits.as_chunks::<2>();
+    let bytes: Vec<u8> = pairs
+        .iter()
+        .map(|[high, low]| high.wrapping_shl(4) | low)
+        .collect();
+    bytes.try_into().ok()
+}
+
+/// What a value of the object store `keys` that a passphrase wraps is, from its name: how
+/// WebCrypto writes and reads it (ADR-0018, decisions 3 and 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// The AES-256-GCM key of a family generation or a meta generation.
+    Sealing,
+    /// The HMAC-SHA-256 index key.
+    Index,
+    /// A saved service account key.
+    Signing,
+}
+
+impl Shape {
+    /// The shape of what is kept under `name`; `None` for the `passphrase` record and for a name
+    /// this adapter does not write.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        if signer_credential(name).is_some() {
+            return Some(Self::Signing);
+        }
+        Some(match parse_key_name(name)? {
+            KeyName::Index => Self::Index,
+            KeyName::Family { .. } | KeyName::Meta { .. } => Self::Sealing,
+        })
+    }
+
+    /// The format of `wrapKey` and `unwrapKey`.
+    #[must_use]
+    pub const fn format(self) -> &'static str {
+        match self {
+            Self::Sealing | Self::Index => "raw",
+            Self::Signing => "pkcs8",
+        }
+    }
+
+    /// What the key is for.
+    #[must_use]
+    pub const fn usages(self) -> &'static [&'static str] {
+        match self {
+            Self::Sealing => &["encrypt", "decrypt"],
+            Self::Index => &["sign", "verify"],
+            Self::Signing => &["sign"],
+        }
+    }
+
+    /// The IV and the wrapped bytes of `kept`, or `None` when its length alone shows that it is
+    /// not a value of this shape: a wrapped 256-bit key is 60 bytes.
+    #[must_use]
+    pub fn split(self, kept: &[u8]) -> Option<(&[u8; IV_LEN], &[u8])> {
+        if self != Self::Signing && kept.len() != WRAPPED_KEY_LEN {
+            return None;
+        }
+        split_wrapped(kept)
+    }
+}
+
+/// The names of the keys an unlock makes in memory (ADR-0018, decision 5), given the names kept in
+/// `keys`: generation 1 of every one of `families` that has no key, first; then, with `renew`, the
+/// generation after the newest of each other family and of the meta key.
+#[must_use]
+pub fn made_at_unlock(
+    names: &[String],
+    families: &[KeyFamily],
+    renew: bool,
+) -> (Vec<String>, Vec<String>) {
+    let newest = |wanted: Option<KeyFamily>| {
+        names
+            .iter()
+            .filter_map(|name| match (parse_key_name(name)?, wanted) {
+                (KeyName::Family { family, generation }, Some(wanted))
+                    if family == wanted.name() =>
+                {
+                    Some(generation)
+                }
+                (KeyName::Meta { generation }, None) => Some(generation),
+                _ => None,
+            })
+            .max()
+    };
+    let (mut first, mut next) = (Vec::new(), Vec::new());
+    for family in families {
+        let family = *family;
+        match newest(Some(family)) {
+            None => first.push(key_name(KeyId::Family {
+                family,
+                generation: 1,
+            })),
+            Some(newest) if renew => next.push(key_name(KeyId::Family {
+                family,
+                generation: newest.saturating_add(1),
+            })),
+            Some(_) => {}
+        }
+    }
+    if renew {
+        next.push(key_name(KeyId::Meta {
+            generation: newest(None).unwrap_or(0).saturating_add(1),
+        }));
+    }
+    (first, next)
+}
+
 /// A private key the signer does not accept: not a PEM `PRIVATE KEY` block, not a PKCS #8 RSA
 /// key that WebCrypto imports for RS256, or a modulus outside 2048 to 8192 bits. The same code as
 /// the desktop's.
@@ -442,9 +567,9 @@ pub const fn popup_blocked() -> Error {
 mod tests {
     use super::{
         Added, HANDLE_ID_BYTES, HANDLE_VERSION, INDEX_KEY, KeyName, MAX_RSA_BITS, MIN_RSA_BITS,
-        PEM_BEGIN, PEM_END, accepted_modulus, added, algorithm_of, dropped_by_retain, handle_bytes,
-        handle_id, key_name, missing_basis, open_refused, openable, parse_key_name, pkcs8_from_pem,
-        usable_key,
+        PEM_BEGIN, PEM_END, Shape, accepted_modulus, added, algorithm_of, dropped_by_retain,
+        handle_bytes, handle_id, key_name, made_at_unlock, missing_basis, open_refused, openable,
+        parse_key_name, pkcs8_from_pem, saved_handle_id, usable_key,
     };
     use firecraft_model::Category;
     use firecraft_ports::keys::AUTHENTICATION_FAILED;
@@ -631,6 +756,75 @@ mod tests {
             Added::Failed(error) => assert_eq!(error.code().as_str(), "store.write_aborted"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_saved_key_is_named_by_its_credential_and_by_no_other_text() {
+        covers!("SEC-078");
+        let id = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+        assert_eq!(
+            saved_handle_id(id),
+            Some([
+                0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x49, 0x68, 0x87, 0x78, 0x69, 0x5a, 0x4b, 0x3c,
+                0x2d, 0x1e
+            ])
+        );
+        for other in ["", "0f1e2d3c", &id.to_uppercase(), &format!("{id}0")] {
+            assert_eq!(saved_handle_id(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_value_has_the_shape_its_name_gives_it() {
+        covers!("SEC-078", "LOC-067");
+        assert_eq!(Shape::of("index"), Some(Shape::Index));
+        assert_eq!(Shape::of("meta/g2"), Some(Shape::Sealing));
+        assert_eq!(Shape::of("family/connections/g1"), Some(Shape::Sealing));
+        let signer = "signer/0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+        assert_eq!(Shape::of(signer), Some(Shape::Signing));
+        for name in ["passphrase", "signer/x", "other", "meta/g01"] {
+            assert_eq!(Shape::of(name), None, "{name}");
+        }
+        assert_eq!(Shape::Index.format(), "raw");
+        assert_eq!(Shape::Signing.format(), "pkcs8");
+        // A private key can never be used for anything but signing.
+        assert_eq!(Shape::Signing.usages(), ["sign"]);
+        // A wrapped 256-bit key has one length; a private key has any.
+        for (length, sealing, signing) in [(27, false, false), (59, false, true), (60, true, true)]
+        {
+            let kept = vec![7_u8; length];
+            assert_eq!(Shape::Sealing.split(&kept).is_some(), sealing, "{length}");
+            assert_eq!(Shape::Index.split(&kept).is_some(), sealing, "{length}");
+            assert_eq!(Shape::Signing.split(&kept).is_some(), signing, "{length}");
+        }
+    }
+
+    #[test]
+    fn an_unlock_makes_the_key_of_every_family_that_has_none() {
+        covers!("SEC-078");
+        let text = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let names = text(&[
+            "index",
+            "passphrase",
+            "family/connections/g2",
+            "family/connections/g10",
+            "meta/g3",
+        ]);
+        let families = [CONNECTIONS, SETTINGS];
+        assert_eq!(
+            made_at_unlock(&names, &families, false),
+            (text(&["family/settings/g1"]), Vec::new())
+        );
+        // For a migration, a rewrite or a new meta key: the generation after the newest.
+        assert_eq!(
+            made_at_unlock(&names, &families, true),
+            (
+                text(&["family/settings/g1"]),
+                text(&["family/connections/g11", "meta/g4"])
+            )
+        );
     }
 
     #[test]

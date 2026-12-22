@@ -173,8 +173,15 @@ mod tests {
             "connections.google_client.check secret",
             "connections.google_client.set file",
             "connections.google_client.set secret",
+            "connections.save_credential key",
+            "connections.save_credential passphrase",
             "connections.set_credential key",
             "connections.set_credential token",
+            "vault.passphrase.change current_passphrase",
+            "vault.passphrase.change new_passphrase",
+            "vault.passphrase.remove current_passphrase",
+            "vault.passphrase.set passphrase",
+            "vault.unlock passphrase",
         ]
         .into_iter()
         .map(str::to_owned)

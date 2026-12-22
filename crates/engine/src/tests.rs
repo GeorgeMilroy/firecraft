@@ -317,6 +317,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "connections.remove_credential",
             "connections.resources.add",
             "connections.resources.remove",
+            "connections.save_credential",
             "connections.set_credential",
             "connections.switch_principal",
             "connections.test",
@@ -353,8 +354,13 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "usage.session.get",
             "usage.session.reset",
             "utilities.ids.generate",
+            "vault.passphrase.change",
+            "vault.passphrase.remove",
+            "vault.passphrase.set",
+            "vault.status",
+            "vault.unlock",
             "workspace_session.get",
-            "workspace_session.save"
+            "workspace_session.save",
         ]
     );
     let spec = h.engine.registry().spec("test.numbers.count").unwrap();
@@ -378,7 +384,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 68);
+    assert_eq!(h.engine.registry().len(), 74);
     assert!(!h.engine.registry().is_empty());
 }
 

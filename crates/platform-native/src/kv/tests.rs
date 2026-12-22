@@ -60,6 +60,7 @@ fn a_copy_that_cannot_be_written_leaves_no_copy_and_the_store_usable() {
     // No copy, whole or partial, is left: the migration does not start, and nothing claims a
     // copy exists.
     assert!(!block_on(store.has_backup()).unwrap());
+    assert_eq!(block_on(store.backup_size()).unwrap(), None);
     assert!(!dir.join(BACKUP_DIR).exists());
     assert!(!dir.join(BACKUP_PARTIAL).exists());
     // The store itself is untouched and goes on.
@@ -73,6 +74,9 @@ fn a_copy_that_cannot_be_written_leaves_no_copy_and_the_store_usable() {
     block_on(store.fail_copy_after(usize::MAX)).unwrap();
     block_on(store.make_backup(None)).unwrap();
     assert!(block_on(store.has_backup()).unwrap());
+    // Its size is that of its file, for Settings → Data (LOC-073).
+    let file = std::fs::metadata(dir.join(BACKUP_DIR).join(STORE_FILE)).unwrap();
+    assert_eq!(block_on(store.backup_size()).unwrap(), Some(file.len()));
 }
 
 #[test]

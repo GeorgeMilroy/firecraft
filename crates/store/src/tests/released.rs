@@ -623,11 +623,12 @@ fn the_credentials_are_migrated_after_the_connections_and_an_interruption_betwee
 }
 
 /// A connection at version 2 that cannot be read makes the credentials wait, with their `next`
-/// record kept, so that the copy stays and the next start goes on; once it is deleted, the
-/// credentials are migrated (LOC-021, LOC-022, LOC-015).
+/// record kept, so that the copy stays and the next start goes on; once it is deleted, which
+/// takes the copy that holds it too, the credentials are migrated (LOC-021, LOC-022, LOC-015,
+/// LOC-073).
 #[test]
 fn the_credentials_wait_for_an_unreadable_connection_with_their_next_record_kept() {
-    covers!("LOC-021", "LOC-022", "LOC-015", "LOC-070");
+    covers!("LOC-021", "LOC-022", "LOC-015", "LOC-070", "LOC-073");
     let rig = planted(CONNECTIONS_CREDENTIALS);
     let original = rig.entries();
     let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
@@ -655,7 +656,7 @@ fn the_credentials_wait_for_an_unreadable_connection_with_their_next_record_kept
     assert!(store.next("credentials").is_some());
     drop(store);
     let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
-    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original.clone()));
     assert!(run(migrations::migrate(&mut store)).is_err());
     let unreadable = run(store.unreadable::<Connections>()).unwrap();
     assert_eq!(unreadable.len(), 1);
@@ -666,6 +667,8 @@ fn the_credentials_wait_for_an_unreadable_connection_with_their_next_record_kept
     run(migrations::migrate(&mut store)).unwrap();
     assert_eq!(store.stopped("credentials"), None);
     assert_eq!(connections(&store).len(), 5);
+    // The copy made for the migration that went on holds nothing of the record deleted.
+    assert_ne!(rig.kv.backup_entries(RECORDS), Some(original));
 }
 
 /// A connection that cannot be read stops the connections' migration, and the credentials wait:

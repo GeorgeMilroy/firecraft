@@ -20,6 +20,7 @@ mod locators;
 mod log;
 mod spawner;
 mod system;
+mod vault;
 
 use std::future::Future;
 use std::pin::pin;
@@ -40,6 +41,7 @@ pub use spawner::FakeSpawner;
 pub use system::{
     FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess, FakeTimeFormat,
 };
+pub use vault::FakeVault;
 
 /// Errors queued for named operations of a fake.
 #[derive(Clone, Debug, Default)]

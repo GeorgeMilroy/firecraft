@@ -213,28 +213,28 @@ fn saved_view() -> SavedView {
 /// Writes one record or more of every family of M2 on device 1.
 fn write_fixture() -> Rig {
     let rig = Rig::new().on_device(1);
-    let mut store = open(&rig);
-    run(workspace::save_session(&mut store, session())).unwrap();
-    run(queries::save_query(&mut store, saved_query())).unwrap();
-    run(queries::record_run(
-        &mut store,
-        history_entry(1_766_102_400_000),
-    ))
-    .unwrap();
+    write_m2_families(&mut open(&rig));
+    rig
+}
+
+/// One record or more of every family of M2.
+pub fn write_m2_families(store: &mut Store) {
+    run(workspace::save_session(store, session())).unwrap();
+    run(queries::save_query(store, saved_query())).unwrap();
+    run(queries::record_run(store, history_entry(1_766_102_400_000))).unwrap();
     run(queries::see_names(
-        &mut store,
+        store,
         vec![known_name(""), known_name("users")],
     ))
     .unwrap();
     run(activity::begin(
-        &mut store,
+        store,
         entry(),
         vec![snapshot("users/u1"), snapshot("users/u2")],
     ))
     .unwrap();
-    run(usage::save_days(&mut store, vec![usage_day()])).unwrap();
-    run(workspace::save_view(&mut store, saved_view())).unwrap();
-    rig
+    run(usage::save_days(store, vec![usage_day()])).unwrap();
+    run(workspace::save_view(store, saved_view())).unwrap();
 }
 
 fn to_hex(bytes: &[u8]) -> String {

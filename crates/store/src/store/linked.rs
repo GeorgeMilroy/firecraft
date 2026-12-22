@@ -299,6 +299,15 @@ impl Store {
         self.ports.kv.has_backup().await
     }
 
+    /// The size of that copy in bytes, where the adapter can tell it (LOC-073).
+    ///
+    /// # Errors
+    ///
+    /// An error of the `KvStore` port.
+    pub async fn copy_size(&self) -> Result<Option<u64>, Error> {
+        self.ports.kv.backup_size().await
+    }
+
     /// Deletes the copy kept before a migration, at the user's request (LOC-073): a migration
     /// that has not settled can then no longer fall back to it. Returns whether there was one.
     ///

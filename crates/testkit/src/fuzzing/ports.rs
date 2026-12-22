@@ -4,6 +4,10 @@
 
 use firecraft_ports::egress::MAX_URL_LEN;
 use firecraft_ports::http::{limits, query_parameter_names};
+use firecraft_ports::vault::{
+    ARGON2_VERSION, COST_TOO_HIGH, COST_TOO_LOW, Cost, FORMAT_VERSION, MAX_RECORD_BYTES,
+    PassphraseRecord, RECORD_UNREADABLE,
+};
 use firecraft_ports::{
     EgressPolicy, Header, HttpRequest, HttpResponse, Method, Url, map_error_answer,
 };
@@ -232,4 +236,52 @@ pub fn google_error_answer(data: &[u8]) -> Outcome {
         );
     }
     Outcome::of(read)
+}
+
+/// The reader of the web vault's `passphrase` record (SEC-078, ADR-0018 decision 2), which reads
+/// bytes that anything running on the origin could have written into the object store `keys`.
+/// The input is the record's bytes.
+///
+/// Holds: a refusal is `vault.passphrase.record_unreadable`, `cost_too_low` or `cost_too_high`
+/// and nothing else; nothing above the record's limit is accepted; an accepted record names the
+/// one form this build writes (format 1, Argon2id version 19, one lane) with a cost inside the
+/// bounds, and its own text reads back as the same record.
+pub fn passphrase_record(data: &[u8]) -> Outcome {
+    match PassphraseRecord::read(data) {
+        Ok(record) => {
+            assert!(
+                data.len() <= MAX_RECORD_BYTES,
+                "a record above its limit was accepted"
+            );
+            assert_eq!(
+                record.cost.lanes, 1,
+                "a record of more than one lane was accepted"
+            );
+            assert!(
+                record.cost.check().is_ok(),
+                "a record whose cost is outside the bounds was accepted"
+            );
+            assert!(
+                (Cost::MIN_MEMORY_KIB..=Cost::MAX_MEMORY_KIB).contains(&record.cost.memory_kib)
+                    && (Cost::MIN_PASSES..=Cost::MAX_PASSES).contains(&record.cost.passes)
+            );
+            let text = record.text();
+            assert!(text.contains(&format!("\"formatVersion\": {FORMAT_VERSION}")));
+            assert!(text.contains(&format!("\"version\": {ARGON2_VERSION}")));
+            assert_eq!(
+                PassphraseRecord::read(text.as_bytes()),
+                Ok(record),
+                "an accepted record does not read back the same from its own text"
+            );
+            Outcome::Accepted
+        }
+        Err(error) => {
+            check_code(&error);
+            assert!(
+                [RECORD_UNREADABLE, COST_TOO_LOW, COST_TOO_HIGH].contains(&error.code()),
+                "a record was refused with another code"
+            );
+            Outcome::Refused
+        }
+    }
 }

@@ -19,6 +19,7 @@ mod records;
 mod released;
 mod sequences;
 mod several;
+mod vault;
 mod vector;
 
 use std::future::Future;

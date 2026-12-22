@@ -1,0 +1,17 @@
+{
+  "about": "The test vector of the web vault's stored form (SEC-078, ADR-0018 decision 6), beside the store's vector of LOC-065. Byte strings are lower-case hexadecimal; texts are UTF-8. `record` is the `passphrase` record kept in `keys`; `derived_key` is Argon2id version 19 of the passphrase's UTF-8 bytes (NFC) and the salt, at 65,536 KiB, 3 passes and one lane, 32 bytes; `associated_data` frames the label `firecraft/v1/wrapped-key` and the key's name, each preceded by its length as a 32-bit unsigned big-endian integer; `wrapped` is AES-256-GCM under the derived key, with `iv` and that additional data, of the family key's 32 bytes (WebCrypto's `wrapKey` with the format `raw`), its 128-bit tag last; `kept` is the value kept in `keys` under the key's name, the IV followed by `wrapped`. The outputs were made by `firecraft-platform-web`'s derivation and the AES-256-GCM of `aws-lc-rs`; the desktop test reproduces them by a second implementation written from the decision's text, and the browser probe `web_vault_vector` reproduces them with WebCrypto.",
+  "inputs": {
+    "passphrase": "correct horse battery staple",
+    "salt": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+    "family_key_name": "family/connections/g1",
+    "family_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "iv": "a0a1a2a3a4a5a6a7a8a9aaab"
+  },
+  "outputs": {
+    "record": "{\"formatVersion\": 1, \"kdf\": \"argon2id\", \"version\": 19, \"memoryKiB\": 65536, \"passes\": 3, \"lanes\": 1, \"salt\": \"8OHSw7Sllod4aVpLPC0eDw\"}",
+    "derived_key": "e03ff2937957dca10456924ba264011d75e8e2d67188354fc118a6f8e4e403fe",
+    "associated_data": "000000186669726563726166742f76312f777261707065642d6b65790000001566616d696c792f636f6e6e656374696f6e732f6731",
+    "wrapped": "94c8a63aa390e2fd1718ff1bf2048099ae7b364a90a701341ff5933e5657ee339687eb17ba7ef73ce07e494adc0f38d5",
+    "kept": "a0a1a2a3a4a5a6a7a8a9aaab94c8a63aa390e2fd1718ff1bf2048099ae7b364a90a701341ff5933e5657ee339687eb17ba7ef73ce07e494adc0f38d5"
+  }
+}

@@ -27,7 +27,9 @@
 //! keys are WebCrypto keys that script cannot read, kept in the object store `keys` of the
 //! store's database; `WebSigner`, which holds a service account key for the session only as such
 //! a key and returns a handle that names it; and `WebOpener`, which opens an `https` address in a
-//! new browsing context. Their names, choices and errors are the plain data of [`vault`]. The
+//! new browsing context. Under a passphrase (SEC-078) the keys are kept wrapped and unwrapped at
+//! an unlock: [`passphrase`] derives, `vault_web` wraps, unwraps and prepares setting, changing and
+//! removing it. Their names, choices and errors are the plain data of [`vault`]. The
 //! [`storage`] module asks for and reads persistent storage (SEC-077).
 //!
 //! What the page has open in the browser's database and under the store's lock is recorded by
@@ -67,6 +69,7 @@ pub mod lock;
 mod opener;
 #[cfg(target_arch = "wasm32")]
 pub mod page;
+pub mod passphrase;
 #[cfg(target_arch = "wasm32")]
 mod protector;
 #[cfg(target_arch = "wasm32")]
@@ -75,6 +78,8 @@ pub mod storage;
 #[cfg(target_arch = "wasm32")]
 mod subtle;
 pub mod vault;
+#[cfg(target_arch = "wasm32")]
+pub mod vault_web;
 
 #[cfg(target_arch = "wasm32")]
 pub use basis::capabilities_here;
@@ -84,7 +89,7 @@ pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, BrowserTimeFormat
 #[cfg(target_arch = "wasm32")]
 pub use files::web::{BlobSource, DownloadSink, WebFilePicker};
 #[cfg(target_arch = "wasm32")]
-pub use kv::IndexedDbStore;
+pub use kv::{HeldKeys, IndexedDbStore};
 #[cfg(target_arch = "wasm32")]
 pub use lock::{WebInstanceGuard, WebInstanceLock};
 #[cfg(target_arch = "wasm32")]

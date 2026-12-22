@@ -317,7 +317,8 @@ fn command() -> Command {
                              connections.remove_credential given an account, the account's \
                              address as shown, or the credential's ID when Google gave no \
                              address; the record family's name for data.clear; the word erase \
-                             for data.erase_all; the location's full path for \
+                             for data.erase_all; the word remove for \
+                             vault.passphrase.remove; the location's full path for \
                              connections.confirm_gcloud_location; the client's name for \
                              connections.google_client.remove; usage_history for \
                              usage.history.clear; the view's name for data_views.delete; the \

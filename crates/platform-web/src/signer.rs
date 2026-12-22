@@ -10,8 +10,10 @@
 //!
 //! The key object lives in a table inside the signer for as long as the page does. What `import`
 //! returns is a handle: a version byte and 16 random bytes that name the table's entry, nothing
-//! of the key, so that even a caller that stored it would store nothing that signs (SEC-076: the
-//! web keeps credentials for the session only). After a reload the table is new and empty, and
+//! of the key, so that even a caller that stored it would store nothing that signs (SEC-076). A
+//! key saved under a passphrase (SEC-078) is put here by the key protector at every unlock, under
+//! an entry named by its credential's ID ([`saved_handle_id`]), so that the handle its record
+//! holds names it again. After a reload the table is new and empty, and
 //! [`Signer::sign`] with an old handle fails with `signer.key_not_held`, which the interface turns
 //! into "supply the credential again" (CON-127).
 
@@ -26,7 +28,7 @@ use wasm_bindgen::JsValue;
 use crate::subtle::{call, clear, rs256, settle, strings, take_bytes};
 use crate::vault::{
     HANDLE_ID_BYTES, accepted_modulus, crypto_failed, handle_bytes, handle_id, key_not_accepted,
-    key_not_held, pkcs8_from_pem, signing_failed, unknown_sealed_key,
+    key_not_held, pkcs8_from_pem, saved_handle_id, signing_failed, unknown_sealed_key,
 };
 
 /// The `Signer` port in the browser (see the module documentation).
@@ -66,6 +68,39 @@ fn modulus_bits(key: &JsValue) -> Option<u32> {
     format!("{bits}").parse().ok()
 }
 
+/// The PKCS #8 bytes `der` as a signing key script cannot read, for `sign` alone. The copy handed
+/// to WebCrypto is overwritten; `der` is the caller's to overwrite.
+///
+/// # Errors
+///
+/// `signer.key_not_accepted` for bytes that are no such key, or a modulus outside the accepted
+/// range.
+pub(crate) async fn import_pkcs8(der: &[u8]) -> Result<JsValue, Error> {
+    let array = Uint8Array::new_from_slice(der);
+    let promise = call(
+        "importKey",
+        &[
+            JsValue::from_str("pkcs8"),
+            array.clone().into(),
+            rs256(),
+            JsValue::FALSE,
+            strings(&["sign"]),
+        ],
+    );
+    // WebCrypto copied the bytes when it was called.
+    clear(&array);
+    let key = match promise {
+        Ok(promise) => settle(promise).await.map_err(|_| key_not_accepted())?,
+        Err(Ok(_)) => return Err(key_not_accepted()),
+        Err(Err(error)) => return Err(error),
+    };
+    if modulus_bits(&key).is_some_and(accepted_modulus) {
+        Ok(key)
+    } else {
+        Err(key_not_accepted())
+    }
+}
+
 impl WebSigner {
     /// A signer with an empty table.
     #[must_use]
@@ -88,31 +123,39 @@ impl WebSigner {
         self.keys.borrow().get(&id).cloned()
     }
 
-    async fn import_now(&self, private_key_pem: SecretBytes) -> Result<SealedSigningKey, Error> {
-        let mut der = pkcs8_from_pem(private_key_pem.expose())?;
-        drop(private_key_pem);
-        let array = Uint8Array::new_from_slice(&der);
-        firecraft_model::secret::erase(&mut der);
-        let promise = call(
-            "importKey",
-            &[
-                JsValue::from_str("pkcs8"),
-                array.clone().into(),
-                rs256(),
-                JsValue::FALSE,
-                strings(&["sign"]),
-            ],
-        );
-        // WebCrypto copied the bytes when it was called.
-        clear(&array);
-        let key = match promise {
-            Ok(promise) => settle(promise).await.map_err(|_| key_not_accepted())?,
-            Err(Ok(_)) => return Err(key_not_accepted()),
-            Err(Err(error)) => return Err(error),
-        };
+    /// Holds `key`, a signing key WebCrypto unwrapped as one that script cannot read, for the
+    /// credential `credential_id` (SEC-078), and returns the handle its record keeps.
+    ///
+    /// # Errors
+    ///
+    /// `signer.key_not_accepted` for a modulus outside the accepted range, or a text that is no
+    /// credential's ID.
+    pub(crate) fn hold(
+        &self,
+        credential_id: &str,
+        key: JsValue,
+    ) -> Result<SealedSigningKey, Error> {
+        let id = saved_handle_id(credential_id).ok_or_else(key_not_accepted)?;
         if !modulus_bits(&key).is_some_and(accepted_modulus) {
             return Err(key_not_accepted());
         }
+        self.keys.borrow_mut().insert(id, key);
+        Ok(SealedSigningKey::from_bytes(handle_bytes(id)))
+    }
+
+    /// Drops the saved key of the credential `credential_id`, when its saved form goes.
+    pub(crate) fn drop_saved(&self, credential_id: &str) {
+        if let Some(id) = saved_handle_id(credential_id) {
+            self.keys.borrow_mut().remove(&id);
+        }
+    }
+
+    async fn import_now(&self, private_key_pem: SecretBytes) -> Result<SealedSigningKey, Error> {
+        let mut der = pkcs8_from_pem(private_key_pem.expose())?;
+        drop(private_key_pem);
+        let key = import_pkcs8(&der).await;
+        firecraft_model::secret::erase(&mut der);
+        let key = key?;
         let id = new_id()?;
         self.keys.borrow_mut().insert(id, key);
         Ok(SealedSigningKey::from_bytes(handle_bytes(id)))

@@ -286,8 +286,8 @@ pub struct SummaryOutput {
 /// The copy kept before a migration (LOC-022, LOC-073).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CopySummary {
-    /// Its size in bytes, when the store can tell it. The `KvStore` port gives no size of the
-    /// copy, so this build gives none.
+    /// Its size in bytes, when the store can tell it: on desktop the size of its files, on the
+    /// web that of its records' keys and values as written.
     pub bytes: Option<u64>,
     /// Why it is kept: each family whose migration has not settled, with why. Empty when every
     /// migration has settled and the copy is left only because its removal did not finish: the
@@ -324,7 +324,7 @@ async fn copy_summary(store: &Store) -> Result<Option<CopySummary>, Error> {
         })
         .collect();
     Ok(Some(CopySummary {
-        bytes: None,
+        bytes: store.copy_size().await?,
         kept_for,
     }))
 }
@@ -559,7 +559,13 @@ impl Command for Clear {
             let removed = match params.family {
                 DataFamily::Settings => store.clear::<SettingsFamily>().await?,
                 DataFamily::Connections => store.clear::<Connections>().await?,
-                DataFamily::Credentials => store.clear::<Credentials>().await?,
+                DataFamily::Credentials => {
+                    let removed = store.clear::<Credentials>().await?;
+                    // The saved service account keys go after their records (SEC-078); one that
+                    // cannot be dropped now is dropped at the next start (LOC-067).
+                    let _ = store.sweep_signing_keys().await;
+                    removed
+                }
                 DataFamily::WorkspaceSession => store.clear::<Session>().await?,
                 DataFamily::SavedQueries => store.clear::<SavedQueries>().await?,
                 DataFamily::QueryHistory => store.clear::<QueryHistory>().await?,
@@ -622,7 +628,7 @@ pub struct EraseOutput {
 /// entry, then the store itself (on desktop its database file), then the pre-migration copy,
 /// then the logs with the crash notes among them. An erasure that stops on the way leaves a
 /// store that nothing can read; the next start reports it (LOC-016), and this command finishes
-/// it. It runs also while the saved data cannot be read. The instance lock stays held: removing
+/// it. It runs also while the saved data cannot be read, and while the vault is locked (SEC-129). The instance lock stays held: removing
 /// it could let a second instance open the store as well.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EraseAll;
@@ -694,6 +700,7 @@ impl Command for EraseAll {
                     .logger
                     .log(Record::new(Level::Info, text!("all data erased")));
             }
+            context.local().after_erasure(&mut slot, result.is_ok());
             drop(slot);
             context.local().changed(|changes| {
                 changes.erased = result.is_ok();

@@ -71,6 +71,18 @@
 //! - `reload_when_shown_again`: the probe's page loads again when it is shown again out of the
 //!   back/forward cache, as the app's does.
 //!
+//! The passphrase of the web vault (`browser_probe/web_vault.rs`), for
+//! `crates/testkit/tests/web/web_vault.rs` (SEC-078, SEC-129, SEC-130):
+//!
+//! - `web_vault_vector` and `web_vault_nfc`: the vector of the stored form, and the
+//!   normalization of a passphrase;
+//! - `web_vault_set`, `web_vault_reloaded` and `web_vault_changed`: the app's engine in three
+//!   documents: a passphrase set and a credential saved, the store locked and unlocked with the
+//!   saved key signing, then the passphrase changed and removed;
+//! - `web_vault_costs`, `web_vault_moved_key`, `web_vault_interrupted` and `web_vault_copy`: a
+//!   stored cost outside the bounds, a wrapped key under another name, a batch that does not
+//!   commit, and the copy kept before a migration.
+//!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
 //!
@@ -3934,7 +3946,11 @@ mod vault {
 
     /// Puts `key` into the object store `keys` of `database` under `name`, as the adapter keeps
     /// the keys it makes.
-    async fn put_key(database: &IdbDatabase, name: &str, key: &JsValue) -> Result<(), String> {
+    pub(super) async fn put_key(
+        database: &IdbDatabase,
+        name: &str,
+        key: &JsValue,
+    ) -> Result<(), String> {
         let failed = |thrown: JsValue| format!("keep {name}: {}", name_of(&thrown));
         let transaction = database
             .transaction_with_str_and_mode(KEYS, web_sys::IdbTransactionMode::Readwrite)
@@ -4285,6 +4301,11 @@ mod vault {
 )]
 mod store;
 
+/// The passphrase of the web vault (SEC-078), for `crates/testkit/tests/web/web_vault.rs`.
+#[cfg(target_arch = "wasm32")]
+#[path = "browser_probe/web_vault.rs"]
+mod web_vault;
+
 #[cfg(target_arch = "wasm32")]
 mod app {
     use std::sync::Arc;
@@ -4382,7 +4403,8 @@ mod app {
             capabilities: capabilities_here(),
         })
         .map_err(|error| format!("the registry: {}", describe(&error)))?;
-        let network = crate::store::network(&logger);
+        let signer = crate::store::signer();
+        let network = crate::store::network(&logger, Arc::clone(&signer));
         let ports = Ports {
             spawner: Arc::new(BrowserSpawner),
             clock,
@@ -4391,7 +4413,7 @@ mod app {
         Ok(Engine::with_network(
             registry,
             ports,
-            Some(crate::store::ports()),
+            Some(crate::store::ports(&signer)),
             Some(network),
             None,
         ))
@@ -4543,7 +4565,7 @@ mod app {
 
     /// Whether the store's Web Lock can be had now (`ifAvailable`), taken and let go at once,
     /// with a short pause after, so that the engine asked next finds it as it was.
-    async fn lock_free(step: &str) -> Result<&'static str, String> {
+    pub(super) async fn lock_free(step: &str) -> Result<&'static str, String> {
         let guard = within(step, WebInstanceLock::new().acquire())
             .await?
             .map_err(|error| format!("{step}: {}", describe(&error)))?;
@@ -4710,7 +4732,7 @@ mod app {
             "store-alone",
             Store::open_logged(
                 ports,
-                families_for(CredentialHome::Session),
+                families_for(CredentialHome::Passphrase),
                 Fencing::Epoch,
                 logger,
             ),
@@ -5015,7 +5037,7 @@ mod session {
 
     /// How the replaced `fetch` answers.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Mode {
+    pub(super) enum Mode {
         /// As Google would: the token endpoint with an access token, every other Google API with
         /// [`API_ANSWER`]; any other host is refused as a network failure.
         Google,
@@ -5042,7 +5064,7 @@ mod session {
     type FetchClosure = Closure<dyn FnMut(JsValue, JsValue) -> JsValue>;
 
     /// `window.fetch` replaced for this document, put back when dropped.
-    struct Fetch {
+    pub(super) struct Fetch {
         original: JsValue,
         _closure: FetchClosure,
         seen: Rc<RefCell<Vec<Seen>>>,
@@ -5116,7 +5138,7 @@ mod session {
     impl Fetch {
         /// Replaces `window.fetch`; `bearer` is the token Google requests must carry, and the one
         /// the stand-in of the token endpoint hands out.
-        fn install(mode: Mode, bearer: &str) -> Result<Self, String> {
+        pub(super) fn install(mode: Mode, bearer: &str) -> Result<Self, String> {
             let window = web_sys::window().ok_or("no window")?;
             let original = Reflect::get(&window, &JsValue::from_str("fetch"))
                 .map_err(|thrown| format!("read fetch: {}", name_of(&thrown)))?;
@@ -5233,6 +5255,14 @@ mod session {
                 .join(", ")
         }
 
+        /// How many requests asked the token endpoint.
+        pub(super) fn token_requests(&self) -> usize {
+            self.urls()
+                .iter()
+                .filter(|url| host_of(url) == "oauth2.googleapis.com")
+                .count()
+        }
+
         fn urls(&self) -> Vec<String> {
             self.seen
                 .borrow()
@@ -5269,7 +5299,7 @@ mod session {
 
     /// `encrypt`, `decrypt`, `sign` and `importKey` of `crypto.subtle` replaced by recorders
     /// that call the browser's own, for this document; put back when dropped.
-    struct Spy {
+    pub(super) struct Spy {
         subtle: Object,
         _closures: Vec<SubtleClosure>,
         calls: Rc<RefCell<Calls>>,
@@ -5278,7 +5308,7 @@ mod session {
     const SPIED: [&str; 4] = ["encrypt", "decrypt", "sign", "importKey"];
 
     impl Spy {
-        fn install() -> Result<Self, String> {
+        pub(super) fn install() -> Result<Self, String> {
             let subtle: Object = subtle()?.unchecked_into();
             let calls = Rc::new(RefCell::new(Calls::default()));
             let mut closures = Vec::new();
@@ -5330,6 +5360,15 @@ mod session {
                 _closures: closures,
                 calls,
             })
+        }
+
+        /// How many times a key signed, or the first call whose key script could read (SEC-003).
+        pub(super) fn signatures(&self) -> Result<u32, String> {
+            let calls = self.calls.borrow();
+            match calls.readable_keys.first() {
+                Some(first) => Err(format!("a WebCrypto call had {first}")),
+                None => Ok(calls.counts.get("sign").copied().unwrap_or(0)),
+            }
         }
 
         /// What the calls show, or the first thing in them that breaks LOC-014.
@@ -5386,13 +5425,13 @@ mod session {
 
     /// The secrets the test made: the key file's text, the token, and the key's private bytes in
     /// hexadecimal. Read with the browser's own `fetch`, before any stand-in.
-    struct Secrets {
-        key_file: String,
-        token: String,
+    pub(super) struct Secrets {
+        pub(super) key_file: String,
+        pub(super) token: String,
         der_hex: String,
     }
 
-    async fn secrets() -> Result<Secrets, String> {
+    pub(super) async fn secrets() -> Result<Secrets, String> {
         let window = web_sys::window().ok_or("no window")?;
         let response: web_sys::Response = JsFuture::from(window.fetch_with_str(SECRETS))
             .await
@@ -5433,7 +5472,7 @@ mod session {
     }
 
     /// The bytes of the hexadecimal text `hex`, for the search of saved bytes (never of memory).
-    fn unhex(hex: &str) -> Vec<u8> {
+    pub(super) fn unhex(hex: &str) -> Vec<u8> {
         let (pairs, _) = hex.as_bytes().as_chunks::<2>();
         pairs
             .iter()
@@ -5446,7 +5485,7 @@ mod session {
     }
 
     /// The member `name` of `value`, or null.
-    fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+    pub(super) fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
         value.get(name).unwrap_or(&Value::Null)
     }
 
@@ -5647,7 +5686,7 @@ mod session {
 
     /// Reads every key and value of every object store of the app's database and searches them
     /// for each secret, in pieces.
-    async fn search_database(secrets: &[(String, Vec<u8>)]) -> Result<String, String> {
+    pub(super) async fn search_database(secrets: &[(String, Vec<u8>)]) -> Result<String, String> {
         let database = raw_open(DATABASE).await?;
         let list = database.object_store_names();
         let stores: Vec<String> = (0..list.length()).filter_map(|at| list.get(at)).collect();
@@ -5694,6 +5733,50 @@ mod session {
             stores.len(),
             names.join(", ")
         ))
+    }
+
+    /// The forms of the test's secrets that no saved data may hold: the token, in clear and in
+    /// Base64, and with `key` the key's private bytes, its PEM text, its Base64 and the key file.
+    pub(super) fn saved_forms(
+        secrets: &Secrets,
+        key: bool,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let token = secrets.token.as_bytes();
+        let mut forms = vec![
+            (String::from("the token"), token.to_vec()),
+            (
+                String::from("the token in Base64"),
+                leaks::base64(token).into_bytes(),
+            ),
+            (
+                String::from("the token in URL-safe Base64"),
+                leaks::base64_url(token).into_bytes(),
+            ),
+        ];
+        if key {
+            let der = unhex(&secrets.der_hex);
+            let pem = serde_json::from_str::<Value>(&secrets.key_file)
+                .ok()
+                .and_then(|file| field(&file, "private_key").as_str().map(str::to_owned))
+                .ok_or("the key file has no private_key")?;
+            forms.extend([
+                (
+                    String::from("the key in URL-safe Base64"),
+                    leaks::base64_url(&der).into_bytes(),
+                ),
+                (
+                    String::from("the key in Base64"),
+                    leaks::base64(&der).into_bytes(),
+                ),
+                (String::from("the key's private bytes"), der),
+                (String::from("the key's PEM text"), pem.into_bytes()),
+                (
+                    String::from("the key file"),
+                    secrets.key_file.clone().into_bytes(),
+                ),
+            ]);
+        }
+        Ok(forms)
     }
 
     /// After a reload: the connection that [`session_keep`] added is listed and asks for its
@@ -5744,41 +5827,7 @@ mod session {
             if !sent.is_empty() {
                 return Err(format!("listing after the reload sent requests: {sent:?}"));
             }
-            let token = secrets.token.as_bytes();
-            let mut searched = vec![
-                (String::from("the token"), token.to_vec()),
-                (
-                    String::from("the token in Base64"),
-                    leaks::base64(token).into_bytes(),
-                ),
-                (
-                    String::from("the token in URL-safe Base64"),
-                    leaks::base64_url(token).into_bytes(),
-                ),
-            ];
-            if key {
-                let der = unhex(&secrets.der_hex);
-                let pem = serde_json::from_str::<Value>(&secrets.key_file)
-                    .ok()
-                    .and_then(|file| field(&file, "private_key").as_str().map(str::to_owned))
-                    .ok_or("the key file has no private_key")?;
-                searched.extend([
-                    (
-                        String::from("the key in URL-safe Base64"),
-                        leaks::base64_url(&der).into_bytes(),
-                    ),
-                    (
-                        String::from("the key in Base64"),
-                        leaks::base64(&der).into_bytes(),
-                    ),
-                    (String::from("the key's private bytes"), der),
-                    (String::from("the key's PEM text"), pem.into_bytes()),
-                    (
-                        String::from("the key file"),
-                        secrets.key_file.clone().into_bytes(),
-                    ),
-                ]);
-            }
+            let searched = saved_forms(&secrets, key)?;
             let found = within("search-database", search_database(&searched))
                 .await
                 .and_then(|found| found);

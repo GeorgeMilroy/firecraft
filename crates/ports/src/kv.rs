@@ -205,6 +205,84 @@ impl WriteBatch {
     }
 }
 
+/// One change to the store's keys in a [`WholeBatch`], each named as LOC-067 names it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KeyChange {
+    /// Sets the name to bytes: a wrapped key, a saved service account key as it is kept, or the
+    /// `passphrase` record (SEC-078).
+    PutBytes {
+        /// The name.
+        name: String,
+        /// The bytes.
+        value: Vec<u8>,
+    },
+    /// Sets the name to the key object the `KeyProtector` adapter holds for it, which no byte
+    /// can stand for: what removing the passphrase stores (SEC-130).
+    PutHeld {
+        /// The name.
+        name: String,
+    },
+    /// Removes the name, if present.
+    Delete {
+        /// The name.
+        name: String,
+    },
+}
+
+/// Names only: a wrapped key is of no use without the passphrase, and is still not shown
+/// (SEC-040).
+impl std::fmt::Debug for KeyChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PutBytes { name, value } => {
+                write!(f, "PutBytes({name:?}, <{} bytes>)", value.len())
+            }
+            Self::PutHeld { name } => write!(f, "PutHeld({name:?})"),
+            Self::Delete { name } => write!(f, "Delete({name:?})"),
+        }
+    }
+}
+
+/// One change to the copy kept before a migration (LOC-022) in a [`WholeBatch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyChange {
+    /// Removes the whole copy, finished or not (LOC-073).
+    Clear,
+    /// Changes one record of the copy.
+    Record(WriteOp),
+    /// Changes one key of the copy.
+    Key(KeyChange),
+}
+
+/// Records, keys and the copy kept before a migration, changed at once (ARC-024): prepared in
+/// full beforehand, like a [`WriteBatch`], whose precondition is the whole batch's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WholeBatch {
+    /// The changes to the records, with the precondition of the whole batch.
+    pub records: WriteBatch,
+    /// The changes to the keys, in order.
+    pub keys: Vec<KeyChange>,
+    /// The changes to the copy, in order.
+    pub copy: Vec<CopyChange>,
+}
+
+/// The one operation that writes records, keys and the copy together (ARC-024), on an adapter
+/// that keeps all three in one database: the web, in one IndexedDB transaction over every object
+/// store. Desktop has none until SEC-004 (M13), and its [`KvStore::whole`] gives none.
+///
+/// Only setting, changing and removing the web passphrase (SEC-130) and a deletion that also
+/// removes the copy (LOC-073) use it.
+pub trait WholeStoreWrite: MaybeSend + MaybeSync {
+    /// Applies `batch` atomically and durably, as [`KvStore::write`] applies a batch, if the
+    /// precondition of its records holds, which is all it reads inside the transaction.
+    ///
+    /// A batch without a precondition fails with [`BACKUP_UNFENCED`] and changes nothing: the
+    /// adapter that has this operation is one on which an instance can lose the store without
+    /// knowing (ARC-045). A [`KeyChange::PutHeld`] whose key the `KeyProtector` does not hold
+    /// fails with [`NO_SUCH_KEY`](crate::keys::NO_SUCH_KEY), and nothing is changed.
+    fn write_whole(&self, batch: WholeBatch) -> BoxFuture<'_, Result<(), Error>>;
+}
+
 /// Ordered key-value storage (spec 002 section 5, ADR-0006).
 ///
 /// An adapter **must** apply a [`WriteBatch`] atomically, all of it or none of it, so that a
@@ -264,6 +342,20 @@ pub trait KvStore: MaybeSend + MaybeSync {
     /// lost the store cannot remove the copy of the one that holds it (LOC-022, ARC-045). `None`
     /// is refused where `make_backup` refuses it.
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// The size of the copy of [`KvStore::make_backup`] in bytes, for **Settings → Data**
+    /// (LOC-073): `None` when there is no whole copy, or when the adapter cannot tell. On desktop
+    /// it is the size of the copy's files; on the web, that of its records' keys and values as
+    /// written, since the browser reports no size of an object store.
+    fn backup_size(&self) -> BoxFuture<'_, Result<Option<u64>, Error>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The operation that writes records, keys and the copy at once, where the adapter keeps all
+    /// three in one database ([`WholeStoreWrite`], ARC-024): the web's. `None` on desktop.
+    fn whole(&self) -> Option<&dyn WholeStoreWrite> {
+        None
+    }
 
     /// Closes the store and removes it from the device, for the erasure of SEC-092: the database
     /// first, then the copy of [`KvStore::make_backup`]. On desktop the database file and the

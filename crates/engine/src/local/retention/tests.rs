@@ -21,6 +21,7 @@ use firecraft_store::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
 use firecraft_store::errors::PREMIGRATION_NOT_REMOVED;
+use firecraft_store::layout::RECORDS;
 use firecraft_store::queries::{HistoryEntry, QueryHistory, SavedQueries, SavedQuery};
 use firecraft_store::records::{Environment, RecordId};
 use firecraft_store::{FAMILIES, Family, Fencing, Store};
@@ -540,7 +541,13 @@ fn the_copy_kept_before_a_migration_is_shown_and_deleted_as_its_row_says() {
     wait(source.kv.make_backup(None)).unwrap();
     let summary = rig.summary();
     assert_eq!(summary["copy"]["kept_for"], json!([]));
-    assert_eq!(summary["copy"]["bytes"], Value::Null);
+    // The size of what the copy holds (LOC-073).
+    let entries = source.kv.entries(RECORDS);
+    let size: usize = entries
+        .iter()
+        .map(|(key, value)| key.len() + value.len())
+        .sum();
+    assert_eq!(summary["copy"]["bytes"], json!(size));
     // A pass that deletes nothing leaves it.
     assert!(wait(source.kv.has_backup()).unwrap());
 

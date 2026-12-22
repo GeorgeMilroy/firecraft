@@ -13,15 +13,17 @@
 pub(crate) mod background;
 mod lock;
 pub(crate) mod retention;
+pub(crate) mod vault;
 pub(crate) mod views;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::{
     BoxFuture, Clock, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random,
-    shared,
+    VaultState, shared,
 };
 use firecraft_store::errors::{
     FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED,
@@ -54,6 +56,13 @@ pub trait StoreSource: MaybeSend + MaybeSync {
     ///
     /// When it cannot be made, such as a keychain the system does not offer.
     fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error>;
+    /// Whether the key protector has a vault that a passphrase can lock (SEC-129): the web's.
+    /// Where it has, its state is read before the lock is asked for and the store opened
+    /// (ADR-0018). Where it has none, `false`, every command of the vault is `Unsupported`
+    /// (ARC-022), and the key protector is not made to find out.
+    fn has_vault(&self) -> bool {
+        false
+    }
 }
 
 /// The store's ports, as the composition root gives them to the engine.
@@ -68,9 +77,10 @@ pub struct StorePorts {
     /// How a second instance is kept from writing: exclusive on desktop, the epoch on the web.
     pub fencing: Fencing,
     /// Where credentials are kept, decided once from what the platform can do: sealed in the
-    /// store where it has a vault (desktop, SEC-001), in memory for the session otherwise (the
-    /// web until SEC-078, SEC-076). The store of the session is opened without the credentials
-    /// family, so that no credential can be written there.
+    /// store where it has a vault (desktop, SEC-001), in memory for the session on the web unless
+    /// the user saves one under a passphrase (SEC-076, SEC-078). The store of a program that
+    /// saves none, [`CredentialHome::Session`], is opened without the credentials family, so that
+    /// no credential can be written there.
     pub credentials: CredentialHome,
 }
 
@@ -213,6 +223,9 @@ pub(crate) struct Slot {
     guard: Option<Box<dyn InstanceGuard>>,
     kv: Option<Arc<dyn KvStore>>,
     keys: Option<Arc<dyn KeyProtector>>,
+    /// Whether this tab was locked by a passphrase since it was loaded and not unlocked since: if
+    /// none is set any more, another tab removed it (SEC-130).
+    was_locked: bool,
     /// Saves and reads connections and credentials, once the store is open; in the session it
     /// holds the session's credentials (SEC-076).
     keeper: Option<Keeper>,
@@ -281,6 +294,10 @@ pub(crate) struct Local {
     pub(crate) background: background::Background,
     /// The saved views kept for the session only, below the root of the origin (SEC-079).
     pub(crate) views: views::SessionViews,
+    /// The vault's state, as last read (SEC-129).
+    vault: Mutex<Option<VaultState>>,
+    /// Whether the user went on without saved data from the unlock screen (SEC-129).
+    without_saved_data: AtomicBool,
 }
 
 impl Local {
@@ -335,6 +352,8 @@ impl Local {
             runner,
             background,
             views: views::SessionViews::default(),
+            vault: Mutex::new(None),
+            without_saved_data: AtomicBool::new(false),
         }
     }
 
@@ -345,22 +364,21 @@ impl Local {
 
     /// Where credentials are kept: the session when the program has no store.
     pub(crate) fn home(&self) -> CredentialHome {
-        self.ports
-            .as_ref()
+        self.ports()
             .map_or(CredentialHome::Session, |ports| ports.credentials)
     }
 
     /// The `Random` port of the store, for new record IDs.
     pub(crate) fn random(&self) -> Result<Arc<dyn Random>, Error> {
-        self.ports
-            .as_ref()
+        self.ports()
             .map(|ports| Arc::clone(&ports.random))
             .ok_or_else(|| StoreState::Absent.unavailable())
     }
 
-    /// Whether this program has a store at all: without one no connection is ever saved.
+    /// Whether this program has a store at all: without one no connection is ever saved. One that
+    /// goes on without its saved data has none (SEC-129).
     pub(crate) fn has_store(&self) -> bool {
-        self.ports.is_some()
+        self.ports().is_some()
     }
 
     /// Reads the saved connections into `slot` if they are not read yet, and attaches each to
@@ -443,7 +461,8 @@ impl Local {
     /// # Errors
     ///
     /// [`STORE_UNAVAILABLE`] when the program has no store, or `need` is
-    /// [`StoreNeed::Open`] and the store cannot be opened; for [`StoreNeed::Ports`], the error of
+    /// [`StoreNeed::Open`] and the store cannot be opened, except that a locked vault gives its
+    /// own error, [`firecraft_ports::vault::LOCKED`] (SEC-129); for [`StoreNeed::Ports`], the error of
     /// a port that cannot be had, or [`STORE_UNAVAILABLE`] while another instance holds the
     /// store.
     pub(crate) async fn hold(&self, need: StoreNeed) -> Result<Held<Slot>, Error> {
@@ -455,16 +474,19 @@ impl Local {
                     self.open_held(&mut slot).await;
                 }
                 if !slot.state.is_open() {
-                    return Err(slot.state.unavailable());
+                    return Err(Self::closed_error(&slot.state));
                 }
             }
             StoreNeed::Ports => {
-                let Some(ports) = &self.ports else {
+                let Some(ports) = self.ports() else {
                     return Err(slot.state.unavailable());
                 };
                 if !self.take_ports(&mut slot, ports).await? {
                     let state = StoreState::HeldElsewhere;
-                    self.set_state(&mut slot, state.clone());
+                    // A locked tab stays on its unlock screen (SEC-129).
+                    if self.vault_shown() != Some(VaultState::Locked) {
+                        self.set_state(&mut slot, state.clone());
+                    }
                     return Err(state.unavailable());
                 }
             }
@@ -497,13 +519,13 @@ impl Local {
         }
         if slot.keys.is_none() {
             self.phase(text!("engine store: making the key protector"));
-            slot.keys = Some(ports.source.key_protector()?);
+            Self::protector(slot, ports)?;
         }
         Ok(true)
     }
 
     async fn open_held(&self, slot: &mut Slot) -> StoreState {
-        let Some(ports) = self.ports.clone() else {
+        let Some(ports) = self.ports().cloned() else {
             return slot.state.clone();
         };
         self.set_state(slot, StoreState::Opening);
@@ -522,6 +544,7 @@ impl Local {
     }
 
     async fn try_open(&self, slot: &mut Slot, ports: &StorePorts) -> Result<StoreState, Error> {
+        self.admit_by_vault(slot, ports).await?;
         if !self.take_ports(slot, ports).await? {
             return Ok(StoreState::HeldElsewhere);
         }
@@ -556,7 +579,9 @@ impl Local {
             }
         }
         self.phase(text!("engine store: making the keeper"));
-        let mut keeper = Keeper::new(&store, ports.credentials)?;
+        // On the web below the root of the origin the saved credentials are the root's (SEC-079).
+        let mut keeper = Keeper::new(&store, ports.credentials)?
+            .below_root(ports.source.has_vault() && self.below_root());
         // The signer lets go of a session's key when the session drops its credential: on the
         // web the key is held apart from the credential, which is only a handle (SEC-076).
         if let Some(network) = &self.net.network {

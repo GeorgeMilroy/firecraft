@@ -227,6 +227,7 @@ dependencies = [
  "blake2",
  "cpufeatures",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -1467,12 +1468,15 @@ dependencies = [
 name = "firecraft-platform-web"
 version = "0.0.1"
 dependencies = [
+ "argon2",
+ "aws-lc-rs",
  "firecraft-model",
  "firecraft-ports",
  "firecraft-testkit",
  "js-sys",
  "wasm-bindgen",
  "web-sys",
+ "zeroize",
 ]
 
 [[package]]

@@ -34,19 +34,30 @@
 //! [`crate::leaving`], which ends them when the page is left (LOC-069); from then on every call
 //! fails with `store.closed`.
 //!
+//! **Under a passphrase** (SEC-078) `keys` holds wrapped keys and the `passphrase` record, and the
+//! protector the keys it unwrapped, in memory ([`crate::vault_web`]): every operation then uses those, and
+//! a name it does not hold a key for asks for the passphrase or is missing, never read from
+//! `keys`. Without a session, bytes under a key's name mean that another tab set a passphrase
+//! (`vault.keys_changed`, SEC-130), and a key is only ever added in a transaction that finds no
+//! `passphrase` record.
+//!
 //! **Erasure.** [`KeyProtector::erase`] clears the object store `keys` and the copy of it made
 //! before a migration (`premigration_keys`) in one transaction, so that no record of the store or
 //! of its copy can be opened afterwards (SEC-092); the engine then deletes the database.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::keys::{
     NONCE_LEN, TAG_LEN, authentication_failed, keyed_hash_input, no_such_key,
 };
+use firecraft_ports::kv::PRECONDITION_FAILED;
+use firecraft_ports::vault::{PASSPHRASE_RECORD, keys_changed, required};
 use firecraft_ports::{
-    BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Precondition,
+    BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Precondition, Vault,
 };
 use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::closure::Closure;
@@ -55,8 +66,8 @@ use web_sys::{IdbDatabase, IdbTransaction};
 
 use crate::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS, engine_failed};
 use crate::kv::{
-    Condition, exception_name, factory, finished, open_database, read_transaction, settled, thrown,
-    when_holds, write_transaction, write_when,
+    Condition, HeldKeys, exception_name, factory, finished, open_database, read_transaction,
+    settled, thrown, when_holds, write_transaction, write_when,
 };
 use crate::subtle::{
     aes_key, basis, call, clear, gcm, hmac_key, is_key_of, run, settle, strings, take_bytes,
@@ -66,12 +77,15 @@ use crate::vault::{
     dropped_by_retain, key_name, not_kept, open_refused,
 };
 
+use crate::signer::WebSigner;
+use crate::vault_web::{SharedSession, is_wrapped};
+
 /// A request's success handler, kept alive until its transaction has ended.
 type Handler = Rc<RefCell<Option<Closure<dyn FnMut(JsValue)>>>>;
 
 /// A connection to the database, and whether it was closed for another tab.
-struct Link {
-    database: IdbDatabase,
+pub(crate) struct Link {
+    pub(crate) database: IdbDatabase,
     closed: Rc<Cell<bool>>,
     /// Keeps the `versionchange` handler alive while the connection is.
     _on_version_change: Closure<dyn FnMut(JsValue)>,
@@ -88,6 +102,10 @@ impl Drop for Link {
 pub struct WebKeyProtector {
     name: String,
     link: RefCell<Option<Rc<Link>>>,
+    /// What this tab holds under a passphrase; `None` when none is set, or it is locked.
+    pub(crate) session: SharedSession,
+    pub(crate) held: HeldKeys,
+    pub(crate) signer: Arc<WebSigner>,
 }
 
 impl std::fmt::Debug for WebKeyProtector {
@@ -126,11 +144,29 @@ impl WebKeyProtector {
         Self {
             name: name.to_owned(),
             link: RefCell::new(None),
+            session: SharedSession::default(),
+            held: HeldKeys::default(),
+            signer: firecraft_ports::shared(WebSigner::new()),
         }
     }
 
+    /// The protector, which hands the service account keys saved under the passphrase to
+    /// `signer`, the page's, at every unlock (SEC-078).
+    #[must_use]
+    pub fn with_signer(mut self, signer: Arc<WebSigner>) -> Self {
+        self.signer = signer;
+        self
+    }
+
+    /// The key objects this protector holds out while a removal of the passphrase is prepared,
+    /// for [`crate::IndexedDbStore::with_held_keys`].
+    #[must_use]
+    pub fn held_keys(&self) -> HeldKeys {
+        self.held.clone()
+    }
+
     /// The open connection, opened now when there is none or the last one was closed.
-    async fn database(&self) -> Result<Rc<Link>, Error> {
+    pub(crate) async fn database(&self) -> Result<Rc<Link>, Error> {
         crate::leaving::web::check()?;
         if let Some(link) = self.held() {
             return Ok(link);
@@ -171,7 +207,7 @@ impl WebKeyProtector {
 
     /// The value kept under `name`, `None` when there is none. The read-only transaction holds
     /// this one request and nothing else is placed in it afterwards.
-    async fn read(&self, name: &str) -> Result<Option<JsValue>, Error> {
+    pub(crate) async fn read(&self, name: &str) -> Result<Option<JsValue>, Error> {
         let link = self.database().await?;
         let (_transaction, store) = read_transaction(&link.database, KEYS)?;
         let request = store
@@ -181,32 +217,114 @@ impl WebKeyProtector {
         Ok((!value.is_undefined()).then_some(value))
     }
 
-    /// The key of `key` (the index key when `None`): never a new one (LOC-062).
+    /// The key of `key` (the index key when `None`): never a new one (LOC-062). An unlocked tab
+    /// uses the key it unwrapped, whatever `keys` holds now.
     async fn key(&self, key: Option<KeyId>) -> Result<JsValue, Error> {
         let name = key.map_or_else(|| INDEX_KEY.to_owned(), key_name);
+        let unlocked = {
+            let session = self.session.borrow();
+            match session.as_ref() {
+                None => false,
+                Some(session) => {
+                    if let Some(key) = session.keys.get(&name) {
+                        return Ok(key.clone());
+                    }
+                    if session.broken.contains(&name) {
+                        return Err(authentication_failed());
+                    }
+                    true
+                }
+            }
+        };
         let value = self.read(&name).await?.ok_or_else(no_such_key)?;
-        if is_key_of(&value, algorithm_of(key)) {
+        if unlocked {
+            // Another tab's, or one made since: this tab has not unwrapped it.
+            Err(required())
+        } else if is_wrapped(&value) {
+            Err(keys_changed())
+        } else if is_key_of(&value, algorithm_of(key)) {
             Ok(value)
         } else {
             Err(damaged())
         }
     }
 
-    /// Stores `key` under `name` with `add`, in a strict transaction, and says how it ended.
-    async fn add(&self, name: &str, key: &JsValue) -> Result<Added, Error> {
+    /// Stores `value` under `name` with `add`, in a strict transaction that finds every one of
+    /// `conditions` to hold, and says how it ended.
+    ///
+    /// # Errors
+    ///
+    /// The port's failed precondition; or an error of the browser before the transaction ended.
+    pub(crate) async fn add_when(
+        &self,
+        conditions: &[Condition],
+        name: &str,
+        value: &JsValue,
+    ) -> Result<Added, Error> {
         let link = self.database().await?;
-        let transaction = write_transaction(&link.database, &[KEYS])?;
+        let transaction = write_transaction(&link.database, &[RECORDS, KEYS])?;
         let done = settled(&transaction);
-        let placed = transaction
-            .object_store(KEYS)
-            .and_then(|store| store.add_with_key(key, &JsValue::from_str(name)));
-        if let Err(value) = placed {
-            let _ = transaction.abort();
-            let _ = ended(&transaction, done).await;
-            return Err(thrown(&value, true));
-        }
+        let (name, value) = (JsValue::from_str(name), value.clone());
+        let checked = when_holds(&transaction, conditions, move |transaction| {
+            transaction
+                .object_store(KEYS)?
+                .add_with_key(&value, &name)
+                .map(|_| ())
+        });
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                let _ = transaction.abort();
+                let _ = ended(&transaction, done).await;
+                return Err(error);
+            }
+        };
         let outcome = ended(&transaction, done).await;
+        checked.outcome(Ok(()))?;
         Ok(added(outcome.err().as_ref().map(Option::as_deref)))
+    }
+
+    /// Sets `name` to `value` in a strict transaction that finds every one of `conditions` to
+    /// hold.
+    pub(crate) async fn put_when(
+        &self,
+        conditions: &[Condition],
+        name: &str,
+        value: &JsValue,
+    ) -> Result<(), Error> {
+        let link = self.database().await?;
+        let transaction = write_transaction(&link.database, &[RECORDS, KEYS])?;
+        let done = settled(&transaction);
+        let (name, value) = (JsValue::from_str(name), value.clone());
+        let checked = when_holds(&transaction, conditions, move |transaction| {
+            transaction
+                .object_store(KEYS)?
+                .put_with_key(&value, &name)
+                .map(|_| ())
+        });
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                let _ = transaction.abort();
+                let _ = ended(&transaction, done).await;
+                return Err(error);
+            }
+        };
+        let outcome = ended(&transaction, done)
+            .await
+            .map_err(|name| crate::indexeddb::error_for(name.as_deref(), true));
+        checked.outcome(outcome)
+    }
+
+    /// Stores the key object `key` under `name` while no passphrase is set.
+    async fn add(&self, name: &str, key: &JsValue) -> Result<Added, Error> {
+        let none_set = [Condition::on_key(PASSPHRASE_RECORD, None)];
+        self.add_when(&none_set, name, key)
+            .await
+            .map_err(|error| match error.code() {
+                PRECONDITION_FAILED => keys_changed(),
+                _ => error,
+            })
     }
 
     /// A new key that script cannot read: AES-256-GCM for a family or meta key, HMAC-SHA-256
@@ -221,7 +339,7 @@ impl WebKeyProtector {
 
     /// One strict `readwrite` transaction over `stores` whose requests `work` places; it
     /// completes once the transaction has committed.
-    async fn write(
+    pub(crate) async fn write(
         &self,
         stores: &[&str],
         work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue>,
@@ -243,8 +361,10 @@ impl WebKeyProtector {
         if let Some(missing) = basis() {
             return Err(missing);
         }
+        let unlocked = self.session.borrow().is_some();
         Ok(match self.read(INDEX_KEY).await {
             Ok(None) => DeviceKeyState::Absent,
+            Ok(Some(_)) if unlocked => DeviceKeyState::Ready,
             Ok(Some(value)) if is_key_of(&value, algorithm_of(None)) => DeviceKeyState::Ready,
             // Something that is not the index key, or an index key script could read, is never
             // used and never replaced.
@@ -294,14 +414,31 @@ impl WebKeyProtector {
             transaction.object_store(COPY_KEYS)?.clear()?;
             Ok(())
         })
-        .await
+        .await?;
+        self.session.replace(None);
+        self.held.hold(BTreeMap::new());
+        Ok(())
     }
 
     async fn make(&self, key: KeyId) -> Result<(), Error> {
         let name = key_name(key);
-        if self.read(&name).await?.is_some() {
+        let held = self
+            .session
+            .borrow()
+            .as_ref()
+            .map(|session| session.keys.contains_key(&name));
+        match held {
+            Some(true) => return Ok(()),
+            Some(false) => return self.store_made(&name, None).await,
+            None => {}
+        }
+        if let Some(value) = self.read(&name).await? {
             // A key that already exists is kept as it is.
-            return Ok(());
+            return if is_wrapped(&value) {
+                Err(keys_changed())
+            } else {
+                Ok(())
+            };
         }
         let made = Self::generate(Some(key)).await?;
         match self.add(&name, &made).await? {
@@ -311,7 +448,23 @@ impl WebKeyProtector {
         }
     }
 
+    /// Forgets the keys `names` gives among those this tab holds.
+    fn no_longer_held(&self, names: impl FnOnce(&[String]) -> Vec<String>) {
+        if let Some(session) = self.session.borrow_mut().as_mut() {
+            let held: Vec<String> = session.keys.keys().cloned().collect();
+            for name in names(&held) {
+                session.keys.remove(&name);
+            }
+        }
+    }
+
     async fn drop_key(&self, key: KeyId, require: Option<Precondition>) -> Result<(), Error> {
+        self.delete_key(key, require).await?;
+        self.no_longer_held(|_| vec![key_name(key)]);
+        Ok(())
+    }
+
+    async fn delete_key(&self, key: KeyId, require: Option<Precondition>) -> Result<(), Error> {
         let name = JsValue::from_str(&key_name(key));
         let Some(require) = require else {
             return self
@@ -357,6 +510,7 @@ impl WebKeyProtector {
         let place = {
             let failure = Rc::clone(&failure);
             let handler = Rc::clone(&handler);
+            let live = live.clone();
             move |transaction: &IdbTransaction| {
                 place_retain(transaction, family, live, &failure, &handler)
             }
@@ -365,7 +519,7 @@ impl WebKeyProtector {
             None => place(&transaction)
                 .map(|()| None)
                 .map_err(|value| thrown(&value, true)),
-            Some(require) => when_holds(&transaction, &Condition::of(require), place).map(Some),
+            Some(require) => when_holds(&transaction, &[Condition::of(require)], place).map(Some),
         };
         let checked = match checked {
             Ok(checked) => checked,
@@ -383,9 +537,11 @@ impl WebKeyProtector {
             return Err(engine_failed());
         }
         match checked {
-            Some(checked) => checked.outcome(outcome),
-            None => outcome,
+            Some(checked) => checked.outcome(outcome)?,
+            None => outcome?,
         }
+        self.no_longer_held(|names| dropped_by_retain(names, family, &live));
+        Ok(())
     }
 
     async fn encrypt(
@@ -399,31 +555,7 @@ impl WebKeyProtector {
         // its own.
         let plaintext = SecretBytes::new(plaintext);
         let key = self.key(Some(key)).await?;
-        let nonce = Uint8Array::new_from_slice(&nonce);
-        let associated = Uint8Array::new_from_slice(&associated_data);
-        let data = Uint8Array::new_from_slice(plaintext.expose());
-        let expected = plaintext.len().saturating_add(TAG_LEN);
-        drop(plaintext);
-        let promise = call(
-            "encrypt",
-            &[gcm(&nonce, &associated), key, data.clone().into()],
-        );
-        // WebCrypto copied the plaintext when called.
-        clear(&data);
-        clear(&associated);
-        let sealed = match promise {
-            Ok(promise) => settle(promise)
-                .await
-                .map(|sealed| take_bytes(&sealed))
-                .map_err(|_| crypto_failed())?,
-            Err(Ok(_)) => return Err(crypto_failed()),
-            Err(Err(error)) => return Err(error),
-        };
-        if sealed.len() == expected {
-            Ok(sealed)
-        } else {
-            Err(crypto_failed())
-        }
+        seal_with(&key, &nonce, plaintext, &associated_data).await
     }
 
     async fn decrypt(
@@ -453,17 +585,58 @@ impl WebKeyProtector {
     }
 
     async fn hash(&self, family: KeyFamily, natural_key: Vec<u8>) -> Result<[u8; 32], Error> {
-        let mut input = keyed_hash_input(family, &natural_key);
-        let mut natural_key = natural_key;
-        firecraft_model::secret::erase(&mut natural_key);
-        let index = self.key(None).await;
-        let mac = match index {
-            Ok(index) => Self::hmac(&index, &input).await,
-            Err(error) => Err(error),
-        };
-        firecraft_model::secret::erase(&mut input);
-        <[u8; 32]>::try_from(mac?.as_slice()).map_err(|_| crypto_failed())
+        hash_with(self.key(None).await, family, natural_key).await
     }
+}
+
+/// AES-256-GCM of `plaintext` under the key object `key`: the ciphertext, then the 128-bit tag.
+pub(crate) async fn seal_with(
+    key: &JsValue,
+    nonce: &[u8; NONCE_LEN],
+    plaintext: SecretBytes,
+    associated_data: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let nonce = Uint8Array::new_from_slice(nonce);
+    let associated = Uint8Array::new_from_slice(associated_data);
+    let data = Uint8Array::new_from_slice(plaintext.expose());
+    let expected = plaintext.len().saturating_add(TAG_LEN);
+    drop(plaintext);
+    let promise = call(
+        "encrypt",
+        &[gcm(&nonce, &associated), key.clone(), data.clone().into()],
+    );
+    // WebCrypto copied the plaintext when called.
+    clear(&data);
+    clear(&associated);
+    let sealed = match promise {
+        Ok(promise) => settle(promise)
+            .await
+            .map(|sealed| take_bytes(&sealed))
+            .map_err(|_| crypto_failed())?,
+        Err(Ok(_)) => return Err(crypto_failed()),
+        Err(Err(error)) => return Err(error),
+    };
+    if sealed.len() == expected {
+        Ok(sealed)
+    } else {
+        Err(crypto_failed())
+    }
+}
+
+/// The keyed hash of `natural_key` in `family` under the index key `index` (LOC-013).
+pub(crate) async fn hash_with(
+    index: Result<JsValue, Error>,
+    family: KeyFamily,
+    mut natural_key: Vec<u8>,
+) -> Result<[u8; 32], Error> {
+    let mut input = keyed_hash_input(family, &natural_key);
+    firecraft_model::secret::erase(&mut natural_key);
+    let mac = match index {
+        Ok(index) => WebKeyProtector::hmac(&index, &input).await,
+        Err(error) => Err(error),
+    };
+    firecraft_model::secret::erase(&mut input);
+    <[u8; 32]>::try_from(mac?.as_slice()).map_err(|_| crypto_failed())
 }
 
 impl KeyProtector for WebKeyProtector {
@@ -526,6 +699,10 @@ impl KeyProtector for WebKeyProtector {
         natural_key: &[u8],
     ) -> BoxFuture<'_, Result<[u8; 32], Error>> {
         Box::pin(self.hash(family, natural_key.to_vec()))
+    }
+
+    fn vault(&self) -> Option<&dyn Vault> {
+        Some(self)
     }
 }
 

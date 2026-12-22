@@ -18,8 +18,8 @@ use firecraft_model::{Category, Error, ErrorCode, Level, Record, SecretBytes, St
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::{
-    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger, MaybeSync,
-    Precondition, Random, WriteBatch,
+    Clock, CopyChange, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger,
+    MaybeSync, Precondition, Random, WholeBatch, WriteBatch,
 };
 
 use crate::errors::{
@@ -42,6 +42,7 @@ mod format;
 mod linked;
 mod several;
 mod stale_copy;
+mod vault;
 pub use conditional::Witness;
 pub(crate) use format::Deleting;
 pub use linked::StoredSize;
@@ -711,6 +712,8 @@ impl Store {
             phases.begin(text!("store opening: cleaning up"));
             let cleaned = store.clean_up(&inventory).await;
             store.carry_on_error(cleaned, carried)?;
+            let kept = store.keep_vault().await;
+            store.carry_on_error(kept, carried)?;
         }
         phases.begin(text!("store opening: settling the copy before a migration"));
         let settled = store.settle_backup().await;
@@ -1066,6 +1069,9 @@ impl Store {
                 }
             }
         }
+        // Under a passphrase the key of generation 1 of a family with no `current` record was
+        // made by the setting or by an unlock, and is kept (LOC-067, ADR-0018 decision 5).
+        let keeps_first = self.vault_unlocked().await?;
         for spec in self.known.clone() {
             let state = self.families.get(spec.id()).copied().unwrap_or_default();
             if matches!(
@@ -1080,6 +1086,9 @@ impl Store {
                 .flatten()
                 .map(|pointer| pointer.generation)
                 .collect();
+            if keeps_first && live.is_empty() {
+                live.insert(1);
+            }
             if state.refused.is_some()
                 && let Some(generations) = inventory.families.get(spec.id())
             {
@@ -1480,7 +1489,10 @@ impl Store {
         };
         let store_key = self.store_key(spec, current.generation, key).await?;
         match self.ports.kv.get(RECORDS, store_key.as_bytes()).await? {
-            None => Ok(Found::Missing),
+            None => {
+                self.still_here().await?;
+                Ok(Found::Missing)
+            }
             Some(stored) => self.read_record::<F>(current, store_key, &stored).await,
         }
     }
@@ -1539,6 +1551,9 @@ impl Store {
                     Found::Missing => {}
                 }
             }
+        }
+        if listing.records.is_empty() && listing.unreadable.is_empty() {
+            self.still_here().await?;
         }
         Ok(listing)
     }
@@ -1939,6 +1954,7 @@ impl Store {
         {
             return Err(errors::error(Category::InvalidInput, RECORD_READABLE));
         }
+        // One of the deletions of LOC-073: the copy kept before a migration holds the record too.
         let batch = WriteBatch::new().delete(RECORDS, record.key.clone().into_bytes());
         self.commit_deletion(batch, OwnChanges::default(), Deleting::SavedData)
             .await
@@ -1987,6 +2003,17 @@ impl Store {
     /// batch, such as a change of a setting, still leaves a `next` record, and the copy is kept
     /// (LOC-021, LOC-022).
     async fn commit(&mut self, batch: WriteBatch, own: OwnChanges) -> Result<(), Error> {
+        self.commit_as(batch, own, false).await
+    }
+
+    /// [`Store::commit`], which with `clear_copy` clears the copy of LOC-022 in the same
+    /// transaction, by the operation of [`firecraft_ports::WholeStoreWrite`] (LOC-073).
+    async fn commit_as(
+        &mut self,
+        batch: WriteBatch,
+        own: OwnChanges,
+        clear_copy: bool,
+    ) -> Result<(), Error> {
         let mut own = own;
         let upgrading = self.upgrade_due;
         let mut started = None;
@@ -2039,7 +2066,16 @@ impl Store {
         for record in own.deletes {
             batch = batch.delete(RECORDS, record.key(self.meta).into_bytes());
         }
-        self.write_batch(batch).await?;
+        if clear_copy {
+            let whole = WholeBatch {
+                records: batch,
+                keys: Vec::new(),
+                copy: vec![CopyChange::Clear],
+            };
+            self.write_whole(whole).await?;
+        } else {
+            self.write_batch(batch).await?;
+        }
         if upgrading {
             self.format = STORE_FORMAT;
             self.upgrade_due = false;
@@ -2212,6 +2248,11 @@ impl Store {
             let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
             self.read_record::<F>(current, key, &stored).await?;
         }
+        // The new generation's key is made before anything else of the move, so that one that
+        // cannot be made, since the passphrase was not given (SEC-078), changes nothing. A move
+        // that ends before its first batch leaves a key without records, which the next start
+        // drops (LOC-067).
+        self.ports.keys.prepare(family_key(spec, target)).await?;
         if schema_version != current.schema_version {
             // The copy must exist before anything of the migration is written (LOC-022), and
             // must be of the state just before this migration, unless it belongs to one that
@@ -2260,7 +2301,6 @@ impl Store {
         )
         .await?;
         self.families.entry(id.to_owned()).or_default().next = Some(next);
-        self.ports.keys.prepare(target_key).await?;
 
         // 2. Every record again, under the new generation's key and schema version.
         let mut after = None;
@@ -2442,29 +2482,11 @@ impl Store {
         self.ports.keys.prepare(new_key).await?;
         // The format the store is of: a replacement before the store is brought to this
         // build's format keeps the older one (LOC-072).
-        let mut own = vec![(OwnRecord::Format, self.format.to_be_bytes().to_vec())];
         let epoch = takeover
             .as_ref()
             .map(|takeover| takeover.epoch)
             .or(self.epoch);
-        if let Some(epoch) = epoch {
-            own.push((OwnRecord::Epoch, epoch.to_be_bytes().to_vec()));
-        }
-        for (id, state) in &self.families {
-            if let Some(current) = state.current {
-                own.push((OwnRecord::Current(id.clone()), current.encode()));
-            }
-            if let Some(next) = state.next {
-                own.push((OwnRecord::Next(id.clone()), next.encode()));
-            }
-            // Written again under the new meta generation, never lowered (LOC-072).
-            if let Some(highest) = state.highest {
-                own.push((
-                    OwnRecord::Highest(id.clone()),
-                    highest.to_be_bytes().to_vec(),
-                ));
-            }
-        }
+        let mut own = own_records(self.format, epoch, &self.families);
         let seals = u64::try_from(own.len())
             .map_err(|_| errors::exhausted())?
             .saturating_add(1);
@@ -2554,6 +2576,35 @@ fn count_puts<R>(changes: &[Change<R>]) -> Result<u64, Error> {
         .filter(|change| matches!(change, Change::Put(..)))
         .count();
     u64::try_from(puts).map_err(|_| errors::exhausted())
+}
+
+/// The store's own records but the count, as a new meta generation holds them (LOC-061): the
+/// format, the epoch, and the pointers and highest numbers of `families`, which are written
+/// again and never lowered (LOC-072).
+fn own_records(
+    format: u32,
+    epoch: Option<u64>,
+    families: &BTreeMap<String, FamilyState>,
+) -> Vec<(OwnRecord, Vec<u8>)> {
+    let mut own = vec![(OwnRecord::Format, format.to_be_bytes().to_vec())];
+    if let Some(epoch) = epoch {
+        own.push((OwnRecord::Epoch, epoch.to_be_bytes().to_vec()));
+    }
+    for (id, state) in families {
+        if let Some(current) = state.current {
+            own.push((OwnRecord::Current(id.clone()), current.encode()));
+        }
+        if let Some(next) = state.next {
+            own.push((OwnRecord::Next(id.clone()), next.encode()));
+        }
+        if let Some(highest) = state.highest {
+            own.push((
+                OwnRecord::Highest(id.clone()),
+                highest.to_be_bytes().to_vec(),
+            ));
+        }
+    }
+    own
 }
 
 /// The key of generation `generation` of `spec`.

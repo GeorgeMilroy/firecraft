@@ -110,6 +110,15 @@ pub fn origin() -> Option<String> {
     web_sys::window()?.location().origin().ok()
 }
 
+/// The path the page was served at, as the browser gives it; empty when it cannot be read, which is
+/// not the root of the origin ([`crate::canonical::at_root`], SEC-079).
+#[must_use]
+pub fn path() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().pathname().ok())
+        .unwrap_or_default()
+}
+
 fn missing(code: firecraft_model::ErrorCode) -> Error {
     Error::new(Category::Internal, code)
 }

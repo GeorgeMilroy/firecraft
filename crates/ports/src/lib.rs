@@ -32,6 +32,7 @@ pub mod log;
 pub mod maybe_send;
 pub mod request_log;
 pub mod system;
+pub mod vault;
 
 /// Test routing and the egress record of QA-057, for test builds only (ARC-091).
 #[cfg(any(test, feature = "testkit"))]
@@ -65,7 +66,10 @@ pub use keys::{
     DeviceKeyState, KEY_NOT_HELD, KeyFamily, KeyId, KeyProtector, KeyUnavailable, SealedSigningKey,
     Signer,
 };
-pub use kv::{KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp};
+pub use kv::{
+    CopyChange, KeyChange, KeyRange, KvEntry, KvStore, Precondition, Table, WholeBatch,
+    WholeStoreWrite, WriteBatch, WriteOp,
+};
 pub use locators::{HubLocators, LocatorFile};
 pub use log::{LogEntry, LogSink, Logger, RingBufferSink};
 pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync, shared};
@@ -76,6 +80,7 @@ pub use system::{
 };
 pub use system::{ClockHours, LocalTimeFormat, UnknownTimeFormat, offset_of_timezone_offset};
 pub use url::Url;
+pub use vault::{PendingVault, Vault, VaultState};
 
 #[cfg(test)]
 mod tests {

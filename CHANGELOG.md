@@ -502,6 +502,13 @@ All notable changes to FireCraft are recorded here. The format follows
   `workspace_session.*`, `data_views.*`).
 - `utilities.ids.generate` makes a UUID, a short ID, a Firestore-style document ID or a random
   integer on the device.
+- A passphrase for the data the web app saves, in the engine: `vault.passphrase.set`,
+  `vault.passphrase.change` and `vault.passphrase.remove`, `vault.unlock` and `vault.status`. Once
+  one is set, every key of the store is kept only wrapped under a key derived from it with
+  Argon2id, so nothing saved can be read after the page is loaded again until it is given; it
+  cannot be recovered when it is forgotten. Under a passphrase, and only then,
+  `connections.save_credential` keeps a connection's service account key in the browser. The
+  screens for it are not made yet.
 
 ### Changed
 

@@ -57,7 +57,7 @@ pub(crate) fn google_ports(net: &Net) -> Result<(NetworkPorts, GooglePorts), Err
 
 /// Refuses in the session, which keeps no client and no sign-in (SEC-076).
 fn vault_only(context: &Context) -> Result<(), Error> {
-    if context.local().home() == CredentialHome::Session {
+    if context.local().home() != CredentialHome::Vault {
         return Err(Error::new(Category::Unsupported, SIGN_IN_NEEDS_VAULT));
     }
     Ok(())

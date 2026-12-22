@@ -52,7 +52,7 @@ pub enum Notice {
     /// (CON-010, SEC-033).
     ClearClipboard,
     /// The credential is kept for this session only, and asked for again after a reload
-    /// (SEC-076): **Save on this device** needs a passphrase, which a later release adds.
+    /// (SEC-076): **Save on this device** (`connections.save_credential`) needs a passphrase.
     KeptForSessionOnly,
     /// A pasted token is kept in memory only and asked for again when it is no longer accepted
     /// (CON-027, CON-028).
@@ -220,7 +220,7 @@ pub(crate) fn new_record(
 }
 
 fn session_notice(context: &Context, notices: &mut Vec<Notice>) {
-    if context.local().home() == CredentialHome::Session {
+    if context.local().home() != CredentialHome::Vault {
         notices.push(Notice::KeptForSessionOnly);
     }
 }

@@ -1,0 +1,866 @@
+//! The passphrase of the web vault through the commands (SEC-078, SEC-129, SEC-130): a tab that is
+//! loaded again is locked until the passphrase is given, a wrong one changes nothing, a credential
+//! is saved only under a passphrase, and neither a passphrase nor a key is in a log, an output or
+//! an error.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use firecraft_model::{Error, UtcTime};
+use firecraft_ports::fakes::{
+    FakeClock, FakeInstanceLock, FakeKvStore, FakeLogSink, FakeRandom, FakeSigner, FakeSpawner,
+    FakeVault, block_on,
+};
+use firecraft_ports::vault::{KEYS_CHANGED, LOCKED, REQUIRED};
+use firecraft_ports::{
+    BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger, VaultState,
+};
+use firecraft_store::layout::RECORDS;
+use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
+use firecraft_store::retention::Place;
+use firecraft_store::{FAMILIES, Family, FamilySpec, Fencing, Lookup, SETTINGS, Store};
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use super::{
+    ACCOUNT, Google, OTHER_ACCOUNT, PASTED, code, id_of, key_file, merge, rig, synthetic_pem,
+};
+use crate::connections::NetworkPorts;
+use crate::connections::emulators::EmulatorReach;
+use crate::store_tests::about;
+use crate::{
+    CONFIRMATION_REQUIRED, Caller, CredentialHome, Engine, Event, Options, Ports, StorePorts,
+    StoreSource, StoreState, commands,
+};
+
+const PASS: &str = "synthetic passphrase one";
+const OTHER: &str = "synthetic passphrase two";
+const WRONG: &str = "synthetic passphrase zero";
+
+/// A browser: what a page that is loaded again finds.
+#[derive(Clone)]
+struct Browser {
+    kv: FakeKvStore,
+    lock: FakeInstanceLock,
+    google: Google,
+}
+
+/// The adapters of one tab. A new one holds no key, as a page just loaded.
+#[derive(Clone)]
+struct Adapters {
+    browser: Browser,
+    keys: FakeVault,
+    opened: Arc<AtomicUsize>,
+}
+
+impl StoreSource for Adapters {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.browser.lock.try_acquire()
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        let kv: Arc<dyn KvStore> = Arc::new(self.browser.kv.clone());
+        Box::pin(async move { Ok(kv) })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        Ok(Arc::new(self.keys.clone()))
+    }
+
+    fn has_vault(&self) -> bool {
+        true
+    }
+}
+
+/// One tab of the app.
+struct Tab {
+    browser: Browser,
+    adapters: Adapters,
+    engine: Engine,
+    spawner: FakeSpawner,
+    clock: FakeClock,
+    logs: FakeLogSink,
+}
+
+impl Browser {
+    fn new() -> Self {
+        Self {
+            kv: FakeKvStore::whole_store(),
+            lock: FakeInstanceLock::new(),
+            google: Google::knowing(&["demo-project", "demo-other"]),
+        }
+    }
+
+    fn tab(&self) -> Tab {
+        self.tab_at(Place::Root)
+    }
+
+    fn tab_at(&self, place: Place) -> Tab {
+        let signer = FakeSigner::new();
+        signer.forget_all();
+        let adapters = Adapters {
+            browser: self.clone(),
+            keys: FakeVault::new(&self.kv, &signer),
+            opened: Arc::new(AtomicUsize::new(0)),
+        };
+        let spawner = FakeSpawner::new();
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let logs = FakeLogSink::new();
+        let ports = Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock.clone())),
+        };
+        // Every tab draws other numbers, as the browser's generator does.
+        let seed = u64::try_from(self.kv.committed()).unwrap() + 7;
+        let store = StorePorts {
+            source: Arc::new(adapters.clone()),
+            random: Arc::new(FakeRandom::with_seed(seed)),
+            clock: Arc::new(FakeClock::default()),
+            fencing: Fencing::Epoch,
+            credentials: CredentialHome::Passphrase,
+        };
+        let network = NetworkPorts {
+            http: Arc::new(self.google.clone()),
+            signer: Arc::new(signer),
+            policy: EgressPolicy::fixed(),
+            google: None,
+            gcloud: None,
+            emulators: EmulatorReach::without_locators(firecraft_ports::PlatformKind::Web),
+        };
+        let registry = commands::registry(about()).unwrap();
+        let engine = Engine::with_network(registry, ports, Some(store), Some(network), None);
+        engine.set_place(place);
+        Tab {
+            browser: self.clone(),
+            adapters,
+            engine,
+            spawner,
+            clock,
+            logs,
+        }
+    }
+
+    /// The records of the store as they lie there.
+    fn records(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.kv.entries(RECORDS)
+    }
+
+    fn stored(&self, family: &str) -> usize {
+        let prefix = format!("{family}/");
+        self.records()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix.as_bytes()))
+            .count()
+    }
+}
+
+impl Tab {
+    fn events(
+        &self,
+        caller: Caller,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+    ) -> Vec<Event<Value>> {
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self.engine.by(caller).invoke_with(id, params, options);
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            self.spawner.run_until_stalled();
+            while let Some(event) = invocation.try_next() {
+                events.push(event);
+            }
+            if events.last().is_some_and(Event::is_terminal) {
+                return events;
+            }
+            // A derivation waits until its progress is drawn.
+            self.clock.advance(Duration::from_millis(50));
+        }
+        panic!("{id} does not end");
+    }
+
+    fn run_as(
+        &self,
+        caller: Caller,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+    ) -> Result<Value, Error> {
+        match self.events(caller, id, params, confirm).pop() {
+            Some(Event::Finished(value)) => Ok(value),
+            Some(Event::Failed(error)) => Err(error),
+            other => panic!("{id} ended with {other:?}"),
+        }
+    }
+
+    fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
+        self.run_as(Caller::Interface, id, params, None)
+    }
+
+    fn confirmed(&self, id: &str, params: &Value, confirm: &str) -> Result<Value, Error> {
+        self.run_as(Caller::Interface, id, params, Some(confirm))
+    }
+
+    /// The same browser with the page loaded again.
+    fn reloaded(self) -> Self {
+        let browser = self.browser.clone();
+        drop(self);
+        browser.tab()
+    }
+
+    fn set(&self, passphrase: &str) -> Result<Value, Error> {
+        self.run("vault.passphrase.set", &json!({ "passphrase": passphrase }))
+    }
+
+    fn unlock(&self, passphrase: &str) -> Result<Value, Error> {
+        self.run("vault.unlock", &json!({ "passphrase": passphrase }))
+    }
+
+    fn status(&self) -> Value {
+        self.run("vault.status", &json!({})).unwrap()
+    }
+
+    fn add_key(&self) -> String {
+        let params = json!({ "key": key_file(ACCOUNT, 11), "environment": "development" });
+        id_of(
+            &self
+                .run("connections.add_service_account", &params)
+                .unwrap(),
+        )
+    }
+
+    fn save(&self, connection: &str, extra: &Value) -> Result<Value, Error> {
+        let mut params = json!({
+            "connection": connection,
+            "key": key_file(ACCOUNT, 11),
+            "passphrase": PASS,
+        });
+        merge(&mut params, extra);
+        self.run("connections.save_credential", &params)
+    }
+
+    fn connection(&self, id: &str) -> Value {
+        self.run("connections.list", &json!({})).unwrap()["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|connection| connection["id"] == id)
+            .unwrap()
+            .clone()
+    }
+
+    fn opened(&self) -> usize {
+        self.adapters.opened.load(Ordering::SeqCst)
+    }
+
+    fn derivations(&self) -> usize {
+        self.adapters.keys.derivations()
+    }
+}
+
+/// A browser with one service account connection and a passphrase, its page loaded again.
+fn locked() -> (Tab, String) {
+    let tab = Browser::new().tab();
+    let connection = tab.add_key();
+    tab.set(PASS).unwrap();
+    (tab.reloaded(), connection)
+}
+
+fn reason(error: &Error) -> Option<firecraft_model::FactValue> {
+    error.fact("reason")
+}
+
+// ----- the three states ------------------------------------------------------------------------
+
+#[test]
+fn a_page_loaded_again_is_locked_and_touches_nothing_until_the_passphrase_is_given() {
+    covers!("SEC-129", "SEC-078", "SEC-130");
+    let (tab, connection) = locked();
+    assert_eq!(tab.engine.vault_state(), None, "nothing was read yet");
+    let before = tab.browser.records();
+    for (id, params) in [
+        ("connections.list", json!({})),
+        ("settings.get", json!({ "key": "theme" })),
+        ("data.summary", json!({})),
+        ("vault.passphrase.set", json!({ "passphrase": OTHER })),
+        (
+            "vault.passphrase.change",
+            json!({ "current_passphrase": PASS, "new_passphrase": OTHER }),
+        ),
+        (
+            "connections.add_service_account",
+            json!({ "key": key_file(ACCOUNT, 11), "environment": "development" }),
+        ),
+    ] {
+        assert_eq!(code(tab.run(id, &params)), LOCKED.as_str(), "{id}");
+    }
+    let refused = tab.confirmed(
+        "vault.passphrase.remove",
+        &json!({ "current_passphrase": PASS }),
+        "remove",
+    );
+    assert_eq!(code(refused), LOCKED.as_str());
+    assert_eq!(tab.engine.vault_state(), Some(VaultState::Locked));
+    let StoreState::Failed { error } = tab.engine.store_state() else {
+        panic!("a locked store is not open");
+    };
+    assert_eq!(error.code(), LOCKED);
+    let status = tab.status();
+    assert_eq!(status["state"], "locked");
+    assert_eq!(status["can_save_credentials"], false);
+    // No lock, no store, no derivation, and no byte is another (ADR-0018).
+    assert!(!tab.browser.lock.is_held());
+    assert_eq!(tab.opened(), 0);
+    assert_eq!(tab.derivations(), 0);
+    assert_eq!(tab.browser.records(), before);
+
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["state"], "unlocked");
+    assert_eq!(status["store"], "ready");
+    assert_eq!(status["can_save_credentials"], true);
+    assert_eq!(status["waits_for_passphrase"], json!([]));
+    assert_eq!(tab.derivations(), 1);
+    assert!(tab.browser.lock.is_held());
+    assert_eq!(tab.engine.vault_state(), Some(VaultState::Unlocked));
+    // The key was not saved: the connection is there and asks for it (SEC-076).
+    let shown = tab.connection(&connection);
+    assert_eq!(shown["state"]["state"], "credential_needed");
+}
+
+#[test]
+fn a_wrong_passphrase_leaves_the_tab_locked_and_may_be_tried_again() {
+    covers!("SEC-129", "SEC-078");
+    let (tab, _) = locked();
+    for _ in 0..3 {
+        assert_eq!(code(tab.unlock(WRONG)), "vault.passphrase.wrong");
+        assert_eq!(tab.engine.vault_state(), Some(VaultState::Locked));
+    }
+    assert!(!tab.browser.lock.is_held());
+    assert_eq!(tab.opened(), 0);
+    assert_eq!(tab.unlock(PASS).unwrap()["state"], "unlocked");
+}
+
+#[test]
+fn an_unlock_without_a_passphrase_is_refused() {
+    covers!("SEC-129");
+    let tab = Browser::new().tab();
+    assert_eq!(code(tab.unlock(PASS)), "vault.passphrase.not_set");
+    assert_eq!(tab.derivations(), 0);
+    assert_eq!(tab.status()["state"], "no_passphrase");
+}
+
+#[test]
+fn an_unlocked_tab_that_another_holds_the_store_of_is_not_locked_again() {
+    covers!("SEC-129", "ARC-045");
+    let (tab, _) = locked();
+    let held = block_on(tab.browser.lock.try_acquire()).unwrap().unwrap();
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["state"], "unlocked");
+    assert_eq!(status["store"], "held_elsewhere");
+    assert_eq!(status["can_save_credentials"], false);
+    drop(held);
+    // The store opens when it is free, without the passphrase again.
+    tab.run("store.open", &json!({})).unwrap();
+    assert_eq!(tab.status()["store"], "ready");
+    assert_eq!(tab.derivations(), 1);
+}
+
+#[test]
+fn a_tab_locked_under_a_passphrase_that_went_meanwhile_must_be_loaded_again() {
+    covers!("SEC-130", "SEC-129");
+    let (first, _) = locked();
+    let second = first.browser.tab();
+    assert_eq!(second.status()["state"], "locked");
+    first.unlock(PASS).unwrap();
+    first
+        .confirmed(
+            "vault.passphrase.remove",
+            &json!({ "current_passphrase": PASS }),
+            "remove",
+        )
+        .unwrap();
+    let browser = first.browser.clone();
+    drop(first);
+    assert_eq!(code(second.unlock(PASS)), KEYS_CHANGED.as_str());
+    assert_eq!(
+        code(second.run("connections.list", &json!({}))),
+        KEYS_CHANGED.as_str()
+    );
+    drop(second);
+    assert!(browser.tab().run("connections.list", &json!({})).is_ok());
+}
+
+#[test]
+fn a_tab_goes_on_without_saved_data_until_it_is_loaded_again() {
+    covers!("SEC-129", "SEC-125");
+    let (tab, _) = locked();
+    assert_eq!(tab.status()["state"], "locked");
+    let before = tab.browser.records();
+    let state = block_on(tab.engine.continue_without_saved_data()).unwrap();
+    assert_eq!(state, StoreState::Absent);
+    let refused = tab.run("connections.list", &json!({})).unwrap_err();
+    assert_eq!(refused.code(), crate::STORE_UNAVAILABLE);
+    assert_eq!(
+        refused.fact("state"),
+        Some(firecraft_model::text!("absent").into())
+    );
+    assert_eq!(tab.unlock(PASS).unwrap_err().code(), refused.code());
+    assert!(!tab.browser.lock.is_held());
+    assert_eq!(tab.opened(), 0);
+    assert_eq!(tab.browser.records(), before);
+    let tab = tab.reloaded();
+    assert_eq!(tab.unlock(PASS).unwrap()["state"], "unlocked");
+    // An unlocked tab goes on with its store.
+    let state = block_on(tab.engine.continue_without_saved_data()).unwrap();
+    assert!(matches!(state, StoreState::Ready { .. }));
+}
+
+// ----- erasing while locked --------------------------------------------------------------------
+
+#[test]
+fn everything_can_be_erased_without_the_passphrase() {
+    covers!("SEC-092", "SEC-129");
+    let (tab, _) = locked();
+    tab.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(tab.engine.vault_state(), Some(VaultState::NoPassphrase));
+    assert!(tab.browser.records().is_empty());
+    assert_eq!(
+        tab.run("connections.list", &json!({})).unwrap()["connections"],
+        json!([])
+    );
+    assert_eq!(tab.status()["state"], "no_passphrase");
+}
+
+#[test]
+fn a_locked_tab_erases_nothing_while_another_holds_the_store() {
+    covers!("SEC-092", "ARC-045", "SEC-129");
+    let (tab, _) = locked();
+    assert_eq!(tab.status()["state"], "locked");
+    let held = block_on(tab.browser.lock.try_acquire()).unwrap().unwrap();
+    let before = tab.browser.records();
+    assert!(
+        tab.confirmed("data.erase_all", &json!({}), "erase")
+            .is_err()
+    );
+    assert_eq!(tab.browser.records(), before);
+    assert_eq!(tab.engine.vault_state(), Some(VaultState::Locked));
+    drop(held);
+    assert_eq!(tab.unlock(PASS).unwrap()["state"], "unlocked");
+}
+
+// ----- set, change, remove ---------------------------------------------------------------------
+
+#[test]
+fn a_passphrase_is_refused_when_it_is_short_or_set_already() {
+    covers!("SEC-078", "SEC-130");
+    let tab = Browser::new().tab();
+    tab.add_key();
+    let before = tab.browser.records();
+    let short = tab.set("elevenchars").unwrap_err();
+    assert_eq!(short.code().as_str(), "vault.passphrase.too_short");
+    assert_eq!(tab.browser.records(), before);
+    assert_eq!(tab.derivations(), 0);
+    tab.set(PASS).unwrap();
+    assert_eq!(code(tab.set(OTHER)), "vault.passphrase.already_set");
+}
+
+#[test]
+fn a_passphrase_is_not_set_over_settings_that_cannot_be_read() {
+    covers!("SEC-130", "LOC-015");
+    /// The settings as another build may have left them.
+    struct Raw;
+    impl Family for Raw {
+        const SPEC: FamilySpec = SETTINGS;
+        type Record = Value;
+    }
+    let browser = Browser::new();
+    {
+        let mut store = browser.store(&FAMILIES);
+        let odd = json!({ "theme": ["not", "a", "setting"], "unknown_member": 1 });
+        block_on(store.put::<Raw>(firecraft_store::RecordKey::Natural(Vec::new()), odd))
+            .unwrap()
+            .unwrap();
+    }
+    let tab = browser.tab();
+    let refused = tab.set(PASS).unwrap_err();
+    assert_eq!(refused.code().as_str(), "vault.passphrase.store_not_clean");
+    assert_eq!(
+        reason(&refused),
+        Some(firecraft_model::text!("unreadable").into())
+    );
+    assert_eq!(tab.status()["state"], "no_passphrase");
+}
+
+#[test]
+fn only_the_new_passphrase_opens_after_a_change() {
+    covers!("SEC-130", "SEC-129");
+    let (tab, connection) = locked();
+    tab.unlock(PASS).unwrap();
+    let change = |current: &str, new: &str| {
+        tab.run(
+            "vault.passphrase.change",
+            &json!({ "current_passphrase": current, "new_passphrase": new }),
+        )
+    };
+    assert_eq!(code(change(WRONG, OTHER)), "vault.passphrase.wrong");
+    assert_eq!(code(change(PASS, "short")), "vault.passphrase.too_short");
+    assert_eq!(change(PASS, OTHER).unwrap()["state"], "unlocked");
+    let tab = tab.reloaded();
+    assert_eq!(code(tab.unlock(PASS)), "vault.passphrase.wrong");
+    tab.unlock(OTHER).unwrap();
+    tab.connection(&connection);
+}
+
+#[test]
+fn removing_a_passphrase_is_confirmed_and_deletes_the_saved_credentials() {
+    covers!("SEC-130", "SEC-076");
+    let (tab, connection) = locked();
+    tab.unlock(PASS).unwrap();
+    tab.save(&connection, &json!({})).unwrap();
+    assert_eq!(tab.status()["saved_credentials"], json!([connection]));
+    assert_eq!(tab.browser.stored("credentials"), 1);
+    let params = json!({ "current_passphrase": PASS });
+    let refused = tab.run("vault.passphrase.remove", &params).unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(refused.fact("saved_credentials"), Some(1_u64.into()));
+    let wrong = json!({ "current_passphrase": WRONG });
+    assert_eq!(
+        code(tab.confirmed("vault.passphrase.remove", &wrong, "remove")),
+        "vault.passphrase.wrong"
+    );
+    assert_eq!(tab.browser.stored("credentials"), 1);
+    let status = tab
+        .confirmed("vault.passphrase.remove", &params, "remove")
+        .unwrap();
+    assert_eq!(status["state"], "no_passphrase");
+    assert_eq!(status["saved_credentials"], json!([]));
+    assert_eq!(tab.browser.stored("credentials"), 0);
+    assert_eq!(
+        tab.connection(&connection)["state"]["state"],
+        "credential_needed"
+    );
+    let tab = tab.reloaded();
+    tab.connection(&connection);
+}
+
+// ----- saving a credential ---------------------------------------------------------------------
+
+#[test]
+fn a_credential_is_saved_only_under_a_passphrase_and_signs_after_an_unlock() {
+    covers!("SEC-076", "SEC-078", "SEC-007");
+    let tab = Browser::new().tab();
+    let connection = tab.add_key();
+    assert_eq!(
+        code(tab.save(&connection, &json!({}))),
+        "vault.passphrase.not_set"
+    );
+    tab.set(PASS).unwrap();
+    // Nothing is saved until the user asks for it (SEC-076).
+    assert_eq!(tab.browser.stored("credentials"), 0);
+    for (extra, expected) in [
+        (json!({ "passphrase": WRONG }), "vault.passphrase.wrong"),
+        (
+            json!({ "key": key_file(OTHER_ACCOUNT, 12) }),
+            "connections.save_credential.other_principal",
+        ),
+    ] {
+        assert_eq!(code(tab.save(&connection, &extra)), expected);
+        assert_eq!(tab.browser.stored("credentials"), 0);
+    }
+    let token = tab
+        .run(
+            "connections.add_access_token",
+            &json!({ "token": PASTED, "project_id": "demo-project", "environment": "staging" }),
+        )
+        .unwrap();
+    assert_eq!(
+        code(tab.save(&id_of(&token), &json!({}))),
+        crate::connections::view::WRONG_KIND.as_str()
+    );
+
+    tab.save(&connection, &json!({})).unwrap();
+    assert_eq!(tab.browser.stored("credentials"), 1);
+    let tab = tab.reloaded();
+    tab.unlock(PASS).unwrap();
+    assert_eq!(tab.connection(&connection)["state"]["state"], "ready");
+    let before = tab.browser.google.token_requests().len();
+    tab.run("connections.test", &json!({ "connection": connection }))
+        .unwrap();
+    assert!(tab.browser.google.token_requests().len() > before);
+}
+
+#[test]
+fn below_the_root_no_credential_is_saved_and_no_passphrase_set() {
+    // SEC-079 is proven in the browser; what the engine refuses is the unit's.
+    covers!("SEC-076", "SEC-130");
+    let browser = Browser::new();
+    let tab = browser.tab_at(Place::BelowRoot);
+    let connection = tab.add_key();
+    assert_eq!(code(tab.set(PASS)), "vault.not_at_root");
+    assert_eq!(tab.derivations(), 0);
+    drop(tab);
+    let tab = browser.tab();
+    tab.set(PASS).unwrap();
+    tab.save(&connection, &json!({})).unwrap();
+    drop(tab);
+
+    let tab = browser.tab_at(Place::BelowRoot);
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["below_root"], true);
+    assert_eq!(status["can_save_credentials"], false);
+    assert_eq!(code(tab.save(&connection, &json!({}))), "vault.not_at_root");
+    // The saved credential is neither used nor deleted.
+    assert_eq!(
+        tab.connection(&connection)["state"]["state"],
+        "credential_needed"
+    );
+    let refused = tab.confirmed(
+        "vault.passphrase.remove",
+        &json!({ "current_passphrase": PASS }),
+        "remove",
+    );
+    assert_eq!(code(refused), "vault.not_at_root");
+    assert_eq!(browser.stored("credentials"), 1);
+}
+
+// ----- secrets ---------------------------------------------------------------------------------
+
+#[test]
+fn neither_a_passphrase_nor_a_key_is_logged_or_shown() {
+    covers!("SEC-078", "SEC-040", "SEC-005");
+    let tab = Browser::new().tab();
+    let connection = tab.add_key();
+    let mut seen = String::new();
+    let mut note = |tab: &Tab, id: &str, params: &Value, confirm: Option<&str>| {
+        let events = tab.events(Caller::Interface, id, params, confirm);
+        seen.push_str(&format!("{events:?}"));
+        if let Some(Event::Failed(error)) = events.last() {
+            seen.push_str(&format!("{error} {error:#?}"));
+        }
+        seen.push_str(&format!("{:?}", tab.logs.records()));
+    };
+    let key = key_file(ACCOUNT, 11);
+    note(
+        &tab,
+        "vault.passphrase.set",
+        &json!({ "passphrase": PASS }),
+        None,
+    );
+    for passphrase in [WRONG, PASS] {
+        note(
+            &tab,
+            "connections.save_credential",
+            &json!({ "connection": connection, "key": key, "passphrase": passphrase }),
+            None,
+        );
+        note(
+            &tab,
+            "vault.passphrase.change",
+            &json!({ "current_passphrase": passphrase, "new_passphrase": OTHER }),
+            None,
+        );
+    }
+    let tab = tab.reloaded();
+    for passphrase in [WRONG, OTHER] {
+        note(
+            &tab,
+            "vault.unlock",
+            &json!({ "passphrase": passphrase }),
+            None,
+        );
+        note(
+            &tab,
+            "vault.passphrase.remove",
+            &json!({ "current_passphrase": passphrase }),
+            Some("remove"),
+        );
+    }
+    // A misspelled member is refused, and its error repeats no value.
+    note(&tab, "vault.unlock", &json!({ "pasphrase": PASS }), None);
+    assert!(seen.contains("vault.passphrase.wrong"));
+    let line = synthetic_pem(11).lines().nth(1).unwrap().to_owned();
+    for secret in [PASS, WRONG, OTHER, line.as_str()] {
+        assert!(!seen.contains(secret), "a secret was shown");
+        let bytes = format!("{:?}", secret.as_bytes());
+        assert!(!seen.contains(&bytes), "a secret was shown as bytes");
+    }
+    // Nor does any lie in the store.
+    for (_, value) in tab.browser.records() {
+        for secret in [PASS, WRONG, OTHER, line.as_str()] {
+            let secret = secret.as_bytes();
+            assert!(!value.windows(secret.len()).any(|part| part == secret));
+        }
+    }
+}
+
+// ----- progress, callers, the desktop ----------------------------------------------------------
+
+#[test]
+fn a_derivation_is_told_before_it_begins() {
+    covers!("SEC-078");
+    let (tab, _) = locked();
+    let mut invocation = tab.engine.by(Caller::Interface).invoke_with(
+        "vault.unlock",
+        &json!({ "passphrase": PASS }),
+        Options::default(),
+    );
+    tab.spawner.run_until_stalled();
+    let mut told = false;
+    while let Some(event) = invocation.try_next() {
+        if let Event::Progress(progress) = event {
+            assert_eq!((progress.done, progress.total), (0, None));
+            told = true;
+        }
+    }
+    assert!(told);
+    assert_eq!(tab.derivations(), 0, "the interface draws first");
+    tab.clock.advance(Duration::from_millis(50));
+    tab.spawner.run_until_stalled();
+    assert_eq!(tab.derivations(), 1);
+}
+
+#[test]
+fn a_script_may_not_give_a_passphrase() {
+    covers!("ARC-039", "SEC-129");
+    let (tab, connection) = locked();
+    for (id, params) in [
+        ("vault.unlock", json!({ "passphrase": PASS })),
+        ("vault.passphrase.set", json!({ "passphrase": PASS })),
+        (
+            "vault.passphrase.change",
+            json!({ "current_passphrase": PASS, "new_passphrase": OTHER }),
+        ),
+        (
+            "vault.passphrase.remove",
+            json!({ "current_passphrase": PASS }),
+        ),
+        (
+            "connections.save_credential",
+            json!({ "connection": connection, "key": "{}", "passphrase": PASS }),
+        ),
+    ] {
+        let refused = tab.run_as(Caller::Script, id, &params, Some("remove"));
+        assert_eq!(code(refused), "command.interactive_only", "{id}");
+    }
+    assert_eq!(tab.derivations(), 0);
+}
+
+#[test]
+fn a_platform_without_a_vault_refuses_before_anything_is_opened() {
+    covers!("ARC-022", "SEC-129", "LOC-017");
+    let rig = rig();
+    for (id, params) in [
+        ("vault.unlock", json!({ "passphrase": PASS })),
+        ("vault.passphrase.set", json!({ "passphrase": PASS })),
+        (
+            "vault.passphrase.change",
+            json!({ "current_passphrase": PASS, "new_passphrase": OTHER }),
+        ),
+        (
+            "vault.passphrase.remove",
+            json!({ "current_passphrase": PASS }),
+        ),
+        (
+            "connections.save_credential",
+            json!({
+                "connection": "3c1d2e4f-0000-4000-8000-000000000001",
+                "key": "{}",
+                "passphrase": PASS,
+            }),
+        ),
+    ] {
+        assert_eq!(code(rig.run(id, &params)), "vault.unsupported", "{id}");
+    }
+    assert_eq!(
+        rig.run("vault.status", &json!({})).unwrap()["state"],
+        "unsupported"
+    );
+    assert_eq!(rig.engine.vault_state(), None);
+    assert_eq!(rig.source.kv_opened.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.source.keys_made.load(Ordering::SeqCst), 0);
+}
+
+// ----- a migration that waits ------------------------------------------------------------------
+
+/// The connections as the first version of the store declared them.
+struct Earlier;
+
+impl Family for Earlier {
+    const SPEC: FamilySpec = FamilySpec::new("connections", 1, Lookup::NaturalKey);
+    type Record = Value;
+}
+
+/// The members the second version of a connection's record added (LOC-070).
+const ADDED_IN_2: [&str; 6] = [
+    "projectNumber",
+    "addedResources",
+    "resourceSet",
+    "readOnlyResources",
+    "skipSingleConfirmation",
+    "automaticCounts",
+];
+
+impl Browser {
+    /// The store with `families`, opened beside the app in a page that holds no key yet.
+    fn store(&self, families: &[FamilySpec]) -> Store {
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(self.kv.clone()),
+            keys: Arc::new(FakeVault::new(&self.kv, &FakeSigner::new())),
+            random: Arc::new(FakeRandom::with_seed(3)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        block_on(Store::open(ports, families, Fencing::Epoch))
+            .unwrap()
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_migration_that_needs_new_keys_waits_for_the_passphrase() {
+    covers!("SEC-078", "LOC-021");
+    let browser = Browser::new();
+    let id = RecordId::parse("3c1d2e4f-0000-4000-8000-000000000001").unwrap();
+    {
+        let families: Vec<FamilySpec> = FAMILIES
+            .iter()
+            .map(|spec| match spec.id() {
+                "connections" => Earlier::SPEC,
+                _ => *spec,
+            })
+            .collect();
+        let mut store = browser.store(&families);
+        let record = ConnectionRecord::new(
+            id.clone(),
+            String::from("Earlier"),
+            String::from("demo-project"),
+            Method::ServiceAccountKey,
+            Environment::Staging,
+            Some(String::from(ACCOUNT)),
+            None,
+        );
+        let mut record = serde_json::to_value(record).unwrap();
+        for member in ADDED_IN_2 {
+            record.as_object_mut().unwrap().remove(member);
+        }
+        block_on(store.put::<Earlier>(id.record_key(), record))
+            .unwrap()
+            .unwrap();
+        let passphrase = firecraft_model::SecretBytes::new(PASS.as_bytes().to_vec());
+        block_on(store.set_passphrase(passphrase)).unwrap().unwrap();
+    }
+    let tab = browser.tab();
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["state"], "unlocked");
+    assert_eq!(status["waits_for_passphrase"], json!(["connections"]));
+    assert_eq!(REQUIRED.as_str(), "vault.passphrase.required");
+    // Given again, it makes the keys the migration waits for, and the migration goes on.
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["waits_for_passphrase"], json!([]));
+    assert_eq!(tab.connection(id.as_str())["name"], "Earlier");
+}

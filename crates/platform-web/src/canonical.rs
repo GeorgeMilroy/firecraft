@@ -108,6 +108,14 @@ pub fn target(canonical: &str, path: &str) -> String {
     format!("{canonical}{path}")
 }
 
+/// Whether a page at `path` (as `location.pathname` gives it) is served from the root of its
+/// origin (SEC-079). Anywhere else, other content of the origin is likely to share the app's
+/// storage, and the engine is told so.
+#[must_use]
+pub fn at_root(path: &str) -> bool {
+    matches!(path, "/" | "/index.html")
+}
+
 /// Reads [`FILE`] from the page's own origin and decides. The request goes to the page's own
 /// origin, which the page's policy admits (`connect-src 'self'`), without cookies or the HTTP
 /// cache, and follows no redirect: a redirected answer is no answer.
@@ -164,7 +172,7 @@ pub async fn check() -> (Canonical, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Canonical, decide, is_page, origin_of, target};
+    use super::{Answer, Canonical, at_root, decide, is_page, origin_of, target};
     use firecraft_testkit::covers;
 
     #[test]
@@ -179,6 +187,28 @@ mod tests {
             decide("http://127.0.0.1:8080", Answer::Missing),
             Canonical::Here
         );
+    }
+
+    #[test]
+    fn only_the_root_path_and_its_page_are_the_root_of_the_origin() {
+        // What the engine then refuses is the unit's; the page itself is the browser tests'
+        // (SEC-079).
+        covers!("SEC-076");
+        for path in ["/", "/index.html"] {
+            assert!(at_root(path), "{path}");
+        }
+        for path in [
+            "",
+            "//",
+            "/app/",
+            "/app",
+            "/index.html/",
+            "/INDEX.HTML",
+            "/app/index.html",
+            "/index.htm",
+        ] {
+            assert!(!at_root(path), "{path:?}");
+        }
     }
 
     #[test]

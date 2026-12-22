@@ -2000,6 +2000,7 @@ fn changing_connections_is_interactive_only() {
         "connections.add_access_token",
         "connections.add_project",
         "connections.set_credential",
+        "connections.save_credential",
         "connections.update",
         "connections.duplicate",
         "connections.arrange",
@@ -2332,3 +2333,4 @@ mod resources;
 mod local_data;
 mod removal;
 mod saved_work;
+mod vault;

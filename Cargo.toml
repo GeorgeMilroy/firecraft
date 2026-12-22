@@ -262,9 +262,9 @@ web-sys = { version = "0.3.107", default-features = false }
 # derive macros for its ASN.1 types.
 # Renderer: none embedded or bound.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
-# Test-only: Argon2id (RFC 9106) for the passphrase half of the browser key prototype of LOC-059,
-# which no browser offers in WebCrypto (KC-091), run by the browser probe compiled to WebAssembly
-# and by the test kit's own unit tests on the desktop. Pure Rust. Default
+# Argon2id (RFC 9106), which no browser offers in WebCrypto (KC-091): derives the key that wraps the
+# web store's keys from the user's passphrase (SEC-129, ADR-0018), and the browser key prototype of
+# LOC-059 uses it in tests. Pure Rust. Default
 # features off: `getrandom` and `password-hash` (the PHC string format and its salt generator)
 # are not needed to derive a key from a passphrase and a salt; `alloc` gives the memory of the
 # derivation from the heap, and reports an allocation that fails rather than aborting.

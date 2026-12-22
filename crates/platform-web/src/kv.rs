@@ -39,6 +39,13 @@
 //! old database alone the condition is checked in a transaction just before the deletion; the
 //! deletion waits while another tab still reads it.
 //!
+//! **Records, keys and the copy at once** (ARC-024, SEC-130, LOC-073) are written by
+//! [`WholeStoreWrite::write_whole`]: one transaction over every object store of the database, whose
+//! requests are all placed from the success handler of the read of the epoch record, which is all
+//! it reads. A key object, which no byte stands for, is taken from the keys the key protector
+//! holds out to it ([`HeldKeys`]). A `deleteDatabase` joins no transaction, so the second database
+//! of version 1, where one still exists when the copy is to go, is deleted just before.
+//!
 //! **Another tab.** When another tab deletes or upgrades the database, the browser asks this
 //! connection to close (`versionchange`); it closes, and every later call fails with
 //! `store.closed`.
@@ -51,12 +58,15 @@
 //! reaches the browser.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use firecraft_model::Error;
+use firecraft_ports::keys::no_such_key;
 use firecraft_ports::kv::{backup_unfenced, precondition_failed};
 use firecraft_ports::{
-    BoxFuture, KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp,
+    BoxFuture, CopyChange, KeyChange, KeyRange, KvEntry, KvStore, Precondition, Table, WholeBatch,
+    WholeStoreWrite, WriteBatch, WriteOp,
 };
 use js_sys::futures::JsFuture;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -68,10 +78,10 @@ use web_sys::{
 };
 
 use crate::indexeddb::{
-    COMPLETE, COPIED, COPY_OBJECT_STORES, COPY_PAGE, COPY_STATE, DATABASE, IdbBound, IdbKey,
-    IdbRange, LEGACY_COPIED, LEGACY_STATE, RECORDS, SCHEMA_VERSION, bytes_of, closed, damaged,
-    engine_failed, error_for, key_of, legacy_copy_name, range_of, request_count, request_ended,
-    stores_to_create, unavailable,
+    COMPLETE, COPIED, COPY_KEYS, COPY_OBJECT_STORES, COPY_PAGE, COPY_RECORDS, COPY_STATE, DATABASE,
+    IdbBound, IdbKey, IdbRange, KEYS, LEGACY_COPIED, LEGACY_STATE, RECORDS, SCHEMA_VERSION,
+    STORE_OBJECT_STORES, bytes_of, closed, damaged, engine_failed, error_for, key_of,
+    legacy_copy_name, range_of, request_count, request_ended, stores_to_create, unavailable,
 };
 use crate::leaving::web as leaving;
 
@@ -228,7 +238,7 @@ fn js_range(range: &IdbRange) -> Result<JsValue, Error> {
 }
 
 /// The bytes of a stored value, `None` when there is none (`undefined`).
-fn value_bytes(value: &JsValue) -> Result<Option<Vec<u8>>, Error> {
+pub(crate) fn value_bytes(value: &JsValue) -> Result<Option<Vec<u8>>, Error> {
     if value.is_undefined() {
         return Ok(None);
     }
@@ -378,24 +388,36 @@ fn place(store: &IdbObjectStore, changes: &[Prepared]) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// A condition, as a precondition of the port: the key in the object store `records` and the
-/// bytes it must hold, made into a JavaScript key before any transaction opens.
+/// A condition on one key of one object store: the bytes it must hold, or that it is absent. The
+/// key is made into a JavaScript key before any transaction opens.
 pub(crate) struct Condition {
+    store: &'static str,
     key: JsValue,
     expected: Option<Vec<u8>>,
 }
 
 impl Condition {
+    /// A precondition of the port, on the object store `records`.
     pub(crate) fn of(precondition: &Precondition) -> Self {
         Self {
+            store: RECORDS,
             key: js_key(&key_of(precondition.table, &precondition.key)),
             expected: precondition.expected.clone(),
         }
     }
 
+    /// That `name` in the object store `keys` holds the bytes `expected`, or is absent.
+    pub(crate) fn on_key(name: &str, expected: Option<Vec<u8>>) -> Self {
+        Self {
+            store: KEYS,
+            key: JsValue::from_str(name),
+            expected,
+        }
+    }
+
     /// The condition of a call on the copy: one is required (ARC-045).
-    fn required(require: Option<Precondition>) -> Result<Self, Error> {
-        require.as_ref().map(Self::of).ok_or_else(backup_unfenced)
+    fn required(require: Option<&Precondition>) -> Result<Self, Error> {
+        require.map(Self::of).ok_or_else(backup_unfenced)
     }
 }
 
@@ -404,7 +426,7 @@ impl Condition {
 pub(crate) struct Checked {
     refused: Rc<Cell<bool>>,
     failure: Rc<RefCell<Option<Error>>>,
-    _handler: Closure<dyn FnMut(JsValue)>,
+    _handler: Option<Closure<dyn FnMut(JsValue)>>,
 }
 
 impl Checked {
@@ -420,45 +442,54 @@ impl Checked {
     }
 }
 
-/// Reads `condition.key` in the object store `records` of `transaction`, and in the read's own
-/// success handler, which the browser calls while the transaction is active, either has `work`
-/// place its requests, when the key holds the bytes expected, or aborts the transaction. No Rust
-/// future runs in between (KC-089).
+/// Reads what every one of `conditions` names in `transaction`, whose object stores must hold
+/// theirs, and in the success handler of the last read, which the browser calls after those of the
+/// reads placed before it and while the transaction is active, either has `work` place its
+/// requests, when each key holds the bytes expected, or aborts the transaction. No Rust future runs
+/// in between (KC-089).
 pub(crate) fn when_holds(
     transaction: &IdbTransaction,
-    condition: &Condition,
+    conditions: &[Condition],
     work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue> + 'static,
 ) -> Result<Checked, Error> {
-    let records = transaction
-        .object_store(RECORDS)
-        .map_err(|value| thrown(&value, true))?;
-    let request = records
-        .get(&condition.key)
-        .map_err(|value| thrown(&value, true))?;
+    let mut reads: Vec<(IdbRequest, Option<Vec<u8>>)> = Vec::with_capacity(conditions.len());
+    for condition in conditions {
+        let request = transaction
+            .object_store(condition.store)
+            .and_then(|store| store.get(&condition.key))
+            .map_err(|value| thrown(&value, true))?;
+        reads.push((request, condition.expected.clone()));
+    }
     let refused = Rc::new(Cell::new(false));
     let failure: Rc<RefCell<Option<Error>>> = Rc::new(RefCell::new(None));
-    let reading = request.clone();
+    let Some(last) = reads.last().map(|(request, _)| request.clone()) else {
+        work(transaction).map_err(|value| thrown(&value, true))?;
+        return Ok(Checked {
+            refused,
+            failure,
+            _handler: None,
+        });
+    };
     let acting = transaction.clone();
     let refusing = Rc::clone(&refused);
     let failing = Rc::clone(&failure);
-    let expected = condition.expected.clone();
     let mut work = Some(work);
     let check = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
         let Some(work) = work.take() else {
             return;
         };
-        let found = reading
-            .result()
-            .map_err(|_| engine_failed())
-            .and_then(|value| value_bytes(&value));
-        match found {
-            Ok(found) if found == expected => {
+        let holds = reads.iter().try_fold(true, |holds, (request, expected)| {
+            let value = request.result().map_err(|_| engine_failed())?;
+            Ok::<bool, Error>(holds && value_bytes(&value)? == *expected)
+        });
+        match holds {
+            Ok(true) => {
                 if let Err(value) = work(&acting) {
                     failing.replace(Some(thrown(&value, true)));
                     let _ = acting.abort();
                 }
             }
-            Ok(_) => {
+            Ok(false) => {
                 refusing.set(true);
                 let _ = acting.abort();
             }
@@ -468,11 +499,11 @@ pub(crate) fn when_holds(
             }
         }
     });
-    request.set_onsuccess(Some(check.as_ref().unchecked_ref()));
+    last.set_onsuccess(Some(check.as_ref().unchecked_ref()));
     Ok(Checked {
         refused,
         failure,
-        _handler: check,
+        _handler: Some(check),
     })
 }
 
@@ -486,7 +517,7 @@ pub(crate) async fn write_when(
 ) -> Result<(), Error> {
     let transaction = write_transaction(database, stores)?;
     let ended = settled(&transaction);
-    let checked = match when_holds(&transaction, condition, work) {
+    let checked = match when_holds(&transaction, std::slice::from_ref(condition), work) {
         Ok(checked) => checked,
         Err(error) => {
             let _ = transaction.abort();
@@ -534,9 +565,109 @@ impl Drop for Connection {
     }
 }
 
+/// The key objects the key protector holds out to the store by their names in `keys`, for a
+/// [`KeyChange::PutHeld`]: filled while a removal of the passphrase is prepared (SEC-130), empty
+/// otherwise. Script cannot read any of them.
+#[derive(Clone, Default)]
+pub struct HeldKeys(Rc<RefCell<BTreeMap<String, JsValue>>>);
+
+impl std::fmt::Debug for HeldKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HeldKeys")
+            .field(&self.0.borrow().keys())
+            .finish()
+    }
+}
+
+impl HeldKeys {
+    /// Holds out exactly `keys` from now on.
+    pub(crate) fn hold(&self, keys: BTreeMap<String, JsValue>) {
+        self.0.replace(keys);
+    }
+
+    fn get(&self, name: &str) -> Option<JsValue> {
+        self.0.borrow().get(name).cloned()
+    }
+}
+
+/// One request of a [`WholeBatch`], made into JavaScript values before the transaction opens.
+enum Request {
+    Put(JsValue, JsValue),
+    Delete(JsValue),
+    Clear,
+}
+
+/// Places `requests`, each in its object store, in order.
+fn place_whole(
+    transaction: &IdbTransaction,
+    requests: &[(&'static str, Request)],
+) -> Result<(), JsValue> {
+    for (store, request) in requests {
+        let store = transaction.object_store(store)?;
+        match request {
+            Request::Put(key, value) => store.put_with_key(value, key)?,
+            Request::Delete(key) => store.delete(key)?,
+            Request::Clear => store.clear()?,
+        };
+    }
+    Ok(())
+}
+
+/// The keys and the values of the next page of the object store `store` of `source`, after the
+/// key `after`, read in a transaction of their own.
+async fn page_after(
+    source: &IdbDatabase,
+    store: &str,
+    after: Option<&JsValue>,
+) -> Result<(Array, Array), Error> {
+    let (_transaction, reading) = read_transaction(source, store)?;
+    let query = match after {
+        None => JsValue::UNDEFINED,
+        Some(last) => IdbKeyRange::lower_bound_with_open(last, true)
+            .map(JsValue::from)
+            .map_err(|value| thrown(&value, false))?,
+    };
+    let keys = reading
+        .get_all_keys_with_key_and_limit(&query, COPY_PAGE)
+        .map_err(|value| thrown(&value, false))?;
+    let values = reading
+        .get_all_with_key_and_limit(&query, COPY_PAGE)
+        .map_err(|value| thrown(&value, false))?;
+    let array = |value: JsValue| value.dyn_into::<Array>().map_err(|_| engine_failed());
+    let keys = array(finished(&keys, false).await?)?;
+    let values = array(finished(&values, false).await?)?;
+    if keys.length() == values.length() {
+        Ok((keys, values))
+    } else {
+        Err(engine_failed())
+    }
+}
+
+/// The bytes of the keys and values of the records in the object store `store` of `database`.
+async fn size_of(database: &IdbDatabase, store: &str) -> Result<u64, Error> {
+    let mut total = 0_u64;
+    let mut after: Option<JsValue> = None;
+    loop {
+        let (keys, values) = page_after(database, store, after.as_ref()).await?;
+        for (key, value) in keys.iter().zip(values.iter()) {
+            // A key of the store is a string of one code unit per byte.
+            let key = key.as_string().map_or(0, |key| key.chars().count());
+            let value = value_bytes(&value)?.map_or(0, |value| value.len());
+            let size = u64::try_from(key.saturating_add(value)).unwrap_or(u64::MAX);
+            total = total.saturating_add(size);
+        }
+        let count = keys.length();
+        if count < COPY_PAGE {
+            return Ok(total);
+        }
+        after = Some(keys.get(count.saturating_sub(1)));
+    }
+}
+
 /// The `KvStore` port on the browser's IndexedDB.
 pub struct IndexedDbStore {
     connection: Connection,
+    held: HeldKeys,
 }
 
 impl std::fmt::Debug for IndexedDbStore {
@@ -582,7 +713,16 @@ impl IndexedDbStore {
                 closed,
                 _on_version_change: on_version_change,
             },
+            held: HeldKeys::default(),
         })
+    }
+
+    /// The store, which writes the key objects of `held`, the key protector's
+    /// ([`crate::WebKeyProtector::held_keys`]), when a batch asks for them.
+    #[must_use]
+    pub fn with_held_keys(mut self, held: HeldKeys) -> Self {
+        self.held = held;
+        self
     }
 
     /// Deletes the database `name`, the copy before a migration with it, and the second database
@@ -696,7 +836,7 @@ impl IndexedDbStore {
                 end_of(&transaction, ended).await
             }
             Some(condition) => {
-                let checked = when_holds(&transaction, &condition, move |transaction| {
+                let checked = when_holds(&transaction, &[condition], move |transaction| {
                     place(&transaction.object_store(RECORDS)?, &changes)
                 });
                 let checked = match checked {
@@ -725,30 +865,7 @@ impl IndexedDbStore {
     ) -> Result<(), Error> {
         let mut after: Option<JsValue> = None;
         loop {
-            let (_transaction, reading) = read_transaction(source, from)?;
-            let query = match &after {
-                None => JsValue::UNDEFINED,
-                Some(last) => IdbKeyRange::lower_bound_with_open(last, true)
-                    .map(JsValue::from)
-                    .map_err(|value| thrown(&value, false))?,
-            };
-            let keys = reading
-                .get_all_keys_with_key_and_limit(&query, COPY_PAGE)
-                .map_err(|value| thrown(&value, false))?;
-            let values = reading
-                .get_all_with_key_and_limit(&query, COPY_PAGE)
-                .map_err(|value| thrown(&value, false))?;
-            let keys: Array = finished(&keys, false)
-                .await?
-                .dyn_into()
-                .map_err(|_| engine_failed())?;
-            let values: Array = finished(&values, false)
-                .await?
-                .dyn_into()
-                .map_err(|_| engine_failed())?;
-            if keys.length() != values.length() {
-                return Err(engine_failed());
-            }
+            let (keys, values) = page_after(source, from, after.as_ref()).await?;
             let count = keys.length();
             if count == 0 {
                 return Ok(());
@@ -822,7 +939,7 @@ impl IndexedDbStore {
     }
 
     async fn backup(&self, require: Option<Precondition>) -> Result<(), Error> {
-        let condition = Condition::required(require)?;
+        let condition = Condition::required(require.as_ref())?;
         let database = self.database()?;
         if marked_whole(database, COPY_STATE).await? {
             // A whole copy is kept as it is, by the tab that holds the store.
@@ -877,10 +994,93 @@ impl IndexedDbStore {
             .is_some())
     }
 
+    async fn copied_size(&self) -> Result<Option<u64>, Error> {
+        let database = self.database()?;
+        if marked_whole(database, COPY_STATE).await? {
+            return size_of(database, COPY_RECORDS).await.map(Some);
+        }
+        let Some(legacy) = self.legacy_whole().await? else {
+            return Ok(None);
+        };
+        let size = size_of(&legacy, RECORDS).await;
+        leaving::close(&legacy);
+        size.map(Some)
+    }
+
+    /// The requests of a change to the keys kept in the object store `store`.
+    fn key_request(
+        &self,
+        store: &'static str,
+        change: KeyChange,
+    ) -> Result<(&'static str, Request), Error> {
+        let request = match change {
+            KeyChange::PutBytes { name, value } => Request::Put(
+                JsValue::from_str(&name),
+                Uint8Array::new_from_slice(&value).into(),
+            ),
+            KeyChange::PutHeld { name } => Request::Put(
+                JsValue::from_str(&name),
+                self.held.get(&name).ok_or_else(no_such_key)?,
+            ),
+            KeyChange::Delete { name } => Request::Delete(JsValue::from_str(&name)),
+        };
+        Ok((store, request))
+    }
+
+    async fn apply_whole(&self, batch: WholeBatch) -> Result<(), Error> {
+        let condition = Condition::required(batch.records.precondition())?;
+        let record = |store: &'static str, op: &WriteOp| {
+            let request = match op {
+                WriteOp::Put { table, key, value } => Request::Put(
+                    js_key(&key_of(*table, key)),
+                    Uint8Array::new_from_slice(value).into(),
+                ),
+                WriteOp::Delete { table, key } => Request::Delete(js_key(&key_of(*table, key))),
+            };
+            (store, request)
+        };
+        let mut requests: Vec<(&'static str, Request)> = batch
+            .records
+            .ops()
+            .iter()
+            .map(|op| record(RECORDS, op))
+            .collect();
+        for change in batch.keys {
+            requests.push(self.key_request(KEYS, change)?);
+        }
+        let mut cleared = false;
+        for change in batch.copy {
+            match change {
+                CopyChange::Clear => {
+                    cleared = true;
+                    requests.extend(COPY_OBJECT_STORES.map(|store| (store, Request::Clear)));
+                }
+                CopyChange::Record(op) => requests.push(record(COPY_RECORDS, &op)),
+                CopyChange::Key(change) => requests.push(self.key_request(COPY_KEYS, change)?),
+            }
+        }
+        if cleared {
+            self.drop_legacy(&condition).await?;
+        }
+        write_when(
+            self.database()?,
+            &STORE_OBJECT_STORES,
+            &condition,
+            move |transaction| place_whole(transaction, &requests),
+        )
+        .await
+    }
+
     async fn drop_backup(&self, require: Option<Precondition>) -> Result<(), Error> {
-        let condition = Condition::required(require)?;
+        let condition = Condition::required(require.as_ref())?;
         self.clear_copy(&condition).await?;
         self.drop_legacy(&condition).await
+    }
+}
+
+impl WholeStoreWrite for IndexedDbStore {
+    fn write_whole(&self, batch: WholeBatch) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.apply_whole(batch))
     }
 }
 
@@ -912,6 +1112,14 @@ impl KvStore for IndexedDbStore {
 
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(self.drop_backup(require))
+    }
+
+    fn backup_size(&self) -> BoxFuture<'_, Result<Option<u64>, Error>> {
+        Box::pin(self.copied_size())
+    }
+
+    fn whole(&self) -> Option<&dyn WholeStoreWrite> {
+        Some(self)
     }
 
     fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {

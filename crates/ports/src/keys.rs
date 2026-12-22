@@ -217,7 +217,8 @@ pub enum DeviceKeyState {
 /// the labels of [`KeyId::label`] (LOC-019); on the web each is a WebCrypto key of its own
 /// (LOC-067).
 ///
-/// The passphrase wrapping of SEC-004 and SEC-078 extends this port in a later stage.
+/// An adapter whose keys a passphrase can wrap also offers a [`Vault`](crate::vault::Vault)
+/// ([`KeyProtector::vault`], SEC-078): the web's from M2; desktop's comes with SEC-004.
 pub trait KeyProtector: MaybeSend + MaybeSync {
     /// Reads the state of the device's keys without creating or changing anything (LOC-016,
     /// LOC-062). A failure of the keychain is a state, [`DeviceKeyState::Unavailable`]: that
@@ -306,6 +307,13 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
         family: KeyFamily,
         natural_key: &[u8],
     ) -> BoxFuture<'_, Result<[u8; 32], Error>>;
+
+    /// The operations of the passphrase, where the adapter has them (SEC-129, SEC-130): the
+    /// web's. `None` on desktop, where every one of them is `Unsupported` until SEC-004
+    /// (ARC-022).
+    fn vault(&self) -> Option<&dyn crate::vault::Vault> {
+        None
+    }
 }
 
 /// A service account private key in the form a `Signer` adapter can load again. The bytes are

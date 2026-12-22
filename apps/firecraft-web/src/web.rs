@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
+use firecraft_engine::{About, BuildInfo, Engine, Notify, Place, Ports, commands};
 use firecraft_platform_web::agent;
 use firecraft_platform_web::canonical::{self, Canonical};
 use firecraft_platform_web::leaving;
@@ -51,7 +51,8 @@ pub fn start() {
     // page that lacks any of it starts in session-only mode, with no store, and the interface
     // names what is missing from this report (SEC-125).
     let report = capabilities_here();
-    let network = crate::store::network(&logger);
+    let signer = crate::store::signer();
+    let network = crate::store::network(&logger, Arc::clone(&signer));
     let started = BrowserSpawner.spawn(Box::pin(async move {
         // At an origin that is not the deployment's canonical one the page reads and saves no
         // local data, and sends the user to the canonical origin; it decides before anything is
@@ -72,7 +73,8 @@ pub fn start() {
             }
         };
         let keeps_data = not_canonical.is_none();
-        let store = (keeps_data && session_only(&report).is_none()).then(crate::store::ports);
+        let store =
+            (keeps_data && session_only(&report).is_none()).then(|| crate::store::ports(&signer));
         // Whether this browser lets an HTTPS page reach this computer's emulators (CON-030):
         // read from what the browser says of itself, and decided by the interface.
         let (kind, secure) = agent::here();
@@ -101,6 +103,13 @@ pub fn start() {
                     let opens_store = store.is_some();
                     let engine =
                         Engine::with_network(registry, ports, store, Some(network), Some(notify));
+                    // Whether this page is at the root of its origin: below it, nothing that other
+                    // content of the origin could use is saved or read (SEC-079).
+                    engine.set_place(if canonical::at_root(&page::path()) {
+                        Place::Root
+                    } else {
+                        Place::BelowRoot
+                    });
                     if opens_store {
                         // Opened on a task, as on desktop: the interface reads the state it ends
                         // in from the engine. The web never looks for emulators at start

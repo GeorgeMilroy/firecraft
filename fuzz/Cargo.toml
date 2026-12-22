@@ -238,3 +238,10 @@ path = "fuzz_targets/firestore_pasted_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "passphrase_record"
+path = "fuzz_targets/passphrase_record.rs"
+test = false
+doc = false
+bench = false

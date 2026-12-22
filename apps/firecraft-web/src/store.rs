@@ -12,8 +12,8 @@ use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreS
 use firecraft_model::Error;
 use firecraft_platform_web::storage::{self, Persistence as Answer};
 use firecraft_platform_web::{
-    BrowserClock, BrowserRandom, IndexedDbStore, WebHttpClient, WebInstanceLock, WebKeyProtector,
-    WebSigner,
+    BrowserClock, BrowserRandom, HeldKeys, IndexedDbStore, WebHttpClient, WebInstanceLock,
+    WebKeyProtector, WebSigner,
 };
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, KeyProtector, KvStore, Logger, PlatformKind, shared,
@@ -23,9 +23,12 @@ use firecraft_ui::app::{Persistence, PersistentStorage};
 /// The browser's store as the engine opens it. The key protector is made once and kept for the
 /// page's life: it opens its own connection to the database at its first call, and closes it
 /// when another connection deletes or upgrades the database (`versionchange`), as **Erase all
-/// data** does; its next call opens the new one.
+/// data** does; its next call opens the new one. While a passphrase is set it is also what holds the
+/// keys the user unlocked, so a page loaded again is locked (SEC-129).
 struct BrowserStore {
     keys: Arc<dyn KeyProtector>,
+    /// The key objects the protector gives the store to write when a passphrase is removed.
+    held: HeldKeys,
 }
 
 impl StoreSource for BrowserStore {
@@ -38,7 +41,9 @@ impl StoreSource for BrowserStore {
 
     fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
         Box::pin(async move {
-            let store = IndexedDbStore::open().await?;
+            let store = IndexedDbStore::open()
+                .await?
+                .with_held_keys(self.held.clone());
             Ok(shared(store) as Arc<dyn KvStore>)
         })
     }
@@ -46,33 +51,45 @@ impl StoreSource for BrowserStore {
     fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
         Ok(Arc::clone(&self.keys))
     }
+
+    fn has_vault(&self) -> bool {
+        true
+    }
+}
+
+/// The page's signer: one for its life, shared by the network, which signs with it, and the key
+/// protector, which hands it the keys saved under the passphrase at every unlock (SEC-078).
+pub fn signer() -> Arc<WebSigner> {
+    shared(WebSigner::new())
 }
 
 /// The store's ports in the browser. Nothing is opened here: the engine opens the store on a
 /// task. Two tabs are kept apart by the store's epoch (ARC-045), and credentials are held for the
-/// session only, never written to the store (SEC-076, until SEC-078).
-pub fn ports() -> StorePorts {
+/// session only, unless the user saves one under a passphrase (SEC-076, SEC-078).
+pub fn ports(signer: &Arc<WebSigner>) -> StorePorts {
+    let keys = WebKeyProtector::new().with_signer(Arc::clone(signer));
     StorePorts {
         source: shared(BrowserStore {
-            keys: shared(WebKeyProtector::new()),
+            held: keys.held_keys(),
+            keys: shared(keys),
         }),
         random: Arc::new(BrowserRandom),
         clock: Arc::new(BrowserClock),
         fencing: Fencing::Epoch,
-        credentials: CredentialHome::Session,
+        credentials: CredentialHome::Passphrase,
     }
 }
 
 /// The ports a connection's requests need in the browser: `fetch` under the policy fixed when
-/// the app was built (SEC-070), logging how many headers it dropped; the signer of service
-/// account keys, one for the page's life, which holds each key for the session only (SEC-076);
+/// the app was built (SEC-070), logging how many headers it dropped; the page's `signer` of service
+/// account keys ([`signer`]);
 /// no Google sign-in (M11) and no `gcloud` (a page runs no program); and emulators on loopback,
 /// asked on their ports alone, since a page reads no locator file (CON-030, SEC-070).
-pub fn network(logger: &Logger) -> NetworkPorts {
+pub fn network(logger: &Logger, signer: Arc<WebSigner>) -> NetworkPorts {
     let policy = EgressPolicy::fixed();
     NetworkPorts {
         http: shared(WebHttpClient::new(policy.clone()).with_logger(logger.clone())),
-        signer: shared(WebSigner::new()),
+        signer,
         policy,
         google: None,
         gcloud: None,

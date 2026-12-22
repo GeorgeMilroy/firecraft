@@ -11,6 +11,11 @@
 //!   no code path of this configuration can write a credential record: the store itself refuses
 //!   to, with `store.family.unknown`.
 //!
+//! - [`CredentialHome::Passphrase`] (the web from SEC-078): in memory as for the session, unless
+//!   the user saves one on the device ([`Keeper::save_on_device`]), which needs a passphrase.
+//!   The record is sealed in the `credentials` family, and the key is kept apart, wrapped under
+//!   the passphrase ([`Store::save_signing_key`]).
+//!
 //! A connection is saved with a new credential in one batch, which also deletes a credential the
 //! connection named before and that nothing uses any more; removing the last connection
 //! that uses a credential deletes the credential in the same batch (CON-054, SEC-007), except a
@@ -21,7 +26,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::Signer;
+use firecraft_ports::{Signer, vault};
 
 use crate::family::{
     ACTIVITY, CONNECTIONS, CREDENTIALS, FAMILIES, FamilySpec, KNOWN_NAMES, QUERY_HISTORY,
@@ -37,6 +42,10 @@ pub enum CredentialHome {
     Vault,
     /// In memory, for the session only (the web until SEC-078, SEC-076).
     Session,
+    /// In memory, for the session, unless the user asks to save one on the device, which is
+    /// possible only under a passphrase (the web, SEC-076, SEC-078). The store is opened with
+    /// the `credentials` family in every session, also one that saves none.
+    Passphrase,
 }
 
 /// The families a store of `home` is opened with: every family of [`FAMILIES`] for the vault,
@@ -57,7 +66,7 @@ pub const fn families_for(home: CredentialHome) -> &'static [FamilySpec] {
         SAVED_VIEWS,
     ];
     match home {
-        CredentialHome::Vault => &FAMILIES,
+        CredentialHome::Vault | CredentialHome::Passphrase => &FAMILIES,
         CredentialHome::Session => &SESSION,
     }
 }
@@ -84,6 +93,10 @@ pub const REPLACE_NEEDS_VAULT: firecraft_model::ErrorCode =
 /// keeps no Google sign-in (CON-080 is desktop only in M1).
 pub const SIGN_IN_NEEDS_VAULT: firecraft_model::ErrorCode =
     error_code!("store.keeping.sign_in_needs_vault");
+
+/// This configuration saves no credential on the device: a page whose store is opened for the
+/// session's credentials alone (SEC-076).
+pub const NOT_SAVED_HERE: firecraft_model::ErrorCode = error_code!("store.keeping.not_saved_here");
 
 /// A connection record was given to be saved under another connection's ID.
 pub const ID_MISMATCH: firecraft_model::ErrorCode = error_code!("store.keeping.id_mismatch");
@@ -162,11 +175,15 @@ enum Unused {
 /// its [`CredentialHome`] says.
 pub struct Keeper {
     home: CredentialHome,
-    /// The credentials of the session ([`CredentialHome::Session`]); always empty for the vault.
+    /// The credentials of the session ([`CredentialHome::Session`],
+    /// [`CredentialHome::Passphrase`]); always empty for the vault.
     session: Mutex<HashMap<RecordId, CredentialRecord>>,
     /// The signer whose keys the session's service account keys name, told to let go of each
     /// one the session drops ([`Keeper::releasing_through`]).
     signer: Option<Arc<dyn Signer>>,
+    /// Whether the page is not at the root of its origin, where the credentials saved on the
+    /// device are the root's ([`Keeper::below_root`]).
+    below_root: bool,
 }
 
 impl std::fmt::Debug for Keeper {
@@ -195,7 +212,60 @@ impl Keeper {
             home,
             session: Mutex::new(HashMap::new()),
             signer: None,
+            below_root: false,
         })
+    }
+
+    /// The same keeper, for a page that is not at the root of its origin (SEC-079): it saves no
+    /// credential on the device, never reads one that the app at the root saved, and refuses to
+    /// remove a connection or a credential while the store holds one
+    /// ([`NOT_AT_ROOT`](firecraft_ports::vault::NOT_AT_ROOT)).
+    #[must_use]
+    pub const fn below_root(mut self, below_root: bool) -> Self {
+        self.below_root = below_root;
+        self
+    }
+
+    /// Whether this keeper uses only what the session holds.
+    fn session_only(&self) -> bool {
+        self.home == CredentialHome::Session || self.below_root
+    }
+
+    /// Refuses a removal below the root while the store holds a credential the app at the root
+    /// saved: told by counting its keys, never by reading a record (SEC-079).
+    async fn removal_allowed(&self, store: &Store) -> Result<(), Error> {
+        if self.below_root && store.holds_any(CREDENTIALS).await? {
+            return Err(vault::not_at_root());
+        }
+        Ok(())
+    }
+
+    /// The IDs of the credentials saved on the device that can be read, for the statement of what
+    /// removing the passphrase deletes (SEC-130). None below the root, and none in the session.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    pub async fn saved_on_device(
+        &self,
+        store: &Store,
+        named: &[RecordId],
+    ) -> Result<Vec<RecordId>, Error> {
+        let mut saved = Vec::new();
+        if self.session_only() {
+            return Ok(saved);
+        }
+        for id in named {
+            if !self.in_session(id)
+                && matches!(
+                    store.get::<Credentials>(&id.record_key()).await?,
+                    Found::Present(_)
+                )
+            {
+                saved.push(id.clone());
+            }
+        }
+        Ok(saved)
     }
 
     /// The same keeper, which tells `signer` to let go of the key of every service account key
@@ -257,6 +327,45 @@ impl Keeper {
         connection: ConnectionRecord,
         credential: Option<(RecordId, CredentialRecord)>,
     ) -> Result<Saved, Error> {
+        let on_device = self.home == CredentialHome::Vault;
+        self.save_in(store, id, connection, credential, on_device)
+            .await
+    }
+
+    /// [`Keeper::save`], with `credential` saved on the device: what the user asks for with
+    /// **Save on this device** under a passphrase (SEC-076, SEC-078). The record's key was saved
+    /// just before ([`Store::save_signing_key`]), and the record is written with the connection.
+    /// A copy the session held is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_SAVED_HERE`] in [`CredentialHome::Session`];
+    /// [`NOT_AT_ROOT`](firecraft_ports::vault::NOT_AT_ROOT) below the root; otherwise as [`Keeper::save`].
+    pub async fn save_on_device(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        connection: ConnectionRecord,
+        credential: (RecordId, CredentialRecord),
+    ) -> Result<Saved, Error> {
+        if self.home == CredentialHome::Session {
+            return Err(Error::new(Category::Unsupported, NOT_SAVED_HERE));
+        }
+        if self.below_root {
+            return Err(vault::not_at_root());
+        }
+        self.save_in(store, id, connection, Some(credential), true)
+            .await
+    }
+
+    async fn save_in(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        connection: ConnectionRecord,
+        credential: Option<(RecordId, CredentialRecord)>,
+        on_device: bool,
+    ) -> Result<Saved, Error> {
         if connection.id != *id {
             return Err(Error::new(Category::InvalidInput, ID_MISMATCH));
         }
@@ -275,48 +384,63 @@ impl Keeper {
             Unused::Kept => (None, Saved::OldKeptForUnreadable),
         };
         let put_connection = vec![Change::Put(id.record_key(), connection)];
-        match self.home {
-            CredentialHome::Vault => {
-                let mut credentials = Vec::new();
-                if let Some((credential_id, record)) = credential {
-                    let record = holding_its_id(&credential_id, record);
-                    credentials.push(Change::Put(credential_id.record_key(), record));
-                }
-                if let Some(old) = &replaced {
-                    credentials.push(Change::Delete(old.record_key()));
-                }
-                if credentials.is_empty() {
-                    store.write::<Connections>(put_connection).await?;
-                } else if replaced.is_some() {
-                    // The old credential goes (CON-054): a deletion of LOC-073, which takes the
-                    // copy kept before a migration with it.
-                    store
-                        .write_pair_deletion::<Connections, Credentials>(
-                            put_connection,
-                            credentials,
-                        )
-                        .await?;
-                } else {
-                    store
-                        .write_pair::<Connections, Credentials>(put_connection, credentials)
-                        .await?;
-                }
-                Ok(saved)
+        let mut credentials = Vec::new();
+        let mut for_session = None;
+        // Saved on the device, a credential leaves no copy in the session.
+        let mut leaves_session = None;
+        match credential {
+            Some((credential_id, record)) if on_device => {
+                let record = holding_its_id(&credential_id, record);
+                credentials.push(Change::Put(credential_id.record_key(), record));
+                leaves_session = Some(credential_id);
             }
-            CredentialHome::Session => {
-                store.write::<Connections>(put_connection).await?;
-                if let Some(old) = &replaced {
-                    self.drop_from_session(old);
-                }
-                if let Some((credential_id, record)) = credential {
-                    let previous = self.session().insert(credential_id, record);
-                    if let Some(previous) = previous {
-                        self.release(&previous);
-                    }
-                }
-                Ok(saved)
+            other => for_session = other,
+        }
+        let old_in_session = replaced.as_ref().is_some_and(|old| self.in_session(old));
+        let old_on_device = replaced.as_ref().filter(|_| !old_in_session);
+        if let Some(old) = old_on_device {
+            credentials.push(Change::Delete(old.record_key()));
+        }
+        if credentials.is_empty() {
+            store.write::<Connections>(put_connection).await?;
+        } else if old_on_device.is_some() {
+            // The old credential goes (CON-054): a deletion of LOC-073, which takes the copy
+            // kept before a migration with it.
+            store
+                .write_pair_deletion::<Connections, Credentials>(put_connection, credentials)
+                .await?;
+            Self::drop_saved_keys(store).await;
+        } else {
+            store
+                .write_pair::<Connections, Credentials>(put_connection, credentials)
+                .await?;
+        }
+        for gone in replaced
+            .iter()
+            .filter(|_| old_in_session)
+            .chain(&leaves_session)
+        {
+            self.drop_from_session(gone);
+        }
+        if let Some((credential_id, record)) = for_session {
+            let previous = self.session().insert(credential_id, record);
+            if let Some(previous) = previous {
+                self.release(&previous);
             }
         }
+        Ok(saved)
+    }
+
+    /// Whether the session holds the credential `id`.
+    fn in_session(&self, id: &RecordId) -> bool {
+        self.session_only() || self.session().contains_key(id)
+    }
+
+    /// Drops the saved service account key of a credential whose record was just deleted
+    /// (SEC-078: the key goes after its record). The deletion has committed: a key that cannot
+    /// be dropped now opens only with the passphrase and is dropped at the next start (LOC-067).
+    async fn drop_saved_keys(store: &mut Store) {
+        let _ = store.sweep_signing_keys().await;
     }
 
     /// The credential that saving connection `id` naming `named` leaves without a use, and that
@@ -398,12 +522,13 @@ impl Keeper {
         store: &Store,
         id: &RecordId,
     ) -> Result<Option<CredentialRecord>, Error> {
-        match self.home {
-            CredentialHome::Session => Ok(self.session().get(id).map(CredentialRecord::duplicate)),
-            CredentialHome::Vault => match store.get::<Credentials>(&id.record_key()).await? {
-                Found::Present(record) => Ok(Some(record)),
-                Found::Missing | Found::Unreadable(_) => Ok(None),
-            },
+        let held = self.session().get(id).map(CredentialRecord::duplicate);
+        if held.is_some() || self.session_only() {
+            return Ok(held);
+        }
+        match store.get::<Credentials>(&id.record_key()).await? {
+            Found::Present(record) => Ok(Some(record)),
+            Found::Missing | Found::Unreadable(_) => Ok(None),
         }
     }
 
@@ -494,8 +619,9 @@ impl Keeper {
     /// The store's error.
     pub async fn credentials(&self, store: &Store) -> Result<Vec<CredentialRecord>, Error> {
         match self.home {
+            _ if self.below_root => Ok(Vec::new()),
             CredentialHome::Session => Ok(Vec::new()),
-            CredentialHome::Vault => Ok(store
+            CredentialHome::Vault | CredentialHome::Passphrase => Ok(store
                 .list::<Credentials>()
                 .await?
                 .records
@@ -583,7 +709,7 @@ impl Keeper {
         if !found {
             return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
         }
-        // The client holds a secret: removing it is a deletion of LOC-073.
+        // Removing a client is a deletion of LOC-073 (CON-133).
         store
             .write_deletion::<Credentials>(vec![Change::Delete(id.record_key())])
             .await
@@ -592,14 +718,18 @@ impl Keeper {
     fn sign_ins_only(&self) -> Result<(), Error> {
         match self.home {
             CredentialHome::Vault => Ok(()),
-            CredentialHome::Session => Err(Error::new(Category::Unsupported, SIGN_IN_NEEDS_VAULT)),
+            CredentialHome::Session | CredentialHome::Passphrase => {
+                Err(Error::new(Category::Unsupported, SIGN_IN_NEEDS_VAULT))
+            }
         }
     }
 
     fn vault_only(&self) -> Result<(), Error> {
         match self.home {
             CredentialHome::Vault => Ok(()),
-            CredentialHome::Session => Err(Error::new(Category::Internal, REPLACE_NEEDS_VAULT)),
+            CredentialHome::Session | CredentialHome::Passphrase => {
+                Err(Error::new(Category::Internal, REPLACE_NEEDS_VAULT))
+            }
         }
     }
 
@@ -666,6 +796,7 @@ impl Keeper {
         id: &RecordId,
         also: Deletion,
     ) -> Result<Vec<RecordId>, Error> {
+        self.removal_allowed(store).await?;
         let removable = self
             .credential(store, id)
             .await?
@@ -685,22 +816,20 @@ impl Keeper {
             .iter()
             .map(|user| Change::Delete(user.record_key()))
             .collect();
-        match self.home {
-            // Removing a credential is a deletion of LOC-073 (SEC-007, CON-106).
-            CredentialHome::Vault => {
-                store
-                    .write_several_deletion(
-                        also.with::<Connections>(deletes)
-                            .with::<Credentials>(vec![Change::Delete(id.record_key())]),
-                    )
-                    .await?;
-            }
-            CredentialHome::Session => {
-                store
-                    .write_several_deletion(also.with::<Connections>(deletes))
-                    .await?;
-                self.drop_from_session(id);
-            }
+        // Removing a credential is a deletion of LOC-073 (SEC-007, CON-106).
+        if self.in_session(id) {
+            store
+                .write_several_deletion(also.with::<Connections>(deletes))
+                .await?;
+            self.drop_from_session(id);
+        } else {
+            store
+                .write_several_deletion(
+                    also.with::<Connections>(deletes)
+                        .with::<Credentials>(vec![Change::Delete(id.record_key())]),
+                )
+                .await?;
+            Self::drop_saved_keys(store).await;
         }
         Ok(users)
     }
@@ -738,6 +867,7 @@ impl Keeper {
         let Some(connection) = self.connection(store, id).await? else {
             return Err(Error::new(Category::NotFound, NO_SUCH_CONNECTION));
         };
+        self.removal_allowed(store).await?;
         // Removing a connection, and with it a credential only it used, is a deletion of LOC-073
         // (SEC-007, CON-054, CON-136): the copy kept before a migration goes with it.
         let deletion = also.with::<Connections>(vec![Change::Delete(id.record_key())]);
@@ -756,19 +886,16 @@ impl Keeper {
                 return Ok(Removal::KeptForUnreadable);
             }
         };
-        match self.home {
-            CredentialHome::Vault => {
-                store
-                    .write_several_deletion(
-                        deletion
-                            .with::<Credentials>(vec![Change::Delete(credential_id.record_key())]),
-                    )
-                    .await?;
-            }
-            CredentialHome::Session => {
-                store.write_several_deletion(deletion).await?;
-                self.drop_from_session(&credential_id);
-            }
+        if self.in_session(&credential_id) {
+            store.write_several_deletion(deletion).await?;
+            self.drop_from_session(&credential_id);
+        } else {
+            store
+                .write_several_deletion(
+                    deletion.with::<Credentials>(vec![Change::Delete(credential_id.record_key())]),
+                )
+                .await?;
+            Self::drop_saved_keys(store).await;
         }
         Ok(Removal::WithCredential)
     }

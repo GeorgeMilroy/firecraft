@@ -411,6 +411,24 @@ impl Worker {
         }
     }
 
+    /// The size of the copy's files, for **Settings → Data** (LOC-073): `None` without a copy.
+    fn backup_size(&self) -> Result<Option<u64>, Error> {
+        if !self.backup_exists()? {
+            return Ok(None);
+        }
+        let mut total = 0_u64;
+        for entry in fs::read_dir(self.dir.join(BACKUP_DIR)).map_err(|error| io_error(&error))? {
+            // The entry's own metadata: a link is not followed out of the copy.
+            let metadata = entry
+                .and_then(|entry| entry.metadata())
+                .map_err(|error| io_error(&error))?;
+            if metadata.is_file() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+        Ok(Some(total))
+    }
+
     /// Narrows the copy's directory and, when it is there, its file, as the store's own are
     /// (LOC-007). A file that is missing is not created: a copy without one is not FireCraft's
     /// whole copy, and is left for the store to judge.
@@ -776,6 +794,10 @@ impl KvStore for RedbStore {
 
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.call(move |worker| worker.remove_backup(require.as_ref()))
+    }
+
+    fn backup_size(&self) -> BoxFuture<'_, Result<Option<u64>, Error>> {
+        self.call(|worker| worker.backup_size())
     }
 
     fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {

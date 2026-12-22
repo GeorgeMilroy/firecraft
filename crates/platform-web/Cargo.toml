@@ -11,6 +11,11 @@ publish.workspace = true
 [dependencies]
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
+# The key of the vault derived from a passphrase (SEC-078, ADR-0018 decision 1): Argon2id, which
+# WebCrypto does not offer (KC-091), compiled into the page; `zeroize` so that its own blocks and
+# intermediate hashes are overwritten (`src/passphrase.rs` also overwrites the memory it supplies).
+argon2 = { workspace = true, features = ["zeroize"] }
+zeroize.workspace = true
 
 # The browser bindings exist only in the WebAssembly build. On desktop the crate compiles to its
 # capability report alone, so that workspace-wide checks still cover it (see `src/lib.rs`).
@@ -80,8 +85,14 @@ web-sys = { workspace = true, features = [
 
 [dev-dependencies]
 # `hosting`: the deployment step's canonical-origin file, which `tests/canonical_file.rs` holds to
-# this crate's reading of it (REL-034).
-firecraft-testkit = { workspace = true, features = ["hosting"] }
+# this crate's reading of it (REL-034). `passphrase`: the value the prototype of LOC-059 derived
+# in each browser, which the vault's derivation must give (`src/passphrase/tests.rs`).
+firecraft-testkit = { workspace = true, features = ["hosting", "passphrase"] }
+
+# The second implementation of the vault's test vector (ADR-0018 decision 6): plain AES-256-GCM
+# from the library the desktop vault already builds, in the desktop tests only.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aws-lc-rs.workspace = true
 
 [lints]
 workspace = true

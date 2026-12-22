@@ -12,6 +12,7 @@ pub mod edit;
 pub mod emulators;
 pub mod remove;
 pub mod resources;
+pub mod save;
 pub mod test;
 
 pub use add::{
@@ -36,6 +37,7 @@ pub use resources::{
     AddResource, AddResourceParams, RemoveResource, RemoveResourceParams, ResourceOutput,
     SetReadOnlyMark, SetReadOnlyMarkParams,
 };
+pub use save::{SaveCredential, SaveCredentialOutput, SaveCredentialParams};
 pub use test::{Test, TestOutput, TestParams};
 
 use firecraft_auth::{ScopeNeed, scopes_for};

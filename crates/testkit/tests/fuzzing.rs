@@ -458,6 +458,12 @@ fn the_store_layout_harness_holds_over_its_seeds() {
 }
 
 #[test]
+fn the_passphrase_record_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("passphrase_record", fuzzing::passphrase_record);
+}
+
+#[test]
 fn the_store_records_harness_holds_over_its_seeds() {
     covers!(P: "SEC-061", "QA-045");
     holds_over_seeds("store_records", fuzzing::store_records);
@@ -644,6 +650,14 @@ proptest! {
     fn the_store_layout_harness_holds_for_generated_input(data in input("store_layout")) {
         covers!(P: "SEC-061", "QA-045");
         fuzzing::store_layout(&data);
+    }
+
+    #[test]
+    fn the_passphrase_record_harness_holds_for_generated_input(
+        data in input("passphrase_record"),
+    ) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::passphrase_record(&data);
     }
 
     #[test]

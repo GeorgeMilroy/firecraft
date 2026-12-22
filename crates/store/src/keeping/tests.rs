@@ -30,7 +30,7 @@ fn connection_of(id: &RecordId, credential: Option<RecordId>) -> ConnectionRecor
 fn open(rig: &Rig, home: CredentialHome) -> (Store, Keeper) {
     let fencing = match home {
         CredentialHome::Vault => Fencing::Exclusive,
-        CredentialHome::Session => Fencing::Epoch,
+        CredentialHome::Session | CredentialHome::Passphrase => Fencing::Epoch,
     };
     let store = rig.open_with(families_for(home), fencing).unwrap();
     let keeper = Keeper::new(&store, home).unwrap();

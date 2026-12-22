@@ -73,3 +73,9 @@ data_views.delete
 data_views.layouts.get
 data_views.layouts.save
 utilities.ids.generate
+vault.status
+vault.unlock
+vault.passphrase.set
+vault.passphrase.change
+vault.passphrase.remove
+connections.save_credential

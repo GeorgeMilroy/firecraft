@@ -1468,7 +1468,9 @@ fn each_command_says_what_it_needs_of_the_store() {
             | "usage.session.reset"
             // Answers from the session's counts where the store cannot be opened (PRD-051).
             | "usage.history.get"
-            | "utilities.ids.generate" => StoreNeed::None,
+            | "utilities.ids.generate"
+            | "vault.status"
+            | "vault.unlock" => StoreNeed::None,
             "data.erase_all" => StoreNeed::Ports,
             _ => StoreNeed::Open,
         };

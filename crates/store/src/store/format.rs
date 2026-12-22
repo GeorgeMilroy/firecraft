@@ -80,10 +80,9 @@ impl Store {
     /// [`PREMIGRATION_NOT_REMOVED`]. On the web the removal is fenced by the epoch this tab
     /// holds, as every removal of the copy is (ARC-045).
     ///
-    /// The web's single transaction of LOC-073, the records' deletion and the clearing of the
-    /// copy's object stores together, needs an operation of the `KvStore` port that applies a
-    /// batch and removes the copy at once; the port has none, so the web takes the desktop's
-    /// order, whose crash leaves the same state.
+    /// Where the store keeps the copy in the records' own database (the web), the two are one
+    /// transaction instead ([`firecraft_ports::WholeStoreWrite`]): either both are gone or
+    /// neither is.
     pub(super) async fn commit_deletion(
         &mut self,
         batch: WriteBatch,
@@ -92,7 +91,20 @@ impl Store {
     ) -> Result<(), Error> {
         if deleting == Deleting::SavedData {
             self.upgrade().await?;
-            self.remove_copy().await?;
+            if self.ports.kv.whole().is_some() {
+                if self.ports.kv.has_backup().await.map_err(not_removed)? {
+                    self.commit_as(batch, own, true)
+                        .await
+                        .map_err(|error| match error.code() {
+                            crate::errors::STORE_LOST => error,
+                            _ => not_removed(error),
+                        })?;
+                    self.made_copy = false;
+                    return Ok(());
+                }
+            } else {
+                self.remove_copy().await?;
+            }
         }
         self.commit(batch, own).await
     }
@@ -101,10 +113,6 @@ impl Store {
     /// removal of the copy is, and failing with [`PREMIGRATION_NOT_REMOVED`] when it cannot be
     /// removed, or [`crate::errors::STORE_LOST`] when another tab took the store over.
     pub(super) async fn remove_copy(&mut self) -> Result<(), Error> {
-        let not_removed = |error: Error| {
-            Error::new(error.category(), PREMIGRATION_NOT_REMOVED)
-                .with_fact(firecraft_model::text!("cause"), error.code().text())
-        };
         if !self.ports.kv.has_backup().await.map_err(not_removed)? {
             return Ok(());
         }
@@ -124,6 +132,12 @@ impl Store {
         self.made_copy = false;
         Ok(())
     }
+}
+
+/// The error of a copy that could not be deleted, with what stopped it: nothing was deleted.
+fn not_removed(error: Error) -> Error {
+    Error::new(error.category(), PREMIGRATION_NOT_REMOVED)
+        .with_fact(firecraft_model::text!("cause"), error.code().text())
 }
 
 /// Whether a batch that deletes is one of the deletions of saved data that LOC-073 names, which

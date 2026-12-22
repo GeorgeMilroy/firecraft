@@ -238,12 +238,18 @@ pub fn web_vault_memory(prefix: String) -> Promise {
             step("the set", store.set_passphrase(secret(PASS)).await)?;
             drop(store);
             let set = derived.borrow().len();
+            // Each key once: a step imports one several times, and a search takes a while.
+            let mut seen = derived.borrow().clone();
+            seen.dedup();
+            if seen.iter().any(|masked| half_in_memory(masked)) {
+                return Err(String::from("after the set a derived key is in the memory"));
+            }
             let before = random_windows();
             let keys = protector(&name);
             step("the unlock", unlock_keys(&keys, PASS).await)?;
             drop(tap);
             let after = more_random("the unlock", before)?;
-            let derived = derived.take();
+            let mut derived = derived.take();
             if first == 0
                 || set <= first
                 || derived.len() <= set
@@ -251,6 +257,8 @@ pub fn web_vault_memory(prefix: String) -> Promise {
             {
                 return Err(String::from("no derived key was seen at its import"));
             }
+            let imports = derived.len();
+            derived.dedup();
             if derived.iter().any(|masked| half_in_memory(masked)) {
                 return Err(String::from("the derived key is in the module's memory"));
             }
@@ -295,7 +303,7 @@ pub fn web_vault_memory(prefix: String) -> Promise {
                  key or a half of one, imported {} times, and no more looked random than before \
                  ({fresh} windows at first, {before} before the unlock, {after} after it)",
                 memory().length() / (1024 * 1024),
-                derived.len()
+                imports
             ))
         })
         .await

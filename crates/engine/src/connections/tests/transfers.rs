@@ -1168,7 +1168,7 @@ fn every_member(method: &str, extra: &Value) -> FileConnection {
 /// CON-023).
 #[test]
 fn every_service_and_quota_project_is_the_same_after_a_file() {
-    covers!("CON-031", "CON-023");
+    covers!("LOC-045");
     let emulators = json!([
         { "service": "firestore", "address": "http://127.0.0.1:8080" },
         { "service": "authentication", "address": "http://127.0.0.1:9099" },

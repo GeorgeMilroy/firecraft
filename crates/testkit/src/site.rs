@@ -237,12 +237,20 @@ const fn path_byte(byte: u8) -> bool {
         )
 }
 
-/// The escaped forms of `/` and `:` that a script, JSON or a URL may hold, each with the byte it
+/// Whether `byte` may stand before the `@` of an address, in the name and password that a browser
+/// skips to find the host.
+const fn user_byte(byte: u8) -> bool {
+    (path_byte(byte) && !matches!(byte, b'/' | b'?' | b'#'))
+        || matches!(byte, b'!' | b'*' | b'(' | b')' | b',' | b';')
+}
+
+/// The escaped forms of `/`, `:` and `@` that a script, JSON or a URL may hold, each with the byte it
 /// stands for: a JavaScript or JSON escape, and a percent escape.
-const ESCAPES: [(&[u8], u8); 5] = [
+const ESCAPES: [(&[u8], u8); 6] = [
     (b"\\/", b'/'),
     (b"\\u002f", b'/'),
     (b"\\u003a", b':'),
+    (b"\\u0040", b'@'),
     (b"%2f", b'/'),
     (b"%3a", b':'),
 ];
@@ -330,16 +338,28 @@ pub fn addresses(bytes: &[u8]) -> Vec<String> {
         let length = after.iter().take_while(|byte| host_byte(**byte)).count();
         let host = after.get(..length).unwrap_or_default();
         let host = String::from_utf8_lossy(host).to_ascii_lowercase();
-        let host = host.trim_end_matches(['.', ':']);
-        if host.is_empty() {
+        let rest = after.get(length..).unwrap_or_default();
+        // `name:password@`: what stands before it is no host, however it looks, so all of it is kept.
+        let user = rest.iter().take_while(|byte| user_byte(**byte)).count();
+        let user = rest.get(..user).unwrap_or_default();
+        let user = user.iter().rposition(|byte| *byte == b'@');
+        let host = match user {
+            Some(_) => &host,
+            None => host.trim_end_matches(['.', ':']),
+        };
+        if host.is_empty() && user.is_none() {
             continue;
         }
         if scheme.is_none() && !host_shaped(host_of(host)) {
             continue;
         }
-        let rest = after.get(length..).unwrap_or_default();
         let path = if host.len() == length {
-            let path = rest.iter().take_while(|byte| path_byte(**byte)).count();
+            let user = user.map_or(0, |end| end.saturating_add(1));
+            let path = rest
+                .iter()
+                .enumerate()
+                .take_while(|(index, byte)| *index < user || path_byte(**byte))
+                .count();
             let path = String::from_utf8_lossy(rest.get(..path).unwrap_or_default()).into_owned();
             path.trim_end_matches(['.', ':', '?', '#', '&', '=', '+'])
                 .to_owned()
@@ -356,11 +376,15 @@ pub fn addresses(bytes: &[u8]) -> Vec<String> {
 }
 
 /// The host of an address `[scheme:]//host[:port][path]`, without its port or path; an IPv6
-/// address keeps its brackets.
+/// address keeps its brackets. An address with a name or a password before an `@` gives all of
+/// that too, which is no host and so is never an admitted one.
 #[must_use]
 pub fn host_of(address: &str) -> &str {
     let rest = address.split_once("//").map_or(address, |(_, rest)| rest);
     let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if rest.contains('@') {
+        return rest;
+    }
     if rest.starts_with('[') {
         return rest
             .find(']')
@@ -550,6 +574,32 @@ mod tests {
             ("https://http://evil.net/c", "module: http://evil.net/c"),
             ("https://http.evil.net", "module: https://http.evil.net"),
             ("https://http/c", "module: https://http/c"),
+            // A browser goes to the host after the `@`.
+            (
+                "https://http:@evil.net/c",
+                "module: https://http:@evil.net/c",
+            ),
+            (
+                "https://http.@evil.net/c",
+                "module: https://http.@evil.net/c",
+            ),
+            (
+                "https://firestore.googleapis.com:p@evil.net/",
+                "module: https://firestore.googleapis.com:p@evil.net/",
+            ),
+            (
+                "https://firestore.googleapis.com:!@evil.net/",
+                "module: https://firestore.googleapis.com:!@evil.net/",
+            ),
+            (
+                r"https:\/\/firestore.googleapis.com\u0040evil.net",
+                "module: https://firestore.googleapis.com@evil.net",
+            ),
+            (
+                "//firestore.googleapis.com:@evil.net/",
+                "module: //firestore.googleapis.com:@evil.net/",
+            ),
+            ("https://:p@evil.net/", "module: https://:p@evil.net/"),
             (
                 "https://github.com/rsms/inter.evil.net",
                 "module: https://github.com/rsms/inter.evil.net",

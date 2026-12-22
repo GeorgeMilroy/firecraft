@@ -306,7 +306,7 @@ fn a_document_is_read_with_its_path_and_times_and_only_in_its_own_database() {
 /// The name of a rule is what an error's facts carry, so it says which type was damaged.
 #[test]
 fn each_damaged_type_is_refused_under_the_name_of_its_own_rule() {
-    covers!("SEC-061", "ARC-050");
+    covers!("SEC-061");
     for (text, name) in [
         ("[]", "value_not_an_object"),
         ("{}", "value_no_member"),

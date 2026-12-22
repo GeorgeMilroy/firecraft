@@ -717,6 +717,17 @@ mod written {
         for condition in builder.form().conditions() {
             assert!(matches!(condition.compared.draft(), Draft::String(it) if it == "two"));
         }
+        // An operator that takes no value asks for none.
+        builder.paste(&asking("", "orders", &["status", "other"], "error"));
+        let ids: Vec<PartId> = builder.form().conditions().iter().map(|it| it.id).collect();
+        for id in &ids {
+            let is_null = Operator::Is(UnaryOperator::IsNull);
+            builder.change(|form| form.set_operator(*id, is_null));
+        }
+        assert!(query(builder).parameters.is_empty());
+        builder.change(|form| form.set_operator(ids[1], EQUAL));
+        assert!(checked(builder).runnable().is_none());
+        builder.change(|form| form.set_draft(ids[1], text("two")));
         // A declaration that nothing uses would be refused by the engine.
         builder.change(|form| form.remove(ids[0]));
         assert_eq!(query(builder).parameters.len(), 1);
@@ -1071,6 +1082,28 @@ mod written {
             });
         });
         assert!(rig.collection(tab).filter_misses().is_empty());
+        rig.change(tab, |form| {
+            let id = form.fields[0].id;
+            form.set_text(id, "to.city");
+        });
+        rig.read(Reading::Run(tab));
+        rig.filter(tab, |filter| {
+            filter.clear();
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                let there = Operator::Is(UnaryOperator::IsNotNull);
+                condition(form, root, "to", there, text(""));
+            });
+        });
+        assert_eq!(rig.shown(tab).len(), 20);
+        assert!(rig.collection(tab).filter_misses().is_empty());
+        rig.filter(tab, |filter| {
+            filter.clear();
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                condition(form, root, "__name__", EQUAL, text("o01"));
+            });
+        });
         assert_eq!(rig.shown(tab), ["o01"]);
         rig.filter(tab, |filter| {
             filter.conditions_mut().change(|form| {

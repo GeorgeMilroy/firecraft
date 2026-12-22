@@ -953,9 +953,11 @@ impl Collection {
             let Ok(path) = FieldPath::parse(condition.field.trim()) else {
                 continue;
             };
-            let there = asked
-                .iter()
-                .any(|it| path.segments().starts_with(it.segments()));
+            // A part of a map that was asked for makes the map itself be there too.
+            let there = asked.iter().any(|it| {
+                let (asked, wanted) = (it.segments(), path.segments());
+                wanted.starts_with(asked) || asked.starts_with(wanted)
+            });
             let name = inert(&path.format()).0;
             if !there && !condition.is_on_id() && !missed.contains(&name) {
                 missed.push(name);

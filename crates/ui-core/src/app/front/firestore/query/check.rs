@@ -527,6 +527,7 @@ pub(super) fn without_unused(mut query: Query) -> Query {
 fn ask(reads: &mut Reads<'_>, form: &Form, query: &Query) {
     for condition in form.conditions() {
         if let Compared::Asked { name, .. } = &condition.compared
+            && condition.operator.takes_value()
             && !reads.out.answers.values.contains_key(name)
             && !form.may_be_left_empty(name)
         {

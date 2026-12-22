@@ -192,6 +192,8 @@ pub struct Collection {
     arriving_unread: u64,
     said: Option<String>,
     halted: Option<Halted>,
+    /// The last refresh that brought nothing, until one succeeds.
+    not_refreshed: Option<Halted>,
     asks: Option<LargeRead>,
 }
 
@@ -231,6 +233,7 @@ impl Collection {
             arriving_unread: 0,
             said: None,
             halted: None,
+            not_refreshed: None,
             asks: None,
         };
         collection.read_anew(engine, false, 1);
@@ -311,8 +314,15 @@ impl Collection {
             }
             Aim::More => tr!("The next page was not read."),
         };
+        let refresh = self.read
+            && matches!(self.aim, Aim::Anew { missing, .. } if missing == self.shown.by_listing);
         let said = self.said.take();
-        self.halted = Some(Halted { said, ..how(what) });
+        let halted = Some(Halted { said, ..how(what) });
+        if refresh {
+            self.not_refreshed = halted;
+        } else {
+            self.halted = halted;
+        }
     }
 
     /// Where the page on its way goes.
@@ -406,6 +416,7 @@ impl Collection {
             self.sort.clear();
         }
         self.shown = coming;
+        self.not_refreshed = None;
         self.discovery = Discovery::default();
         self.selected.clear();
         self.current = None;
@@ -773,6 +784,13 @@ impl Collection {
     }
 
     /// Why the last read brought nothing, or not all.
+    /// Why what is shown is from before a refresh: until one has succeeded, whatever else was
+    /// read since (FS-012).
+    #[must_use]
+    pub const fn not_refreshed(&self) -> Option<&Halted> {
+        self.not_refreshed.as_ref()
+    }
+
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()

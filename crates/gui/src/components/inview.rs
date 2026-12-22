@@ -81,6 +81,14 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
         self.heights.clear();
     }
 
+    /// The items have other keys now: `key` gives the new one, or none for an item that went.
+    pub(super) fn rename(&mut self, key: impl Fn(&K) -> Option<K>) {
+        let heights = std::mem::take(&mut self.heights).into_iter();
+        self.heights = heights
+            .filter_map(|(old, height)| Some((key(&old)?, height)))
+            .collect();
+    }
+
     /// From where to where the column is built while `handle` scrolls it: what is in view, and
     /// half as much on either side.
     pub(super) fn view(&self, handle: &ScrollHandle, window: &Window) -> [f32; 2] {
@@ -94,6 +102,25 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
         let from = -f32::from(handle.offset().y) - self.top;
         [from - high * HALF, from + high + high * HALF]
     }
+}
+
+/// Whether `handle` was scrolled to its end when it was drawn last.
+pub(super) fn is_at_end(handle: &ScrollHandle) -> bool {
+    let most = f32::from(handle.max_offset().y);
+    most > 0.0 && f32::from(handle.offset().y) <= NEAR - most
+}
+
+/// Goes after the last item of a column that [is at its end](is_at_end) and keeps it there: items
+/// that are built for the first time may be higher than was assumed.
+pub(super) fn stay_at_end(handle: &ScrollHandle) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    measured(move |_, window, _| {
+        let (now, most) = (handle.offset(), f32::from(handle.max_offset().y));
+        if (f32::from(now.y) + most).abs() > NEAR {
+            handle.set_offset(point(now.x, px(-most)));
+            again(window);
+        }
+    })
 }
 
 /// Goes to the start of the column and says where that is.
@@ -163,6 +190,8 @@ mod tests {
     use super::{Piece, pieces};
     use firecraft_testkit::covers;
 
+    /// Of the row, that a tree is virtualised; what it tells assistive technology is proven in the
+    /// navigator.
     #[test]
     fn only_what_is_in_view_is_built_and_the_rest_keeps_its_room() {
         covers!(UI: "UX-128");

@@ -56,6 +56,9 @@ enum Say {
     Failed,
     FailedAt,
     Again,
+    /// What is shown is from before a refresh.
+    Stale,
+    Refresh,
     More,
     Note,
     Type,
@@ -73,6 +76,8 @@ impl Say {
             Self::Failed => "failed",
             Self::FailedAt => "failed-at",
             Self::Again => "again",
+            Self::Stale => "stale",
+            Self::Refresh => "refresh",
             Self::More => "more",
             Self::Note => "note",
             Self::Type => "type",
@@ -82,7 +87,12 @@ impl Say {
         format!("{kind}:{holder}")
     }
 
-    /// Whether it says that its holder has more than is shown, so that a filter leaves it.
+    /// Whether a filter leaves it while it leaves its holder.
+    const fn stays(self) -> bool {
+        self.tells_of_more() || matches!(self, Self::Stale | Self::Refresh)
+    }
+
+    /// Whether it says that its holder has more than is shown.
     const fn tells_of_more(self) -> bool {
         matches!(self, Self::Busy | Self::Failed | Self::Again | Self::More)
     }
@@ -109,6 +119,8 @@ pub(in crate::app) struct Fitting {
     pub meaning: Meaning,
     /// More could be loaded, or was refused, below an item that is left out.
     pub more_elsewhere: bool,
+    /// More could be loaded, or was refused, below any item (UX-128).
+    pub more: bool,
 }
 
 impl Items {
@@ -122,7 +134,9 @@ impl Items {
     }
 
     fn say(&mut self, say: Say, holder: &str, level: usize, text: &str, icon: Icon, tone: Tone) {
-        let node = Node::note(say.id(holder), text.to_owned(), icon).tone(tone);
+        let node = Node::note(say.id(holder), text.to_owned(), icon)
+            .about(holder.to_owned())
+            .tone(tone);
         self.push(level, Some(say), node, None);
     }
 
@@ -135,23 +149,20 @@ impl Items {
         icon: Icon,
         stands: Stands,
     ) {
-        let node = Node::note(say.id(holder), text, icon).leads();
+        let node = Node::note(say.id(holder), text, icon)
+            .about(holder.to_owned())
+            .leads();
         self.push(level, Some(say), node, Some(stands));
     }
 
     fn busy(&mut self, holder: &str, level: usize, text: String) {
-        let node = Node::busy(Say::Busy.id(holder), text);
+        let node = Node::busy(Say::Busy.id(holder), text).about(holder.to_owned());
         self.push(level, Some(Say::Busy), node, None);
     }
 
     /// Why something was not read, and trying again.
     fn failed(&mut self, holder: &str, level: usize, why: Why, said: &[&str], again: Reading) {
-        let said: Vec<&str> = said.iter().copied().filter(|it| !it.is_empty()).collect();
-        let (icon, tone) = match why {
-            Why::Refused => (Icon::CircleAlert, Tone::Danger),
-            Why::Declined | Why::Stopped => (Icon::Info, Tone::Neutral),
-        };
-        self.say(Say::Failed, holder, level, &said.join(" "), icon, tone);
+        self.why(Say::Failed, holder, level, why, said);
         self.offer(
             Say::Again,
             holder,
@@ -160,6 +171,15 @@ impl Items {
             Icon::RefreshCw,
             Stands::Does(read(again)),
         );
+    }
+
+    fn why(&mut self, say: Say, holder: &str, level: usize, why: Why, said: &[&str]) {
+        let said: Vec<&str> = said.iter().copied().filter(|it| !it.is_empty()).collect();
+        let (icon, tone) = match why {
+            Why::Refused => (Icon::CircleAlert, Tone::Danger),
+            Why::Declined | Why::Stopped => (Icon::Info, Tone::Neutral),
+        };
+        self.say(say, holder, level, &said.join(" "), icon, tone);
     }
 
     /// Marks the item of `here`, or of the nearest place above it that the tree shows.
@@ -176,11 +196,13 @@ impl Items {
     /// has more.
     fn filter(self, typed: &str) -> Fitting {
         let meaning = Rc::new(self.meaning);
+        let more = self.says.iter().flatten().any(|says| says.tells_of_more());
         if typed.is_empty() {
             return Fitting {
                 nodes: self.nodes,
                 meaning,
                 more_elsewhere: false,
+                more,
             };
         }
         // The level that the item before the next one, seen from the end, must be below.
@@ -215,9 +237,9 @@ impl Items {
         {
             above.truncate(level);
             let stays = match says {
-                Some(says) if says.tells_of_more() => {
+                Some(says) if says.stays() => {
                     let held = above.last().copied().unwrap_or(false);
-                    more_elsewhere |= !held;
+                    more_elsewhere |= !held && says.tells_of_more();
                     held
                 }
                 _ => stays,
@@ -231,6 +253,7 @@ impl Items {
             nodes,
             meaning,
             more_elsewhere,
+            more,
         }
     }
 }
@@ -436,7 +459,23 @@ impl AppView {
     fn rest(spot: &Spot, id: &str, level: usize, listed: &Listed, items: &mut Items) {
         if listed.is_loading() {
             items.busy(id, level, tr!("Loading"));
+        }
+        if let Some(stale) = listed.not_refreshed() {
+            let said = [stale.report.message.as_str(), &stale.report.next_step];
+            items.why(Say::Stale, id, level, stale.why, &said);
+        }
+        if listed.is_loading() {
             return;
+        }
+        if listed.not_refreshed().is_some() {
+            items.offer(
+                Say::Refresh,
+                id,
+                level,
+                tr!("Try again"),
+                Icon::RefreshCw,
+                Stands::Does(read(Reading::List(spot.clone(), None))),
+            );
         }
         if let Some(halted) = listed.halted() {
             let report = &halted.report;
@@ -647,12 +686,14 @@ mod tests {
     use firecraft_ui_core::app::front::firestore::spot::Spot;
     use std::collections::HashSet;
 
-    const SAYS: [Say; 10] = [
+    const SAYS: [Say; 12] = [
         Say::Busy,
         Say::Nothing,
         Say::Failed,
         Say::FailedAt,
         Say::Again,
+        Say::Stale,
+        Say::Refresh,
         Say::More,
         Say::Note,
         Say::Type,

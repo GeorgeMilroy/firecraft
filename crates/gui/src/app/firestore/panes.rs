@@ -83,7 +83,9 @@ struct Kept {
 /// The panel with the fields of the current document.
 struct Beside {
     panel: Entity<Details>,
-    /// The document it shows, and the state of the rows it is from.
+    /// The ID of that document.
+    id: String,
+    /// The row it shows, and the state of the rows it is from.
     of: (usize, u64),
     links: Vec<Option<Reference>>,
     _events: [Subscription; 2],
@@ -598,9 +600,16 @@ impl AppView {
         if let Some(beside) = &mut pane.beside {
             beside.of = of;
             beside.links = links;
-            beside
-                .panel
-                .update(cx, |panel, cx| panel.set(title, fields, cx));
+            // Another page and another order leave the document where it was read.
+            let same = beside.id == row.id;
+            beside.id.clone_from(&row.id);
+            beside.panel.update(cx, |panel, cx| {
+                if same {
+                    panel.renew(fields, cx);
+                } else {
+                    panel.set(title, fields, cx);
+                }
+            });
             return;
         }
         let panel =
@@ -617,6 +626,7 @@ impl AppView {
         );
         pane.beside = Some(Beside {
             panel,
+            id: row.id.clone(),
             of,
             links,
             _events: [shut, opened],

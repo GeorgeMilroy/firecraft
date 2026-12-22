@@ -7,7 +7,8 @@
 //! with Ctrl (Cmd on macOS) or the middle button, it is followed in a new place.
 //!
 //! Where it is told what scrolls it, only the items in view are built, and the one with the focus
-//! wherever it is. When that one goes, as "Load more" does, the focus goes to what took its place.
+//! wherever it is. When that one goes, as "Load more" does, the focus goes to what took its place,
+//! and never past what the same item holds.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -46,6 +47,8 @@ pub struct Node {
     leads: bool,
     data: bool,
     said: Option<Said>,
+    /// The item that this line says something of.
+    about: Option<SharedString>,
     hint: Option<SharedString>,
 }
 
@@ -73,6 +76,7 @@ impl Node {
             leads: false,
             data: false,
             said: None,
+            about: None,
             hint: None,
         }
     }
@@ -93,6 +97,16 @@ impl Node {
         Self {
             said: Some(Said::Busy),
             ..Self::new(id, text, Icon::Ellipsis)
+        }
+    }
+
+    /// The item `holder` is the one that this line says something of: when the line goes with the
+    /// focus, the focus stays with that item and what it holds.
+    #[must_use]
+    pub fn about(self, holder: impl Into<SharedString>) -> Self {
+        Self {
+            about: Some(holder.into()),
+            ..self
         }
     }
 
@@ -184,6 +198,7 @@ pub struct Section {
 pub struct Tree {
     id: ElementId,
     name: SharedString,
+    description: Option<SharedString>,
     sections: Rc<[Section]>,
     scroll: Option<ScrollHandle>,
     on_go: Option<Pressed>,
@@ -202,12 +217,22 @@ impl Tree {
         Self {
             id: id.into(),
             name: name.into(),
+            description: None,
             sections: sections.into(),
             scroll: None,
             on_go: None,
             on_go_beside: None,
             on_fold: None,
             on_menu: None,
+        }
+    }
+
+    /// Whether more may exist than the tree shows (UX-128).
+    #[must_use]
+    pub fn described(self, description: impl Into<SharedString>) -> Self {
+        Self {
+            description: Some(description.into()),
+            ..self
         }
     }
 
@@ -277,8 +302,40 @@ fn item(sections: &[Section], mut at: usize) -> Option<&Node> {
 struct Kept {
     /// The focus of each item built last, and of the one it is to go to.
     handles: HashMap<SharedString, FocusHandle>,
-    /// The item that had the focus last, and its place.
-    held: Option<(SharedString, usize)>,
+    held: Option<Held>,
+}
+
+/// The item that had the focus last.
+struct Held {
+    id: SharedString,
+    at: usize,
+    about: Option<SharedString>,
+}
+
+impl Held {
+    /// Which of `nodes` takes the focus when the item went: what stands in its place now. After a
+    /// line about another item it is what says that this one is loading, and otherwise nothing
+    /// past what this one holds.
+    fn heir(&self, nodes: &[&Node]) -> Option<usize> {
+        let there = self.at.min(nodes.len().checked_sub(1)?);
+        let Some(about) = &self.about else {
+            return Some(there);
+        };
+        let Some(holder) = nodes.iter().position(|node| node.id == *about) else {
+            return Some(there);
+        };
+        let level = nodes.get(holder)?.level;
+        let inner = nodes.iter().enumerate().skip(holder.saturating_add(1));
+        let inner = inner.take_while(|(_, node)| node.level > level);
+        let mut last = holder;
+        for (at, node) in inner {
+            if node.said == Some(Said::Busy) && node.about == self.about {
+                return Some(at);
+            }
+            last = at;
+        }
+        Some(there.clamp(holder, last))
+    }
 }
 
 impl Kept {
@@ -287,15 +344,9 @@ impl Kept {
         handle.or_insert_with(|| cx.focus_handle()).clone()
     }
 
-    /// The place of the item with the focus. When that item went, what stands in its place now
-    /// takes the focus.
-    fn hold(
-        &mut self,
-        sections: &[Section],
-        count: usize,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<usize> {
+    /// The place of the item with the focus. When that item went, its [heir](Held::heir) takes
+    /// the focus.
+    fn hold(&mut self, sections: &[Section], window: &mut Window, cx: &mut App) -> Option<usize> {
         let held = self
             .handles
             .iter()
@@ -303,13 +354,21 @@ impl Kept {
         let id = held.map(|(id, _)| id.clone())?;
         let mut nodes = sections.iter().flat_map(|section| &section.nodes);
         let at = nodes.position(|node| node.id == id).or_else(|| {
-            let (_, before) = self.held.as_ref().filter(|(held, _)| *held == id)?;
-            let at = (*before).min(count.checked_sub(1)?);
-            let next = self.handle(&item(sections, at)?.id, cx);
+            let nodes: Vec<&Node> = sections.iter().flat_map(|it| &it.nodes).collect();
+            let at = self
+                .held
+                .as_ref()
+                .filter(|held| held.id == id)?
+                .heir(&nodes)?;
+            let next = self.handle(&nodes.get(at)?.id, cx);
             window.focus(&next, cx);
             Some(at)
         })?;
-        self.held = item(sections, at).map(|node| (node.id.clone(), at));
+        self.held = item(sections, at).map(|node| Held {
+            id: node.id.clone(),
+            at,
+            about: node.about.clone(),
+        });
         Some(at)
     }
 }
@@ -611,7 +670,7 @@ impl RenderOnce for Tree {
             .iter()
             .map(|section| section.nodes.len())
             .sum();
-        let held = kept.update(cx, |kept, cx| kept.hold(&self.sections, count, window, cx));
+        let held = kept.update(cx, |kept, cx| kept.hold(&self.sections, window, cx));
         let current = held
             .or_else(|| {
                 let mut nodes = self.sections.iter().flat_map(|section| &section.nodes);
@@ -717,6 +776,7 @@ impl RenderOnce for Tree {
         div()
             .id(self.id)
             .semantics(Role::Tree, spoken(&self.name), States::default())
+            .when_some(self.description, |el, text| el.described(text))
             .w_full()
             .flex()
             .flex_col()

@@ -41,9 +41,24 @@ impl AppView {
             content = content.child(self.refused_with(report, again, theme, cx));
         }
         if let Some(listed) = state.listed(spot) {
-            if let Some(halted) = listed.halted() {
-                let again = Reading::ListAgain(spot.clone(), Some(tab));
-                content = content.child(self.halted(halted, spot, again, theme, cx));
+            let notes = [
+                (
+                    "not-refreshed",
+                    listed.not_refreshed(),
+                    Reading::List(spot.clone(), Some(tab)),
+                ),
+                (
+                    "halted",
+                    listed.halted(),
+                    Reading::ListAgain(spot.clone(), Some(tab)),
+                ),
+            ];
+            for (id, halted, again) in notes {
+                content = content.children(halted.map(|halted| {
+                    div()
+                        .id(id)
+                        .child(self.halted(halted, spot, again, theme, cx))
+                }));
             }
             let list = &self.rows;
             let entries: Vec<AnyElement> = listed

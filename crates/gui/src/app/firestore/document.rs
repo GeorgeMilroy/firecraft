@@ -253,6 +253,7 @@ impl AppView {
                 )
                 .into_any_element();
         };
+        let held_up = listed.halted().or(listed.not_refreshed()).is_some();
         let quiet = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
         let entries = listed.entries().iter().map(|entry| {
             Button::new(
@@ -275,8 +276,9 @@ impl AppView {
                 )
             })
             .children(
-                listed
-                    .halted()
+                [listed.not_refreshed(), listed.halted()]
+                    .into_iter()
+                    .flatten()
                     .map(|halted| &halted.report)
                     .map(|report| quiet(&format!("{} {}", report.message, report.next_step))),
             )
@@ -292,8 +294,12 @@ impl AppView {
                         .on_click(self.on(read(Reading::More(spot.clone(), Some(tab))), cx)),
                 )
             })
-            .when(listed.halted().is_some(), |el| {
-                let again = Reading::ListAgain(spot.clone(), Some(tab));
+            .when(held_up, |el| {
+                let again = if listed.halted().is_some() {
+                    Reading::ListAgain(spot.clone(), Some(tab))
+                } else {
+                    Reading::List(spot.clone(), Some(tab))
+                };
                 el.child(
                     Button::new("again-below", tr!("Try again"))
                         .icon(Icon::RefreshCw)
@@ -301,7 +307,7 @@ impl AppView {
                         .on_click(self.on(read(again), cx)),
                 )
             })
-            .when(!listed.is_loading() && listed.halted().is_none(), |el| {
+            .when(!listed.is_loading() && !held_up, |el| {
                 el.child(
                     Button::icon_only(
                         "list-below-again",

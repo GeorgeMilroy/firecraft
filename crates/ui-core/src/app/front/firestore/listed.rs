@@ -55,6 +55,8 @@ pub struct Listed {
     /// The tab that asked last; none for the navigator, whose requests are no tab's (PRD-050).
     pub(super) asked_by: Option<TabId>,
     halted: Option<Halted>,
+    /// The last refresh that brought nothing, until one succeeds.
+    not_refreshed: Option<Halted>,
     asks: Option<LargeRead>,
     /// The last request was for the next page.
     wants_more: bool,
@@ -70,6 +72,7 @@ impl Listed {
             running: None,
             asked_by: None,
             halted: None,
+            not_refreshed: None,
             asks: None,
             wants_more: false,
         }
@@ -214,6 +217,7 @@ impl Listed {
         } else {
             if let Some(whole) = self.coming.take() {
                 self.shown = whole;
+                self.not_refreshed = None;
             }
             self.read = true;
         }
@@ -230,13 +234,18 @@ impl Listed {
     /// Ends a reading that brought nothing: what is shown stays.
     fn halt(&mut self, how: impl FnOnce(String) -> Halted) {
         let documents = self.parent.kind() == SpotKind::Collection;
-        let what = match (self.read, self.coming.take().is_some()) {
+        let anew = self.coming.take().is_some();
+        let what = match (self.read, anew) {
             (false, _) if documents => tr!("The documents were not listed."),
             (false, _) => tr!("The collections were not listed."),
             (true, true) => tr!("The list was not refreshed: what is shown is from before."),
             (true, false) => tr!("The next page was not listed."),
         };
-        self.halted = Some(how(what));
+        if self.read && anew {
+            self.not_refreshed = Some(how(what));
+        } else {
+            self.halted = Some(how(what));
+        }
     }
 
     /// In the order the server gave them.
@@ -254,6 +263,13 @@ impl Listed {
     #[must_use]
     pub const fn is_read(&self) -> bool {
         self.read
+    }
+
+    /// Why what is shown is from before a refresh: until one has succeeded, whatever else was
+    /// read since (FS-012).
+    #[must_use]
+    pub const fn not_refreshed(&self) -> Option<&Halted> {
+        self.not_refreshed.as_ref()
     }
 
     #[must_use]

@@ -92,6 +92,8 @@ pub(super) struct Side {
     filtered: bool,
     /// See [`Fitting::more_elsewhere`](super::firestore::navigator::Fitting::more_elsewhere).
     more_elsewhere: bool,
+    /// More could be loaded somewhere in the tree.
+    more: bool,
     scroll: ScrollHandle,
 }
 
@@ -137,6 +139,7 @@ impl AppView {
             meaning: fitting.meaning,
             filtered: !typed.is_empty(),
             more_elsewhere: fitting.more_elsewhere,
+            more: fitting.more,
             scroll,
         }
     }
@@ -329,6 +332,11 @@ impl AppView {
                 side.sections.clone(),
             )
             .scrolled_by(side.scroll.clone())
+            .described(if side.more {
+                tr!("More may exist than is loaded here.")
+            } else {
+                tr!("What is open is loaded in full.")
+            })
             .on_go(
                 cx.listener(move |this, item: &gpui::SharedString, window, cx| {
                     if item == "overview" {

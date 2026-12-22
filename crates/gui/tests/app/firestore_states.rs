@@ -181,8 +181,15 @@ fn a_refresh_that_is_refused_or_stopped_leaves_the_rows_and_says_so() {
     rig.network.gate.release();
     rig.settle(&mut stage);
     stands(&mut stage);
+    // The next page is new, and the others are still from before (FS-012).
+    rig.click(&mut stage, "Button", "Load more");
+    assert!(says(&mut stage, "130 documents, all loaded"));
+    assert!(says(
+        &mut stage,
+        "not refreshed: what is shown is from before"
+    ));
     rig.click(&mut stage, "Button", "Try again");
-    assert!(says(&mut stage, "100 documents loaded, more may exist"));
+    assert!(says(&mut stage, "130 documents, all loaded"));
     assert!(!says(&mut stage, "not refreshed"));
 }
 
@@ -364,6 +371,7 @@ fn the_question_before_a_large_read_says_what_it_is_about() {
     assert!(!said.contains("billed"), "{said}");
 }
 
+/// The positions, the number of items and whether more may exist; no count is taken yet (FS-010).
 #[test]
 fn a_navigator_of_ten_thousand_documents_builds_what_is_in_view() {
     covers!(UI: "UX-128");
@@ -389,6 +397,10 @@ fn a_navigator_of_ten_thousand_documents_builds_what_is_in_view() {
             rig.settle(&mut stage);
         }
         assert_eq!(held(&mut stage), format!("{first_new:05}"));
+        if first_new < 9_000 {
+            let tree = stage.node("Tree", "What the connection holds");
+            assert_eq!(tree.description, "More may exist than is loaded here.");
+        }
     }
     let built = |stage: &mut Stage<AppView>| {
         let tree = stage.tree();
@@ -397,6 +409,8 @@ fn a_navigator_of_ten_thousand_documents_builds_what_is_in_view() {
         assert!(tree.all("TreeItem").all(|it| it.set_size > Some(10_000)));
     };
     built(&mut stage);
+    let description = stage.node("Tree", "What the connection holds").description;
+    assert_eq!(description, "What is open is loaded in full.");
     // The item with the focus is there and in view wherever the keys lead.
     let in_view = |stage: &mut Stage<AppView>| {
         stage.settle();
@@ -433,7 +447,7 @@ fn a_navigator_of_ten_thousand_documents_builds_what_is_in_view() {
 
 #[test]
 fn the_details_of_six_thousand_fields_build_what_is_in_view() {
-    covers!(UI: "UX-128", "UX-121");
+    covers!(UI: "UX-121");
     let rig = stocked();
     let mut fields = Map::new();
     for number in 0..6_000 {
@@ -686,4 +700,180 @@ fn a_page_with_a_document_that_cannot_be_read_says_so_and_offers_to_try_again() 
         !shown.contains("Try again") && !says(&mut stage, why),
         "{shown}"
     );
+}
+
+#[test]
+fn trying_again_in_the_navigator_keeps_the_focus_at_what_it_loads() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mood = |mood: Mood| rig.network.firestore(|firestore| firestore.mood = mood);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "teams");
+    // Presses "Try again" and looks at the focus while it loads and after it.
+    let again = |stage: &mut Stage<AppView>| {
+        mood(Mood::Answers);
+        let again = stage.tree().starting("TreeItem", "Try again");
+        rig.network.gate.hold();
+        stage.click(&again);
+        rig.settle(stage);
+        assert_eq!(held(stage), "Loading");
+        rig.network.gate.release();
+        for _ in 0..3 {
+            rig.settle(stage);
+        }
+        held(stage)
+    };
+    mood(Mood::Refuses);
+    unfold(&rig, &mut stage, "orders");
+    assert_eq!(again(&mut stage), "0000");
+    let [_, top, _, bottom] = stage.tree().focused().unwrap().bounds.unwrap();
+    assert!(top >= 0.0 && bottom <= 800.0, "{top} to {bottom}");
+
+    // A next page.
+    to_load_more(&rig, &mut stage);
+    mood(Mood::Refuses);
+    rig.press(&mut stage, "enter");
+    assert_eq!(again(&mut stage), "0050");
+
+    // A refresh of a list that has no more: the focus goes no further than its last document.
+    // Left goes to the collection, and closes it.
+    rig.press(&mut stage, "left");
+    rig.press(&mut stage, "left");
+    assert_eq!(held(&mut stage), "orders");
+    unfold(&rig, &mut stage, "users");
+    mood(Mood::Refuses);
+    menu_of(&rig, &mut stage, "TreeItem", "users");
+    rig.click(&mut stage, "MenuItem", "Refresh");
+    let shown = items(&mut stage).join(" | ");
+    assert!(shown.contains("The list was not refreshed"), "{shown}");
+    let documents = ids_below(&mut stage, "users");
+    assert_eq!(again(&mut stage), *documents.last().unwrap());
+    assert!(!items(&mut stage).join(" | ").contains("not refreshed"));
+}
+
+/// The items right below the collection `name` in the navigator.
+fn ids_below(stage: &mut Stage<AppView>, name: &str) -> Vec<String> {
+    let tree = stage.tree();
+    let from = tree.all("TreeItem").skip_while(|it| it.name != name);
+    let mut from = from.peekable();
+    let level = from.peek().unwrap().level;
+    from.skip(1)
+        .take_while(|it| it.level > level)
+        .filter(|it| !it.name.contains(' '))
+        .map(|it| it.name.clone())
+        .collect()
+}
+
+/// A collection with a document of 600 fields of unequal height, whose details are open.
+fn long_details(rig: &Rig) -> Stage<AppView> {
+    let mut fields = Map::new();
+    for number in 0..600_usize {
+        let text = "line\n".repeat(number.wrapping_mul(7) % 9);
+        fields.insert(
+            format!("f{number:04}"),
+            json!({"stringValue": format!("{number} {text}")}),
+        );
+    }
+    let team = json!({"referenceValue":
+        format!("projects/{PROJECT}/databases/(default)/documents/teams/blue")});
+    fields.insert("f0300".to_owned(), team);
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "wide/one", Value::Object(fields));
+        for number in 0..60 {
+            firestore.put(DEFAULT, &format!("wide/z{number:02}"), json!({}));
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "wide");
+    for _ in 0..30 {
+        rig.settle(&mut stage);
+    }
+    rig.click(&mut stage, "Button", "Details");
+    select(rig, &mut stage, "one", Modifiers::none());
+    stage
+}
+
+/// The names of the fields in view in the details, with where each begins and ends.
+fn fields_in_view(stage: &mut Stage<AppView>) -> Vec<(String, f32, f32)> {
+    let tree = stage.tree();
+    let panel = tree.all("Complementary").next().unwrap().bounds.unwrap();
+    tree.all("Label")
+        .filter(|it| it.set_size == Some(600))
+        .map(|it| {
+            let [_, top, _, bottom] = it.bounds.unwrap();
+            (it.name.clone(), top, bottom)
+        })
+        .filter(|(_, _, bottom)| *bottom > panel[1] + 90.0 && *bottom <= panel[3] + 1.0)
+        .collect()
+}
+
+const IN_DETAILS: (f32, f32) = (1_100.0, 450.0);
+
+#[test]
+fn the_details_stay_where_they_are_while_they_show_the_same_document() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = long_details(&rig);
+    let to_the_link = |stage: &mut Stage<AppView>| {
+        let filter = stage.node("SearchInput", "Filter fields and values");
+        stage.click(&filter);
+        for _ in 0..8 {
+            rig.press(stage, "tab");
+            if held(stage).contains("teams/blue") {
+                return;
+            }
+        }
+        panic!("no button for the reference");
+    };
+    to_the_link(&mut stage);
+    // The page is on its way while the button has the focus.
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Load more");
+    to_the_link(&mut stage);
+    let before = fields_in_view(&mut stage);
+    assert!(before.iter().any(|(name, _, _)| name == "f0300"));
+    rig.network.gate.release();
+    for _ in 0..10 {
+        rig.settle(&mut stage);
+    }
+    assert!(says(&mut stage, "61 documents, all loaded"));
+    assert!(held(&mut stage).contains("teams/blue"));
+    assert_eq!(fields_in_view(&mut stage), before);
+
+    // Another order of the rows, in which this one is the last.
+    let id = stage.tree().starting("ColumnHeader", "ID");
+    for _ in 0..2 {
+        stage.click(&id);
+        rig.settle(&mut stage);
+    }
+    let rows = ids(&mut stage);
+    assert!(rows[0].starts_with('z'), "{rows:?}");
+    assert_eq!(fields_in_view(&mut stage), before);
+    // Another document is shown from its start.
+    select(&rig, &mut stage, &rows[0], Modifiers::none());
+    assert!(!says(&mut stage, "f0300"));
+    stage.click(&id);
+    rig.settle(&mut stage);
+    select(&rig, &mut stage, "one", Modifiers::none());
+    assert_eq!(fields_in_view(&mut stage)[0].0, "f0000");
+}
+
+#[test]
+fn one_jump_leads_to_the_end_of_the_details() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = long_details(&rig);
+    stage.scroll(IN_DETAILS, (0.0, -900_000.0));
+    for _ in 0..8 {
+        stage.settle();
+    }
+    let (last, _, _) = fields_in_view(&mut stage).pop().unwrap();
+    assert_eq!(last, "f0599");
+    // And the way back is free.
+    stage.scroll(IN_DETAILS, (0.0, 150.0));
+    for _ in 0..8 {
+        stage.settle();
+    }
+    let (last, _, _) = fields_in_view(&mut stage).pop().unwrap();
+    assert_ne!(last, "f0599");
 }

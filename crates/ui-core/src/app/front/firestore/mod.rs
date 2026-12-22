@@ -900,7 +900,8 @@ mod tests {
 
         fn why(&self, tab: TabId) -> Option<Why> {
             let collection = self.front.firestore.collection(tab).unwrap();
-            collection.halted().map(|halted| halted.why)
+            let halted = collection.halted().or(collection.not_refreshed());
+            halted.map(|halted| halted.why)
         }
 
         fn no(&mut self, tab: TabId) {
@@ -1315,7 +1316,7 @@ mod tests {
             assert_eq!((ids.len(), ids[0].as_str()), (100, "u0000"));
             let collection = rig.front.firestore.collection(tab).unwrap();
             assert!(collection.has_next() && !collection.is_loading());
-            let halted = collection.halted().unwrap();
+            let halted = collection.not_refreshed().unwrap();
             assert_eq!(halted.why, why);
             assert!(halted.report.message.contains("not refreshed"));
         };
@@ -1337,10 +1338,20 @@ mod tests {
         rig.no(tab);
         stands(&rig, Why::Declined);
 
-        // Asked again, it reads as far as it was.
+        // A page read since then does not make the others new.
         rig.set("safety.large_read_items", 1_000);
-        rig.read(Reading::Again(tab));
-        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (100, None));
+        rig.read(Reading::MoreInTab(tab));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(
+            (collection.rows().len(), collection.has_next()),
+            (120, false)
+        );
+        assert!(collection.halted().is_none());
+        assert_eq!(collection.not_refreshed().unwrap().why, Why::Declined);
+
+        // Asked again, it reads as far as it was.
+        rig.read(Reading::Refresh(tab));
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (121, None));
         assert_eq!(rig.ids(tab)[0], "a-first");
     }
 
@@ -1358,7 +1369,7 @@ mod tests {
             assert_eq!((listed.entries().len(), listed.more_exist()), (100, true));
             assert!(
                 listed
-                    .halted()
+                    .not_refreshed()
                     .unwrap()
                     .report
                     .message
@@ -1367,11 +1378,14 @@ mod tests {
         }
         rig.answer_all();
         rig.put("users/a-first", json!({}));
-        rig.read(Reading::ListAgain(users.clone(), None));
+        rig.read(Reading::More(users.clone(), None));
+        let listed = rig.front.firestore.listed(&users).unwrap();
+        assert!(listed.halted().is_none() && listed.not_refreshed().is_some());
+        rig.read(Reading::List(users.clone(), None));
         let listed = rig.front.firestore.listed(&users).unwrap();
         assert_eq!(
-            (listed.entries().len(), listed.halted().is_some()),
-            (100, false)
+            (listed.entries().len(), listed.not_refreshed().is_some()),
+            (121, false)
         );
         assert_eq!(listed.entries()[0].spot.id(), "a-first");
     }

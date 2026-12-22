@@ -330,6 +330,22 @@ impl Details {
         }
     }
 
+    /// Shows the same row again, whose fields may have changed. What is in view and what has the
+    /// focus stay.
+    pub fn renew(&mut self, fields: Vec<Field>, cx: &mut Context<Self>) {
+        let names = fields.iter().enumerate();
+        let now: HashMap<&SharedString, usize> = names.map(|(at, it)| (&it.name, at)).collect();
+        let place = |at: &usize| now.get(&self.fields.get(*at)?.name).copied();
+        let links = std::mem::take(&mut self.links).into_iter();
+        self.links = links
+            .filter_map(|(at, focus)| Some((place(&at)?, focus)))
+            .collect();
+        self.column.update(cx, |column, _| column.rename(place));
+        self.fields = fields;
+        self.sift(cx);
+        cx.notify();
+    }
+
     /// Shows another row. The filter stays.
     pub fn set(
         &mut self,
@@ -357,6 +373,7 @@ impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let c = theme.colors;
+        let at_end = inview::is_at_end(&self.scroll);
         let fields = self.drawn(&theme, window, cx);
         let none = self.fits.is_empty();
         div()
@@ -416,6 +433,7 @@ impl Render for Details {
                             .flex_col()
                             .child(inview::start(&self.column, &self.scroll))
                             .children(fields)
+                            .when(at_end, |el| el.child(inview::stay_at_end(&self.scroll)))
                             .when(none, |el| {
                                 el.child(
                                     div()

@@ -80,11 +80,22 @@ impl AppView {
             });
             return parts;
         }
-        if let Some(halted) = collection.halted() {
-            // What was read before stays under it.
-            let again = Reading::Again(tab);
+        // What was read before stays under them.
+        let notes = [
+            (
+                "not-refreshed",
+                collection.not_refreshed(),
+                Reading::Refresh(tab),
+            ),
+            ("halted", collection.halted(), Reading::Again(tab)),
+        ];
+        for (id, halted, again) in notes {
+            let Some(halted) = halted else {
+                continue;
+            };
             parts.push(
                 div()
+                    .id(id)
                     .flex_none()
                     .p(theme.space.s)
                     .child(self.halted(halted, collection.spot(), again, theme, cx))

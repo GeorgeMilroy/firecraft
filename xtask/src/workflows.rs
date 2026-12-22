@@ -1232,7 +1232,8 @@ pub const WITH: &[Values] = &[
                 "target/nextest/ci/junit.xml\ntarget/nextest/e2e/junit.xml\n\
                  target/nextest/web/junit.xml\ntarget/nextest/desktop/junit.xml\n\
                  target/nextest/keychain/junit.xml\ntarget/trace/\n\
-                 crates/ui/tests/snapshots/**/*.new.png\ncrates/ui/tests/snapshots/**/*.diff.png\n",
+                 crates/ui/tests/snapshots/**/*.new.png\ncrates/ui/tests/snapshots/**/*.diff.png\n\
+                 crates/gui/tests/snapshots/**/*.new.png\ncrates/gui/tests/snapshots/**/*.diff.png\n",
             ),
             ("if-no-files-found", "warn"),
             ("retention-days", "30"),

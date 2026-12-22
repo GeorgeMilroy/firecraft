@@ -49,6 +49,6 @@ pub use family::{
 };
 pub use layout::Pointer;
 pub use store::{
-    Change, Complete, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey, Refusal,
-    Stopped, Store, StoredSize, UnreadableRecord, Witness,
+    Change, Complete, Deletion, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey,
+    Refusal, Stopped, Store, StoredSize, UnreadableRecord, Witness,
 };

@@ -13,7 +13,7 @@ use crate::dispatch::{self, Options};
 use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
 use crate::local::{Changes, Local, StorePorts, StoreState};
 use crate::meter::Tab;
-use crate::registry::{Entry, Registry};
+use crate::registry::Registry;
 use crate::safety::{Caller, ConnectionMarks};
 use crate::spec::CommandMeta;
 
@@ -160,6 +160,23 @@ impl Engine {
         self.inner.local.net().meter.take()
     }
 
+    /// Tells the engine how the system shows times (ARC-072): the usage history counts its days
+    /// in the system's time zone when `appearance.time_zone` says so. Without it those days are
+    /// UTC's, as a time is shown where the system reports no time zone.
+    pub fn set_time_format(&self, port: Arc<dyn firecraft_ports::LocalTimeFormat>) {
+        self.inner.local.background.set_time_format(port);
+    }
+
+    /// What the program does as it ends (PRD-051): lets the writes of known names on their way
+    /// end, and writes the usage history's counts taken since its last write. The desktop app
+    /// calls it when it closes, the CLI when its run ends. A program that does not hold the
+    /// store writes nothing.
+    #[must_use]
+    pub fn finish(&self) -> BoxFuture<'static, ()> {
+        let background = self.inner.local.background.clone();
+        Box::pin(async move { background.settle().await })
+    }
+
     /// What runs retention (LOC-032), for its own methods of the engine.
     pub(crate) fn runner(&self) -> &crate::local::retention::Runner {
         &self.inner.local.runner
@@ -198,7 +215,7 @@ impl Engine {
         tab: Option<Tab>,
         id: &str,
         params: &Value,
-        options: Options,
+        given: Vec<String>,
     ) -> Invocation<Value> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let Some(entry) = self.inner.registry.get(id) else {
@@ -207,7 +224,7 @@ impl Engine {
         };
         let meta = *entry.meta();
         let context = self.context(&channel, caller).in_tab(tab);
-        match entry.start_json(params, context, options, &self.inner.local.net().marks) {
+        match entry.start_json(params, context, given, &self.inner.local.net().marks) {
             Ok(work) => self.spawn(&channel, work, &meta),
             Err(error) => self.refuse(&channel, Some(&meta), error),
         }
@@ -219,16 +236,10 @@ impl Engine {
         caller: Caller,
         tab: Option<Tab>,
         params: C::Params,
-        options: Options,
+        given: Vec<String>,
     ) -> Invocation<C::Output> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
-        let command = self
-            .inner
-            .registry
-            .get(C::META.id.as_str())
-            .and_then(|entry| entry.as_any().downcast_ref::<Entry<C>>())
-            .map(|entry| Arc::clone(&entry.command));
-        let Some(command) = command else {
+        let Some(command) = self.inner.registry.typed::<C>() else {
             self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
             return Invocation::new(channel);
         };
@@ -237,7 +248,7 @@ impl Engine {
             command,
             params,
             context,
-            options,
+            given,
             &self.inner.local.net().marks,
         ) {
             Ok(work) => self.spawn(&channel, work, &C::META),
@@ -378,8 +389,21 @@ impl Invoker {
     /// Invokes the command `id` as [`Invoker::invoke`] does, with the confirmation of `options`.
     #[must_use]
     pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
+        self.invoke_confirming(id, params, options.confirm.into_iter().collect())
+    }
+
+    /// Invokes the command `id` as [`Invoker::invoke`] does, with every confirmation of
+    /// `given`, in any order: an invocation that changes several settings can need more than one
+    /// (SEC-131).
+    #[must_use]
+    pub fn invoke_confirming(
+        &self,
+        id: &str,
+        params: &Value,
+        given: Vec<String>,
+    ) -> Invocation<Value> {
         self.engine
-            .invoke_as(self.caller, self.tab.clone(), id, params, options)
+            .invoke_as(self.caller, self.tab.clone(), id, params, given)
     }
 
     /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
@@ -397,7 +421,18 @@ impl Invoker {
         params: C::Params,
         options: Options,
     ) -> Invocation<C::Output> {
+        self.call_confirming::<C>(params, options.confirm.into_iter().collect())
+    }
+
+    /// Invokes the command `C` as [`Invoker::call`] does, with every confirmation of `given`, as
+    /// [`Invoker::invoke_confirming`] takes them.
+    #[must_use]
+    pub fn call_confirming<C: Command>(
+        &self,
+        params: C::Params,
+        given: Vec<String>,
+    ) -> Invocation<C::Output> {
         self.engine
-            .call_as::<C>(self.caller, self.tab.clone(), params, options)
+            .call_as::<C>(self.caller, self.tab.clone(), params, given)
     }
 }

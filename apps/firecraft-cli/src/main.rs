@@ -67,11 +67,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use firecraft_engine::{
-    About, BuildInfo, Caller, Engine, Event, Invoker, Options, Ports, Registry, commands,
+    About, BuildInfo, Caller, Engine, Event, Invoker, Ports, Registry, commands,
 };
 use firecraft_i18n::{tr, translate};
 use firecraft_model::{Category, Error, StaticText, error_code, package_version, text};
-use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
+use firecraft_platform_native::{
+    PLATFORM, SystemClock, SystemTimeFormat, TokioSpawner, capabilities,
+};
 use firecraft_ports::{Clock, CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
 use serde_json::{Value, json};
 
@@ -205,14 +207,16 @@ async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::W
             confirm,
             answer,
         } => {
-            let options = Options { confirm };
             let invoker = engine.by(Caller::Cli);
-            match answer {
-                None => run_command(&invoker, &id, &params, options, watcher).await,
+            let code = match answer {
+                None => run_command(&invoker, &id, &params, confirm, watcher).await,
                 Some(answer) => {
-                    run_and_answer(&invoker, &id, &params, options, &answer, watcher).await
+                    run_and_answer(&invoker, &id, &params, confirm, &answer, watcher).await
                 }
-            }
+            };
+            // What the run counted and saw is written before it ends (PRD-051, UX-026).
+            engine.finish().await;
+            code
         }
         Request::Version => version(&engine.by(Caller::Cli)).await,
     }
@@ -234,11 +238,14 @@ pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
     // The store is opened by the engine only for a command that needs it (LOC-017); no request
     // is sent until a command asks for one.
     let store = Some(store::ports(logger.clone()));
-    Ok(match store::network(&logger) {
+    let engine = match store::network(&logger) {
         Ok(network) => Engine::with_network(registry, ports, store, Some(network), None),
         // Logged by `network`; the connections say why they are unavailable.
         Err(_) => Engine::with_network_failure(registry, ports, store, None),
-    })
+    };
+    // The days of the usage history follow the system's time zone (ARC-072).
+    engine.set_time_format(Arc::new(SystemTimeFormat));
+    Ok(engine)
 }
 
 /// The clock of the engine's commands: the system's.
@@ -320,10 +327,10 @@ async fn run_command(
     engine: &Invoker,
     id: &str,
     source: &args::ParamsSource,
-    options: Options,
+    confirm: Vec<String>,
     watcher: &interrupt::Watcher,
 ) -> u8 {
-    match outcome(engine, id, source, options, watcher).await {
+    match outcome(engine, id, source, confirm, watcher).await {
         Ok(result) if STREAMED.contains(&id) => {
             output::out(&compact(&result));
             0
@@ -378,7 +385,7 @@ async fn run_and_answer(
     engine: &Invoker,
     id: &str,
     source: &args::ParamsSource,
-    options: Options,
+    confirm: Vec<String>,
     answer: &str,
     watcher: &interrupt::Watcher,
 ) -> u8 {
@@ -386,7 +393,7 @@ async fn run_and_answer(
         output::err_error(&Error::new(Category::InvalidInput, NO_DECISION_TO_ANSWER));
         return exit::USAGE;
     }
-    let result = match outcome(engine, id, source, options, watcher).await {
+    let result = match outcome(engine, id, source, confirm, watcher).await {
         Ok(result) => result,
         Err(code) => return code,
     };
@@ -405,8 +412,7 @@ async fn run_and_answer(
         return exit::USAGE;
     }
     let params = json!({ "decision": decision.id, "answer": answer });
-    let mut invocation =
-        engine.invoke_with("connections.answer_sign_in", &params, Options::default());
+    let mut invocation = engine.invoke("connections.answer_sign_in", &params);
     watcher.watch(invocation.canceller());
     match invocation.outcome().await {
         Ok(answered) => {
@@ -459,7 +465,7 @@ async fn outcome(
     engine: &Invoker,
     id: &str,
     source: &args::ParamsSource,
-    options: Options,
+    confirm: Vec<String>,
     watcher: &interrupt::Watcher,
 ) -> Result<Value, u8> {
     let mut params = match params::read(source) {
@@ -475,7 +481,7 @@ async fn outcome(
         output::err_error(&error);
         return Err(exit::USAGE);
     }
-    let mut invocation = engine.invoke_with(id, &params, options);
+    let mut invocation = engine.invoke_confirming(id, &params, confirm);
     // The command took its own copy of its parameters when it started: a key or a token in them
     // is overwritten now, not when the command ends (CON-012, SEC-005).
     params::erase_strings(&mut params);

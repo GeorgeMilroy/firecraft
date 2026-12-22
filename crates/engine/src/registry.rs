@@ -10,7 +10,7 @@ use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::Value;
 
 use crate::command::{Command, Context};
-use crate::dispatch::{self, Options};
+use crate::dispatch;
 use crate::params;
 use crate::safety::Marks;
 use crate::spec::{CommandMeta, CommandSpec};
@@ -29,7 +29,7 @@ pub(crate) trait Registered: MaybeSend + MaybeSync {
         &self,
         params: &Value,
         context: Context,
-        options: Options,
+        given: Vec<String>,
         marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error>;
 
@@ -55,11 +55,11 @@ impl<C: Command> Registered for Entry<C> {
         &self,
         params: &Value,
         context: Context,
-        options: Options,
+        given: Vec<String>,
         marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error> {
         let params: C::Params = params::from_value(params)?;
-        let work = dispatch::admit(Arc::clone(&self.command), params, context, options, marks)?;
+        let work = dispatch::admit(Arc::clone(&self.command), params, context, given, marks)?;
         Ok(Box::pin(async move {
             let output = work.await?;
             serde_json::to_value(output).map_err(|_| {
@@ -80,6 +80,8 @@ impl<C: Command> Registered for Entry<C> {
 #[derive(Default)]
 pub struct Registry {
     commands: BTreeMap<&'static str, Arc<dyn Registered>>,
+    /// The short forms of registered commands, for typed calls only.
+    short_forms: BTreeMap<&'static str, Arc<dyn Registered>>,
 }
 
 impl Registry {
@@ -115,6 +117,33 @@ impl Registry {
         Ok(())
     }
 
+    /// Adds `command` as the short form of the command registered with the same ID: a Rust caller
+    /// may name it in a typed call where it needs none of the other's further parameters. It is
+    /// not listed, has no description of its own, and JSON parameters never reach it.
+    ///
+    /// # Errors
+    ///
+    /// `Internal`: `registry.malformed_id`, or `registry.no_full_form` when no command with its
+    /// ID is registered.
+    pub fn register_short_form<C: Command>(&mut self, command: C) -> Result<(), Error> {
+        let meta = C::META;
+        let id = CommandId::new(meta.id.as_str())
+            .map_err(|_| Error::new(Category::Internal, error_code!("registry.malformed_id")))?;
+        if !self.commands.contains_key(meta.id.as_str()) {
+            return Err(Error::new(
+                Category::Internal,
+                error_code!("registry.no_full_form"),
+            ));
+        }
+        let spec = CommandSpec::new(id, meta, schema::<C::Params>(), schema::<C::Output>());
+        let entry = Entry {
+            command: Arc::new(command),
+            spec,
+        };
+        self.short_forms.insert(meta.id.as_str(), Arc::new(entry));
+        Ok(())
+    }
+
     /// Every command's description, ordered by ID.
     pub fn specs(&self) -> impl Iterator<Item = &CommandSpec> {
         self.commands.values().map(|entry| entry.spec())
@@ -136,6 +165,15 @@ impl Registry {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+
+    /// The command `C`, registered as it is or as a short form.
+    pub(crate) fn typed<C: Command>(&self) -> Option<Arc<C>> {
+        [&self.commands, &self.short_forms]
+            .into_iter()
+            .filter_map(|forms| forms.get(C::META.id.as_str()))
+            .find_map(|entry| entry.as_any().downcast_ref::<Entry<C>>())
+            .map(|entry| Arc::clone(&entry.command))
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&Arc<dyn Registered>> {

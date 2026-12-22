@@ -493,6 +493,15 @@ All notable changes to FireCraft are recorded here. The format follows
   load more items than this stops before the page that would pass it until it is confirmed, with
   `--confirm <the threshold>` from the command line. Raising it is confirmed on its own when a
   settings file is imported.
+- FireCraft remembers for itself: the database and collection names its listings saw, for
+  completion without a request; a history of the reads, writes and deletes it caused, by day,
+  connection and database, with the emulators' apart, written at most once a minute and as a run
+  of the CLI ends; and, for the interface, the open tabs and panes, saved views and the layout of
+  each kind of collection. A saved view gives its filter's values only on the connection and
+  database it was saved on. Each has its command (`known_names.list`, `usage.history.*`,
+  `workspace_session.*`, `data_views.*`).
+- `utilities.ids.generate` makes a UUID, a short ID, a Firestore-style document ID or a random
+  integer on the device.
 
 ### Changed
 
@@ -758,3 +767,12 @@ All notable changes to FireCraft are recorded here. The format follows
   contacted. A drive letter mapped to a share cannot be told apart and is still looked at.
 - The web app uses a key it finds in its browser storage only when script cannot read it: a key
   stored as extractable is refused as a damaged one, never used and never replaced.
+- A change that weakens a protection is confirmed before it is saved: a retention period changed,
+  a limit lowered or the capture of undo snapshots turned off, with the setting's key; a
+  connection's environment tag or read-only state changed, with the connection's name. The CLI
+  takes `--confirm` more than once, for a reset that changes several.
+- Removing a connection also deletes its query history, known names, usage history, open tabs,
+  undo snapshots and the filter values of views saved on it, and its activity entries when asked
+  (`deleteActivity`). The confirmation says how many changes can then no longer be undone.
+- Deleting saved data that cannot be read, or an OAuth client, also deletes the copy kept while
+  saved data is updated.

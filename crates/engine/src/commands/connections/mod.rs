@@ -28,8 +28,9 @@ pub use emulators::{
     CheckEmulatorAddresses, CheckEmulatorOutput, DiscoverEmulators, DiscoverOutput, DiscoverParams,
 };
 pub use remove::{
-    CredentialUsers, CredentialUsersOutput, Remove, RemoveCredential, RemoveCredentialOutput,
-    RemoveCredentialParams, RemoveOutput, RemoveParams, RemovedKind,
+    CredentialUsers, CredentialUsersOutput, Remove, RemoveConnection, RemoveConnectionParams,
+    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams, RemoveOutput, RemoveParams,
+    RemovedKind,
 };
 pub use resources::{
     AddResource, AddResourceParams, RemoveResource, RemoveResourceParams, ResourceOutput,

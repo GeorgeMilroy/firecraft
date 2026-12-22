@@ -130,11 +130,12 @@ impl Store {
 /// take the copy kept before a migration with them, or a deletion of records alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deleting {
-    /// A deletion no row of LOC-073 names (a record replaced or removed by its own command, an
-    /// unreadable record deleted at the user's request, LOC-015): the copy stays.
+    /// A deletion no row of LOC-073 names (a record replaced or removed by its own command): the
+    /// copy stays.
     Records,
     /// A deletion LOC-073 names: removing a credential (SEC-007, CON-054, CON-106), clearing a
     /// family (LOC-042), retention (LOC-032, LOC-033), deleting undo snapshots (JOB-136),
-    /// removing what was saved for a connection (CON-136).
+    /// removing what was saved for a connection (CON-136), deleting a record set aside as
+    /// unreadable (LOC-015) and removing a Google OAuth client (CON-133).
     SavedData,
 }

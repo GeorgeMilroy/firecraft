@@ -39,12 +39,12 @@ impl Options {
 }
 
 /// Admits an invocation of `command` with `params`, or refuses it, and returns the work that
-/// confirms and then runs the body.
+/// confirms with the texts `given` and then runs the body.
 pub(crate) fn admit<C: Command>(
     command: Arc<C>,
     params: C::Params,
     context: Context,
-    options: Options,
+    given: Vec<String>,
     marks: &Marks,
 ) -> Result<BoxFuture<'static, Result<C::Output, Error>>, Error> {
     let check = Check {
@@ -73,7 +73,7 @@ pub(crate) fn admit<C: Command>(
         if gate_after_reading {
             gate_with_saved_connections::<C>(&params, &context).await?;
         }
-        confirmed(&*command, &params, &context, options.confirm.as_deref()).await?;
+        confirmed(&*command, &params, &context, &given).await?;
         command.run(params, context).await
     }))
 }
@@ -101,15 +101,22 @@ async fn gate_with_saved_connections<C: Command>(
     safety::gate(&check, &local.net().marks)
 }
 
-/// Refuses the invocation unless the confirmation its command asks for was given exactly: always
-/// for a command that requires one, and for another command when its parameters call for one.
+/// Refuses the invocation unless every confirmation its command asks for was given exactly:
+/// always for a command that requires one, and for another command when its parameters call for
+/// one or more (SEC-131).
+///
+/// The refusal lists those still missing in the command's order: the fact `confirm` is the text
+/// to give when it is fixed in the source, and `confirm_with` names its kind when it was met at
+/// run time. One missing confirmation has the one of the two that applies; several have both,
+/// once each per confirmation and in the same order, the one that does not apply empty (SEC-059).
 async fn confirmed<C: Command>(
     command: &C,
     params: &C::Params,
     context: &Context,
-    given: Option<&str>,
+    given: &[String],
 ) -> Result<(), Error> {
-    let Some(wanted) = command.confirmation(params, context).await? else {
+    let wanted = command.confirmations(params, context).await?;
+    if wanted.is_empty() {
         if C::META.confirm == Confirm::Required {
             return Err(Error::new(
                 Category::Internal,
@@ -117,20 +124,31 @@ async fn confirmed<C: Command>(
             ));
         }
         return Ok(());
-    };
-    if given.is_some_and(|given| wanted.text.is(given)) {
+    }
+    let missing: Vec<_> = wanted
+        .into_iter()
+        .filter(|wanted| !given.iter().any(|given| wanted.text.is(given)))
+        .collect();
+    if missing.is_empty() {
         return Ok(());
     }
-    let refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED);
-    let mut refusal = match &wanted.text {
-        ConfirmText::Fixed(text) => refusal.with_fact(text!("confirm"), *text),
-        ConfirmText::ConnectionName(_) => {
-            refusal.with_fact(text!("confirm_with"), text!("connection_name"))
+    let several = missing.len() > 1;
+    let mut refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED);
+    for wanted in &missing {
+        let (confirm, confirm_with) = match &wanted.text {
+            ConfirmText::Fixed(text) => (Some(*text), None),
+            ConfirmText::ConnectionName(_) => (None, Some(text!("connection_name"))),
+            ConfirmText::Typed { kind, .. } => (None, Some(*kind)),
+        };
+        if several || confirm.is_some() {
+            refusal = refusal.with_fact(text!("confirm"), confirm.unwrap_or(text!("")));
         }
-        ConfirmText::Typed { kind, .. } => refusal.with_fact(text!("confirm_with"), *kind),
+        if several || confirm_with.is_some() {
+            refusal = refusal.with_fact(text!("confirm_with"), confirm_with.unwrap_or(text!("")));
+        }
     }
-    .with_fact(text!("given"), given.is_some());
-    for (name, value) in wanted.facts {
+    refusal = refusal.with_fact(text!("given"), !given.is_empty());
+    for (name, value) in missing.into_iter().flat_map(|wanted| wanted.facts) {
         refusal = refusal.with_fact(name, value);
     }
     Err(refusal)

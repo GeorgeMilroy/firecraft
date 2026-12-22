@@ -585,6 +585,10 @@ impl Command for Clear {
             ) {
                 context.local().forget_connections(&mut slot);
             }
+            // Those kept for the session only, below the root of the origin, go too (SEC-079).
+            if params.family == DataFamily::SavedViews {
+                context.local().views.clear();
+            }
             drop(slot);
             context
                 .local()

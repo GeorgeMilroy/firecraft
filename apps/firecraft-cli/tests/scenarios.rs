@@ -400,9 +400,10 @@ fn revoked_key() {
     let machine = routed_machine("scenario-revoked-key", &google);
     let added = add_key(&machine, &key, "Demo staging", "staging");
     let id = added["connection"]["id"].as_str().unwrap().to_owned();
-    machine.ok(
+    machine.confirmed(
         "connections.update",
         &json!({ "connection": id, "read_only": true }),
+        "Demo staging",
     );
     let before = machine.connections()[0].clone();
 

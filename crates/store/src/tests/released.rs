@@ -655,15 +655,17 @@ fn the_credentials_wait_for_an_unreadable_connection_with_their_next_record_kept
     assert!(store.next("credentials").is_some());
     drop(store);
     let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
-    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original.clone()));
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
     assert!(run(migrations::migrate(&mut store)).is_err());
     let unreadable = run(store.unreadable::<Connections>()).unwrap();
     assert_eq!(unreadable.len(), 1);
     run(store.delete_unreadable::<Connections>(&unreadable[0])).unwrap();
+    // Deleting a record set aside as unreadable is a deletion of saved data: the copy goes with
+    // it (LOC-073).
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
     run(migrations::migrate(&mut store)).unwrap();
     assert_eq!(store.stopped("credentials"), None);
     assert_eq!(connections(&store).len(), 5);
-    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
 }
 
 /// A connection that cannot be read stops the connections' migration, and the credentials wait:

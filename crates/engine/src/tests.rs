@@ -324,6 +324,11 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "data.clear",
             "data.erase_all",
             "data.summary",
+            "data_views.delete",
+            "data_views.layouts.get",
+            "data_views.layouts.save",
+            "data_views.list",
+            "data_views.save",
             "firestore.collections.list",
             "firestore.databases.list",
             "firestore.documents.aggregate",
@@ -331,6 +336,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "firestore.documents.list",
             "firestore.documents.query",
             "firestore.queries.run_many",
+            "known_names.list",
             "projects.list",
             "settings.export",
             "settings.get",
@@ -342,8 +348,13 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "test.things.fail",
             "test.things.slow",
             "testkit.probes.write",
+            "usage.history.clear",
+            "usage.history.get",
             "usage.session.get",
-            "usage.session.reset"
+            "usage.session.reset",
+            "utilities.ids.generate",
+            "workspace_session.get",
+            "workspace_session.save"
         ]
     );
     let spec = h.engine.registry().spec("test.numbers.count").unwrap();
@@ -367,7 +378,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 57);
+    assert_eq!(h.engine.registry().len(), 68);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -1989,7 +2000,9 @@ fn no_command_reaches_an_emulators_wiping_operations() {
             assert!(!meta.external, "{id}");
             // `usage.session.reset` clears the session's meter, which lives in memory only.
             assert!(
-                id.starts_with("data.") || id.starts_with("settings.") || id.starts_with("usage."),
+                ["data.", "data_views.", "settings.", "usage."]
+                    .iter()
+                    .any(|local| id.starts_with(local)),
                 "{id} names a wiping operation outside the local store"
             );
         }

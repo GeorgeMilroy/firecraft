@@ -822,15 +822,17 @@ fn the_gate_refuses_writes_to_read_only_and_unknown_connections() {
         crate::safety::UNKNOWN_CONNECTION.as_str()
     );
     // Changing the setting changes the mark at once.
-    rig.run(
+    rig.confirmed(
         "connections.update",
         &json!({ "connection": read_only, "read_only": false }),
+        "demo-project",
     )
     .unwrap();
     assert_eq!(rig.write_probe(&read_only).unwrap(), json!({"runs": 2}));
-    rig.run(
+    rig.confirmed(
         "connections.update",
         &json!({ "connection": writable, "read_only": true }),
+        "demo-other",
     )
     .unwrap();
     assert_eq!(
@@ -1305,7 +1307,7 @@ fn update_changes_the_settings_given_and_refuses_values_out_of_range() {
     let id = id_of(&rig.add_key(&json!({})));
     let _ = rig.engine.take_changes();
     let updated = rig
-        .run(
+        .confirmed(
             "connections.update",
             &json!({
                 "connection": id,
@@ -1316,6 +1318,7 @@ fn update_changes_the_settings_given_and_refuses_values_out_of_range() {
                 "quota_project": {"kind": "project", "project_id": "demo-other"},
                 "request_concurrency": 4,
             }),
+            "demo-project",
         )
         .unwrap();
     assert_eq!(updated["connection"]["name"], "Renamed");
@@ -2325,3 +2328,7 @@ mod followups;
 mod transfers;
 
 mod resources;
+
+mod local_data;
+mod removal;
+mod saved_work;

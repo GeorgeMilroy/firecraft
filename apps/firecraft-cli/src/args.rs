@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! firecraft-cli commands list [--json]
-//! firecraft-cli run <command id> [--params <json> | --params-file <path or ->] [--confirm <text>]
+//! firecraft-cli run <command id> [--params <json> | --params-file <path or ->] [--confirm <text>]...
 //!                   [--answer <keep|decline|replace|keep_held>]
 //! firecraft-cli --version
 //! ```
@@ -36,10 +36,10 @@ pub enum Request {
         id: String,
         /// Where its parameters come from.
         params: ParamsSource,
-        /// The confirmation a command asks for (SEC-124), such as the connection's name, the
-        /// record family's name for `data.clear` or the word `erase` for `data.erase_all`; the
-        /// help of `--confirm` names the text of each command.
-        confirm: Option<String>,
+        /// The confirmations a command asks for (SEC-124, SEC-131), one `--confirm` each, such as
+        /// the connection's name, the record family's name for `data.clear` or the word `erase`
+        /// for `data.erase_all`; the help of `--confirm` names the text of each command.
+        confirm: Vec<String>,
         /// The answer to the decision a Google sign-in leaves, given in the same run (CON-132):
         /// one of [`ANSWERS`].
         answer: Option<String>,
@@ -112,7 +112,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, NotARe
             } else {
                 ParamsSource::Empty
             };
-            let confirm = run.get_one::<String>("confirm").cloned();
+            let confirm = run
+                .get_many::<String>("confirm")
+                .map(|given| given.cloned().collect())
+                .unwrap_or_default();
             let answer = run.get_one::<String>("answer").cloned();
             Ok(Request::Run {
                 id,
@@ -269,7 +272,7 @@ fn command() -> Command {
             Command::new("run")
                 .override_usage(tr!(
                     "firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>] \
-                     [--confirm <TEXT>] [--answer <ANSWER>]"
+                     [--confirm <TEXT>]... [--answer <ANSWER>]"
                 ))
                 .about(tr!("Run a command and print its result as JSON"))
                 .help_template(tr!(
@@ -305,6 +308,7 @@ fn command() -> Command {
                     Arg::new("confirm")
                         .long("confirm")
                         .value_name(tr!("TEXT"))
+                        .action(ArgAction::Append)
                         .help(tr!(
                             "Confirms a command that asks for it, with the text it expects: the \
                              connection's name for connections.remove, for \
@@ -315,7 +319,12 @@ fn command() -> Command {
                              address; the record family's name for data.clear; the word erase \
                              for data.erase_all; the location's full path for \
                              connections.confirm_gcloud_location; the client's name for \
-                             connections.google_client.remove. A refusal says which text it \
+                             connections.google_client.remove; usage_history for \
+                             usage.history.clear; the view's name for data_views.delete; the \
+                             connection's name for connections.update when it changes the \
+                             environment tag or read-only; the setting's key for settings.set \
+                             and settings.reset, for each change that weakens a protection. \
+                             Give it once for each text. A refusal says which text it \
                              expects"
                         )),
                 )
@@ -371,7 +380,7 @@ mod tests {
             Request::Run {
                 id: String::from("app.info"),
                 params: ParamsSource::Empty,
-                confirm: None,
+                confirm: Vec::new(),
                 answer: None
             }
         );
@@ -380,7 +389,7 @@ mod tests {
             Request::Run {
                 id: String::from("app.info"),
                 params: ParamsSource::Text(String::from("{}")),
-                confirm: None,
+                confirm: Vec::new(),
                 answer: None
             }
         );
@@ -389,7 +398,7 @@ mod tests {
             Request::Run {
                 id: String::from("x.y"),
                 params: ParamsSource::File(PathBuf::from("p.json")),
-                confirm: None,
+                confirm: Vec::new(),
                 answer: None
             }
         );
@@ -398,7 +407,7 @@ mod tests {
             Request::Run {
                 id: String::from("x.y"),
                 params: ParamsSource::Stdin,
-                confirm: None,
+                confirm: Vec::new(),
                 answer: None
             }
         );
@@ -407,7 +416,7 @@ mod tests {
             Request::Run {
                 id: String::from("data.erase_all"),
                 params: ParamsSource::Empty,
-                confirm: Some(String::from("erase")),
+                confirm: vec![String::from("erase")],
                 answer: None
             }
         );
@@ -417,7 +426,7 @@ mod tests {
                 Request::Run {
                     id: String::from("connections.add_google"),
                     params: ParamsSource::Empty,
-                    confirm: None,
+                    confirm: Vec::new(),
                     answer: Some(answer.to_owned())
                 }
             );

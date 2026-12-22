@@ -40,10 +40,12 @@ mod clearing;
 mod conditional;
 mod format;
 mod linked;
+mod several;
 mod stale_copy;
 pub use conditional::Witness;
 pub(crate) use format::Deleting;
 pub use linked::StoredSize;
+pub use several::Deletion;
 
 /// How many entries one scan asks for.
 const PAGE: usize = 256;
@@ -1903,11 +1905,15 @@ impl Store {
         self.known.iter().any(|spec| spec.id() == id)
     }
 
-    /// Deletes a record that cannot be read, at the user's request (LOC-015).
+    /// Deletes a record that cannot be read, at the user's request (LOC-015). A deletion of
+    /// saved data that LOC-073 names: the copy kept before a migration is deleted first, and
+    /// when it cannot be, nothing is deleted.
     ///
     /// # Errors
     ///
-    /// [`errors::RECORD_READABLE`] when the record can be read after all; or as [`Store::get`].
+    /// [`errors::RECORD_READABLE`] when the record can be read after all;
+    /// [`errors::PREMIGRATION_NOT_REMOVED`] when the copy cannot be deleted; or as
+    /// [`Store::get`].
     pub async fn delete_unreadable<F: Family>(
         &mut self,
         record: &UnreadableRecord,
@@ -1933,9 +1939,8 @@ impl Store {
         {
             return Err(errors::error(Category::InvalidInput, RECORD_READABLE));
         }
-        // Not one of the deletions of LOC-073: the copy kept before a migration stays.
         let batch = WriteBatch::new().delete(RECORDS, record.key.clone().into_bytes());
-        self.commit_deletion(batch, OwnChanges::default(), Deleting::Records)
+        self.commit_deletion(batch, OwnChanges::default(), Deleting::SavedData)
             .await
     }
 

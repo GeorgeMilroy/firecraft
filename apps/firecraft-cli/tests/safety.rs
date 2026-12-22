@@ -66,9 +66,10 @@ fn a_read_only_connection_refuses_every_write_and_destructive_command() {
     let google = Google::start();
     let machine = routed_machine("cli-read-only", &google);
     let id = add_pasted(&machine, "Demo production", "production");
-    machine.ok(
+    machine.confirmed(
         "connections.update",
         &json!({ "connection": id, "read_only": true }),
+        "Demo production",
     );
     assert_eq!(machine.connections()[0]["read_only"], true);
 

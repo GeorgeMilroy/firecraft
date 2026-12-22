@@ -151,14 +151,34 @@ pub fn collection_path(text: &str) -> Result<CollectionPath, Error> {
 /// with `database` `None`; the collection paths of `firestore.collections.list` in `database`), to
 /// the record family `known_names` (UX-026, FS-001, FS-005), from which Go to path completes.
 ///
-/// That family is added by another package; until it is, this writes nothing. It is called where
-/// the names are read, with the names, so that only its body changes then.
+/// Each name is written with the time it was seen (a database's own name as the path of zero
+/// segments), in one batch per listing, on a task that no request waits for; a write that fails
+/// is logged without the names and fails nothing (UX-026).
 pub(crate) fn remember_known_names(
-    _context: &Context,
-    _connection: &RecordId,
-    _database: Option<&str>,
-    _names: &[String],
+    context: &Context,
+    connection: &RecordId,
+    database: Option<&str>,
+    names: &[String],
 ) {
+    let last_seen = context.ports().clock.now_utc().millis_since_epoch();
+    let seen = names
+        .iter()
+        .map(|name| match database {
+            None => firecraft_store::queries::KnownName {
+                connection_id: connection.clone(),
+                database_id: name.clone(),
+                path: String::new(),
+                last_seen,
+            },
+            Some(database) => firecraft_store::queries::KnownName {
+                connection_id: connection.clone(),
+                database_id: database.to_owned(),
+                path: name.clone(),
+                last_seen,
+            },
+        })
+        .collect();
+    context.local().background.remember_names(seen);
 }
 
 /// Records a run of `query` on `database` of `connection` at `at`, with the parameter values and

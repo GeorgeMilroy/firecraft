@@ -1320,12 +1320,14 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             .engine
             .by(caller)
             .invoke("testkit.probes.write", &json!({"connection": "demo"}));
-        // Less the daily retention pass, which waits on its task once the store is open
-        // (LOC-032).
-        let spawned = rig
-            .spawner
-            .pending()
-            .saturating_sub(usize::from(rig.engine.store_state().is_open()));
+        // Less the daily retention pass and the usage history's writer, which wait on their
+        // tasks once the store is open (LOC-032, PRD-051).
+        let waiting = if rig.engine.store_state().is_open() {
+            2
+        } else {
+            0
+        };
+        let spawned = rig.spawner.pending().saturating_sub(waiting);
         rig.spawner.run_until_stalled();
         (spawned, block_on(invocation.outcome()).unwrap())
     };
@@ -1361,8 +1363,9 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             connection: String::from("demo"),
             resource: None,
         });
-    // Only the daily retention pass waits on its task (LOC-032).
-    assert_eq!(rig.spawner.pending(), 1);
+    // Only the daily retention pass and the usage history's writer wait on their tasks (LOC-032,
+    // PRD-051).
+    assert_eq!(rig.spawner.pending(), 2);
     assert_eq!(
         block_on(typed.outcome()).unwrap().unwrap_err().code(),
         crate::safety::READ_ONLY
@@ -1462,7 +1465,10 @@ fn each_command_says_what_it_needs_of_the_store() {
             | "connections.google_client.check"
             | "connections.check_emulator_addresses"
             | "usage.session.get"
-            | "usage.session.reset" => StoreNeed::None,
+            | "usage.session.reset"
+            // Answers from the session's counts where the store cannot be opened (PRD-051).
+            | "usage.history.get"
+            | "utilities.ids.generate" => StoreNeed::None,
             "data.erase_all" => StoreNeed::Ports,
             _ => StoreNeed::Open,
         };

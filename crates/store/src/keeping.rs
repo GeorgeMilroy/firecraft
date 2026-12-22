@@ -28,7 +28,7 @@ use crate::family::{
     SAVED_QUERIES, SAVED_VIEWS, SETTINGS, UNDO_SNAPSHOTS, USAGE_HISTORY, WORKSPACE_SESSION,
 };
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
-use crate::store::{Change, Found, Store, Witness};
+use crate::store::{Change, Deletion, Found, Store, Witness};
 
 /// Where credentials are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -515,6 +515,21 @@ impl Keeper {
     /// [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's error. Nothing is written
     /// then.
     pub async fn sign_out(&self, store: &mut Store, id: &RecordId) -> Result<Vec<RecordId>, Error> {
+        self.sign_out_with(store, id, Deletion::new()).await
+    }
+
+    /// [`Keeper::sign_out`], with `also`, what was saved for its connections in the other
+    /// families, in the same batch (CON-136, ARC-024).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keeper::sign_out`]; `also` naming the connections or credentials family is refused.
+    pub async fn sign_out_with(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        also: Deletion,
+    ) -> Result<Vec<RecordId>, Error> {
         self.sign_ins_only()?;
         let signed_in = matches!(
             self.credential(store, id).await?,
@@ -537,15 +552,16 @@ impl Keeper {
             .collect();
         // Signing out deletes the credential (CON-106): a deletion of LOC-073.
         store
-            .write_pair_deletion::<Connections, Credentials>(
-                deletes,
-                vec![Change::Delete(id.record_key())],
+            .write_several_deletion(
+                also.with::<Connections>(deletes)
+                    .with::<Credentials>(vec![Change::Delete(id.record_key())]),
             )
             .await?;
         Ok(users)
     }
 
-    /// Deletes the OAuth client `id` (CON-133). Refused while a Google sign-in names it.
+    /// Deletes the OAuth client `id` (CON-133), and with it the copy kept before a migration
+    /// (LOC-073). Refused while a Google sign-in names it.
     ///
     /// # Errors
     ///
@@ -567,8 +583,9 @@ impl Keeper {
         if !found {
             return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
         }
+        // The client holds a secret: removing it is a deletion of LOC-073.
         store
-            .write::<Credentials>(vec![Change::Delete(id.record_key())])
+            .write_deletion::<Credentials>(vec![Change::Delete(id.record_key())])
             .await
     }
 
@@ -632,6 +649,23 @@ impl Keeper {
         store: &mut Store,
         id: &RecordId,
     ) -> Result<Vec<RecordId>, Error> {
+        self.remove_credential_with(store, id, Deletion::new())
+            .await
+    }
+
+    /// [`Keeper::remove_credential`], with `also`, what was saved for its connections in the
+    /// other families, in the same batch (CON-136, ARC-024).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keeper::remove_credential`]; `also` naming the connections or credentials family is
+    /// refused.
+    pub async fn remove_credential_with(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        also: Deletion,
+    ) -> Result<Vec<RecordId>, Error> {
         let removable = self
             .credential(store, id)
             .await?
@@ -655,14 +689,16 @@ impl Keeper {
             // Removing a credential is a deletion of LOC-073 (SEC-007, CON-106).
             CredentialHome::Vault => {
                 store
-                    .write_pair_deletion::<Connections, Credentials>(
-                        deletes,
-                        vec![Change::Delete(id.record_key())],
+                    .write_several_deletion(
+                        also.with::<Connections>(deletes)
+                            .with::<Credentials>(vec![Change::Delete(id.record_key())]),
                     )
                     .await?;
             }
             CredentialHome::Session => {
-                store.write_deletion::<Connections>(deletes).await?;
+                store
+                    .write_several_deletion(also.with::<Connections>(deletes))
+                    .await?;
                 self.drop_from_session(id);
             }
         }
@@ -682,46 +718,55 @@ impl Keeper {
     /// [`NO_SUCH_CONNECTION`] when there is no readable connection `id`; otherwise the store's
     /// error.
     pub async fn remove(&self, store: &mut Store, id: &RecordId) -> Result<Removal, Error> {
+        self.remove_with(store, id, Deletion::new()).await
+    }
+
+    /// Removes the connection `id` as [`Keeper::remove`] does, and applies `also`, what was
+    /// saved for it in the other families, in the same batch (CON-136, ARC-024): both apply, or
+    /// neither does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keeper::remove`]; `also` naming the connections or credentials family is refused as
+    /// [`Store::write_several_deletion`] refuses a family named twice.
+    pub async fn remove_with(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        also: Deletion,
+    ) -> Result<Removal, Error> {
         let Some(connection) = self.connection(store, id).await? else {
             return Err(Error::new(Category::NotFound, NO_SUCH_CONNECTION));
         };
         // Removing a connection, and with it a credential only it used, is a deletion of LOC-073
         // (SEC-007, CON-054, CON-136): the copy kept before a migration goes with it.
-        let delete_connection = vec![Change::Delete(id.record_key())];
+        let deletion = also.with::<Connections>(vec![Change::Delete(id.record_key())]);
         let Some(credential_id) = connection.credential else {
-            store
-                .write_deletion::<Connections>(delete_connection)
-                .await?;
+            store.write_several_deletion(deletion).await?;
             return Ok(Removal::ConnectionOnly);
         };
         let credential_id = match self.unused(store, credential_id).await? {
             Unused::Goes(credential_id) => credential_id,
             Unused::None => {
-                store
-                    .write_deletion::<Connections>(delete_connection)
-                    .await?;
+                store.write_several_deletion(deletion).await?;
                 return Ok(Removal::ConnectionOnly);
             }
             Unused::Kept => {
-                store
-                    .write_deletion::<Connections>(delete_connection)
-                    .await?;
+                store.write_several_deletion(deletion).await?;
                 return Ok(Removal::KeptForUnreadable);
             }
         };
         match self.home {
             CredentialHome::Vault => {
                 store
-                    .write_pair_deletion::<Connections, Credentials>(
-                        delete_connection,
-                        vec![Change::Delete(credential_id.record_key())],
+                    .write_several_deletion(
+                        deletion
+                            .with::<Credentials>(vec![Change::Delete(credential_id.record_key())]),
                     )
                     .await?;
             }
             CredentialHome::Session => {
-                store
-                    .write_deletion::<Connections>(delete_connection)
-                    .await?;
+                store.write_several_deletion(deletion).await?;
                 self.drop_from_session(&credential_id);
             }
         }

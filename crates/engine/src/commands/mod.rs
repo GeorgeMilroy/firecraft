@@ -7,16 +7,22 @@
 mod app_info;
 pub mod connections;
 pub mod data;
+pub mod data_views;
 pub mod firestore;
 pub mod firestore_queries;
 pub mod gcloud;
 pub mod google;
+pub mod known_names;
 #[cfg(any(test, feature = "testkit"))]
 pub mod probe;
 pub mod projects;
 pub mod settings;
 pub mod store;
 pub mod usage;
+pub mod usage_history;
+pub mod utilities;
+pub mod view_state;
+pub mod workspace_session;
 
 pub use app_info::{AppInfo, AppInfoOutput, AppInfoParams, CapabilityInfo};
 
@@ -66,7 +72,8 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::Update)?;
     registry.register(connections::Duplicate)?;
     registry.register(connections::Arrange)?;
-    registry.register(connections::Remove)?;
+    registry.register(connections::RemoveConnection)?;
+    registry.register_short_form(connections::Remove)?;
     registry.register(connections::RemoveCredential)?;
     registry.register(connections::Test)?;
     registry.register(connections::DiscoverEmulators)?;
@@ -104,6 +111,19 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(firestore_queries::RunMany)?;
     registry.register(usage::GetSession)?;
     registry.register(usage::ResetSession)?;
+    // What FireCraft keeps for itself, read and written only through these (M2: UX-359,
+    // PRD-051).
+    registry.register(known_names::List)?;
+    registry.register(usage_history::Get)?;
+    registry.register(usage_history::Clear)?;
+    registry.register(workspace_session::Get)?;
+    registry.register(workspace_session::Save)?;
+    registry.register(data_views::List)?;
+    registry.register(data_views::Save)?;
+    registry.register(data_views::Delete)?;
+    registry.register(data_views::GetLayout)?;
+    registry.register(data_views::SaveLayout)?;
+    registry.register(utilities::Generate)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

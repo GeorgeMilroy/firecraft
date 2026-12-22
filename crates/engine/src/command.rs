@@ -73,6 +73,24 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async { Ok(None) })
     }
+
+    /// Everything the caller must confirm, for a command that can ask for more than one
+    /// confirmation in an invocation, as a reset of every setting does (SEC-131): each is given
+    /// on its own, and the refusal lists those still missing in this order. The default is the
+    /// one of [`Command::confirmation`], which every other command implements.
+    fn confirmations<'a>(
+        &'a self,
+        params: &'a Self::Params,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Vec<Confirmation>, Error>> {
+        Box::pin(async move {
+            Ok(self
+                .confirmation(params, context)
+                .await?
+                .into_iter()
+                .collect())
+        })
+    }
 }
 
 /// What a caller must confirm: the exact text to give, and facts that the statement shown to

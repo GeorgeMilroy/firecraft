@@ -1,7 +1,8 @@
 //! `connections.remove` and `connections.remove_credential` (CON-054, CON-106, CON-109,
 //! CON-132, SEC-007, SEC-124). Both require the connection's name as confirmation, and say in their
 //! confirmation's facts what is destroyed and what stays. The driver drops the tokens of every
-//! connection removed before the command returns (CON-054).
+//! connection removed before the command returns (CON-054). What was saved for each connection
+//! goes in the same batch (CON-136, [`crate::connections::removal`]).
 
 use firecraft_auth::google::{
     CredentialDrop, RefreshToken, RevocationDecision, RevocationOutcome, revocation_decision,
@@ -19,11 +20,13 @@ use serde::{Deserialize, Serialize};
 use super::{open, saved};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::google::account_confirmation;
-use crate::connections::Holding;
+use crate::commands::usage_history::copy_facts;
 use crate::connections::google::{
     MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, attention_of, secret_copy, sign_in_of,
 };
+use crate::connections::removal;
 use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
+use crate::connections::{Book, Holding};
 use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -39,6 +42,41 @@ const fn kind_of(credential: Option<&CredentialRecord>, method: Method) -> Stati
         (None, Method::Gcloud) => text!("gcloud"),
         (None, Method::Emulator) => text!("emulator"),
         (None, _) => text!("none"),
+    }
+}
+
+/// What removing `connections` takes from what was saved for them, as facts: how many changes
+/// lose their undo, and that the copy kept before a migration goes too (CON-136, LOC-073).
+async fn saved_facts(
+    slot: &mut Slot,
+    connections: &[RecordId],
+) -> Result<Vec<(StaticText, FactValue)>, Error> {
+    let store = slot.store()?;
+    let mut facts = vec![(
+        text!("undo_lost"),
+        removal::undo_lost(store, connections).await?.into(),
+    )];
+    facts.extend(copy_facts(store.has_copy().await?));
+    Ok(facts)
+}
+
+/// Refuses a removal of connections below the root of the origin while the store holds records
+/// the app does not save there (SEC-079).
+async fn removal_allowed(context: &Context, slot: &mut Slot) -> Result<(), Error> {
+    let kv = slot.kv()?;
+    let place = context.local().runner.retention.place();
+    removal::allowed(place, slot.store()?, &*kv).await
+}
+
+/// Forgets what the engine held for connections that are removed: their tokens at once
+/// (CON-054), so that writes to them are refused as unknown, and what was not written yet of
+/// their usage and views (CON-136).
+fn forget(context: &Context, book: &mut Book, removed: &[RecordId]) {
+    for id in removed {
+        context.local().net().detach(id);
+        book.entries.remove(id);
+        context.local().background.forget_usage(id);
+        context.local().views.forget(id);
     }
 }
 
@@ -84,12 +122,33 @@ async fn removal_facts(
 
 // ----- connections.remove ----------------------------------------------------------------------
 
-/// `connections.remove`: `{"connection": "<ID>"}`; the confirmation is its name (SEC-124).
+/// `connections.remove`: `{"connection": "<ID>"}`; the confirmation is its name (SEC-124), and
+/// `"deleteActivity": true` deletes its activity entries too (CON-136).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveConnectionParams {
+    /// The connection.
+    pub connection: String,
+    /// Deletes its activity log entries too; without it they are kept until their retention.
+    #[serde(default, rename = "deleteActivity")]
+    pub delete_activity: bool,
+}
+
+/// The parameters of [`Remove`], which keeps the activity entries.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveParams {
     /// The connection.
     pub connection: String,
+}
+
+impl From<RemoveParams> for RemoveConnectionParams {
+    fn from(params: RemoveParams) -> Self {
+        Self {
+            connection: params.connection,
+            delete_activity: false,
+        }
+    }
 }
 
 /// What `connections.remove` did.
@@ -105,12 +164,12 @@ pub struct RemoveOutput {
     pub kept_for_unreadable: bool,
 }
 
-/// `connections.remove` (CON-054, SEC-007, CON-132, SEC-124).
+/// `connections.remove` (CON-054, SEC-007, CON-132, CON-136, SEC-124).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Remove;
+pub struct RemoveConnection;
 
-impl Command for Remove {
-    type Params = RemoveParams;
+impl Command for RemoveConnection {
+    type Params = RemoveConnectionParams;
     type Output = RemoveOutput;
 
     const META: CommandMeta = CommandMeta {
@@ -129,19 +188,22 @@ impl Command for Remove {
         store: StoreNeed::Open,
     };
 
-    fn connection(params: &RemoveParams) -> Option<&str> {
+    fn connection(params: &RemoveConnectionParams) -> Option<&str> {
         Some(&params.connection)
     }
 
     fn confirmation<'a>(
         &'a self,
-        params: &'a RemoveParams,
+        params: &'a RemoveConnectionParams,
         context: &'a Context,
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(context).await?;
-            let (name, facts) = removal_facts(&mut slot, &id).await?;
+            let (name, mut facts) = removal_facts(&mut slot, &id).await?;
+            removal_allowed(context, &mut slot).await?;
+            facts.extend(saved_facts(&mut slot, std::slice::from_ref(&id)).await?);
+            facts.push((text!("deletes_activity"), params.delete_activity.into()));
             Ok(Some(Confirmation {
                 text: ConfirmText::ConnectionName(name),
                 facts,
@@ -151,18 +213,19 @@ impl Command for Remove {
 
     fn run<'a>(
         &'a self,
-        params: RemoveParams,
+        params: RemoveConnectionParams,
         context: Context,
     ) -> BoxFuture<'a, Result<RemoveOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
             saved(&mut slot, &id)?;
+            removal_allowed(&context, &mut slot).await?;
             let (store, keeper, book) = slot.connections()?;
-            let removal = keeper.remove(store, &id).await?;
-            // Its tokens go at once (CON-054), and writes to it are refused as unknown.
-            context.local().net().detach(&id);
-            book.entries.remove(&id);
+            let also = removal::saved_for(store, std::slice::from_ref(&id), params.delete_activity)
+                .await?;
+            let removal = keeper.remove_with(store, &id, also).await?;
+            forget(&context, book, std::slice::from_ref(&id));
             // An emulator host no saved connection names is no longer reachable (CON-035).
             crate::connections::emulators::sync_hosts(context.local().net(), Some(book));
             drop(slot);
@@ -175,6 +238,40 @@ impl Command for Remove {
                 kept_for_unreadable: removal == Removal::KeptForUnreadable,
             })
         })
+    }
+}
+
+/// The short form of [`RemoveConnection`] for a typed call that keeps the activity entries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Remove;
+
+impl Command for Remove {
+    type Params = RemoveParams;
+    type Output = RemoveOutput;
+
+    const META: CommandMeta = RemoveConnection::META;
+
+    fn connection(params: &RemoveParams) -> Option<&str> {
+        Some(&params.connection)
+    }
+
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a RemoveParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            let params = params.clone().into();
+            RemoveConnection.confirmation(&params, context).await
+        })
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: RemoveParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<RemoveOutput, Error>> {
+        Box::pin(async move { RemoveConnection.run(params.into(), context).await })
     }
 }
 
@@ -357,6 +454,11 @@ async fn sign_out(
     users: &[RecordId],
 ) -> Result<RemoveCredentialOutput, Error> {
     let net = context.local().net();
+    // Refused before anything is revoked, when its connections cannot be removed here.
+    if !users.is_empty() {
+        let mut slot = context.hold(StoreNeed::Open).await?;
+        removal_allowed(context, &mut slot).await?;
+    }
     let revocation = match sign_out_decision(context, credential, users) {
         RevocationDecision::AlreadyEndedByGoogle => Revocation::AlreadyEndedByGoogle,
         RevocationDecision::DeleteWithoutRevoking | RevocationDecision::Revoke => {
@@ -385,11 +487,9 @@ async fn sign_out(
     };
     let mut slot = open(context).await?;
     let (store, keeper, book) = slot.connections()?;
-    let removed = keeper.sign_out(store, credential).await?;
-    for gone in &removed {
-        net.detach(gone);
-        book.entries.remove(gone);
-    }
+    let also = removal::saved_for(store, &book.users_of(credential), false).await?;
+    let removed = keeper.sign_out_with(store, credential, also).await?;
+    forget(context, book, &removed);
     drop(slot);
     net.detach_account(credential);
     crate::commands::google::announce_account(context, credential);
@@ -436,9 +536,14 @@ impl Command for RemoveCredential {
         Box::pin(async move {
             let mut slot = open(context).await?;
             let target = credential_users(&mut slot, params).await?;
+            let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
+            if !users.is_empty() {
+                removal_allowed(context, &mut slot).await?;
+            }
+            let saved = saved_facts(&mut slot, users).await?;
             drop(slot);
             let count = |items: &[RecordId]| u64::try_from(items.len()).unwrap_or(u64::MAX);
-            Ok(Some(match target {
+            let mut confirmation = match target {
                 Target::Kept { name, users, .. } => Confirmation {
                     text: ConfirmText::ConnectionName(name),
                     facts: vec![
@@ -465,7 +570,9 @@ impl Command for RemoveCredential {
                         ],
                     }
                 }
-            }))
+            };
+            confirmation.facts.extend(saved);
+            Ok(Some(confirmation))
         })
     }
 
@@ -489,10 +596,16 @@ impl Command for RemoveCredential {
                     credential, users, ..
                 } => (credential, users),
             };
+            removal_allowed(&context, &mut slot).await?;
             let (store, keeper, book) = slot.connections()?;
             let mut failed = None;
             let removed = match credential {
-                Some(credential) => keeper.remove_credential(store, &credential).await?,
+                Some(credential) => {
+                    let also = removal::saved_for(store, &users, false).await?;
+                    keeper
+                        .remove_credential_with(store, &credential, also)
+                        .await?
+                }
                 None => {
                     if users.is_empty() {
                         return Err(Error::new(Category::InvalidInput, WRONG_KIND));
@@ -500,7 +613,13 @@ impl Command for RemoveCredential {
                     // Those removed before a failure are gone: the engine forgets them too.
                     let mut removed = Vec::with_capacity(users.len());
                     for id in users {
-                        match keeper.remove(store, &id).await {
+                        let gone = match removal::saved_for(store, std::slice::from_ref(&id), false)
+                            .await
+                        {
+                            Ok(also) => keeper.remove_with(store, &id, also).await,
+                            Err(error) => Err(error),
+                        };
+                        match gone {
                             Ok(_) => removed.push(id),
                             Err(error) => {
                                 failed = Some(error);
@@ -511,10 +630,7 @@ impl Command for RemoveCredential {
                     removed
                 }
             };
-            for gone in &removed {
-                context.local().net().detach(gone);
-                book.entries.remove(gone);
-            }
+            forget(&context, book, &removed);
             drop(slot);
             let removed: Vec<String> = removed.iter().map(|id| id.as_str().to_owned()).collect();
             context.local().changed(|changes| {

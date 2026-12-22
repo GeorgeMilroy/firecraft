@@ -283,7 +283,7 @@ fn a_shorter_retention_says_what_it_deletes_and_then_deletes_it() {
     rig.run(
         "settings.set",
         &json!({"key": "retention.query_history_days", "value": 5}),
-        None,
+        Some("retention.query_history_days"),
     )
     .unwrap();
     assert_eq!(listed::<QueryHistory>(&source), 1);

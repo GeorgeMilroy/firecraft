@@ -449,12 +449,19 @@ impl Command for RemoveClient {
             if users > 0 {
                 return Err(in_use(users));
             }
+            let copy = {
+                let mut slot = context.hold(StoreNeed::Open).await?;
+                slot.store()?.has_copy().await?
+            };
+            let mut facts = vec![(text!("credential_kind"), text!("oauth_client").into())];
+            // The copy kept before a migration may hold the client too: it goes first (LOC-073).
+            facts.extend(super::usage_history::copy_facts(copy));
             Ok(Some(Confirmation {
                 text: ConfirmText::Typed {
                     kind: text!("client_name"),
                     text: name,
                 },
-                facts: vec![(text!("credential_kind"), text!("oauth_client").into())],
+                facts,
             }))
         })
     }

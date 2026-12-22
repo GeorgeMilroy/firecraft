@@ -150,5 +150,11 @@ required-features = ["testkit"]
 name = "queries"
 required-features = ["testkit"]
 
+# What FireCraft keeps for itself: known names, usage history, saved views, the session, what goes
+# with a removed connection, and the confirmations of weakening changes (UX-359, CON-136, SEC-131).
+[[test]]
+name = "local_data"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

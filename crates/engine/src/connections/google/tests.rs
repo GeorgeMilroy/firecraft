@@ -781,12 +781,32 @@ fn a_client_in_use_is_neither_replaced_nor_removed() {
         unconfirmed.fact("confirm_with"),
         Some(firecraft_model::text!("client_name").into())
     );
+    assert_eq!(unconfirmed.fact("deletes_premigration_copy"), None);
+    // A copy kept before a migration may hold the client: the statement says that it goes, and
+    // it goes with the client (LOC-073).
+    block_on(firecraft_ports::KvStore::make_backup(&rig.source.kv, None))
+        .unwrap()
+        .unwrap();
+    let unconfirmed = rig
+        .run(
+            "connections.google_client.remove",
+            &json!({ "client": other }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        unconfirmed.fact("deletes_premigration_copy"),
+        Some(true.into())
+    );
     rig.run_confirmed(
         "connections.google_client.remove",
         &json!({ "client": other }),
         Some("From file"),
     )
     .unwrap();
+    assert_eq!(
+        block_on(firecraft_ports::KvStore::has_backup(&rig.source.kv)),
+        Some(Ok(false))
+    );
     assert_eq!(
         rig.run("connections.google_client.list", &json!({}))
             .unwrap()["clients"]

@@ -10,8 +10,10 @@
 //! [`Engine::open_store`]: crate::Engine::open_store
 //! [`StoreNeed::Open`]: crate::StoreNeed::Open
 
+pub(crate) mod background;
 mod lock;
 pub(crate) mod retention;
+pub(crate) mod views;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -274,6 +276,11 @@ pub(crate) struct Local {
     notify: Option<Arc<dyn Notify>>,
     /// Runs retention on tasks of its own (LOC-032).
     pub(crate) runner: retention::Runner,
+    /// Writes the names listings saw and the usage history on tasks of their own (UX-026,
+    /// PRD-051).
+    pub(crate) background: background::Background,
+    /// The saved views kept for the session only, below the root of the origin (SEC-079).
+    pub(crate) views: views::SessionViews,
 }
 
 impl Local {
@@ -311,6 +318,13 @@ impl Local {
             changes: Arc::clone(&changes),
             notify: notify.clone(),
         };
+        let background = background::Background::new(
+            Arc::downgrade(&slot),
+            Arc::clone(&net.spawner),
+            Arc::clone(&net.clock),
+            net.logger.clone(),
+            Arc::clone(&net.meter),
+        );
         Self {
             ports,
             net,
@@ -319,6 +333,8 @@ impl Local {
             changes,
             notify,
             runner,
+            background,
+            views: views::SessionViews::default(),
         }
     }
 
@@ -497,8 +513,10 @@ impl Local {
         };
         self.set_state(slot, state.clone());
         // Retention runs once the store is open for writing: now, then daily (LOC-032).
+        // The usage history is written from then on, at most once a minute (PRD-051).
         if matches!(state, StoreState::Ready { .. }) {
             self.runner.start();
+            self.background.start();
         }
         state
     }

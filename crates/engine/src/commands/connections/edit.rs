@@ -566,6 +566,38 @@ impl Command for Update {
         Some(&params.connection)
     }
 
+    /// The connection's name, for a change that an import would ask to confirm item by item: the
+    /// environment tag or the read-only state (SEC-131, SEC-065). The facts `change` name them.
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a UpdateParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            let id = parse_id(&params.connection)?;
+            let mut slot = open(context).await?;
+            let before = saved(&mut slot, &id)?.record;
+            drop(slot);
+            let name = before.name.clone();
+            let after = updated(before.clone(), params.clone())?;
+            let facts: Vec<_> = [
+                (
+                    before.environment != after.environment,
+                    text!("environment"),
+                ),
+                (before.read_only != after.read_only, text!("read_only")),
+            ]
+            .into_iter()
+            .filter(|(changes, _)| *changes)
+            .map(|(_, what)| (text!("change"), what.into()))
+            .collect();
+            Ok((!facts.is_empty()).then_some(Confirmation {
+                text: ConfirmText::ConnectionName(name),
+                facts,
+            }))
+        })
+    }
+
     fn run<'a>(
         &'a self,
         params: UpdateParams,

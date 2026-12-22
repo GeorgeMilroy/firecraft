@@ -62,3 +62,14 @@ usage.session.reset
 firestore.documents.query
 firestore.documents.aggregate
 firestore.queries.run_many
+known_names.list
+usage.history.get
+usage.history.clear
+workspace_session.get
+workspace_session.save
+data_views.list
+data_views.save
+data_views.delete
+data_views.layouts.get
+data_views.layouts.save
+utilities.ids.generate

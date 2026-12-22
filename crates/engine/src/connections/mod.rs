@@ -25,6 +25,7 @@ pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
 pub(crate) mod limit;
+pub mod removal;
 pub(crate) mod resources;
 pub mod transfer;
 pub(crate) mod uses;
@@ -257,7 +258,7 @@ pub(crate) struct Net {
     /// Where a write of [`Net::uses`] that failed is logged.
     pub(crate) logger: Option<Logger>,
     /// The session meter (PRD-016).
-    pub(crate) meter: crate::meter::Meter,
+    pub(crate) meter: Arc<crate::meter::Meter>,
     /// What the Firestore database listings of this session told (CON-111, FS-003).
     pub(crate) firestore: crate::firestore::Session,
 }
@@ -294,7 +295,7 @@ impl Net {
             uses: shared(uses::Uses::default()),
             spawner,
             logger: None,
-            meter: crate::meter::Meter::default(),
+            meter: Arc::default(),
             firestore: crate::firestore::Session::default(),
         }
     }

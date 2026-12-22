@@ -322,7 +322,7 @@ fn to_value<T: Serialize>(value: &T) -> Value {
 }
 
 /// The key as static text, for the fact of an error: the key of a row of [`TABLE`].
-fn key_text(key: &'static str) -> StaticText {
+pub(crate) fn key_text(key: &'static str) -> StaticText {
     match key {
         "appearance.theme" => text!("appearance.theme"),
         "appearance.density" => text!("appearance.density"),
@@ -887,6 +887,21 @@ pub fn plan(
     }
     // Checked once every setting is set, so that a file may change both (LOC-044).
     after.data.together("")?;
+    Ok(Plan {
+        changes: changes_between(current, &after, table),
+        after,
+        unknown,
+    })
+}
+
+/// The settings that differ between `current` and `after`, in the order of `table`, which says
+/// of each change whether it weakens a protection (SEC-065, SEC-131).
+#[must_use]
+pub fn changes_between(
+    current: &Settings,
+    after: &Settings,
+    table: &[Setting],
+) -> Vec<SettingChange> {
     let mut changes = Vec::new();
     for setting in table {
         let (Ok(from), Ok(to)) = (current.get(setting.key), after.get(setting.key)) else {
@@ -902,11 +917,7 @@ pub fn plan(
             });
         }
     }
-    Ok(Plan {
-        after,
-        changes,
-        unknown,
-    })
+    changes
 }
 
 /// How many of `changes` weaken a protection without their key being among `confirmed`: an

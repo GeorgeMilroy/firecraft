@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::command::{Command, Context};
+use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::open;
 use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, confirmation_key};
 use crate::connections::view::{MethodName, Shown, Tag};
@@ -133,6 +133,23 @@ fn data_changed(context: &Context, before: &settings::DataSettings, after: &Sett
     }
 }
 
+/// A confirmation for each change from `before` to `after` that weakens a protection, with the
+/// setting's key as its text, in the order of the keys (SEC-131).
+fn weakening(before: &Settings, after: &Settings) -> Vec<Confirmation> {
+    let mut keys: Vec<&'static str> = settings::changes_between(before, after, TABLE)
+        .into_iter()
+        .filter(|change| change.weakens)
+        .map(|change| change.key)
+        .collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(|key| Confirmation {
+            text: ConfirmText::Fixed(settings::key_text(key)),
+            facts: Vec::new(),
+        })
+        .collect()
+}
+
 // ----- settings.get --------------------------------------------------------------------------
 
 /// `settings.get`: `{}` for every setting, `{"key": "appearance.theme"}` for one.
@@ -206,7 +223,9 @@ impl Command for Set {
     const META: CommandMeta = CommandMeta {
         id: text!("settings.set"),
         title: key!("Change a setting"),
-        summary: key!("Changes one setting."),
+        summary: key!(
+            "Changes one setting. A change that weakens a protection is confirmed with its key."
+        ),
         effect: Effect::Local,
         external: false,
         scope: Scope::App,
@@ -217,6 +236,20 @@ impl Command for Set {
         interactive_only: true,
         store: StoreNeed::Open,
     };
+
+    fn confirmations<'a>(
+        &'a self,
+        params: &'a SetParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Vec<Confirmation>, Error>> {
+        Box::pin(async move {
+            let mut slot = context.hold(StoreNeed::Open).await?;
+            let (before, _) = load(slot.store()?).await?;
+            let mut after = before.clone();
+            after.set(&params.key, &params.value)?;
+            Ok(weakening(&before, &after))
+        })
+    }
 
     fn run<'a>(
         &'a self,
@@ -274,6 +307,20 @@ impl Command for Reset {
         interactive_only: true,
         store: StoreNeed::Open,
     };
+
+    fn confirmations<'a>(
+        &'a self,
+        params: &'a ResetParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Vec<Confirmation>, Error>> {
+        Box::pin(async move {
+            let mut slot = context.hold(StoreNeed::Open).await?;
+            let (before, _) = load(slot.store()?).await?;
+            let mut after = before.clone();
+            after.reset(params.section);
+            Ok(weakening(&before, &after))
+        })
+    }
 
     fn run<'a>(
         &'a self,

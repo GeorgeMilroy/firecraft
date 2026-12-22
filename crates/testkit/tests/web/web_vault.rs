@@ -97,7 +97,8 @@ fn the_copy_before_a_migration_follows_the_passphrase_and_goes_with_deleted_data
 #[test]
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn after_an_unlock_the_memory_holds_neither_the_derived_key_nor_a_block_of_the_derivation() {
-    // The searches of the memory are shown to find a key and a block that are there.
+    // Around the document's first derivation, and after a set and an unlock. The searches of the
+    // memory are shown to find a key, a half of one and a block that are there.
     covers!(W: "SEC-078");
     passes("web_vault_memory").unwrap_or_else(|problem| panic!("{problem}"));
 }

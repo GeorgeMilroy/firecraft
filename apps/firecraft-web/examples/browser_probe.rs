@@ -4331,8 +4331,8 @@ mod app {
 
     use firecraft_engine::settings::SettingsFamily;
     use firecraft_engine::{
-        About, BuildInfo, Caller, CredentialHome, Engine, Fencing, Options, Ports, StoreState,
-        commands,
+        About, BuildInfo, Caller, CredentialHome, Engine, Fencing, Options, Place, Ports,
+        StoreState, commands,
     };
     use firecraft_model::{Error, Level};
     use firecraft_platform_web::indexeddb::{DATABASE, RECORDS};
@@ -4413,7 +4413,10 @@ mod app {
         format!("{} [last logged: {}]", after(steps, problem), trace(sink))
     }
 
-    /// An engine as [`engine`] makes it, logging through `logger`.
+    /// An engine as [`engine`] makes it, logging through `logger`. The probe's page lies below the
+    /// root, so the probe says what the app's start says at the root, whose store this is: the
+    /// product's own reading of the path ([`firecraft_platform_web::canonical::at_root`], SEC-079)
+    /// is neither used nor changed here.
     fn engine_with(logger: Logger) -> Result<Engine, String> {
         let clock = Arc::new(BrowserClock);
         let registry = commands::registry(About {
@@ -4429,13 +4432,15 @@ mod app {
             clock,
             logger,
         };
-        Ok(Engine::with_network(
+        let engine = Engine::with_network(
             registry,
             ports,
             Some(crate::store::ports(&signer)),
             Some(network),
             None,
-        ))
+        );
+        engine.set_place(Place::Root);
+        Ok(engine)
     }
 
     /// Runs the command `id` as the interface does, with the confirmation `confirm` when given.

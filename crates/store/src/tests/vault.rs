@@ -732,6 +732,34 @@ fn a_deletion_of_saved_data_and_of_the_copy_is_one_batch() {
 }
 
 #[test]
+fn removing_a_connection_under_a_passphrase_takes_the_copy_and_deleting_a_record_alone_leaves_it() {
+    covers!("LOC-073", "CON-136", "ARC-024");
+    let copied_keys = |browser: &Browser| {
+        let keys = firecraft_ports::Table::new("keys");
+        browser.kv.backup_entries(keys).map_or(0, |kept| kept.len())
+    };
+    let browser = Browser::new();
+    let (_, mut store) = filled(&browser);
+    run(store.put::<Connections>(id(2).record_key(), connection_of(&id(2), None))).unwrap();
+    run(store.set_passphrase(secret(PASS))).unwrap();
+    browser.copy();
+    run(store.change_passphrase(secret(PASS), secret(OTHER))).unwrap();
+    assert!(copied_keys(&browser) > 0);
+    // A deletion that LOC-073 does not name.
+    run(store.delete::<Connections>(id(2).record_key())).unwrap();
+    assert!(copied_keys(&browser) > 0);
+    let keeper = Keeper::new(&store, CredentialHome::Passphrase).unwrap();
+    let batches = browser.kv.committed();
+    assert_eq!(
+        run(keeper.remove(&mut store, &id(1))).unwrap(),
+        Removal::ConnectionOnly
+    );
+    assert_eq!(browser.kv.committed(), batches + 1);
+    assert_eq!(copied_keys(&browser), 0);
+    assert!(!run(browser.kv.has_backup()).unwrap());
+}
+
+#[test]
 fn a_store_without_a_vault_refuses_each_of_the_three() {
     covers!("ARC-022", "SEC-129");
     let rig = super::Rig::new();

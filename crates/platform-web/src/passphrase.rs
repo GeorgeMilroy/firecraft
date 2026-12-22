@@ -1,8 +1,10 @@
 //! The derivation of the web vault's key from a passphrase (SEC-078, ADR-0018 decision 1):
 //! Argon2id version 0x13 at the cost of the `passphrase` record, 32 bytes of output, through the
 //! workspace's `argon2` (RFC 9106), with the memory of the derivation supplied here and
-//! overwritten as soon as the derivation ends. Plain Rust, compiled for every target and tested
-//! on the desktop; the browser code (`crate::vault_web`) only hands the result to WebCrypto.
+//! overwritten as soon as the derivation ends, and with it the stack the derivation used, where
+//! the hash leaves copies of its output and of its blocks. Plain Rust, compiled for every target
+//! and tested on the desktop; the browser code (`crate::vault_web`) only hands the result to
+//! WebCrypto.
 //!
 //! The record, its reader and the bounds of the cost are the ports' ([`firecraft_ports::vault`]),
 //! since the fakes and the fuzz harness read them too. Nothing here wraps or unwraps: that is
@@ -89,9 +91,40 @@ pub(crate) struct Inputs<'a> {
     pub(crate) data: &'a [u8],
 }
 
+/// How much of the stack is overwritten after a derivation: at least four times what the
+/// derivation reaches in WebAssembly, and a thirty-second of the stack a page has.
+const STACK_USED: usize = 32 * 1024;
+
 /// Argon2id version 0x13 of `password` and `salt` at `cost` into `out`, in memory allocated here
-/// and overwritten before it is freed, whether the derivation succeeded or not.
+/// and overwritten before it is freed, whether the derivation succeeded or not. The stack that the
+/// derivation used is overwritten too.
 pub(crate) fn argon2id(
+    password: &[u8],
+    salt: &[u8],
+    inputs: &Inputs<'_>,
+    cost: Cost,
+    out: &mut [u8],
+) -> Result<(), Error> {
+    let derived = argon2id_on_the_stack(password, salt, inputs, cost, out);
+    overwrite_stack();
+    derived
+}
+
+/// Overwrites the [`STACK_USED`] bytes of the stack below the caller's frame, where the functions
+/// it called before had theirs. `argon2` erases the blocks it knows of, but BLAKE2b's state and its
+/// output, which are the derived key, and the blocks its compression returns by value stay in
+/// frames that ended; in WebAssembly those lie in the module's memory until something else is
+/// called as deep (SEC-078). Never inlined, so that its frame begins where theirs did.
+#[inline(never)]
+fn overwrite_stack() {
+    let mut used = [0_u8; STACK_USED];
+    used.zeroize();
+}
+
+/// The derivation of [`argon2id`], in frames of its own below its caller's: never inlined, so that
+/// [`overwrite_stack`], called from the same place, covers every one of them.
+#[inline(never)]
+fn argon2id_on_the_stack(
     password: &[u8],
     salt: &[u8],
     inputs: &Inputs<'_>,

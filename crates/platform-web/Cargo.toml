@@ -13,7 +13,8 @@ firecraft-model.workspace = true
 firecraft-ports.workspace = true
 # The key of the vault derived from a passphrase (SEC-078, ADR-0018 decision 1): Argon2id, which
 # WebCrypto does not offer (KC-091), compiled into the page; `zeroize` so that its own blocks and
-# intermediate hashes are overwritten (`src/passphrase.rs` also overwrites the memory it supplies).
+# intermediate hashes are overwritten (`src/passphrase.rs` also overwrites the memory it supplies,
+# and the stack, where the hash leaves its output).
 argon2 = { workspace = true, features = ["zeroize"] }
 zeroize.workspace = true
 

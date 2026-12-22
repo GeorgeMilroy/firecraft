@@ -51,7 +51,7 @@ pub const TRACKING: [&str; 16] = [
 /// path therefore also admits itself followed by letters, digits, `_` and `-` only, which cannot
 /// name another path, query or host ([`is_text_only`]); an entry without a path admits only
 /// itself.
-pub const TEXT_ONLY: [(&str, &str); 34] = [
+pub const TEXT_ONLY: [(&str, &str); 36] = [
     (
         "https://www.googleapis.com/auth/userinfo.email",
         "the name of an OAuth scope, an identifier",
@@ -99,6 +99,10 @@ pub const TEXT_ONLY: [(&str, &str); 34] = [
     (
         "https://console.developers.google.com/auth/clients",
         "a link the user opens in their own browser (SEC-011)",
+    ),
+    (
+        "https://console.firebase.google.com/project/",
+        "the start of the page of a project's Firestore databases, before the project's ID: a link the user opens or copies (CON-115, SEC-011)",
     ),
     (
         "https://myaccount.google.com/permissions",
@@ -184,6 +188,10 @@ pub const TEXT_ONLY: [(&str, &str); 34] = [
     (
         "http://demo-no-project",
         "no address: the `http://` that the emulator code writes before a host it is given, packed before `demo-no-project`, the emulator CLI's name for no project",
+    ),
+    (
+        "https://http",
+        "no address: `https://` packed before `http://`, the two schemes taken off a pasted console address before its host is read (FS-210)",
     ),
 ];
 
@@ -511,6 +519,7 @@ mod tests {
         // the string packed after it, an example name.
         let text = b"see https://www.w3.org/TR/WGSL/#diagnostic-severity and \
             https://console.cloud.google.com/apis/libraryChoose and \
+            https://console.firebase.google.com/project/H and https://http:// and \
             https://emulators.example.test:8443";
         assert!(outside("module", text, &allowed).is_empty());
         // Only the admitted address: not another path on its host, not the same under another
@@ -529,6 +538,18 @@ mod tests {
                 "https://console.cloud.google.com/apis/library/x",
                 "module: https://console.cloud.google.com/apis/library/x",
             ),
+            (
+                "https://console.firebase.google.com/project/x/settings",
+                "module: https://console.firebase.google.com/project/x/settings",
+            ),
+            (
+                "https://console.firebase.google.com/u/0",
+                "module: https://console.firebase.google.com/u/0",
+            ),
+            // What follows the two packed schemes is read as an address of its own.
+            ("https://http://evil.net/c", "module: http://evil.net/c"),
+            ("https://http.evil.net", "module: https://http.evil.net"),
+            ("https://http/c", "module: https://http/c"),
             (
                 "https://github.com/rsms/inter.evil.net",
                 "module: https://github.com/rsms/inter.evil.net",

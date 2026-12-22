@@ -11,8 +11,9 @@ use std::task::Poll;
 
 use firecraft_model::{Error, SecretBytes};
 use firecraft_platform_web::indexeddb::KEYS;
+use firecraft_platform_web::vault_web::wrap_vector;
 use firecraft_platform_web::{IndexedDbStore, WebKeyProtector, WebSigner};
-use firecraft_ports::vault::{self, SIGNER_PREFIX};
+use firecraft_ports::vault::{self, PassphraseRecord, SIGNER_PREFIX};
 use firecraft_ports::{KeyProtector, SealedSigningKey, Unlocking, Vault, VaultState, shared};
 use firecraft_store::errors::STORE_LOST;
 use firecraft_store::records::{
@@ -109,6 +110,8 @@ fn imports_derived(arguments: &Array) -> bool {
 
 /// What the captured key is kept under, so that the search itself never puts it into memory.
 const MASK: u8 = 0x5a;
+/// Each byte of the key that the memory's first derivation wraps.
+const WRAPPED: u8 = 9;
 /// Half a block of Argon2: a block left anywhere holds one whole window at such an offset.
 const WINDOW: usize = 512;
 /// How much of the memory is looked at in one piece.
@@ -117,6 +120,14 @@ const PIECE: usize = 64 * 1024;
 /// The module's memory, as a view of it.
 fn memory() -> Uint8Array {
     Uint8Array::new(&member(&wasm_bindgen::memory(), "buffer"))
+}
+
+/// Whether either half of the key that `masked` stands for lies in the memory: a copy of which
+/// something else overwrote a part is a leak too.
+fn half_in_memory(masked: &[u8]) -> bool {
+    masked
+        .chunks(masked.len().div_ceil(2).max(1))
+        .any(in_memory)
 }
 
 /// Whether the bytes that `masked` stands for lie in the memory. They are compared one by one and
@@ -157,8 +168,9 @@ fn is_random(window: &[u8]) -> bool {
 
 /// How many windows of the memory look random.
 fn random_windows() -> usize {
-    let view = memory();
+    // The room first: memory that grows for it detaches the buffer of a view made before.
     let mut piece = vec![0_u8; PIECE];
+    let view = memory();
     let mut found = 0_usize;
     let mut start = 0_u32;
     while start < view.length() {
@@ -181,43 +193,66 @@ fn random_windows() -> usize {
     found
 }
 
-/// After an unlock the module's memory holds neither the derived key nor a block of the
-/// derivation (SEC-078). Both searches are shown to find what they look for.
+/// After a set and an unlock the module's memory holds neither the derived key nor a block of the
+/// derivation (SEC-078). The random windows are counted around the document's first derivation too,
+/// so that a block every derivation leaves in the same place is not taken for what was there; no
+/// record is sealed there, whose bytes look random as well. Both searches are shown to find what
+/// they look for.
 #[wasm_bindgen]
 pub fn web_vault_memory(prefix: String) -> Promise {
     report(async move {
         on_its_own(&prefix, "memory", |name| async move {
             let mut store = filled(&name).await?;
-            step("the set", store.set_passphrase(secret(PASS)).await)?;
-            drop(store);
             let derived: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
             let captured = Rc::clone(&derived);
-            let before = random_windows();
             let tap = Tap::on_subtle("importKey", move |_, arguments| {
                 if imports_derived(arguments)
                     && let Ok(view) = arguments.get(1).dyn_into::<Uint8Array>()
                 {
-                    let masked = (0..view.length()).map(|index| view.get_index(index) ^ MASK);
-                    captured.borrow_mut().push(masked.collect());
+                    let masked: Vec<u8> = (0..view.length())
+                        .map(|index| view.get_index(index) ^ MASK)
+                        .collect();
+                    // The key that the first derivation wraps is the probe's own.
+                    if masked != [WRAPPED ^ MASK; 32] {
+                        captured.borrow_mut().push(masked);
+                    }
                 }
             })?;
+            let more_random = |what: &str, before: usize| {
+                let after = random_windows();
+                if after > before {
+                    return Err(format!(
+                        "after {what} the memory has {} more random windows than before it",
+                        after.saturating_sub(before)
+                    ));
+                }
+                Ok(after)
+            };
+            let fresh = random_windows();
+            let record = PassphraseRecord::new([7; 16]).text();
+            let names = ("index", "meta/g1");
+            let first = wrap_vector(PASS, record.as_bytes(), names, &[WRAPPED; 32], [3; 12]).await;
+            step("the first derivation", first)?;
+            more_random("the first derivation", fresh)?;
+            let first = derived.borrow().len();
+            step("the set", store.set_passphrase(secret(PASS)).await)?;
+            drop(store);
+            let set = derived.borrow().len();
+            let before = random_windows();
             let keys = protector(&name);
-            let unlocked = unlock_keys(&keys, PASS).await;
+            step("the unlock", unlock_keys(&keys, PASS).await)?;
             drop(tap);
-            step("the unlock", unlocked)?;
-            let after = random_windows();
+            let after = more_random("the unlock", before)?;
             let derived = derived.take();
-            if derived.is_empty() || derived.iter().any(|key| key.len() != 32) {
+            if first == 0
+                || set <= first
+                || derived.len() <= set
+                || derived.iter().any(|key| key.len() != 32)
+            {
                 return Err(String::from("no derived key was seen at its import"));
             }
-            if derived.iter().any(|masked| in_memory(masked)) {
+            if derived.iter().any(|masked| half_in_memory(masked)) {
                 return Err(String::from("the derived key is in the module's memory"));
-            }
-            if after > before {
-                return Err(format!(
-                    "the memory has {} more random windows than before the unlock",
-                    after.saturating_sub(before)
-                ));
             }
 
             // The two searches find what is there.
@@ -229,6 +264,12 @@ pub fn web_vault_memory(prefix: String) -> Promise {
                 .collect();
             std::hint::black_box(&planted);
             let found = derived.first().is_some_and(|masked| in_memory(masked));
+            // One half alone is found as well.
+            if let Some(half) = planted.get_mut(..16) {
+                half.fill(0);
+            }
+            std::hint::black_box(&planted);
+            let found_half = derived.first().is_some_and(|masked| half_in_memory(masked));
             planted.fill(0);
             std::hint::black_box(&planted);
             let mut state = 0x9e37_79b9_u32;
@@ -243,15 +284,16 @@ pub fn web_vault_memory(prefix: String) -> Promise {
             std::hint::black_box(&block);
             let with_block = random_windows();
             drop(block);
-            if !found || with_block <= after {
+            if !found || !found_half || with_block <= after {
                 return Err(format!(
-                    "the searches do not find what is there: key {found}, windows {after} then \
-                     {with_block}"
+                    "the searches do not find what is there: key {found}, half of it \
+                     {found_half}, windows {after} then {with_block}"
                 ));
             }
             Ok(format!(
-                "of {} MiB of memory after an unlock none held the derived key, imported {} \
-                 times, and no more looked random than before ({after} windows, {before} before)",
+                "of {} MiB of memory after a derivation, a set and an unlock none held a derived \
+                 key or a half of one, imported {} times, and no more looked random than before \
+                 ({fresh} windows at first, {before} before the unlock, {after} after it)",
                 memory().length() / (1024 * 1024),
                 derived.len()
             ))

@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use firecraft_engine::{Engine, Fencing, StoreState};
 use firecraft_model::{Error, SecretBytes};
-use firecraft_platform_web::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS};
+use firecraft_platform_web::indexeddb::{COPY_KEYS, COPY_RECORDS, DATABASE, KEYS, RECORDS};
 use firecraft_platform_web::vault_web::wrap_vector;
 use firecraft_platform_web::{BrowserClock, BrowserRandom, IndexedDbStore, WebKeyProtector};
 use firecraft_ports::vault::{self, Cost, PASSPHRASE_RECORD, PassphraseRecord, SIGNER_PREFIX};
 use firecraft_ports::{KeyFamily, KvStore, Unlocking, Vault, VaultState, shared};
+use firecraft_store::keeping::{CredentialHome, Keeper};
 use firecraft_store::records::{ConnectionRecord, Connections, Environment, Method, RecordId};
 use firecraft_store::{FAMILIES, Family, FamilySpec, Found, Lookup, Store, migrations};
 use js_sys::{Promise, Reflect, Uint8Array};
@@ -853,7 +854,7 @@ pub fn web_vault_interrupted(prefix: String) -> Promise {
 }
 
 /// The copy kept before a migration (LOC-022, LOC-073): a change of the passphrase wraps its keys
-/// again as well, and deleting saved data deletes the copy with its keys.
+/// again as well, and removing a connection deletes the copy with its keys.
 #[wasm_bindgen]
 pub fn web_vault_copy(prefix: String) -> Promise {
     report(async move {
@@ -912,17 +913,25 @@ pub fn web_vault_copy(prefix: String) -> Promise {
                     "the copy's {name} is still under the old passphrase"
                 ));
             }
-            step(
-                "deleting the connection",
-                store.delete::<Connections>(id()?.record_key()).await,
+            // As the app removes a connection: `Store::delete` alone is a deletion that LOC-073
+            // does not name, and leaves the copy.
+            let keeper = step(
+                "the connections' keeper",
+                Keeper::new(&store, CredentialHome::Passphrase),
             )?;
-            let left = kept_in(&name, COPY_KEYS).await?;
-            if !left.is_empty() {
-                return Err(format!("the copy still holds {} keys", left.len()));
+            step(
+                "removing the connection",
+                keeper.remove(&mut store, &id()?).await,
+            )?;
+            for kept in [COPY_KEYS, COPY_RECORDS] {
+                let left = kept_in(&name, kept).await?;
+                if !left.is_empty() {
+                    return Err(format!("the copy still holds {} of {kept}", left.len()));
+                }
             }
             Ok(format!(
                 "a migration under the passphrase kept a copy with {} wrapped entries, the change \
-                 wrapped each again, and deleting saved data left none of them",
+                 wrapped each again, and removing the connection left none of them and no record",
                 before.len()
             ))
         })

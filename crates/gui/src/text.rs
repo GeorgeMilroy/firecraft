@@ -1,0 +1,191 @@
+//! The embedded fonts (UX-065, SEC-071), the type scale, and text made safe to draw.
+//!
+//! - **Space Grotesk** Bold for titles, **DM Mono** for data and code, **Lucide** for icons.
+//! - **Inter** for interface text, as one static file for each of Regular, `SemiBold` and Bold.
+//!   The toolkit's text system on Linux and the web takes a face's weight from the file and does
+//!   not set the weight axis of a variable font, so a variable Inter would draw every weight as
+//!   Regular.
+//!
+//! The files are in `assets/fonts/` beside their licenses and are compiled in; nothing is loaded
+//! from the network or the disk.
+
+use std::borrow::Cow;
+
+use firecraft_model::literal::must_escape;
+use firecraft_model::outside::{ELLIPSIS, MARK};
+use gpui::{App, FontWeight, Pixels, SharedString, Styled, px};
+
+use crate::theme::Theme;
+
+/// The family of interface text.
+pub const SANS: &str = "Inter";
+/// The family of titles.
+pub const TITLES: &str = "Space Grotesk";
+/// The family of data, paths, IDs and code.
+pub const MONO: &str = "DM Mono";
+/// The family of icons.
+pub const ICONS: &str = "lucide";
+
+const FILES: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf"),
+    include_bytes!("../assets/fonts/DMMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/Lucide.ttf"),
+];
+
+/// Gives the toolkit the embedded fonts. Called once, when the app starts.
+///
+/// # Errors
+/// The toolkit cannot read one of the files, which a test rules out for those embedded.
+pub fn install(cx: &App) -> Result<(), String> {
+    cx.text_system()
+        .add_fonts(FILES.map(Cow::Borrowed).to_vec())
+        .map_err(|error| error.to_string())
+}
+
+/// A step of the type scale (spec 006).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Type {
+    /// The one large title of a screen.
+    Display,
+    /// Pages and dialogs.
+    Title,
+    Heading,
+    Body,
+    /// The label of a button, a selected tab, a column.
+    Button,
+    Small,
+    Caption,
+    Mono,
+    MonoSmall,
+}
+
+impl Type {
+    pub const ALL: [Self; 9] = [
+        Self::Display,
+        Self::Title,
+        Self::Heading,
+        Self::Body,
+        Self::Button,
+        Self::Small,
+        Self::Caption,
+        Self::Mono,
+        Self::MonoSmall,
+    ];
+
+    #[must_use]
+    pub const fn size(self, theme: &Theme) -> Pixels {
+        let text = &theme.text;
+        match self {
+            Self::Display => text.display,
+            Self::Title => text.title,
+            Self::Heading => text.heading,
+            Self::Body => text.body,
+            Self::Button => text.button,
+            Self::Small => text.small,
+            Self::Caption => text.caption,
+            Self::Mono => text.mono,
+            Self::MonoSmall => text.mono_small,
+        }
+    }
+
+    #[must_use]
+    pub const fn family(self) -> &'static str {
+        match self {
+            Self::Display | Self::Title => TITLES,
+            Self::Mono | Self::MonoSmall => MONO,
+            Self::Heading | Self::Body | Self::Button | Self::Small | Self::Caption => SANS,
+        }
+    }
+
+    #[must_use]
+    pub const fn weight(self) -> FontWeight {
+        match self {
+            Self::Display | Self::Title | Self::Heading => FontWeight::BOLD,
+            Self::Button => FontWeight::SEMIBOLD,
+            Self::Body | Self::Small | Self::Caption | Self::Mono | Self::MonoSmall => {
+                FontWeight::NORMAL
+            }
+        }
+    }
+}
+
+/// Sets an element's text in a step of the type scale.
+pub trait Typeset: Styled + Sized {
+    #[must_use]
+    fn typeset(self, step: Type, theme: &Theme) -> Self {
+        let size = step.size(theme);
+        self.font_family(step.family())
+            .font_weight(step.weight())
+            .text_size(size)
+            .line_height(px((f32::from(size) * theme.line_height).round()))
+    }
+}
+
+impl<T: Styled> Typeset for T {}
+
+/// The most characters of one text that are laid out: a longer one is cut with an ellipsis, so
+/// that a hostile value cannot hold up a frame (UX-107). What it stands for stays whole.
+pub const SHOWN_CHARACTERS: usize = 1_000;
+
+/// `text` on one line, safe to draw: every control and format character, among them the
+/// bidirectional controls and line breaks, is drawn as a mark (SEC-030, SEC-128), and a text of
+/// more than [`SHOWN_CHARACTERS`] characters is cut.
+#[must_use]
+pub fn inert(text: &str) -> SharedString {
+    clean(text, false)
+}
+
+/// As [`inert`], for a text of several lines: its line breaks stay.
+#[must_use]
+pub fn inert_lines(text: &str) -> SharedString {
+    clean(text, true)
+}
+
+fn clean(text: &str, lines: bool) -> SharedString {
+    let mut shown = String::with_capacity(text.len().min(SHOWN_CHARACTERS));
+    for (index, c) in text.chars().enumerate() {
+        if index == SHOWN_CHARACTERS {
+            shown.push(ELLIPSIS);
+            break;
+        }
+        shown.push(if must_escape(c) && !(lines && c == '\n') {
+            MARK
+        } else {
+            c
+        });
+    }
+    shown.into()
+}
+
+/// A name for assistive technology: the whole of `text`, with the characters that would
+/// misrepresent it marked as they are drawn.
+#[must_use]
+pub fn spoken(text: &str) -> SharedString {
+    text.chars()
+        .map(|c| if must_escape(c) { MARK } else { c })
+        .collect::<String>()
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SHOWN_CHARACTERS, inert, inert_lines, spoken};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn hostile_text_is_marked_and_cut_and_its_name_stays_whole() {
+        covers!("SEC-128");
+        assert_eq!(inert("a\u{202e}b\nc\u{0}").as_ref(), "a□b□c□");
+        assert_eq!(inert_lines("a\nb\u{200b}").as_ref(), "a\nb□");
+        let long = "x".repeat(SHOWN_CHARACTERS * 3);
+        let shown = inert(&long);
+        assert_eq!(shown.chars().count(), SHOWN_CHARACTERS + 1);
+        assert!(shown.ends_with('…'));
+        assert_eq!(spoken(&long).len(), long.len());
+        let exact = "x".repeat(SHOWN_CHARACTERS);
+        assert_eq!(inert(&exact).as_ref(), exact);
+    }
+}

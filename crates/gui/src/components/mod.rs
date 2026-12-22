@@ -1,0 +1,168 @@
+//! The components (spec 006, section 7).
+//!
+//! Small controls ([`button`], [`toggle`], [`choice`], [`tag`]) are built where they are drawn
+//! and keep nothing but their focus. Those with a state of their own ([`field`], [`select`],
+//! [`menu`], [`dialog`], [`toast`], [`table`]) are entities that a view creates once and that
+//! emit events.
+//!
+//! Every control has an id that is unique among its siblings, a name for assistive technology,
+//! and one tab stop. A disabled control keeps its tab stop, because it says there why it is
+//! disabled (UX-083).
+
+pub mod button;
+pub mod choice;
+pub mod dialog;
+pub mod field;
+pub mod menu;
+mod popup;
+mod reveal;
+pub mod scroll;
+pub mod select;
+pub mod spinner;
+pub mod table;
+pub mod tag;
+pub mod toast;
+pub mod toggle;
+pub mod tooltip;
+
+use gpui::prelude::*;
+use gpui::{App, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, div};
+
+use crate::theme::Theme;
+
+/// How a control is drawn regardless of the pointer and the focus: for the gallery, which shows
+/// every state side by side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// As the pointer and the focus have it.
+    #[default]
+    Live,
+    Hovered,
+    Pressed,
+    Focused,
+}
+
+/// Whether a control can be used, and if not, why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Use {
+    #[default]
+    Ready,
+    /// It waits for work it started.
+    Busy,
+    /// It cannot be used; the text says why (UX-083).
+    Disabled(SharedString),
+}
+
+impl Use {
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        *self == Self::Ready
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<SharedString> {
+        match self {
+            Self::Disabled(reason) => Some(reason.clone()),
+            Self::Ready | Self::Busy => None,
+        }
+    }
+
+    pub(crate) fn states(&self) -> crate::semantics::States {
+        crate::semantics::States {
+            disabled: matches!(self, Self::Disabled(_)),
+            busy: *self == Self::Busy,
+            ..crate::semantics::States::default()
+        }
+    }
+}
+
+/// The focus of the control `id`, kept from frame to frame. It is a tab stop.
+pub(crate) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    kept_focus(id, true, window, cx)
+}
+
+/// As [`focus_of`], for an item of a group in which only the current item is a tab stop.
+pub(crate) fn kept_focus(
+    id: &ElementId,
+    stop: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    window
+        .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+        .tab_stop(stop)
+}
+
+/// Whether the focus is on `handle` and came by keyboard, so that its ring is drawn (UX-121).
+pub(crate) fn is_ringed(handle: &FocusHandle, look: Look, window: &Window) -> bool {
+    look == Look::Focused || (handle.is_focused(window) && window.last_input_was_keyboard())
+}
+
+/// The focus ring: around the element it is a child of, which must be `relative`, with a gap.
+pub(crate) fn ring(theme: &Theme, radius: Pixels) -> Div {
+    let out = f32::from(theme.ring) + f32::from(theme.ring_offset);
+    inset_ring(theme, -out, f32::from(radius) + out)
+}
+
+/// A ring drawn on the inside of the edge, where something outside would cut it off.
+pub(crate) fn inner_ring(theme: &Theme, radius: Pixels) -> Div {
+    inset_ring(theme, 0.0, f32::from(radius))
+}
+
+fn inset_ring(theme: &Theme, inset: f32, radius: f32) -> Div {
+    let inset = gpui::px(inset);
+    div()
+        .absolute()
+        .top(inset)
+        .right(inset)
+        .bottom(inset)
+        .left(inset)
+        .rounded(gpui::px(radius))
+        .border(theme.ring)
+        .border_color(theme.colors.accent)
+        .child(reveal::mark())
+}
+
+/// Whether a key press has no modifier that would make it a shortcut.
+pub(crate) fn is_plain(event: &KeyDownEvent) -> bool {
+    let held = event.keystroke.modifiers;
+    !(held.control || held.alt || held.platform || held.function)
+}
+
+/// The place an arrow key, Home or End moves to in a round of `count` items, from `at`.
+/// `Some(true)` for `sideways` answers to Left and Right alone, `Some(false)` to Up and Down
+/// alone, and `None` to both.
+pub(crate) fn step(key: &str, at: usize, count: usize, sideways: Option<bool>) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let next = if at >= last { 0 } else { at.saturating_add(1) };
+    let previous = if at == 0 { last } else { at.saturating_sub(1) };
+    match key {
+        "home" => Some(0),
+        "end" => Some(last),
+        "right" if sideways != Some(false) => Some(next),
+        "left" if sideways != Some(false) => Some(previous),
+        "down" if sideways != Some(true) => Some(next),
+        "up" if sideways != Some(true) => Some(previous),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step;
+
+    #[test]
+    fn arrow_keys_go_round_and_only_in_their_direction() {
+        assert_eq!(step("right", 2, 3, Some(true)), Some(0));
+        assert_eq!(step("left", 0, 3, Some(true)), Some(2));
+        assert_eq!(step("down", 0, 3, Some(true)), None);
+        assert_eq!(step("down", 0, 3, Some(false)), Some(1));
+        assert_eq!(step("up", 0, 3, None), Some(2));
+        assert_eq!(step("home", 2, 3, None), Some(0));
+        assert_eq!(step("end", 0, 3, None), Some(2));
+        assert_eq!(step("end", 0, 0, None), None);
+        assert_eq!(step("a", 0, 3, None), None);
+    }
+}

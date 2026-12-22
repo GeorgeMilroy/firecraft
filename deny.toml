@@ -65,6 +65,19 @@ exceptions = [
   # this exception on 2026-12-21.
   { allow = ["BSL-1.0"], crate = "clipboard-win" },
   { allow = ["BSL-1.0"], crate = "error-code" },
+  # The three crates under the Mozilla Public License 2.0 that the interface toolkit of ADR-0019
+  # brings with its platform crate for Apple systems. The license is copyleft for each file: a
+  # change to one of their own files must be published, and nothing is asked of the files beside
+  # them. FireCraft changes none of them. The project's owner accepted all three on 2026-12-22.
+  # They are used once an app opens its windows with GPUI.
+  #
+  # A generator of C headers, which `gpui_platform_apple` runs at build time for its shaders. It
+  # is in no program.
+  { allow = ["MPL-2.0"], crate = "cbindgen" },
+  # An extension of `Option`, which `font-kit` reaches through `dirs`. It is in the macOS app.
+  { allow = ["MPL-2.0"], crate = "option-ext" },
+  # DirectWrite bindings, which `font-kit` names for Windows only; no Windows build uses it.
+  { allow = ["MPL-2.0"], crate = "dwrote" },
 ]
 
 [licenses.private]
@@ -187,11 +200,16 @@ deny = [
   # Banned so that using one is a reviewed change to this file first. Kept in step with
   # SCAN_BLIND_CRATES there, which fails when an entry is lost.
   { crate = "paste", reason = "ARC-081: pastes identifiers into new ones, which can name a trait the log-text scan does not see" },
-  { crate = "pastey", reason = "ARC-081: a fork of paste, which pastes identifiers into new ones" },
+  # `pastey` and `macro_rules_attribute` are allowed below `wgpu-types` alone, which builds its own
+  # types with them (ADR-0019, accepted by the project's owner on 2026-12-22). cargo-deny looks at
+  # the crate that names a banned one directly: `wgpu-types` names `macro_rules_attribute`, and
+  # only that crate names `pastey`, so the two entries together let `pastey` in through
+  # `wgpu-types` and nowhere else. Any other crate that names either still fails.
+  { crate = "pastey", wrappers = ["macro_rules_attribute"], reason = "ARC-081: a fork of paste, which pastes identifiers into new ones" },
   { crate = "paste-impl", reason = "ARC-081: the procedural half of older paste releases" },
   { crate = "concat-idents", reason = "ARC-081: concatenates identifiers into new ones" },
   { crate = "with_builtin_macros", reason = "ARC-081: expands built-in macros such as concat! inside other macros' arguments" },
-  { crate = "macro_rules_attribute", reason = "ARC-081: applies a macro_rules! macro to an item as an attribute, out of sight of the scan" },
+  { crate = "macro_rules_attribute", wrappers = ["wgpu-types"], reason = "ARC-081: applies a macro_rules! macro to an item as an attribute, out of sight of the scan" },
   { crate = "serde_with", reason = "ARC-081: hands serde's deserializer to hand-written code through #[serde_as]" },
   { crate = "serde_with_macros", reason = "ARC-081: the procedural half of serde_with" },
   { crate = "serde-aux", reason = "ARC-081: deserialization helpers used through deserialize_with" },

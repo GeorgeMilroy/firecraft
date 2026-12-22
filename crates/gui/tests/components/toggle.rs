@@ -1,0 +1,66 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use firecraft_gui::components::toggle::{On, Toggle};
+use firecraft_testkit::gui::Setup;
+use gpui::div;
+use gpui::prelude::*;
+
+use crate::scene;
+
+#[test]
+fn a_click_and_space_change_it_and_the_tree_says_so() {
+    let on = Rc::new(Cell::new(false));
+    let state = on.clone();
+    let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+        let set = |state: &Rc<Cell<bool>>| {
+            let state = state.clone();
+            move |on: bool, _: &mut gpui::Window, _: &mut gpui::App| state.set(on)
+        };
+        div()
+            .child(Toggle::checkbox("wrap", "Wrap lines", state.get()).on_change(set(&state)))
+            .child(Toggle::switch("live", "Listen for changes", state.get()).on_change(set(&state)))
+            .child(Toggle::checkbox("some", "All fields", On::Partly))
+            .child(
+                Toggle::checkbox("off", "Follow links", false)
+                    .disabled("There are none.")
+                    .on_change(set(&state)),
+            )
+            .child(Toggle::checkbox("agree", "I understand", false).invalid("Confirm to go on."))
+            .into_any_element()
+    });
+    let toggled = |stage: &mut firecraft_testkit::gui::Stage<_>| {
+        let tree = stage.tree();
+        [
+            tree.get("CheckBox", "Wrap lines").toggled.clone().unwrap(),
+            tree.get("Switch", "Listen for changes")
+                .toggled
+                .clone()
+                .unwrap(),
+        ]
+    };
+    assert_eq!(toggled(&mut stage), ["False", "False"]);
+    stage.click_on("CheckBox", "Wrap lines");
+    assert_eq!(toggled(&mut stage), ["True", "True"]);
+    stage.press("tab space");
+    assert_eq!(stage.tree().focused().unwrap().name, "Listen for changes");
+    assert_eq!(toggled(&mut stage), ["False", "False"]);
+    stage.click_on("CheckBox", "Follow links");
+    assert!(!on.get());
+
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    assert_eq!(
+        tree.get("CheckBox", "All fields").toggled.as_deref(),
+        Some("Mixed")
+    );
+    let agree = tree.get("CheckBox", "I understand");
+    assert!(agree.invalid);
+    assert_eq!(agree.description, "Confirm to go on.");
+    let off = tree.get("CheckBox", "Follow links");
+    assert!(off.disabled);
+    assert_eq!(off.description, "There are none.");
+    for node in &tree.nodes {
+        assert!(node.height() >= 24.0 && node.width() >= 24.0, "{node}");
+    }
+}

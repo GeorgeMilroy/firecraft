@@ -1,0 +1,153 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use firecraft_gui::components::choice::{Choice, Item};
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{App, Window};
+
+use crate::{Log, Scene, scene};
+
+fn items() -> Vec<Item> {
+    vec![
+        Item::new("table", "Table"),
+        Item::new("tree", "Tree"),
+        Item::new("json", "JSON").disabled("Too large."),
+        Item::new("text", "Text"),
+    ]
+}
+
+type Make = fn(usize) -> Choice;
+
+fn stage(make: Make, log: &Log) -> Stage<Scene> {
+    let (chosen, log) = (Rc::new(Cell::new(0)), log.clone());
+    scene(Setup::new(520.0, 200.0), move |_, _| {
+        let (state, log, closing) = (chosen.clone(), log.clone(), log.clone());
+        make(chosen.get())
+            .on_choose(move |at, _: &mut Window, _: &mut App| {
+                state.set(at);
+                log.add(format!("choose {at}"));
+            })
+            .on_close(move |at, _, _| closing.add(format!("close {at}")))
+            .into_any_element()
+    })
+}
+
+#[test]
+fn a_group_is_one_tab_stop_and_the_arrows_choose_in_it() {
+    let groups: [(Make, &str, &str); 3] = [
+        (
+            |at| Choice::radios("view", "View", items(), Some(at)),
+            "RadioGroup",
+            "RadioButton",
+        ),
+        (
+            |at| Choice::segments("view", "View", items(), at),
+            "RadioGroup",
+            "RadioButton",
+        ),
+        (
+            |at| Choice::tabs("view", "View", items(), at),
+            "TabList",
+            "Tab",
+        ),
+    ];
+    for (make, group, role) in groups {
+        let log = Log::default();
+        let mut stage = stage(make, &log);
+        let tree = stage.tree();
+        assert_eq!(tree.problems(), Vec::<String>::new());
+        let outer = tree.get(group, "View");
+        assert!(tree.all(role).all(|item| tree.is_inside(item, outer)));
+        assert_eq!(
+            tree.all(role)
+                .filter_map(|item| item.position)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(tree.get(role, "Tree").set_size, Some(4));
+
+        let on = |stage: &mut Stage<Scene>| {
+            let tree = stage.tree();
+            let on: Vec<String> = tree
+                .all(role)
+                .filter(|item| {
+                    item.selected == Some(true) || item.toggled.as_deref() == Some("True")
+                })
+                .map(|item| item.name.clone())
+                .collect();
+            (
+                on.concat(),
+                tree.focused()
+                    .map(|node| node.name.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        assert_eq!(stage.walk(true).len(), 1, "{group}");
+        assert_eq!(on(&mut stage), ("Table".into(), "Table".into()));
+        stage.press("right");
+        assert_eq!(on(&mut stage), ("Tree".into(), "Tree".into()));
+        // The disabled one is reached, to say why, and is not chosen.
+        stage.press("right");
+        assert_eq!(on(&mut stage), ("Tree".into(), "JSON".into()));
+        stage.press("right right");
+        assert_eq!(on(&mut stage), ("Table".into(), "Table".into()));
+        stage.press("end");
+        assert_eq!(on(&mut stage), ("Text".into(), "Text".into()));
+        stage.click_on(role, "JSON");
+        stage.click_on(role, "Tree");
+        assert_eq!(on(&mut stage), ("Tree".into(), "Tree".into()));
+        assert_eq!(
+            log.take(),
+            ["choose 1", "choose 3", "choose 0", "choose 3", "choose 1"]
+                .map(String::from)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
+    let log = Log::default();
+    let mut stage = stage(|at| Choice::tabs("view", "View", items(), at), &log);
+    stage.press("tab delete");
+    assert_eq!(log.take(), ["close 0"]);
+    let tab = stage.node("Tab", "Tree");
+    stage.click_with(
+        tab.middle(),
+        gpui::MouseButton::Middle,
+        gpui::Modifiers::default(),
+    );
+    assert_eq!(log.take(), ["close 1"]);
+    let right = tab.bounds.unwrap()[2];
+    stage.click_at((right - 14.0, tab.middle().1));
+    assert_eq!(log.take(), ["close 1"], "closing a tab does not choose it");
+}
+
+#[test]
+fn tabs_that_do_not_fit_scroll_to_the_chosen_one() {
+    let mut stage = Setup::new(300.0, 120.0).mount(|_, _| Many(0));
+    assert!(stage.node("Tab", "Tab number 19").bounds.unwrap()[0] > 300.0);
+    stage.press("tab end");
+    let last = stage.node("Tab", "Tab number 19").bounds.unwrap();
+    assert!(last[0] >= 0.0 && last[2] <= 300.0, "{last:?}");
+}
+
+struct Many(usize);
+
+impl Render for Many {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let items = (0..20)
+            .map(|at| Item::new(format!("{at}"), format!("Tab number {at}")))
+            .collect();
+        let choose = cx.listener(|this, at: &usize, _, cx| {
+            this.0 = *at;
+            cx.notify();
+        });
+        firecraft_gui::keys::root(
+            Choice::tabs("tabs", "Open views", items, self.0)
+                .on_choose(move |at, window, cx| choose(&at, window, cx)),
+        )
+    }
+}

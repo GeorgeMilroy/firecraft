@@ -1,0 +1,408 @@
+//! The harness of the GPUI interface (ADR-0019, QA-065, QA-066), behind the `gui` feature.
+//!
+//! A [`Stage`] mounts a view in a window that is never opened, with FireCraft's fonts, keys and
+//! theme installed as the app installs them. A test reads the accessibility tree ([`tree`]) by
+//! role and name, presses keys, walks the tab stops, moves the pointer, and takes pictures drawn
+//! on the CPU ([`Stage::picture`]), which are the same on every machine and are kept as
+//! [`snapshot`](crate::snapshot)s.
+//!
+//! The clipboard, the clock and the input are the toolkit's stand-ins for tests: nothing of the
+//! machine is read or changed.
+
+#![expect(
+    clippy::panic,
+    reason = "a harness reports a broken test the way a test fails, at the call that found it"
+)]
+
+mod render;
+pub mod tree;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use firecraft_gui::theme::{Density, Mode, Theme};
+use gpui::{
+    AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, HeadlessAppContext,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    TestDispatcher, VisualTestContext, Window, point, px, size,
+};
+use gpui_renderer_wgpu::CosmicTextSystem;
+use image::RgbaImage;
+
+pub use tree::{Node, Tree};
+
+/// The most tab stops a walk follows before it is taken to have no end.
+const MOST_STOPS: usize = 1_000;
+
+/// How a view is mounted.
+#[derive(Clone, Copy, Debug)]
+pub struct Setup {
+    /// The window, in points.
+    pub width: f32,
+    pub height: f32,
+    pub mode: Mode,
+    pub density: Density,
+    /// Whether the system asks for reduced motion (UX-125). On unless a test is about motion, so
+    /// that a picture does not depend on the clock.
+    pub still: bool,
+    /// The physical pixels in a point.
+    pub scale: f32,
+}
+
+impl Setup {
+    /// A window of this size, dark, comfortable and still.
+    #[must_use]
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            width,
+            height,
+            mode: Mode::Dark,
+            density: Density::Comfortable,
+            still: true,
+            scale: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub fn mode(self, mode: Mode) -> Self {
+        Self { mode, ..self }
+    }
+
+    #[must_use]
+    pub fn density(self, density: Density) -> Self {
+        Self { density, ..self }
+    }
+
+    #[must_use]
+    pub fn moving(self) -> Self {
+        Self {
+            still: false,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn scale(self, scale: f32) -> Self {
+        Self { scale, ..self }
+    }
+
+    /// Mounts the view that `build` makes.
+    ///
+    /// # Panics
+    /// The view cannot be mounted: the embedded fonts cannot be read, or its first frame fails.
+    pub fn mount<V: Render + 'static>(
+        self,
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> Stage<V> {
+        let text = Arc::new(CosmicTextSystem::new_without_system_fonts(
+            firecraft_gui::text::SANS,
+        ));
+        let mut headless = HeadlessAppContext::with_platform(text, Arc::new(()), || {
+            Ok(Some(Box::<render::CpuRenderer>::default()))
+        });
+        headless.update(|cx| {
+            firecraft_gui::install(cx).unwrap_or_else(|error| panic!("cannot install: {error}"));
+            cx.set_global(Theme::standard(self.mode, self.density));
+            cx.set_reduce_motion(self.still);
+        });
+        let extent = size(px(self.width), px(self.height));
+        let mut view = None;
+        let window: AnyWindowHandle = headless
+            .open_window(extent, |window, cx| {
+                let built = cx.new(|cx| build(window, cx));
+                view = Some(built.clone());
+                built
+            })
+            .unwrap_or_else(|error| panic!("cannot mount the view: {error:#}"))
+            .into();
+        // The helpers that act on a window belong to the toolkit's other test context. Its
+        // parts are public so that one can stand on the app of this one, which alone takes a
+        // renderer.
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        cx.app = headless.app.clone();
+        cx.background_executor = headless.background_executor.clone();
+        cx.foreground_executor = headless.foreground_executor.clone();
+        // The toolkit's stand-in for a window starts at two pixels a point.
+        cx.simulate_window_scale_factor_change(window, self.scale);
+        let mut stage = Stage {
+            scale: self.scale,
+            view: view.unwrap_or_else(|| panic!("the window built no view")),
+            cx: VisualTestContext::from_window(window, &cx),
+            headless,
+            window,
+        };
+        stage.cx.simulate_accessibility_activation();
+        stage.settle();
+        stage
+    }
+}
+
+/// A mounted view. See the module documentation.
+pub struct Stage<V: 'static> {
+    scale: f32,
+    view: Entity<V>,
+    cx: VisualTestContext,
+    headless: HeadlessAppContext,
+    window: AnyWindowHandle,
+}
+
+impl<V: Render + 'static> Stage<V> {
+    /// Draws a frame and lets everything that waits finish.
+    pub fn settle(&mut self) {
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+
+    /// Moves the clock on.
+    pub fn advance(&mut self, by: Duration) {
+        self.headless.advance_clock(by);
+        self.settle();
+    }
+
+    /// Reads the view.
+    pub fn read<R>(&mut self, read: impl FnOnce(&V) -> R) -> R {
+        self.view.read_with(&self.cx, |view, _| read(view))
+    }
+
+    /// Changes the view.
+    pub fn change<R>(
+        &mut self,
+        change: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R,
+    ) -> R {
+        let view = self.view.clone();
+        let result = self
+            .cx
+            .update(|window, cx| view.update(cx, |view, cx| change(view, window, cx)));
+        self.settle();
+        result
+    }
+
+    /// The accessibility tree of the last frame.
+    ///
+    /// # Panics
+    /// The toolkit reports no tree.
+    pub fn tree(&mut self) -> Tree {
+        let json = self
+            .cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap_or_else(|| panic!("the window has no accessibility tree"));
+        Tree::read(&json, self.scale)
+            .unwrap_or_else(|error| panic!("cannot read the tree: {error}"))
+    }
+
+    /// The node of `role` with exactly this name. See [`Tree::get`].
+    pub fn node(&mut self, role: &str, name: &str) -> Node {
+        self.tree().get(role, name).clone()
+    }
+
+    /// Presses and releases each of `keys`, which spaces separate, as in `"shift-tab enter"`.
+    /// `secondary-` is Cmd on macOS and Ctrl elsewhere.
+    ///
+    /// # Panics
+    /// A key is not one the toolkit knows.
+    pub fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let keystroke = self.stroke(key);
+            self.cx.update(|window, cx| {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+            });
+            self.cx.run_until_parked();
+            self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+        }
+        self.settle();
+    }
+
+    /// Holds `key` down without releasing it.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn hold(&mut self, key: &str) {
+        let keystroke = self.stroke(key);
+        self.send(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        self.settle();
+    }
+
+    /// Types `text`, one character at a time.
+    pub fn enter(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.settle();
+    }
+
+    fn stroke(&mut self, key: &str) -> Keystroke {
+        let os = self.cx.update(|_, cx| cx.platform_info().os);
+        Keystroke::parse_with_os(key, os).unwrap_or_else(|error| panic!("{key:?}: {error}"))
+    }
+
+    fn send(&mut self, event: PlatformInput) {
+        self.cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Moves the pointer to `at`, in points.
+    pub fn point_at(&mut self, at: (f32, f32)) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: place(at),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        self.settle();
+    }
+
+    /// Moves the pointer over the middle of `node`.
+    pub fn hover(&mut self, node: &Node) {
+        self.point_at(node.middle());
+    }
+
+    /// Presses the button at `at` and does not release it.
+    pub fn push(
+        &mut self,
+        at: (f32, f32),
+        button: MouseButton,
+        modifiers: Modifiers,
+        count: usize,
+    ) {
+        self.point_at(at);
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: place(at),
+            modifiers,
+            click_count: count,
+            first_mouse: false,
+        }));
+        self.settle();
+    }
+
+    /// Releases the button at `at`.
+    pub fn release(&mut self, at: (f32, f32), button: MouseButton, modifiers: Modifiers) {
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: place(at),
+            modifiers,
+            click_count: 1,
+        }));
+        self.settle();
+    }
+
+    /// Clicks at `at`, in points.
+    pub fn click_at(&mut self, at: (f32, f32)) {
+        self.click_with(at, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Clicks at `at` with `button` while `modifiers` are held.
+    pub fn click_with(&mut self, at: (f32, f32), button: MouseButton, modifiers: Modifiers) {
+        self.push(at, button, modifiers, 1);
+        self.release(at, button, modifiers);
+    }
+
+    /// Clicks the middle of `node`.
+    pub fn click(&mut self, node: &Node) {
+        self.click_at(node.middle());
+    }
+
+    /// Clicks the node of `role` with exactly this name.
+    pub fn click_on(&mut self, role: &str, name: &str) {
+        let node = self.node(role, name);
+        self.click(&node);
+    }
+
+    /// Drags from one place to another with the primary button, by way of the middle.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.push(from, MouseButton::Left, Modifiers::default(), 1);
+        let middle = (f32::midpoint(from.0, to.0), f32::midpoint(from.1, to.1));
+        for at in [middle, to] {
+            self.send(PlatformInput::MouseMove(MouseMoveEvent {
+                position: place(at),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+            self.settle();
+        }
+        self.release(to, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Turns the wheel over `at` so that the content moves by `by` points: a negative number
+    /// shows what lies further right or down.
+    pub fn scroll(&mut self, at: (f32, f32), by: (f32, f32)) {
+        self.point_at(at);
+        self.send(PlatformInput::Scroll(ScrollEvent {
+            position: place(at),
+            delta: ScrollDelta::Pixels(place(by)),
+            ..ScrollEvent::default()
+        }));
+        self.settle();
+    }
+
+    /// Presses Tab (or Shift+Tab) from where the focus is until it comes back to the first
+    /// control it reached, and returns the controls in the order they took the focus.
+    ///
+    /// # Panics
+    /// The focus goes nowhere, goes to something that is not in the tree, or never comes back:
+    /// a keyboard user would be stuck or lost there (UX-121).
+    pub fn walk(&mut self, forward: bool) -> Vec<Node> {
+        let mut reached: Vec<Node> = Vec::new();
+        for _ in 0..MOST_STOPS {
+            self.press(if forward { "tab" } else { "shift-tab" });
+            let tree = self.tree();
+            let Some(now) = tree.focus_owner() else {
+                panic!(
+                    "the focus is on nothing in the tree after {}",
+                    reached
+                        .last()
+                        .map_or_else(|| String::from("the start"), ToString::to_string)
+                );
+            };
+            if reached.first().is_some_and(|first| first.id == now.id) {
+                return reached;
+            }
+            assert!(
+                reached.iter().all(|node| node.id != now.id),
+                "the focus is caught: it came back to {now} without reaching the start"
+            );
+            reached.push(now.clone());
+        }
+        panic!("the focus never comes back after {MOST_STOPS} stops");
+    }
+
+    /// The text on the toolkit's stand-in for the clipboard.
+    pub fn clipboard(&mut self) -> Option<String> {
+        self.cx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+    }
+
+    /// Puts text on the toolkit's stand-in for the clipboard.
+    pub fn set_clipboard(&mut self, text: &str) {
+        self.cx
+            .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+    }
+
+    /// The view as it is now, drawn on the CPU.
+    ///
+    /// # Panics
+    /// The view draws something the renderer does not know.
+    pub fn picture(&mut self) -> RgbaImage {
+        self.headless
+            .capture_screenshot(self.window)
+            .unwrap_or_else(|error| panic!("cannot draw the view: {error:#}"))
+    }
+
+    /// Compares the view with the committed picture `name`. See [`crate::snapshot`].
+    ///
+    /// # Panics
+    /// The picture differs or is missing.
+    pub fn matches(&mut self, name: &str) {
+        let picture = self.picture();
+        crate::snapshot::accept(&picture, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
+fn place((x, y): (f32, f32)) -> Point<Pixels> {
+    point(px(x), px(y))
+}

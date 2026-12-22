@@ -1,0 +1,360 @@
+//! Buttons, with a label or with an icon alone.
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, Role, SharedString, Window, div,
+};
+
+use super::spinner::spinner;
+use super::tooltip::{Tip, attach};
+use super::{Look, Use, focus_of, is_ringed, ring};
+use crate::icons::Icon;
+use crate::semantics::Describe as _;
+use crate::text::{Type, Typeset as _, inert, spoken};
+use crate::theme::Theme;
+
+/// What a button is for, which sets how much it stands out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// The one main action of a view.
+    Primary,
+    #[default]
+    Secondary,
+    /// An action among many, drawn without an edge until it is pointed at.
+    Quiet,
+    /// An action that deletes.
+    Danger,
+}
+
+/// A button's height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Height {
+    /// In a row or a dense bar.
+    Compact,
+    #[default]
+    Regular,
+    Large,
+}
+
+type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A button. Enter, Space and a click press it.
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    name: SharedString,
+    label: bool,
+    icon: Option<Icon>,
+    trailing: Option<Icon>,
+    kind: Kind,
+    height: Height,
+    usable: Use,
+    pressed: Option<bool>,
+    expanded: Option<bool>,
+    tip: Option<SharedString>,
+    shortcut: Option<SharedString>,
+    look: Look,
+    focus: Option<FocusHandle>,
+    clicked: Option<Clicked>,
+}
+
+impl Button {
+    /// A button with `label`.
+    #[must_use]
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: label.into(),
+            label: true,
+            icon: None,
+            trailing: None,
+            kind: Kind::default(),
+            height: Height::default(),
+            usable: Use::default(),
+            pressed: None,
+            expanded: None,
+            tip: None,
+            shortcut: None,
+            look: Look::default(),
+            focus: None,
+            clicked: None,
+        }
+    }
+
+    /// A quiet square button with an icon alone. `name` is its name for assistive technology and
+    /// its tooltip.
+    #[must_use]
+    pub fn icon_only(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedString>) -> Self {
+        Self {
+            label: false,
+            icon: Some(icon),
+            kind: Kind::Quiet,
+            ..Self::new(id, name)
+        }
+    }
+
+    #[must_use]
+    pub fn kind(self, kind: Kind) -> Self {
+        Self { kind, ..self }
+    }
+
+    #[must_use]
+    pub fn height(self, height: Height) -> Self {
+        Self { height, ..self }
+    }
+
+    /// An icon before the label.
+    #[must_use]
+    pub fn icon(self, icon: Icon) -> Self {
+        Self {
+            icon: Some(icon),
+            ..self
+        }
+    }
+
+    /// An icon after the label.
+    #[must_use]
+    pub fn trailing(self, icon: Icon) -> Self {
+        Self {
+            trailing: Some(icon),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn usable(self, usable: Use) -> Self {
+        Self { usable, ..self }
+    }
+
+    /// Cannot be used; `reason` says why, on hover and on focus.
+    #[must_use]
+    pub fn disabled(self, reason: impl Into<SharedString>) -> Self {
+        self.usable(Use::Disabled(reason.into()))
+    }
+
+    /// Makes the button one that stays pressed or not, such as **Bold**.
+    #[must_use]
+    pub fn pressed(self, pressed: bool) -> Self {
+        Self {
+            pressed: Some(pressed),
+            ..self
+        }
+    }
+
+    /// Says whether what the button opens is open.
+    #[must_use]
+    pub fn expanded(self, expanded: bool) -> Self {
+        Self {
+            expanded: Some(expanded),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn tip(self, tip: impl Into<SharedString>) -> Self {
+        Self {
+            tip: Some(tip.into()),
+            ..self
+        }
+    }
+
+    /// The keys that do the same, as the user reads them.
+    #[must_use]
+    pub fn shortcut(self, keys: impl Into<SharedString>) -> Self {
+        Self {
+            shortcut: Some(keys.into()),
+            ..self
+        }
+    }
+
+    /// Draws a state for the gallery.
+    #[must_use]
+    pub fn look(self, look: Look) -> Self {
+        Self { look, ..self }
+    }
+
+    /// Uses `focus` in place of a focus of the button's own, so that a view can move the focus
+    /// to the button.
+    #[must_use]
+    pub fn focus(self, focus: FocusHandle) -> Self {
+        Self {
+            focus: Some(focus),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn on_click(self, clicked: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            clicked: Some(Rc::new(clicked)),
+            ..self
+        }
+    }
+}
+
+/// The colors of a button: its ground at rest, hovered and pressed, its edge and its ink.
+struct Paint {
+    rest: Hsla,
+    hover: Hsla,
+    press: Hsla,
+    edge: Hsla,
+    ink: Hsla,
+}
+
+impl Paint {
+    fn new(kind: Kind, usable: &Use, on: bool, theme: &Theme) -> Self {
+        let c = &theme.colors;
+        let clear = c.clear;
+        if matches!(usable, Use::Disabled(_)) {
+            let ground = if kind == Kind::Quiet {
+                clear
+            } else {
+                c.surface.into()
+            };
+            return Self {
+                rest: ground,
+                hover: ground,
+                press: ground,
+                edge: if kind == Kind::Quiet {
+                    clear
+                } else {
+                    c.border.into()
+                },
+                ink: c.text_muted.into(),
+            };
+        }
+        match kind {
+            Kind::Primary => Self {
+                rest: c.accent_fill.into(),
+                hover: c.accent_fill_hover.into(),
+                press: c.accent_fill_pressed.into(),
+                edge: clear,
+                ink: c.accent_fill_ink.into(),
+            },
+            Kind::Danger => Self {
+                rest: c.danger_fill.into(),
+                hover: c.danger_fill_hover.into(),
+                press: c.danger_fill_pressed.into(),
+                edge: clear,
+                ink: c.danger_ink.into(),
+            },
+            Kind::Secondary | Kind::Quiet => Self {
+                rest: if on {
+                    c.selected.into()
+                } else if kind == Kind::Quiet {
+                    clear
+                } else {
+                    c.raised.into()
+                },
+                hover: c.hover.into(),
+                press: c.pressed.into(),
+                edge: if on {
+                    c.accent.into()
+                } else if kind == Kind::Quiet {
+                    clear
+                } else {
+                    c.border_strong.into()
+                },
+                ink: c.text.into(),
+            },
+        }
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
+        let ready = self.usable.is_ready();
+        let busy = self.usable == Use::Busy;
+        let on = self.pressed == Some(true);
+        let paint = Paint::new(self.kind, &self.usable, on, &theme);
+        let ringed = is_ringed(&focus, self.look, window);
+        let tip = self
+            .usable
+            .reason()
+            .or_else(|| self.tip.clone())
+            .or_else(|| (!self.label).then(|| self.name.clone()))
+            .map(|text| Tip::new(text).shortcut(self.shortcut.clone()));
+        let description = tip
+            .as_ref()
+            .map(|tip| tip.text.clone())
+            .filter(|text| *text != self.name);
+        let height = match self.height {
+            Height::Compact => theme.control_compact,
+            Height::Regular => theme.control,
+            Height::Large => theme.control_large,
+        };
+        let icon_size = if self.height == Height::Compact {
+            theme.icon_xs
+        } else {
+            theme.icon_s
+        };
+        let (step, side) = match self.height {
+            Height::Compact => (Type::Caption, theme.space.s),
+            Height::Regular => (Type::Button, theme.space.m),
+            Height::Large => (Type::Button, theme.space.l),
+        };
+        let ground = match self.look {
+            Look::Hovered => paint.hover,
+            Look::Pressed => paint.press,
+            Look::Live | Look::Focused => paint.rest,
+        };
+        let leading = if busy {
+            Some(spinner("busy", icon_size, paint.ink, &theme))
+        } else {
+            self.icon.map(|icon| icon.draw(icon_size, paint.ink))
+        };
+        let mut control = div()
+            .id(self.id)
+            .semantics(Role::Button, spoken(&self.name), self.usable.states())
+            .track_focus(&focus)
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(theme.space.s)
+            .h(height)
+            .rounded(theme.radius_control)
+            .border(theme.hairline)
+            .border_color(paint.edge)
+            .bg(ground)
+            .text_color(paint.ink)
+            .typeset(step, &theme)
+            .whitespace_nowrap()
+            .map(|el| {
+                if self.label {
+                    el.px(side)
+                } else {
+                    el.w(height)
+                }
+            })
+            .children(leading)
+            .when(self.label, |el| el.child(inert(&self.name)))
+            .children(self.trailing.map(|icon| icon.draw(icon_size, paint.ink)))
+            .when_some(description, |el, text| el.aria_description(text))
+            .when_some(self.shortcut, |el, keys| el.aria_keyshortcuts(keys))
+            .when_some(
+                self.expanded,
+                gpui::StatefulInteractiveElement::aria_expanded,
+            )
+            .when_some(self.pressed, |el, on| el.aria_toggled(on.into()))
+            .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
+        if ready {
+            let (hover, press) = (paint.hover, paint.press);
+            control = control
+                .cursor_pointer()
+                .when(self.look == Look::Live, |el| {
+                    el.hover(move |style| style.bg(hover))
+                        .active(move |style| style.bg(press))
+                })
+                .when_some(self.clicked, |el, clicked| {
+                    el.on_click(move |event, window, cx| clicked(event, window, cx))
+                });
+        }
+        attach(control, tip, ringed && self.look == Look::Live, &theme)
+    }
+}

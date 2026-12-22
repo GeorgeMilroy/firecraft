@@ -1,0 +1,71 @@
+//! The components, driven as a user drives them, and read as assistive technology reads them.
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+mod button;
+mod choice;
+mod field;
+mod menu;
+mod overlay;
+mod scroll;
+mod select;
+mod table;
+mod toggle;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use firecraft_gui::keys;
+use firecraft_gui::theme::Theme;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{AnyElement, App, Context, Window, div};
+
+type Draw = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// A view that draws what a closure returns.
+pub struct Scene {
+    draw: Draw,
+}
+
+impl Render for Scene {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let content = (self.draw)(window, cx);
+        keys::root(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme.space.m)
+                .p(theme.space.l)
+                .bg(theme.colors.canvas)
+                .child(content),
+        )
+    }
+}
+
+/// Mounts what `draw` returns.
+pub fn scene(
+    setup: Setup,
+    draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) -> Stage<Scene> {
+    setup.mount(move |_, _| Scene {
+        draw: Box::new(draw),
+    })
+}
+
+/// What happened, in order, written by the listeners of a scene.
+#[derive(Clone, Default)]
+pub struct Log(Rc<RefCell<Vec<String>>>);
+
+impl Log {
+    pub fn add(&self, what: impl Into<String>) {
+        self.0.borrow_mut().push(what.into());
+    }
+
+    /// What happened since the last call.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}

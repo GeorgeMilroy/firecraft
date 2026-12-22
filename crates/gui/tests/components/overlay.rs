@@ -1,0 +1,213 @@
+//! Dialogs and toasts.
+
+use std::time::Duration;
+
+use firecraft_gui::components::button::Button;
+use firecraft_gui::components::dialog::{self, Dialog, Dismissed};
+use firecraft_gui::components::field::TextField;
+use firecraft_gui::components::tag::Tone;
+use firecraft_gui::components::toast::{Acted, Toast, Toasts};
+use firecraft_gui::keys;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{Context, Entity, Subscription, Window, div};
+
+pub struct Page {
+    dialog: Option<(Entity<Dialog>, Subscription)>,
+    field: Entity<TextField>,
+    toasts: Entity<Toasts>,
+    behind: usize,
+    acted: usize,
+    /// Whether the dialog has a button that goes away when it is used.
+    extra: bool,
+    _acted: Subscription,
+}
+
+impl Page {
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog =
+            cx.new(|cx| Dialog::open("Rename the view", "The name is kept here only.", window, cx));
+        let events = cx.subscribe_in(&dialog, window, |page, _, _: &Dismissed, window, cx| {
+            page.close(window, cx);
+        });
+        self.dialog = Some((dialog, events));
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = self.dialog.take() {
+            dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layer = self.dialog.as_ref().map(|(dialog, _)| {
+            let extra = self.extra.then(|| {
+                Button::new("extra", "Extra")
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.extra = false;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            });
+            let close = Button::new("cancel", "Cancel")
+                .on_click(cx.listener(|page, _, window, cx| page.close(window, cx)));
+            let mut actions = vec![close.into_any_element()];
+            actions.extend(extra);
+            dialog::layer(dialog, Some(self.field.clone().into_any_element()), actions)
+        });
+        keys::root(
+            div()
+                .p_4()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("rename", "Rename")
+                        .on_click(cx.listener(|page, _, window, cx| page.open(window, cx))),
+                )
+                .child(
+                    Button::new("behind", "Behind").on_click(cx.listener(|page, _, _, _| {
+                        page.behind = page.behind.saturating_add(1);
+                    })),
+                )
+                .children(layer)
+                .child(self.toasts.clone()),
+        )
+    }
+}
+
+fn stage(setup: Setup) -> Stage<Page> {
+    setup.mount(|window, cx| {
+        let toasts = cx.new(|cx| Toasts::new("Dismiss", cx));
+        let acted = cx.subscribe(&toasts, |page: &mut Page, _, _: &Acted, _| {
+            page.acted = page.acted.saturating_add(1);
+        });
+        Page {
+            dialog: None,
+            field: cx.new(|cx| TextField::new("Name", window, cx)),
+            toasts,
+            behind: 0,
+            acted: 0,
+            extra: true,
+            _acted: acted,
+        }
+    })
+}
+
+fn now(stage: &mut Stage<Page>) -> String {
+    stage
+        .tree()
+        .focused()
+        .map(|node| node.name.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_dialog_keeps_the_focus_and_gives_it_back() {
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    stage.press("tab enter");
+    let dialog = stage.node("Dialog", "Rename the view");
+    assert!(dialog.modal);
+    assert_eq!(dialog.description, "The name is kept here only.");
+    assert_eq!(now(&mut stage), "Rename the view");
+    assert_eq!(stage.tree().problems(), Vec::<String>::new());
+    let names: Vec<String> = stage.walk(true).into_iter().map(|node| node.name).collect();
+    assert_eq!(names, ["Name", "Cancel", "Extra"]);
+    let back: Vec<String> = stage
+        .walk(false)
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
+    assert_eq!(back, ["Extra", "Cancel", "Name"]);
+
+    // A control that goes away leaves the focus in the dialog.
+    assert_eq!(now(&mut stage), "Extra");
+    stage.press("enter");
+    assert!(stage.tree().find("Button", "Extra").is_none());
+    assert_eq!(now(&mut stage), "Rename the view");
+    stage.press("tab");
+    assert_eq!(now(&mut stage), "Name");
+
+    // Nothing behind it takes a press, and a press beside it does not close it.
+    let behind = stage.node("Button", "Behind");
+    stage.click(&behind);
+    assert_eq!(stage.read(|page| page.behind), 0);
+    assert!(stage.tree().find("Dialog", "Rename the view").is_some());
+    stage.press("tab");
+    assert!(["Name", "Cancel"].contains(&now(&mut stage).as_str()));
+
+    stage.press("escape");
+    assert!(stage.tree().find("Dialog", "Rename the view").is_none());
+    assert_eq!(now(&mut stage), "Rename");
+}
+
+#[test]
+fn a_dialog_fits_a_narrow_and_low_window() {
+    let mut stage = stage(Setup::new(320.0, 240.0));
+    stage.click_on("Button", "Rename");
+    let [left, top, right, bottom] = stage.node("Dialog", "Rename the view").bounds.unwrap();
+    assert!(left >= 0.0 && top >= 0.0 && right <= 320.0 && bottom <= 240.0);
+    let cancel = stage.node("Button", "Cancel").bounds.unwrap();
+    assert!(cancel[3] <= bottom);
+}
+
+#[test]
+fn a_toast_is_announced_and_goes_unless_it_has_an_action() {
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    let show = |stage: &mut Stage<Page>, toast: Toast| {
+        stage.change(|page, window, cx| {
+            page.toasts
+                .update(cx, |toasts, cx| toasts.show(toast, window, cx));
+        });
+    };
+    show(&mut stage, Toast::new(Tone::Success, "Saved."));
+    show(
+        &mut stage,
+        Toast::new(Tone::Info, "Deleted.").action("Undo"),
+    );
+    show(
+        &mut stage,
+        Toast::new(Tone::Danger, "It could not be saved."),
+    );
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    assert_eq!(tree.get("Status", "Saved.").live.as_deref(), Some("Polite"));
+    assert_eq!(
+        tree.get("Alert", "It could not be saved.").live.as_deref(),
+        Some("Assertive")
+    );
+    // The pointer over them holds them.
+    let saved = tree.get("Status", "Saved.").clone();
+    stage.hover(&saved);
+    stage.advance(Duration::from_secs(20));
+    assert!(stage.tree().find("Status", "Saved.").is_some());
+    stage.point_at((10.0, 200.0));
+    stage.advance(Duration::from_secs(20));
+    assert!(stage.tree().find("Status", "Saved.").is_none());
+    assert!(stage.tree().find("Status", "Deleted.").is_some());
+    stage.click_on("Button", "Undo");
+    assert_eq!(stage.read(|page| page.acted), 1);
+    stage.click_on("Button", "Dismiss");
+    assert_eq!(
+        stage.tree().all("Alert").count() + stage.tree().all("Status").count(),
+        0
+    );
+}
+
+#[test]
+fn a_dialog_and_a_toast_fade_in_unless_motion_is_reduced() {
+    let first_frame = |setup: Setup| {
+        let mut stage = stage(setup);
+        stage.change(|page, window, cx| page.open(window, cx));
+        let first = stage.picture();
+        stage.advance(Duration::from_secs(1));
+        (first, stage.picture())
+    };
+    let (first, last) = first_frame(Setup::new(400.0, 300.0));
+    assert_eq!(first, last);
+    let (first, last) = first_frame(Setup::new(400.0, 300.0).moving());
+    assert_ne!(first, last);
+}

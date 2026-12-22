@@ -17,6 +17,21 @@ publish.workspace = true
 # and scale, walks the accessibility tree, drives the keyboard and takes image snapshots, which
 # it renders on the CPU. Only the tests of `firecraft-ui` turn it on (ARC-011).
 ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
+# The harness of the GPUI interface (ADR-0019, `src/gui/`): mounts a view without a window, reads
+# its accessibility tree, drives the keyboard and the pointer, and draws pictures on the CPU. Only
+# the tests of `firecraft-gui` turn it on (ARC-011). `serde_json` reads the tree as the toolkit
+# reports it, `gpui_renderer_wgpu` gives the text system, and the `probe` feature of `firecraft-gui`
+# puts the states the toolkit's report leaves out into it.
+gui = [
+  "dep:firecraft-gui",
+  "firecraft-gui/probe",
+  "dep:gpui",
+  "gpui/test-support",
+  "dep:gpui_renderer_wgpu",
+  "dep:skrifa",
+  "dep:image",
+  "dep:serde_json",
+]
 # The emulator harness of QA-050: starts the Firebase Local Emulator Suite for a test and stops it
 # again. Only tests turn it on, so no release build contains it (ARC-091). `serde_json` writes the
 # emulator configuration and reads the hub's list of running emulators; on Windows `process-wrap`
@@ -120,6 +135,10 @@ firecraft-engine = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 firecraft-ui = { workspace = true, optional = true }
+firecraft-gui = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+gpui_renderer_wgpu = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 egui_kittest = { workspace = true, optional = true }
 image = { workspace = true, optional = true }

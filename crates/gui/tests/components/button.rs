@@ -1,0 +1,122 @@
+use std::time::Duration;
+
+use firecraft_gui::components::Use;
+use firecraft_gui::components::button::{Button, Kind};
+use firecraft_gui::icons::Icon;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::div;
+use gpui::prelude::*;
+
+use crate::{Log, Scene, scene};
+
+fn bar(log: &Log) -> Stage<Scene> {
+    let log = log.clone();
+    scene(Setup::new(480.0, 200.0), move |_, _| {
+        let press = |what: &'static str| {
+            let log = log.clone();
+            move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut gpui::App| log.add(what)
+        };
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                Button::new("save", "Save")
+                    .kind(Kind::Primary)
+                    .shortcut("Ctrl+S")
+                    .on_click(press("save")),
+            )
+            .child(
+                Button::new("delete", "Delete")
+                    .kind(Kind::Danger)
+                    .disabled("The connection is read-only.")
+                    .on_click(press("delete")),
+            )
+            .child(
+                Button::new("load", "Load")
+                    .usable(Use::Busy)
+                    .on_click(press("load")),
+            )
+            .child(
+                Button::icon_only("more", Icon::Settings, "Settings").on_click(press("settings")),
+            )
+            .into_any_element()
+    })
+}
+
+#[test]
+fn a_click_enter_and_space_press_a_button_once_each() {
+    let log = Log::default();
+    let mut stage = bar(&log);
+    stage.click_on("Button", "Save");
+    assert_eq!(log.take(), ["save"]);
+    stage.press("enter");
+    assert_eq!(log.take(), ["save"]);
+    stage.press("space");
+    assert_eq!(log.take(), ["save"]);
+    stage.click_on("Button", "Settings");
+    assert_eq!(log.take(), ["settings"]);
+}
+
+#[test]
+fn a_disabled_or_busy_button_does_nothing_and_says_why() {
+    let log = Log::default();
+    let mut stage = bar(&log);
+    stage.click_on("Button", "Delete");
+    stage.press("enter space");
+    stage.click_on("Button", "Load");
+    stage.press("enter space");
+    assert!(log.take().is_empty());
+    let delete = stage.node("Button", "Delete");
+    assert!(delete.disabled);
+    assert_eq!(delete.description, "The connection is read-only.");
+    assert!(stage.node("Button", "Load").busy);
+}
+
+#[test]
+fn every_button_is_a_tab_stop_with_a_role_and_a_name() {
+    let mut stage = bar(&Log::default());
+    let forward: Vec<String> = stage.walk(true).into_iter().map(|node| node.name).collect();
+    assert_eq!(forward, ["Save", "Delete", "Load", "Settings"]);
+    let mut stage = bar(&Log::default());
+    let mut backward: Vec<String> = stage
+        .walk(false)
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
+    backward.reverse();
+    assert_eq!(backward, forward);
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    let save = tree.get("Button", "Save");
+    assert_eq!(save.shortcut, "Ctrl+S");
+    assert!((save.height() - 32.0).abs() < 0.01, "{save}");
+}
+
+#[test]
+fn a_disabled_button_shows_its_reason_on_hover_and_on_focus() {
+    covers!(UI: "UX-083");
+    let mut stage = bar(&Log::default());
+    let rest = stage.picture();
+    let delete = stage.node("Button", "Delete");
+    stage.hover(&delete);
+    assert_eq!(stage.picture(), rest, "not before the pointer has rested");
+    stage.advance(Duration::from_secs(1));
+    // Below the button, where the reason goes.
+    let [left, _, _, bottom] = delete.bounds.unwrap_or_default();
+    let below = |picture: &image::RgbaImage| {
+        let ground = *rest.get_pixel(470, 190);
+        picture
+            .enumerate_pixels()
+            .filter(|(x, y, _)| *x as f32 > left && *y as f32 > bottom + 4.0)
+            .filter(|(_, _, pixel)| **pixel != ground)
+            .count()
+    };
+    assert_eq!(below(&rest), 0);
+    assert!(below(&stage.picture()) > 1_000, "on hover");
+    stage.point_at((470.0, 190.0));
+    stage.advance(Duration::from_secs(1));
+    assert_eq!(below(&stage.picture()), 0);
+    stage.press("tab tab");
+    assert!(below(&stage.picture()) > 1_000, "on focus");
+}

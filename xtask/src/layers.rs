@@ -108,6 +108,9 @@ pub const CRATES: &[(&str, Kind)] = &[
     ("firecraft-engine", Kind::Layer(4)),
     ("firecraft-ui-core", Kind::Layer(CORE)),
     ("firecraft-ui", Kind::Layer(TOOLKIT)),
+    // The GPUI interface that replaces `firecraft-ui` (ADR-0019). Both are at the top, so neither
+    // can depend on the other.
+    ("firecraft-gui", Kind::Layer(TOOLKIT)),
     ("firecraft-platform-native", Kind::Adapter(Platform::Native)),
     ("firecraft-platform-web", Kind::Adapter(Platform::Web)),
     ("firecraft-testkit", Kind::TestKit),
@@ -162,6 +165,17 @@ pub const INTERFACE_LIBRARIES: &[&str] = &[
     "winit",
     "wgpu",
     "glow",
+    // GPUI and its parts (ADR-0019)
+    "gpui",
+    "gpui_platform",
+    "gpui_platform_apple",
+    "gpui_platform_ios",
+    "gpui_platform_linux",
+    "gpui_platform_macos",
+    "gpui_platform_web",
+    "gpui_platform_windows",
+    "gpui_renderer_d3d11",
+    "gpui_renderer_wgpu",
     // other toolkits
     "iced",
     "slint",
@@ -333,6 +347,7 @@ pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-cli", "testkit"),
     ("firecraft", "testkit"),
     ("firecraft-engine", "testkit"),
+    ("firecraft-gui", "probe"),
 ];
 
 /// The apps that ship, and the target whose build is proven for each (`all` for every target,
@@ -1845,6 +1860,7 @@ mod tests {
                 "firecraft-engine",
                 "firecraft-ui-core",
                 "firecraft-ui",
+                "firecraft-gui",
                 "firecraft-platform-web",
                 "firecraft-web",
             ]

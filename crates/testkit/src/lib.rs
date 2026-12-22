@@ -188,6 +188,14 @@ const fn are_digits(a: u8, b: u8, c: u8) -> bool {
     a.is_ascii_digit() && b.is_ascii_digit() && c.is_ascii_digit()
 }
 
+/// Pictures of the interface kept in the repository, for both interface harnesses.
+#[cfg(any(feature = "gui", feature = "ui"))]
+pub mod snapshot;
+
+/// The harness of the GPUI interface (ADR-0019), behind the `gui` feature.
+#[cfg(feature = "gui")]
+pub mod gui;
+
 #[cfg(feature = "ui")]
 pub mod ui;
 

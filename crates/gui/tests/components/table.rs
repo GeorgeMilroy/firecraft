@@ -1,0 +1,366 @@
+use std::cell::Cell as Count;
+use std::rc::Rc;
+
+use firecraft_gui::components::table::{Cell, Column, Event, Manner, Order, Place, Rows, Table};
+use firecraft_gui::keys;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{Context, Entity, Modifiers, MouseButton, Subscription, Window, div};
+
+struct Numbers {
+    count: usize,
+    /// How many cells were asked for.
+    asked: Rc<Count<usize>>,
+}
+
+impl Rows for Numbers {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn cell(&self, row: usize, column: &str) -> Cell {
+        self.asked.set(self.asked.get().saturating_add(1));
+        match column {
+            "0" => Cell::new(format!("row {row}")).manner(Manner::Strong),
+            "1" => Cell::default().spoken("absent"),
+            _ => Cell::new(format!("{row}/{column}")),
+        }
+    }
+}
+
+pub struct Page {
+    table: Entity<Table>,
+    events: Vec<Event>,
+    _events: Subscription,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        keys::root(div().size_full().child(self.table.clone()))
+    }
+}
+
+fn columns(count: usize) -> Vec<Column> {
+    (0..count)
+        .map(|at| {
+            let column = Column::new(format!("{at}"), format!("Field {at}"), 100.0);
+            if at == 0 {
+                column.pinned().order(Some(Order::Falling))
+            } else {
+                column
+            }
+        })
+        .collect()
+}
+
+fn stage(rows: usize, columns_: usize, asked: &Rc<Count<usize>>) -> Stage<Page> {
+    let asked = asked.clone();
+    Setup::new(512.0, 368.0).mount(move |_, cx| {
+        let rows = Rc::new(Numbers { count: rows, asked });
+        let names = ["Rows".into(), "Columns".into()];
+        let table = cx.new(|cx| {
+            Table::new("Documents", names, columns(columns_), rows, cx)
+                .description("More may exist.")
+                .empty("Nothing here.")
+        });
+        let events = cx.subscribe(&table, |page: &mut Page, _, event: &Event, _| {
+            page.events.push(event.clone());
+        });
+        Page {
+            table,
+            events: Vec::new(),
+            _events: events,
+        }
+    })
+}
+
+fn events(stage: &mut Stage<Page>) -> Vec<Event> {
+    stage.change(|page, _, _| std::mem::take(&mut page.events))
+}
+
+fn active(stage: &mut Stage<Page>) -> Place {
+    stage.change(|page, _, cx| page.table.read(cx).active())
+}
+
+fn selected(stage: &mut Stage<Page>) -> Vec<usize> {
+    stage.change(|page, _, cx| page.table.read(cx).selected().iter().copied().collect())
+}
+
+#[test]
+fn a_million_rows_and_a_thousand_columns_build_only_what_is_in_view() {
+    let asked = Rc::new(Count::new(0));
+    let mut stage = stage(1_000_000, 1_000, &asked);
+    asked.set(0);
+    let frames = 1;
+    stage.settle();
+    // Ten rows of five columns, and the name of each row.
+    assert!(asked.get() <= 11 * 7 * (frames + 1), "{}", asked.get());
+    let tree = stage.tree();
+    let grid = tree.get("Grid", "Documents");
+    assert_eq!((grid.rows, grid.columns), (Some(1_000_001), Some(1_000)));
+    assert_eq!(grid.description, "More may exist.");
+    assert!(grid.multiselectable);
+    assert_eq!(tree.all("ColumnHeader").count(), 5);
+
+    stage.press("tab secondary-end");
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(999_999),
+            column: 999
+        }
+    );
+    let tree = stage.tree();
+    let last = tree.focused().unwrap();
+    assert_eq!(last.name, "999999/999");
+    assert_eq!((last.row, last.column), (Some(1_000_000), Some(999)));
+    let [left, top, right, bottom] = last.bounds.unwrap();
+    assert!(
+        left >= 100.0 && top >= 36.0 && right <= 500.5 && bottom <= 356.5,
+        "{last}"
+    );
+    // The pinned column is still there.
+    assert!(tree.find("GridCell", "row 999999").is_some());
+    assert!(tree.find("ColumnHeader", "Field 0").is_some());
+    assert_eq!(tree.problems(), Vec::<String>::new());
+}
+
+#[test]
+fn the_keys_move_select_sort_resize_and_open() {
+    let mut stage = stage(100, 8, &Rc::default());
+    stage.press("tab");
+    assert_eq!(stage.tree().focused().unwrap().name, "row 0");
+    stage.press("right");
+    assert_eq!(stage.tree().focused().unwrap().name, "absent");
+    stage.press("down pagedown");
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(11),
+            column: 1
+        }
+    );
+    stage.press("space");
+    assert_eq!(selected(&mut stage), [11]);
+    stage.press("shift-down shift-down");
+    assert_eq!(selected(&mut stage), [11, 12, 13]);
+    stage.press("shift-up");
+    assert_eq!(selected(&mut stage), [11, 12]);
+    stage.press("end enter secondary-c");
+    let happened = events(&mut stage);
+    assert_eq!(
+        happened[happened.len() - 2..],
+        [
+            Event::Opened {
+                row: 12,
+                column: "7".into()
+            },
+            Event::Copy
+        ]
+    );
+    stage.press("secondary-a");
+    assert_eq!(selected(&mut stage).len(), 100);
+    stage.press("secondary-home up");
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: None,
+            column: 0
+        }
+    );
+    let header = stage.tree().focused().unwrap().clone();
+    assert_eq!(
+        (header.role.as_str(), header.name.as_str()),
+        ("ColumnHeader", "Field 0")
+    );
+    assert_eq!(header.sort.as_deref(), Some("Descending"));
+    events(&mut stage);
+    stage.press("enter shift-right shift-f10");
+    let happened = events(&mut stage);
+    assert_eq!(
+        happened[..2],
+        [Event::Sort("0".into()), Event::Resized("0".into(), 125.0)]
+    );
+    assert!(matches!(&happened[2], Event::Menu { row: None, .. }));
+    assert!((stage.node("ColumnHeader", "Field 0").width() - 125.0).abs() < 0.1);
+    stage.press("down");
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(0),
+            column: 0
+        }
+    );
+    assert_eq!(stage.walk(true).len(), 1, "a table is one tab stop");
+}
+
+#[test]
+fn the_pointer_selects_opens_scrolls_and_resizes() {
+    let mut stage = stage(100, 8, &Rc::default());
+    let at = |row: f32, column: f32| (column * 100.0 + 50.0, 36.0 + row * 32.0 + 16.0);
+    stage.click_at(at(2.0, 1.0));
+    assert_eq!(selected(&mut stage), [2]);
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(2),
+            column: 1
+        }
+    );
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    stage.click_with(at(4.0, 1.0), MouseButton::Left, shift);
+    assert_eq!(selected(&mut stage), [2, 3, 4]);
+    let secondary = if cfg!(target_os = "macos") {
+        Modifiers::command()
+    } else {
+        Modifiers::control()
+    };
+    stage.click_with(at(3.0, 1.0), MouseButton::Left, secondary);
+    assert_eq!(selected(&mut stage), [2, 4]);
+    stage.click_with(at(2.0, 1.0), MouseButton::Right, Modifiers::default());
+    assert_eq!(
+        selected(&mut stage),
+        [2, 4],
+        "the menu is for all that are selected"
+    );
+    stage.push(at(0.0, 3.0), MouseButton::Left, Modifiers::default(), 2);
+    assert_eq!(
+        events(&mut stage).last(),
+        Some(&Event::Opened {
+            row: 0,
+            column: "3".into()
+        })
+    );
+
+    stage.scroll(at(3.0, 2.0), (-100.0, -320.0));
+    stage.click_at(at(0.0, 1.0));
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(10),
+            column: 2
+        }
+    );
+    stage.click_at(at(0.0, 0.0));
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(10),
+            column: 0
+        },
+        "it is pinned"
+    );
+    stage.scroll(at(3.0, 2.0), (9_999.0, 9_999.0));
+    stage.click_at(at(0.0, 1.0));
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(0),
+            column: 1
+        }
+    );
+
+    events(&mut stage);
+    stage.drag((197.0, 18.0), (237.0, 18.0));
+    assert!((stage.node("ColumnHeader", "Field 1").width() - 140.0).abs() < 0.5);
+    assert!(
+        events(&mut stage)
+            .iter()
+            .all(|event| matches!(event, Event::Resized(..)))
+    );
+    stage.click_on("ColumnHeader", "Field 1");
+    assert_eq!(events(&mut stage), [Event::Sort("1".into())]);
+
+    let bar = stage.node("ScrollBar", "Rows").bounds.unwrap();
+    stage.drag((bar[0] + 6.0, bar[1] + 5.0), (bar[0] + 6.0, bar[3] + 50.0));
+    assert!(stage.tree().find("GridCell", "row 99").is_some());
+}
+
+#[test]
+fn a_table_says_that_it_is_empty_and_keeps_its_place_when_rows_go() {
+    let mut stage = stage(100, 3, &Rc::default());
+    stage.press("tab secondary-end secondary-a");
+    let asked = Rc::default();
+    stage.change(|page, _, cx| {
+        page.table.update(cx, |table, cx| {
+            table.set_rows(Rc::new(Numbers { count: 5, asked }), cx);
+        });
+    });
+    assert_eq!(
+        active(&mut stage),
+        Place {
+            row: Some(4),
+            column: 2
+        }
+    );
+    assert_eq!(selected(&mut stage), [0, 1, 2, 3, 4]);
+    let before = stage.picture();
+    stage.change(|page, _, cx| {
+        page.table.update(cx, |table, cx| {
+            table.set_rows(
+                Rc::new(Numbers {
+                    count: 0,
+                    asked: Rc::default(),
+                }),
+                cx,
+            );
+        });
+    });
+    stage.press("down up home pagedown");
+    assert_eq!(active(&mut stage).row, None);
+    assert_ne!(stage.picture(), before);
+    assert!(stage.tree().focused().is_some());
+}
+
+struct Hostile;
+
+impl Rows for Hostile {
+    fn count(&self) -> usize {
+        3
+    }
+
+    fn cell(&self, row: usize, _: &str) -> Cell {
+        match row {
+            0 => Cell::new("a\u{202e}b\nc"),
+            1 => Cell::new("x".repeat(2_000_000)).spoken("2,000,000 characters"),
+            _ => Cell::new("مرحبا \u{0} क्षि 👩‍👩‍👧"),
+        }
+    }
+}
+
+#[test]
+fn hostile_cells_are_drawn_inert_and_stay_in_their_cell() {
+    covers!("SEC-128");
+    let mut stage = Setup::new(400.0, 200.0).mount(|_, cx| {
+        let names = ["Rows".into(), "Columns".into()];
+        let table = cx.new(|cx| {
+            let columns = vec![
+                Column::new("a", "A", 150.0),
+                Column::new("b", "B\u{202e}", 150.0),
+            ];
+            Table::new("Documents", names, columns, Rc::new(Hostile), cx)
+        });
+        let events = cx.subscribe(&table, |_: &mut Page, _, _: &Event, _| ());
+        Page {
+            table,
+            events: Vec::new(),
+            _events: events,
+        }
+    });
+    let tree = stage.tree();
+    assert_eq!(
+        tree.all("GridCell")
+            .filter(|cell| cell.name == "a□b□c")
+            .count(),
+        2
+    );
+    assert!(tree.find("ColumnHeader", "B□").is_some());
+    assert!(tree.find("GridCell", "2,000,000 characters").is_some());
+    let picture = stage.picture();
+    // Nothing is drawn beside the cells: a pixel right of them is the ground.
+    assert_eq!(picture.get_pixel(350, 84), picture.get_pixel(350, 90));
+}

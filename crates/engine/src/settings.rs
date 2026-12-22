@@ -645,8 +645,11 @@ fn file_of(settings: Option<Map<String, Value>>, connections: &[FileConnection])
         String::from("connections"),
         serde_json::to_value(connections).unwrap_or_else(|_| Value::Array(Vec::new())),
     );
+    // Sorted here, since another crate of the build may make `serde_json` keep insertion order.
+    let mut file = Value::Object(file);
+    file.sort_all_objects();
     // Pretty, so that a person can read the file; a map of strings and values always writes.
-    serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default()
+    serde_json::to_string_pretty(&file).unwrap_or_default()
 }
 
 /// Where the JSON Schema of the settings file is kept, from the repository's root (LOC-045).
@@ -728,7 +731,7 @@ pub fn file_schema() -> Value {
             "additionalProperties": true,
         }),
     );
-    serde_json::json!({
+    let mut schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "FireCraft settings file, format version 2",
         "description": "A file of FireCraft's settings (LOC-040, LOC-045, LOC-071). Generated \
@@ -739,7 +742,10 @@ pub fn file_schema() -> Value {
         "properties": sections,
         "not": { "required": ["manifest"] },
         "additionalProperties": true,
-    })
+    });
+    // The same text whether or not the build makes `serde_json` keep insertion order.
+    schema.sort_all_objects();
+    schema
 }
 
 /// The JSON Schema of the `connections` section: a list of [`FileConnection`], generated from

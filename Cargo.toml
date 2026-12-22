@@ -10,6 +10,7 @@ members = [
   "crates/engine",
   "crates/ui-core",
   "crates/ui",
+  "crates/gui",
   "crates/platform-native",
   "crates/platform-web",
   "crates/testkit",
@@ -43,6 +44,7 @@ firecraft-store = { path = "crates/store" }
 firecraft-engine = { path = "crates/engine" }
 firecraft-ui-core = { path = "crates/ui-core" }
 firecraft-ui = { path = "crates/ui" }
+firecraft-gui = { path = "crates/gui" }
 firecraft-platform-native = { path = "crates/platform-native" }
 firecraft-platform-web = { path = "crates/platform-web" }
 firecraft-testkit = { path = "crates/testkit" }
@@ -414,6 +416,44 @@ egui = { version = "0.38.1", default-features = false }
 # which binds the page it runs in, not an embedded renderer.
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "x11", "wayland"] }
 
+# The interface toolkit that replaces egui (ADR-0019), for `gui` only (ARC-011), pinned exactly
+# because it is before 1.0 and every release may break code. Default features are off: `font-kit`
+# finds system fonts on macOS, `wayland` and `x11` are the window systems of Linux and
+# `windows-manifest` embeds a manifest in a program, all of which belong to the desktop app that
+# opens the windows, not to the crate that draws in them. That app also takes the windows
+# themselves (`gpui_platform`), which this entry does not bring.
+# License: Apache-2.0. Maintained: the Zed editor's authors, repository zed-industries/gpui; last
+# release 2026-12 (0.3.0). Build time: a build script that sets cfg flags and, with
+# `windows-manifest` only, compiles a resource; procedural macros of its own (`gpui-macros`,
+# `gpui_derive_refineable`) and others' (`derive_more`, `strum`, `schemars`); no C code. It
+# contains unsafe code; FireCraft's own crates still forbid it.
+# Renderer: none embedded or bound; it lays out and paints a scene for a platform crate to draw.
+gpui = { version = "=0.3.0", default-features = false }
+# Test-only, for the test kit's harness of the GPUI interface: the text system that shapes and
+# rasterizes the embedded fonts on the CPU, the same one the web and Linux builds use. The graphics
+# half of the crate is compiled but never started: the kit draws the scene itself (see
+# `crates/testkit/src/gui/render.rs`), so no graphics adapter is needed.
+# License: Apache-2.0. Maintained: as `gpui`, from the same repository; last release 2026-12.
+# Build time: no build script of its own; through `wgpu-types` it compiles `pastey` and
+# `macro_rules_attribute`, which `deny.toml` allows there alone; no C code.
+# Renderer: none embedded or bound; it draws through a graphics API.
+gpui_renderer_wgpu = { version = "=0.3.0", default-features = false }
+# Test-only and never named in code: it is here for its feature `autohint_shaping` alone. The text
+# system above hints glyphs with it, the renderer of egui turns the feature on, and an icon then
+# looks slightly different, so the pictures of `gui` would depend on which crates a build holds.
+# With the feature always on for the test kit they do not. Keep the version that `swash` uses.
+# License: MIT OR Apache-2.0. Maintained: Google Fonts (`fontations`); last release 2026-11.
+# Build time: no build script; no C code.
+# Renderer: none embedded or bound.
+skrifa = { version = "0.49.0", default-features = false, features = ["std", "autohint_shaping"] }
+# Where a character as the user sees it begins and ends, for the text field of `gui`: the caret
+# moves over an accented letter or an emoji as one, and by words. The same crate GPUI and egui
+# already build. No feature exists beyond the empty default.
+# License: MIT OR Apache-2.0. Maintained: unicode-rs organisation; last release 2026-11. Build
+# time: no build script; no C code.
+# Renderer: none embedded or bound.
+unicode-segmentation = { version = "1.14.0", default-features = false }
+
 # Test-only, for the test kit's interface harness (ARC-011, QA-065): drives an egui context
 # headlessly through its accessibility tree. No feature is on: `wgpu` would render on the GPU,
 # and `snapshot` brings an image comparison crate whose dependency `colored` is MPL-2.0. The
@@ -469,6 +509,13 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.vello_cpu]
+opt-level = 3
+
+# The same for the GPUI interface: shaping and rasterizing text and decoding the fonts.
+[profile.dev.package.cosmic-text]
+opt-level = 3
+
+[profile.dev.package.swash]
 opt-level = 3
 
 # The property tests (ARC-004) spend most of their time generating cases. Optimizing the

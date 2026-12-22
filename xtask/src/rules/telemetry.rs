@@ -335,6 +335,27 @@ pub fn telemetry_endpoint(host: &str) -> Option<&'static Endpoint> {
         })
 }
 
+/// The only `wrappers` a ban may name: the banned crate, and the one crate that may name it.
+///
+/// Both belong to one exception, which the project's owner accepted with ADR-0019 on 2026-12-22:
+/// `macro_rules_attribute` and `pastey` through `wgpu-types`, which the GPUI interface brings.
+/// cargo-deny looks at the crate that names a banned one directly: `wgpu-types` names
+/// `macro_rules_attribute`, and that one names `pastey`. Another pair is another decision of the
+/// owner, and no telemetry crate may ever be here.
+const ACCEPTED_WRAPPERS: &[(&str, &str)] = &[
+    ("macro_rules_attribute", "wgpu-types"),
+    ("pastey", "macro_rules_attribute"),
+];
+
+/// Whether the ban of `name` lets the crate in through `wrappers` in a way nobody accepted.
+fn wrapped_beyond_the_decision(name: &str, wrappers: &[toml::Value]) -> bool {
+    !wrappers.iter().all(|wrapper| {
+        wrapper
+            .as_str()
+            .is_some_and(|wrapper| ACCEPTED_WRAPPERS.contains(&(name, wrapper)))
+    })
+}
+
 /// A crate in `[bans] deny`, as far as this check reads it.
 struct Entry {
     reason: String,
@@ -353,7 +374,7 @@ fn deny_entries(table: &toml::Table) -> BTreeMap<String, Entry> {
         .unwrap_or_default();
     for item in list {
         let (spec, reason, wrappers) = match item {
-            toml::Value::String(spec) => (spec.as_str(), "", false),
+            toml::Value::String(spec) => (spec.as_str(), "", [].as_slice()),
             toml::Value::Table(entry) => (
                 entry
                     .get("crate")
@@ -367,7 +388,8 @@ fn deny_entries(table: &toml::Table) -> BTreeMap<String, Entry> {
                 entry
                     .get("wrappers")
                     .and_then(toml::Value::as_array)
-                    .is_some_and(|list| !list.is_empty()),
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
             ),
             _ => continue,
         };
@@ -375,7 +397,7 @@ fn deny_entries(table: &toml::Table) -> BTreeMap<String, Entry> {
             Some((name, version)) => (name, Some(version)),
             None => (spec, None),
         };
-        let narrowed = if wrappers {
+        let narrowed = if wrapped_beyond_the_decision(name, wrappers) {
             Some("names `wrappers`, which let the crate in through them")
         } else if version.is_some() {
             Some("names a version, so other releases are not banned")
@@ -635,6 +657,41 @@ mod tests {
         );
         let versioned = DENY.replace("\"posthog\"", "\"posthog@0.2\"");
         assert_eq!(check_bans(&versioned, REQUIRED).len(), 1);
+    }
+
+    #[test]
+    fn only_the_two_accepted_wrappers_pass() {
+        covers!("PRD-005");
+        let required = &[Banned {
+            name: "pastey",
+            reason: "is a fork of paste",
+        }];
+        let deny = |name: &str, wrappers: &str| {
+            format!(
+                "[bans]\ndeny = [\n{{ crate = \"{name}\", reason = \"x\", wrappers = {wrappers} }},\n]\n"
+            )
+        };
+        let accepted = deny("pastey", "[\"macro_rules_attribute\"]");
+        assert_eq!(
+            strings(&check_bans(&accepted, required)),
+            Vec::<String>::new()
+        );
+        for wrappers in [
+            "[\"wgpu-types\"]",
+            "[\"macro_rules_attribute\", \"serde\"]",
+            "[1]",
+        ] {
+            let found = check_bans(&deny("pastey", wrappers), required);
+            assert_eq!(found.len(), 1, "{wrappers}");
+        }
+        // The pair is accepted for its own crate only.
+        let other = deny("posthog", "[\"macro_rules_attribute\"]");
+        assert_eq!(check_bans(&other, &REQUIRED[1..]).len(), 1);
+        for (name, wrapper) in super::ACCEPTED_WRAPPERS {
+            for telemetry in TELEMETRY_CRATES {
+                assert!(telemetry.name != *name && telemetry.name != *wrapper);
+            }
+        }
     }
 
     #[test]

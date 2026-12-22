@@ -1,0 +1,246 @@
+use firecraft_gui::components::Use;
+use firecraft_gui::components::field::{Event, TextField};
+use firecraft_gui::keys;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{
+    Context, Entity, EntityInputHandler as _, Modifiers, MouseButton, Subscription, Window, div,
+};
+
+pub struct Form {
+    field: Entity<TextField>,
+    events: Vec<Event>,
+    _events: Subscription,
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        keys::root(div().p_4().w_full().child(self.field.clone()))
+    }
+}
+
+fn form(make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
+    let mut stage = Setup::new(320.0, 160.0).mount(|window, cx| {
+        let field = cx.new(|cx| make(TextField::new("Path", window, cx)));
+        let events = cx.subscribe(&field, |form: &mut Form, _, event, _| {
+            form.events.push(*event)
+        });
+        Form {
+            field,
+            events: Vec::new(),
+            _events: events,
+        }
+    });
+    stage.press("tab");
+    stage
+}
+
+fn value(stage: &mut Stage<Form>) -> String {
+    stage.change(|form, _, cx| form.field.read(cx).value().to_owned())
+}
+
+fn events(stage: &mut Stage<Form>) -> Vec<Event> {
+    stage.change(|form, _, _| std::mem::take(&mut form.events))
+}
+
+#[test]
+fn it_takes_text_and_moves_and_deletes_by_character_word_and_line() {
+    let mut stage = form(|field| field);
+    stage.enter("users/ada lovelace");
+    assert_eq!(value(&mut stage), "users/ada lovelace");
+    assert_eq!(stage.node("TextInput", "Path").value, "users/ada lovelace");
+    let word = if cfg!(target_os = "macos") {
+        "alt"
+    } else {
+        "ctrl"
+    };
+    stage.press(&format!("{word}-left"));
+    stage.enter("b. ");
+    assert_eq!(value(&mut stage), "users/ada b. lovelace");
+    stage.press("home delete end backspace");
+    assert_eq!(value(&mut stage), "sers/ada b. lovelac");
+    stage.press(&format!("{word}-backspace"));
+    assert_eq!(value(&mut stage), "sers/ada b. ");
+    stage.press("left shift-left shift-left backspace enter");
+    assert_eq!(value(&mut stage), "sers/ada  ");
+    assert_eq!(events(&mut stage).last(), Some(&Event::Submitted));
+    // A letter with its accent is one step.
+    stage.press("secondary-a");
+    stage.enter("e\u{301}x");
+    stage.press("left backspace");
+    assert_eq!(value(&mut stage), "x");
+}
+
+#[test]
+fn it_undoes_and_redoes_word_by_word() {
+    let mut stage = form(|field| field);
+    stage.enter("one two");
+    stage.press("secondary-z");
+    assert_eq!(value(&mut stage), "one ");
+    stage.press("secondary-z");
+    assert_eq!(value(&mut stage), "");
+    stage.press("secondary-z secondary-shift-z secondary-shift-z");
+    assert_eq!(value(&mut stage), "one two");
+    stage.press("secondary-a backspace");
+    assert_eq!(value(&mut stage), "");
+    stage.press("secondary-z");
+    assert_eq!(value(&mut stage), "one two");
+}
+
+#[test]
+fn it_copies_cuts_and_pastes_on_one_line() {
+    let mut stage = form(|field| field.text("alpha"));
+    stage.press("secondary-a secondary-c end");
+    assert_eq!(stage.clipboard().as_deref(), Some("alpha"));
+    stage.set_clipboard("\r\nb\nc\n");
+    if cfg!(not(target_family = "wasm")) {
+        stage.press("secondary-v");
+        assert_eq!(value(&mut stage), "alpha b c");
+    }
+    stage.press("secondary-a secondary-x");
+    assert_eq!(value(&mut stage), "");
+    assert_eq!(stage.clipboard().as_deref(), Some("alpha b c"));
+}
+
+#[test]
+fn it_refuses_a_paste_that_is_too_long_and_changes_nothing() {
+    let mut stage = form(|field| field.text("abc").limit(5));
+    stage.press("end");
+    stage.set_clipboard("xyz");
+    stage.press("secondary-v");
+    assert_eq!(value(&mut stage), "abc");
+    assert_eq!(events(&mut stage), [Event::TooLong]);
+}
+
+#[test]
+fn a_masked_field_tells_nobody_what_it_holds() {
+    let mut stage = form(|field| field.masked(Some(("Show".into(), "Hide".into()))));
+    stage.enter("hunter two");
+    stage.set_clipboard("before");
+    stage.press("secondary-a secondary-c secondary-x");
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    assert_eq!(value(&mut stage), "hunter two");
+    let tree = stage.tree();
+    assert_eq!(tree.get("PasswordInput", "Path").value, "");
+    assert!(!format!("{:?}", tree.nodes).contains("hunter"));
+    let hidden = stage.picture();
+    stage.click_on("Button", "Show");
+    assert_ne!(stage.picture(), hidden);
+    assert!(!format!("{:?}", stage.tree().nodes).contains("hunter"));
+    stage.click_on("Button", "Hide");
+    // Undoing brings nothing back, and an input method cannot read it.
+    stage.press("shift-tab secondary-z");
+    assert_eq!(value(&mut stage), "hunter two");
+    let read = stage.change(|form, window, cx| {
+        form.field.update(cx, |field, cx| {
+            field.text_for_range(0..6, &mut None, window, cx)
+        })
+    });
+    assert_eq!(read, None);
+}
+
+#[test]
+fn an_input_method_composes_in_place_and_is_undone_in_one_step() {
+    let mut stage = form(|field| field.text("a"));
+    stage.press("end");
+    let compose = |stage: &mut Stage<Form>, text: &'static str, done: bool| {
+        stage.change(move |form, window, cx| {
+            form.field.update(cx, |field, cx| {
+                if done {
+                    field.replace_text_in_range(None, text, window, cx);
+                } else {
+                    field.replace_and_mark_text_in_range(None, text, Some(1..1), window, cx);
+                }
+                field.marked_text_range(window, cx)
+            })
+        })
+    };
+    assert_eq!(compose(&mut stage, "に", false), Some(1..2));
+    assert_eq!(compose(&mut stage, "にほ", false), Some(1..3));
+    assert_eq!(value(&mut stage), "aにほ");
+    assert_eq!(compose(&mut stage, "日本", true), None);
+    assert_eq!(value(&mut stage), "a日本");
+    stage.press("secondary-z");
+    assert_eq!(value(&mut stage), "a");
+}
+
+#[test]
+fn the_pointer_places_the_caret_selects_and_drags_past_the_edge() {
+    let mut stage = form(|field| field.text("alpha beta gamma"));
+    let [left, _, right, _] = stage.node("TextInput", "Path").bounds.unwrap();
+    let y = stage.node("TextInput", "Path").middle().1;
+    stage.click_at((left + 13.0, y));
+    stage.enter(">");
+    assert_eq!(value(&mut stage), ">alpha beta gamma");
+    stage.push((left + 30.0, y), MouseButton::Left, Modifiers::default(), 2);
+    stage.release((left + 30.0, y), MouseButton::Left, Modifiers::default());
+    stage.enter("x");
+    assert_eq!(value(&mut stage), ">x beta gamma");
+    stage.drag((left + 13.0, y), (right + 200.0, y + 90.0));
+    stage.enter("-");
+    assert_eq!(value(&mut stage), "-");
+}
+
+#[test]
+fn a_long_text_scrolls_to_the_caret() {
+    let mut stage = form(|field| field.text("m".repeat(200)));
+    stage.press("end");
+    let end = stage.picture();
+    stage.press("home");
+    assert_ne!(stage.picture(), end);
+    let bounds = |stage: &mut Stage<Form>, at: usize| {
+        stage.change(move |form, window, cx| {
+            form.field.update(cx, |field, cx| {
+                let bounds = gpui::Bounds::default();
+                f32::from(
+                    field
+                        .bounds_for_range(at..at, bounds, window, cx)
+                        .unwrap()
+                        .left(),
+                )
+            })
+        })
+    };
+    assert!(bounds(&mut stage, 0).abs() < 0.5);
+    stage.press("end");
+    let end = bounds(&mut stage, 200);
+    assert!((0.0..=320.0).contains(&end), "{end}");
+}
+
+#[test]
+fn hostile_text_is_drawn_inert_and_kept() {
+    covers!("SEC-128");
+    let hostile = "a\u{202e}b\u{0}";
+    let mut stage = form(|field| field.text(hostile));
+    assert_eq!(value(&mut stage), hostile);
+    assert_eq!(stage.node("TextInput", "Path").value, "a□b□");
+    stage.press("end backspace backspace");
+    assert_eq!(value(&mut stage), "a\u{202e}");
+}
+
+#[test]
+fn a_disabled_field_takes_nothing_and_an_invalid_one_says_why() {
+    let mut stage = form(|field| field.text("a"));
+    stage.change(|form, _, cx| {
+        form.field.update(cx, |field, cx| {
+            field.set_usable(Use::Disabled("Read-only.".into()), cx);
+        });
+    });
+    stage.enter("b");
+    stage.press("backspace secondary-x enter");
+    assert_eq!(value(&mut stage), "a");
+    let node = stage.node("TextInput", "Path");
+    assert!(node.disabled);
+    assert_eq!(node.description, "Read-only.");
+    stage.change(|form, _, cx| {
+        form.field.update(cx, |field, cx| {
+            field.set_usable(Use::Ready, cx);
+            field.set_error(Some("There is no such path.".into()), cx);
+        });
+    });
+    let node = stage.node("TextInput", "Path");
+    assert!(node.invalid && !node.disabled);
+    assert_eq!(node.description, "There is no such path.");
+    assert_eq!(stage.tree().problems(), Vec::<String>::new());
+}

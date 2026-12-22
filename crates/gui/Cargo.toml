@@ -1,0 +1,28 @@
+[package]
+name = "firecraft-gui"
+description = "FireCraft GPUI interface: theme, components, gallery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Test-only (ARC-091): adds to the accessibility tree's report the states the toolkit leaves out
+# of it (disabled, invalid, busy, live, bounds), for the test kit to read (`src/semantics.rs`).
+probe = []
+
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+gpui.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+firecraft-testkit = { workspace = true, features = ["gui"] }
+gpui = { workspace = true, features = ["test-support"] }
+image.workspace = true
+
+[lints]
+workspace = true

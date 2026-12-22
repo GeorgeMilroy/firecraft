@@ -11,12 +11,17 @@ Space Grotesk, version 2.000
   (https://github.com/floriankarsten/space-grotesk)
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/SpaceGrotesk-Bold.ttf
+  File: crates/gui/assets/fonts/SpaceGrotesk-Bold.ttf
   License text: crates/ui/assets/fonts/SpaceGrotesk-OFL.txt
 
 Inter, version 4.001
   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/InterVariable.ttf
+  File: crates/gui/assets/fonts/Inter-Regular.ttf
+  File: crates/gui/assets/fonts/Inter-Bold.ttf
+  File: crates/gui/assets/fonts/Inter-SemiBold.ttf, a static instance made from
+    InterVariable.ttf at weight 600
   License text: crates/ui/assets/fonts/Inter-OFL.txt
 
 DM Mono, version 1.000
@@ -24,6 +29,7 @@ DM Mono, version 1.000
   (https://www.github.com/googlefonts/dm-mono)
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/DMMono-Regular.ttf
+  File: crates/gui/assets/fonts/DMMono-Regular.ttf
   License text: crates/ui/assets/fonts/DMMono-OFL.txt
 
 Lucide icons, version 1.94.0, as a font
@@ -31,6 +37,7 @@ Lucide icons, version 1.94.0, as a font
   License: ISC
   Icons derived from Feather: Copyright 2013-present Cole Bemis, MIT License
   File: crates/ui/assets/fonts/Lucide.ttf
+  File: crates/gui/assets/fonts/Lucide.ttf
   License text: crates/ui/assets/fonts/Lucide-LICENSE.txt
 
 

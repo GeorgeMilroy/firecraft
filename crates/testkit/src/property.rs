@@ -102,6 +102,11 @@ pub fn config(cases: u32) -> Config {
         verbose: 0,
         rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(SEED),
+        // The toolkit's own test support, which `gui` turns on, builds proptest with these two.
+        #[cfg(feature = "gui")]
+        fork: false,
+        #[cfg(feature = "gui")]
+        timeout: 0,
         _non_exhaustive: (),
     }
 }

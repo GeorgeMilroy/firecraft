@@ -261,7 +261,7 @@ impl Dirs {
         if named_database.is_some() {
             write(&self.root.join(NAMED_RULES_FILE), NAMED_FIRESTORE_RULES)?;
         }
-        let config = json!({
+        let mut config = json!({
             "firestore": firestore,
             "database": { "rules": "database.rules.json" },
             "storage": { "rules": "storage.rules" },
@@ -280,6 +280,8 @@ impl Dirs {
                 "logging": { "host": host, "port": ports.logging },
             },
         });
+        // The same text whether or not the build makes `serde_json` keep insertion order.
+        config.sort_all_objects();
         // The CLI fetches a "message of the day" from a Google host at every start unless its
         // configuration holds one fetched less than a day ago (firebase-tools
         // `lib/fetchMOTD.js`). Seeding an empty one keeps the CLI off the network; `usage: false`

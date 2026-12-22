@@ -1,0 +1,158 @@
+use std::time::Duration;
+
+use firecraft_gui::components::menu::{Entry, Item, MenuButton};
+use firecraft_gui::icons::Icon;
+use firecraft_gui::keys;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::prelude::*;
+use gpui::{Context, Entity, SharedString, Subscription, Window, div};
+
+pub struct Bar {
+    button: Entity<MenuButton>,
+    chosen: Vec<SharedString>,
+    _events: Subscription,
+}
+
+impl Render for Bar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        keys::root(div().p_4().flex().child(self.button.clone()))
+    }
+}
+
+fn entries() -> Vec<Entry> {
+    vec![
+        Item::new("open", "Open")
+            .icon(Icon::Folder)
+            .shortcut("Enter")
+            .into(),
+        Item::new("copy", "Copy as")
+            .entries(vec![
+                Item::new("json", "JSON").into(),
+                Item::new("path", "Path").into(),
+                Item::new("more", "More")
+                    .entries(vec![Item::new("code", "Code").into()])
+                    .into(),
+            ])
+            .into(),
+        Item::new("pin", "Pinned").checked(true).into(),
+        Entry::Separator,
+        Item::new("delete", "Delete")
+            .danger()
+            .disabled("Read-only.")
+            .into(),
+        Item::new("details", "Details").into(),
+    ]
+}
+
+fn stage(width: f32) -> Stage<Bar> {
+    Setup::new(width, 420.0).mount(|_, cx| {
+        let button = cx.new(|_| MenuButton::new("Actions", None, entries()));
+        let events = cx.subscribe(&button, |bar: &mut Bar, _, id, _| {
+            bar.chosen.push(id.clone())
+        });
+        Bar {
+            button,
+            chosen: Vec::new(),
+            _events: events,
+        }
+    })
+}
+
+fn now(stage: &mut Stage<Bar>) -> String {
+    stage
+        .tree()
+        .focused()
+        .map(|node| node.name.clone())
+        .unwrap_or_default()
+}
+
+fn chosen(stage: &mut Stage<Bar>) -> Vec<SharedString> {
+    stage.change(|bar, _, _| std::mem::take(&mut bar.chosen))
+}
+
+#[test]
+fn the_keys_go_through_a_menu_and_its_submenus() {
+    let mut stage = stage(900.0);
+    stage.press("tab enter");
+    assert_eq!(now(&mut stage), "Open");
+    assert_eq!(stage.node("Button", "Actions").expanded, Some(true));
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    assert_eq!(tree.get("MenuItem", "Open").shortcut, "Enter");
+    assert_eq!(
+        tree.get("MenuItemCheckBox", "Pinned").toggled.as_deref(),
+        Some("True")
+    );
+    let copy = tree.get("MenuItem", "Copy as");
+    assert!(copy.popup && copy.expanded == Some(false));
+    assert_eq!((copy.position, copy.set_size), (Some(2), Some(5)));
+
+    stage.press("down right");
+    assert_eq!(now(&mut stage), "JSON");
+    stage.press("up right");
+    assert_eq!(now(&mut stage), "Code");
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    assert!(tree.is_inside(tree.get("MenuItem", "Code"), tree.get("Menu", "More")));
+    let (inner, outer) = (tree.get("Menu", "More"), tree.get("Menu", "Copy as"));
+    assert!(inner.bounds.unwrap()[0] >= outer.bounds.unwrap()[2] - 8.0);
+    stage.press("left escape");
+    assert_eq!(now(&mut stage), "Copy as");
+    stage.press("d");
+    assert_eq!(now(&mut stage), "Delete");
+    stage.press("enter");
+    assert!(
+        chosen(&mut stage).is_empty(),
+        "a disabled item is not chosen"
+    );
+    stage.press("d");
+    assert_eq!(now(&mut stage), "Details");
+    stage.advance(Duration::from_secs(2));
+    stage.press("p");
+    assert_eq!(now(&mut stage), "Pinned");
+    stage.press("escape");
+    assert_eq!(now(&mut stage), "Actions");
+    stage.press("space down right down enter");
+    assert_eq!(chosen(&mut stage), ["path"]);
+    assert_eq!(now(&mut stage), "Actions");
+    assert!(stage.tree().all("Menu").next().is_none());
+}
+
+#[test]
+fn the_pointer_opens_submenus_chooses_and_closes() {
+    let mut stage = stage(900.0);
+    stage.click_on("Button", "Actions");
+    assert_eq!(stage.tree().all("Menu").count(), 1);
+    let copy = stage.node("MenuItem", "Copy as");
+    stage.hover(&copy);
+    stage.click_on("MenuItem", "Path");
+    assert_eq!(chosen(&mut stage), ["path"]);
+    assert_eq!(now(&mut stage), "Actions");
+
+    stage.click_on("Button", "Actions");
+    stage.click_at((880.0, 400.0));
+    assert!(stage.tree().all("Menu").next().is_none());
+    // A press on the button itself closes it, and does not open it again.
+    stage.click_on("Button", "Actions");
+    stage.click_on("Button", "Actions");
+    assert!(stage.tree().all("Menu").next().is_none());
+    assert_eq!(now(&mut stage), "Actions");
+    stage.click_on("Button", "Actions");
+    stage.press("tab");
+    assert!(stage.tree().all("Menu").next().is_none());
+    assert!(chosen(&mut stage).is_empty());
+}
+
+#[test]
+fn a_submenu_stays_in_a_narrow_window() {
+    let mut stage = stage(360.0);
+    stage.press("tab enter down right up right");
+    for name in ["Actions", "Copy as", "More"] {
+        let menu = stage.node("Menu", name);
+        if name != "Actions" {
+            let [left, _, right, _] = menu.bounds.unwrap();
+            assert!(left >= 0.0 && right <= 360.0, "{menu}");
+        }
+    }
+    assert_eq!(now(&mut stage), "Code");
+}

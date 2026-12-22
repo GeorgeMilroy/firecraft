@@ -378,7 +378,8 @@ fn read(bytes: &[u8]) -> Vec<(String, bool)> {
             }
             None => host.to_owned(),
         };
-        if scheme.is_none() && !host_shaped(host_of(&reached)) {
+        // The name before the `@` counts too: that sign may belong to a text packed after a host.
+        if scheme.is_none() && !host_shaped(host_of(&reached)) && !host_shaped(host_of(host)) {
             continue;
         }
         let mut before_control = false;
@@ -548,15 +549,19 @@ mod tests {
             ("data:abcWSS://Evil.Net/s", "wss://evil.net/s"),
             ("'https\\x3a\\x2F\\x2fevil.net/x'", "https://evil.net/x"),
             ("'\\u{2f}\\u{2F}evil.net/x'", "//evil.net/x"),
+            ("//evil.net(a@b)", "//evil.net(a@b"),
             // The host is the one after the `@`.
-            ("fetch('//x@evil.net/p')", "//x@evil.net/p"),
-            ("fetch('//x\\x40evil.net/p')", "//x@evil.net/p"),
+            ("fetch('//x@evil.example/p')", "//x@evil.example/p"),
+            ("fetch('//x\\x40evil.example/p')", "//x@evil.example/p"),
             (
-                "fetch(`https://${x}@evil.net/p`)",
-                "https://${x}@evil.net/p",
+                "fetch(`https://${x}@evil.example/p`)",
+                "https://${x}@evil.example/p",
             ),
-            ("fetch(`//${x}@evil.net/p`)", "//${x}@evil.net/p"),
-            ("?u=https%3A%2F%2Fx%40evil.net", "https://x@evil.net"),
+            ("fetch(`//${x}@evil.example/p`)", "//${x}@evil.example/p"),
+            (
+                "?u=https%3A%2F%2Fx%40evil.example",
+                "https://x@evil.example",
+            ),
         ] {
             assert_eq!(addresses(text.as_bytes()), [address], "{text}");
         }

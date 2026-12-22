@@ -9,7 +9,8 @@
 
 use firecraft_engine::commands::connections::{List, ListOutput, ListParams};
 use firecraft_engine::connections::view::{
-    ConnectionState, ConnectionView, CredentialNeed, MethodName, Tag,
+    ConnectionState, ConnectionView, CredentialNeed, MethodName, ResourceKindName, ResourceView,
+    Tag,
 };
 use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
@@ -468,17 +469,51 @@ pub fn accessible_name(view: &ConnectionView) -> String {
     name
 }
 
+/// Whether changes are refused where `view` opens: everywhere (SEC-050), or in its default
+/// database alone (SEC-110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    None,
+    Database,
+    Connection,
+}
+
+/// The lock of `view` and of its default database.
+#[must_use]
+pub fn lock(view: &ConnectionView) -> Lock {
+    let marked = |one: &ResourceView| {
+        one.read_only
+            && one.kind == ResourceKindName::FirestoreDatabase
+            && one.name == view.default_database
+    };
+    if view.read_only {
+        Lock::Connection
+    } else if view.resources.iter().any(marked) {
+        Lock::Database
+    } else {
+        Lock::None
+    }
+}
+
 /// What the switcher and the rail call a connection: its name and tag, and its lock.
 pub fn short_name(view: &ConnectionView) -> String {
-    let named = tr!(
-        "{name} · {tag}",
-        name = view.name.as_str(),
-        tag = environment(view).name()
-    );
-    let named = if view.read_only {
-        tr!("{before} · read-only", before = named)
-    } else {
-        named
+    guarded(
+        tr!(
+            "{name} · {tag}",
+            name = view.name.as_str(),
+            tag = environment(view).name()
+        ),
+        view,
+    )
+}
+
+/// `named` with the lock of `view`, and the word that its traffic is not encrypted.
+#[must_use]
+pub fn guarded(named: String, view: &ConnectionView) -> String {
+    let named = match lock(view) {
+        Lock::Connection => tr!("{before} · read-only", before = named),
+        Lock::Database => tr!("{before} · database read-only", before = named),
+        Lock::None => named,
     };
     // The persistent marker of CON-035 and SEC-022, wherever the connection is named.
     if super::emulators::not_encrypted(view) {

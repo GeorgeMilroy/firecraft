@@ -572,6 +572,47 @@ fn closing_on_an_unanswered_sign_in_declines_it() {
     assert!(rig.accounts().is_empty());
 }
 
+/// The user declines and closes the dialog before the answer has gone through: the page is still
+/// named.
+#[test]
+fn a_decline_under_way_as_the_dialog_closes_is_still_told() {
+    covers!(UI: "CON-132");
+    let rig = Rig::open();
+    let mut stage = to_decision(&rig, tall());
+    stage.click_on("Button", "Don't keep");
+    stage.press("escape");
+    rig.settle(&mut stage);
+    assert_closed(&mut stage);
+    assert_says(&mut stage, "so nothing was kept");
+    assert!(rig.accounts().is_empty());
+}
+
+/// Keeping an account lists its projects by itself, which takes away no word about another one.
+#[test]
+fn keeping_an_account_hides_no_word_about_a_sign_out() {
+    covers!(UI: "CON-106");
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.signs_in(
+        "next-longer@example.com",
+        &["https://www.googleapis.com/auth/datastore"],
+    );
+    let mut stage = rig.mount(tall());
+    rig.network.refuses_to_revoke();
+    rig.network.gate.hold();
+    press(&rig, &mut stage, "Sign out");
+    rig.confirm(&mut stage);
+    press(&rig, &mut stage, "Add project");
+    press(&rig, &mut stage, "Sign in with a Google account");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    press(&rig, &mut stage, "Continue");
+    press(&rig, &mut stage, "Continue in your browser");
+    press(&rig, &mut stage, "Keep this account");
+    press(&rig, &mut stage, "Done");
+    assert_says(&mut stage, &format!("{ADDRESS} is signed out"));
+}
+
 /// The account the Google Cloud CLI names now is taken after the question, which then closes.
 #[test]
 fn switching_the_account_closes_its_question_and_says_so() {

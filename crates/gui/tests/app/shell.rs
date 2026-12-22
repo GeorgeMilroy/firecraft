@@ -1,5 +1,6 @@
 //! The shell: the four layouts, the navigator, the tabs, the switcher and the keyboard.
 
+use firecraft_engine::commands::connections::SetReadOnlyMark;
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
@@ -398,4 +399,43 @@ fn the_interface_scales_with_its_shortcut_and_holds_together() {
     assert!(stage.node("Button", "Add project").height() > before);
     rig.press(&mut stage, "secondary-0");
     assert!((stage.node("Button", "Add project").height() - before).abs() < 0.5);
+}
+
+/// The default database is marked read-only and the connection is not: both bars say so.
+#[test]
+fn a_database_marked_read_only_is_said_in_both_bars() {
+    covers!(UI: "SEC-110");
+    let rig = Rig::open();
+    let id = rig.add_key("Shop", Tag::Production, PROJECT);
+    let mark = serde_json::json!({
+        "connection": id, "kind": "firestore_database", "name": "(default)", "read_only": true,
+    });
+    rig.call::<SetReadOnlyMark>(serde_json::from_value(mark).unwrap())
+        .unwrap();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.open_project(&mut stage, "Shop");
+    let tree = stage.tree();
+    assert!(
+        tree.find("Label", "Production · Database read-only")
+            .is_some()
+    );
+    let status = tree.all("Status").find(|node| node.name.contains("Shop"));
+    assert!(status.unwrap().name.ends_with("database read-only"));
+}
+
+/// The button is still there while the test it started runs, and keeps the focus.
+#[test]
+fn testing_from_the_status_bar_keeps_the_focus() {
+    let rig = Rig::open();
+    rig.add_key("Shop", Tag::Production, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.open_project(&mut stage, "Shop");
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Test connection");
+    let tree = stage.tree();
+    let focused = tree.focused().unwrap();
+    assert!(focused.name == "Test connection" && focused.disabled);
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_eq!(stage.tree().focused().unwrap().name, "Test connection");
 }

@@ -85,8 +85,8 @@ pub struct Accounts {
     pub sign_out: SignOut,
     /// How the last actions ended: more than one when they ended after each other's start.
     pub outcomes: Vec<Outcome>,
-    /// The sign-ins being declined because their question was closed.
-    declining: Vec<Invocation<AnswerOutput>>,
+    /// The answers on their way to sign-ins whose question was closed.
+    answering: Vec<Invocation<AnswerOutput>>,
     /// The connection a project added from an account became, to open once it is listed.
     pub added: Option<String>,
 }
@@ -205,18 +205,25 @@ impl Accounts {
             self.outcomes.push(signed_out(address, result));
         }
         let mut answers = Vec::new();
-        self.declining.retain_mut(|running| {
+        self.answering.retain_mut(|running| {
             let result = ended(running);
             let runs = result.is_none();
             answers.extend(result);
             runs
         });
         for answer in answers {
-            // Any other answer left what was held as it was: there is nothing to tell.
-            if let Ok(AnswerOutput::Declined { manual_page }) = answer {
-                self.outcomes.push(Outcome::Declined {
-                    page: manual_page.to_owned(),
-                });
+            match answer {
+                Ok(AnswerOutput::Declined { manual_page }) => {
+                    self.outcomes.push(Outcome::Declined {
+                        page: manual_page.to_owned(),
+                    });
+                }
+                Ok(AnswerOutput::Kept { account }) => self.kept(&account.id),
+                Ok(AnswerOutput::Replaced { .. } | AnswerOutput::KeptHeld { .. }) => {
+                    self.stale = true;
+                }
+                // Nothing was held any more: the time of the question was over.
+                Err(_) => {}
             }
         }
         if let Some(running) = &mut self.adding.running
@@ -291,7 +298,6 @@ impl Accounts {
 
     /// Lists the projects of the account `id` (UX-363, CON-024), replacing an earlier listing.
     pub fn list(&mut self, engine: &Invoker, id: &str) {
-        self.outcomes.clear();
         let running = engine.call::<List>(ListParams {
             connection: None,
             account: Some(id.to_owned()),
@@ -455,11 +461,16 @@ impl Accounts {
             DecisionKind::KeepNewAccount => Answer::Decline,
             DecisionKind::ReplaceOrKeep => Answer::KeepHeld,
         };
-        self.declining
+        self.answering
             .push(engine.call::<AnswerSignIn>(AnswerParams {
                 decision: decision.id.clone(),
                 answer,
             }));
+    }
+
+    /// Follows the answer to a sign-in whose question was closed before it came.
+    pub fn answered(&mut self, answering: Invocation<AnswerOutput>) {
+        self.answering.push(answering);
     }
 
     /// Closes the question whether to sign out.

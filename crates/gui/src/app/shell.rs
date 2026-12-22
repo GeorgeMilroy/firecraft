@@ -20,6 +20,7 @@ use gpui::{
     point, px,
 };
 
+use super::home::guarded;
 use super::offers::{Deed, Offer};
 use super::overview::is_offline;
 use super::parts::{banner, id_of, plus, region, say, tone, words};
@@ -29,7 +30,7 @@ use crate::components::choice::{Choice, Item};
 use crate::components::menu::{self, Place};
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
-use crate::icons::Icon;
+use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
@@ -156,14 +157,29 @@ impl AppView {
         let c = theme.colors;
         let compact = self.class == LayoutClass::Compact;
         let shown = self.front.shown();
-        let mut said = self.front.status();
+        // The name is cut where the bar is narrow; the tag and the lock after it never are.
+        let mut name = tr!("No connection");
+        let mut signals = None;
+        let mut said = name.clone();
         let mut mark = Tone::Neutral;
         if let Some(view) = shown {
             let (tone, state) = self.reach(view);
             mark = tone;
-            said = tr!("{state} · {connection}", state = state, connection = said);
+            name = tr!(
+                "{state} · {connection}",
+                state = state.as_str(),
+                connection = view.name.as_str()
+            );
+            let environment = connections::environment(view);
+            signals = Some((environment, connections::guarded(environment.name(), view)));
+            said = tr!(
+                "{state} · {connection}",
+                state = state,
+                connection = connections::short_name(view)
+            );
         }
         if self.opening_shown {
+            name = tr!("{connection} · Opening your saved data", connection = name);
             said = tr!("{connection} · Opening your saved data", connection = said);
         }
         let quiet = |text: &str| {
@@ -176,12 +192,14 @@ impl AppView {
             if let Some(last) = &view.last_test {
                 right.push(quiet(&tested_at(last, self.front.formatting())));
             }
+            let testing = (self.front.overview.running(&view.id))
+                .then(|| tr!("The connection is being tested."));
             let test = Button::new("status-test", tr!("Test connection"))
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .on_click(self.on(Action::TestConnection(view.id.clone()), cx));
-            if connections::usable(view) && !self.front.overview.running(&view.id) {
-                right.push(test.into_any_element());
+            if connections::usable(view) {
+                right.push(guarded(test, testing.as_deref()).into_any_element());
             }
         } else if !compact && !self.front.connections.listed().is_empty() {
             right.push(quiet(&tr!(
@@ -213,11 +231,29 @@ impl AppView {
                     .bg(mark.colors(&c).0),
             )
             .child(
-                words(&said, Type::Caption, c.text_secondary, theme)
+                div()
                     .id("status")
+                    .semantics(Role::Status, spoken(&said), States::default())
                     .flex_1()
-                    .truncate()
-                    .semantics(Role::Status, spoken(&said), States::default()),
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.s)
+                    .child(
+                        words(&name, Type::Caption, c.text_secondary, theme)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .children(signals.map(|(environment, text)| {
+                        let (ink, _) = tone(environment.status()).colors(&c);
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.xs)
+                            .child(environment.icon().draw(theme.icon_xs, ink))
+                            .child(words(&text, Type::Caption, c.text_secondary, theme))
+                    })),
             )
             .children(right)
     }

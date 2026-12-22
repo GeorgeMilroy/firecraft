@@ -339,13 +339,6 @@ impl Front {
             .filter(|_| self.destination == Destination::Overview)
     }
 
-    /// What the status bar says.
-    #[must_use]
-    pub fn status(&self) -> String {
-        self.shown()
-            .map_or_else(|| tr!("No connection"), connections::short_name)
-    }
-
     /// The name of the OAuth client that `view` signed in with.
     #[must_use]
     pub fn client_of(&self, view: &ConnectionView) -> Option<String> {
@@ -519,7 +512,10 @@ impl Front {
                     .arranging
                     .ungroup(&self.engine, self.connections.listed(), &group);
             }
-            Action::ListProjects(account) => self.accounts.list(&self.engine, &account),
+            Action::ListProjects(account) => {
+                self.accounts.outcomes.clear();
+                self.accounts.list(&self.engine, &account);
+            }
             Action::CancelProjectList(account) => self.accounts.cancel_listing(&account),
             Action::SignOut(account) => self.accounts.ask_sign_out(&self.engine, &account),
             Action::AddFromAccount(account, project) => {

@@ -618,6 +618,43 @@ fn an_answer_out_of_its_step_is_refused() {
     assert!(rig.process.runs().is_empty());
 }
 
+/// The question about the account has ten minutes of its own, however long the one about the
+/// location took; then nothing waits, and a late answer is told so (CON-020).
+#[test]
+fn the_account_has_its_own_time_after_the_location() {
+    covers!("CON-020");
+    let rig = rig();
+    let pass = |time| {
+        rig.clock.advance(time);
+        rig.spawner.run_until_stalled();
+    };
+    let shown = rig.run("connections.add_gcloud", &json!({})).unwrap();
+    let decision = shown["decision"]["id"].clone();
+    pass(super::DECISION_LIFETIME / 2);
+    rig.process.script(VERSION_ARGS, Some(0), VERSION, b"");
+    prints(&rig.process, "synthetic-adding-token");
+    rig.confirmed(
+        "connections.confirm_gcloud_location",
+        &json!({ "decision": decision }),
+        GCLOUD,
+    )
+    .unwrap();
+    pass(super::DECISION_LIFETIME / 2);
+    let out_of_step = json!({ "decision": decision });
+    assert_eq!(
+        code(rig.confirmed("connections.confirm_gcloud_location", &out_of_step, GCLOUD)),
+        super::ANSWER_INVALID.as_str(),
+        "the time of the location ended the account"
+    );
+    pass(super::DECISION_LIFETIME / 2);
+    assert!(rig.engine.local().net().gcloud.take_any().is_none());
+    let keep = json!({ "decision": decision, "answer": "keep", "project_id": "demo-project" });
+    assert_eq!(
+        code(rig.run("connections.answer_gcloud", &keep)),
+        super::DECISION_EXPIRED.as_str()
+    );
+}
+
 /// A location typed by hand is judged by the rules before anything is asked about it (SEC-117,
 /// SEC-126, CON-125).
 #[test]

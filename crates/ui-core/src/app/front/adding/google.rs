@@ -304,10 +304,15 @@ impl Flow {
     /// Ends what runs, and forgets the client that was not saved. An account that waits to be
     /// kept or declined is declined, so that its tokens do not outlast the dialog (CON-132).
     pub(super) fn end(&mut self, front: &mut Front) {
-        if let Step::Decision(decision) = &self.step
-            && !self.is_answering()
-        {
+        if let Some(answering) = self.answering.take() {
+            front.accounts.answered(answering);
+        } else if let Step::Decision(decision) = &self.step {
             front.accounts.decline(&front.engine, decision);
+        } else if let Some(Ok(SignInOutput::DecisionNeeded { decision, .. })) =
+            self.signing.as_mut().and_then(ended)
+        {
+            // The question came as the dialog closed.
+            front.accounts.decline(&front.engine, &decision);
         }
         if let Some(signing) = self.signing.take() {
             signing.cancel();

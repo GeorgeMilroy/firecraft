@@ -4,6 +4,7 @@
 
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::connections::Lock;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::shell::Region;
@@ -179,10 +180,11 @@ impl AppView {
         let compact = self.class == LayoutClass::Compact;
         let environment = connections::environment(view);
         let (mark, _) = tone(environment.status()).colors(&c);
-        let (icon, access) = if view.read_only {
-            (Icon::Lock, tr!("Read-only"))
-        } else {
-            (Icon::Pencil, tr!("Read and write"))
+        let lock = connections::lock(view);
+        let (icon, access) = match lock {
+            Lock::Connection => (Icon::Lock, tr!("Read-only")),
+            Lock::Database => (Icon::Lock, tr!("Database read-only")),
+            Lock::None => (Icon::Pencil, tr!("Read and write")),
         };
         let open = emulators::not_encrypted(view).then(|| tr!("Not encrypted"));
         let mut said = tr!(
@@ -221,7 +223,7 @@ impl AppView {
             .border_color(c.border)
             .bg(c.surface)
             .child(part(environment.icon(), mark, &environment.name(), true))
-            .when(!compact || view.read_only, |el| {
+            .when(!compact || lock != Lock::None, |el| {
                 el.child(part(icon, c.text_muted, &access, !compact))
             })
             .children(open.as_deref().map(|open| {

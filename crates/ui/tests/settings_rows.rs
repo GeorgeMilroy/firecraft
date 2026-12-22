@@ -336,17 +336,20 @@ fn a_reset_of_a_section_names_only_that_sections_changes() {
     let home = HomeRig::new();
     save_setting(&home, "retention.activity_days", 60);
     save_setting(&home, "safety.large_read_items", 10);
+    save_setting(&home, "behavior.emulator_hub_port", 4_500);
     let mut harness = changed(&home);
     click(&mut harness, "Reset Behavior settings");
     settle(&home.rig, &mut harness);
-    assert!(shows(
-        &harness,
-        "Documents a read may reach before FireCraft asks: 10 to 1000"
-    ));
-    assert!(!everything(&harness).contains("activity log is kept"));
+    let named = everything(&harness);
+    assert!(!named.contains("before FireCraft asks"));
+    assert!(!named.contains("activity log is kept"));
     click_last(&mut harness, "Reset settings");
     settle(&home.rig, &mut harness);
-    assert_eq!(saved_setting(&home, "safety.large_read_items"), Some(1000));
+    assert_eq!(
+        saved_setting(&home, "behavior.emulator_hub_port"),
+        Some(4_400)
+    );
+    assert_eq!(saved_setting(&home, "safety.large_read_items"), Some(10));
     assert_eq!(saved_setting(&home, "retention.activity_days"), Some(60));
 }
 

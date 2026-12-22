@@ -32,7 +32,7 @@ use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::google::{AccountView, GooglePorts};
 use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_engine::{
-    About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Ports,
+    About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Place, Ports,
     SecretText, StorePorts, StoreSource, commands,
 };
 use firecraft_gui::app::{AppView, Wake};
@@ -41,7 +41,8 @@ use firecraft_model::{Error, UtcTime};
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{
     FakeClock, FakeFilePicker, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink,
-    FakeOpener, FakeProcess, FakeRandom, FakeSigner, FakeSpawner, FakeTimeFormat, block_on,
+    FakeOpener, FakeProcess, FakeRandom, FakeSigner, FakeSpawner, FakeTimeFormat, FakeVault,
+    block_on,
 };
 use firecraft_ports::system::process::{
     EntryFacts, Fingerprint, LocationFacts, Owner, PRINT_TOKEN_ARGS, ProgramLocation, SearchInputs,
@@ -82,6 +83,10 @@ pub struct Saved {
     pub open_fails: Arc<Mutex<Option<Error>>>,
     /// While held, opening the key-value store waits, as a slow disk or keychain prompt does.
     pub gate: Gate,
+    /// Whether this is a browser's storage, which a passphrase can lock.
+    pub browser: bool,
+    /// The keys of the tab that is open on it.
+    vault: Option<FakeVault>,
 }
 
 /// A wait that a test ends: futures that pass it stay pending while it is held.
@@ -130,6 +135,29 @@ impl Saved {
             lock: FakeInstanceLock::new(),
             open_fails: Arc::new(Mutex::new(None)),
             gate: Gate::default(),
+            browser: false,
+            vault: None,
+        }
+    }
+
+    /// A browser where nothing is saved yet.
+    pub fn in_browser() -> Self {
+        Self {
+            kv: FakeKvStore::whole_store(),
+            browser: true,
+            ..Self::new()
+        }
+    }
+
+    /// This saved data as a page just loaded finds it: with `signer`, and no key read yet.
+    fn loaded(&self, signer: &FakeSigner) -> Self {
+        if !self.browser {
+            return self.clone();
+        }
+        signer.forget_all();
+        Self {
+            vault: Some(FakeVault::new(&self.kv, signer)),
+            ..self.clone()
         }
     }
 
@@ -146,10 +174,21 @@ impl Saved {
     pub fn ports(&self) -> StorePorts {
         StorePorts {
             source: Arc::new(self.clone()),
-            random: Arc::new(FakeRandom::with_seed(11)),
+            // Every tab draws other numbers, as a browser's generator does.
+            random: Arc::new(FakeRandom::with_seed(
+                11 + u64::try_from(self.kv.committed()).unwrap(),
+            )),
             clock: Arc::new(FakeClock::default()),
-            fencing: Fencing::Exclusive,
-            credentials: CredentialHome::Vault,
+            fencing: if self.browser {
+                Fencing::Epoch
+            } else {
+                Fencing::Exclusive
+            },
+            credentials: if self.browser {
+                CredentialHome::Passphrase
+            } else {
+                CredentialHome::Vault
+            },
         }
     }
 }
@@ -173,7 +212,14 @@ impl StoreSource for Saved {
     }
 
     fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
-        Ok(Arc::new(self.keys.clone()))
+        Ok(match &self.vault {
+            Some(vault) => Arc::new(vault.clone()),
+            None => Arc::new(self.keys.clone()),
+        })
+    }
+
+    fn has_vault(&self) -> bool {
+        self.browser
     }
 }
 
@@ -249,16 +295,18 @@ impl Rig {
             logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
         };
         let desktop = platform == PlatformKind::Desktop;
+        let signer = FakeSigner::new();
+        let saved = saved.map(|saved| saved.loaded(&signer));
         let engine = Engine::with_network(
             registry,
             ports,
-            saved.map(|saved| StorePorts {
+            saved.as_ref().map(|saved| StorePorts {
                 clock: Arc::new(clock.clone()),
                 ..saved.ports()
             }),
             Some(NetworkPorts {
                 http: Arc::new(network.clone()),
-                signer: Arc::new(FakeSigner::new()),
+                signer: Arc::new(signer),
                 policy: network.policy.clone(),
                 google: desktop.then(|| GooglePorts {
                     listener: Arc::new(browser.clone()),
@@ -272,10 +320,13 @@ impl Rig {
             }),
             Some(wake.notify()),
         );
+        if !desktop {
+            engine.set_place(Place::Root);
+        }
         Self {
             spawner,
             platform,
-            saved: saved.cloned().unwrap_or_else(Saved::new),
+            saved: saved.unwrap_or_else(Saved::new),
             network,
             browser,
             process,
@@ -291,10 +342,13 @@ impl Rig {
         }
     }
 
-    /// The same with the store open, for a test that saves something before it mounts the view.
+    /// The same with the store open, the first start left and no emulators looked for at start,
+    /// for a test that saves something before it mounts the view, or counts what is sent.
     pub fn open() -> Self {
         let rig = Self::new();
         rig.call::<Open>(OpenParams {}).unwrap();
+        rig.set("behavior.first_run_completed", true);
+        rig.set("behavior.find_emulators_at_start", false);
         rig
     }
 
@@ -503,6 +557,7 @@ impl Rig {
             time_format: Arc::new(FakeTimeFormat::default()),
             browser: None,
             not_canonical: None,
+            origin: None,
         };
         let system = System {
             pointer: setup.pointer,
@@ -534,6 +589,14 @@ impl Rig {
         for _ in 0..8 {
             self.spawner.run_until_stalled();
             stage.settle();
+        }
+    }
+
+    /// Runs the engine and the view while a key is derived, whose progress is drawn first.
+    pub fn derive(&self, stage: &mut Stage<AppView>) {
+        for _ in 0..12 {
+            self.clock.advance(std::time::Duration::from_millis(50));
+            self.settle(stage);
         }
     }
 

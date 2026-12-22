@@ -294,6 +294,20 @@ pub mod workspace {
     pub const TITLE_CHARACTERS: usize = 120;
 }
 
+/// The numbers that fields of Settings take; a test holds them equal to the engine's.
+pub mod settings {
+    use std::ops::RangeInclusive;
+
+    /// A port of this computer.
+    pub const PORTS: RangeInclusive<u32> = 1..=65_535;
+    /// How often a request is sent in all.
+    pub const ATTEMPTS: RangeInclusive<u32> = 1..=10;
+    /// The days a kind of local history is kept.
+    pub const KEPT_DAYS: RangeInclusive<u32> = 1..=365;
+    /// The queries kept in the history of a database.
+    pub const KEPT_QUERIES: RangeInclusive<u32> = 10..=1_000;
+}
+
 /// The command palette's ranking (UX-025) and what the app remembers of recent use.
 pub mod palette {
     /// How many entries the palette remembers as recently used.

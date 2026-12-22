@@ -5,7 +5,7 @@
 //! "follow the system" is used whatever the system says.
 //!
 //! The screens only ever read and write through a [`PreferenceStore`]. The app's is the engine
-//! (`super::kept::EngineStore`): the settings are read with `settings.get` and written with
+//! ([`super::kept::EngineStore`]): the settings are read with `settings.get` and written with
 //! `settings.set`, and while the local store is not open they last for the session, as
 //! [`SessionStore`] keeps them.
 //!
@@ -16,7 +16,7 @@
 use firecraft_engine::settings::{self, ClockFormat, Settings, SwitcherGrouping, TimeZone};
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
-use crate::tokens;
+use crate::{tokens, wire};
 
 /// Whether transitions run: as the system asks, or as the user chose (UX-125).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -68,26 +68,44 @@ pub struct Preferences {
     /// First run was left on this device (UX-165). No row of Settings shows it: leaving first
     /// run sets it, and erasing all data clears it with every other setting.
     pub first_run_completed: bool,
-    /// How the connection switcher groups the connections (CON-108): its own control sets it.
+    /// How the connection switcher groups the connections (CON-108).
     pub switcher_grouping: SwitcherGrouping,
+    /// How many documents a page asks for (FS-009).
+    pub page_size: u32,
+    /// How many attempts a request gets in all (ARC-052).
+    pub retry_attempts: u32,
+    /// Above how many documents a read asks before it goes on (PRD-015).
+    pub large_read: u32,
+    /// How long the query history is kept, in days, and how many queries of each database.
+    pub query_history_days: u32,
+    pub query_history_items: u32,
+    /// How long a name is remembered after it was last seen, in days.
+    pub known_names_days: u32,
+    /// How many days the usage history goes back.
+    pub usage_history_days: u32,
 }
+
+/// The settings the engine gives by their key alone, with the preference that holds each.
+type Numbers = [(&'static str, fn(&mut Preferences) -> &mut u32); 5];
+const NUMBERS: Numbers = [
+    (wire!("network.retry_attempts"), |it| &mut it.retry_attempts),
+    (wire!("retention.query_history_days"), |it| {
+        &mut it.query_history_days
+    }),
+    (wire!("retention.query_history_items"), |it| {
+        &mut it.query_history_items
+    }),
+    (wire!("retention.known_names_days"), |it| {
+        &mut it.known_names_days
+    }),
+    (wire!("retention.usage_history_days"), |it| {
+        &mut it.usage_history_days
+    }),
+];
 
 impl Default for Preferences {
     fn default() -> Self {
-        let engine = Settings::default();
-        Self {
-            theme: ThemeChoice::default(),
-            density: Density::default(),
-            scale: tokens::scale::DEFAULT,
-            motion: MotionChoice::default(),
-            time_zone: engine.time_zone,
-            clock: engine.clock,
-            find_emulators_at_start: engine.find_emulators_at_start,
-            emulator_hub_port: engine.emulator_hub_port,
-            emulator_ui_port: engine.emulator_ui_port,
-            first_run_completed: engine.first_run_completed,
-            switcher_grouping: engine.switcher_grouping,
-        }
+        Self::from_settings(&Settings::default())
     }
 }
 
@@ -133,13 +151,23 @@ impl Preferences {
         engine.emulator_ui_port = self.emulator_ui_port;
         engine.first_run_completed = self.first_run_completed;
         engine.switcher_grouping = self.switcher_grouping;
+        engine.firestore_page_size = self.page_size;
+        engine.large_read_items = self.large_read;
+        let mut own = *self;
+        for (key, field) in NUMBERS {
+            let number = (*field(&mut own)).into();
+            // Set only when it changes, since setting it drops a stored value that does not fit.
+            if engine.get(key).is_ok_and(|kept| kept != number) {
+                let _ = engine.set(key, &number);
+            }
+        }
         engine
     }
 
     /// The preferences the engine's settings hold.
     #[must_use]
     pub fn from_settings(engine: &Settings) -> Self {
-        Self {
+        let mut preferences = Self {
             theme: match engine.theme {
                 settings::Theme::Light => ThemeChoice::Light,
                 settings::Theme::Dark => ThemeChoice::Dark,
@@ -162,7 +190,21 @@ impl Preferences {
             emulator_ui_port: engine.emulator_ui_port,
             first_run_completed: engine.first_run_completed,
             switcher_grouping: engine.switcher_grouping,
+            page_size: engine.firestore_page_size,
+            large_read: engine.large_read_items,
+            retry_attempts: 0,
+            query_history_days: 0,
+            query_history_items: 0,
+            known_names_days: 0,
+            usage_history_days: 0,
+        };
+        for (key, field) in NUMBERS {
+            let number = engine.get(key).ok().and_then(|value| value.as_u64());
+            if let Some(number) = number.and_then(|number| u32::try_from(number).ok()) {
+                *field(&mut preferences) = number;
+            }
         }
+        preferences
     }
 }
 

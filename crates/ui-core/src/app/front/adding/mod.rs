@@ -1263,6 +1263,11 @@ impl Front {
             self.with_adding(|adding, front| adding.choose(method, front));
             return;
         }
+        if let Action::AddFound(chosen) = action {
+            self.begin_adding(Start::Methods);
+            self.with_adding(|adding, front| adding.choose_found(chosen, front));
+            return;
+        }
         let view = |id: &str| self.connections.get(id).cloned().map(Box::new);
         let start = match action {
             Action::AddConnection => Some(Start::Methods),

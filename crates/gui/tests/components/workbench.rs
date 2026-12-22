@@ -59,7 +59,10 @@ fn the_palette_is_used_from_its_field() {
     use palette::Event;
 
     let mut stage: Stage<Page<Palette, Event>> = stage(|window, cx| {
-        let scopes = vec!["Everything".into(), "Projects".into()];
+        let scopes = vec![palette::Scope {
+            label: "Projects".into(),
+            mark: '@',
+        }];
         Palette::new("Search", scopes, groups(), window, cx)
     });
     let asked = |stage: &mut Stage<Page<Palette, Event>>| {
@@ -87,16 +90,57 @@ fn the_palette_is_used_from_its_field() {
     assert!(stage.tree().find("Status", "Nothing was found.").is_some());
     stage.press("enter down");
     assert_eq!(asked(&mut stage), []);
-    stage.click_on("Tab", "Projects");
+    let scope = |stage: &mut Stage<Page<Palette, Event>>| {
+        stage.change(|page, _, cx| page.part.read(cx).scope())
+    };
+    stage.click_on("Button", "Projects");
     assert_eq!(asked(&mut stage), [Event::Searched]);
-    assert_eq!(
-        stage.change(|page, _, cx| page.part.read(cx).scope()),
-        1,
-        "the scope that was pressed"
-    );
+    assert_eq!(scope(&mut stage), Some(0), "the scope that was pressed");
+    // Backspace deletes what is typed, then the scope; its mark typed first chooses it again.
+    stage.press("backspace backspace");
+    assert_eq!(scope(&mut stage), Some(0));
+    stage.press("backspace");
+    assert_eq!(scope(&mut stage), None);
+    stage.enter("@sh@");
+    assert_eq!(scope(&mut stage), Some(0));
+    let words = stage.change(|page, _, cx| page.part.read(cx).words(cx).to_owned());
+    assert_eq!(words, "sh@");
+    let _ = asked(&mut stage);
     stage.press("escape");
     assert_eq!(asked(&mut stage), [Event::Dismissed]);
     assert_eq!(stage.tree().problems(), Vec::<String>::new());
+}
+
+#[test]
+fn what_is_current_in_the_palette_stays_so_when_more_arrives() {
+    covers!(UI: "UX-121");
+    use palette::Event;
+    let mut stage: Stage<Page<Palette, Event>> =
+        stage(|window, cx| Palette::new("Search", Vec::new(), groups(), window, cx));
+    stage.press("tab down");
+    assert!(
+        stage
+            .tree()
+            .find("Status", "Go to orders, 2 of 3")
+            .is_some()
+    );
+    stage.change(|page, _, cx| {
+        page.part.update(cx, |palette, cx| {
+            let mut more = groups();
+            more[0].entries.insert(
+                0,
+                Entry::new("animals", "Go to animals".to_owned(), Icon::Folder),
+            );
+            palette.refresh(more, Some(String::from("Some are missing.")), cx);
+        });
+    });
+    assert!(
+        stage
+            .tree()
+            .find("Status", "Go to orders, 3 of 4")
+            .is_some()
+    );
+    assert!(stage.tree().find("Label", "Some are missing.").is_some());
 }
 
 #[test]

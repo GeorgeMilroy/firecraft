@@ -7,6 +7,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections::Lock;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::Region;
 use firecraft_ui_core::app::{connections, emulators};
 use firecraft_ui_core::shortcuts;
@@ -92,7 +93,7 @@ impl AppView {
             .children(toggle)
             .child(home)
             .child(middle)
-            // The command palette's place, once there is one.
+            .child(self.palette_button(cx))
             .child(
                 Button::icon_only("menu", Icon::Menu, tr!("Menu"))
                     .height(Height::Compact)
@@ -237,8 +238,14 @@ impl AppView {
     }
 
     fn menu_offers(&self) -> Vec<Offer> {
-        let web = self.front.platform == firecraft_ports::PlatformKind::Web;
-        let keys_of = |shortcut| (!web).then(|| keys::shown(shortcut));
+        let mut offers = self.place_offers();
+        offers.push(Offer::Line);
+        offers.extend(self.utility_offers());
+        offers
+    }
+
+    /// Where the application can go, and what it can look for.
+    pub(super) fn place_offers(&self) -> Vec<Offer> {
         let closed: Vec<Offer> = self
             .front
             .workspace
@@ -269,7 +276,13 @@ impl AppView {
                 .inner(closed)
                 .unless(none)
                 .into(),
-            Offer::Line,
+        ]
+    }
+
+    /// How large everything is, and what is known of the application itself.
+    pub(super) fn utility_offers(&self) -> Vec<Offer> {
+        let keys_of = |shortcut| (!self.is_web()).then(|| keys::shown(shortcut));
+        vec![
             Deed::new(tr!("Larger interface"), None, vec![Action::ZoomIn])
                 .shortcut(keys_of(shortcuts::ZOOM_IN))
                 .into(),
@@ -282,6 +295,27 @@ impl AppView {
                 vec![Action::ZoomReset],
             )
             .shortcut(keys_of(shortcuts::ZOOM_RESET))
+            .into(),
+            Offer::Line,
+            Deed::new(
+                tr!("Settings"),
+                Some(Icon::Settings),
+                vec![Action::OpenSettings(None)],
+            )
+            .shortcut(Some(keys::shown(shortcuts::SETTINGS)))
+            .into(),
+            Deed::new(
+                tr!("Keyboard shortcuts"),
+                None,
+                vec![Action::OpenSettings(Some(Section::Behavior))],
+            )
+            .shortcut(Some(keys::shown(shortcuts::HELP)))
+            .into(),
+            Deed::new(
+                tr!("About FireCraft"),
+                Some(Icon::Info),
+                vec![Action::OpenSettings(Some(Section::About))],
+            )
             .into(),
         ]
     }

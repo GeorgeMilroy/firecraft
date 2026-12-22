@@ -1,0 +1,842 @@
+//! What Settings → Data says and does (LOC-040, LOC-041, LOC-042, LOC-045, SEC-065, SEC-092,
+//! SEC-124), without a toolkit: the words of each kind of saved data, what the engine says that
+//! clearing and erasing would remove, why a settings file was refused, and reading and writing
+//! one through the file picker.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use firecraft_engine::commands::data::{CopySummary, DataFamily, FamilySummary, MigrationStopped};
+use firecraft_engine::commands::settings::{
+    ExportOutput, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, ImportOutput,
+};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, RetentionReport, settings};
+use firecraft_i18n::tr;
+use firecraft_model::{Category, Error, FactValue};
+use firecraft_ports::{CapabilityReport, FileFilter, FilePicker, PlatformKind};
+
+use super::asked::asked_one;
+use super::capability::{NotCanonical, session_only_notice};
+use super::importing::{self, Picks};
+use super::kept::setting_of;
+use super::view::{self, ErrorReport, Load};
+use crate::wire;
+
+/// A value a task on the spawner hands to the interface: put once, taken once.
+pub struct Mailbox<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Clone for Mailbox<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Default for Mailbox<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Mailbox<T> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    pub fn put(&self, value: T) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+    }
+
+    /// What was put, once.
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// What the engine said a confirmation must hold, and what would be lost (SEC-092, SEC-124).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    /// The text the engine wants as the confirmation.
+    pub confirm: String,
+    /// Google sign-ins that would be deleted without being revoked: a count, or `None` when
+    /// the engine could not count them.
+    pub sign_ins: Option<u64>,
+    /// Where the user removes FireCraft's access at Google, when there may be a sign-in.
+    pub revoke_at: Option<String>,
+    /// The copy kept before a migration is deleted too (LOC-073).
+    pub deletes_copy: bool,
+}
+
+impl Statement {
+    /// The statement in the engine's refusal of an invocation sent without a confirmation.
+    #[must_use]
+    pub fn of(error: &Error) -> Option<Self> {
+        if error.code() != CONFIRMATION_REQUIRED {
+            return None;
+        }
+        let confirm = asked_one(error, wire!("confirm"))?.to_owned();
+        let sign_ins = match error.fact(wire!("google_sign_ins")) {
+            Some(FactValue::Unsigned(count)) => Some(count),
+            _ if error.fact(wire!("google_sign_ins_unknown")).is_some() => None,
+            _ => Some(0),
+        };
+        let revoke_at = error
+            .fact(wire!("revoke_at"))
+            .and_then(|value| value.as_text())
+            .map(str::to_owned);
+        let deletes_copy = error.fact(wire!("deletes_premigration_copy")).is_some();
+        Some(Self {
+            confirm,
+            sign_ins,
+            revoke_at,
+            deletes_copy,
+        })
+    }
+
+    /// What the statement says about Google sign-ins, if there may be one.
+    #[must_use]
+    pub fn sign_ins_sentence(&self) -> Option<String> {
+        let page = self.revoke_at.as_deref()?;
+        Some(match self.sign_ins {
+            Some(0) => return None,
+            Some(count) => tr!(
+                one: "{count} Google sign-in is deleted from this device but not revoked at Google. Remove FireCraft's access on your Google Account's page {page}.",
+                other: "{count} Google sign-ins are deleted from this device but not revoked at Google. Remove FireCraft's access on your Google Account's page {page}.",
+                count = count,
+                page = page,
+            ),
+            None => tr!(
+                "Google sign-ins that may be among them are deleted from this device but not \
+                 revoked at Google. Remove FireCraft's access on your Google Account's page \
+                 {page}.",
+                page = page
+            ),
+        })
+    }
+}
+
+/// A settings file the user chose, read.
+#[derive(Clone, Debug)]
+pub struct Chosen {
+    pub name: String,
+    /// Its contents, or `None` when they are not UTF-8 text.
+    pub contents: Option<String>,
+}
+
+/// The statement of an invocation sent without its confirmation, or why there is none.
+pub fn statement<T>(result: Result<T, Error>) -> Load<Statement> {
+    let what = tr!("What this would remove could not be read.");
+    match result {
+        Err(error) => Statement::of(&error)
+            .map_or_else(|| Load::Failed(view::report(&error, &what)), Load::Ready),
+        // The engine runs such a command only with its confirmation; it never ran here.
+        Ok(_) => Load::Failed(view::report(
+            &Error::new(Category::Internal, CONFIRMATION_REQUIRED),
+            &what,
+        )),
+    }
+}
+
+/// What a failed action says.
+pub fn failure(error: &Error) -> ErrorReport {
+    view::stated(
+        error,
+        tr!(
+            "This did not work: {problem}, code {code}.",
+            problem = view::category_name(error.category()).to_lowercase(),
+            code = error.code().as_str()
+        ),
+    )
+}
+
+/// Why a settings file was not imported, said of the file `name`, with where the problem is
+/// when the engine says (LOC-045, SEC-061).
+pub fn file_refusal(error: &Error, name: &str) -> ErrorReport {
+    view::stated(error, file_refusal_sentence(error, name))
+}
+
+/// The sentence of [`file_refusal`].
+pub fn file_refusal_sentence(error: &Error, name: &str) -> String {
+    let number = |fact: &str| match error.fact(fact) {
+        Some(FactValue::Unsigned(value)) => value.to_string(),
+        Some(other) => other.to_string(),
+        None => tr!("unknown"),
+    };
+    let code = error.code();
+    if code == settings::FILE_TOO_LARGE {
+        tr!(
+            "{name} was not imported: it is larger than {limit} bytes, the most a settings file \
+             may be.",
+            name = name,
+            limit = number(wire!("limit"))
+        )
+    } else if code == settings::FILE_TOO_DEEP {
+        tr!(
+            "{name} was not imported: it nests deeper than {limit} levels, the most a settings \
+             file may.",
+            name = name,
+            limit = number(wire!("limit"))
+        )
+    } else if code == settings::FILE_NOT_JSON {
+        tr!(
+            "{name} was not imported: it is not JSON. The first problem is at line {line}, \
+             column {column}.",
+            name = name,
+            line = number(wire!("line")),
+            column = number(wire!("column"))
+        )
+    } else if code == settings::FILE_OTHER_KIND || code == settings::FILE_NO_VERSION {
+        tr!(
+            "{name} was not imported: it is not a FireCraft settings file. Its first lines must \
+             say “firecraft”: “settings” and give its formatVersion.",
+            name = name
+        )
+    } else if code == settings::FILE_NEWER {
+        tr!(
+            "{name} was not imported: a newer version of FireCraft wrote it, in format version \
+             {found}. This version reads format version {newest} and older.",
+            name = name,
+            found = number(wire!("found")),
+            newest = number(wire!("newest"))
+        )
+    } else if code == settings::FILE_MANIFEST {
+        tr!(
+            "{name} was not imported: it is a kind of FireCraft file this version does not read \
+             yet.",
+            name = name
+        )
+    } else if code == settings::FILE_INVALID_SECTION
+        && error
+            .fact(wire!("section"))
+            .and_then(|value| value.as_text())
+            == Some(wire!("connections"))
+    {
+        connections_refusal(error, name)
+    } else if error.fact(wire!("outdated")).is_some() {
+        tr!(
+            "{name} was not imported: what is saved here changed after it was read. Nothing was \
+             changed; import it again.",
+            name = name
+        )
+    } else if code == IMPORT_CHOICE_UNKNOWN || code == IMPORT_CHOICE_REFUSED {
+        tr!(
+            "{name} was not imported: the connections saved here changed after it was read. \
+             Nothing was changed; import it again.",
+            name = name
+        )
+    } else if code == settings::FILE_INVALID_SECTION {
+        tr!(
+            "{name} was not imported: its settings section is not a list of settings.",
+            name = name
+        )
+    } else if code == settings::INVALID_VALUE {
+        let setting = error
+            .fact(wire!("setting"))
+            .and_then(|value| value.as_text())
+            .map(|key| setting_of(key).map_or_else(|| key.to_owned(), |setting| setting.label()))
+            .unwrap_or_default();
+        tr!(
+            "{name} was not imported: it gives the setting “{setting}” a value it cannot have. \
+             Nothing was changed.",
+            name = name,
+            setting = setting
+        )
+    } else {
+        tr!(
+            "{name} was not imported: {problem}, code {code}. Nothing was changed.",
+            name = name,
+            problem = view::category_name(error.category()).to_lowercase(),
+            code = code.as_str()
+        )
+    }
+}
+
+/// Why the connections section of a settings file was refused, said of the file `name` with the
+/// place of the connection and the member that failed (LOC-045, SEC-061). The file is never
+/// quoted (SEC-128).
+pub fn connections_refusal(error: &Error, name: &str) -> String {
+    let text = |fact: &str| {
+        error
+            .fact(fact)
+            .and_then(|value| value.as_text().map(str::to_owned))
+    };
+    let number = |fact: &str| match error.fact(fact) {
+        Some(FactValue::Unsigned(value)) => value.to_string(),
+        Some(other) => other.to_string(),
+        None => tr!("unknown"),
+    };
+    let problem = text(wire!("problem"));
+    match problem.as_deref() {
+        Some(problem) if problem == wire!("too_many") => tr!(
+            "{name} was not imported: it holds more than {limit} connections, the most a settings \
+             file may.",
+            name = name,
+            limit = number(wire!("limit"))
+        ),
+        Some(problem) if problem == wire!("not_a_list") => tr!(
+            "{name} was not imported: its connections section is not a list of connections.",
+            name = name
+        ),
+        Some(problem) if problem == wire!("duplicate") => tr!(
+            "{name} was not imported: connection {item} has the same ID as one before it.",
+            name = name,
+            item = number(wire!("item"))
+        ),
+        Some(problem) if problem == wire!("shape") => tr!(
+            "{name} was not imported: connection {item} is not a connection this version reads.",
+            name = name,
+            item = number(wire!("item"))
+        ),
+        _ => tr!(
+            "{name} was not imported: connection {item} has a value it cannot have, in {member}. \
+             Nothing was changed.",
+            name = name,
+            item = number(wire!("item")),
+            member = text(wire!("member")).unwrap_or_default()
+        ),
+    }
+}
+
+/// The name of a record family, in words.
+pub fn family_name(family: DataFamily) -> String {
+    match family {
+        DataFamily::Settings => tr!("Settings"),
+        DataFamily::Connections => tr!("Connections"),
+        DataFamily::Credentials => tr!("Credentials"),
+        DataFamily::WorkspaceSession => tr!("Open tabs and panes"),
+        DataFamily::SavedQueries => tr!("Saved queries"),
+        DataFamily::QueryHistory => tr!("Query history"),
+        DataFamily::KnownNames => tr!("Known names"),
+        DataFamily::Activity => tr!("Activity log"),
+        DataFamily::UndoSnapshots => tr!("Undo snapshots"),
+        DataFamily::UsageHistory => tr!("Usage history"),
+        DataFamily::SavedViews => tr!("Saved views and filters"),
+        DataFamily::PremigrationCopy => tr!("Copy kept before an update"),
+    }
+}
+
+/// What clearing `family` removes and what stays, in words.
+pub fn family_clears(family: DataFamily) -> String {
+    match family {
+        DataFamily::Settings => tr!(
+            "Every setting goes back to its default. Your connections and credentials stay as \
+             they are."
+        ),
+        DataFamily::Connections => tr!(
+            "Every saved connection is removed from this device. Your settings and credentials \
+             stay as they are."
+        ),
+        DataFamily::Credentials => tr!(
+            "Every saved key, Google sign-in and OAuth client is removed from this device; \
+             connections that used one will ask for it again. Your settings and connections \
+             stay as they are."
+        ),
+        DataFamily::WorkspaceSession => tr!(
+            "The open tabs and panes are forgotten; the next start opens none. Everything else \
+             stays as it is."
+        ),
+        DataFamily::SavedQueries => {
+            tr!("Every saved query is removed from this device. Everything else stays as it is.")
+        }
+        DataFamily::QueryHistory => {
+            tr!("Every query you ran is removed from the history. Everything else stays as it is.")
+        }
+        DataFamily::KnownNames => tr!(
+            "The collection and path names FireCraft has seen are forgotten; they are learned \
+             again as you browse. Everything else stays as it is."
+        ),
+        DataFamily::Activity => tr!(
+            "Every entry of the activity log is removed, with its undo snapshots, so nothing \
+             already done can be undone. Everything else stays as it is."
+        ),
+        DataFamily::UndoSnapshots => tr!(
+            "Every undo snapshot is removed, so nothing already done can be undone; the \
+             activity log keeps its entries and says that their snapshots were deleted."
+        ),
+        DataFamily::UsageHistory => tr!(
+            "The daily counts of reads, writes and deletes are removed. Everything else stays \
+             as it is."
+        ),
+        DataFamily::SavedViews => tr!(
+            "Every saved view and filter is removed from this device. Everything else stays as \
+             it is."
+        ),
+        DataFamily::PremigrationCopy => tr!(
+            "The copy of your saved data made before this version updated it is deleted. An \
+             update that has not finished can then no longer go back to it. Your saved data \
+             stays as it is."
+        ),
+    }
+}
+
+pub fn clear_title(family: DataFamily) -> String {
+    match family {
+        DataFamily::Settings => tr!("Clear the saved settings?"),
+        DataFamily::Connections => tr!("Clear the saved connections?"),
+        DataFamily::Credentials => tr!("Clear the saved credentials?"),
+        DataFamily::WorkspaceSession => tr!("Clear the open tabs and panes?"),
+        DataFamily::SavedQueries => tr!("Clear the saved queries?"),
+        DataFamily::QueryHistory => tr!("Clear the query history?"),
+        DataFamily::KnownNames => tr!("Clear the known names?"),
+        DataFamily::Activity => tr!("Clear the activity log?"),
+        DataFamily::UndoSnapshots => tr!("Clear the undo snapshots?"),
+        DataFamily::UsageHistory => tr!("Clear the usage history?"),
+        DataFamily::SavedViews => tr!("Clear the saved views and filters?"),
+        DataFamily::PremigrationCopy => tr!("Delete the copy kept before an update?"),
+    }
+}
+
+pub fn clear_action(family: DataFamily) -> String {
+    match family {
+        DataFamily::Settings => tr!("Clear settings"),
+        DataFamily::Connections => tr!("Clear connections"),
+        DataFamily::Credentials => tr!("Clear credentials"),
+        DataFamily::WorkspaceSession => tr!("Clear tabs and panes"),
+        DataFamily::SavedQueries => tr!("Clear saved queries"),
+        DataFamily::QueryHistory => tr!("Clear query history"),
+        DataFamily::KnownNames => tr!("Clear known names"),
+        DataFamily::Activity => tr!("Clear activity log"),
+        DataFamily::UndoSnapshots => tr!("Clear undo snapshots"),
+        DataFamily::UsageHistory => tr!("Clear usage history"),
+        DataFamily::SavedViews => tr!("Clear saved views"),
+        DataFamily::PremigrationCopy => tr!("Delete the copy"),
+    }
+}
+
+/// How long a family's records are kept, in words (spec 004, section 2).
+pub fn retention(retention: &str) -> String {
+    if retention == wire!("until_changed") {
+        tr!("Kept until you change them.")
+    } else if retention == wire!("until_removed") {
+        tr!("Kept until you remove them.")
+    } else if retention == wire!("until_signed_out_or_unused") {
+        tr!("Kept until you sign out, or until no connection uses them.")
+    } else if retention == wire!("until_deleted") {
+        tr!("Kept until you delete them.")
+    } else if retention == wire!("query_history_days_and_items") {
+        tr!(
+            "Kept for the days and up to the number per database that Query history retention \
+             sets."
+        )
+    } else if retention == wire!("known_names_days") {
+        tr!("Kept until not seen for the days that Known names retention sets.")
+    } else if retention == wire!("activity_days_and_mib") {
+        tr!("Kept for the days and up to the size that Activity log retention sets.")
+    } else if retention == wire!("with_activity_entry") {
+        tr!("Kept with their activity log entry, unless the store needs the room.")
+    } else if retention == wire!("usage_history_days") {
+        tr!("Kept for the days that Usage history retention sets.")
+    } else {
+        tr!("Kept as this version decides.")
+    }
+}
+
+/// What the last retention pass did, when there is something to say.
+pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
+    if let Some(code) = report.failed {
+        return Some(tr!(
+            "The last clean-up of old data stopped (code {code}); it is tried again later.",
+            code = code
+        ));
+    }
+    if report.waits_for_root {
+        return Some(tr!(
+            "Clean-up of old data waits for FireCraft at the root of this site, because a copy \
+             kept before an update exists."
+        ));
+    }
+    let records: u64 = report
+        .removed
+        .iter()
+        .map(|removed| removed.records)
+        .fold(0, u64::saturating_add);
+    if records == 0 {
+        return None;
+    }
+    let room = report
+        .removed
+        .iter()
+        .any(|removed| removed.reason == wire!("size_limit"));
+    Some(if room {
+        tr!(
+            one: "The last clean-up removed {count} old record, some of them to keep the saved data under its size limit.",
+            other: "The last clean-up removed {count} old records, some of them to keep the saved data under its size limit.",
+            count = records,
+        )
+    } else {
+        tr!(
+            one: "The last clean-up removed {count} record older than its retention.",
+            other: "The last clean-up removed {count} records older than their retention.",
+            count = records,
+        )
+    })
+}
+
+/// Why a family is not used while its migration to this version has stopped (LOC-021), in words
+/// for each kind of reason; nothing of a record is in it.
+pub fn stopped_sentence(stopped: &MigrationStopped) -> String {
+    if let Some(family) = stopped.waits_for {
+        return tr!(
+            "This kind of data is not used until it is brought up to this version, which waits \
+             for {family}: they come first, and any of their records that cannot be read must be \
+             removed.",
+            family = family_name(family)
+        );
+    }
+    match stopped.code {
+        code if code == wire!("store.family.migration_stopped") => tr!(
+            "This kind of data is not used until it is brought up to this version, which stopped \
+             at a record that cannot be read. Once that record is removed, it goes on at the next \
+             start."
+        ),
+        code if code == wire!("store.key.unavailable") || code == wire!("store.key.not_found") => {
+            tr!(
+                "This kind of data is not used until it is brought up to this version, which \
+                 stopped because the key that opens it could not be used. It is tried again at \
+                 the next start."
+            )
+        }
+        code => tr!(
+            "This kind of data is not used until it is brought up to this version, which stopped \
+             (error {code}). It is tried again at the next start.",
+            code = code
+        ),
+    }
+}
+
+/// The file name the save picker suggests.
+pub fn suggested_name() -> String {
+    tr!(context: "file name", "firecraft-settings.json")
+}
+
+/// The filter the pickers offer: FireCraft settings files, which are JSON.
+pub fn settings_filter() -> Vec<FileFilter> {
+    vec![FileFilter {
+        label_key: SETTINGS_FILES.english(),
+        extensions: vec![wire!("json")],
+    }]
+}
+
+/// The label of the pickers' filter, which the host translates.
+pub const SETTINGS_FILES: firecraft_i18n::Key = firecraft_i18n::key!("FireCraft settings files");
+
+/// Asks where to save, then writes the engine's settings file there. The number of connections
+/// it holds, or `None` when the user cancelled the picker.
+pub async fn write_export(
+    picker: &dyn FilePicker,
+    name: String,
+    export: &mut Invocation<ExportOutput>,
+) -> Result<Option<usize>, Error> {
+    let Some(mut sink) = picker.pick_save(name, settings_filter()).await? else {
+        export.cancel();
+        return Ok(None);
+    };
+    let file = export.outcome().await?;
+    sink.write(file.contents.into_bytes()).await?;
+    sink.finish().await?;
+    Ok(Some(file.connections))
+}
+
+/// Asks for a settings file and reads it, a piece at a time, up to one byte more than a
+/// settings file may hold, so that the engine refuses a larger one by its size (SEC-061).
+/// `None` when the user cancelled.
+pub async fn read_import(picker: &dyn FilePicker) -> Result<Option<Chosen>, Error> {
+    let mut chosen = picker.pick_open(settings_filter(), false).await?;
+    let Some(mut source) = chosen.pop() else {
+        return Ok(None);
+    };
+    let limit = settings::MAX_FILE_BYTES.saturating_add(1);
+    let mut bytes = Vec::new();
+    while bytes.len() < limit {
+        let wanted = limit.saturating_sub(bytes.len());
+        match source.read(wanted).await? {
+            Some(piece) if !piece.is_empty() => bytes.extend_from_slice(&piece),
+            _ => break,
+        }
+    }
+    // Shown in the dialog's title and in messages, cleaned and cut (SEC-128).
+    let name = view::file_name(source.name());
+    // The file is no longer needed: it is closed before anything else happens (SEC-006).
+    drop(source);
+    let contents = String::from_utf8(bytes).ok();
+    Ok(Some(Chosen { name, contents }))
+}
+
+/// How many changes an import makes: the settings it changes, when that section is chosen,
+/// and the connections it adds, copies or replaces, when `picks` is given for a chosen
+/// connections section.
+pub fn import_changes(
+    review: &ImportOutput,
+    settings_section: bool,
+    picks: Option<&Picks>,
+) -> usize {
+    let settings = if settings_section {
+        review.changes.len()
+    } else {
+        0
+    };
+    settings.saturating_add(picks.map_or(0, |picks| picks.changes(review)))
+}
+
+/// Why an import cannot be applied yet: no section chosen, a listed connection with no choice
+/// (LOC-045), or a change that weakens a protection or a change of a replaced connection that
+/// the user has not confirmed, one by one (SEC-065). `picks` is given when the connections
+/// section is chosen.
+pub fn import_blocked(
+    review: &ImportOutput,
+    turned_on: &[&'static str],
+    settings_section: bool,
+    picks: Option<&Picks>,
+) -> Option<String> {
+    let picks = picks.filter(|_| !review.connections.is_empty());
+    let off = if settings_section {
+        review
+            .changes
+            .iter()
+            .filter(|change| change.weakens && !turned_on.contains(&change.key))
+            .count()
+    } else {
+        0
+    };
+    let unchosen = picks.map_or(0, |picks| picks.unchosen(review));
+    let unconfirmed = picks.map_or(0, |picks| picks.unconfirmed(review));
+    if !settings_section && picks.is_none() {
+        Some(if review.connections.is_empty() {
+            tr!("Choose the settings section to import it.")
+        } else {
+            tr!("Choose a section to import.")
+        })
+    } else if unchosen > 0 {
+        Some(tr!(
+            one: "Choose what to do with the connection that has no choice yet.",
+            other: "Choose what to do with each of the {count} connections that have no choice yet.",
+            count = unchosen,
+        ))
+    } else if off > 0 {
+        Some(tr!(
+            one: "Turn on the change marked less safe, or cancel.",
+            other: "Turn on each of the {count} changes marked less safe, or cancel.",
+            count = off,
+        ))
+    } else if unconfirmed > 0 {
+        Some(tr!(
+            one: "Tick the change to confirm under a connection you replace, or cancel.",
+            other: "Tick each of the {count} changes to confirm under the connections you replace, or cancel.",
+            count = unconfirmed,
+        ))
+    } else if import_changes(review, settings_section, picks) == 0 {
+        // Settings this version does not know are left out, so they change nothing either.
+        Some(if picks.is_none() {
+            tr!("The file changes no setting.")
+        } else {
+            tr!("The import changes nothing you chose.")
+        })
+    } else {
+        None
+    }
+}
+
+/// What an applied import says, the settings it changed and what it did to each connection, and
+/// whether it touched any connection.
+#[must_use]
+pub fn imported(output: &ImportOutput, name: &str) -> (String, bool) {
+    let connections = importing::outcome(output);
+    let mut said = if output.changes.is_empty() && connections.is_some() {
+        tr!("Imported from {name}.", name = name)
+    } else {
+        tr!(
+            one: "{count} setting imported from {name}.",
+            other: "{count} settings imported from {name}.",
+            count = output.changes.len(),
+            name = name,
+        )
+    };
+    if let Some(sentence) = &connections {
+        said.push(' ');
+        said.push_str(sentence);
+    }
+    (said, connections.is_some())
+}
+
+/// What clearing `family` came to.
+#[must_use]
+pub fn cleared(family: DataFamily, removed: u64) -> String {
+    tr!(
+        one: "{family}: {count} saved entry removed.",
+        other: "{family}: {count} saved entries removed.",
+        count = removed,
+        family = family_name(family),
+    )
+}
+
+/// What an export came to, with the number of connections the file holds.
+#[must_use]
+pub fn exported(connections: usize) -> String {
+    if connections == 0 {
+        return tr!("Your settings were exported.");
+    }
+    tr!(
+        one: "Your settings and {count} connection were exported, without its credential.",
+        other: "Your settings and {count} connections were exported, without their credentials.",
+        count = connections,
+    )
+}
+
+/// What there is to say where this copy of FireCraft keeps nothing at all (PRD-003).
+#[must_use]
+pub fn nothing_kept(
+    platform: PlatformKind,
+    capabilities: &CapabilityReport,
+    not_canonical: Option<NotCanonical>,
+) -> String {
+    match platform {
+        PlatformKind::Web => {
+            session_only_notice(capabilities, not_canonical).unwrap_or_else(|| {
+                tr!(
+                    "FireCraft keeps nothing in this browser: your settings last until the tab \
+                     closes."
+                )
+            })
+        }
+        PlatformKind::Desktop => tr!(
+            "This copy of FireCraft keeps nothing on this device: your settings last until it \
+             closes."
+        ),
+    }
+}
+
+/// What a settings file holds, said before the picker opens (LOC-040).
+#[must_use]
+pub fn file_holds(connections: usize) -> String {
+    tr!(
+        one: "A settings file holds your settings and your {count} saved connection, and never a credential, so you can bring them to another device, where each connection asks for its credential again. Importing shows what would change before anything does.",
+        other: "A settings file holds your settings and your {count} saved connections, and never a credential, so you can bring them to another device, where each connection asks for its credential again. Importing shows what would change before anything does.",
+        count = connections,
+    )
+}
+
+/// The defaults are shown because the saved settings cannot be read (LOC-015).
+#[must_use]
+pub fn settings_unreadable() -> String {
+    tr!(
+        "Your saved settings cannot be read, so the defaults are shown. They stay set aside until \
+         you clear the settings below."
+    )
+}
+
+/// Below the root of the site, clean-up waits for the app at the root (SEC-079).
+#[must_use]
+pub fn below_root() -> String {
+    tr!(
+        "FireCraft is not at the root of this site, so the data that holds values from your \
+         projects is kept for FireCraft at the root, and its clean-up by age waits for it."
+    )
+}
+
+/// Why the copy made before an update is still there (LOC-073).
+#[must_use]
+pub fn copy_kept(copy: &CopySummary) -> String {
+    if copy.kept_for.is_empty() {
+        return tr!(
+            "Every update has finished; the copy is removed by the next change of saved data."
+        );
+    }
+    let names: Vec<String> = copy
+        .kept_for
+        .iter()
+        .map(|kept| family_name(kept.family))
+        .collect();
+    tr!(
+        "Kept so that an update that has not finished can go back to it: {families}.",
+        families = names.join(", ")
+    )
+}
+
+/// What there is to say of a kind of saved data beside how much of it there is: the records that
+/// cannot be read, and why it is not used (LOC-015, LOC-021).
+#[must_use]
+pub fn family_problems(summary: &FamilySummary) -> Vec<String> {
+    let mut said = Vec::new();
+    if summary.unreadable > 0 {
+        said.push(tr!(
+            one: "{count} record cannot be read and is set aside. Clearing removes it.",
+            other: "{count} records cannot be read and are set aside. Clearing removes them.",
+            count = summary.unreadable,
+        ));
+    }
+    if let Some(refusal) = summary.refusal {
+        said.push(tr!(
+            "This version does not read this kind of data as it is stored (reason {reason}), so \
+             it is left as it is.",
+            reason = refusal
+        ));
+    }
+    said.extend(summary.stopped.as_ref().map(stopped_sentence));
+    said
+}
+
+/// What erasing all data removes, before it is asked.
+#[must_use]
+pub fn erase_says() -> String {
+    tr!(
+        "Removes everything FireCraft saved on this device and the key that protects it, as if \
+         FireCraft had never run here."
+    )
+}
+
+/// What erasing all data removes, in its confirmation.
+#[must_use]
+pub fn erase_removes() -> String {
+    tr!(
+        "This removes from this device your settings, connections and credentials, the key that \
+         protects them, the copy kept while saved data is updated, and the log files with the \
+         notes of earlier crashes. FireCraft then starts as it did the first time. This cannot be \
+         undone."
+    )
+}
+
+/// Where to revoke the Google sign-ins that erasing deleted without revoking them (SEC-092).
+#[must_use]
+pub fn revoke_says(page: &str) -> String {
+    tr!(
+        "All data was erased. Google sign-ins were deleted from this device but not revoked at \
+         Google: remove FireCraft's access on your Google Account's page {page}.",
+        page = page
+    )
+}
+
+/// The copy of the saved data goes with what is cleared (LOC-073).
+#[must_use]
+pub fn copy_goes_too() -> String {
+    tr!(
+        "The copy of your saved data kept before an update is deleted too; an update that has not \
+         finished can then no longer go back to it."
+    )
+}
+
+/// What the file holds that this version leaves out, a sentence each. The names of sections it
+/// skips are given apart, because they are data.
+#[must_use]
+pub fn import_leaves_out(review: &ImportOutput) -> Vec<String> {
+    let mut said = Vec::new();
+    if review.unknown_settings > 0 {
+        said.push(tr!(
+            one: "{count} setting in the file is one this version does not know; it is left out.",
+            other: "{count} settings in the file are ones this version does not know; they are left out.",
+            count = review.unknown_settings,
+        ));
+    }
+    if review.unknown_sections > 0 {
+        said.push(tr!(
+            one: "{count} other part of the file is not FireCraft's and is skipped.",
+            other: "{count} other parts of the file are not FireCraft's and are skipped.",
+            count = review.unknown_sections,
+        ));
+    }
+    said
+}
+
+/// The sections of the file this version skips.
+#[must_use]
+pub fn import_skips() -> String {
+    tr!("These sections of the file are skipped, because this version does not import them:")
+}

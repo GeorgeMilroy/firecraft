@@ -1,0 +1,421 @@
+//! Settings, Data: what is saved on this device, clearing it, erasing all of it, and settings
+//! files (LOC-002, LOC-040, LOC-045, SEC-092). Its words are [`crate::app::data`]'s.
+
+use std::sync::Arc;
+
+use firecraft_engine::commands::data::{
+    Clear, ClearOutput, ClearParams, DataFamily, EraseAll, EraseOutput, EraseParams, Summary,
+    SummaryOutput, SummaryParams,
+};
+use firecraft_engine::commands::settings::{
+    Export, ExportParams, Import, ImportOutput, ImportParams, ImportSection,
+};
+use firecraft_engine::{
+    Changes, Given, Invocation, Invoker, Notify, Options, STORE_UNAVAILABLE, StoreState,
+};
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+use firecraft_ports::{FilePicker, Spawner};
+
+use super::home::Outcome;
+use crate::app::data::{
+    Chosen, Mailbox, Statement, cleared, exported, failure, file_refusal, import_blocked,
+    import_changes, imported, read_import, statement, suggested_name, write_export,
+};
+use crate::app::following::{all_ended, ended};
+use crate::app::importing::Picks;
+use crate::app::view::{self, Load};
+
+/// What clearing or erasing would remove, asked before it is confirmed.
+pub struct Asking<T> {
+    pub statement: Load<Statement>,
+    asking: Option<Invocation<T>>,
+}
+
+impl<T> Asking<T> {
+    const fn new(asking: Invocation<T>) -> Self {
+        Self {
+            statement: Load::Loading,
+            asking: Some(asking),
+        }
+    }
+
+    fn follow(&mut self) {
+        if let Some(asking) = &mut self.asking
+            && let Some(result) = ended(asking)
+        {
+            self.asking = None;
+            self.statement = statement(result);
+        }
+    }
+}
+
+/// A settings file that was read, and what the user chose of it so far.
+#[derive(Clone, Debug)]
+pub struct Review {
+    file: Chosen,
+    pub output: ImportOutput,
+    pub settings: bool,
+    pub connections: bool,
+    pub picks: Picks,
+    /// The keys of the changes that weaken a protection which the user turned on (SEC-065).
+    pub turned_on: Vec<&'static str>,
+}
+
+impl Review {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.file.name
+    }
+
+    fn picked(&self) -> Option<&Picks> {
+        self.connections.then_some(&self.picks)
+    }
+
+    /// Why it cannot be imported yet.
+    #[must_use]
+    pub fn blocked(&self) -> Option<String> {
+        import_blocked(&self.output, &self.turned_on, self.settings, self.picked())
+    }
+
+    /// How many changes it makes.
+    #[must_use]
+    pub fn changes(&self) -> usize {
+        import_changes(&self.output, self.settings, self.picked())
+    }
+
+    /// What to send for a user who confirmed what is chosen now.
+    fn request(&self) -> (ImportParams, Given) {
+        let connections = self.connections && !self.output.connections.is_empty();
+        let mut sections = Vec::new();
+        // A change of a section that is left out confirms nothing.
+        let mut confirmed = Vec::new();
+        if self.settings {
+            sections.push(ImportSection::Settings);
+            confirmed.extend(self.turned_on.iter().map(|key| (*key).to_owned()));
+        }
+        let mut choices = Vec::new();
+        if connections {
+            sections.push(ImportSection::Connections);
+            confirmed.extend(self.picks.confirmed(&self.output));
+            choices = self.picks.choices(&self.output);
+        }
+        // Only the changes shown: the engine refuses when they are others by now (SEC-131).
+        let given = Given::of(Vec::new(), self.output.stated(&confirmed));
+        let params = ImportParams {
+            contents: self.file.contents.clone().unwrap_or_default(),
+            sections,
+            apply: true,
+            confirmed,
+            connections: choices,
+        };
+        (params, given)
+    }
+}
+
+/// What the file picker and its task need of the host.
+pub(super) struct Reach<'a> {
+    pub engine: &'a Invoker,
+    pub spawner: &'a Arc<dyn Spawner>,
+    pub files: Option<&'a Arc<dyn FilePicker>>,
+    pub wake: &'a Arc<dyn Notify>,
+}
+
+/// See the module documentation.
+#[derive(Default)]
+pub struct Data {
+    summary: Option<Load<SummaryOutput>>,
+    reading: Option<Invocation<SummaryOutput>>,
+    stale: bool,
+    pub clear: Option<(DataFamily, Asking<ClearOutput>)>,
+    clearing: Vec<(DataFamily, Invocation<ClearOutput>)>,
+    pub erase: Option<Asking<EraseOutput>>,
+    erasing: Vec<(Statement, Invocation<EraseOutput>)>,
+    /// A file being chosen and read. One at a time: the picker is the system's own window.
+    choosing: Option<Mailbox<Result<Option<Chosen>, Error>>>,
+    previewing: Option<(Chosen, Invocation<ImportOutput>)>,
+    pub review: Option<Box<Review>>,
+    importing: Vec<(String, Invocation<ImportOutput>)>,
+    exporting: Option<Mailbox<Result<Option<usize>, Error>>>,
+    pub outcomes: Vec<Outcome>,
+    /// The last import touched connections, which Home lists with what each needs (LOC-041).
+    pub imported_connections: bool,
+    /// Where to revoke the Google sign-ins that an erasure deleted without revoking them.
+    pub revoke: Option<String>,
+}
+
+impl Data {
+    /// What is saved, once it was read.
+    #[must_use]
+    pub const fn summary(&self) -> Option<&Load<SummaryOutput>> {
+        self.summary.as_ref()
+    }
+
+    #[must_use]
+    pub fn is_clearing(&self, family: DataFamily) -> bool {
+        self.clearing.iter().any(|(other, _)| *other == family)
+    }
+
+    #[must_use]
+    pub const fn is_erasing(&self) -> bool {
+        !self.erasing.is_empty()
+    }
+
+    /// Whether an import is on its way, from choosing its file to its end.
+    #[must_use]
+    pub const fn is_importing(&self) -> bool {
+        self.choosing.is_some()
+            || self.previewing.is_some()
+            || self.review.is_some()
+            || !self.importing.is_empty()
+    }
+
+    #[must_use]
+    pub const fn is_exporting(&self) -> bool {
+        self.exporting.is_some()
+    }
+
+    /// Takes in what the engine did. What is saved is read again while it is `shown`. Returns
+    /// whether all data was erased.
+    pub(super) fn follow(
+        &mut self,
+        engine: &Invoker,
+        state: &StoreState,
+        changes: &Changes,
+        previous: &StoreState,
+        shown: bool,
+    ) -> bool {
+        let connections = &changes.connections;
+        if state != previous
+            || changes.settings
+            || changes.erased
+            || changes.retention
+            || !changes.cleared.is_empty()
+            || !connections.appeared.is_empty()
+            || !connections.went.is_empty()
+            || connections.reloaded
+        {
+            self.stale = true;
+        }
+        if !state.is_open() {
+            self.summary = None;
+        }
+        if let Some(reading) = &mut self.reading
+            && let Some(result) = ended(reading)
+        {
+            self.reading = None;
+            self.summary = match result {
+                Ok(summary) => Some(Load::Ready(summary)),
+                // The state, not an error, says why while the store is not open.
+                Err(error) if error.code() == STORE_UNAVAILABLE => None,
+                Err(error) => Some(Load::Failed(view::report(
+                    &error,
+                    &tr!("What is saved on this device could not be read."),
+                ))),
+            };
+        }
+        if shown
+            && state.is_open()
+            && self.reading.is_none()
+            && (self.stale || self.summary.is_none())
+        {
+            self.stale = false;
+            if self.summary.is_none() {
+                self.summary = Some(Load::Loading);
+            }
+            self.reading = Some(engine.call::<Summary>(SummaryParams {}));
+        }
+        self.follow_files(engine);
+        self.follow_removals()
+    }
+
+    fn follow_removals(&mut self) -> bool {
+        if let Some((_, asking)) = &mut self.clear {
+            asking.follow();
+        }
+        if let Some(asking) = &mut self.erase {
+            asking.follow();
+        }
+        for (family, result) in all_ended(&mut self.clearing) {
+            self.outcomes.push(match result {
+                Ok(output) => Outcome::Done(cleared(family, output.removed)),
+                Err(error) => Outcome::Failed(failure(&error)),
+            });
+        }
+        let mut erased = false;
+        for (said, result) in all_ended(&mut self.erasing) {
+            match result {
+                Ok(_) => {
+                    erased = true;
+                    self.outcomes.clear();
+                    self.revoke = said.sign_ins_sentence().and(said.revoke_at);
+                }
+                Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+            }
+        }
+        erased
+    }
+
+    fn follow_files(&mut self, engine: &Invoker) {
+        if let Some(result) = self.choosing.as_ref().and_then(Mailbox::take) {
+            self.choosing = None;
+            match result {
+                // A cancel in the picker changes nothing and says nothing.
+                Ok(None) => {}
+                Ok(Some(file)) => self.preview(engine, file),
+                Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+            }
+        }
+        if let Some((_, previewing)) = &mut self.previewing
+            && let Some(result) = ended(previewing)
+            && let Some((file, _)) = self.previewing.take()
+        {
+            match result {
+                Ok(output) => {
+                    self.review = Some(Box::new(Review {
+                        file,
+                        settings: output.settings_in_file || output.connections.is_empty(),
+                        connections: !output.connections.is_empty(),
+                        output,
+                        picks: Picks::default(),
+                        turned_on: Vec::new(),
+                    }));
+                }
+                Err(error) => {
+                    let report = file_refusal(&error, &file.name);
+                    self.outcomes.push(Outcome::Failed(report));
+                }
+            }
+        }
+        for (name, result) in all_ended(&mut self.importing) {
+            self.outcomes.push(match result {
+                Ok(output) => {
+                    let (said, connections) = imported(&output, &name);
+                    self.imported_connections = connections;
+                    Outcome::Done(said)
+                }
+                Err(error) => Outcome::Failed(file_refusal(&error, &name)),
+            });
+        }
+        if let Some(result) = self.exporting.as_ref().and_then(Mailbox::take) {
+            self.exporting = None;
+            match result {
+                Ok(Some(connections)) => {
+                    self.outcomes.push(Outcome::Done(exported(connections)));
+                }
+                Ok(None) => {}
+                Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+            }
+        }
+    }
+
+    /// The file was read: the engine says what it would change, before anything does.
+    fn preview(&mut self, engine: &Invoker, file: Chosen) {
+        let Some(contents) = file.contents.clone() else {
+            self.outcomes.push(Outcome::Failed(view::said(tr!(
+                "{name} was not imported: it is not text.",
+                name = file.name.as_str()
+            ))));
+            return;
+        };
+        let previewing = engine.call::<Import>(ImportParams {
+            contents,
+            sections: vec![ImportSection::Settings, ImportSection::Connections],
+            apply: false,
+            confirmed: Vec::new(),
+            connections: Vec::new(),
+        });
+        self.previewing = Some((file, previewing));
+    }
+
+    pub(super) fn forget_outcomes(&mut self) {
+        self.outcomes.clear();
+        self.imported_connections = false;
+    }
+
+    /// Asks what clearing `family` would remove.
+    pub(super) fn ask_clear(&mut self, engine: &Invoker, family: DataFamily) {
+        self.forget_outcomes();
+        let asking = engine.call::<Clear>(ClearParams { family });
+        self.clear = Some((family, Asking::new(asking)));
+    }
+
+    /// The user confirmed clearing, once it was said what that removes.
+    pub fn confirm_clear(&mut self, engine: &Invoker) {
+        if let Some((family, asking)) = &self.clear
+            && let Load::Ready(statement) = &asking.statement
+        {
+            let options = Options::default().confirmed(statement.confirm.clone());
+            let running = engine.call_with::<Clear>(ClearParams { family: *family }, options);
+            self.clearing.push((*family, running));
+            self.clear = None;
+        }
+    }
+
+    /// Asks what erasing all data would remove.
+    pub(super) fn ask_erase(&mut self, engine: &Invoker) {
+        if self.is_erasing() {
+            return;
+        }
+        self.forget_outcomes();
+        self.erase = Some(Asking::new(engine.call::<EraseAll>(EraseParams {})));
+    }
+
+    /// The user confirmed erasing with the word `typed`, which is what is sent.
+    pub fn confirm_erase(&mut self, engine: &Invoker, typed: &str) {
+        if let Some(asking) = &self.erase
+            && let Load::Ready(statement) = &asking.statement
+            && typed.trim() == statement.confirm
+        {
+            let options = Options::default().confirmed(typed.trim());
+            let running = engine.call_with::<EraseAll>(EraseParams {}, options);
+            self.erasing.push((statement.clone(), running));
+            self.erase = None;
+        }
+    }
+
+    pub(super) fn start_export(&mut self, reach: &Reach<'_>) {
+        let Some(picker) = reach.files.cloned().filter(|_| !self.is_exporting()) else {
+            return;
+        };
+        self.forget_outcomes();
+        let mailbox = Mailbox::new();
+        let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
+        let mut export = reach.engine.call::<Export>(ExportParams {});
+        let name = suggested_name();
+        let task = reach.spawner.spawn(Box::pin(async move {
+            answer.put(write_export(&*picker, name, &mut export).await);
+            wake.notify();
+        }));
+        match task {
+            Ok(()) => self.exporting = Some(mailbox),
+            Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+        }
+    }
+
+    pub(super) fn start_import(&mut self, reach: &Reach<'_>) {
+        let Some(picker) = reach.files.cloned().filter(|_| !self.is_importing()) else {
+            return;
+        };
+        self.forget_outcomes();
+        let mailbox = Mailbox::new();
+        let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
+        let task = reach.spawner.spawn(Box::pin(async move {
+            answer.put(read_import(&*picker).await);
+            wake.notify();
+        }));
+        match task {
+            Ok(()) => self.choosing = Some(mailbox),
+            Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+        }
+    }
+
+    /// The user confirmed the import as it is chosen now.
+    pub fn confirm_import(&mut self, engine: &Invoker) {
+        if let Some(review) = self.review.take_if(|review| review.blocked().is_none()) {
+            let (params, given) = review.request();
+            let running = engine.call_confirming::<Import>(params, given);
+            self.importing.push((review.file.name, running));
+        }
+    }
+}

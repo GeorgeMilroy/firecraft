@@ -789,6 +789,7 @@ mod tests {
                     time_format: Arc::new(FakeTimeFormat::default()),
                     browser: None,
                     not_canonical: None,
+                    origin: None,
                 },
                 Arc::new(Quiet),
             );

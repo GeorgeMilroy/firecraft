@@ -30,12 +30,12 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
     keys.dedup();
     assert_eq!(keys.len(), TABLE.len(), "keys are unique");
     for setting in TABLE {
-        // Behavior shows the network settings too (ARC-052, SEC-123), and the threshold of a
-        // large read (PRD-015).
+        // Behavior shows the network settings too (ARC-052, SEC-123).
         let sections: &[&str] = match setting.section {
             Section::Appearance => &["appearance."],
-            Section::Behavior => &["behavior.", "network.", "safety."],
+            Section::Behavior => &["behavior.", "network."],
             Section::Interface => &["interface."],
+            Section::Safety => &["safety."],
             Section::Data => &["retention.", "undo.", "store."],
         };
         assert!(
@@ -138,14 +138,14 @@ fn the_large_read_threshold_goes_from_one_to_a_million_and_raising_it_weakens() 
     }
     assert_eq!(settings.large_read_items, 1_000_000);
     let row = TABLE.iter().find(|setting| setting.key == key).unwrap();
-    assert_eq!(row.section, Section::Behavior);
+    assert_eq!(row.section, Section::Safety);
     let current = Settings::default();
     let raised = plan(&current, &map(json!({key: 5000})), TABLE).unwrap();
     assert_eq!(unconfirmed(&raised.changes, &[]), 1);
     assert_eq!(unconfirmed(&raised.changes, &[key.to_owned()]), 0);
     let lowered = plan(&current, &map(json!({key: 10})), TABLE).unwrap();
     assert_eq!(unconfirmed(&lowered.changes, &[]), 0);
-    settings.reset(Some(Section::Behavior));
+    settings.reset(Some(Section::Safety));
     assert_eq!(settings.large_read_items, 1000);
 }
 

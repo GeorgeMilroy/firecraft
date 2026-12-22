@@ -6,11 +6,14 @@
 //! took their place meanwhile is never saved. What is here keeps an interface from asking about,
 //! or taking an answer to, something that no longer holds.
 
+mod statement;
+
 use firecraft_engine::StatedChange;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::settings::SettingChange;
 use firecraft_i18n::tr;
 
+pub use self::statement::{Confirming, Statement, Weakened, change_words};
 use crate::wire;
 
 /// A confirmation that is drawn anew in every frame from what is saved then: it remembers what the

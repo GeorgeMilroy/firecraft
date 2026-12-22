@@ -21,7 +21,7 @@ use firecraft_ui_core::app::google::{
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::credential_label;
 use firecraft_ui_core::app::view::Load;
-use firecraft_ui_core::app::{capability, connections, front};
+use firecraft_ui_core::app::{capability, connections, front, vault};
 use firecraft_ui_core::dates;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -164,12 +164,15 @@ impl AppView {
         }
     }
 
-    fn web_notices(&self, theme: &Theme) -> Vec<AnyElement> {
+    pub(super) fn web_notices(&self, theme: &Theme) -> Vec<AnyElement> {
         if self.front.platform != PlatformKind::Web {
             return Vec::new();
         }
         let session = (*self.front.store_state() == StoreState::Absent)
             .then(|| {
+                if self.front.is_going_without() {
+                    return Some(vault::going_without());
+                }
                 capability::session_only_notice(&self.front.capabilities, self.front.not_canonical)
             })
             .flatten()
@@ -1278,7 +1281,7 @@ fn need_action(account: &str, need: &Need) -> Action {
 
 /// The emulators found on this computer.
 impl AppView {
-    fn found_emulators(
+    pub(super) fn found_emulators(
         &self,
         blocked: Option<&str>,
         theme: &Theme,

@@ -1,5 +1,8 @@
-//! The panel of the command palette: a search field, the scopes it searches, what was found in
-//! groups, and the keys that act on it.
+//! The panel of the command palette: a search field, the scopes it can be kept to, what was found
+//! in groups, and the keys that act on it.
+//!
+//! The mark of a scope, typed first, or a press on the scope keeps the search to it. It is then
+//! drawn as a chip, which Backspace in the empty field, or another press, removes.
 //!
 //! The focus stays in the field. Up and Down move the current entry, round and round, Enter
 //! chooses it and Escape asks to close. What is current is said by a live region, because the
@@ -13,7 +16,7 @@ use gpui::{
     KeyDownEvent, Role, SharedString, Subscription, Window, div, px,
 };
 
-use super::choice::{self, Choice};
+use super::button::{Button, Height, Kind};
 use super::field::{self, TextField};
 use super::scroll::ScrollArea;
 use super::{is_plain, popup, reveal, step};
@@ -69,6 +72,14 @@ impl Entry {
     }
 }
 
+/// A part of the entries that the search can be kept to.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    pub label: SharedString,
+    /// The character that chooses it when it is typed first.
+    pub mark: char,
+}
+
 /// Entries under a label.
 #[derive(Clone, Debug)]
 pub struct Group {
@@ -79,7 +90,7 @@ pub struct Group {
 /// What the palette asks of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The words or the scope changed: search again.
+    /// The words or the scope changed: search again, and give what was found.
     Searched,
     /// The entry with this id was chosen.
     Chosen(SharedString),
@@ -90,10 +101,12 @@ pub enum Event {
 pub struct Palette {
     name: SharedString,
     search: Entity<TextField>,
-    scopes: Vec<SharedString>,
-    scope: usize,
+    scopes: Vec<Scope>,
+    scope: Option<usize>,
     groups: Vec<Group>,
     at: usize,
+    /// What there is to say below the entries.
+    note: Option<SharedString>,
     _searched: Subscription,
 }
 
@@ -102,7 +115,7 @@ impl EventEmitter<Event> for Palette {}
 impl Palette {
     pub fn new(
         name: impl Into<SharedString>,
-        scopes: Vec<SharedString>,
+        scopes: Vec<Scope>,
         groups: Vec<Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -116,6 +129,7 @@ impl Palette {
         });
         let searched = cx.subscribe(&search, |this, _, event, cx| match event {
             field::Event::Changed => {
+                this.take_mark(cx);
                 this.at = 0;
                 cx.emit(Event::Searched);
                 cx.notify();
@@ -131,11 +145,48 @@ impl Palette {
             name,
             search,
             scopes,
-            scope: 0,
+            scope: None,
             groups,
             at: 0,
+            note: None,
             _searched: searched,
         }
+    }
+
+    /// Keeps the search to the scope whose mark was typed first, which leaves the field.
+    fn take_mark(&mut self, cx: &mut Context<Self>) {
+        if self.scope.is_some() {
+            return;
+        }
+        let typed = self.search.read(cx).value();
+        let Some(at) = typed
+            .chars()
+            .next()
+            .and_then(|first| self.scopes.iter().position(|scope| scope.mark == first))
+        else {
+            return;
+        };
+        let rest: String = typed.chars().skip(1).collect();
+        self.scope = Some(at);
+        self.search.update(cx, |search, cx| search.set(rest, cx));
+    }
+
+    fn keep_to(&mut self, scope: Option<usize>, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.at = 0;
+        cx.emit(Event::Searched);
+        cx.notify();
+    }
+
+    /// Shows the entries there are now, without a new search: what is current stays so, wherever
+    /// it is by now.
+    pub fn refresh(&mut self, groups: Vec<Group>, note: Option<String>, cx: &mut Context<Self>) {
+        let current = self.entries().nth(self.at).map(|entry| entry.id.clone());
+        self.note = note.map(Into::into);
+        self.groups = groups;
+        let place = current.and_then(|id| self.entries().position(|entry| entry.id == id));
+        self.at = place.unwrap_or(0);
+        cx.notify();
     }
 
     /// Shows what was found.
@@ -151,14 +202,25 @@ impl Palette {
         self.search.read(cx).value()
     }
 
-    /// The place of the scope that is searched.
+    /// The place of the scope that the search is kept to, if any.
     #[must_use]
-    pub const fn scope(&self) -> usize {
+    pub const fn scope(&self) -> Option<usize> {
         self.scope
     }
 
     fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.groups.iter().flat_map(|group| &group.entries)
+    }
+
+    /// Backspace with nothing left to delete removes the scope.
+    fn backspace(&mut self, _: &field::Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scope.is_some()
+            && self.search.focus_handle(cx).is_focused(window)
+            && self.search.read(cx).value().is_empty()
+        {
+            cx.stop_propagation();
+            self.keep_to(None, cx);
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -347,24 +409,34 @@ impl Render for Palette {
         let c = theme.colors;
         let none = self.entries().next().is_none();
         let rows = self.list(&theme, cx);
-        let scopes = Choice::tabs(
-            "scopes",
-            tr!("Search in"),
-            self.scopes
-                .iter()
-                .map(|scope| choice::Item::new(scope.clone(), scope.clone()))
-                .collect(),
-            self.scope,
-        )
-        .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
-            this.scope = at;
-            this.at = 0;
-            cx.emit(Event::Searched);
-            cx.notify();
-        }));
+        let scopes = self.scopes.iter().enumerate().map(|(at, scope)| {
+            let on = self.scope == Some(at);
+            let chip = Button::new(("scope", at), scope.label.clone())
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .pressed(on);
+            let chip = if on {
+                chip.trailing(Icon::X)
+            } else {
+                chip.shown(format!("{} {}", scope.mark, scope.label))
+            };
+            chip.on_click(cx.listener(move |this, _, window, cx| {
+                this.keep_to((!on).then_some(at), cx);
+                let field = this.search.focus_handle(cx);
+                window.focus(&field, cx);
+            }))
+        });
+        let scopes = div()
+            .id("scopes")
+            .semantics(Role::Group, tr!("Search in"), States::default())
+            .flex()
+            .flex_wrap()
+            .gap(theme.space.xs)
+            .children(scopes);
         popup::panel(&theme)
             .id("palette")
             .semantics(Role::Dialog, self.name.clone(), States::default())
+            .capture_action(cx.listener(Self::backspace))
             .on_key_down(cx.listener(Self::key))
             .w(px(theme.widths.palette))
             .max_w_full()
@@ -411,7 +483,16 @@ impl Render for Palette {
                                             .text_color(c.text_muted)
                                             .child(tr!("Nothing was found.")),
                                     )
-                                }),
+                                })
+                                .children(self.note.clone().map(|note| {
+                                    div()
+                                        .id("note")
+                                        .semantics(Role::Label, note.clone(), States::default())
+                                        .p(theme.space.s)
+                                        .typeset(Type::Caption, &theme)
+                                        .text_color(c.text_muted)
+                                        .child(inert(&note))
+                                })),
                         )
                         .down_only(),
                     ),

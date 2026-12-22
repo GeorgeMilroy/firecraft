@@ -10,15 +10,20 @@
 
 pub mod accounts;
 pub mod adding;
+pub mod data;
 pub mod editing;
 pub mod firestore;
 pub mod home;
 pub mod overview;
+pub mod palette;
 pub mod settings;
+pub mod vault;
 
 use std::sync::Arc;
 
+use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::commands::store::{Open, OpenOutput, OpenParams};
+use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::connections::google::ServiceName;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::settings::SwitcherGrouping;
@@ -30,21 +35,28 @@ use firecraft_ports::{
 
 use self::accounts::Accounts;
 use self::adding::Adding;
+use self::data::{Data, Reach};
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
 use self::firestore::spot::Spot;
 use self::firestore::{Firestore, Reading};
 use self::home::Home;
 use self::overview::Overview;
-use self::settings::Kept;
+use self::palette::Palette;
+use self::settings::{Resetting, Scope};
+use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
 use super::connections::{self, Connections};
 use super::emulators::Emulators;
+use super::following::ended;
+use super::kept::EngineStore;
 use super::layout::{LayoutClass, PerClass};
 use super::persist::{Persist, PersistentStorage};
-use super::preferences::Preferences;
+use super::preferences::{PreferenceStore as _, Preferences};
+use super::settings::{Section, Setting};
 use super::shell::{Destination, Sides, Which, overlays};
-use super::view::Load;
+use super::suggest::{Chosen, Suggestions};
+use super::view::{self, Load};
 use super::workspace::model::{Place, TabId, Visit, Workspace};
 use crate::appearance::Appearance;
 use crate::data_views::settings::DisplaySettings;
@@ -70,6 +82,8 @@ pub struct Host {
     pub browser: Option<(Browser, bool)>,
     /// Why this address is not the site's own, when it is not.
     pub not_canonical: Option<NotCanonical>,
+    /// The origin a page was served from (SEC-073).
+    pub origin: Option<String>,
 }
 
 impl std::fmt::Debug for Host {
@@ -86,6 +100,25 @@ impl std::fmt::Debug for Host {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     GoHome,
+    /// Opens Settings, at a section when one is named.
+    OpenSettings(Option<Section>),
+    /// Opens Settings and shows this setting there.
+    ShowSetting(Setting),
+    ResetSettings(Scope),
+    ClearData(DataFamily),
+    EraseAllData,
+    ExportSettings,
+    ImportSettings,
+    /// The page where Google sign-ins are revoked was seen.
+    DismissRevoke,
+    ToggleVerboseLogging,
+    /// Goes on for the session, while the saved data is locked.
+    GoOnWithoutSavedData,
+    AskPassphrase(vault::Deed),
+    /// Leaves the first start for Home.
+    LeaveFirstStart,
+    /// Adds the sign-in found on this device.
+    AddFound(Chosen),
     ToggleNavigator,
     OpenConnection(String),
     ShowTab(TabId),
@@ -151,10 +184,29 @@ pub struct Front {
     pub opener: Option<Arc<dyn Opener>>,
     pub browser: Option<(Browser, bool)>,
     pub not_canonical: Option<NotCanonical>,
+    pub origin: Option<String>,
     clock: Arc<dyn Clock>,
     system_time: SystemTime,
     state: StoreState,
-    settings: Kept,
+    pub settings: EngineStore,
+    pub resetting: Resetting,
+    pub data: Data,
+    pub vault: Vault,
+    /// The version and the build, for About.
+    info: Option<Load<AppInfoOutput>>,
+    asking_info: Option<Invocation<AppInfoOutput>>,
+    /// The section Settings was opened at, until the view has shown it.
+    pub section: Option<Section>,
+    /// The setting it was opened for, likewise.
+    pub setting: Option<Setting>,
+    pub palette: Palette,
+    /// The first start was left in this session; the setting says so where it can be saved.
+    left_first_start: bool,
+    pub suggestions: Suggestions,
+    /// What waits for the saved data to be read once: the search for emulators at start, and
+    /// that for sign-ins at the first start.
+    started: bool,
+    looked: bool,
     pub persist: Persist,
     pub connections: Connections,
     pub accounts: Accounts,
@@ -195,7 +247,19 @@ impl Front {
         Self {
             platform: host.platform,
             capabilities: host.capabilities,
-            settings: Kept::new(&engine),
+            settings: EngineStore::new(engine.clone()),
+            resetting: Resetting::default(),
+            data: Data::default(),
+            vault: Vault::default(),
+            info: None,
+            asking_info: None,
+            section: None,
+            setting: None,
+            palette: Palette::default(),
+            left_first_start: false,
+            suggestions: Suggestions::default(),
+            started: false,
+            looked: false,
             state: engine.engine().store_state(),
             engine,
             spawner: host.spawner,
@@ -203,6 +267,7 @@ impl Front {
             opener: host.opener,
             browser: host.browser,
             not_canonical: host.not_canonical,
+            origin: host.origin,
             clock: host.clock,
             system_time: SystemTime::new(host.time_format),
             persist: Persist::new(host.storage),
@@ -237,11 +302,29 @@ impl Front {
         let changes = self.engine.engine().take_changes();
         let previous = std::mem::replace(&mut self.state, state.clone());
 
-        let shown = *self.settings.shown();
-        self.settings
-            .follow(&self.engine, &state, &changes, &previous);
-        self.settings
-            .follow_time_zone(&self.engine, &shown, self.system_time.port());
+        let zone = self.preferences().time_zone;
+        let _ = self.settings.follow(&state, &changes);
+        self.follow_time_zone(zone);
+        self.resetting.follow();
+        self.follow_info();
+        let in_settings = self.destination == Destination::Settings;
+        let erased = self
+            .data
+            .follow(&self.engine, &state, &changes, &previous, in_settings);
+        let has_vault = self.platform == PlatformKind::Web && state != StoreState::Absent;
+        self.vault.follow(
+            &self.engine,
+            &state,
+            &changes,
+            &previous,
+            in_settings && has_vault,
+        );
+        if erased {
+            // The app is where a first start begins, without a restart (SEC-092).
+            self.left_first_start = false;
+            self.looked = false;
+            self.destination = Destination::Start;
+        }
         let saved = changes.settings || !changes.connections.appeared.is_empty();
         if saved && !changes.erased && matches!(state, StoreState::Ready { .. }) {
             self.persist.saved(&self.spawner);
@@ -288,6 +371,141 @@ impl Front {
         self.leave_empty_workspace();
         self.firestore
             .follow(&self.engine, &self.workspace, self.clock.now_utc());
+        self.palette.follow(&self.engine);
+        self.begin();
+    }
+
+    /// The palette opens: the names it goes to are read on this device.
+    pub fn open_palette(&mut self) {
+        self.palette.open(&self.engine, self.connections.listed());
+    }
+
+    /// `query` was typed in the palette.
+    pub fn search_palette(&mut self, query: &str) {
+        self.palette.search(&self.engine, query);
+    }
+
+    /// What is done once, when the saved data has been read: the search for emulators at start
+    /// (CON-117), and at the first start that for the sign-ins on this device (CON-126).
+    fn begin(&mut self) {
+        self.suggestions.follow();
+        let read = self.settings.settled() && self.state != StoreState::Closed;
+        let desktop = self.platform == PlatformKind::Desktop;
+        if read && !self.started {
+            self.started = true;
+            if desktop && self.preferences().find_emulators_at_start {
+                super::emulators::find_at_start(&self.engine);
+            }
+        }
+        if !self.looked && self.is_first_start() {
+            self.looked = true;
+            let runs = self
+                .capabilities
+                .support(firecraft_ports::PortKind::Process, None)
+                == Some(firecraft_ports::Support::Supported);
+            self.suggestions.look(&self.engine, desktop && runs);
+        }
+    }
+
+    /// Whether Home gives its place to the first start (UX-165): nothing is saved that the app
+    /// can see, and it was not left. While that is not known it is not shown, so that it never
+    /// flashes over a list that is being read.
+    #[must_use]
+    pub fn is_first_start(&self) -> bool {
+        if self.left_first_start
+            || self.preferences().first_run_completed
+            || !self.settings.settled()
+            || !self.accounts.listed().is_empty()
+        {
+            return false;
+        }
+        match &self.state {
+            StoreState::Absent => true,
+            StoreState::Ready { .. } | StoreState::ReadOnly { .. } => {
+                matches!(
+                    self.connections.load(),
+                    Some(Load::Ready(listed))
+                        if listed.connections.is_empty() && listed.unreadable == 0
+                ) && self.accounts.read()
+            }
+            _ => false,
+        }
+    }
+
+    fn leave_first_start(&mut self) {
+        self.left_first_start = true;
+        let mut preferences = *self.preferences();
+        preferences.first_run_completed = true;
+        self.set_preferences(preferences);
+    }
+
+    /// Whether the tab shows the unlock screen and nothing else (SEC-129).
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        vault::is_locked(&self.engine, &self.state)
+    }
+
+    /// Gives the passphrase of the locked saved data.
+    pub fn unlock(&mut self, passphrase: &firecraft_model::SecretBytes) {
+        self.vault.unlock(&self.engine, passphrase);
+    }
+
+    /// Whether the user went on without the locked saved data, for as long as the tab is open.
+    #[must_use]
+    pub fn is_going_without(&self) -> bool {
+        self.state == StoreState::Absent
+            && self.engine.engine().vault_state() == Some(firecraft_engine::VaultState::Locked)
+    }
+
+    /// The version and the build, once asked for.
+    #[must_use]
+    pub const fn info(&self) -> Option<&Load<AppInfoOutput>> {
+        self.info.as_ref()
+    }
+
+    fn ask_info(&mut self) {
+        if self.asking_info.is_none()
+            && self.info.as_ref().is_none_or(|info| info.ready().is_none())
+        {
+            self.info = Some(Load::Loading);
+            self.asking_info = Some(self.engine.call::<AppInfo>(AppInfoParams {}));
+        }
+    }
+
+    fn follow_info(&mut self) {
+        if let Some(asking) = &mut self.asking_info
+            && let Some(result) = ended(asking)
+        {
+            self.asking_info = None;
+            self.info = Some(match result {
+                Ok(info) => Load::Ready(info),
+                Err(error) => {
+                    Load::Failed(view::report(&error, &tr!("The version could not be read.")))
+                }
+            });
+        }
+    }
+
+    /// Whether more detail is kept in the log for this session (SEC-041).
+    #[must_use]
+    pub fn is_verbose(&self) -> bool {
+        self.engine.engine().logger().is_verbose()
+    }
+
+    /// The time zone of the system now, as minutes from UTC, when it tells.
+    #[must_use]
+    pub fn system_offset(&self) -> Option<i32> {
+        self.system_time.offset_minutes(self.now())
+    }
+
+    /// Tells the engine how times are written once more after the time zone changed: it counts
+    /// the days of the usage history by it (PRD-051, ARC-072).
+    fn follow_time_zone(&self, before: firecraft_engine::settings::TimeZone) {
+        if before != self.preferences().time_zone {
+            self.engine
+                .engine()
+                .set_time_format(self.system_time.port());
+        }
     }
 
     /// The state of the saved data, as last followed.
@@ -483,14 +701,39 @@ impl Front {
     /// Shows `preferences` and saves them where settings are kept.
     pub fn set_preferences(&mut self, preferences: Preferences) {
         if preferences != *self.preferences() {
-            self.settings.set(&self.engine, preferences);
+            let zone = self.preferences().time_zone;
+            self.settings.save(&preferences);
+            self.follow_time_zone(zone);
         }
     }
 
     /// Does what the user asked, in a window of `class`.
     pub fn perform(&mut self, action: Action, class: LayoutClass) {
+        let before = self.destination;
+        self.act(action, class);
+        if self.destination != before {
+            // What was said stays until the user goes on. What ends later is said where they are.
+            self.data.forget_outcomes();
+            self.resetting.outcomes.clear();
+            self.vault.outcomes.clear();
+        }
+    }
+
+    fn act(&mut self, action: Action, class: LayoutClass) {
         match action {
             Action::GoHome => self.go(Destination::Start, class),
+            Action::OpenSettings(_)
+            | Action::ShowSetting(_)
+            | Action::ResetSettings(_)
+            | Action::ClearData(_)
+            | Action::EraseAllData
+            | Action::ExportSettings
+            | Action::ImportSettings
+            | Action::DismissRevoke
+            | Action::ToggleVerboseLogging
+            | Action::GoOnWithoutSavedData
+            | Action::AskPassphrase(_)
+            | Action::LeaveFirstStart => self.perform_on_app(action, class),
             Action::ToggleNavigator => {
                 let sides = self.sides.get_mut(class);
                 sides.navigator.open = !sides.navigator.open;
@@ -553,7 +796,13 @@ impl Front {
             | Action::SupplyClient(_)
             | Action::GrantAccess(..)
             | Action::AddProjectWith(_)
-            | Action::GiveCredential(_) => self.perform_adding(action),
+            | Action::AddFound(_)
+            | Action::GiveCredential(_) => {
+                if self.is_first_start() {
+                    self.leave_first_start();
+                }
+                self.perform_adding(action);
+            }
             Action::Firestore(reading) => self.read_firestore(reading, class),
             Action::TestConnection(id)
             | Action::CancelTest(id)
@@ -570,6 +819,69 @@ impl Front {
                 if self.connections.get(&id).is_none() => {}
             other => self.perform_on_connection(other),
         }
+    }
+
+    fn perform_on_app(&mut self, action: Action, class: LayoutClass) {
+        match action {
+            Action::OpenSettings(section) => {
+                self.section = section;
+                self.go(Destination::Settings, class);
+                self.persist.read_again(&self.spawner);
+                self.ask_info();
+            }
+            Action::ShowSetting(setting) => {
+                self.perform_on_app(Action::OpenSettings(Some(Section::of(setting))), class);
+                self.setting = Some(setting);
+            }
+            Action::ResetSettings(scope) => {
+                self.resetting.outcomes.clear();
+                self.resetting.asked = Some(scope);
+            }
+            Action::ClearData(family) => self.data.ask_clear(&self.engine, family),
+            Action::EraseAllData => self.data.ask_erase(&self.engine),
+            Action::ExportSettings | Action::ImportSettings => {
+                let reach = Reach {
+                    engine: &self.engine,
+                    spawner: &self.spawner,
+                    files: self.files.as_ref(),
+                    wake: &self.wake,
+                };
+                if action == Action::ExportSettings {
+                    self.data.start_export(&reach);
+                } else {
+                    self.data.start_import(&reach);
+                }
+            }
+            Action::DismissRevoke => self.data.revoke = None,
+            Action::ToggleVerboseLogging => {
+                let logger = self.engine.engine().logger();
+                logger.set_verbose(!logger.is_verbose());
+            }
+            Action::GoOnWithoutSavedData => {
+                self.vault.problem = vault::go_on_without(&self.engine, &self.spawner);
+            }
+            Action::AskPassphrase(deed) => self.vault.ask(deed),
+            Action::LeaveFirstStart => self.leave_first_start(),
+            _ => {}
+        }
+    }
+
+    /// The user confirmed the reset asked about.
+    pub fn confirm_reset(&mut self) {
+        if self.settings.keeps() {
+            self.resetting.send(&self.engine, &self.settings);
+            return;
+        }
+        // The settings last for this session: they are reset here, as the engine would.
+        let Some(scope) = self.resetting.asked else {
+            return;
+        };
+        let mut preferences = *self.preferences();
+        for setting in scope.map_or(&super::settings::Setting::ALL[..], Section::settings) {
+            setting.reset(&mut preferences);
+        }
+        self.set_preferences(preferences);
+        self.resetting.was_done();
     }
 
     fn read_firestore(&mut self, reading: Reading, class: LayoutClass) {

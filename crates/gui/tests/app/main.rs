@@ -10,8 +10,13 @@
 mod adding;
 mod firestore;
 mod firestore_states;
+mod first;
 mod home;
 mod overview;
+mod palette;
 mod pictures;
 mod rig;
+mod say;
+mod settings;
 mod shell;
+mod vault;

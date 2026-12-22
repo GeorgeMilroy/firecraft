@@ -18,7 +18,6 @@ use firecraft_i18n::tr;
 use super::action::Action;
 use super::connections;
 use super::screens::Screens;
-use super::settings::Setting;
 use crate::a11y;
 use crate::appearance::{Look, LookOf as _};
 use crate::components::overlay::{self, Overlay};
@@ -40,7 +39,7 @@ const DETAIL: Ink = Ink::text(Token::TextSecondary, &[Token::Raised, Token::Hove
 /// The number of matches.
 const COUNT: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 
-use crate::tokens::palette::{KIND_ONLY, RECENT};
+use crate::tokens::palette::RECENT;
 
 /// One entry: what it does, what it is called and what kind of entry it is, with a shortcut
 /// when it has one.
@@ -111,39 +110,12 @@ impl Palette {
 /// then in the order of `entries`.
 #[must_use]
 pub fn ranked(entries: Vec<Entry>, query: &str, recent: &[Action]) -> Vec<Entry> {
-    struct Scored {
-        recency: usize,
-        score: i32,
-        order: usize,
-        entry: Entry,
-    }
-    let mut scored: Vec<Scored> = entries
-        .into_iter()
-        .enumerate()
-        .filter_map(|(order, entry)| {
-            let score = fuzzy(query, &entry.title)
-                .into_iter()
-                .chain(fuzzy(query, &entry.kind).map(|score| score.saturating_sub(KIND_ONLY)))
-                .max()?;
-            let recency = recent
-                .iter()
-                .position(|used| *used == entry.action)
-                .unwrap_or(usize::MAX);
-            Some(Scored {
-                recency,
-                score,
-                order,
-                entry,
-            })
-        })
-        .collect();
-    scored.sort_by(|a, b| {
-        a.recency
-            .cmp(&b.recency)
-            .then(b.score.cmp(&a.score))
-            .then(a.order.cmp(&b.order))
-    });
-    scored.into_iter().map(|scored| scored.entry).collect()
+    in_order(
+        entries,
+        query,
+        |entry| (&entry.title, &entry.kind),
+        |entry| recent.iter().position(|used| *used == entry.action),
+    )
 }
 
 /// Every entry of [`SOURCES`] in the current state.
@@ -222,7 +194,7 @@ fn entries(ctx: &Context, screens: &Screens) -> Vec<Entry> {
                 }
             }
             Source::Settings => {
-                for setting in Setting::ALL {
+                for setting in super::settings::SHOWN {
                     if setting.applies(screens.platform) {
                         entries.push(Entry {
                             action: Action::ShowSetting(setting),

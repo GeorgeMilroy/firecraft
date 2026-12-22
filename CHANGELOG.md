@@ -541,6 +541,18 @@ All notable changes to FireCraft are recorded here. The format follows
   then, and after a refusal, the rows from before stay and are marked as not refreshed.
 - The question before a large read names the connection with its tag, the database and the
   collection, and says how much was read and how much the next page can add.
+- Settings in the new interface, with a search over names, choices and shortcuts: appearance,
+  behavior, safety, privacy, data and About with every license. A change that weakens a protection
+  is asked about with its old and new value.
+- What FireCraft saved on this device, by kind, with what cannot be read, and its clearing; an
+  import of settings and connections that shows every change before it is made.
+- Screens for the passphrase of the web app (unlock, set, change, remove, go on without the saved
+  data), and for a locked keychain, damaged data and data that another FireCraft holds.
+- A first start that says what FireCraft keeps and sends, and offers the sign-ins and the emulators
+  found on the computer.
+- The command palette in the new interface, from its shortcut or the top bar: commands, open tabs,
+  connections, the databases and collections seen before, and settings, in groups that a typed
+  first character chooses. It sends no request.
 
 ### Changed
 

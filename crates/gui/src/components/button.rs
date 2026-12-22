@@ -61,6 +61,7 @@ pub struct Button {
     tip: Option<SharedString>,
     shortcut: Option<SharedString>,
     shrinks: bool,
+    starts: bool,
     look: Look,
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
@@ -87,6 +88,7 @@ impl Button {
             tip: None,
             shortcut: None,
             shrinks: false,
+            starts: false,
             look: Look::default(),
             focus: None,
             clicked: None,
@@ -219,6 +221,15 @@ impl Button {
     pub fn fits(self) -> Self {
         Self {
             shrinks: true,
+            ..self
+        }
+    }
+
+    /// Puts the label at the start of the button, for one as wide as the list it is in.
+    #[must_use]
+    pub fn starts(self) -> Self {
+        Self {
+            starts: true,
             ..self
         }
     }
@@ -387,7 +398,13 @@ impl RenderOnce for Button {
             })
             .flex()
             .items_center()
-            .justify_center()
+            .map(|el| {
+                if self.starts {
+                    el.justify_start()
+                } else {
+                    el.justify_center()
+                }
+            })
             .gap(theme.space.s)
             .h(height)
             .rounded(theme.radius_control)

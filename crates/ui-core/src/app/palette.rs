@@ -1,6 +1,6 @@
 //! The command palette's sources, and how well what is typed matches an entry (UX-025).
 
-use crate::tokens::palette::{LATE_START, RUN, WORD_START};
+use crate::tokens::palette::{KIND_ONLY, LATE_START, RUN, WORD_START};
 
 /// Where the palette's entries come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,4 +63,30 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
         before = c;
     }
     (next == wanted.len()).then_some(score)
+}
+
+/// The entries that match `query`: those used lately first, in the order `recency` gives them, and
+/// the rest by how well they match and then in the order given. `words` are an entry's name and
+/// its kind; a match in the kind alone counts for less.
+#[must_use]
+pub fn in_order<T>(
+    entries: Vec<T>,
+    query: &str,
+    words: impl Fn(&T) -> (&str, &str),
+    recency: impl Fn(&T) -> Option<usize>,
+) -> Vec<T> {
+    let mut found: Vec<(usize, i32, T)> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let (name, kind) = words(&entry);
+            let score = fuzzy(query, name)
+                .into_iter()
+                .chain(fuzzy(query, kind).map(|score| score.saturating_sub(KIND_ONLY)))
+                .max()?;
+            Some((recency(&entry).unwrap_or(usize::MAX), score, entry))
+        })
+        .collect();
+    // The sort keeps the order of equals.
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    found.into_iter().map(|(_, _, entry)| entry).collect()
 }

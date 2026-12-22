@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use gpui::{App, ClickEvent, Context, ElementId, SharedString, Window};
 
@@ -12,7 +13,7 @@ use crate::icons::Icon;
 use gpui::AppContext as _;
 
 /// What the view does itself, without asking the state.
-type Act = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
+pub(super) type Act = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 /// An entry of a menu, with what choosing it does.
 #[derive(Clone)]
@@ -87,6 +88,42 @@ impl From<Deed> for Offer {
     fn from(deed: Deed) -> Self {
         Self::Do(Box::new(deed))
     }
+}
+
+/// What an entry of a menu is where it stands alone.
+pub(super) struct Alone {
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub shortcut: Option<String>,
+    pub does: (Vec<Action>, Option<Act>),
+}
+
+/// The entries that can be chosen now, those of inner menus with the name of their menu first.
+pub(super) fn alone(offers: Vec<Offer>, menu: Option<&str>) -> Vec<Alone> {
+    let mut all = Vec::new();
+    for offer in offers {
+        let Offer::Do(deed) = offer else {
+            continue;
+        };
+        if deed.reason.is_some() {
+            continue;
+        }
+        let label = match menu {
+            Some(menu) => tr!("{menu}: {entry}", menu = menu, entry = deed.label.as_str()),
+            None => deed.label,
+        };
+        if deed.inner.is_empty() {
+            all.push(Alone {
+                label,
+                icon: deed.icon,
+                shortcut: deed.shortcut,
+                does: (deed.actions, deed.act),
+            });
+        } else {
+            all.extend(alone(deed.inner, Some(&label)));
+        }
+    }
+    all
 }
 
 /// The entries as the menu takes them. An entry's identity is its place in `deeds`.

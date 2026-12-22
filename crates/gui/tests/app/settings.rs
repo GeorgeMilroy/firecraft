@@ -1,0 +1,657 @@
+//! Settings: every setting with its default and its reset, the search, what must be confirmed,
+//! the saved data, settings files, and About.
+
+use firecraft_engine::Caller;
+use firecraft_engine::commands::settings::{Set, SetParams};
+use firecraft_engine::connections::view::Tag;
+use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Pointer;
+use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector};
+use firecraft_ports::{KeyUnavailable, PlatformKind, Table};
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use serde_json::json;
+
+use crate::pictures::{first, furnished, pictures};
+use crate::rig::{ACCOUNT, PROJECT, Rig, Saved, window};
+use crate::say::{assert_says, enabled, everything, fill, has, says};
+use crate::shell::{WIDTHS, is_sound, is_walked, windows};
+
+/// The store's table of records, as the store names it.
+const RECORDS: Table = Table::new("records");
+const LARGE_READ: &str = "Documents a read may reach before FireCraft asks";
+const SECTIONS: [&str; 6] = [
+    "Appearance",
+    "Behavior",
+    "Safety",
+    "Privacy",
+    "Data",
+    "About",
+];
+
+/// A window tall enough to show a section whole, so that a click finds what it wants.
+fn tall() -> Setup {
+    window(1_280.0, 4_000.0)
+}
+
+fn open(rig: &Rig, setup: Setup, section: &str) -> Stage<AppView> {
+    let mut stage = rig.mount(setup);
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", section);
+    stage
+}
+
+fn search(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    fill(rig, stage, "Search settings", text);
+}
+
+fn export(rig: &Rig, stage: &mut Stage<AppView>) -> String {
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(stage, "Button", "Export settings");
+    String::from_utf8(contents.get().expect("a file was written")).unwrap()
+}
+
+fn import(rig: &Rig, stage: &mut Stage<AppView>, contents: &str) {
+    let file = FakeFileSource::new("laptop.json", contents.as_bytes().to_vec());
+    rig.picker.choose_files(vec![file]);
+    rig.click(stage, "Button", "Import settings");
+}
+
+fn no_dialog(stage: &mut Stage<AppView>) -> bool {
+    let tree = stage.tree();
+    tree.all("Dialog").chain(tree.all("AlertDialog")).count() == 0
+}
+
+/// The change of `key` that another caller of the engine makes.
+fn change_elsewhere(rig: &Rig, key: &str, value: serde_json::Value) {
+    let params = SetParams {
+        key: key.to_owned(),
+        value,
+    };
+    let engine = rig.engine.by(Caller::Cli);
+    let running = engine.call_confirming::<Set>(params, vec![key.to_owned()]);
+    rig.spawner.run_until_stalled();
+    drop(running);
+}
+
+#[test]
+fn each_section_in_every_window() {
+    covers!(UI: "UX-046");
+    let rig = Rig::open();
+    let mut stage = rig.mount(first());
+    rig.press(&mut stage, "secondary-,");
+    for (section, name) in [
+        ("Appearance", "settings-appearance"),
+        ("Behavior", "settings-behavior"),
+        ("Safety", "settings-safety"),
+        ("Privacy", "settings-privacy"),
+        ("Data", "settings-data"),
+        ("About", "settings-about"),
+    ] {
+        rig.click(&mut stage, "Button", section);
+        pictures(&rig, &mut stage, name, false);
+    }
+}
+
+#[test]
+fn every_section_speaks_and_is_walked_with_the_keyboard() {
+    covers!(UI: "UX-044", "UX-121");
+    let rig = furnished();
+    for section in SECTIONS {
+        let mut stage = open(&rig, window(WIDTHS[0], 900.0), section);
+        for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+            rig.adapt(&mut stage, setup);
+            is_sound(section, setup, &mut stage);
+        }
+        let mut stage = open(&rig, window(WIDTHS[3], 900.0), section);
+        is_walked(section, WIDTHS[3], &mut stage);
+    }
+}
+
+#[test]
+fn each_setting_shows_its_default_and_goes_back_to_it() {
+    covers!(UI: "UX-164");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Appearance");
+    assert_says(&mut stage, "Default: System");
+    assert!(!enabled(&mut stage, "Reset density"));
+    rig.click(&mut stage, "RadioButton", "Compact");
+    assert_eq!(rig.setting("appearance.density"), "compact");
+    rig.click(&mut stage, "Button", "Reset density");
+    assert_eq!(rig.setting("appearance.density"), "comfortable");
+    assert!(!enabled(&mut stage, "Reset density"));
+
+    // As many defaults as there are settings, in every section.
+    let mut defaults = 0_usize;
+    for section in ["Appearance", "Behavior", "Safety", "Data"] {
+        rig.click(&mut stage, "Button", section);
+        let tree = stage.tree();
+        let shown = tree
+            .nodes
+            .iter()
+            .filter(|node| node.name.starts_with("Default: ") && !node.role.is_empty());
+        defaults = defaults.saturating_add(shown.count());
+    }
+    assert_eq!(
+        defaults,
+        firecraft_ui_core::app::settings::Setting::ALL.len()
+    );
+}
+
+#[test]
+fn a_number_that_does_not_fit_stays_with_its_reason_and_is_not_saved() {
+    covers!(UI: "UX-164", "UX-129", "CON-118");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Behavior");
+    fill(&rig, &mut stage, "Emulator UI port", "99999");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Enter a port from 1 to 65535.");
+    assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_000);
+    fill(&rig, &mut stage, "Emulator UI port", "4001");
+    // It is applied when the field is left too, which only the window in front hears of.
+    stage.change(|_, window, _| window.activate_window());
+    rig.press(&mut stage, "tab");
+    assert!(!says(&mut stage, "Enter a port from 1 to 65535."));
+    assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_001);
+}
+
+#[test]
+fn a_change_the_engine_refuses_goes_back_and_its_row_says_why() {
+    covers!(UI: "UX-164", "ARC-040");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Appearance");
+    rig.saved.kv.cut_after(0);
+    rig.click(&mut stage, "RadioButton", "Compact");
+    assert_says(&mut stage, "This was not saved: ");
+    assert_says(&mut stage, "fake.kv.cut");
+    assert!(
+        !enabled(&mut stage, "Reset density"),
+        "the default is shown again"
+    );
+}
+
+#[test]
+fn the_search_finds_names_defaults_choices_sections_and_shortcuts() {
+    covers!(UI: "UX-164", "UX-142");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Appearance");
+    for (text, found, other) in [
+        ("DENSITY", "Reset density", "Reset theme"),
+        ("24-hour", "Reset clock", "Reset theme"),
+        ("4400", "Reset Emulator Hub port", "Reset theme"),
+        (
+            "safety",
+            "Reset when FireCraft asks before a read",
+            "Reset theme",
+        ),
+    ] {
+        search(&rig, &mut stage, text);
+        assert!(has(&mut stage, "Button", found), "{text}");
+        assert!(!has(&mut stage, "Button", other), "{text}");
+    }
+    search(&rig, &mut stage, "palette");
+    assert_says(&mut stage, "Open the command palette: ");
+    assert!(!says(&mut stage, "Close the tab: "));
+    search(&rig, &mut stage, "nothing like it");
+    assert_says(&mut stage, "No setting was found");
+}
+
+#[test]
+fn settings_shortcuts_and_about_open_from_the_menu_and_with_their_keys() {
+    covers!(UI: "UX-164", "UX-142");
+    let rig = furnished();
+    let mut stage = rig.mount(tall());
+    rig.press(&mut stage, "f1");
+    assert_says(&mut stage, "Close the tab: ");
+    for (offer, heading) in [
+        ("Settings", "Settings"),
+        ("Keyboard shortcuts", "Behavior"),
+        ("About FireCraft", "About"),
+    ] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.click(&mut stage, "Button", "Menu");
+        rig.click(&mut stage, "MenuItem", offer);
+        assert!(has(&mut stage, "Heading", heading), "{offer}");
+    }
+}
+
+#[test]
+fn about_shows_the_build_the_licenses_and_the_trademark_notice() {
+    covers!(UI: "UX-166", "PRD-041");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "About");
+    assert_says(&mut stage, "9.8.7");
+    assert_says(&mut stage, "0123456789ab");
+    assert_says(&mut stage, "trademark");
+    assert_says(&mut stage, "Rust libraries");
+    assert!(!says(&mut stage, "Permission is hereby granted"));
+    rig.click(&mut stage, "Button", "MIT license");
+    assert_says(&mut stage, "Permission is hereby granted");
+}
+
+#[test]
+fn a_verbose_log_is_said_wherever_the_user_is_until_it_is_off() {
+    covers!(UI: "SEC-041");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "About");
+    let indicator = firecraft_ui_core::app::diagnostics::verbose_indicator();
+    assert!(!says(&mut stage, &indicator));
+    rig.click(&mut stage, "Switch", "Keep a verbose log for this session");
+    rig.click(&mut stage, "Button", "Home");
+    assert_says(&mut stage, &indicator);
+}
+
+#[test]
+fn the_diagnostics_are_copied_without_an_identifier() {
+    covers!(UI: "SEC-041");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "About");
+    rig.click(&mut stage, "Button", "Copy diagnostics");
+    let copied = stage.clipboard().expect("something was copied");
+    assert!(copied.contains("9.8.7"), "{copied}");
+    for identifier in [PROJECT, ACCOUNT, "Shop"] {
+        assert!(!copied.contains(identifier), "{identifier}");
+    }
+    assert_says(&mut stage, "Copied.");
+}
+
+#[test]
+fn emulators_are_looked_for_at_start_only_while_the_setting_is_on() {
+    covers!("CON-117");
+    for on in [true, false] {
+        let rig = Rig::open();
+        rig.set("behavior.find_emulators_at_start", on);
+        let _stage = rig.mount(first());
+        let sent = rig.network.sent();
+        assert_eq!(!sent.is_empty(), on);
+        assert!(
+            sent.iter().all(|sent| sent.starts_with("127.0.0.1 ")),
+            "{sent:?}"
+        );
+        assert!(rig.connections().is_empty(), "nothing is added");
+    }
+}
+
+// ----- what must be confirmed ---------------------------------------------------------------
+
+/// A device that asks before 10 documents, in Safety, with 5000 typed and entered.
+fn asked_about_a_limit() -> (Rig, Stage<AppView>) {
+    let rig = Rig::open();
+    rig.set("safety.large_read_items", 10);
+    let mut stage = open(&rig, tall(), "Safety");
+    fill(&rig, &mut stage, LARGE_READ, "5000");
+    rig.press(&mut stage, "enter");
+    (rig, stage)
+}
+
+#[test]
+fn a_change_that_weakens_a_protection_is_asked_about_with_its_values() {
+    covers!(UI: "SEC-131", "PRD-015");
+    let (rig, mut stage) = asked_about_a_limit();
+    assert_says(&mut stage, &format!("{LARGE_READ}: 10 to 5000"));
+    assert_eq!(rig.setting("safety.large_read_items"), 10);
+    // The safe choice has the focus.
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+    pictures(&rig, &mut stage, "settings-weaken", true);
+    rig.adapt(&mut stage, tall());
+    rig.press(&mut stage, "escape");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("safety.large_read_items"), 10);
+    let field = stage.node("TextInput", LARGE_READ);
+    assert_eq!(field.value, "10", "the saved number is shown again");
+
+    fill(&rig, &mut stage, LARGE_READ, "5000");
+    rig.press(&mut stage, "enter");
+    rig.click(&mut stage, "Button", "Change setting");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("safety.large_read_items"), 5_000);
+    // A stricter one asks nothing.
+    fill(&rig, &mut stage, LARGE_READ, "20");
+    rig.press(&mut stage, "enter");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("safety.large_read_items"), 20);
+}
+
+#[test]
+fn an_answer_to_values_that_changed_meanwhile_saves_nothing() {
+    covers!(UI: "SEC-131");
+    let (rig, mut stage) = asked_about_a_limit();
+    change_elsewhere(&rig, "safety.large_read_items", json!(300));
+    // The window has not heard of it when the user answers.
+    stage.click_on("Button", "Change setting");
+    rig.settle(&mut stage);
+    assert_eq!(rig.setting("safety.large_read_items"), 300);
+}
+
+#[test]
+fn a_reset_whose_values_changed_meanwhile_resets_nothing_and_says_so() {
+    covers!(UI: "SEC-131");
+    let rig = Rig::open();
+    rig.set("safety.large_read_items", 10);
+    let mut stage = open(&rig, tall(), "Safety");
+    rig.click(&mut stage, "Button", "Reset section");
+    change_elsewhere(&rig, "safety.large_read_items", json!(20));
+    stage.click_on("Button", "Reset settings");
+    rig.settle(&mut stage);
+    assert_eq!(rig.setting("safety.large_read_items"), 20);
+    assert!(
+        says(&mut stage, "The settings changed while you were asked")
+            || says(&mut stage, &format!("{LARGE_READ}: 20 to 1000")),
+        "it says so, or asks anew with the value as it is"
+    );
+}
+
+#[test]
+fn a_reset_names_what_it_weakens_and_what_it_deletes() {
+    covers!(UI: "LOC-051", "SEC-131", "LOC-044");
+    let rig = Rig::open();
+    let kept = rig.add_key("Shop", Tag::Development, PROJECT);
+    rig.set("safety.large_read_items", 10);
+    rig.set("appearance.density", "compact");
+    change_elsewhere(&rig, "retention.query_history_days", json!(90));
+    let mut stage = open(&rig, tall(), "Appearance");
+    rig.click(&mut stage, "Button", "Reset section");
+    assert!(!says(&mut stage, "less safe"), "nothing here is weakened");
+    rig.confirm(&mut stage);
+    assert_eq!(rig.setting("appearance.density"), "comfortable");
+    assert_eq!(rig.setting("safety.large_read_items"), 10);
+
+    rig.click(&mut stage, "Button", "Reset all settings");
+    assert_says(&mut stage, &format!("{LARGE_READ}: 10 to 1000"));
+    assert_says(&mut stage, "Days the query history is kept: 90 to 30");
+    pictures(&rig, &mut stage, "settings-reset", true);
+    rig.press(&mut stage, "escape");
+    assert_eq!(rig.setting("safety.large_read_items"), 10);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Reset all settings");
+    rig.confirm(&mut stage);
+    assert_eq!(rig.setting("safety.large_read_items"), 1_000);
+    assert_eq!(rig.setting("retention.query_history_days"), 30);
+    assert_eq!(rig.connections().remove(0).id, kept);
+}
+
+// ----- the saved data -----------------------------------------------------------------------
+
+#[test]
+fn a_kind_of_data_is_cleared_only_once_that_is_confirmed() {
+    covers!(UI: "SEC-124");
+    covers!("LOC-042");
+    let rig = furnished();
+    rig.set("appearance.density", "compact");
+    let mut stage = open(&rig, tall(), "Data");
+    pictures(&rig, &mut stage, "settings-data-kept", true);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Clear settings");
+    assert_says(&mut stage, "Every setting goes back to its default.");
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+    pictures(&rig, &mut stage, "data-clear", true);
+    rig.adapt(&mut stage, tall());
+    rig.press(&mut stage, "escape");
+    assert_eq!(rig.setting("appearance.density"), "compact");
+    rig.click(&mut stage, "Button", "Clear settings");
+    rig.confirm(&mut stage);
+    assert_eq!(rig.setting("appearance.density"), "comfortable");
+    assert_eq!(rig.connections().len(), 4, "nothing else went");
+    assert_says(&mut stage, "removed");
+}
+
+#[test]
+fn a_clearing_that_ends_elsewhere_is_said_there() {
+    covers!(UI: "UX-160");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    rig.click(&mut stage, "Button", "Clear settings");
+    let tree = stage.tree();
+    let button = tree
+        .nodes
+        .iter()
+        .rfind(|node| node.role == "Button" && node.name == "Clear settings")
+        .unwrap();
+    // The user goes on before the engine has cleared anything.
+    stage.click(button);
+    stage.click_on("Button", "Home");
+    assert!(!says(&mut stage, "removed"));
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Heading", "Projects"));
+    assert_says(&mut stage, "removed");
+    rig.press(&mut stage, "secondary-,");
+    assert!(!says(&mut stage, "removed"), "it was read");
+}
+
+#[test]
+fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
+    covers!(UI: "SEC-124");
+    covers!("SEC-092");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    rig.click(&mut stage, "Button", "Erase all data");
+    assert_says(&mut stage, "not revoked at Google");
+    pictures(&rig, &mut stage, "data-erase", true);
+    rig.adapt(&mut stage, tall());
+    for wrong in ["Erase", "erase all", "settings"] {
+        fill(&rig, &mut stage, "Type erase to confirm", wrong);
+        rig.confirm(&mut stage);
+        assert!(!no_dialog(&mut stage), "{wrong} was accepted");
+    }
+    assert_eq!(rig.connections().len(), 4);
+    fill(&rig, &mut stage, "Type erase to confirm", "erase");
+    rig.confirm(&mut stage);
+    assert!(no_dialog(&mut stage));
+    assert!(rig.connections().is_empty());
+    assert!(has(&mut stage, "Heading", "Welcome to FireCraft"));
+    // The place to revoke the sign-in stays until it was read.
+    assert_says(&mut stage, "myaccount.google.com");
+    rig.click(&mut stage, "Button", "Dismiss");
+    assert!(!says(&mut stage, "myaccount.google.com"));
+}
+
+#[test]
+fn a_keychain_that_refuses_is_named_and_can_be_tried_again() {
+    covers!(UI: "LOC-016");
+    let saved = Saved::new();
+    {
+        let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+        let mut stage = rig.mount(first());
+        rig.click(&mut stage, "Button", "Skip");
+        rig.set("appearance.density", "compact");
+    }
+    let saved = saved.after_restart();
+    saved.keys.set_unavailable(Some(KeyUnavailable::Locked));
+    let before = saved.kv.entries(RECORDS);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(first());
+    assert_says(
+        &mut stage,
+        "the keychain that holds the key that protects it is locked",
+    );
+    // Erasing is an action of its own, never the answer to this.
+    assert!(!has(&mut stage, "Button", "Erase all data"));
+    pictures(&rig, &mut stage, "store-keychain", true);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Open Settings, Data");
+    assert!(enabled(&mut stage, "Erase all data"));
+    assert_says(
+        &mut stage,
+        "Changes to settings last until FireCraft closes",
+    );
+    assert_eq!(saved.kv.entries(RECORDS), before, "nothing was changed");
+    saved.keys.set_unavailable(None);
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(!has(&mut stage, "Button", "Try again"));
+    assert_eq!(rig.setting("appearance.density"), "compact");
+}
+
+#[test]
+fn a_store_this_version_cannot_read_is_left_as_it_is() {
+    covers!(UI: "LOC-023");
+    let mut saved = Saved::new();
+    saved.keys = FakeKeyProtector::with_device_key(1).deriving();
+    saved
+        .kv
+        .tamper(RECORDS, b"settings/g1/00".to_vec(), vec![1, 2, 3]);
+    let before = saved.kv.entries(RECORDS);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(first());
+    assert_says(&mut stage, "it was left untouched");
+    assert!(!has(&mut stage, "Button", "Try again"));
+    pictures(&rig, &mut stage, "store-refused", true);
+    assert_eq!(saved.kv.entries(RECORDS), before);
+}
+
+#[test]
+fn a_window_beside_another_that_holds_the_data_changes_nothing_saved() {
+    covers!(UI: "ARC-045");
+    use firecraft_ports::InstanceLock as _;
+    let saved = Saved::new();
+    let other = firecraft_ports::fakes::block_on(saved.lock.try_acquire())
+        .unwrap()
+        .unwrap();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(first());
+    assert_says(&mut stage, "Another FireCraft is using your saved data");
+    pictures(&rig, &mut stage, "store-held", true);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Open Settings, Data");
+    assert!(!enabled(&mut stage, "Erase all data"));
+    assert!(!enabled(&mut stage, "Import settings"));
+    drop(other);
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(enabled(&mut stage, "Erase all data"));
+}
+
+// ----- settings files -----------------------------------------------------------------------
+
+#[test]
+fn a_file_is_shown_before_it_changes_anything_and_holds_no_credential() {
+    covers!(UI: "LOC-040");
+    covers!("LOC-045", "SEC-065");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    let file = export(&rig, &mut stage);
+    assert_says(&mut stage, "exported");
+    for secret in ["PRIVATE KEY", "synthetic-pasted-token", "synthetic-client"] {
+        assert!(!file.contains(secret), "{secret}");
+    }
+    let edited = file
+        .replace(
+            "\"appearance.density\": \"comfortable\"",
+            "\"appearance.density\": \"compact\"",
+        )
+        .replacen(
+            "\"settings\": {",
+            "\"workspaces\": [],\n  \"settings\": {\n    \"appearance.sparkle\": 3,",
+            1,
+        );
+    assert_ne!(edited, file);
+    import(&rig, &mut stage, &edited);
+    assert_says(
+        &mut stage,
+        "Import settings and connections from laptop.json?",
+    );
+    assert_says(&mut stage, "Density: Comfortable to Compact");
+    assert_says(&mut stage, "workspaces");
+    assert_says(&mut stage, "is one this version does not know");
+    // Each connection that is there already waits for a choice.
+    assert_says(&mut stage, "Already saved here, as Shop, live.");
+    let confirm = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.nodes
+            .iter()
+            .find(|node| {
+                node.role == "Button"
+                    && node.name.starts_with("Import ")
+                    && node.name.contains("change")
+            })
+            .unwrap()
+            .clone()
+    };
+    assert!(confirm(&mut stage).disabled);
+    pictures(&rig, &mut stage, "data-import", false);
+    rig.adapt(&mut stage, tall());
+    assert_eq!(rig.setting("appearance.density"), "comfortable");
+    // The settings alone.
+    let connections = stage.tree().starting("CheckBox", "Connections: ");
+    stage.click(&connections);
+    rig.settle(&mut stage);
+    let button = confirm(&mut stage);
+    assert_eq!(button.name, "Import 1 change");
+    assert!(!button.disabled);
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(rig.setting("appearance.density"), "compact");
+    assert_eq!(rig.connections().len(), 4);
+    assert_says(&mut stage, "1 setting imported from laptop.json.");
+}
+
+#[test]
+fn a_file_weakens_a_protection_only_with_a_box_of_its_own() {
+    covers!(UI: "SEC-131");
+    covers!("SEC-065");
+    let rig = Rig::open();
+    rig.set("safety.large_read_items", 10);
+    let mut stage = open(&rig, tall(), "Data");
+    let file = export(&rig, &mut stage).replace(
+        "\"safety.large_read_items\": 10",
+        "\"safety.large_read_items\": 5000",
+    );
+    import(&rig, &mut stage, &file);
+    assert_says(&mut stage, &format!("{LARGE_READ}: 10 to 5000"));
+    assert_says(&mut stage, "Less safe");
+    let apply = format!("Apply this change to {LARGE_READ}");
+    rig.click(&mut stage, "CheckBox", &apply);
+    // It is another number by the time the user imports.
+    change_elsewhere(&rig, "safety.large_read_items", json!(300));
+    stage.click_on("Button", "Import 1 change");
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "laptop.json was not imported");
+    assert_eq!(rig.setting("safety.large_read_items"), 300);
+}
+
+#[test]
+fn a_saved_connection_is_replaced_only_once_each_change_is_ticked() {
+    covers!(UI: "LOC-041");
+    covers!("SEC-065");
+    let rig = Rig::open();
+    rig.add_key("Billing", Tag::Production, PROJECT);
+    let mut stage = open(&rig, tall(), "Data");
+    let file = export(&rig, &mut stage).replace(
+        "\"environment\": \"production\"",
+        "\"environment\": \"staging\"",
+    );
+    import(&rig, &mut stage, &file);
+    rig.click(&mut stage, "RadioButton", "Replace");
+    assert!(!enabled(&mut stage, "Import 1 change"));
+    rig.click(
+        &mut stage,
+        "CheckBox",
+        "Change its environment from Production to Staging",
+    );
+    rig.click(&mut stage, "Button", "Import 1 change");
+    assert_eq!(rig.connections().remove(0).environment, Tag::Staging);
+    assert_says(&mut stage, "1 replaced");
+    rig.click(&mut stage, "Button", "Show projects");
+    assert!(has(&mut stage, "Heading", "Projects"));
+}
+
+#[test]
+fn a_file_that_is_no_settings_file_and_a_picker_that_is_closed_change_nothing() {
+    covers!(UI: "LOC-040");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Data");
+    import(
+        &rig,
+        &mut stage,
+        "{\"firecraft\": \"settings\", \"formatVersion\": 7}",
+    );
+    assert!(no_dialog(&mut stage));
+    assert_says(&mut stage, "laptop.json");
+    rig.picker.choose_files(Vec::new());
+    rig.click(&mut stage, "Button", "Import settings");
+    assert!(no_dialog(&mut stage));
+    assert!(
+        !everything(&mut stage).contains("laptop.json"),
+        "it was read"
+    );
+    assert!(enabled(&mut stage, "Import settings"));
+}

@@ -16,7 +16,6 @@ use egui::{
     CollapsingHeader, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, RichText, Sense, Ui,
     UiBuilder, Vec2,
 };
-use firecraft_engine::BuildInfo;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
@@ -46,100 +45,6 @@ const LICENSE_TEXT: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
 const LIBRARY: Ink = Ink::text(Token::Text, &[Token::Surface]);
 /// Its license expression, under the name.
 const LIBRARY_LICENSE: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
-
-/// The generated list of Rust libraries compiled into the shipped apps.
-pub const RUST_LIBRARIES: &str = include_str!("../../assets/rust-libraries.tsv");
-
-const MIT: &str = include_str!("../../../../LICENSE-MIT");
-const APACHE: &str = include_str!("../../../../LICENSE-APACHE");
-const SPACE_GROTESK_LICENSE: &str = include_str!("../../assets/fonts/SpaceGrotesk-OFL.txt");
-const INTER_LICENSE: &str = include_str!("../../assets/fonts/Inter-OFL.txt");
-const DM_MONO_LICENSE: &str = include_str!("../../assets/fonts/DMMono-OFL.txt");
-const LUCIDE_LICENSE: &str = include_str!("../../assets/fonts/Lucide-LICENSE.txt");
-
-/// The name of the file of full license texts that comes with FireCraft: installed with the
-/// desktop app, and among each release's downloads (the third-party license bundle of spec 013,
-/// section 4). It is kept in `assets/license-bundle.txt`, the one
-/// place to change it: a file name is the same in every language, so it is not interface text.
-pub const LICENSE_BUNDLE: &str = include_str!("../../assets/license-bundle.txt").trim_ascii();
-
-/// One Rust library: name, version and license expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Library {
-    pub name: String,
-    pub version: String,
-    pub license: String,
-}
-
-/// The libraries of the generated list, and how many of its lines could not be read.
-#[derive(Clone, Debug, Default)]
-pub struct Libraries {
-    pub entries: Vec<Library>,
-    pub unreadable: usize,
-    /// Each entry as About names it: "name version".
-    names: Vec<String>,
-    /// A digest of every entry's name and license as shown, so that the list's measure is taken
-    /// again when the list changes, even to one of the same length.
-    fingerprint: u64,
-}
-
-impl Libraries {
-    /// The list embedded in this build.
-    #[must_use]
-    pub fn embedded() -> Self {
-        Self::parse(RUST_LIBRARIES)
-    }
-
-    /// Reads `text`: one library a line, its name, version and license separated by tabs, and
-    /// any further columns, which are left aside. Empty lines and lines that begin with `#` are
-    /// skipped; any other line without three non-empty fields first is counted as unreadable and
-    /// left out.
-    #[must_use]
-    pub fn parse(text: &str) -> Self {
-        let mut entries = Vec::new();
-        let mut unreadable = 0_usize;
-        for line in text.lines() {
-            let line = line.trim_end_matches('\r');
-            if line.trim().is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut fields = line.split('\t').map(str::trim);
-            match (fields.next(), fields.next(), fields.next()) {
-                (Some(name), Some(version), Some(license))
-                    if !name.is_empty() && !version.is_empty() && !license.is_empty() =>
-                {
-                    entries.push(Library {
-                        name: name.to_owned(),
-                        version: version.to_owned(),
-                        license: license.to_owned(),
-                    });
-                }
-                _ => unreadable = unreadable.saturating_add(1),
-            }
-        }
-        let names = entries
-            .iter()
-            .map(|library| {
-                tr!(
-                    "{name} {version}",
-                    name = library.name.as_str(),
-                    version = library.version.as_str()
-                )
-            })
-            .collect::<Vec<String>>();
-        let mut hasher = std::hash::DefaultHasher::new();
-        for (name, library) in names.iter().zip(&entries) {
-            name.hash(&mut hasher);
-            library.license.hash(&mut hasher);
-        }
-        Self {
-            entries,
-            unreadable,
-            names,
-            fingerprint: hasher.finish(),
-        }
-    }
-}
 
 /// Draws About inside its Settings section.
 pub fn show(ui: &mut Ui, screens: &mut Screens) {
@@ -181,19 +86,14 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
         &tr!("Reading the version and build"),
         &screens.info,
         |ui, info| {
-            let platform = match screens.platform {
-                PlatformKind::Desktop => tr!("Desktop"),
-                PlatformKind::Web => tr!("Web"),
-            };
-            let mut rows = vec![
-                (tr!("Version"), info.version.to_owned(), Face::Data),
-                (tr!("Build"), build_name(info.commit), Face::Data),
-            ];
-            if info.build_date != BuildInfo::UNKNOWN {
-                rows.push((tr!("Build date"), info.build_date.to_owned(), Face::Data));
-            }
-            // The platform is a word, not data.
-            rows.push((tr!("Platform"), platform, Face::Words));
+            // The platform, the last, is a word, not data.
+            let facts = build_facts(info, screens.platform);
+            let last = facts.len().saturating_sub(1);
+            let rows = facts.into_iter().enumerate().map(|(at, (key, value))| {
+                let face = if at == last { Face::Words } else { Face::Data };
+                (key, value, face)
+            });
+            let rows: Vec<_> = rows.collect();
             key_value_rows(
                 ui,
                 rows.iter()
@@ -203,13 +103,7 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
     );
 
     heading(ui, tr!("License"));
-    body(
-        ui,
-        tr!(
-            "FireCraft is free software under the MIT license or the Apache License, Version \
-             2.0, at your option."
-        ),
-    );
+    body(ui, own_license());
     license(ui, tr!("MIT license"), ident!("license-mit"), MIT);
     license(
         ui,
@@ -219,80 +113,28 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
     );
 
     heading(ui, tr!("Fonts and icons"));
-    for (name, title, salt, text) in [
-        (
-            tr!("Space Grotesk 2.000, under the SIL Open Font License 1.1"),
-            tr!("Space Grotesk license"),
-            ident!("license-space-grotesk"),
-            SPACE_GROTESK_LICENSE,
-        ),
-        (
-            tr!("Inter 4.001, under the SIL Open Font License 1.1"),
-            tr!("Inter license"),
-            ident!("license-inter"),
-            INTER_LICENSE,
-        ),
-        (
-            tr!("DM Mono 1.000, under the SIL Open Font License 1.1"),
-            tr!("DM Mono license"),
-            ident!("license-dm-mono"),
-            DM_MONO_LICENSE,
-        ),
-        (
-            tr!("Lucide icons 1.94.0, under the ISC license"),
-            tr!("Lucide license"),
-            ident!("license-lucide"),
-            LUCIDE_LICENSE,
-        ),
-    ] {
-        body(ui, name);
-        license(ui, title, salt, text);
+    let salts = [
+        ident!("license-space-grotesk"),
+        ident!("license-inter"),
+        ident!("license-dm-mono"),
+        ident!("license-lucide"),
+    ];
+    for (one, salt) in bundled().into_iter().zip(salts) {
+        body(ui, one.name);
+        license(ui, one.title, salt, one.license);
     }
 
     heading(ui, tr!("Rust libraries"));
     let libraries = &screens.libraries;
-    // The list covers every app FireCraft ships, on every platform: one app holds part of it.
-    body(
-        ui,
-        tr!(
-            one: "{count} Rust library is compiled into FireCraft's apps across all platforms, under the license shown with it.",
-            other: "{count} Rust libraries are compiled into FireCraft's apps across all platforms, each under the license shown with it.",
-            count = libraries.entries.len(),
-        ),
-    );
-    if libraries.unreadable > 0 {
-        let _ = view::partial(
-            ui,
-            &tr!(
-                one: "{count} line of the list could not be read and is not shown.",
-                other: "{count} lines of the list could not be read and are not shown.",
-                count = libraries.unreadable,
-            ),
-            None,
-        );
+    body(ui, library_count(libraries));
+    if let Some(unread) = libraries_unread(libraries) {
+        let _ = view::partial(ui, &unread, None);
     }
     CollapsingHeader::new(tr!("Show the libraries"))
         .id_salt(ident!("rust-libraries"))
         .icon(feedback::disclosure_icon)
         .show(ui, |ui| library_list(ui, libraries));
-    // Each app comes with its own file, which holds the licenses of what that app contains. The
-    // desktop app is installed with it. The web app is a page: its file is among each release's
-    // downloads and in its archive, and is not served by the site.
-    body(
-        ui,
-        match screens.platform {
-            PlatformKind::Desktop => tr!(
-                "The full texts of the licenses of everything this app contains are in the file \
-                 {file}, installed with the app.",
-                file = LICENSE_BUNDLE
-            ),
-            PlatformKind::Web => tr!(
-                "The full texts of the licenses of everything this app contains are in the file \
-                 {file}, which comes with it among the downloads of each FireCraft release.",
-                file = LICENSE_BUNDLE
-            ),
-        },
-    );
+    body(ui, full_texts(screens.platform));
 
     heading(ui, tr!("Trademarks"));
     body(ui, trademark_notice());
@@ -335,12 +177,7 @@ fn served_from(ui: &mut Ui, screens: &Screens) {
     );
     ui.label(
         Type::Small
-            .wrapped(tr!(
-                "An altered copy of FireCraft could show other values here: the page, and what \
-                 it says about itself, come from the same server. To check what you run, compare \
-                 the hashes each release publishes for its web files, or host a copy from a \
-                 release archive you checked first."
-            ))
+            .wrapped(origin_note())
             .color(LICENSE_TEXT.color(&palette)),
     );
 }
@@ -361,23 +198,9 @@ fn diagnostics(ui: &mut Ui, screens: &mut Screens) {
     if switched.changed() {
         screens.asked.push((toggle, Via::default()));
     }
-    note(
-        ui,
-        tr!(
-            "Keeps more detail in the log until FireCraft closes; it is off again at the next \
-             start. The log never holds a project ID, a path, an email address or a user ID, at \
-             any level."
-        ),
-    );
+    note(ui, verbose_note());
     ui.add_space(space::S);
-    note(
-        ui,
-        tr!(
-            "The diagnostics give the version, build, platform, renderer, what this platform can \
-             do and the errors shown since FireCraft started, by category. They hold no project \
-             ID, path, document data or credential."
-        ),
-    );
+    note(ui, diagnostics_note());
     let show = Action::ShowDiagnostics;
     let button = Button::new(show.title()).icon(Icon::Copy).show(ui);
     if button.clicked() {

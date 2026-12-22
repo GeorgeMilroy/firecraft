@@ -9,6 +9,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::tested_at;
+use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::{Destination, Region, overlays};
 use firecraft_ui_core::app::stored;
 use firecraft_ui_core::app::workspace::model::{Tab, TabId};
@@ -50,6 +51,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = theme.colors;
+        if let Some(lock) = &self.lock {
+            // A locked tab shows nothing else (SEC-129), but for the question before erasing.
+            return div()
+                .id("app")
+                .size_full()
+                .bg(c.canvas)
+                .text_color(c.text)
+                .child(self.unlock_screen(lock, theme, cx))
+                .children(self.dialog_layer(theme, window, cx));
+        }
         let compact = self.class == LayoutClass::Compact;
         let side = self.front.sides.get(self.class).navigator;
         let view = window.viewport_size();
@@ -126,6 +137,7 @@ impl AppView {
             )
             .children(self.switcher_panel(theme, window, cx))
             .children(self.picker_panel(theme, window, cx))
+            .children(self.palette_panel(theme, window, cx))
             .children(self.dialog_layer(theme, window, cx))
     }
 
@@ -201,6 +213,12 @@ impl AppView {
                 .into_any_element()
         };
         let mut right = Vec::new();
+        // While more is kept in the log, that is always in view (SEC-041).
+        if self.front.is_verbose() {
+            right.push(quiet(
+                &firecraft_ui_core::app::diagnostics::verbose_indicator(),
+            ));
+        }
         if let Some(view) = shown {
             right.extend(self.meter(view, cx).map(IntoElement::into_any_element));
         }
@@ -302,8 +320,16 @@ impl AppView {
                 let content = self.overview(&id, theme, window, cx);
                 (SharedString::from(id), content)
             }
-            Destination::Start | Destination::Settings => {
-                (SharedString::default(), self.home(theme, window, cx))
+            Destination::Start if self.front.is_first_start() => {
+                (SharedString::from("first"), self.first_start(theme, cx))
+            }
+            Destination::Start => (SharedString::default(), self.home(theme, window, cx)),
+            Destination::Settings => {
+                // Each section begins at its top.
+                let place = (self.settings.as_ref())
+                    .map(|page| page.section.title())
+                    .unwrap_or_default();
+                (SharedString::from(place), self.settings(theme, window, cx))
             }
         };
         let compact = self.class == LayoutClass::Compact;
@@ -313,9 +339,9 @@ impl AppView {
             theme.space.xl
         };
         // Home is a list, which uses the width there is. Text and forms are read in a column.
-        let widest =
-            (self.front.destination == Destination::Overview).then(|| px(theme.widths.list));
+        let widest = (self.front.destination != Destination::Start).then(|| px(theme.widths.list));
         let notice = self.store_notice(theme, cx);
+        let revoke = self.revoke_notice(theme, cx);
         self.workspace_region(theme, cx).child(
             ScrollArea::new(
                 id_of("workspace-scroll", &key),
@@ -330,6 +356,7 @@ impl AppView {
                         .px(side)
                         .py(side)
                         .children(notice)
+                        .children(revoke)
                         .child(content),
                 ),
             )
@@ -347,11 +374,19 @@ impl AppView {
                     .on_click(self.on(Action::TryStoreAgain, cx))
                     .into_any_element()
             });
+            let here = (self.settings.as_ref()).is_some_and(|page| page.section == Section::Data);
+            let data = (!here).then(|| {
+                Button::new("open-data", tr!("Open Settings, Data"))
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::OpenSettings(Some(Section::Data)), cx))
+                    .into_any_element()
+            });
             banner(
                 "stored",
                 notice.status,
                 &notice.message,
-                retry.into_iter().collect(),
+                retry.into_iter().chain(data).collect(),
                 theme,
             )
         })
@@ -368,6 +403,7 @@ impl AppView {
             .flex_col()
             // Panes will divide what lies below the strip.
             .children(self.tab_strip(theme, cx))
+            .children(self.app_outcomes(theme, cx))
     }
 
     fn tab_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -479,7 +515,7 @@ impl AppView {
         )
     }
 
-    fn tab_offers(&self, tab: TabId) -> Vec<Offer> {
+    pub(super) fn tab_offers(&self, tab: TabId) -> Vec<Offer> {
         let workspace = &self.front.workspace;
         let web = self.front.platform == firecraft_ports::PlatformKind::Web;
         let pinned = workspace.tab(tab).is_some_and(|tab| tab.pinned());

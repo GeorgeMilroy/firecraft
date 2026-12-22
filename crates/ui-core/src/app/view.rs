@@ -1,8 +1,30 @@
 //! What a view knows about content it asked the engine for (UX-160), and the one place that
 //! turns an engine error into what the interface shows (ARC-050).
 
+use std::cell::RefCell;
+
 use firecraft_i18n::tr;
-use firecraft_model::{Category, Error};
+use firecraft_model::{Category, Error, ErrorCode};
+
+thread_local! {
+    /// The errors told in this session, for the diagnostics (ARC-082). The interface is one
+    /// thread, and nothing of an error but its category and its code is kept.
+    static TOLD: RefCell<Vec<(Category, ErrorCode)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note(source: (Category, ErrorCode)) {
+    TOLD.with_borrow_mut(|told| {
+        told.retain(|other| *other != source);
+        told.insert(0, source);
+        told.truncate(crate::tokens::palette::RECENT_ERRORS);
+    });
+}
+
+/// The errors told in this session, by category and code, the latest first (ARC-082).
+#[must_use]
+pub fn recent_errors() -> Vec<(Category, ErrorCode)> {
+    TOLD.with_borrow(Clone::clone)
+}
 
 /// What an error panel says (ARC-050): the kind of error, what happened, what to do next, and
 /// the technical detail, folded away.
@@ -55,6 +77,7 @@ impl<T> Load<T> {
 /// text and numbers only.
 #[must_use]
 pub fn report(error: &Error, what: &str) -> ErrorReport {
+    note((error.category(), error.code()));
     ErrorReport {
         category: category_name(error.category()),
         message: what.to_owned(),

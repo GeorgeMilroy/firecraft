@@ -1,157 +1,126 @@
-//! The user's settings as the engine keeps them, for the interface to show and change.
-//!
-//! Moved from `firecraft-ui`'s `app/kept.rs`, without the question a change that weakens a
-//! protection asks (SEC-131): the settings that ask it are changed on the Settings screen alone.
-//! A refused change is put back to what is kept.
+//! Resetting the settings (LOC-051): the question, what the engine answered, and what is said
+//! of it. The settings themselves are kept by [`EngineStore`](crate::app::kept::EngineStore).
 
-use std::sync::Arc;
+use firecraft_engine::commands::settings::{Reset, ResetParams, SettingsOutput};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker};
+use firecraft_i18n::tr;
 
-use firecraft_engine::commands::settings::{
-    Get, GetParams, Set, SetParams, SettingValue, SettingsOutput,
-};
-use firecraft_engine::settings::{Settings, TABLE};
-use firecraft_engine::{Changes, Invocation, Invoker, StoreState};
-use firecraft_ports::LocalTimeFormat;
+use super::home::Outcome;
+use crate::app::confirming::Statement;
+use crate::app::following::all_ended;
+use crate::app::kept::EngineStore;
+use crate::app::settings::Section;
+use crate::app::view;
 
-use crate::app::following::ended;
-use crate::app::preferences::Preferences;
+/// What a reset covers: one section, or every setting.
+pub type Scope = Option<Section>;
 
 /// See the module documentation.
-pub struct Kept {
-    /// What is shown: the settings kept, with the changes on their way.
-    shown: Preferences,
-    /// The settings as last read, or `None` until then.
-    kept: Option<Settings>,
-    reading: Option<Invocation<SettingsOutput>>,
-    stale: bool,
-    writing: Vec<(&'static str, Invocation<SettingValue>)>,
+#[derive(Default)]
+pub struct Resetting {
+    /// The reset the user is asked about.
+    pub asked: Option<Scope>,
+    running: Vec<(Scope, Invocation<SettingsOutput>)>,
+    pub outcomes: Vec<Outcome>,
 }
 
-impl Kept {
-    /// Reads the settings, which the engine answers once its store is open.
-    #[must_use]
-    pub fn new(engine: &Invoker) -> Self {
-        let mut kept = Self {
-            shown: Preferences::default(),
-            kept: None,
-            reading: None,
-            stale: false,
-            writing: Vec::new(),
-        };
-        if readable(&engine.engine().store_state()) {
-            kept.read(engine);
-        }
-        kept
-    }
+fn done() -> Outcome {
+    Outcome::Done(tr!("The settings are back to their defaults."))
+}
 
-    #[must_use]
-    pub const fn shown(&self) -> &Preferences {
-        &self.shown
-    }
-
-    fn read(&mut self, engine: &Invoker) {
-        self.stale = false;
-        self.reading = Some(engine.call::<Get>(GetParams::default()));
-    }
-
-    /// Takes in what has ended, and reads again after a change made elsewhere.
-    pub fn follow(
-        &mut self,
-        engine: &Invoker,
-        state: &StoreState,
-        changes: &Changes,
-        previous: &StoreState,
-    ) {
-        if !readable(state) {
-            self.kept = None;
-        }
-        if (state.is_open() && !previous.is_open()) || changes.settings || changes.erased {
-            self.stale = true;
-        }
-        let mut refused = false;
-        let kept = &mut self.kept;
-        self.writing
-            .retain_mut(|(key, writing)| match ended(writing) {
-                None => true,
-                Some(Ok(value)) => {
-                    if let Some(kept) = kept {
-                        let _ = kept.set(key, &value.value);
-                    }
-                    false
+impl Resetting {
+    pub fn follow(&mut self) {
+        for (scope, result) in all_ended(&mut self.running) {
+            match result {
+                // One section may be kept as two, each with a reset of its own.
+                Ok(_) if self.running.iter().any(|(other, _)| *other == scope) => {}
+                Ok(_) => self.outcomes.push(done()),
+                // The settings changed between the question and the answer: nothing is confirmed
+                // for the user.
+                Err(error) if error.code() == CONFIRMATION_REQUIRED => {
+                    self.outcomes.push(Outcome::Failed(view::said(tr!(
+                        "The settings changed while you were asked, so they were not reset. \
+                         Reset them again to see what it changes now."
+                    ))));
                 }
-                Some(Err(_)) => {
-                    refused = true;
-                    false
-                }
-            });
-        if refused && let Some(kept) = &self.kept {
-            self.shown = Preferences::from_settings(kept);
-        }
-        if self.stale && self.reading.is_none() && self.writing.is_empty() && readable(state) {
-            self.read(engine);
-        }
-        if let Some(reading) = &mut self.reading
-            && let Some(result) = ended(reading)
-        {
-            self.reading = None;
-            if !self.writing.is_empty() {
-                self.stale = true;
-            } else if let Ok(output) = result {
-                let values = output
-                    .settings
-                    .iter()
-                    .map(|setting| (setting.key.to_owned(), setting.value.clone()))
-                    .collect();
-                let read = Settings::from_values(&values);
-                self.shown = Preferences::from_settings(&read);
-                self.kept = Some(read);
+                Err(error) => self.outcomes.push(Outcome::Failed(view::report(
+                    &error,
+                    &tr!("The settings were not reset."),
+                ))),
             }
         }
     }
 
-    /// Shows `preferences` and saves what they change, where settings are kept.
-    pub fn set(&mut self, engine: &Invoker, preferences: Preferences) {
-        self.shown = preferences;
-        let Some(kept) = &self.kept else {
+    /// The changes the reset asked about makes that need a confirmation (SEC-131).
+    #[must_use]
+    pub fn statement(&self, settings: &EngineStore) -> Statement {
+        self.asked.map_or_else(Statement::default, |scope| {
+            settings.reset_statement(scope.map(Section::kept_as))
+        })
+    }
+
+    /// The user confirmed: sends the reset, for the changes shown and no others.
+    pub(super) fn send(&mut self, engine: &Invoker, settings: &EngineStore) {
+        let Some(scope) = self.asked.take() else {
             return;
         };
-        if !matches!(engine.engine().store_state(), StoreState::Ready { .. }) {
-            return;
-        }
-        let wanted = preferences.to_settings(kept);
-        for row in TABLE {
-            if let (Ok(before), Ok(after)) = (kept.get(row.key), wanted.get(row.key))
-                && before != after
-            {
-                let params = SetParams {
-                    key: row.key.to_owned(),
-                    value: after,
-                };
-                self.writing.push((row.key, engine.call::<Set>(params)));
+        self.outcomes.clear();
+        let mut reset = |section, given| {
+            let running = engine.call_confirming::<Reset>(ResetParams { section }, given);
+            self.running.push((scope, running));
+        };
+        match scope {
+            None => reset(None, settings.reset_statement(None).into_given()),
+            Some(section) => {
+                for section in section.kept_as() {
+                    let statement = settings.reset_statement(Some(&[*section]));
+                    reset(Some(*section), statement.into_given());
+                }
             }
         }
     }
 
-    /// Gives the engine the time format of `port` again after the time zone changed.
-    pub fn follow_time_zone(
-        &self,
-        engine: &Invoker,
-        before: &Preferences,
-        port: Arc<dyn LocalTimeFormat>,
-    ) {
-        if before.time_zone != self.shown.time_zone {
-            engine.engine().set_time_format(port);
-        }
+    /// The settings of the session were reset without the engine.
+    pub(super) fn was_done(&mut self) {
+        self.asked = None;
+        self.outcomes = vec![done()];
     }
 }
 
-/// Whether the engine answers `settings.get` in this state, now or once the store has opened.
-const fn readable(state: &StoreState) -> bool {
-    matches!(
-        state,
-        StoreState::Closed
-            | StoreState::Opening
-            | StoreState::Ready { .. }
-            | StoreState::ReadOnly { .. }
-    )
+/// The title of the question, and what the reset does and leaves.
+#[must_use]
+pub fn reset_words(scope: Scope, deletes: bool) -> (String, String) {
+    match scope {
+        // Lowering a limit deletes saved data, so the sentence does not say that all of it stays.
+        None if deletes => (
+            tr!("Reset all settings?"),
+            tr!(
+                "Every setting goes back to its default. Your connections and credentials stay as \
+                 they are."
+            ),
+        ),
+        None => (
+            tr!("Reset all settings?"),
+            tr!(
+                "Every setting goes back to its default. Your connections, credentials and \
+                 other saved data stay as they are."
+            ),
+        ),
+        Some(section) if deletes => (
+            tr!("Reset the {section} settings?", section = section.title()),
+            tr!(
+                "Every {section} setting goes back to its default. Your other settings, \
+                 connections and credentials stay as they are.",
+                section = section.title()
+            ),
+        ),
+        Some(section) => (
+            tr!("Reset the {section} settings?", section = section.title()),
+            tr!(
+                "Every {section} setting goes back to its default. Your other settings, \
+                 connections, credentials and other saved data stay as they are.",
+                section = section.title()
+            ),
+        ),
+    }
 }

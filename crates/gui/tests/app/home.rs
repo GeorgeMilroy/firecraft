@@ -62,7 +62,8 @@ fn saved_data_that_opens_slowly_is_said_to_open() {
     assert!(stage.node("Button", "Add project").disabled);
     saved.gate.release();
     rig.settle(&mut stage);
-    assert!(stage.tree().find("Heading", "No projects yet").is_some());
+    // Nothing is saved, so this is where a first start begins.
+    assert!(says(&mut stage, "Welcome to FireCraft"));
 }
 
 #[test]
@@ -79,7 +80,7 @@ fn saved_data_that_does_not_open_can_be_tried_again() {
     assert!(says(&mut stage, "Your projects cannot be listed"));
     rig.click(&mut stage, "Button", "Try again");
     assert!(!says(&mut stage, "store.unreadable"));
-    assert!(says(&mut stage, "No projects yet"));
+    assert!(says(&mut stage, "Welcome to FireCraft"));
 }
 
 #[test]

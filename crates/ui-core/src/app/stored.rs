@@ -9,7 +9,7 @@
 use firecraft_engine::{STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_ports::PlatformKind;
+use firecraft_ports::{PlatformKind, vault};
 
 use super::view;
 use crate::status::Status;
@@ -63,6 +63,16 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
                 reason = read_only(reason)
             ),
             retry: false,
+        },
+        // The unlock screen takes the place of everything (SEC-129).
+        StoreState::Failed { error } if error.code() == vault::LOCKED => return None,
+        StoreState::Failed { error } if error.code() == vault::KEYS_CHANGED => Notice {
+            status: Status::Warning,
+            message: tr!(
+                "Another tab changed the passphrase of your saved data, so this tab let go of \
+                 it. Try again to open it with what holds now."
+            ),
+            retry: true,
         },
         StoreState::Failed { error } => Notice {
             status: Status::Danger,

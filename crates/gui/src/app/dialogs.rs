@@ -3,8 +3,10 @@
 //! The state says which dialog is open and what is under way in it; the view keeps what is typed
 //! until it is sent.
 
+use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::data::clear_title;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::accounts::TAGS;
 use firecraft_ui_core::app::front::editing::{
@@ -13,11 +15,14 @@ use firecraft_ui_core::app::front::editing::{
 };
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
 use firecraft_ui_core::app::front::overview::SwitchStep;
+use firecraft_ui_core::app::front::settings::{Scope, reset_words};
+use firecraft_ui_core::app::front::vault::Deed;
 use firecraft_ui_core::app::google::address;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::Load;
-use firecraft_ui_core::app::{connections, importing::environment_of};
+use firecraft_ui_core::app::{connections, importing, importing::environment_of};
 use firecraft_ui_core::status::Status;
+use firecraft_ui_core::wire;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, div};
 
@@ -27,6 +32,7 @@ use super::home::guarded;
 use super::parts::{
     banner, environment_tag, facts, failure, id_of, labelled, loading, rows_of, say, titled,
 };
+use super::settings::dialogs::Passphrase;
 use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
 use crate::components::choice::{Choice, Item};
@@ -80,6 +86,15 @@ pub(super) enum Kind {
     Group(String),
     /// A read above the limit the user set waits for an answer (PRD-015).
     LargeRead(Asker),
+    /// Changes of the app's settings that must be confirmed, as they are said (SEC-131). Others
+    /// are another dialog, so that an answer is always to what was read.
+    Change(Vec<String>),
+    /// Resetting settings, with those of its changes that must be confirmed.
+    Reset(Scope, Vec<String>),
+    Clear(DataFamily),
+    Erase,
+    Import,
+    Passphrase(Deed),
 }
 
 /// What is typed and chosen in the open dialog.
@@ -98,6 +113,9 @@ pub(super) enum Fields {
         error: Option<String>,
     },
     Settings(Box<Settings>),
+    /// The word that confirms erasing everything.
+    Word(Entity<TextField>),
+    Passphrase(Passphrase),
 }
 
 pub(super) struct Settings {
@@ -164,6 +182,28 @@ impl AppView {
         }
         self.large_read()
             .map(|question| Kind::LargeRead(question.asker))
+            .or_else(|| self.wanted_of_settings())
+    }
+
+    fn wanted_of_settings(&self) -> Option<Kind> {
+        let front = &self.front;
+        if let Some(statement) = front.settings.asked() {
+            return Some(Kind::Change(statement.lines()));
+        }
+        if let Some(scope) = front.resetting.asked {
+            let statement = front.resetting.statement(&front.settings);
+            return Some(Kind::Reset(scope, statement.lines()));
+        }
+        if let Some((family, _)) = &front.data.clear {
+            return Some(Kind::Clear(*family));
+        }
+        if front.data.erase.is_some() {
+            return Some(Kind::Erase);
+        }
+        if front.data.review.is_some() {
+            return Some(Kind::Import);
+        }
+        front.vault.asked.map(Kind::Passphrase)
     }
 
     fn large_read(&self) -> Option<Question> {
@@ -186,6 +226,7 @@ impl AppView {
             }
         }
         self.sync_settings(cx);
+        self.sync_passphrase(cx);
         self.sync_adding(window, cx);
     }
 
@@ -241,6 +282,25 @@ impl AppView {
                 }
                 None => Fields::None,
             },
+            (Kind::Erase, _) => {
+                let label = tr!("Type {word} to confirm", word = wire!("erase"));
+                let typed = cx.new(|cx| TextField::new(label, window, cx));
+                events.push(cx.observe(&typed, |_, _, cx| cx.notify()));
+                events.push(self.submits(&typed, window, cx));
+                Fields::Word(typed)
+            }
+            (Kind::Passphrase(deed), _) => {
+                let fields = Passphrase::new(*deed, self.front.vault.failures, window, cx);
+                for field in fields.all() {
+                    events.push(cx.observe(field, |_, _, cx| cx.notify()));
+                    events.push(self.submits(field, window, cx));
+                }
+                first = fields
+                    .all()
+                    .next()
+                    .map(|field| gpui::Focusable::focus_handle(field.read(cx), cx));
+                Fields::Passphrase(fields)
+            }
             _ => Fields::None,
         };
         let adds = kind == Kind::Add;
@@ -407,6 +467,34 @@ impl AppView {
                     .unwrap_or_default(),
                 Tone::Warning,
             ),
+            Kind::Change(changes) => (
+                tr!(
+                    one: "Change this setting?",
+                    other: "Change these {count} settings?",
+                    count = changes.len(),
+                ),
+                String::new(),
+                Tone::Warning,
+            ),
+            Kind::Reset(scope, changes) => {
+                let tone = if changes.is_empty() {
+                    Tone::Neutral
+                } else {
+                    Tone::Warning
+                };
+                (reset_words(*scope, false).0, String::new(), tone)
+            }
+            Kind::Clear(family) => (clear_title(*family), String::new(), Tone::Danger),
+            Kind::Erase => (tr!("Erase all data?"), String::new(), Tone::Danger),
+            Kind::Import => plain(
+                front
+                    .data
+                    .review
+                    .as_ref()
+                    .map(|review| importing::title(&review.output, review.name()))
+                    .unwrap_or_default(),
+            ),
+            Kind::Passphrase(deed) => Self::passphrase_words(*deed),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -443,6 +531,12 @@ impl AppView {
             Kind::Settings(_) => front.editing.settings.close(),
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
+            Kind::Change(_) => front.settings.cancel_asked(),
+            Kind::Reset(..) => front.resetting.asked = None,
+            Kind::Clear(_) => front.data.clear = None,
+            Kind::Erase => front.data.erase = None,
+            Kind::Import => front.data.review = None,
+            Kind::Passphrase(_) => front.vault.cancel(),
             Kind::LargeRead(asker) => {
                 let answer = Reading::Answer(asker.clone(), false);
                 self.front.perform(Action::Firestore(answer), self.class);
@@ -479,6 +573,24 @@ impl AppView {
                 front.editing.settings.save(&engine, &form);
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
+            (Kind::Change(shown), _) => {
+                if let Some(statement) = front.settings.asked()
+                    && statement.lines() == *shown
+                {
+                    front.settings.asked_with(&statement, false);
+                    front.settings.asked_with(&statement, true);
+                }
+            }
+            (Kind::Reset(..), _) => front.confirm_reset(),
+            (Kind::Clear(_), _) => front.data.confirm_clear(&engine),
+            (Kind::Erase, Fields::Word(typed)) => {
+                let typed = typed.read(cx).value().to_owned();
+                front.data.confirm_erase(&engine, &typed);
+            }
+            (Kind::Import, _) => front.data.confirm_import(&engine),
+            (Kind::Passphrase(deed), Fields::Passphrase(fields)) => {
+                fields.send(*deed, &mut front.vault, &engine, window, cx);
+            }
             (Kind::LargeRead(asker), _) => {
                 let answer = Reading::Answer(asker.clone(), true);
                 front.perform(Action::Firestore(answer), self.class);
@@ -538,17 +650,27 @@ impl AppView {
             );
         }
         let (content, confirm) = self.dialog_body(shown, theme, cx);
+        let kind = shown.kind.clone();
         let actions = vec![
             Button::new("cancel", tr!("Cancel"))
                 .focus(shown.cancel.clone())
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)))
                 .into_any_element(),
             confirm
-                .on_click(cx.listener(|this, _, window, cx| this.confirm_dialog(window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // A press on what was drawn before another question took its place answers
+                    // nothing.
+                    if this.dialog.as_ref().is_some_and(|shown| shown.kind == kind) {
+                        this.confirm_dialog(window, cx);
+                    }
+                }))
                 .into_any_element(),
         ];
         let layer = dialog::layer(&shown.dialog, Some(content.into_any_element()), actions);
-        let form = matches!(shown.kind, Kind::Settings(_) | Kind::AddFrom(..));
+        let form = matches!(
+            shown.kind,
+            Kind::Settings(_) | Kind::AddFrom(..) | Kind::Import
+        );
         Some(
             if form {
                 layer.width(theme.widths.form)
@@ -749,6 +871,31 @@ impl AppView {
                 )
             }
             Kind::Group(_) => self.group_body(shown, body(), cx),
+            Kind::Change(_) => self.change_body(body(), theme),
+            Kind::Reset(scope, _) => self.reset_body(*scope, body(), theme),
+            Kind::Clear(family) => self.clear_body(*family, body(), theme, cx),
+            Kind::Erase => match &shown.fields {
+                Fields::Word(typed) => self.erase_body(typed, body(), theme, cx),
+                _ => (body(), danger(String::new())),
+            },
+            Kind::Import => self.import_body(body(), theme, cx),
+            Kind::Passphrase(deed) => match &shown.fields {
+                Fields::Passphrase(fields) => {
+                    self.passphrase_body(*deed, fields, body(), theme, cx)
+                }
+                _ => (body(), main(String::new())),
+            },
+        }
+    }
+
+    /// Forgets what was typed once an attempt failed, and lets nothing be typed during one.
+    fn sync_passphrase(&mut self, cx: &mut Context<Self>) {
+        let failures = self.front.vault.failures;
+        let working = self.front.vault.is_working();
+        if let Some(Fields::Passphrase(fields)) =
+            self.dialog.as_mut().map(|shown| &mut shown.fields)
+        {
+            fields.sync(failures, working, cx);
         }
     }
 

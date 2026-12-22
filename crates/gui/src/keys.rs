@@ -97,6 +97,7 @@ fn named(key: Key) -> (&'static str, String) {
         Key::Num7 => same("7"),
         Key::Num8 => same("8"),
         Key::Num9 => same("9"),
+        Key::F1 => same("f1"),
     }
 }
 

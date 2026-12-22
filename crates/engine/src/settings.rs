@@ -47,16 +47,19 @@ pub enum Section {
     Behavior,
     /// How the interface arranges what it lists.
     Interface,
+    /// What FireCraft asks about before it goes on (PRD-015).
+    Safety,
     /// How long saved data is kept, and how large it may grow (LOC-044).
     Data,
 }
 
 impl Section {
     /// Every section that holds a setting.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Appearance,
         Self::Behavior,
         Self::Interface,
+        Self::Safety,
         Self::Data,
     ];
 }
@@ -267,13 +270,8 @@ pub const TABLE: &[Setting] = &[
     data::ROWS[7],
     data::ROWS[8],
     data::ROWS[9],
-    // A threshold of PRD-015: raising it makes FireCraft ask less often (SEC-065). Shown in
-    // Behavior, whatever its key's first part, until a section of its own exists.
-    weakening(
-        "safety.large_read_items",
-        Section::Behavior,
-        raised_threshold,
-    ),
+    // A threshold of PRD-015: raising it makes FireCraft ask less often (SEC-065).
+    weakening("safety.large_read_items", Section::Safety, raised_threshold),
 ];
 
 /// A threshold raised: the user is asked less often before a large read (SEC-065).

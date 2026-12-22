@@ -323,10 +323,14 @@ impl Gallery {
         });
         let details = cx.new(|cx| Details::new(row_name(3), row_fields(3), window, cx));
         let palette = cx.new(|cx| {
-            let scopes = ["Everything", "Projects", "Collections", "Actions"];
+            let scopes = [('>', "Actions"), ('@', "Projects"), ('#', "Collections")];
+            let scopes = scopes.map(|(mark, label)| palette::Scope {
+                label: label.into(),
+                mark,
+            });
             Palette::new(
                 "Search or type a command",
-                scopes.map(SharedString::from).to_vec(),
+                scopes.to_vec(),
                 found(""),
                 window,
                 cx,

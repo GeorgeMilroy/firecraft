@@ -21,6 +21,8 @@ pub const TOGGLE_NAVIGATOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B)
 pub const TOGGLE_INSPECTOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::I);
 /// Opens Settings.
 pub const SETTINGS: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Comma);
+/// Lists the shortcuts (UX-142).
+pub const HELP: Shortcut = Shortcut::new(Modifiers::NONE, Key::F1);
 /// Minimizes the window: the desktop app on macOS only (UX-007).
 pub const MINIMIZE_WINDOW: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::M);
 /// Closes the window, which ends the app: the desktop app on macOS only (UX-007), while no

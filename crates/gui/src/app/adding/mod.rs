@@ -22,12 +22,13 @@ use firecraft_ui_core::app::add::{
 use firecraft_ui_core::app::capability::safer_choice;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::service_name;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::{
     Adding, Clipboard, Field, Outcome, Page, Place, Secret,
 };
 use firecraft_ui_core::app::layout::LayoutClass;
-use firecraft_ui_core::app::suggest::Chosen;
+use firecraft_ui_core::app::suggest::{Chosen, Suggestions};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{
@@ -795,7 +796,7 @@ impl AppView {
                 .when(at > 0, |el| el.child(line(theme)))
                 .child(div().w_full().p(theme.space.xs).child(row));
         }
-        body.children(self.suggested(adding, blocked.as_deref(), theme, cx))
+        body.children(self.suggested(adding.suggestions(), blocked.as_deref(), theme, cx))
             .child(list)
             .when(front.platform == PlatformKind::Web, |el| {
                 el.child(note(&safer_choice(), theme))
@@ -805,14 +806,13 @@ impl AppView {
     }
 
     /// What was found on this computer without running or reading it (CON-129).
-    fn suggested(
+    pub(super) fn suggested(
         &self,
-        adding: &Adding,
+        found: &Suggestions,
         blocked: Option<&str>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let found = adding.suggestions();
         if !found.any() {
             return None;
         }
@@ -828,12 +828,17 @@ impl AppView {
                 .child(guarded(
                     Button::new(id, label)
                         .height(Height::Compact)
-                        .on_click(self.adds(
-                            move |adding, front| {
-                                adding.choose_found(chosen.clone(), front);
-                            },
-                            cx,
-                        )),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let chosen = chosen.clone();
+                            if this.front.adding.is_some() {
+                                let choose = |adding: &mut Adding, front: &mut Front| {
+                                    adding.choose_found(chosen, front);
+                                };
+                                this.on_adding(choose, window, cx);
+                            } else {
+                                this.perform(Action::AddFound(chosen), window, cx);
+                            }
+                        })),
                     blocked,
                 ))
         };

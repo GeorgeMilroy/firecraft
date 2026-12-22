@@ -9,11 +9,15 @@ mod adding;
 mod bar;
 mod dialogs;
 mod firestore;
+mod first;
 mod home;
+mod locked;
 mod offers;
 mod overview;
+mod palette;
 mod parts;
 mod rows;
+mod settings;
 mod shell;
 mod side;
 mod switcher;
@@ -27,6 +31,7 @@ use firecraft_ui_core::app::System;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::{Action, Front, Host};
 use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::Destination;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::appearance::Motion;
@@ -58,6 +63,13 @@ pub struct AppView {
     menu: Option<OpenMenu>,
     dialog: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
+    settings: Option<settings::Page>,
+    /// The unlock screen, in place of all else.
+    lock: Option<locked::Lock>,
+    /// Whether the first start shows the whole privacy statement.
+    whole_statement: bool,
+    /// The command palette.
+    palette: Option<palette::Open>,
     /// The panel where a database is chosen.
     picker: Option<firestore::picker::Open>,
     /// What the sidebar's tree shows.
@@ -167,6 +179,10 @@ impl AppView {
             menu: None,
             dialog: None,
             switcher: None,
+            settings: None,
+            lock: None,
+            whole_statement: false,
+            palette: None,
             picker: None,
             side: side::Side::default(),
             panes: HashMap::new(),
@@ -249,6 +265,9 @@ impl AppView {
         self.sync_picker(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
+        self.sync_settings_page(window, cx);
+        self.sync_lock(window, cx);
+        self.sync_palette(cx);
         self.sync_dialog(window, cx);
         cx.notify();
     }
@@ -286,13 +305,28 @@ impl AppView {
     /// Whether something lies over the shell that takes the keys.
     const fn is_covered(&self) -> bool {
         self.dialog.is_some()
+            || self.lock.is_some()
             || self.menu.is_some()
+            || self.palette.is_some()
             || self.switcher.is_some()
             || self.picker.is_some()
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = keys::is(shortcuts::PALETTE, event);
+        if palette && self.palette.is_some() {
+            cx.stop_propagation();
+            self.close_palette(window, cx);
+            return;
+        }
         if self.is_covered() {
+            return;
+        }
+        if palette {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.open_palette(window, cx);
+            }
             return;
         }
         // The panel of the databases is the view's own, so no action opens it.
@@ -330,8 +364,18 @@ impl AppView {
     fn asked_with(&self, event: &KeyDownEvent) -> Option<Action> {
         let web = self.front.platform == firecraft_ports::PlatformKind::Web;
         let pressed = |shortcut| keys::is(shortcut, event);
+        let first = self.front.destination == Destination::Start && self.front.is_first_start();
+        if first && event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            return Some(Action::LeaveFirstStart);
+        }
         if pressed(shortcuts::TOGGLE_NAVIGATOR) {
             return Some(Action::ToggleNavigator);
+        }
+        if pressed(shortcuts::SETTINGS) {
+            return Some(Action::OpenSettings(None));
+        }
+        if pressed(shortcuts::HELP) {
+            return Some(Action::OpenSettings(Some(Section::Behavior)));
         }
         // A browser zooms the page with these keys itself.
         if !web {

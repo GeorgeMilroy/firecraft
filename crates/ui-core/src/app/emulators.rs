@@ -2,7 +2,7 @@
 
 use firecraft_engine::commands::connections::{DiscoverEmulators, DiscoverOutput, DiscoverParams};
 use firecraft_engine::connections::emulators::{
-    AddressView, EmulatorOutcome, EmulatorView, Running,
+    AddressView, EmulatorOutcome, EmulatorView, NamedEmulator, Running,
 };
 use firecraft_engine::connections::view::{ConnectionView, ServiceName};
 use firecraft_engine::{Invocation, Invoker};
@@ -89,6 +89,12 @@ impl Discovery {
     pub const fn is_running(&self) -> bool {
         self.running.is_some()
     }
+}
+
+/// The one run at the start of the app, when **Find emulators at start** is on (CON-117). What it
+/// finds is among the connections' found emulators, and nothing else is said of it.
+pub fn find_at_start(engine: &Invoker) {
+    let _ = engine.call::<DiscoverEmulators>(DiscoverParams { at_start: true });
 }
 
 /// What a run found and what it skipped, one sentence each (CON-030, CON-119).
@@ -200,6 +206,30 @@ pub fn not_encrypted_warning(addresses: &str) -> String {
          a network you trust, or put the emulators behind a TLS proxy and use https.",
         addresses = addresses
     )
+}
+
+/// The emulators a connection of a settings file names, a line each, before it is added (CON-035).
+#[must_use]
+pub fn named_lines(emulators: &[NamedEmulator]) -> Vec<String> {
+    let name = |emulator: &NamedEmulator| {
+        tr!(
+            "{service}: {address}",
+            service = service_name(emulator.service),
+            address = address_text(&emulator.address)
+        )
+    };
+    emulators.iter().map(name).collect()
+}
+
+/// The warning about those of them that are reached without encryption on another machine.
+#[must_use]
+pub fn named_warning(emulators: &[NamedEmulator]) -> Option<String> {
+    let open: Vec<String> = emulators
+        .iter()
+        .filter(|emulator| emulator.address.not_encrypted)
+        .map(|emulator| address_text(&emulator.address))
+        .collect();
+    (!open.is_empty()).then(|| not_encrypted_warning(&open.join(", ")))
 }
 
 /// Whether any emulator of `view` is reached without encryption on another machine (SEC-022).

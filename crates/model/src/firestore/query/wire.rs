@@ -27,13 +27,15 @@
 //! parameter of the client's query calls, which write it into the request body, never into the
 //! address (KC-546), so that the same prepared request can be read at any time.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::error::Error;
 use crate::firestore::{DatabaseName, Document, FieldPath, Value};
 
 use super::builder::{
-    cursor_values, invalid, projection_additions, rebase_document_names, written_order,
+    cursor_values, hidden_additions, invalid, projection_additions, rebase_document_names,
+    written_order,
 };
 use super::model::{
     AggregationFunction, Condition, Cursor, Direction, FieldOperator, Filter, GroupOperator,
@@ -247,7 +249,8 @@ impl fmt::Debug for Page<'_> {
 pub struct PreparedPage {
     /// The request.
     pub request: RunQueryRequest,
-    /// The fields added to the projection.
+    /// The fields added to the projection, but any that holds a projected field: what the view
+    /// leaves out of each document never holds a field the user asked for.
     pub hidden_fields: Vec<FieldPath>,
 }
 
@@ -332,8 +335,8 @@ fn as_built(query: &Query, database: &DatabaseName) -> Result<StructuredQuery, E
     }
     let query = rebase_document_names(query, database);
     Ok(StructuredQuery {
-        select: query.projection.as_ref().map(|fields| Projection {
-            fields: fields.clone(),
+        select: query.projected_fields().map(|fields| Projection {
+            fields: fields.to_vec(),
         }),
         from: vec![CollectionSelector {
             collection_id: query.target.collection_id.clone(),
@@ -365,8 +368,8 @@ fn as_built(query: &Query, database: &DatabaseName) -> Result<StructuredQuery, E
 ///   whose `before` is false holding the last loaded document's value of each order, its name
 ///   last as a reference in `database`, which replaces the user's start cursor. The user's end
 ///   cursor is sent with every page.
-/// - With a projection, every field of the order but `__name__` that it does not name is added
-///   to it, and returned as [`PreparedPage::hidden_fields`].
+/// - With a projection, every field of the order but `__name__` that it does not cover is added
+///   to it, and returned as [`PreparedPage::hidden_fields`], unless it holds a projected field.
 /// - Each document name in a condition or a cursor is moved into `database` (FS-303).
 ///
 /// No cursor ever holds more values than `orderBy` has entries.
@@ -414,21 +417,49 @@ pub fn prepare_page(
             before: false,
         });
     }
-    let hidden_fields = projection_additions(query);
     if let Some(select) = &mut structured.select {
-        select.fields.extend(hidden_fields.iter().cloned());
+        select.fields.extend(projection_additions(query));
     }
     Ok(Some(PreparedPage {
         request: RunQueryRequest {
             parent: request_parent(query, database)?,
             structured_query: structured,
         },
-        hidden_fields,
+        hidden_fields: hidden_additions(query),
     }))
 }
 
+/// The aliases the aggregations of `query` are sent with. One without an alias is sent without:
+/// the server then names its result `field_1`, `field_2`, … (KC-460). When the user's aliases
+/// include such a name, which of two results would carry it is not documented, so each aggregation
+/// without an alias is sent with the first such name no other has.
+fn sent_aliases(query: &Query) -> Vec<Option<String>> {
+    let server_name = |number: usize| format!("field_{number}");
+    let given: BTreeSet<&str> = query
+        .aggregations
+        .iter()
+        .filter_map(|aggregation| aggregation.alias.as_deref())
+        .collect();
+    let clash = (1..=query.aggregations.len().saturating_sub(given.len()))
+        .any(|number| given.contains(server_name(number).as_str()));
+    let mut free = (1_usize..)
+        .map(server_name)
+        .filter(|name| !given.contains(name.as_str()));
+    query
+        .aggregations
+        .iter()
+        .map(|aggregation| match &aggregation.alias {
+            Some(alias) => Some(alias.clone()),
+            None if clash => free.next(),
+            None => None,
+        })
+        .collect()
+}
+
 /// The request of the aggregations of `query` on `database` (FS-047): the query as the user
-/// built it, without the orders and cursors of paging, document names moved into `database`.
+/// built it, without the orders and cursors of paging, document names moved into `database`. An
+/// aggregation without an alias is given one when another's alias is a name the server could give
+/// its result.
 ///
 /// # Errors
 ///
@@ -448,8 +479,9 @@ pub fn prepare_aggregation(
             aggregations: query
                 .aggregations
                 .iter()
-                .map(|aggregation| WireAggregation {
-                    alias: aggregation.alias.clone(),
+                .zip(sent_aliases(query))
+                .map(|(aggregation, alias)| WireAggregation {
+                    alias,
                     function: match &aggregation.function {
                         AggregationFunction::Count { up_to } => {
                             WireAggregationFunction::Count { up_to: *up_to }

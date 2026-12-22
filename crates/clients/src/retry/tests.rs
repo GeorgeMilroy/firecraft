@@ -208,23 +208,20 @@ fn a_longer_wait_asked_for_by_the_answer_replaces_the_drawn_delay() {
         sent[1].saturating_duration_since(sent[0]),
         Duration::from_secs(7)
     );
-    // A RetryInfo detail, in a 503.
-    let clock = FakeClock::default();
-    let info = Step::Answer(
-        503,
-        Vec::new(),
-        String::from(
-            r#"{"error":{"code":503,"status":"UNAVAILABLE","details":[
-            {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12.5s"}]}}"#,
-        ),
-    );
-    let (result, http) = read(&clock, vec![info, ok()], 5);
-    assert_eq!(result.unwrap().attempts, 2);
-    let sent = http.sent();
-    assert_eq!(
-        sent[1].saturating_duration_since(sent[0]),
-        Duration::from_millis(12_500)
-    );
+    // A RetryInfo detail, in a 503, whose body is the error alone or in an array (KC-627).
+    let error = r#"{"error":{"code":503,"status":"UNAVAILABLE","details":[
+        {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12.5s"}]}}"#;
+    for body in [error.to_owned(), format!("[{error}]")] {
+        let clock = FakeClock::default();
+        let info = Step::Answer(503, Vec::new(), body);
+        let (result, http) = read(&clock, vec![info, ok()], 5);
+        assert_eq!(result.unwrap().attempts, 2);
+        let sent = http.sent();
+        assert_eq!(
+            sent[1].saturating_duration_since(sent[0]),
+            Duration::from_millis(12_500)
+        );
+    }
     // A shorter one leaves the drawn delay, within its bound.
     let clock = FakeClock::default();
     let (result, http) = read(

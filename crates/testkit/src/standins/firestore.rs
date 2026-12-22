@@ -182,8 +182,8 @@ pub mod recorded {
                 200,
                 &format!(
                     "[{},\n{},\n{}]",
-                    found("c/d0"),
-                    found("c/d1"),
+                    found("users/u0"),
+                    found("users/u1"),
                     r#"{"error":{"code":503,"message":"The service is currently unavailable.","status":"UNAVAILABLE"}}"#
                 ),
                 "KC-468",

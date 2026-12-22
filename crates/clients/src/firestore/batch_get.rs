@@ -14,6 +14,11 @@
 //! an `error` ends the answer as a refusal read by its status, with what arrived before it
 //! (KC-468); a member FireCraft does not know is passed over (SEC-061).
 //!
+//! The entries are returned only once the answer has ended, so an answer whose body breaks off is
+//! read again from its first byte (ARC-052). Every document received is counted, those of an
+//! attempt that broke off included, and a failure carries what was received before it
+//! ([`FirestoreError::counts`], FS-140).
+//!
 //! A read at a past time takes the time in the body (`readTime`, FS-257, KC-121); nothing sets
 //! it in M2.
 
@@ -35,7 +40,7 @@ use super::{
     unreadable, unreadable_text, unreadable_value,
 };
 use crate::request::Request;
-use crate::retry::Retrier;
+use crate::retry::{ChunkSink, Retrier};
 
 /// What a `batchGet` read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +49,8 @@ pub struct BatchGot {
     pub entries: Vec<Entry>,
     /// The latest `readTime` of the answer's messages.
     pub read_time: Option<Timestamp>,
-    /// One read per document found, one estimated read per document missing.
+    /// One read per document found, one estimated read per document missing, those received by an
+    /// attempt that broke off and was retried included.
     pub counts: Counts,
 }
 
@@ -113,22 +119,16 @@ pub(crate) async fn batch_get_within(
     let request = Request::FirestoreBatchGet;
     let built = batch_get_request(database, paths, read_time).map_err(FirestoreError::NotSent)?;
     let mut reading = Reading::new(database, paths, limit);
-    let mut failed: Option<FirestoreError> = None;
-    // Each message is read as soon as its last byte has arrived, and the answer is refused
-    // while it is read, never once it is held whole (SEC-061).
-    let mut sink = |chunk: &[u8]| match reading.feed(chunk) {
-        Ok(()) => ControlFlow::Continue(()),
-        Err(error) => {
-            failed = Some(error);
-            ControlFlow::Break(())
-        }
-    };
-    let streamed = runner.read_streamed(request, built, limit, &mut sink).await;
-    if let Some(error) = failed {
+    let streamed = runner
+        .read_streamed(request, built, limit, &mut reading)
+        .await;
+    if let Some(error) = reading.failed.take() {
         return Err(reading.ended(error));
     }
-    streamed.map_err(FirestoreError::Failed)?;
-    reading.finish()
+    match streamed {
+        Ok(_) => reading.finish(),
+        Err(failure) => Err(reading.ended(FirestoreError::Failed(failure))),
+    }
 }
 
 /// Where the reading of a `batchGet` answer stands.
@@ -141,7 +141,44 @@ struct Reading<'a> {
     arrived: Vec<&'a DocumentPath>,
     read_time: Option<Timestamp>,
     counts: Counts,
+    /// What the attempts that broke off received.
+    before: Counts,
+    limit: usize,
     stream: MessageStream,
+    /// Why the reading stopped before the answer's end.
+    failed: Option<FirestoreError>,
+}
+
+/// Each message is read as soon as its last byte has arrived, and the answer is refused while it
+/// is read, never once it is held whole (SEC-061).
+impl ChunkSink for Reading<'_> {
+    fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
+        match self.feed(chunk) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(error) => {
+                self.failed = Some(error);
+                ControlFlow::Break(())
+            }
+        }
+    }
+
+    /// The caller has received nothing: the reading starts again, and keeps only the counts.
+    fn restart(&mut self) -> bool {
+        self.before = self.total();
+        self.counts = Counts::default();
+        self.answered.clear();
+        self.arrived.clear();
+        self.read_time = None;
+        self.stream = new_stream(self.limit);
+        true
+    }
+}
+
+fn new_stream(limit: usize) -> MessageStream {
+    MessageStream::new(Limits {
+        max_bytes: limit,
+        max_depth: MAX_JSON_DEPTH,
+    })
 }
 
 impl<'a> Reading<'a> {
@@ -154,11 +191,16 @@ impl<'a> Reading<'a> {
             arrived: Vec::new(),
             read_time: None,
             counts: Counts::default(),
-            stream: MessageStream::new(Limits {
-                max_bytes: limit,
-                max_depth: MAX_JSON_DEPTH,
-            }),
+            before: Counts::default(),
+            limit,
+            stream: new_stream(limit),
+            failed: None,
         }
+    }
+
+    /// What every attempt received so far.
+    const fn total(&self) -> Counts {
+        self.before.plus(self.counts)
     }
 
     /// Reads the next bytes of the answer.
@@ -186,21 +228,17 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// The failure `error`, with what arrived before it when it is an error message of the
-    /// stream (KC-468).
-    fn ended(&self, error: FirestoreError) -> FirestoreError {
-        match error {
-            FirestoreError::StreamEnded(mut ended) => {
-                ended.received = self
-                    .arrived
-                    .iter()
-                    .filter_map(|path| self.answered.get(*path).cloned())
-                    .collect();
-                ended.counts = self.counts;
-                FirestoreError::StreamEnded(ended)
-            }
-            other => other,
+    /// The failure `error`, with the counts of what arrived before it (FS-140) and, when it is
+    /// an error message of the stream (KC-468), the entries.
+    fn ended(&self, mut error: FirestoreError) -> FirestoreError {
+        if let FirestoreError::StreamEnded(ended) = &mut error {
+            ended.received = self
+                .arrived
+                .iter()
+                .filter_map(|path| self.answered.get(*path).cloned())
+                .collect();
         }
+        error.with_counts(self.total())
     }
 
     /// The answer, once its last byte has arrived: an entry for each name asked.
@@ -209,22 +247,20 @@ impl<'a> Reading<'a> {
         match self.stream.finish::<FirestoreError>() {
             Ok(()) | Err(StreamError::Each(_)) => {}
             Err(StreamError::Read(entry, read)) => {
-                return Err(unreadable_text(request, entry, read));
+                return Err(self.ended(unreadable_text(request, entry, read)));
             }
         }
         let mut entries = Vec::with_capacity(self.paths.len());
         for path in self.paths {
-            let entry = self
-                .answered
-                .get(path)
-                .cloned()
-                .ok_or_else(|| unreadable(request, text!("name_not_answered"), Vec::new()))?;
+            let entry = self.answered.get(path).cloned().ok_or_else(|| {
+                self.ended(unreadable(request, text!("name_not_answered"), Vec::new()))
+            })?;
             entries.push(entry);
         }
         Ok(BatchGot {
             entries,
             read_time: self.read_time,
-            counts: self.counts,
+            counts: self.total(),
         })
     }
 }

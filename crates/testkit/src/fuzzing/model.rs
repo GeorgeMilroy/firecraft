@@ -8,10 +8,11 @@
 
 use firecraft_model::Error;
 use firecraft_model::firestore::query::{
-    MAX_QUERY_BYTES, MAX_QUERY_DEPTH, Query, QueryTextError, read_pasted, read_query, write_query,
+    MAX_QUERY_BYTES, MAX_QUERY_DEPTH, Query, QueryTextError, check_query, read_pasted, read_query,
+    write_query,
 };
 use firecraft_model::firestore::{
-    AnyPath, CollectionPath, DatabaseName, DocumentPath, FieldPath, MAX_FIELD_PATH_BYTES,
+    AnyPath, CollectionPath, DatabaseName, DocumentPath, Edition, FieldPath, MAX_FIELD_PATH_BYTES,
     Timestamp, same_double,
 };
 use firecraft_model::json::{Limits, ReadError, Style};
@@ -374,22 +375,32 @@ fn check_query_refusal(input: &[u8], refusal: &QueryTextError) {
 }
 
 /// Checks a query read from `input`: the text was within its limits, and the query JSON written
-/// from it, compact and indented, reads back as the same query (FS-303).
+/// from it, compact and indented, reads back as the same query (FS-303). A paste may gain a level
+/// or some length when it is written as query JSON, and then pass the reader's limits: such a query
+/// must be one the check before sending refuses, so that it is never saved.
 fn check_query_read(input: &[u8], query: &Query) {
     check_within(input, MAX_QUERY_BYTES, MAX_QUERY_DEPTH);
     for style in [Style::Compact, Style::Indented] {
         let text = write_query(query, style);
-        assert!(
-            read_query(text.as_bytes()).as_ref() == Ok(query),
-            "a query read back differently once written out as query JSON"
-        );
+        match read_query(text.as_bytes()) {
+            Ok(again) => assert!(
+                again == *query,
+                "a query read back differently once written out as query JSON"
+            ),
+            Err(QueryTextError::Read(ReadError::TooLarge | ReadError::TooDeep(_))) => assert!(
+                check_query(query, Edition::Enterprise).is_err(),
+                "a query whose query JSON is beyond its limits passed the check before sending"
+            ),
+            Err(_) => super::unreachable_in_harness("query JSON that FireCraft wrote is refused"),
+        }
     }
 }
 
 /// FireCraft's query JSON (FS-303), as a file, a history entry or a saved query gives it.
 ///
 /// Holds: a refusal has a stable code and a place in the text where it names one; what is read
-/// was within 1 MiB and 64 levels, and written out again reads back equal.
+/// was within 1 MiB and 64 levels, and written out again reads back equal, or is refused by the
+/// check before sending when it no longer fits those limits.
 pub fn firestore_query_json(data: &[u8]) -> Outcome {
     match read_query(data) {
         Ok(query) => {
@@ -406,8 +417,8 @@ pub fn firestore_query_json(data: &[u8]) -> Outcome {
 /// A query the user pasted (FS-210): the query JSON, a REST `structuredQuery` alone, or a
 /// `runQuery` body with its `parent`, read on the harnesses' database.
 ///
-/// Holds: as [`firestore_query_json`]; what is read becomes query JSON that reads back as the
-/// same query, so that the paste can be saved.
+/// Holds: as [`firestore_query_json`]; what is read, and passes the check before sending, becomes
+/// query JSON that reads back as the same query, so that the paste can be saved.
 pub fn firestore_pasted_query(data: &[u8]) -> Outcome {
     match read_pasted(data, &this()) {
         Ok(query) => {

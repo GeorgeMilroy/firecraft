@@ -197,7 +197,8 @@ fn query() -> impl Strategy<Value = Query> {
                 (
                     prop::option::of(0_u32..=i32::MAX as u32),
                     prop::option::of(1_u32..=MAX_LIMIT),
-                    prop::option::of(prop::collection::vec(field_path(), 0..3)),
+                    // An empty projection is none, and is read back as none (KC-626).
+                    prop::option::of(prop::collection::vec(field_path(), 1..3)),
                     declared,
                     prop::collection::vec(aggregation(), 0..7),
                 ),
@@ -296,6 +297,18 @@ fn holding(name: &str, value: Value) -> Document {
     }
 }
 
+/// How many equalities `condition` joins with OR.
+fn values_joined(condition: &Condition) -> u64 {
+    match condition {
+        Condition::Field {
+            op: FieldOperator::In | FieldOperator::ArrayContainsAny,
+            operand: Operand::Value(Value::Array(items)),
+            ..
+        } => items.len().max(1) as u64,
+        _ => 1,
+    }
+}
+
 fn matches_with(condition: Condition, document: &Document) -> bool {
     condition_matches(&condition, document, &this_database())
 }
@@ -342,10 +355,15 @@ proptest! {
             disjunction.iter().all(|condition| condition_matches(condition, &document, &this))
         });
         prop_assert_eq!(filter_matches(&filter, &document, &this), by_form);
-        prop_assert_eq!(disjunction_count(&filter), form.len() as u64);
+        // A disjunction holding an `in` or an `array-contains-any` is one for each of its values
+        // (KC-628), each with every condition of it.
+        let copies = |disjunction: &Vec<&Condition>| {
+            disjunction.iter().map(|condition| values_joined(condition)).product::<u64>()
+        };
+        prop_assert_eq!(disjunction_count(&filter), form.iter().map(copies).sum::<u64>());
         prop_assert_eq!(
             dnf_condition_count(&filter),
-            form.iter().map(Vec::len).sum::<usize>() as u64
+            form.iter().map(|each| copies(each) * each.len() as u64).sum::<u64>()
         );
     }
 

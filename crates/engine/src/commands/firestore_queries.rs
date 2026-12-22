@@ -480,7 +480,7 @@ fn nothing_read(ask: &PageAsk<'_>, more: bool, after: Option<String>) -> PageOut
         first_read_time: ask.first_read_time.map(Timestamp::format_rfc3339),
         read_time: None,
         spans_two_times: false,
-        projected: ask.query.projection.is_some(),
+        projected: ask.query.projected_fields().is_some(),
         skipped: 0,
         reads: 0,
         reads_at_least: false,
@@ -548,7 +548,7 @@ impl PageAsk<'_> {
         self.context.partial_result(&Delivered {
             target: self.target,
             document: &typed(&document, self.database.name()),
-            partial: self.query.projection.is_some(),
+            partial: self.query.projected_fields().is_some(),
         })
     }
 }
@@ -669,7 +669,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
         Some(error) => Some(failure_of(&error, ask.query, ask.reach.is_emulator()).1),
         None => None,
     };
-    let projected = ask.query.projection.is_some();
+    let projected = ask.query.projected_fields().is_some();
     let loaded = ask.loaded.saturating_add(page.received);
     let within_limit = ask
         .query

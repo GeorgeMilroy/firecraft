@@ -235,6 +235,20 @@ pub struct Counts {
     pub unknown: u64,
 }
 
+impl Counts {
+    /// These counts and `other`'s together.
+    pub(crate) const fn plus(self, other: Self) -> Self {
+        Self {
+            reads: self.reads.saturating_add(other.reads),
+            estimated_reads: self.estimated_reads.saturating_add(other.estimated_reads),
+            writes: self.writes.saturating_add(other.writes),
+            deletes: self.deletes.saturating_add(other.deletes),
+            failed: self.failed.saturating_add(other.failed),
+            unknown: self.unknown.saturating_add(other.unknown),
+        }
+    }
+}
+
 /// An opaque page token from a listing's answer, handed back for the next page. It is not shown:
 /// it may encode where the listing stands.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -322,6 +336,30 @@ impl FirestoreError {
         }
     }
 
+    /// What a `batchGet` received before it failed, for the meter (FS-140, FS-142), the attempts
+    /// that were retried included; nothing for any other call. A query's page and a commit's
+    /// outcome carry their own counts.
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        match self {
+            Self::NotSent(_) => Counts::default(),
+            Self::Failed(failure) => failure.counts,
+            Self::Unreadable(unreadable) => unreadable.counts,
+            Self::StreamEnded(ended) => ended.counts,
+        }
+    }
+
+    /// The error, holding `counts` as what was received before it.
+    pub(crate) fn with_counts(mut self, counts: Counts) -> Self {
+        match &mut self {
+            Self::NotSent(_) => {}
+            Self::Failed(failure) => failure.counts = counts,
+            Self::Unreadable(unreadable) => unreadable.counts = counts,
+            Self::StreamEnded(ended) => ended.counts = counts,
+        }
+        self
+    }
+
     /// The runner's failure, when the request was sent.
     #[must_use]
     pub const fn failure(&self) -> Option<&Failure> {
@@ -350,6 +388,7 @@ impl fmt::Debug for FirestoreError {
 pub struct Unreadable {
     error: Error,
     place: Vec<PlaceStep>,
+    counts: Counts,
 }
 
 impl Unreadable {
@@ -396,6 +435,7 @@ pub(crate) fn unreadable(
             .with_fact(text!("rule"), rule)
             .with_fact(text!("depth"), depth),
         place,
+        counts: Counts::default(),
     })
 }
 
@@ -433,6 +473,7 @@ pub(crate) fn unreadable_text(
     FirestoreError::Unreadable(Unreadable {
         error,
         place: entry.map(PlaceStep::Entry).into_iter().collect(),
+        counts: Counts::default(),
     })
 }
 

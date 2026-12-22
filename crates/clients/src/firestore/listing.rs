@@ -8,7 +8,8 @@
 //! a document, counted as an estimated read; every other entry is a document, counted as one read
 //! (FS-140, FS-142). An entry outside the collection asked refuses the page whole (FS-306); a
 //! member FireCraft does not know is passed over (SEC-061). A page is refused once it passes
-//! 64 MiB while it arrives (SEC-061).
+//! 64 MiB while it arrives (SEC-061). A page is handed on whole or not at all, so one whose body
+//! breaks off is read again from its first byte (ARC-052).
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -25,7 +26,7 @@ use super::{
     PlaceStep, next_page, unreadable, unreadable_text, unreadable_value,
 };
 use crate::request::Request;
-use crate::retry::Retrier;
+use crate::retry::{ChunkSink, Retrier};
 
 /// One entry of a listing or of a `batchGet`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,16 +152,28 @@ pub(crate) async fn read_listing(
     built: HttpRequest,
     limit: usize,
 ) -> Result<Vec<u8>, FirestoreError> {
-    let mut body = Vec::new();
-    let mut sink = |chunk: &[u8]| {
-        body.extend_from_slice(chunk);
-        ControlFlow::Continue(())
-    };
+    let mut sink = WholePage(Vec::new());
     runner
         .read_streamed(Request::FirestoreDocumentsList, built, limit, &mut sink)
         .await
         .map_err(FirestoreError::Failed)?;
-    Ok(body)
+    Ok(sink.0)
+}
+
+/// The body of a page as it arrives. Nothing of it is read before its end, so a page that broke
+/// off is asked again.
+struct WholePage(Vec<u8>);
+
+impl ChunkSink for WholePage {
+    fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
+        self.0.extend_from_slice(chunk);
+        ControlFlow::Continue(())
+    }
+
+    fn restart(&mut self) -> bool {
+        self.0.clear();
+        true
+    }
 }
 
 /// Which listing a page is of.

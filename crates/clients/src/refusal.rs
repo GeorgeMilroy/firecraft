@@ -1,7 +1,9 @@
 //! Google's error answer, read into a typed refusal (ARC-051, CON-103).
 //!
 //! One reader, under the limit of SEC-061, for the error body of Google's REST APIs in the shape
-//! of AIP-193 (KC-274): `{"error": {"code", "message", "status", "details"}}`. It reads the HTTP
+//! of AIP-193 (KC-274): `{"error": {"code", "message", "status", "details"}}`, alone or as the one
+//! element of a JSON array, in which a method that streams its answer may send it (KC-627). It
+//! reads the HTTP
 //! status, `error.status` and, from `error.details`, the first `google.rpc.ErrorInfo` (its
 //! `reason`, `domain` and `metadata`) and the first `google.rpc.Help` link. The kind is decided in
 //! this order:
@@ -170,9 +172,9 @@ impl Refusal {
     #[must_use]
     pub fn read(request: Request, status: u16, body: &[u8]) -> Self {
         let parsed = json::read(body, ERROR_ANSWER_LIMITS).ok();
-        match parsed.as_ref().and_then(|value| value.get("error")) {
-            Some(error) if error.is_object() => Self::from_error(request, status, error),
-            _ => Self::by_status(request, status),
+        match parsed.as_ref().and_then(error_object) {
+            Some(error) => Self::from_error(request, status, error),
+            None => Self::by_status(request, status),
         }
     }
 
@@ -329,6 +331,17 @@ impl fmt::Debug for Refusal {
             .field("message", &self.message.is_some())
             .finish()
     }
+}
+
+/// The `error` object of an error answer: a member of the body itself, or of the one element of
+/// a body that is an array (KC-627).
+pub(crate) fn error_object(body: &Value) -> Option<&Value> {
+    let holder = match body.as_array() {
+        None => body,
+        Some([only]) => only,
+        Some(_) => return None,
+    };
+    holder.get("error").filter(|error| error.is_object())
 }
 
 fn kind_of_reason(reason: &str) -> Option<RefusalKind> {

@@ -822,9 +822,10 @@ fn an_enterprise_database_warns_and_sends() {
     covers!("FS-048");
     let query = with_filter(cond("a", FieldOperator::In, list(31)));
     assert!(check_query(&query, Edition::Standard).is_err());
+    // 31 values are too many for the operator, and 31 disjunctions (KC-628).
     let warnings = check_query(&query, Edition::Enterprise).unwrap();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].rule, QueryRule::InValues);
+    let rules: Vec<QueryRule> = warnings.iter().map(|warning| warning.rule).collect();
+    assert_eq!(rules, [QueryRule::InValues, QueryRule::Disjunctions]);
     assert_eq!(
         check_query(
             &with_filter(cond("a", FieldOperator::In, list(30))),
@@ -1160,6 +1161,13 @@ fn run_on_another_database_only_document_names_move() {
         ],
         before: true,
     });
+    query.end_at = Some(Cursor {
+        values: vec![
+            Operand::Value(reference(&this(), "users/u2")),
+            Operand::Value(reference(&this(), "orders/d")),
+        ],
+        before: false,
+    });
     let moved = rebase_document_names(&query, &other());
     let conditions = moved.conditions();
     assert!(
@@ -1179,6 +1187,14 @@ fn run_on_another_database_only_document_names_move() {
     assert_eq!(
         start.values[1],
         Operand::Value(reference(&other(), "orders/c"))
+    );
+    let end = moved.end_at.unwrap();
+    assert_eq!(
+        end.values,
+        [
+            Operand::Value(reference(&this(), "users/u2")),
+            Operand::Value(reference(&other(), "orders/d")),
+        ]
     );
 }
 
@@ -1311,6 +1327,31 @@ fn a_dropped_cursor_parameter_cuts_the_cursor() {
         vec![Operand::Value(int(1))]
     );
     assert_eq!(resolved.end_at, None);
+}
+
+#[test]
+fn an_empty_parameter_ends_its_cursor_and_is_never_skipped() {
+    covers!("FS-057", "FS-303");
+    let mut query = parameterized(WhenEmpty::DropCondition);
+    query.filter = None;
+    query.orders = ["a", "b", "c"]
+        .map(|path| Order::new(field(path), Direction::Ascending))
+        .to_vec();
+    // A value after the empty one would otherwise stand for the order before its own.
+    let cursor = Cursor {
+        values: vec![
+            Operand::Value(int(1)),
+            Operand::Parameter("status".to_owned()),
+            Operand::Value(int(3)),
+        ],
+        before: true,
+    };
+    query.start_at = Some(cursor.clone());
+    query.end_at = Some(cursor);
+    let resolved = resolve(&query, &uid()).unwrap();
+    for cursor in [resolved.start_at, resolved.end_at] {
+        assert_eq!(cursor.unwrap().values, [Operand::Value(int(1))]);
+    }
 }
 
 #[test]
@@ -2195,5 +2236,239 @@ fn the_document_name_is_written_last_after_the_inequality_fields() {
     assert_eq!(
         next.request.structured_query.start_at.unwrap().values,
         vec![int(40), reference(&this(), "orders/o9")]
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// FS-044, FS-045: what is asked for and what is shown.
+
+/// The fields the first page of `query` selects, and those its view leaves out.
+fn selected(query: &Query) -> (Option<Vec<String>>, Vec<String>) {
+    let formats = |fields: &[FieldPath]| fields.iter().map(FieldPath::format).collect();
+    let page = prepare_page(
+        query,
+        &this(),
+        &Page {
+            page_size: 10,
+            loaded: 0,
+            after: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let select = page.request.structured_query.select;
+    (
+        select.map(|select| formats(&select.fields)),
+        formats(&page.hidden_fields),
+    )
+}
+
+#[test]
+fn a_select_that_names_no_field_returns_the_whole_document() {
+    covers!("FS-044", "FS-210", "FS-303");
+    for select in [r#"{}"#, r#"{"fields":[]}"#] {
+        let text = format!(
+            r#"{{"from":[{{"collectionId":"c"}}],"select":{select},"orderBy":[{{"field":{{"fieldPath":"a"}}}}]}}"#
+        );
+        let query = read_pasted(text.as_bytes(), &this()).unwrap();
+        assert_eq!(query.projection, None, "{select}");
+        assert_eq!(selected(&query), (None, vec![]), "{select}");
+    }
+    // The same for a query built with an empty list: nothing narrows it on the way out.
+    let mut query = query("c");
+    query.orders = vec![Order::new(field("a"), Direction::Ascending)];
+    query.projection = Some(Vec::new());
+    assert_eq!(query.projected_fields(), None);
+    assert_eq!(selected(&query), (None, vec![]));
+    assert!(!write_query(&query, Style::Compact).contains("select"));
+    query.aggregations = vec![Aggregation {
+        alias: None,
+        function: AggregationFunction::Count { up_to: None },
+    }];
+    let sent = prepare_aggregation(&query, &this()).unwrap();
+    let sent = sent.structured_aggregation_query.structured_query;
+    assert_eq!(sent.select, None);
+}
+
+#[test]
+fn a_field_the_user_asked_for_is_never_left_out_of_the_view() {
+    covers!("FS-044");
+    let strings = |fields: &[&str]| fields.iter().map(|&f| f.to_owned()).collect::<Vec<_>>();
+    for (projected, ordered, select, hidden) in [
+        // Inside a projected map, at any depth: returned with it, and shown with it.
+        ("m", "m.x", vec!["m"], vec![]),
+        ("m", "m.x.y", vec!["m"], vec![]),
+        ("m", "m", vec!["m"], vec![]),
+        // A name that only begins alike is another field.
+        ("m", "mx", vec!["m", "mx"], vec!["mx"]),
+        ("m.x", "m.y", vec!["m.x", "m.y"], vec!["m.y"]),
+        // The map that holds the projected field is asked for; leaving it out would take the
+        // projected field with it.
+        ("m.x", "m", vec!["m.x", "m"], vec![]),
+    ] {
+        let mut query = query("c");
+        query.projection = Some(vec![field(projected)]);
+        query.orders = vec![Order::new(field(ordered), Direction::Ascending)];
+        assert_eq!(
+            selected(&query),
+            (Some(strings(&select)), strings(&hidden)),
+            "{projected} ordered by {ordered}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FS-048: the values of `in` and `array-contains-any` in the normal form.
+
+#[test]
+fn each_value_of_in_and_array_contains_any_counts_as_a_disjunction() {
+    covers!("FS-048");
+    let any = |path: &str, op, count| cond(path, op, list(count));
+    for op in [FieldOperator::In, FieldOperator::ArrayContainsAny] {
+        // The documented examples of KC-628: 10 values are 10, an OR of two is 20, 5 beside an OR
+        // of two is 10, and 5 beside 10 is 50, which is refused.
+        for (filter, count) in [
+            (any("a", op, 10), 10),
+            (or(vec![any("a", op, 10), any("b", op, 10)]), 20),
+            (and(vec![any("a", op, 5), two_way_or()]), 10),
+            (
+                and(vec![any("a", op, 5), any("b", FieldOperator::In, 10)]),
+                50,
+            ),
+        ] {
+            assert_eq!(disjunction_count(&filter), count);
+            let refused = query_violations(&with_filter(filter))
+                .into_iter()
+                .find(|violation| violation.rule == QueryRule::Disjunctions);
+            assert_eq!(
+                refused.map(|violation| (violation.found, violation.limit)),
+                (count > 30).then_some((Some(count), Some(30)))
+            );
+        }
+    }
+    // A `not-in` joins its values with AND.
+    assert_eq!(
+        disjunction_count(&cond("a", FieldOperator::NotIn, list(10))),
+        1
+    );
+    // The conditions of each disjunction are counted: 20 values beside 4 equalities are
+    // 20 × 5 = 100, and `__name__` makes 101.
+    let mut conditions = vec![any("a", FieldOperator::In, 20)];
+    conditions.extend((0..4).map(|n| cond("b", FieldOperator::Equal, int(n))));
+    let filter = and(conditions);
+    assert_eq!(dnf_condition_count(&filter), 100);
+    assert_eq!(
+        rule_of(&with_filter(filter)),
+        Some(QueryRule::FiltersAndOrders)
+    );
+    // The rules within a disjunction are still checked beside too many of them.
+    let violations = query_violations(&with_filter(and(vec![
+        any("a", FieldOperator::In, 10),
+        any("t", FieldOperator::ArrayContainsAny, 10),
+        cond("t", FieldOperator::ArrayContains, int(1)),
+    ])));
+    for rule in [QueryRule::Disjunctions, QueryRule::ArrayContainsWithAny] {
+        assert!(violations.iter().any(|violation| violation.rule == rule));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FS-303: a pasted query that cannot be written as query JSON.
+
+#[test]
+fn a_pasted_query_too_deep_for_query_json_is_refused_before_it_is_sent_or_saved() {
+    covers!("FS-303", "FS-042");
+    // The query JSON wraps the pasted `structuredQuery` in one more level.
+    let mut filter = r#"{"unaryFilter":{"op":"IS_NULL","field":{"fieldPath":"a"}}}"#.to_owned();
+    let mut outcomes = Vec::new();
+    for _ in 0..30 {
+        let text = format!(r#"{{"from":[{{"collectionId":"c"}}],"where":{filter}}}"#);
+        if let Ok(query) = read_pasted(text.as_bytes(), &this()) {
+            let checked = check_query(&query, Edition::Enterprise).is_ok();
+            let written = write_query(&query, Style::Compact);
+            assert_eq!(read_query(written.as_bytes()).is_ok(), checked);
+            outcomes.push(checked);
+        }
+        filter = format!(r#"{{"compositeFilter":{{"op":"AND","filters":[{filter}]}}}}"#);
+    }
+    assert!(outcomes.contains(&true) && outcomes.contains(&false));
+}
+
+#[test]
+fn a_query_whose_json_would_pass_one_mebibyte_is_refused() {
+    covers!("FS-303");
+    // Directions left out of the paste are written, so the query grows past its reader's limit.
+    let orders = vec![r#"{"field":{"fieldPath":"a"}}"#; 36_000].join(",");
+    let text = format!(r#"{{"from":[{{"collectionId":"c"}}],"orderBy":[{orders}]}}"#);
+    assert!(text.len() <= MAX_QUERY_BYTES);
+    let pasted = read_pasted(text.as_bytes(), &this()).unwrap();
+    let written = write_query(&pasted, Style::Compact);
+    assert_eq!(
+        read_query(written.as_bytes()),
+        Err(QueryTextError::Read(ReadError::TooLarge))
+    );
+    let refused = check_query(&pasted, Edition::Enterprise).unwrap_err();
+    assert_eq!(
+        fact(&refused, "rule"),
+        Some(FactValue::Static(crate::text!("too_large")))
+    );
+    // At the limit exactly, in the longer form, the query passes and reads back; one byte more
+    // does not.
+    let of_length = |length: usize| {
+        let with = |count| with_filter(cond("a", FieldOperator::Equal, text_of(count)));
+        let empty = write_query(&with(0), Style::Indented).len();
+        with(length - empty)
+    };
+    let largest = of_length(MAX_QUERY_BYTES);
+    let written = write_query(&largest, Style::Indented);
+    assert_eq!(written.len(), MAX_QUERY_BYTES);
+    assert_eq!(rule_of(&largest), None);
+    assert_eq!(read_query(written.as_bytes()), Ok(largest));
+    let longer = of_length(MAX_QUERY_BYTES + 1);
+    assert_eq!(rule_of(&longer), Some(QueryRule::TooLarge));
+}
+
+fn text_of(length: usize) -> Value {
+    Value::String("x".repeat(length))
+}
+
+// ---------------------------------------------------------------------------------------------
+// FS-047: the names of aggregation results.
+
+#[test]
+fn an_alias_the_server_could_give_another_result_makes_every_alias_explicit() {
+    covers!("FS-047");
+    let aliases = |given: &[Option<&str>]| -> Vec<Option<String>> {
+        let mut query = query("orders");
+        query.aggregations = given
+            .iter()
+            .map(|alias| Aggregation {
+                alias: alias.map(str::to_owned),
+                function: AggregationFunction::Count { up_to: None },
+            })
+            .collect();
+        let sent = prepare_aggregation(&query, &this()).unwrap();
+        sent.structured_aggregation_query
+            .aggregations
+            .into_iter()
+            .map(|aggregation| aggregation.alias)
+            .collect()
+    };
+    let named = |names: &[&str]| -> Vec<Option<String>> {
+        names.iter().map(|&name| Some(name.to_owned())).collect()
+    };
+    assert_eq!(
+        aliases(&[Some("field_1"), None]),
+        named(&["field_1", "field_2"])
+    );
+    assert_eq!(
+        aliases(&[None, Some("field_2"), None]),
+        named(&["field_1", "field_2", "field_3"])
+    );
+    // No clash: nothing is sent that the user did not write.
+    assert_eq!(aliases(&[None, None]), [None, None]);
+    assert_eq!(
+        aliases(&[None, Some("field_2")]),
+        [None, Some("field_2".to_owned())]
     );
 }

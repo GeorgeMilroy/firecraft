@@ -20,7 +20,7 @@ use firecraft_testkit::property::{config, hostile_text};
 use super::address::request_line_len;
 use super::support::{Rig, collection, document, emulator, google, name, project};
 use super::{
-    ADDRESS_TOO_LONG, Attribute, COLLECTION_PAGE_SIZE, COMMIT_ANSWER_LIMIT, CommitOutcome,
+    ADDRESS_TOO_LONG, Attribute, COLLECTION_PAGE_SIZE, COMMIT_ANSWER_LIMIT, CommitOutcome, Counts,
     DataAccess, DatabaseMode, Destination, EMULATOR_REQUEST_LINE_LIMIT, EMULATOR_REQUESTS, Entry,
     FirestoreDatabase, FirestoreError, LISTING_ANSWER_LIMIT, PageToken, PlaceStep, Precondition,
     Write, batch_get, batch_get_request, commit, commit_request, encode_id, list_collection_ids,
@@ -1504,5 +1504,138 @@ fn a_listing_page_is_read_to_two_hundred_levels_of_json_and_no_deeper() {
             None,
         ));
         assert_eq!(result.is_ok(), read, "{arrays}");
+    }
+}
+
+// ----- reads whose body breaks off --------------------------------------------------------------
+
+/// Runs `call` with a runner of `attempts` attempts over the scripted `steps`; its output, and
+/// how many requests were sent.
+fn scripted<T>(
+    steps: Vec<Step>,
+    attempts: u8,
+    call: impl AsyncFnOnce(&crate::retry::Retrier<'_>) -> T,
+) -> (T, usize) {
+    let clock = FakeClock::default();
+    let http = Scripted::new(&clock, steps);
+    let random = FakeRandom::with_seed(5);
+    let progress = |_: &RetryWait| {};
+    let cancelled = || false;
+    let runner = retrier(&http, &clock, &random, attempts, &progress, &cancelled);
+    let output = run_advancing(&clock, call(&runner));
+    (output, http.sent().len())
+}
+
+/// A success whose body is `text` and then breaks off.
+fn broken_after(text: &str) -> Step {
+    Step::Pieces(200, Vec::new(), vec![Piece::text(text), Piece::Break])
+}
+
+fn whole(text: &str) -> Step {
+    Step::Answer(200, Vec::new(), text.to_owned())
+}
+
+fn found(path: &str, time: &str) -> String {
+    format!(
+        r#"{{"found":{{"name":"{}"}},"readTime":"{time}"}}"#,
+        name(path)
+    )
+}
+
+const EARLY: &str = "2026-12-19T10:00:01Z";
+const LATE: &str = "2026-12-19T10:00:02Z";
+
+#[test]
+fn a_listing_page_whose_body_breaks_off_is_asked_again() {
+    covers!("ARC-052");
+    let page = format!(r#"{{"documents":[{{"name":"{}"}}]}}"#, name("c/d"));
+    for missing in [false, true] {
+        // Broken off near its end, the second attempt starts from nothing.
+        let steps = vec![broken_after(page.split_at(page.len() - 2).0), whole(&page)];
+        let (got, sent) = scripted(steps, 5, async |runner| {
+            let (google, c) = (google(), collection("c"));
+            if missing {
+                list_with_missing(runner, &google, &c, page_size(10), None).await
+            } else {
+                list_documents(runner, &google, &c, page_size(10), None).await
+            }
+        });
+        assert_eq!(sent, 2);
+        assert_eq!(got.unwrap().entries.len(), 1);
+    }
+}
+
+#[test]
+fn a_batch_read_whose_body_breaks_off_is_asked_again_and_counts_every_attempt() {
+    covers!("ARC-052", "FS-140");
+    let (d, e) = (found("c/d", LATE), found("c/e", EARLY));
+    let steps = vec![
+        broken_after(&format!("[{d},")),
+        whole(&format!("[{},{e}]", found("c/d", EARLY))),
+    ];
+    let paths = [document("c/d"), document("c/e")];
+    let (got, sent) = scripted(steps, 5, async |runner| {
+        batch_get(runner, &google(), &paths, None).await
+    });
+    let got = got.unwrap();
+    assert_eq!(sent, 2);
+    assert_eq!(got.entries.len(), 2);
+    // One document of the attempt that broke off, two of the one that ended; the time is that
+    // of the answer returned.
+    assert_eq!(got.counts.reads, 3);
+    assert_eq!(got.read_time, Some(time(EARLY)));
+}
+
+#[test]
+fn a_batch_read_that_fails_says_what_it_had_received() {
+    covers!("FS-140", "FS-142");
+    let paths = [document("c/d"), document("c/e"), document("c/f")];
+    let received = format!(
+        r#"[{},{{"missing":"{}"}},"#,
+        found("c/d", EARLY),
+        name("c/e")
+    );
+    // The connection breaks at every attempt, a later message cannot be read, a name is not
+    // answered, and a refusal follows an attempt that broke off.
+    let refused = Step::Answer(
+        403,
+        Vec::new(),
+        r#"[{"error":{"code":403,"status":"PERMISSION_DENIED"}}]"#.to_owned(),
+    );
+    let cut = || broken_after(&received);
+    for (steps, attempts, times) in [
+        (vec![cut()], 1, 1),
+        (vec![cut(), cut()], 2, 2),
+        (vec![whole(&format!("{received}7]"))], 5, 1),
+        (vec![whole(&format!("{received}{{}}]"))], 5, 1),
+        (vec![cut(), refused], 5, 1),
+    ] {
+        let expected = steps.len();
+        let (got, sent) = scripted(steps, attempts, async |runner| {
+            batch_get(runner, &google(), &paths, None).await
+        });
+        let counts = got.unwrap_err().counts();
+        assert_eq!(sent, expected);
+        assert_eq!((counts.reads, counts.estimated_reads), (times, times));
+    }
+    // Refused at once, it had received nothing.
+    let (got, _) = scripted(
+        vec![Step::Answer(403, Vec::new(), String::new())],
+        5,
+        async |runner| batch_get(runner, &google(), &paths, None).await,
+    );
+    assert_eq!(got.unwrap_err().counts(), Counts::default());
+}
+
+#[test]
+fn a_batch_reads_time_is_its_latest_whatever_the_order_of_the_messages() {
+    covers!("FS-306");
+    let paths = [document("c/d"), document("c/e")];
+    for (first, second) in [(EARLY, LATE), (LATE, EARLY)] {
+        let answer = format!("[{},{}]", found("c/d", first), found("c/e", second));
+        let (got, _) = scripted(vec![whole(&answer)], 1, async |runner| {
+            batch_get(runner, &google(), &paths, None).await
+        });
+        assert_eq!(got.unwrap().read_time, Some(time(LATE)));
     }
 }

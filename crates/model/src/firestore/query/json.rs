@@ -316,7 +316,7 @@ fn cursor_json(cursor: &Cursor) -> json::Value {
 #[must_use]
 pub fn structured_query_json(query: &Query) -> json::Value {
     let mut members = Vec::new();
-    if let Some(fields) = &query.projection {
+    if let Some(fields) = query.projected_fields() {
         members.push((
             "select",
             object(vec![(
@@ -761,12 +761,13 @@ impl Reader {
                 "select", "from", "where", "orderBy", "startAt", "endAt", "offset", "limit",
             ],
         )?;
+        // A `select` that names no field returns every field, as none does (KC-626).
         let projection = match json.get("select") {
             None => Some(None),
             Some(select) => self.within(Step::Member("select".to_owned()), |reader| {
                 reader.object(select, &["fields"])?;
                 let Some(fields) = select.get("fields") else {
-                    return Some(Some(Vec::new()));
+                    return Some(None);
                 };
                 reader.within(Step::Member("fields".to_owned()), |r| {
                     let Some(items) = fields.as_array() else {
@@ -779,7 +780,9 @@ impl Reader {
                             r.within(Step::Index(index), |r| r.field_reference(item))
                         })
                         .collect();
-                    read.into_iter().collect::<Option<Vec<_>>>().map(Some)
+                    read.into_iter()
+                        .collect::<Option<Vec<_>>>()
+                        .map(|fields| (!fields.is_empty()).then_some(fields))
                 })
             }),
         };

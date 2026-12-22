@@ -154,23 +154,38 @@ pub fn fields_that_must_exist(query: &Query) -> Vec<FieldPath> {
 }
 
 /// The fields FS-044 adds to a projection so that each loaded document holds the values of
-/// its cursor: every field of the written order the projection does not name, but `__name__`.
-/// Empty for a query without a projection. They are not shown (FS-044).
+/// its cursor: every field of the written order the projection does not cover, but `__name__`. A
+/// field inside a projected map is covered by it. Empty for a query without a projection.
 #[must_use]
 pub fn projection_additions(query: &Query) -> Vec<FieldPath> {
-    let Some(fields) = &query.projection else {
+    let Some(fields) = query.projected_fields() else {
         return Vec::new();
     };
     let mut out: Vec<FieldPath> = Vec::new();
     for order in written_order(query) {
         if !is_document_name(&order.field)
-            && !fields.contains(&order.field)
+            && !fields.iter().any(|field| holds(field, &order.field))
             && !out.contains(&order.field)
         {
             out.push(order.field);
         }
     }
     out
+}
+
+/// Whether `field` is `outer` or lies inside it.
+fn holds(outer: &FieldPath, field: &FieldPath) -> bool {
+    field.segments().starts_with(outer.segments())
+}
+
+/// The fields of [`projection_additions`] the view leaves out (FS-044, FS-045): each but one that
+/// holds a projected field, since leaving that out would hide what the user asked for.
+pub(super) fn hidden_additions(query: &Query) -> Vec<FieldPath> {
+    let projected = query.projected_fields().unwrap_or_default();
+    projection_additions(query)
+        .into_iter()
+        .filter(|added| !projected.iter().any(|field| holds(added, field)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------

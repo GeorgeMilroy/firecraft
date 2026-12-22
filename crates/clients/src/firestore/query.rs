@@ -14,14 +14,17 @@
 //! and each document is handed on as soon as its message is read, so that the caller can show it
 //! and stop between two documents (ARC-037, FS-052). A message that carries an error ends the
 //! stream (KC-468): what arrived before it is kept, and the page reports the error with the
-//! count. The page's read time is that of its last message that carries one (FS-011, KC-584),
+//! count. An answer whose body breaks off before its first document is asked again (ARC-052);
+//! after one was handed on, never. The page's read time is that of its last message that carries one (FS-011, KC-584),
 //! and the next page starts after its last document (FS-044).
 //!
 //! The meter's reads (FS-140): one per document received, those received before the caller
 //! stopped included; one per result skipped by an offset, from `skippedResults`, summed over the
 //! messages on a real database (KC-112) and the largest value on an emulator, which repeats the
 //! whole offset on every message (KC-533), never more than the offset sent; and one for a query
-//! that returned no document (KC-501). A query with more than one range field is also billed
+//! that ran and returned no document (KC-501), which a refused one did not, whether it was refused
+//! by the HTTP status or by the first message of a success. An attempt that broke off and was
+//! retried is counted too. A query with more than one range field is also billed
 //! for the index entries it read (KC-500), which FireCraft cannot see: the page says so, and its
 //! reads are then the least it cost.
 //!
@@ -31,7 +34,7 @@
 //! count is an integer, a sum an integer or a double (KC-462), an average a double or null
 //! (KC-463); anything else is refused as an answer that is not what the API documents. A result
 //! is labelled by its alias, or by the name the server gives one without (`field_1`, …, KC-460,
-//! KC-534). The meter's reads are estimates (FS-142): one per 1,000 documents a count returned,
+//! KC-534); an answer in which two results would carry one name is refused. The meter's reads are estimates (FS-142): one per 1,000 documents a count returned,
 //! at least one, and one per sum or average.
 
 use std::collections::BTreeSet;
@@ -44,7 +47,7 @@ use firecraft_model::firestore::query::wire::{
     WireAggregationFunction, WireCursor, WireFilter,
 };
 use firecraft_model::firestore::{
-    DatabaseName, Document, DocumentPath, FieldPath, Timestamp, Value,
+    CollectionPath, DatabaseName, Document, DocumentPath, FieldPath, Timestamp, Value,
 };
 use firecraft_model::json::{self, Limits, Number, Style};
 use firecraft_model::{Category, Error, ErrorCode, error_code, text};
@@ -59,7 +62,7 @@ use super::{
 };
 use crate::refusal::Refusal;
 use crate::request::Request;
-use crate::retry::Retrier;
+use crate::retry::{ChunkSink, Retrier};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -482,22 +485,19 @@ pub(crate) async fn run_query_within(
             }));
         }
     };
-    let mut reading = PageReading::new(database, query, empty, limit);
-    let mut failed: Option<FirestoreError> = None;
-    // Each document is handed on as soon as the last byte of its message has arrived, and a stop
-    // ends the reading there: the rest of the answer is not read and the connection is dropped
-    // (FS-052, ARC-037). The answer is refused while it is read, once it passes its limit.
-    let mut sink = |chunk: &[u8]| match reading.feed(chunk, &mut each) {
-        Ok(()) if reading.page.stopped => ControlFlow::Break(()),
-        Ok(()) => ControlFlow::Continue(()),
-        Err(error) => {
-            failed = Some(error);
-            ControlFlow::Break(())
-        }
+    let mut sink = PageSink {
+        reading: PageReading::new(database, request, empty, limit),
+        each: &mut each,
+        failed: None,
     };
     let streamed = runner
         .read_streamed(Request::FirestoreRunQuery, built, limit, &mut sink)
         .await;
+    let PageSink {
+        mut reading,
+        failed,
+        ..
+    } = sink;
     let limit_of_page = query.limit;
     if let Some(error) = failed {
         return Err(Box::new(QueryFailure {
@@ -516,13 +516,37 @@ pub(crate) async fn run_query_within(
         },
         Err(failure) => Err(Box::new(QueryFailure {
             error: FirestoreError::Failed(failure),
-            // A query refused, or lost before its answer began, read nothing.
-            page: if reading.begun {
-                reading.counted(limit_of_page)
-            } else {
-                reading.page
-            },
+            page: reading.counted(limit_of_page),
         })),
+    }
+}
+
+/// The reading of a query's answer and the caller its documents are handed to.
+///
+/// Each document is handed on as soon as the last byte of its message has arrived, and a stop
+/// ends the reading there: the rest of the answer is not read and the connection is dropped
+/// (FS-052, ARC-037). The answer is refused while it is read, once it passes its limit.
+struct PageSink<'e, F> {
+    reading: PageReading,
+    each: &'e mut F,
+    /// Why the reading stopped before the answer's end.
+    failed: Option<FirestoreError>,
+}
+
+impl<F: FnMut(Document) -> ControlFlow<()>> ChunkSink for PageSink<'_, F> {
+    fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
+        match self.reading.feed(chunk, self.each) {
+            Ok(()) if self.reading.page.stopped => ControlFlow::Break(()),
+            Ok(()) => ControlFlow::Continue(()),
+            Err(error) => {
+                self.failed = Some(error);
+                ControlFlow::Break(())
+            }
+        }
+    }
+
+    fn restart(&mut self) -> bool {
+        self.reading.restart()
     }
 }
 
@@ -530,17 +554,50 @@ pub(crate) async fn run_query_within(
 struct PageReading {
     page: QueryPage,
     database: DatabaseName,
+    /// The collection of every document of the answer; `None` for a collection group, whose
+    /// documents come from many (KC-496).
+    collection: Option<CollectionPath>,
     emulator: bool,
     offset: u64,
+    limit: usize,
+    /// The reads of the attempts that broke off.
+    before: u64,
     /// A byte of the answer arrived.
     begun: bool,
+    /// The first message of the answer was an error: the query was refused.
+    refused: bool,
     stream: MessageStream,
+}
+
+fn new_stream(limit: usize) -> MessageStream {
+    MessageStream::new(Limits {
+        max_bytes: limit,
+        max_depth: MAX_JSON_DEPTH,
+    })
+}
+
+/// The collection whose documents `request` asks for, when it asks for one collection's: every
+/// document of the answer is in it (KC-496, FS-306).
+fn collection_asked(
+    database: &FirestoreDatabase,
+    request: &RunQueryRequest,
+) -> Option<CollectionPath> {
+    let [selector] = request.structured_query.from.as_slice() else {
+        return None;
+    };
+    if selector.all_descendants {
+        return None;
+    }
+    match parent_path(database, &request.parent).ok()? {
+        None => CollectionPath::root(&selector.collection_id),
+        Some(document) => document.collection(&selector.collection_id),
+    }
 }
 
 impl PageReading {
     fn new(
         database: &FirestoreDatabase,
-        query: &StructuredQuery,
+        request: &RunQueryRequest,
         page: QueryPage,
         limit: usize,
     ) -> Self {
@@ -548,22 +605,47 @@ impl PageReading {
             page,
             database: database.name().clone(),
             emulator: database.destination().is_emulator(),
-            offset: query.offset.map_or(0, u64::from),
+            collection: collection_asked(database, request),
+            offset: request.structured_query.offset.map_or(0, u64::from),
+            limit,
+            before: 0,
             begun: false,
-            stream: MessageStream::new(Limits {
-                max_bytes: limit,
-                max_depth: MAX_JSON_DEPTH,
-            }),
+            refused: false,
+            stream: new_stream(limit),
         }
+    }
+
+    /// The reads of this attempt (FS-140): the documents, the results skipped, and one for a
+    /// query that ran and returned no document (KC-501), which one refused, or lost before its
+    /// answer began, did not.
+    fn reads(&self) -> u64 {
+        let empty = self.page.received == 0 && self.begun && !self.refused;
+        self.page
+            .received
+            .saturating_add(self.page.skipped.min(self.offset))
+            .saturating_add(u64::from(empty))
+    }
+
+    /// Starts the reading again for the next attempt, keeping only the count of what this one
+    /// read; false once a document was handed on, which must not be handed on twice.
+    fn restart(&mut self) -> bool {
+        if self.page.received > 0 {
+            return false;
+        }
+        self.before = self.before.saturating_add(self.reads());
+        self.page.skipped = 0;
+        self.page.read_time = None;
+        self.begun = false;
+        self.refused = false;
+        self.stream = new_stream(self.limit);
+        true
     }
 
     /// The page as counted so far (FS-140).
     fn counted(&self, limit: Option<u32>) -> QueryPage {
         let mut page = self.page.clone();
-        let skipped = page.skipped.min(self.offset);
-        page.skipped = skipped;
-        let empty = u64::from(page.received == 0);
-        page.counts.reads = page.received.saturating_add(skipped).saturating_add(empty);
+        page.skipped = page.skipped.min(self.offset);
+        page.counts.reads = self.before.saturating_add(self.reads());
         page.more_may_follow =
             page.stopped || limit.is_some_and(|limit| page.received >= u64::from(limit));
         page
@@ -580,19 +662,30 @@ impl PageReading {
         let Self {
             page,
             database,
+            collection,
             emulator,
-            offset: _,
             begun,
+            refused,
             stream,
+            ..
         } = self;
         *begun = true;
         let emulator = *emulator;
         let mut handle = |index: usize, message: json::Value| {
-            read_message(index, &message, page, database, emulator, each)
+            *refused = index == 0 && message.get("error").is_some();
+            read_message(
+                index,
+                &message,
+                page,
+                database,
+                collection.as_ref(),
+                emulator,
+                each,
+            )
         };
         match stream.feed(chunk, &mut handle) {
             Ok(()) | Err(StreamError::Each(StopReading::Stopped)) => Ok(()),
-            Err(StreamError::Each(StopReading::Failed(error))) => Err(error),
+            Err(StreamError::Each(StopReading::Failed(error))) => Err(*error),
             Err(StreamError::Read(entry, read)) => Err(unreadable_text(request, entry, read)),
         }
     }
@@ -616,6 +709,7 @@ fn read_message(
     message: &json::Value,
     page: &mut QueryPage,
     database: &DatabaseName,
+    collection: Option<&CollectionPath>,
     emulator: bool,
     each: &mut impl FnMut(Document) -> ControlFlow<()>,
 ) -> Result<(), StopReading> {
@@ -662,6 +756,11 @@ fn read_message(
         }
     }
     if let Some(document) = document {
+        // A document of another collection would be shown, and later written, in the wrong
+        // place.
+        if collection.is_some_and(|asked| document.path.parent() != *asked) {
+            return Err(unreadable(request, text!("name_outside_collection"), place()).into());
+        }
         page.received = page.received.saturating_add(1);
         page.last = Some(document.clone());
         if each(document).is_break() {
@@ -677,12 +776,12 @@ enum StopReading {
     /// The caller stopped it.
     Stopped,
     /// The answer failed.
-    Failed(FirestoreError),
+    Failed(Box<FirestoreError>),
 }
 
 impl From<FirestoreError> for StopReading {
     fn from(error: FirestoreError) -> Self {
-        Self::Failed(error)
+        Self::Failed(Box::new(error))
     }
 }
 
@@ -869,6 +968,14 @@ pub(crate) fn read_aggregation_answer(
             unnamed = unnamed.saturating_add(1);
         }
         let place = || vec![PlaceStep::Field(name.clone())];
+        // A name that stands for two aggregations would give one of them the other's value; the
+        // query model prepares no such request.
+        if results
+            .iter()
+            .any(|earlier: &AggregateResult| earlier.alias == name)
+        {
+            return Err(unreadable(request, text!("result_ambiguous"), place()));
+        }
         let json = fields
             .iter()
             .find(|(member, _)| *member == name)

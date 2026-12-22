@@ -666,3 +666,20 @@ fn a_message_longer_than_its_limit_is_dropped_rather_than_cut() {
         Some(fits.len())
     );
 }
+
+#[test]
+fn an_error_is_read_alone_or_as_the_one_element_of_an_array() {
+    covers!("ARC-051");
+    let error = r#"{"error":{"code":429,"message":"slow","status":"RESOURCE_EXHAUSTED"}}"#;
+    for body in [error.to_owned(), format!(" [ {error} ] ")] {
+        let refusal = Refusal::read(Request::FirestoreRunQuery, 429, body.as_bytes());
+        assert_eq!(refusal.kind(), RefusalKind::RateLimited);
+        assert_eq!(refusal.message().unwrap().as_received(), "slow");
+    }
+    // Any other array says nothing of its own: the HTTP status decides.
+    for body in ["[]", &format!("[{error},{error}]"), &format!("[[{error}]]")] {
+        let refusal = Refusal::read(Request::FirestoreRunQuery, 400, body.as_bytes());
+        assert_eq!(refusal.kind(), RefusalKind::InvalidArgument, "{body}");
+        assert!(refusal.message().is_none());
+    }
+}

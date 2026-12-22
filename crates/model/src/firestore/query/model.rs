@@ -837,7 +837,8 @@ pub struct Query {
     pub offset: Option<u32>,
     /// The most documents read, 1 to 1,000,000 (FS-043).
     pub limit: Option<u32>,
-    /// The fields returned (FS-045); `None` for every field.
+    /// The fields returned (FS-045); `None` for every field, as an empty list is too (KC-626):
+    /// read it with [`Query::projected_fields`].
     pub projection: Option<Vec<FieldPath>>,
     /// The parameters (FS-057, FS-208).
     pub parameters: Vec<Parameter>,
@@ -889,6 +890,15 @@ impl Query {
             .as_ref()
             .map(Filter::conditions)
             .unwrap_or_default()
+    }
+
+    /// The fields the query is limited to; `None` when it returns whole documents, which a
+    /// projection that names no field does too (KC-626).
+    #[must_use]
+    pub fn projected_fields(&self) -> Option<&[FieldPath]> {
+        self.projection
+            .as_deref()
+            .filter(|fields| !fields.is_empty())
     }
 
     /// The parameter named `name`.

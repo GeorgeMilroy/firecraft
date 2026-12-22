@@ -987,3 +987,216 @@ fn an_aggregation_answer_is_read_to_one_mebibyte_and_no_more() {
         }
     }
 }
+
+// ----- an answer that breaks off, is refused, or names what was not asked ------------------------
+
+fn all_of_c() -> Query {
+    Query::new(Target::collection("c").unwrap())
+}
+
+/// Reads the first page of ten of `query` from an answer `body`.
+fn answered(
+    query: &Query,
+    status: u16,
+    body: &str,
+) -> Result<super::QueryPage, Box<super::QueryFailure>> {
+    let rig = Rig::new();
+    rig.answer(status, body);
+    rig.drive(run_query(
+        &rig.retrier(),
+        &google(),
+        &page_of(query, 10, None),
+        None,
+        |_| ControlFlow::Continue(()),
+    ))
+}
+
+#[test]
+fn a_query_that_breaks_off_before_its_first_document_is_asked_again() {
+    covers!("ARC-052", "FS-140");
+    let half = document_message("c/d0", T1);
+    let half = half.split_at(half.len() / 2).0;
+    let broken = Step::Pieces(
+        200,
+        Vec::new(),
+        vec![
+            Piece::text("["),
+            Piece::text(&format!(r#"{{"readTime":"{T1}"}},{half}"#)),
+            Piece::Break,
+        ],
+    );
+    let arrived = run_streamed(vec![broken, arriving(2)], DOCUMENTS_ANSWER_LIMIT, None);
+    let page = arrived.result.unwrap();
+    assert_eq!(arrived.sent, 2);
+    assert_eq!((page.received, arrived.seen.len()), (2, 2));
+    // The attempt that broke off ran and returned nothing (KC-501); the next returned two.
+    assert_eq!(page.counts.reads, 3);
+}
+
+#[test]
+fn a_refusal_wrapped_in_the_array_of_the_stream_keeps_its_status_and_its_message() {
+    covers!("FS-051", "ARC-051");
+    let error = r#"{"error":{"code":400,"message":"The query requires an index.","status":"FAILED_PRECONDITION"}}"#;
+    for body in [error.to_owned(), format!("[{error}]")] {
+        let failure = answered(&all_of_c(), 400, &body).unwrap_err();
+        let refusal = failure.error.refusal().unwrap();
+        assert_eq!(refusal.kind(), RefusalKind::PreconditionNotMet);
+        assert_eq!(failure.error.error().category(), Category::Unsupported);
+        assert_eq!(
+            refusal.message().unwrap().as_received(),
+            "The query requires an index."
+        );
+    }
+}
+
+#[test]
+fn a_query_refused_inside_a_success_counts_no_read() {
+    covers!("FS-140");
+    let refusal = r#"{"error":{"code":403,"status":"PERMISSION_DENIED"}}"#;
+    let failure = answered(&all_of_c(), 200, &format!("[{refusal}]")).unwrap_err();
+    assert_eq!(failure.page.counts.reads, 0);
+    // A query that had begun to answer ran: it is billed at least one read (KC-501).
+    let begun = format!(r#"[{{"readTime":"{T1}"}},{refusal}]"#);
+    let failure = answered(&all_of_c(), 200, &begun).unwrap_err();
+    assert_eq!(failure.page.counts.reads, 1);
+}
+
+#[test]
+fn a_query_of_one_collection_refuses_a_document_of_another() {
+    covers!("SEC-061");
+    let refused = |query: &Query, path: &str| {
+        let result = answered(query, 200, &stream(&[document_message(path, T1)]));
+        result.err().map(|failure| {
+            assert_eq!(failure.page.received, 0);
+            let error = failure.error.error();
+            assert_eq!(error.code().as_str(), "clients.answer_unexpected");
+            error.fact("rule").unwrap().to_string()
+        })
+    };
+    let outside = Some("name_outside_collection".to_owned());
+    assert_eq!(refused(&all_of_c(), "c/x"), None);
+    assert_eq!(refused(&all_of_c(), "elsewhere/x"), outside);
+    // A collection of the same ID under a document is another collection.
+    assert_eq!(refused(&all_of_c(), "u/x/c/y"), outside);
+    let nested = Query::new(Target::collection("u/x/c").unwrap());
+    assert_eq!(refused(&nested, "u/x/c/y"), None);
+    assert_eq!(refused(&nested, "u/z/c/y"), outside);
+    // A collection group returns documents of many collections (KC-496).
+    let group = Query::new(Target::group(Vec::new(), "c").unwrap());
+    assert_eq!(refused(&group, "u/x/c/y"), None);
+}
+
+#[test]
+fn a_document_of_another_database_is_refused() {
+    covers!("FS-306");
+    let body = r#"[{"document":{"name":"projects/demo-project/databases/other/documents/c/x"}}]"#;
+    let failure = answered(&all_of_c(), 200, body).unwrap_err();
+    assert_eq!(
+        failure.error.error().code().as_str(),
+        "clients.answer_unexpected"
+    );
+}
+
+#[test]
+fn more_may_follow_only_a_full_page() {
+    covers!("FS-009");
+    for (count, more) in [(9, false), (10, true)] {
+        let messages: Vec<String> = (0..count)
+            .map(|n| document_message(&format!("c/d{n}"), T1))
+            .collect();
+        let page = answered(&all_of_c(), 200, &stream(&messages)).unwrap();
+        assert_eq!(page.more_may_follow, more, "{count}");
+    }
+}
+
+#[test]
+fn a_field_ordered_beside_the_document_name_is_a_second_range_field() {
+    covers!("FS-140");
+    // `__name__` always counts as a range field, and an ordered field counts beside another
+    // (KC-500).
+    let mut query = all_of_c();
+    query.orders = vec![order("a", Direction::Ascending)];
+    let page = answered(&query, 200, &stream(&[document_message("c/d", T1)])).unwrap();
+    assert!(page.reads_at_least);
+}
+
+#[test]
+fn an_error_message_without_a_usable_code_is_a_failure_of_the_server() {
+    covers!("ARC-051");
+    for code in ["", r#""code":7,"#, r#""code":"403","#] {
+        let body = format!(r#"[{{"error":{{{code}"message":"x"}}}}]"#);
+        let failure = answered(&all_of_c(), 200, &body).unwrap_err();
+        let refusal = failure.error.refusal().unwrap();
+        assert_eq!(
+            (refusal.status(), refusal.kind()),
+            (500, RefusalKind::ServerFailed),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_done_that_is_not_a_boolean_is_refused() {
+    covers!("SEC-061");
+    let rule = |error: &FirestoreError| error.error().fact("rule").unwrap().to_string();
+    let failure = answered(&all_of_c(), 200, r#"[{"done":"yes"}]"#).unwrap_err();
+    assert_eq!(rule(&failure.error), "done_invalid");
+    let rig = Rig::new();
+    let mut query = all_of_c();
+    query.aggregations = vec![aggregate(
+        Some("n"),
+        AggregationFunction::Count { up_to: None },
+    )];
+    rig.answer(
+        200,
+        r#"[{"result":{"aggregateFields":{"n":{"integerValue":"3"}}},"done":1}]"#,
+    );
+    let error = rig
+        .drive(run_aggregation(
+            &rig.retrier(),
+            &google(),
+            &aggregation_of(&query),
+            None,
+        ))
+        .unwrap_err();
+    assert_eq!(rule(&error), "done_invalid");
+}
+
+#[test]
+fn an_alias_named_like_the_servers_never_labels_another_aggregation() {
+    covers!("FS-047");
+    let rig = Rig::new();
+    let mut query = all_of_c();
+    query.aggregations = vec![
+        aggregate(Some("field_1"), AggregationFunction::Count { up_to: None }),
+        aggregate(None, AggregationFunction::Sum(field("a"))),
+    ];
+    let mut request = aggregation_of(&query);
+    let answer = r#"[{"result":{"aggregateFields":{"field_1":{"integerValue":"3"},"field_2":{"integerValue":"700"}}}}]"#;
+    rig.answer(200, answer);
+    let got = rig
+        .drive(run_aggregation(&rig.retrier(), &google(), &request, None))
+        .unwrap();
+    let results: Vec<(&str, AggregateValue)> = got
+        .results
+        .iter()
+        .map(|result| (result.alias.as_str(), result.value))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("field_1", AggregateValue::Integer(3)),
+            ("field_2", AggregateValue::Integer(700)),
+        ]
+    );
+    // A request made without that care is refused rather than read wrongly.
+    request.structured_aggregation_query.aggregations[1].alias = None;
+    rig.answer(200, answer);
+    let error = rig
+        .drive(run_aggregation(&rig.retrier(), &google(), &request, None))
+        .unwrap_err();
+    assert_eq!(
+        error.error().fact("rule").unwrap().to_string(),
+        "result_ambiguous"
+    );
+}

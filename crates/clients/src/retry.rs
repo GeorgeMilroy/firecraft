@@ -15,8 +15,9 @@
 //!   early (ARC-037).
 //! - [`Retrier::read_streamed`] for a read whose answer is handed on as it arrives, chunk by
 //!   chunk, to a [`ChunkSink`] (KC-033, FS-052, SEC-061): under the same rules, but a read is
-//!   retried only while nothing of its body was handed on, a failure after that ends the call
-//!   with what arrived, and the sink may stop the reading, which drops the connection.
+//!   retried only while nothing of its body was handed on or the sink says that nothing of it
+//!   went further ([`ChunkSink::restart`]); any other failure ends the call with what arrived,
+//!   and the sink may stop the reading, which drops the connection.
 //! - [`Retrier::change`] for a request that changes remote data, with a [`Change`]: whether it is
 //!   idempotent ([`Idempotence`], which has no default: a commit's comes from
 //!   [`commit_idempotence`]) and the instant by which its first attempt must start (30 seconds
@@ -132,8 +133,9 @@ pub use writes::{DocumentId, WriteOperation, WritePrecondition, WriteShape, comm
 
 use crate::emulators::Cancellation;
 use crate::exchange::{ClientError, status_unexpected};
+use crate::firestore::Counts;
 use crate::json;
-use crate::refusal::{ERROR_ANSWER_LIMITS, Refusal};
+use crate::refusal::{ERROR_ANSWER_LIMITS, Refusal, error_object};
 use crate::request::Request;
 
 /// How long after the first attempt started the last may start, the retry after a token renewal
@@ -343,6 +345,14 @@ pub trait ChunkSink {
     /// The next chunk of the body, never empty. [`ControlFlow::Break`] stops the reading: the
     /// rest of the body is not read and the connection is dropped.
     fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()>;
+
+    /// Asked before a retry of an attempt that failed after chunks of its body were handed on:
+    /// true when nothing of them went further than the sink, which has now dropped them and is
+    /// ready for the next attempt's body from its first byte; false, unless the sink says
+    /// otherwise, which ends the read with that failure.
+    fn restart(&mut self) -> bool {
+        false
+    }
 }
 
 impl<F> ChunkSink for F
@@ -385,6 +395,9 @@ pub struct Failure {
     attempts: u32,
     waited: Duration,
     outcome_unknown: bool,
+    /// What the attempts received before the request failed, for the meter (FS-140): set by the
+    /// client that read it.
+    pub(crate) counts: Counts,
 }
 
 impl Failure {
@@ -452,6 +465,7 @@ impl fmt::Debug for Failure {
             .field("attempts", &self.attempts)
             .field("waited", &self.waited)
             .field("outcome_unknown", &self.outcome_unknown)
+            .field("counts", &self.counts)
             .finish()
     }
 }
@@ -496,7 +510,8 @@ enum Ended {
         unknown: bool,
         /// The wait the answer asked for.
         asked: Option<Duration>,
-        /// Part of its body was handed on to the sink: no retry may follow.
+        /// Part of its body was handed on to the sink: a retry follows only when the sink can
+        /// start again.
         handed: bool,
     },
     NotStarted,
@@ -534,6 +549,7 @@ impl Run {
             attempts: self.attempts,
             waited: elapsed.saturating_sub(self.ran),
             outcome_unknown: self.unknown,
+            counts: Counts::default(),
         }
     }
 }
@@ -669,9 +685,10 @@ impl Retrier<'_> {
     /// or before a byte is read when it announces more (SEC-061).
     ///
     /// The rules of [`Retrier::read`] hold, the same cancellation and the same absence of a time
-    /// limit included, with two more: an attempt is retried only while nothing of its body was
-    /// handed on, so that the sink never receives a body twice; and once a chunk was handed on, a
-    /// failure ends the call, the sink keeping what arrived. When the sink stops the reading,
+    /// limit included, with one more: once a chunk of its body was handed on, an attempt is
+    /// retried only when the sink dropped what it had received and starts again
+    /// ([`ChunkSink::restart`]), so that nothing is handed further twice; otherwise a failure
+    /// ends the call, the sink keeping what arrived. When the sink stops the reading,
     /// the rest of the body is not read, the connection is dropped, and the answer says so.
     ///
     /// # Errors
@@ -836,9 +853,7 @@ impl Retrier<'_> {
                 return Err(run.failure(error, self.clock.monotonic()));
             }
             let category = error.error().category();
-            // Once part of a body was handed on, a retry would hand it on twice.
             let retried = idempotence == Idempotence::Idempotent
-                && !handed
                 && matches!(category, Category::Quota | Category::Network)
                 && run.attempts < u32::from(self.attempts.get());
             if !retried {
@@ -849,6 +864,11 @@ impl Retrier<'_> {
             let resumes = now.saturating_add(delay);
             if resumes > run.start_limit(change.as_ref()) {
                 // The wait would end beyond the limit: the retries end at once.
+                return Err(run.failure(error, now));
+            }
+            // Once part of a body was handed on, a retry would hand it on twice, unless the sink
+            // still holds all of it and starts again.
+            if handed && !sink.as_deref_mut().is_some_and(ChunkSink::restart) {
                 return Err(run.failure(error, now));
             }
             if !self.wait(&error.error(), run.attempts, resumes).await {
@@ -1026,7 +1046,7 @@ impl Retrier<'_> {
         );
         let asked = asked::asked_wait(
             &headers,
-            parsed.as_ref().and_then(|value| value.get("error")),
+            parsed.as_ref().and_then(error_object),
             self.clock.now_utc(),
         );
         Ended::Failed {

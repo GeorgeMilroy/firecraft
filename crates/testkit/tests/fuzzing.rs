@@ -276,9 +276,22 @@ fn made(target: &str) -> Vec<(Vec<u8>, Outcome)> {
         }
         "firestore_pasted_query" => {
             let query = r#"{"from":[{"collectionId":"c"}]}"#;
+            // Both are read, and pass the limits once written as query JSON: groups at the last
+            // level a paste may have, and orders whose missing directions are written.
+            let groups = 20;
+            let deep = format!(
+                r#"{{"from":[{{"collectionId":"c"}}],"where":{}{}{}}}"#,
+                r#"{"compositeFilter":{"op":"AND","filters":["#.repeat(groups),
+                r#"{"unaryFilter":{"op":"IS_NULL","field":{"fieldPath":"a"}}}"#,
+                "]}}".repeat(groups)
+            );
+            let orders = vec![r#"{"field":{"fieldPath":"a"}}"#; 36_000].join(",");
+            let long = format!(r#"{{"from":[{{"collectionId":"c"}}],"orderBy":[{orders}]}}"#);
             vec![
                 (padded(query, MIB), accepted),
                 (padded(query, MIB + 1), refused),
+                (deep.into_bytes(), accepted),
+                (long.into_bytes(), accepted),
             ]
         }
         _ => Vec::new(),

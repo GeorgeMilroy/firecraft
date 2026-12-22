@@ -930,6 +930,23 @@ fn a_document_is_read_by_batch_get_and_a_missing_one_is_answered_as_missing() {
 }
 
 #[test]
+fn a_document_read_cut_short_is_counted_for_what_arrived() {
+    covers!(C: "FS-140");
+    let rig = rig();
+    let id = rig.real();
+    let at = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    rig.firestore.answer(
+        &at,
+        200,
+        r#"[{"found":{"name":"projects/demo-project/databases/(default)/documents/users/alice"}},{"error":{"code":403,"status":"PERMISSION_DENIED"}}]"#,
+    );
+    let params = json!({"connection": id, "path": "users/alice"});
+    let refused = rig.run("firestore.documents.get", &params).unwrap_err();
+    assert_eq!(refused.category(), Category::Permission);
+    assert_eq!(rig.meter()["connections"][0]["figures"], figures(1, 0));
+}
+
+#[test]
 fn a_document_a_listing_named_is_read_whatever_its_id_and_the_length_of_its_name() {
     covers!(C: "FS-007");
     let rig = rig();

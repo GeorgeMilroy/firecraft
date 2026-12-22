@@ -464,10 +464,10 @@ fn a_stream_that_ends_with_an_error_keeps_what_it_delivered() {
         &recorded::answer(FirestoreRequest::RunQuery, FirestoreAnswer::StreamError),
     );
     let query = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
-                       "structuredQuery": {"from": [{"collectionId": "c"}]}});
+                       "structuredQuery": {"from": [{"collectionId": "users"}]}});
     let streamed = rig.query(&json!({"connection": id, "query": query}));
     let page = streamed.ok();
-    assert_eq!(streamed.paths(), ["c/d0", "c/d1"]);
+    assert_eq!(streamed.paths(), ["users/u0", "users/u1"]);
     assert_eq!(page["received"], 2);
     assert_eq!(page["reads"], 2);
     assert_eq!(page["error"]["category"], "network");

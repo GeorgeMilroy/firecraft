@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use firecraft_clients::firestore::{
-    COLLECTION_PAGE_SIZE, Entry, FirestoreError, batch_get, list_collection_ids, list_databases,
-    list_documents, list_with_missing,
+    COLLECTION_PAGE_SIZE, Counts, Entry, FirestoreError, batch_get, list_collection_ids,
+    list_databases, list_documents, list_with_missing,
 };
 use firecraft_i18n::key;
 use firecraft_model::firestore::{CollectionPath, DatabaseName, Document};
@@ -577,13 +577,20 @@ impl Command for GetDocument {
                 std::slice::from_ref(&path),
                 None,
             )
-            .await
-            .map_err(|error| Reach::failed(&error))?;
-            reach.report(
-                database.name().database(),
-                path_key(path.segments()),
-                &got.counts,
-            );
+            .await;
+            // A read that failed is counted for what it had received (FS-140).
+            let counts = match &got {
+                Ok(got) => got.counts,
+                Err(error) => error.counts(),
+            };
+            if got.is_ok() || counts != Counts::default() {
+                reach.report(
+                    database.name().database(),
+                    path_key(path.segments()),
+                    &counts,
+                );
+            }
+            let got = got.map_err(|error| Reach::failed(&error))?;
             let document = got.entries.iter().find_map(|entry| match entry {
                 Entry::Found(document) => Some(typed(document, database.name())),
                 Entry::Missing(_) => None,

@@ -43,10 +43,10 @@ fn now() -> String {
         .format_rfc3339()
 }
 
-/// One message of a query's answer.
-fn message(n: i64, read_time: &str) -> String {
+/// One message of the answer to a query of `collection`.
+fn message(collection: &str, n: i64, read_time: &str) -> String {
     format!(
-        r#"{{"document":{{"name":"projects/demo-project/databases/(default)/documents/users/u{n:02}","fields":{{"n":{{"integerValue":"{n}"}}}},"createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"readTime":"{read_time}"}}"#
+        r#"{{"document":{{"name":"projects/demo-project/databases/(default)/documents/{collection}/u{n:02}","fields":{{"n":{{"integerValue":"{n}"}}}},"createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"readTime":"{read_time}"}}"#
     )
 }
 
@@ -57,10 +57,11 @@ fn query_answer(body: &[u8]) -> String {
     let first = query["startAt"]["values"][0]["integerValue"]
         .as_str()
         .map_or(0, |after| after.parse::<i64>().unwrap().saturating_add(1));
+    let collection = query["from"][0]["collectionId"].as_str().unwrap();
     let limit = query["limit"].as_i64().unwrap_or(DOCUMENTS);
     let read_time = body["readTime"].as_str().map_or_else(now, str::to_owned);
     let messages: Vec<String> = (first..DOCUMENTS.min(first.saturating_add(limit)))
-        .map(|n| message(n, &read_time))
+        .map(|n| message(collection, n, &read_time))
         .collect();
     if messages.is_empty() {
         format!(r#"[{{"readTime":"{read_time}"}}]"#)

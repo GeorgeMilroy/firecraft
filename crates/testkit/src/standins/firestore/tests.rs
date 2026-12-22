@@ -237,7 +237,7 @@ async fn a_stream_that_ends_with_an_error_keeps_the_documents_before_it() {
     )
     .await
     .unwrap_err();
-    assert_eq!(seen, ["c/d0", "c/d1"]);
+    assert_eq!(seen, ["users/u0", "users/u1"]);
     assert_eq!(failure.page.received, 2);
     assert_eq!(failure.page.counts.reads, 2);
     assert!(matches!(failure.error, FirestoreError::StreamEnded(_)));

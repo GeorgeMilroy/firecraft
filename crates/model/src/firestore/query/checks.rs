@@ -5,9 +5,13 @@
 //! violation is refused, and on Enterprise it is a warning the user may send past. The rules
 //! that are not edition limits (a sixth aggregation, KC-460; a document name that is not a
 //! reference, FS-305; a list operator without a list; an empty group; a query whose query JSON
-//! would nest deeper than its reader takes, FS-042; a parameter of the vector type, FS-303; a
+//! would nest deeper or be longer than its reader takes, FS-042, FS-303; a parameter of the vector type, FS-303; a
 //! limit, offset, `upTo` or cursor the query JSON cannot hold, FS-043, KC-460, KC-469) are
 //! refused on every edition, so that a query that passes can always be saved and read again.
+//!
+//! Each value of an `in` or an `array-contains-any` counts as a disjunction of its own, because
+//! Firestore takes these operators as shorthands for an OR of equalities (KC-628), and so the
+//! condition counts once for each of them among the conditions of the normal form (KC-629).
 //!
 //! The checks are linear in the size of the query: the disjunctive normal form is counted
 //! without being built, and built only for a query whose count is within its limit and which
@@ -17,11 +21,11 @@ use std::collections::BTreeSet;
 
 use crate::error::{Category, Error, ErrorCode};
 use crate::firestore::{Edition, FieldPath, Value, check_field_name};
-use crate::json;
+use crate::json::{self, Style};
 use crate::literal::StaticText;
 
 use super::builder::written_order;
-use super::json::{MAX_LIMIT, MAX_QUERY_DEPTH, query_json};
+use super::json::{MAX_LIMIT, MAX_QUERY_BYTES, MAX_QUERY_DEPTH, query_json};
 use super::model::{
     AggregationFunction, Condition, FieldOperator, Filter, GroupOperator, Operand, Query,
     is_document_name,
@@ -85,6 +89,9 @@ pub enum QueryRule {
     /// Groups, or values, nested so deep that the query JSON would be deeper than the 64 levels
     /// its reader takes (FS-042, FS-303), on every edition.
     TooDeep,
+    /// A query JSON longer than the 1 MiB its reader takes (FS-303), measured in its longer,
+    /// indented form, on every edition.
+    TooLarge,
     /// A parameter of the vector type, which FireCraft does not edit (FS-303, FS-094), on
     /// every edition.
     ParameterVector,
@@ -120,6 +127,7 @@ impl QueryRule {
             Self::OperandNotList => crate::text!("operand_not_list"),
             Self::GroupEmpty => crate::text!("group_empty"),
             Self::TooDeep => crate::text!("too_deep"),
+            Self::TooLarge => crate::text!("too_large"),
             Self::ParameterVector => crate::text!("parameter_vector"),
             Self::LimitRange => crate::text!("limit_range"),
             Self::OffsetRange => crate::text!("offset_range"),
@@ -140,6 +148,7 @@ impl QueryRule {
                 | Self::OperandNotList
                 | Self::GroupEmpty
                 | Self::TooDeep
+                | Self::TooLarge
                 | Self::ParameterVector
                 | Self::LimitRange
                 | Self::OffsetRange
@@ -219,13 +228,28 @@ fn to_u64(count: usize) -> u64 {
 // ---------------------------------------------------------------------------------------------
 // Disjunctive normal form (FS-049).
 
-/// The number of disjunctions of `filter` in disjunctive normal form, without building it: a
-/// condition is one, an OR group the sum of its filters', an AND group the product. Saturates at
+/// How many disjunctions `condition` stands for: one for each value of an `in` or an
+/// `array-contains-any` (KC-628), at least one; one for any other condition, a `not-in` included,
+/// which stands for an AND, and for a list still to be answered.
+fn condition_disjunctions(condition: &Condition) -> u64 {
+    match condition {
+        Condition::Field {
+            op: FieldOperator::In | FieldOperator::ArrayContainsAny,
+            operand,
+            ..
+        } => to_u64(list_len(operand).unwrap_or(1)).max(1),
+        Condition::Field { .. } | Condition::Unary { .. } => 1,
+    }
+}
+
+/// The number of disjunctions of `filter` in disjunctive normal form, as Firestore counts them
+/// (KC-628), without building it: a condition is one, or one for each value of an `in` or an
+/// `array-contains-any`, an OR group the sum of its filters', an AND group the product. Saturates at
 /// `u64::MAX`.
 #[must_use]
 pub fn disjunction_count(filter: &Filter) -> u64 {
     match filter {
-        Filter::Condition(_) => 1,
+        Filter::Condition(condition) => condition_disjunctions(condition),
         Filter::Group {
             op: GroupOperator::Or,
             filters,
@@ -242,14 +266,17 @@ pub fn disjunction_count(filter: &Filter) -> u64 {
 }
 
 /// The number of conditions of `filter` in disjunctive normal form, summed over its
-/// disjunctions, without building it. Saturates at `u64::MAX`.
+/// disjunctions as [`disjunction_count`] counts them, without building it. Saturates at `u64::MAX`.
 #[must_use]
 pub fn dnf_condition_count(filter: &Filter) -> u64 {
     // (disjunctions, conditions) of each filter; for an AND of A and B the conditions are
     // conditions(A)·disjunctions(B) + conditions(B)·disjunctions(A).
     fn walk(filter: &Filter) -> (u64, u64) {
         match filter {
-            Filter::Condition(_) => (1, 1),
+            Filter::Condition(condition) => {
+                let count = condition_disjunctions(condition);
+                (count, count)
+            }
             Filter::Group {
                 op: GroupOperator::Or,
                 filters,
@@ -271,7 +298,7 @@ pub fn dnf_condition_count(filter: &Filter) -> u64 {
 }
 
 /// The number of disjunctions of `filter` in disjunctive normal form with each empty group
-/// counted as one: never below what building the form takes at any step, since no factor of
+/// and each condition counted as one: never below what building the form takes at any step, since no factor of
 /// zero can hide the size of the products before it. Saturates at `u64::MAX`.
 fn building_bound(filter: &Filter) -> u64 {
     match filter {
@@ -301,8 +328,9 @@ thread_local! {
 
 /// `filter` in disjunctive normal form: a list of disjunctions, each the conditions that must
 /// all hold. An empty list matches nothing (an empty OR); a disjunction with no condition
-/// matches every document (an empty AND). It is built in full: use [`disjunction_count`]
-/// first to bound it.
+/// matches every document (an empty AND). An `in` or an `array-contains-any` stays one condition,
+/// where [`disjunction_count`] counts its values. It is built in full: use [`disjunction_count`],
+/// never below its length unless a group is empty, first to bound it.
 #[must_use]
 pub fn disjunctive_normal_form(filter: &Filter) -> Vec<Vec<&Condition>> {
     match filter {
@@ -472,11 +500,9 @@ fn disjunction_violations(
             count,
             MAX_DISJUNCTIONS,
         ));
-        // The per-disjunction rules are checked on a form small enough to build.
-        return;
     }
-    // An empty group, refused on its own, multiplies the count by zero: the form is then built
-    // only when the count that ignores the zero is within the limit too (FS-048 stays linear).
+    // The per-disjunction rules are checked on a form small enough to build (FS-048 stays
+    // linear). An empty group, refused on its own, would multiply its size by zero.
     if has_empty_group(filter) || building_bound(filter) > MAX_DISJUNCTIONS {
         return;
     }
@@ -617,12 +643,22 @@ fn form_violations(query: &Query, out: &mut Vec<QueryViolation>) {
     }
     // Measured on the form the query JSON writes, so that a deep value counts as deep groups
     // do (FS-042).
-    let depth = json_depth(&query_json(query));
+    let written = query_json(query);
+    let depth = json_depth(&written);
     if depth > MAX_QUERY_DEPTH {
         out.push(QueryViolation::counted(
             QueryRule::TooDeep,
             to_u64(depth),
             to_u64(MAX_QUERY_DEPTH),
+        ));
+    }
+    // The indented form is the longer of the two that are written (FS-303).
+    let length = json::write(&written, Style::Indented).len();
+    if length > MAX_QUERY_BYTES {
+        out.push(QueryViolation::counted(
+            QueryRule::TooLarge,
+            to_u64(length),
+            to_u64(MAX_QUERY_BYTES),
         ));
     }
 }

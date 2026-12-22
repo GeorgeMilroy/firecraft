@@ -281,7 +281,7 @@ impl Net {
             .as_ref()
             .map_or_else(EgressPolicy::fixed, |network| network.policy.clone());
         Self {
-            driver: Arc::new(TokenDriver::new(
+            driver: shared(TokenDriver::new(
                 Arc::clone(&clock),
                 Arc::clone(&spawner),
                 policy,
@@ -290,8 +290,8 @@ impl Net {
             network,
             clock,
             slot: None,
-            google: Arc::default(),
-            gcloud: Arc::default(),
+            google: shared(google::Google::default()),
+            gcloud: shared(gcloud::Gcloud::default()),
             pasted: AtomicU64::new(1),
             emulators: emulators::Emulators::default(),
             gates: limit::Gates::default(),

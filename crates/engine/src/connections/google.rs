@@ -40,7 +40,7 @@ use firecraft_model::{
     Category, Error, ErrorCode, MonotonicTime, SecretBytes, StaticText, error_code, text,
 };
 use firecraft_ports::http::limits;
-use firecraft_ports::{BoxFuture, Clock, HttpClient, LocalListener, Opener, shared};
+use firecraft_ports::{BoxFuture, Clock, HttpClient, LocalListener, MaybeSend, Opener, shared};
 use firecraft_store::records::{
     CredentialRecord, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
 };
@@ -510,9 +510,9 @@ impl Net {
 
     /// Runs `end` once a decision that begins to wait now has waited its time. `end` must not keep
     /// the engine's state alive until then.
-    pub(super) fn after_decision_time(&self, end: impl FnOnce() + Send + 'static) {
+    pub(super) fn after_decision_time(&self, end: impl FnOnce() + MaybeSend + 'static) {
         let sleep = self.clock.sleep(DECISION_LIFETIME);
-        let task = Box::pin(async move {
+        let task: BoxFuture<'static, ()> = Box::pin(async move {
             sleep.await;
             end();
         });

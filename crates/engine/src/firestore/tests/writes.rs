@@ -1,0 +1,1194 @@
+//! The commands that change documents through the engine (FS-080 to FS-094, FS-216, FS-218), on a
+//! Firestore in memory that applies commits as the emulator was seen to
+//! (`firecraft_testkit::documents`).
+
+use super::queries::Streamed;
+use super::*;
+use crate::store_tests::put_settings;
+use crate::{CONFIRMATION_REQUIRED, Event, Options};
+
+pub(super) const DB: &str = "(default)";
+pub(super) const CREATE: &str = "firestore.documents.create";
+pub(super) const UPDATE: &str = "firestore.documents.update";
+pub(super) const DUPLICATE: &str = "firestore.documents.duplicate";
+pub(super) const DELETE: &str = "firestore.documents.delete";
+pub(super) const SELECTED: &str = "firestore.documents.delete_selected";
+pub(super) const MANY: &str = "firestore.documents.update_many";
+/// The marker every value a test writes or reads holds, which nothing but a result may show.
+const SECRET: &str = "zebra-value";
+
+/// A string field as the REST API writes it.
+pub(super) fn string(text: &str) -> Value {
+    json!({ "stringValue": text })
+}
+
+/// A real project's connection whose database holds `users/alice` and `users/bob`.
+pub(super) struct Project {
+    pub(super) rig: Rig,
+    pub(super) source: Source,
+    pub(super) id: String,
+}
+
+pub(super) fn alice() -> Value {
+    json!({
+        "name": string("Alice zebra-value"),
+        "age": {"integerValue": "40"},
+        "a.b": string("dotted"),
+        "address": {"mapValue": {"fields": {
+            "city": string("Colombo"), "zip": string("00100"),
+        }}},
+    })
+}
+
+pub(super) fn bob() -> Value {
+    json!({"name": string("Bob"), "nick": string("Bobby")})
+}
+
+pub(super) fn project_on(source: Source) -> Project {
+    let rig = rig_with(&source);
+    let id = rig.real();
+    let mut documents = Documents::new();
+    documents.put(DB, "users/alice", alice());
+    documents.put(DB, "users/bob", bob());
+    rig.firestore.state.lock().unwrap().documents = Some(documents);
+    Project { rig, source, id }
+}
+
+pub(super) fn project() -> Project {
+    project_on(new_source())
+}
+
+impl Project {
+    /// `more` with the connection and the database.
+    pub(super) fn params(&self, more: &Value) -> Value {
+        let mut params = json!({"connection": self.id, "database": DB});
+        for (name, value) in more.as_object().unwrap() {
+            params[name] = value.clone();
+        }
+        params
+    }
+
+    /// Runs `id` to its end with `confirm`, the clock going on whenever everything waits for it.
+    pub(super) fn change(&self, id: &str, more: &Value, confirm: Option<&str>) -> Streamed {
+        self.invoked(id, &self.params(more), confirm, |_| false)
+    }
+
+    /// As [`Project::change`], cancelled as soon as `cancels` says so.
+    fn invoked(
+        &self,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+        cancels: impl Fn(&Rig) -> bool,
+    ) -> Streamed {
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self.rig.invoker().invoke_with(id, params, options);
+        let mut partials = Vec::new();
+        for _ in 0..1_000 {
+            self.rig.spawner.run_until_stalled();
+            if cancels(&self.rig) {
+                invocation.cancel();
+                self.rig.spawner.run_until_stalled();
+            }
+            let mut moved = false;
+            while let Some(event) = invocation.try_next() {
+                moved = true;
+                let outcome = match event {
+                    Event::PartialResult(value) => {
+                        partials.push(value);
+                        continue;
+                    }
+                    Event::Finished(value) => Ok(value),
+                    Event::Failed(error) => Err(error),
+                    Event::Cancelled => Err(Error::new(Category::Cancelled, crate::CANCELLED)),
+                    Event::Started | Event::Progress(_) => continue,
+                };
+                return Streamed { partials, outcome };
+            }
+            if !moved && let Some(wait) = self.rig.clock.nearest_sleeper() {
+                self.rig.clock.advance(wait);
+            }
+        }
+        panic!("{id} never ended");
+    }
+
+    pub(super) fn documents<T>(&self, work: impl FnOnce(&mut Documents) -> T) -> T {
+        work(
+            self.rig
+                .firestore
+                .state
+                .lock()
+                .unwrap()
+                .documents
+                .as_mut()
+                .unwrap(),
+        )
+    }
+
+    pub(super) fn fields(&self, path: &str) -> Option<Value> {
+        self.documents(|documents| documents.fields(DB, path).cloned())
+    }
+
+    pub(super) fn time(&self, path: &str) -> String {
+        self.documents(|documents| documents.update_time(DB, path).unwrap())
+    }
+
+    /// The next commits end as `fates` say, in their order.
+    pub(super) fn fate(&self, fates: impl IntoIterator<Item = Fate>) {
+        let mut state = self.rig.firestore.state.lock().unwrap();
+        state.commits.extend(fates);
+    }
+
+    /// The bodies of the commits sent since the start.
+    pub(super) fn commits(&self) -> Vec<Value> {
+        self.rig
+            .firestore
+            .sent()
+            .into_iter()
+            .filter(|sent| sent.place.ends_with(":commit"))
+            .map(|sent| serde_json::from_str(&sent.body).unwrap())
+            .collect()
+    }
+
+    /// The whole of what was sent.
+    pub(super) fn requests(&self) -> usize {
+        self.rig.firestore.data_sent().len()
+    }
+
+    /// The entries of the activity log, the newest first.
+    pub(super) fn log(&self) -> Vec<Value> {
+        let listed = self.rig.ok("activity.list", &json!({}));
+        listed["entries"].as_array().unwrap().clone()
+    }
+
+    pub(super) fn production(&self) {
+        self.update(&json!({"environment": "production"}));
+    }
+
+    /// Changes the connection's settings, confirmed with its name.
+    pub(super) fn update(&self, settings: &Value) {
+        let listed = self.rig.ok("connections.list", &json!({}));
+        let name = listed["connections"][0]["name"].as_str().unwrap();
+        let mut params = json!({"connection": self.id});
+        for (key, value) in settings.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        let options = Options {
+            confirm: Some(name.to_owned()),
+        };
+        self.rig.stream("connections.update", &params, options).ok();
+    }
+
+    /// Runs `id` with `meanwhile` happening while it waits to read its documents again.
+    pub(super) fn interrupted(
+        &self,
+        id: &str,
+        more: &Value,
+        meanwhile: impl FnOnce(&Self),
+    ) -> Result<Value, Error> {
+        let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+        self.rig.firestore.answer(&read, 503, "{}");
+        let mut invocation = self.rig.invoker().invoke(id, &self.params(more));
+        self.rig.spawner.run_until_stalled();
+        meanwhile(self);
+        let mut state = self.rig.firestore.state.lock().unwrap();
+        state.replies.remove(&read).unwrap();
+        drop(state);
+        for _ in 0..100 {
+            if let Some(wait) = self.rig.clock.nearest_sleeper() {
+                self.rig.clock.advance(wait);
+            }
+            self.rig.spawner.run_until_stalled();
+            if let Some(ended) = block_on(invocation.outcome()) {
+                return ended;
+            }
+        }
+        panic!("{id} never ended")
+    }
+
+    /// The parameters of an edit of `path` in its version now.
+    pub(super) fn edit(&self, path: &str, fields: &Value, mask: &[&str]) -> Value {
+        json!({
+            "path": path, "update_time": self.time(path), "fields": fields, "updateMask": mask,
+        })
+    }
+
+    /// `paths` as a call names them, in their versions now.
+    pub(super) fn named(&self, paths: &[&str]) -> Value {
+        paths
+            .iter()
+            .map(|path| json!({"path": path, "update_time": self.time(path)}))
+            .collect()
+    }
+}
+
+/// The names of the list fact `name`.
+pub(super) fn listed(error: &Error, name: &str) -> Vec<String> {
+    let value = error.fact(name).unwrap();
+    value
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|item| match item {
+            firecraft_model::FactItem::Static(text) => text.as_str().to_owned(),
+            firecraft_model::FactItem::Unsigned(number) => number.to_string(),
+        })
+        .collect()
+}
+
+pub(super) fn is(done: &Streamed, code: &str) {
+    assert_eq!(done.error().code().as_str(), code, "{:?}", done.outcome);
+}
+
+pub(super) fn asks(done: &Streamed) {
+    assert_eq!(
+        done.error().code(),
+        CONFIRMATION_REQUIRED,
+        "{:?}",
+        done.outcome
+    );
+}
+
+// ----- create ----------------------------------------------------------------------------------
+
+#[test]
+fn a_document_is_created_under_a_given_or_a_generated_id_and_logged() {
+    covers!("FS-080", "FS-141", "JOB-120", "SEC-055");
+    let project = project();
+    let done = project.change(
+        CREATE,
+        &json!({"collection": "users", "id": "carol", "fields": {"name": SECRET, "n": 1}}),
+        None,
+    );
+    let change = done.ok();
+    assert_eq!(change["documents"][0]["path"], "users/carol");
+    assert_eq!(
+        change["documents"][0]["update_time"],
+        project.time("users/carol")
+    );
+    assert_eq!(
+        (
+            &change["changed"],
+            &change["undoable"],
+            &change["outcome_logged"]
+        ),
+        (&json!(1), &json!(true), &json!(true))
+    );
+    assert_eq!(
+        project.fields("users/carol").unwrap(),
+        json!({"name": string(SECRET), "n": {"integerValue": "1"}})
+    );
+    assert_eq!(
+        project.commits()[0]["writes"][0]["currentDocument"],
+        json!({"exists": false})
+    );
+    let entry = &project.log()[0];
+    assert_eq!(entry["entry"], change["entry"]);
+    assert_eq!(entry["command"], CREATE);
+    assert_eq!(entry["effect"], "write");
+    assert_eq!(entry["outcome"], "succeeded");
+    assert_eq!(entry["targets"], json!(["users/carol"]));
+    assert_eq!(
+        entry["counts"],
+        json!({"changed": 1, "failed": 0, "skipped": 0})
+    );
+    let paths = &project.rig.meter()["connections"][0]["resources"][0]["paths"];
+    assert!(paths.to_string().contains("\"writes\":1"), "{paths}");
+
+    // Without an ID one of 20 characters is generated.
+    let done = project.change(CREATE, &json!({"collection": "users"}), None);
+    let path = done.ok()["documents"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(path.strip_prefix("users/").unwrap().len(), 20);
+    assert_eq!(project.fields(&path), Some(json!({})));
+}
+
+#[test]
+fn a_create_never_writes_over_a_document() {
+    covers!(C: "FS-080", "SEC-056");
+    let project = project();
+    let done = project.change(
+        CREATE,
+        &json!({"collection": "users", "id": "alice", "fields": {"name": "other"}}),
+        None,
+    );
+    is(&done, "firestore.document_exists");
+    assert_eq!(done.error().category(), Category::Conflict);
+    assert_eq!(done.partials[0]["versions"][0]["before"], Value::Null);
+    assert!(done.partials[0]["versions"][0]["now"].is_object());
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    let entry = &project.log()[0];
+    assert_eq!(entry["outcome"], "failed");
+    assert_eq!(entry["code"], "firestore.document_exists");
+    assert_eq!(entry["not_undoable"], "not_applied");
+}
+
+#[test]
+fn a_document_that_breaks_a_rule_is_refused_with_its_field_and_nothing_is_sent() {
+    covers!("FS-093", "FS-080");
+    let project = project();
+    let done = project.change(
+        CREATE,
+        &json!({"collection": "users", "id": "x", "fields": {"__no__": SECRET}}),
+        None,
+    );
+    is(&done, "firestore.write_invalid");
+    assert!(
+        done.partials[0]["violations"][0]["field"]
+            .as_str()
+            .unwrap()
+            .contains("__no__")
+    );
+    for id in ["", "a/b", ".", ".."] {
+        let done = project.change(CREATE, &json!({"collection": "users", "id": id}), None);
+        is(&done, "firestore.write_invalid");
+    }
+    assert_eq!(project.requests(), 0);
+    assert!(project.log().is_empty());
+}
+
+// ----- update ----------------------------------------------------------------------------------
+
+#[test]
+fn an_edit_sends_the_fields_that_changed_and_keeps_every_other() {
+    covers!(C: "FS-087", "FS-088", "SEC-056");
+    let project = project();
+    let time = project.time("users/alice");
+    let done = project.change(
+        UPDATE,
+        &project.edit(
+            "users/alice",
+            // The age is named and is as it was: it is not sent.
+            &json!({"address": {"city": "Kandy"}, "a.b": "new", "age": 40}),
+            &["address.city", "`a.b`", "age"],
+        ),
+        None,
+    );
+    let change = done.ok();
+    let mut after = alice();
+    after["address"]["mapValue"]["fields"]["city"] = string("Kandy");
+    after["a.b"] = string("new");
+    assert_eq!(project.fields("users/alice"), Some(after));
+    let commits = project.commits();
+    assert_eq!(commits.len(), 1);
+    let write = &commits[0]["writes"][0];
+    assert_eq!(write["currentDocument"], json!({"updateTime": time}));
+    assert_eq!(
+        write["updateMask"]["fieldPaths"],
+        json!(["address.city", "`a.b`"])
+    );
+    assert!(!write.to_string().contains("00100"), "only what changed");
+    assert_eq!(
+        change["documents"][0]["update_time"],
+        project.time("users/alice")
+    );
+    assert_eq!(project.log()[0]["effect"], "write");
+}
+
+#[test]
+fn an_edit_of_a_document_that_changed_is_refused_with_both_versions() {
+    covers!(C: "FS-088", "SEC-056");
+    // Seen when the version is read before anything is sent: neither a commit nor an entry.
+    let edited = project();
+    let params = edited.edit("users/alice", &json!({"age": 41}), &["age"]);
+    edited.documents(|documents| documents.change(DB, "users/alice", bob()));
+    let done = edited.change(UPDATE, &params, None);
+    is(&done, "firestore.document_changed");
+    assert_eq!(
+        done.partials[0]["versions"][0]["now"]["data"]["nick"],
+        "Bobby"
+    );
+    assert!(edited.commits().is_empty());
+    assert!(edited.log().is_empty());
+
+    // Changed after it was read: the service refuses the commit, and both versions come.
+    let raced = project();
+    raced.fate([Fate::After(Box::new(|documents| {
+        documents.change(DB, "users/alice", bob());
+    }))]);
+    let params = raced.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = raced.change(UPDATE, &params, None);
+    is(&done, "firestore.document_changed");
+    let versions = &done.partials[0]["versions"][0];
+    assert_eq!(versions["before"]["data"]["age"], 40);
+    assert_eq!(versions["now"]["data"]["nick"], "Bobby");
+    assert_eq!(raced.fields("users/alice"), Some(bob()));
+    assert_eq!(raced.commits().len(), 1, "a refused edit is not sent again");
+    assert_eq!(raced.log()[0]["outcome"], "failed");
+
+    // Deleted after it was read: it is not created again.
+    let gone = project();
+    gone.fate([Fate::After(Box::new(|documents| {
+        documents.remove(DB, "users/alice");
+    }))]);
+    let params = gone.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = gone.change(UPDATE, &params, None);
+    is(&done, "firestore.document_changed");
+    assert_eq!(done.partials[0]["versions"][0]["now"], Value::Null);
+    assert_eq!(gone.fields("users/alice"), None);
+}
+
+#[test]
+fn the_version_the_caller_holds_is_the_one_edited_and_no_other() {
+    covers!(C: "FS-088");
+    let project = project();
+    let loaded = project.rig.ok(
+        "firestore.documents.get",
+        &project.params(&json!({"path": "users/alice"})),
+    )["document"]
+        .clone();
+    project.rig.firestore.forget_sent();
+    let mut params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    params["loaded"] = loaded.clone();
+    project.change(UPDATE, &params, None).ok();
+    assert_eq!(
+        project.requests(),
+        1,
+        "the commit alone: nothing is read again"
+    );
+    // The version held is not that of the time given.
+    params["update_time"] = json!(project.time("users/alice"));
+    is(
+        &project.change(UPDATE, &params, None),
+        "firestore.write_invalid",
+    );
+    assert_eq!(project.requests(), 1);
+}
+
+#[test]
+fn an_edit_that_replaces_or_removes_asks_and_one_that_only_sets_does_not() {
+    covers!("ARC-032", "SEC-052", "FS-084");
+    let project = project();
+    let mut whole = project.edit("users/alice", &json!({"name": "New"}), &[]);
+    whole.as_object_mut().unwrap().remove("updateMask");
+    let removal = project.edit("users/alice", &json!({}), &["age"]);
+    let mut pasted = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    pasted["valuesFrom"] = json!("pasted");
+    let mut file = pasted.clone();
+    file["valuesFrom"] = json!("file");
+    // The parameters do not say that a map loses a field: the document read does.
+    let narrowed = project.edit(
+        "users/alice",
+        &json!({"address": {"city": "Galle"}}),
+        &["address"],
+    );
+    for params in [&whole, &removal, &pasted, &file, &narrowed] {
+        for confirm in [None, Some("users/bob"), Some("alice")] {
+            let done = project.change(UPDATE, params, confirm);
+            asks(&done);
+            assert_eq!(listed(done.error(), "confirm_with"), ["item_path"]);
+        }
+    }
+    assert!(project.commits().is_empty(), "nothing leaves unconfirmed");
+    assert!(project.log().is_empty());
+    let done = project.change(UPDATE, &removal, Some("users/alice"));
+    assert_eq!(done.ok()["confirmed"], json!(["item"]));
+    assert_eq!(project.log()[0]["effect"], "destructive");
+    assert_eq!(project.fields("users/alice").unwrap()["age"], Value::Null);
+
+    // The whole document is replaced only without a mask, and still only in the version loaded.
+    whole["update_time"] = json!(project.time("users/alice"));
+    project.change(UPDATE, &whole, Some("users/alice")).ok();
+    assert_eq!(
+        project.fields("users/alice"),
+        Some(json!({"name": string("New")}))
+    );
+    let sent = project.commits();
+    let write = &sent.last().unwrap()["writes"][0];
+    assert_eq!(write["updateMask"], Value::Null);
+    assert!(write["currentDocument"]["updateTime"].is_string());
+}
+
+#[test]
+fn an_edit_that_says_nothing_or_says_it_unclearly_is_refused() {
+    covers!("FS-084", "FS-093");
+    let project = project();
+    for (fields, mask, rule) in [
+        (json!({"age": 40}), &["age"][..], "nothing_changed"),
+        (json!({}), &[], "mask_empty"),
+        (
+            json!({"address": {}}),
+            &["address", "address.city"],
+            "mask_overlaps",
+        ),
+        (
+            json!({"age": 1, "name": "x"}),
+            &["age"],
+            "field_outside_mask",
+        ),
+        (json!({"name": {"x": 1}}), &["name.x"], "parent_not_a_map"),
+    ] {
+        let done = project.change(UPDATE, &project.edit("users/alice", &fields, mask), None);
+        is(&done, "firestore.write_invalid");
+        assert_eq!(
+            done.error().fact("rule").and_then(|rule| rule.as_text()),
+            Some(rule)
+        );
+    }
+    assert!(project.commits().is_empty());
+}
+
+#[test]
+fn a_value_that_is_not_edited_is_never_changed_and_may_go_with_its_field() {
+    covers!("FS-094");
+    let project = project();
+    let vector = json!({"mapValue": {"fields": {
+        "__type__": string("__vector__"),
+        "value": {"arrayValue": {"values": [{"doubleValue": 1.5}]}},
+    }}});
+    project.documents(|documents| {
+        documents.put(
+            DB,
+            "users/v",
+            json!({"v": vector, "n": {"integerValue": "1"}}),
+        );
+    });
+    let done = project.change(
+        UPDATE,
+        &project.edit("users/v", &json!({"v": 1}), &["v"]),
+        Some("users/v"),
+    );
+    is(&done, "firestore.write_invalid");
+    // Another field of the same document is edited, and the vector stays as it was.
+    project
+        .change(
+            UPDATE,
+            &project.edit("users/v", &json!({"n": 2}), &["n"]),
+            None,
+        )
+        .ok();
+    assert_eq!(project.fields("users/v").unwrap()["v"], vector);
+    // A copy holds it too.
+    let done = project.change(DUPLICATE, &json!({"path": "users/v", "id": "w"}), None);
+    done.ok();
+    assert_eq!(project.fields("users/w").unwrap()["v"], vector);
+    project
+        .change(
+            UPDATE,
+            &project.edit("users/v", &json!({}), &["v"]),
+            Some("users/v"),
+        )
+        .ok();
+    assert_eq!(project.fields("users/v").unwrap()["v"], Value::Null);
+}
+
+// ----- duplicate and delete --------------------------------------------------------------------
+
+#[test]
+fn a_copy_has_the_fields_and_says_whether_subcollections_were_left() {
+    covers!(C: "FS-090");
+    let project = project();
+    project.documents(|documents| documents.put(DB, "users/alice/pets/rex", json!({})));
+    let done = project.change(
+        DUPLICATE,
+        &json!({"path": "users/alice", "id": "copy"}),
+        None,
+    );
+    assert_eq!(done.ok()["subcollections_not_copied"], true);
+    assert_eq!(project.fields("users/copy"), Some(alice()));
+    let done = project.change(DUPLICATE, &json!({"path": "users/bob"}), None);
+    assert_eq!(done.ok()["subcollections_not_copied"], false);
+    // Never over a document, and not of one that is gone.
+    let done = project.change(
+        DUPLICATE,
+        &json!({"path": "users/bob", "id": "alice"}),
+        None,
+    );
+    is(&done, "firestore.document_exists");
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    let done = project.change(DUPLICATE, &json!({"path": "users/nobody"}), None);
+    is(&done, "firestore.document_not_found");
+}
+
+#[test]
+fn a_deletion_names_its_document_and_says_what_stays() {
+    covers!(C: "FS-091");
+    let project = project();
+    project.documents(|documents| documents.put(DB, "users/alice/pets/rex", json!({})));
+    let params = json!({"path": "users/alice", "update_time": project.time("users/alice")});
+    let done = project.change(DELETE, &params, None);
+    asks(&done);
+    assert_eq!(
+        done.error().fact("subcollections_stay"),
+        Some(firecraft_model::FactValue::Flag(true))
+    );
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    let done = project.change(DELETE, &params, Some("users/alice"));
+    assert_eq!(done.ok()["subcollections_stay"], true);
+    assert_eq!(
+        done.ok()["change"]["documents"][0]["update_time"],
+        Value::Null
+    );
+    assert_eq!(project.fields("users/alice"), None);
+    assert!(project.fields("users/alice/pets/rex").is_some());
+    let paths = &project.rig.meter()["connections"][0]["resources"][0]["paths"];
+    assert!(paths.to_string().contains("\"deletes\":1"), "{paths}");
+    // Again: it is gone, and that is said.
+    let done = project.change(DELETE, &params, Some("users/alice"));
+    is(&done, "firestore.document_deleted");
+}
+
+#[test]
+fn a_document_that_changed_is_not_deleted() {
+    covers!(C: "FS-091", "SEC-056");
+    let project = project();
+    project.fate([Fate::After(Box::new(|documents| {
+        documents.change(DB, "users/alice", bob());
+    }))]);
+    let params = json!({"path": "users/alice", "update_time": project.time("users/alice")});
+    let done = project.change(DELETE, &params, Some("users/alice"));
+    is(&done, "firestore.document_changed");
+    assert_eq!(
+        done.partials[0]["versions"][0]["now"]["data"]["nick"],
+        "Bobby"
+    );
+    assert_eq!(project.fields("users/alice"), Some(bob()));
+}
+
+#[test]
+fn selected_documents_are_deleted_together_or_not_at_all() {
+    covers!(C: "FS-216", "JOB-261");
+    let project = project();
+    let params = json!({"documents": project.named(&["users/alice", "users/bob"])});
+    let done = project.change(SELECTED, &params, None);
+    asks(&done);
+    assert_eq!(listed(done.error(), "confirm"), ["2"]);
+    // One of them changes on the way: both stay.
+    project.fate([Fate::After(Box::new(|documents| {
+        documents.change(DB, "users/bob", json!({"name": string("Robert")}));
+    }))]);
+    let done = project.change(SELECTED, &params, Some("2"));
+    is(&done, "firestore.document_changed");
+    assert_eq!(done.partials[0]["versions"].as_array().unwrap().len(), 1);
+    assert!(project.fields("users/alice").is_some());
+    let params = json!({"documents": project.named(&["users/alice", "users/bob"])});
+    let done = project.change(SELECTED, &params, Some("2"));
+    assert_eq!(done.ok()["changed"], 2);
+    assert_eq!(project.fields("users/alice"), None);
+    assert_eq!(project.fields("users/bob"), None);
+    assert_eq!(
+        project.commits().last().unwrap()["writes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_call_names_each_document_once_and_at_most_500() {
+    covers!("JOB-261");
+    let project = project();
+    let twice = json!({"documents": project.named(&["users/bob", "users/bob"])});
+    is(
+        &project.change(SELECTED, &twice, Some("2")),
+        "firestore.write_invalid",
+    );
+    let time = project.time("users/bob");
+    let documents: Vec<Value> = (0..501)
+        .map(|n| json!({"path": format!("users/u{n}"), "update_time": time}))
+        .collect();
+    for id in [SELECTED, MANY] {
+        let mut params = json!({"documents": documents});
+        if id == MANY {
+            params["change"] = json!({"remove": {"field": "nick"}});
+        }
+        is(
+            &project.change(id, &params, Some("501")),
+            "command.too_many_items",
+        );
+        params["documents"] = json!([]);
+        is(
+            &project.change(id, &params, None),
+            "firestore.write_invalid",
+        );
+    }
+    assert_eq!(project.requests(), 0);
+}
+
+// ----- several documents -----------------------------------------------------------------------
+
+#[test]
+fn a_field_is_added_renamed_or_removed_where_that_applies() {
+    covers!(C: "FS-218");
+    let project = project();
+    let many = |change: Value, confirm: Option<&str>| {
+        let params = json!({
+            "documents": project.named(&["users/alice", "users/bob"]), "change": change,
+        });
+        project.change(MANY, &params, confirm)
+    };
+    // Bob has the field, and keeps his.
+    let done = many(json!({"add": {"field": "nick", "value": "Al"}}), None);
+    assert_eq!(
+        (&done.ok()["changed"], &done.ok()["skipped"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(project.fields("users/bob"), Some(bob()));
+    assert_eq!(project.log()[0]["effect"], "write");
+    assert_eq!(project.log()[0]["counts"]["skipped"], 1);
+    // Both have it, one lacks the other.
+    let rename = json!({"rename": {"field": "age", "to": "years"}});
+    asks(&many(rename.clone(), None));
+    let done = many(rename, Some("users/alice"));
+    assert_eq!(done.ok()["changed"], 1);
+    let after = project.fields("users/alice").unwrap();
+    assert_eq!(
+        (&after["age"], &after["years"]),
+        (&Value::Null, &json!({"integerValue": "40"}))
+    );
+    let removal = json!({"remove": {"field": "nick"}});
+    let done = many(removal.clone(), None);
+    asks(&done);
+    assert_eq!(listed(done.error(), "confirm"), ["2"]);
+    assert_eq!(many(removal.clone(), Some("2")).ok()["changed"], 2);
+    // Nothing left to remove: nothing is sent, nothing is logged.
+    let (commits, entries) = (project.commits().len(), project.log().len());
+    let done = many(removal, None);
+    assert_eq!(
+        (&done.ok()["changed"], &done.ok()["entry"]),
+        (&json!(0), &Value::Null)
+    );
+    assert_eq!(
+        (project.commits().len(), project.log().len()),
+        (commits, entries)
+    );
+}
+
+#[test]
+fn every_document_of_a_change_is_in_the_version_loaded_or_none_changes() {
+    covers!(C: "FS-218", "SEC-056");
+    let project = project();
+    project.fate([Fate::After(Box::new(|documents| {
+        documents.change(DB, "users/bob", json!({}));
+    }))]);
+    let params = json!({
+        "documents": project.named(&["users/alice", "users/bob"]),
+        "change": {"add": {"field": "tag", "value": 1}},
+    });
+    let done = project.change(MANY, &params, None);
+    is(&done, "firestore.document_changed");
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+}
+
+// ----- the policy ------------------------------------------------------------------------------
+
+/// Each command with parameters that would succeed, and its confirmation.
+pub(super) fn each(project: &Project) -> Vec<(&'static str, Value, Option<&'static str>)> {
+    let alice = project.time("users/alice");
+    let both = project.named(&["users/alice", "users/bob"]);
+    vec![
+        (CREATE, json!({"collection": "users", "id": "new"}), None),
+        (
+            UPDATE,
+            project.edit("users/alice", &json!({"age": 41}), &["age"]),
+            None,
+        ),
+        (DUPLICATE, json!({"path": "users/alice", "id": "new"}), None),
+        (
+            DELETE,
+            json!({"path": "users/alice", "update_time": alice}),
+            Some("users/alice"),
+        ),
+        (SELECTED, json!({"documents": both}), Some("2")),
+        (
+            MANY,
+            json!({"documents": both, "change": {"add": {"field": "tag", "value": 1}}}),
+            None,
+        ),
+    ]
+}
+
+#[test]
+fn nothing_is_changed_through_a_read_only_connection_or_in_a_marked_database() {
+    covers!("SEC-055");
+    for marked in [false, true] {
+        let project = project();
+        if marked {
+            project.rig.ok(
+                "connections.read_only_marks.set",
+                &json!({
+                    "connection": project.id, "kind": "firestore_database", "name": DB,
+                    "read_only": true,
+                }),
+            );
+        } else {
+            project.update(&json!({"read_only": true}));
+        }
+        project.rig.firestore.forget_sent();
+        for (id, params, confirm) in each(&project) {
+            let done = project.change(id, &params, confirm);
+            assert_eq!(done.error().category(), Category::Permission, "{id}");
+        }
+        assert_eq!(project.requests(), 0);
+        assert!(project.log().is_empty());
+
+        // And before this process has read the connections.
+        let (id, params, confirm) = each(&project).swap_remove(3);
+        let params = project.params(&params);
+        let Project { rig, source, .. } = project;
+        drop(rig);
+        let again = rig_with(&source);
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let done = again.stream(id, &params, options);
+        assert_eq!(
+            done.error().category(),
+            Category::Permission,
+            "{:?}",
+            done.outcome
+        );
+        assert!(again.firestore.data_sent().is_empty());
+    }
+}
+
+#[test]
+fn a_connection_changed_while_a_change_reads_stops_it() {
+    covers!("SEC-055");
+    let project = project();
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let ended = project.interrupted(UPDATE, &params, |project| {
+        project.update(&json!({"read_only": true}));
+    });
+    assert_eq!(code(ended), "safety.read_only");
+
+    // Its principal is another by now: the confirmation and the entry would name the wrong one.
+    let project = self::project();
+    let ended = project.interrupted(UPDATE, &params, |project| {
+        let local = project.rig.engine.local();
+        block_on(async {
+            let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+            let (_, _, book) = slot.connections().unwrap();
+            let id = RecordId::parse(&project.id).unwrap();
+            let held = book.entries.get_mut(&id).unwrap();
+            held.record.principal = Some(String::from("someone@example.com"));
+        });
+    });
+    assert_eq!(code(ended), "connections.changed_meanwhile");
+    // Without a change of the connection the edit is made.
+    assert!(project.commits().is_empty());
+    assert!(project.log().is_empty());
+    project.interrupted(UPDATE, &params, |_| {}).unwrap();
+}
+
+#[test]
+fn production_asks_for_the_item_the_project_or_the_count() {
+    covers!("SEC-052");
+    let project = project();
+    project.production();
+    for index in 0..6 {
+        let (id, params, _) = each(&project).swap_remove(index);
+        let done = project.change(id, &params, None);
+        match id {
+            DELETE => {
+                asks(&done);
+                assert_eq!(listed(done.error(), "confirm_with"), ["item_path"]);
+            }
+            SELECTED => {
+                asks(&done);
+                assert_eq!(listed(done.error(), "confirm_with"), ["project_id"]);
+                // The count alone does not do here.
+                asks(&project.change(id, &params, Some("2")));
+                assert!(project.fields("users/alice").is_some());
+            }
+            CREATE => {
+                done.ok();
+                project.documents(|documents| documents.remove(DB, "users/new"));
+            }
+            _ => {}
+        }
+    }
+    let params = json!({"documents": project.named(&["users/alice", "users/bob"])});
+    let done = project.change(SELECTED, &params, Some("demo-project"));
+    assert_eq!(done.ok()["confirmed"], json!(["project_id", "count"]));
+
+    // A write of more than 25 documents asks for their count, and one of 25 does not.
+    project.documents(|documents| {
+        for n in 0..26 {
+            documents.put(DB, &format!("many/d{n:02}"), json!({}));
+        }
+    });
+    let paths: Vec<String> = (0..26).map(|n| format!("many/d{n:02}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let add = |paths: &[&str], field: &str| {
+        json!({
+            "documents": project.named(paths), "change": {"add": {"field": field, "value": 1}},
+        })
+    };
+    project.change(MANY, &add(&paths[..25], "a"), None).ok();
+    let done = project.change(MANY, &add(&paths, "b"), None);
+    asks(&done);
+    assert_eq!(listed(done.error(), "confirm"), ["26"]);
+    project.change(MANY, &add(&paths, "b"), Some("26")).ok();
+}
+
+// ----- answers that do not come ----------------------------------------------------------------
+
+#[test]
+fn a_change_whose_answer_was_lost_is_settled_by_reading() {
+    covers!(C: "JOB-260", "FS-088");
+    for index in 0..6 {
+        let project = project();
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        // The first attempt is applied, and what follows it is refused for its precondition.
+        project.fate([Fate::Lost]);
+        let done = project.change(id, &params, confirm);
+        let output = done.ok();
+        let change = output.get("change").unwrap_or(output);
+        assert_eq!(change["settled"], true, "{id}");
+        assert_eq!(project.log()[0]["outcome"], "succeeded", "{id}");
+        assert_eq!(project.commits().len(), 2, "{id}: it was sent again");
+        if let Some(time) = change["documents"][0]["update_time"].as_str() {
+            let path = change["documents"][0]["path"].as_str().unwrap();
+            assert_eq!(time, project.time(path), "{id}");
+        }
+    }
+}
+
+#[test]
+fn a_change_that_never_arrived_is_not_called_applied() {
+    covers!(C: "JOB-260");
+    let project = project();
+    project.fate((0..50).map(|_| Fate::Fails(503)));
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    is(&done, "firestore.write_not_applied");
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    assert_eq!(project.log()[0]["outcome"], "failed");
+
+    // One that reaches it after some that did not is a change like any other.
+    let late = self::project();
+    late.fate([Fate::Dropped, Fate::Fails(503)]);
+    late.change(UPDATE, &params, None).ok();
+    assert_eq!(late.log()[0]["outcome"], "succeeded");
+}
+
+#[test]
+fn what_cannot_be_settled_is_unknown_and_never_failed() {
+    covers!(C: "JOB-260", "ARC-053");
+    // Nothing can be read any more.
+    let blind = project();
+    let params = blind.edit("users/alice", &json!({"age": 41}), &["age"]);
+    // Applied, then neither its answer nor any other comes.
+    blind.fate([
+        Fate::Lost,
+        Fate::After(Box::new(|documents| {
+            documents.mood = firecraft_testkit::documents::Mood::Refuses;
+        })),
+    ]);
+    let done = blind.change(UPDATE, &params, None);
+    is(&done, "firestore.write_outcome_unknown");
+    assert_eq!(blind.log()[0]["outcome"], "unknown");
+
+    // Somebody else wrote since: whether this change was made cannot be told.
+    let other = project();
+    other.fate([
+        Fate::Lost,
+        Fate::After(Box::new(|documents| {
+            documents.change(DB, "users/alice", bob());
+        })),
+    ]);
+    let done = other.change(UPDATE, &params, None);
+    is(&done, "firestore.document_changed");
+    assert_eq!(
+        done.partials[0]["versions"][0]["now"]["data"]["nick"],
+        "Bobby"
+    );
+    assert_eq!(other.log()[0]["outcome"], "unknown");
+}
+
+#[test]
+fn a_cancel_does_not_drop_a_change_that_left() {
+    covers!("ARC-037");
+    let project = project();
+    project.fate([Fate::Silent]);
+    let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+    let done = project.invoked(UPDATE, &params, None, |rig| {
+        rig.firestore
+            .sent()
+            .iter()
+            .any(|sent| sent.place.ends_with(":commit"))
+    });
+    // It ends as what it is, not as cancelled, and nothing more is sent.
+    is(&done, "firestore.write_outcome_unknown");
+    assert_ne!(done.error().category(), Category::Cancelled);
+    assert_eq!(project.commits().len(), 1);
+    assert_eq!(project.log()[0]["outcome"], "unknown");
+
+    // Before it leaves, a cancel sends nothing and leaves no entry.
+    let early = self::project();
+    let params = early.params(&early.edit("users/alice", &json!({"age": 41}), &["age"]));
+    let mut invocation = early.rig.invoker().invoke(UPDATE, &params);
+    invocation.cancel();
+    early.rig.spawner.run_until_stalled();
+    let ended = block_on(invocation.outcome()).unwrap().unwrap_err();
+    assert_eq!(ended.category(), Category::Cancelled);
+    assert!(early.commits().is_empty());
+    assert!(early.log().is_empty());
+}
+
+// ----- the log ---------------------------------------------------------------------------------
+
+#[test]
+fn a_change_that_cannot_be_logged_is_not_made() {
+    covers!("SEC-055");
+    for index in 0..6 {
+        let project = project();
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        project.source.kv.cut_after(0);
+        let done = project.change(id, &params, confirm);
+        is(&done, "activity.log_unavailable");
+        assert!(project.commits().is_empty(), "{id}");
+        assert_eq!(project.fields("users/alice"), Some(alice()), "{id}");
+        project.source.kv.restore();
+        assert!(project.log().is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn a_change_whose_outcome_cannot_be_logged_is_said_and_stays_unknown() {
+    covers!("SEC-055", "JOB-120");
+    let project = project();
+    // The entry is written; the process may as well have ended before its completion.
+    project.source.kv.cut_after(1);
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    assert_eq!(done.ok()["outcome_logged"], false);
+    project.source.kv.restore();
+    let entry = &project.log()[0];
+    assert_eq!(entry["outcome"], "unknown");
+    assert_eq!(entry["counts"], Value::Null);
+}
+
+#[test]
+fn values_are_in_results_alone() {
+    covers!("SEC-055", "JOB-120");
+    let project = project();
+    let mut shown = String::new();
+    for (id, params, confirm) in each(&project) {
+        let done = project.change(id, &params, confirm);
+        shown.push_str(&format!("{:?}", done.outcome.err()));
+        let done = project.change(id, &params, None);
+        shown.push_str(&format!("{:?}", done.outcome.err()));
+    }
+    let done = project.change(
+        CREATE,
+        &json!({"collection": "users", "id": "z", "fields": {"__x__": SECRET}}),
+        None,
+    );
+    shown.push_str(&format!("{:?}", done.outcome));
+    shown.push_str(&project.rig.logged());
+    for kept_out in [SECRET, "Bobby", "Colombo", "users/", "alice", "__x__"] {
+        assert!(!shown.contains(kept_out), "{kept_out} in {shown}");
+    }
+}
+
+#[test]
+fn what_cannot_be_undone_is_asked_first_and_what_the_user_turned_off_is_said() {
+    covers!("JOB-120", "SEC-055");
+    let source = new_source();
+    put_settings(&source, &[("undo.capture", json!(false))]);
+    let off = project_on(source);
+    let params = off.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = off.change(UPDATE, &params, None);
+    assert_eq!(
+        (&done.ok()["undoable"], &done.ok()["not_undoable"]),
+        (&json!(false), &json!("capture_off"))
+    );
+    let entry = off.log()[0].clone();
+    assert_eq!(entry["not_undoable"], "not_captured");
+    // The values are not kept either: their count and their names are.
+    let got = off
+        .rig
+        .ok("activity.get", &json!({"entry": entry["entry"]}));
+    let parameters: Value = serde_json::from_str(got["parameters"].as_str().unwrap()).unwrap();
+    assert_eq!(parameters["fieldCount"], 1);
+    assert_eq!(parameters["fieldPaths"], json!(["age"]));
+    assert_eq!(parameters["fields"], Value::Null);
+
+    // Above the limit of the capture the user is asked, though adding a field asks nothing else.
+    let source = new_source();
+    put_settings(&source, &[("undo.capture_items", json!(1))]);
+    let small = project_on(source);
+    let params = json!({
+        "documents": small.named(&["users/alice", "users/bob"]),
+        "change": {"add": {"field": "tag", "value": 1}},
+    });
+    let done = small.change(MANY, &params, None);
+    asks(&done);
+    assert_eq!(
+        done.error()
+            .fact("not_undoable")
+            .and_then(|why| why.as_text()),
+        Some("capture_items")
+    );
+    assert!(small.commits().is_empty());
+    let done = small.change(MANY, &params, Some("2"));
+    assert_eq!(done.ok()["undoable"], false);
+    assert_eq!(done.ok()["confirmed"], json!(["count", "not_undoable"]));
+}
+
+#[test]
+fn a_change_left_without_an_answer_long_enough_is_ended() {
+    covers!(C: "JOB-260");
+    let project = project();
+    project.fate([Fate::Silent]);
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    assert_eq!(done.ok()["settled"], true);
+    assert_eq!(
+        project.fields("users/alice").unwrap()["age"],
+        json!({"integerValue": "41"})
+    );
+}
+
+#[test]
+fn below_the_root_of_an_origin_a_change_is_logged_without_values_or_an_undo() {
+    // SEC-079 is proven in the browser; what the engine keeps is the unit's.
+    covers!("JOB-120", "SEC-055");
+    let project = project();
+    project
+        .rig
+        .engine
+        .set_place(firecraft_store::retention::Place::BelowRoot);
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    assert_eq!(done.ok()["not_undoable"], "below_root");
+    let entry = done.ok()["entry"].clone();
+    let shown = project.rig.ok("activity.get", &json!({"entry": entry}));
+    assert_eq!(shown["change"]["not_undoable"], "below_root");
+    assert_eq!(shown["before"], json!([]));
+    let parameters: Value = serde_json::from_str(shown["parameters"].as_str().unwrap()).unwrap();
+    assert_eq!(parameters["fields"], Value::Null);
+    assert_eq!(parameters["fieldPaths"], json!(["age"]));
+    let undo = project.change(
+        "activity.undo",
+        &json!({"entry": entry}),
+        Some("users/alice"),
+    );
+    is(&undo, "activity.not_undoable");
+}
+
+#[test]
+fn a_change_waits_for_the_store_and_sends_nothing_before() {
+    // As while a passphrase is set: whoever works on the whole store holds it.
+    covers!("SEC-130");
+    let project = project();
+    let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+    let held = block_on(project.rig.engine.local().hold(StoreNeed::Open))
+        .unwrap()
+        .unwrap();
+    let mut invocation = project.rig.invoker().invoke(UPDATE, &params);
+    project.rig.spawner.run_until_stalled();
+    assert_eq!(project.requests(), 0);
+    assert!(!invocation.is_ended());
+    drop(held);
+    project.rig.spawner.run_until_stalled();
+    block_on(invocation.outcome()).unwrap().unwrap();
+    assert_eq!(project.commits().len(), 1);
+}

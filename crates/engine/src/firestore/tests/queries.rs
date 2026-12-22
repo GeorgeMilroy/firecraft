@@ -17,7 +17,7 @@ const T_SHOWN: &str = "2025-12-19T00:00:01.000000Z";
 /// What an invocation delivered: its partial results and its end.
 pub(super) struct Streamed {
     pub(super) partials: Vec<Value>,
-    outcome: Result<Value, Error>,
+    pub(super) outcome: Result<Value, Error>,
 }
 
 impl Streamed {

@@ -1,8 +1,14 @@
 //! A small Cloud Firestore in memory, for the tests of what reads one through a fake of the
 //! `HttpClient` port: it answers the reads of the client (the listings, the document by its
 //! name, a query and its counts) from documents a test put there, compared as the local filter
-//! compares them (FS-053), and refuses as a real project does when it is told to. The emulator's own behaviour is the
-//! contract tests' matter, not this one's. Everything in it is made up.
+//! compares them (FS-053), and refuses as a real project does when it is told to. The emulator's
+//! own behaviour is the contract tests' matter, not this one's. Everything in it is made up.
+//!
+//! It applies commits too ([`Documents::commit`]), as the emulator was seen to: a commit is applied
+//! whole or not at all (KC-031), a refused precondition answers as KC-541 records, a mask sets the
+//! fields it names, removes those the body lacks and keeps the rest (KC-477, KC-571), a path quoted
+//! in backticks names one field (KC-572), and a write that changes nothing keeps the document's
+//! update time (KC-612).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +18,9 @@ use firecraft_model::firestore::query::{
     Cursor, Direction, Order, Query, compare_values, document_name_field, field_value,
     filter_matches, read_pasted,
 };
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Value as Held, rest};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, FieldPath, Value as Held, rest,
+};
 use firecraft_model::json::{Limits, read};
 use serde_json::{Value, json};
 
@@ -43,12 +51,65 @@ pub struct Documents {
     pub mood: Mood,
     /// How the listing of the databases is answered.
     pub listing: Mood,
+    /// When each document was created and last changed, where a commit or [`Documents::change`] did
+    /// it: the number of the change ([`time_of`]).
+    times: BTreeMap<(String, String), (Option<u32>, u32)>,
+    /// How many changes there were.
+    changes: u32,
 }
 
-/// The time every document was created and changed, and every read was made.
+/// The time every document a test put was created and changed, and every read was made.
 const CREATED: &str = "2026-12-01T08:30:00Z";
 const CHANGED: &str = "2026-12-20T09:15:42.120934Z";
 const READ: &str = "2026-12-19T00:00:00Z";
+
+/// The time of the change of this number: after every other time here.
+fn time_of(change: u32) -> String {
+    let (minute, second) = (change / 60 % 60, change % 60);
+    format!("2026-12-21T10:{minute:02}:{second:02}.000001Z")
+}
+
+/// The value at the field path `segments` of `fields`, as the REST API nests them.
+fn rest_value<'a>(fields: &'a Value, segments: &[String]) -> Option<&'a Value> {
+    let (first, rest) = segments.split_first()?;
+    let value = fields.get(first)?;
+    if rest.is_empty() {
+        return Some(value);
+    }
+    rest_value(value.pointer("/mapValue/fields")?, rest)
+}
+
+/// Sets that value, making the maps above it, or removes it.
+fn set_rest_value(fields: &mut Value, segments: &[String], value: Option<Value>) {
+    let (Some((first, rest)), Some(members)) = (segments.split_first(), fields.as_object_mut())
+    else {
+        return;
+    };
+    if rest.is_empty() {
+        match value {
+            Some(value) => _ = members.insert(first.clone(), value),
+            None => _ = members.remove(first),
+        }
+        return;
+    }
+    let is_map = members
+        .get(first)
+        .is_some_and(|held| held.get("mapValue").is_some());
+    if !is_map {
+        if value.is_none() {
+            return;
+        }
+        members.insert(first.clone(), json!({"mapValue": {}}));
+    }
+    if let Some(map) = members
+        .get_mut(first)
+        .and_then(|held| held.get_mut("mapValue"))
+        .and_then(Value::as_object_mut)
+    {
+        let inner = map.entry("fields").or_insert_with(|| json!({}));
+        set_rest_value(inner, rest, value);
+    }
+}
 
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
     let (status, name, details) = match mood {
@@ -104,7 +165,147 @@ impl Documents {
     }
 
     pub fn remove(&mut self, database: &str, path: &str) {
-        self.held.remove(&(database.to_owned(), path.to_owned()));
+        let key = (database.to_owned(), path.to_owned());
+        self.held.remove(&key);
+        self.times.remove(&key);
+    }
+
+    /// Puts `fields` in the document `path` as another client's write does: with a new update time.
+    pub fn change(&mut self, database: &str, path: &str, fields: Value) {
+        self.changes = self.changes.saturating_add(1);
+        self.write((database.to_owned(), path.to_owned()), fields, self.changes);
+    }
+
+    /// The fields of the document `path`, as the REST API writes them.
+    #[must_use]
+    pub fn fields(&self, database: &str, path: &str) -> Option<&Value> {
+        self.held.get(&(database.to_owned(), path.to_owned()))
+    }
+
+    /// The update time of the document `path`.
+    #[must_use]
+    pub fn update_time(&self, database: &str, path: &str) -> Option<String> {
+        self.fields(database, path)?;
+        Some(self.time(&(database.to_owned(), path.to_owned())).1)
+    }
+
+    /// When the document `key` was created and last changed.
+    fn time(&self, key: &(String, String)) -> (String, String) {
+        match self.times.get(key) {
+            Some((created, changed)) => (
+                created.map_or_else(|| CREATED.to_owned(), time_of),
+                time_of(*changed),
+            ),
+            None => (CREATED.to_owned(), CHANGED.to_owned()),
+        }
+    }
+
+    /// Writes `fields`, unless the document holds just these.
+    fn write(&mut self, key: (String, String), fields: Value, change: u32) {
+        let created = match self.held.get(&key) {
+            Some(held) if *held == fields => return,
+            Some(_) => self.times.get(&key).and_then(|(created, _)| *created),
+            None => Some(change),
+        };
+        self.times.insert(key.clone(), (created, change));
+        self.held.insert(key, fields);
+    }
+
+    /// The answer to any request, a commit applied: its status and its body.
+    pub fn serve(&mut self, path: &str, query: Option<&str>, body: &[u8]) -> (u16, String) {
+        if Self::is_commit(path) {
+            self.commit(path, body)
+        } else {
+            self.answer(path, query, body)
+        }
+    }
+
+    /// Whether `path` is that of a commit, which [`Documents::commit`] answers.
+    #[must_use]
+    pub fn is_commit(path: &str) -> bool {
+        path.ends_with("/documents:commit")
+    }
+
+    /// The answer to a commit, applied whole or not at all: its status and its body.
+    pub fn commit(&mut self, path: &str, body: &[u8]) -> (u16, String) {
+        if let Some(refused) = refusal(self.mood, "datastore.entities.update") {
+            return refused;
+        }
+        let path = path.replace("%28", "(").replace("%29", ")");
+        let name = path.split("/documents").next().unwrap_or_default();
+        let name = name.trim_start_matches("/v1/").to_owned();
+        let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        let mut after = self.clone();
+        after.changes = after.changes.saturating_add(1);
+        let mut results = Vec::new();
+        let writes = body.get("writes").and_then(Value::as_array);
+        for write in writes.into_iter().flatten() {
+            match after.apply(&name, write) {
+                Ok(result) => results.push(result),
+                Err((status, error)) => {
+                    let error = json!({"error": {"code": status, "status": error,
+                        "message": "The commit was refused."}});
+                    return (status, error.to_string());
+                }
+            }
+        }
+        *self = after;
+        let answer = json!({"writeResults": results, "commitTime": time_of(self.changes)});
+        (200, answer.to_string())
+    }
+
+    /// Applies one write to the database `name`, or says how it is refused.
+    fn apply(&mut self, name: &str, write: &Value) -> Result<Value, (u16, &'static str)> {
+        const INVALID: (u16, &str) = (400, "INVALID_ARGUMENT");
+        let known = ["update", "updateMask", "currentDocument", "delete"];
+        let members = write.as_object().ok_or(INVALID)?;
+        if members.keys().any(|name| !known.contains(&name.as_str())) {
+            return Err(INVALID);
+        }
+        let update = write.get("update");
+        let named = update
+            .and_then(|update| update.get("name"))
+            .or_else(|| write.get("delete"))
+            .and_then(Value::as_str)
+            .ok_or(INVALID)?;
+        let path = named
+            .strip_prefix(&format!("{name}/documents/"))
+            .ok_or(INVALID)?;
+        let database = name.rsplit('/').next().unwrap_or_default();
+        let key = (database.to_owned(), path.to_owned());
+        let held = self.held.get(&key);
+        if let Some(current) = write.get("currentDocument") {
+            let time = current.get("updateTime").and_then(Value::as_str);
+            match (current.get("exists").and_then(Value::as_bool), time, held) {
+                (Some(true), None, Some(_)) | (Some(false), None, None) => {}
+                (Some(true), None, None) => return Err((404, "NOT_FOUND")),
+                (Some(false), None, Some(_)) => return Err((409, "ALREADY_EXISTS")),
+                (None, Some(time), Some(_)) if self.time(&key).1 == time => {}
+                (None, Some(_), _) => return Err((400, "FAILED_PRECONDITION")),
+                _ => return Err(INVALID),
+            }
+        }
+        let Some(update) = update else {
+            self.held.remove(&key);
+            self.times.remove(&key);
+            return Ok(json!({}));
+        };
+        let body = update.get("fields").cloned().unwrap_or_else(|| json!({}));
+        let fields = match write.pointer("/updateMask/fieldPaths") {
+            None => body,
+            Some(mask) => {
+                let mut fields = held.cloned().unwrap_or_else(|| json!({}));
+                for path in mask.as_array().ok_or(INVALID)? {
+                    let path = path.as_str().ok_or(INVALID)?;
+                    let path = FieldPath::parse(path).map_err(|_| INVALID)?;
+                    let value = rest_value(&body, path.segments()).cloned();
+                    set_rest_value(&mut fields, path.segments(), value);
+                }
+                fields
+            }
+        };
+        self.write(key.clone(), fields, self.changes);
+        Ok(json!({"updateTime": self.time(&key).1}))
     }
 
     /// The answer to a request: its status and its body.
@@ -182,8 +383,10 @@ impl Place<'_> {
     }
 
     fn written(&self, path: &str, fields: &Value) -> Value {
+        let key = (self.database.to_owned(), path.to_owned());
+        let (created, changed) = self.held.time(&key);
         json!({"name": format!("{}/documents/{path}", self.name), "fields": fields,
-            "createTime": CREATED, "updateTime": CHANGED})
+            "createTime": created, "updateTime": changed})
     }
 
     /// The IDs directly below `parent`, each once, and whether each is a document itself.

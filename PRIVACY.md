@@ -21,10 +21,10 @@ Nothing passes through a server of FireCraft's.
 | `oauth2.googleapis.com` | With a Google sign-in: the exchange of the code your browser brought back and later renewals of the access token, each naming the OAuth client you created, with its secret; and, when you sign out, the revocation of the account's token, which carries only that token | When you sign in, when FireCraft lists that account's projects or you use a connection of it, and when you sign out |
 | `oauth2.googleapis.com` | With a `gcloud` connection only: one token-information call for each token that your `gcloud` printed, to learn when it expires and which account it belongs to. To recognise your `gcloud` and to get each token, FireCraft runs it, and `gcloud` talks to Google by itself, as it does when you run it; those requests are `gcloud`'s, not FireCraft's | When you choose your `gcloud`, and when that connection needs a token |
 | `firebase.googleapis.com` | Your access token and a request for the list of projects it can reach, or for one project's number | Right after you sign in with a Google account, when you list the projects of a Google or `gcloud` account or refresh those of a connection, and in the connection test |
-| `firestore.googleapis.com` | Your access token and what you ask to read: the project and the database, the paths of collections and documents, and your queries with the values in them. Google answers with the names of databases and collections and with the documents, which FireCraft shows and does not save. The connection test asks only for the list of databases, and that answer is not shown and not kept. This version sends no request that changes a document | When you open a database, a collection or a document, read more of one, read it again, or run a query or count its results; and in the connection test, which runs when you add a connection and when you ask for it |
+| `firestore.googleapis.com` | Your access token and what you ask to read or change: the project and the database, the paths of collections and documents, your queries with the values in them, and, for a change you make or undo, the documents and fields it writes or deletes. Google answers with the names of databases and collections and with the documents, which FireCraft shows; it keeps one only to undo a change, as **Undo snapshots** below says. The connection test asks only for the list of databases, and that answer is not shown and not kept | When you open a database, a collection or a document, read more of one, read it again, or run a query or count its results; when you create, edit, copy or delete documents or undo that, which also reads the documents concerned; and in the connection test, which runs when you add a connection and when you ask for it |
 | `identitytoolkit.googleapis.com`, `firebasedatabase.googleapis.com`, `firebasestorage.googleapis.com` | Your access token and one small read-only request per service. The answers, one of which can hold a user account of your project, are used only to say whether the service can be reached; they are not shown and not kept | In the connection test, which runs when you add a connection and when you ask for it |
 | `storage.googleapis.com`, `*.firebaseio.com`, `*.firebasedatabase.app` | Nothing in this version. These hosts are admitted for the Cloud Storage and Realtime Database screens, which later versions add | — |
-| This machine (`127.0.0.1`, `::1`, `localhost`) | Requests to find and test running Firebase emulators, which carry nothing of yours; and, when you browse an emulator connection, the same paths and queries as to Firestore above, answered with the emulator's documents. All of an emulator connection's requests carry the emulators' own fixed admin token and never a credential of yours | In the desktop app on Windows and macOS once at start, to find running emulators, unless you turn **Find emulators at start** off; when you open the emulators method of Add connection, or ask to find emulators; and when you add, test or use an emulator connection |
+| This machine (`127.0.0.1`, `::1`, `localhost`) | Requests to find and test running Firebase emulators, which carry nothing of yours; and, when you browse an emulator connection, the same paths, queries and changes as to Firestore above, answered with the emulator's documents. All of an emulator connection's requests carry the emulators' own fixed admin token and never a credential of yours | In the desktop app on Windows and macOS once at start, to find running emulators, unless you turn **Find emulators at start** off; when you open the emulators method of Add connection, or ask to find emulators; and when you add, test or use an emulator connection |
 | An emulator host you added (desktop app only) | The same requests as to an emulator on this machine, over plain HTTP unless you gave an `https` address. The app marks such a connection as not encrypted | Only after you add that host yourself |
 
 Every request of the desktop app names the app as `FireCraft/<version>`; in the web app your
@@ -79,8 +79,8 @@ protects it is held by your operating-system account (Windows Credential Manager
 keychain). On Linux this version keeps none of it, because it has no key store there yet, and so
 it can add no connection and sends no request.
 
-FireCraft never saves a document it reads. A query or a filter is saved with the values you gave
-it, and a path with the document IDs in it. This is what it saves besides credentials; Data in
+FireCraft saves a document it reads only when you change it, so that you can undo the change. A
+query or a filter is saved with the values you gave it, and a path with the document IDs in it. This is what it saves besides credentials; Data in
 Settings lists each kind with how long it is kept, and clears it:
 
 - **Settings**: what you choose in Settings.
@@ -95,8 +95,9 @@ Settings lists each kind with how long it is kept, and clears it:
 - **Usage history**: for each day, connection, database and path, how many documents were read,
   written and deleted, and how many bytes.
 - **Saved views and filters**: how you set a collection to be shown, and your filters.
-- **Activity log** and **Undo snapshots**: nothing in this version. They are for changes to your
-  data, which it cannot make yet.
+- **Activity log**: the changes you make to your data: when, on which project and database and as
+  whom, which documents, how each ended, and the values you wrote unless you turn undo off.
+- **Undo snapshots**: each document as it was before you changed it, unless you turn undo off.
 - **Copy kept before an update**: all of the above as it was before a new version changed its
   form, credentials included.
 

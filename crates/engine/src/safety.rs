@@ -21,15 +21,21 @@
 //!    they are read. A Realtime Database instance is named by its name, never a host, so that
 //!    the mark holds at every host that reaches the instance.
 //!
+//! The confirmations a change needs (SEC-052, JOB-130) are judged on the command's task, once what
+//! it changes is known: [`Judged`].
+//!
 //! The other rules of spec 003 section 7 join this list in the milestones that spec gives them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use firecraft_model::{Category, Effect, Error, ErrorCode, error_code, text};
+use firecraft_model::{
+    Category, Effect, Error, ErrorCode, FactItem, FactValue, StaticText, error_code, text,
+};
 use firecraft_store::records::{Resource, ResourceKind};
 
+use crate::command::{ConfirmText, Confirmation};
 use crate::spec::CommandMeta;
 
 /// The code of an invocation the safety policy refused because its connection is read-only.
@@ -38,6 +44,112 @@ pub const READ_ONLY: ErrorCode = error_code!("safety.read_only");
 pub const UNKNOWN_CONNECTION: ErrorCode = error_code!("safety.unknown_connection");
 /// The code of an interactive-only command invoked by a caller that is not interactive.
 pub const INTERACTIVE_ONLY: ErrorCode = error_code!("command.interactive_only");
+
+/// The code of a change that is not sent because its activity entry cannot be written (SEC-055,
+/// ARC-045, SEC-125); its fact `cause` holds the store's own code.
+pub const LOG_UNAVAILABLE: ErrorCode = error_code!("activity.log_unavailable");
+
+/// The key of the threshold of SEC-052.
+pub const PRODUCTION_CONFIRM: &str = "safety.production_confirm_items";
+/// Its default.
+pub const DEFAULT_PRODUCTION_CONFIRM_ITEMS: u32 = 25;
+/// The values a user may set.
+pub const PRODUCTION_CONFIRM_ITEMS: std::ops::RangeInclusive<u32> = 1..=1_000;
+
+/// The refusal of a change whose activity entry cannot be written, for the store's error `cause`:
+/// its category, and its facts, which name the store's state.
+pub(crate) fn log_unavailable(cause: &Error) -> Error {
+    let mut error = Error::new(cause.category(), LOG_UNAVAILABLE)
+        .with_fact(text!("cause"), cause.code().text());
+    if let Some(state) = cause.fact("state") {
+        error = error.with_fact(text!("state"), state.clone());
+    }
+    error
+}
+
+/// A change as the confirmation rules of SEC-052 and JOB-130 judge it.
+#[derive(Clone, Copy)]
+pub(crate) struct Judged<'a> {
+    /// The invocation's computed effect (ARC-032).
+    pub(crate) effect: Effect,
+    /// How many items it changes.
+    pub(crate) items: u64,
+    /// The item, when it is one: its path relative to its database.
+    pub(crate) item: &'a str,
+    /// Whether the connection is a Production one, with its project.
+    pub(crate) production: bool,
+    /// The project's ID.
+    pub(crate) project: &'a str,
+    /// `safety.production_confirm_items`.
+    pub(crate) threshold: u64,
+    /// Why the change will not be undoable, when that is to be asked first (JOB-130).
+    pub(crate) not_undoable: Option<StaticText>,
+    /// The change is signed by another principal than the one it undoes (JOB-140).
+    pub(crate) other_principal: bool,
+}
+
+impl Judged<'_> {
+    /// The one confirmation the change needs, if it needs any: the strongest of those that apply
+    /// (the typed project ID, then the count, then the item), which covers the others (SEC-059).
+    /// Its facts say what it covers.
+    pub(crate) fn confirmation(&self) -> Option<Confirmation> {
+        let destructive = self.effect == Effect::Destructive;
+        let several = self.items != 1;
+        let typed = self.production && destructive && several;
+        let count = (destructive && several)
+            || (self.production && self.items > self.threshold)
+            || self.not_undoable.is_some();
+        let single = destructive || self.other_principal;
+        let text = if typed {
+            ConfirmText::Typed {
+                kind: text!("project_id"),
+                text: self.project.to_owned(),
+            }
+        } else if count || (single && several) {
+            ConfirmText::Count(self.items)
+        } else if single {
+            ConfirmText::Typed {
+                kind: text!("item_path"),
+                text: self.item.to_owned(),
+            }
+        } else {
+            return None;
+        };
+        let covers = [
+            (typed, text!("project_id")),
+            (count, text!("count")),
+            (single && !several, text!("item")),
+            (self.not_undoable.is_some(), text!("not_undoable")),
+            (self.other_principal, text!("other_principal")),
+        ];
+        let mut facts: Vec<(StaticText, FactValue)> = vec![
+            (text!("effect"), self.effect.text().into()),
+            (text!("items"), self.items.into()),
+            (
+                text!("covers"),
+                covers
+                    .into_iter()
+                    .filter(|(applies, _)| *applies)
+                    .map(|(_, name)| FactItem::Static(name))
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+        ];
+        if let Some(reason) = self.not_undoable {
+            facts.push((text!("not_undoable"), reason.into()));
+        }
+        Some(Confirmation { text, facts })
+    }
+
+    /// Whether `given` is a text that confirms this change or, once more is known of it, a
+    /// stronger form of the same: what is judged before anything is read, so that a change nobody
+    /// confirmed reads nothing. The change is judged exactly before it is sent.
+    pub(crate) fn could_confirm(&self, given: &str) -> bool {
+        given == self.project
+            || given == self.items.to_string()
+            || (self.items == 1 && given == self.item)
+    }
+}
 
 /// Who invokes a command (ARC-039).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,20 +317,37 @@ pub(crate) fn gate(check: &Check<'_>, marks: &Marks) -> Result<(), Error> {
     if check.meta.effect < Effect::Write {
         return Ok(());
     }
-    read_only_rule(check, marks)?;
-    read_only_resource_rule(check, marks)
+    writable(check.meta.effect, check.connection, check.resource, marks)
+}
+
+/// The read-only rules for a change of `effect` to `resource` of `connection`, by the marks as they
+/// are now: a change judged at the gate is judged again when its entry is written, since a mark can
+/// be set while it reads.
+pub(crate) fn writable(
+    effect: Effect,
+    connection: Option<&str>,
+    resource: Option<NamedResource<'_>>,
+    marks: &Marks,
+) -> Result<(), Error> {
+    read_only_rule(effect, connection, marks)?;
+    read_only_resource_rule(effect, connection, resource, marks)
 }
 
 /// SEC-110: a resource marked read-only refuses every `write` and `destructive` invocation that
 /// names it, before anything is sent, as SEC-050 refuses them for a connection.
-fn read_only_resource_rule(check: &Check<'_>, marks: &Marks) -> Result<(), Error> {
-    let (Some(connection), Some(resource)) = (check.connection, check.resource) else {
+fn read_only_resource_rule(
+    effect: Effect,
+    connection: Option<&str>,
+    resource: Option<NamedResource<'_>>,
+    marks: &Marks,
+) -> Result<(), Error> {
+    let (Some(connection), Some(resource)) = (connection, resource) else {
         return Ok(());
     };
     if marks.resource_marked(connection, resource) {
         return Err(Error::new(Category::Permission, READ_ONLY)
             .with_fact(text!("rule"), text!("read_only_resource"))
-            .with_fact(text!("effect"), check.meta.effect.text())
+            .with_fact(text!("effect"), effect.text())
             .with_fact(text!("resource_kind"), resource_kind_text(resource.kind)));
     }
     Ok(())
@@ -235,8 +364,8 @@ pub(crate) const fn resource_kind_text(kind: ResourceKind) -> firecraft_model::S
 
 /// SEC-050: a read-only connection refuses every `write` and `destructive` invocation, before
 /// anything is sent.
-fn read_only_rule(check: &Check<'_>, marks: &Marks) -> Result<(), Error> {
-    let Some(connection) = check.connection else {
+fn read_only_rule(effect: Effect, connection: Option<&str>, marks: &Marks) -> Result<(), Error> {
+    let Some(connection) = connection else {
         return Ok(());
     };
     match marks.get(connection) {
@@ -244,10 +373,71 @@ fn read_only_rule(check: &Check<'_>, marks: &Marks) -> Result<(), Error> {
         Some(ConnectionMarks { read_only: true }) => {
             Err(Error::new(Category::Permission, READ_ONLY)
                 .with_fact(text!("rule"), text!("read_only"))
-                .with_fact(text!("effect"), check.meta.effect.text()))
+                .with_fact(text!("effect"), effect.text()))
         }
         None => Err(Error::new(Category::NotFound, UNKNOWN_CONNECTION)
             .with_fact(text!("rule"), text!("read_only"))
-            .with_fact(text!("effect"), check.meta.effect.text())),
+            .with_fact(text!("effect"), effect.text())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    const DESTRUCTIVE: Judged<'static> = Judged {
+        effect: Effect::Destructive,
+        items: 1,
+        item: "users/alice",
+        production: true,
+        project: "demo-project",
+        threshold: 25,
+        not_undoable: None,
+        other_principal: false,
+    };
+
+    fn asked(judged: Judged<'_>) -> Option<String> {
+        judged.confirmation().map(|wanted| match wanted.text {
+            ConfirmText::Typed { kind, .. } => kind.as_str().to_owned(),
+            ConfirmText::Count(items) => items.to_string(),
+            other => format!("{other:?}"),
+        })
+    }
+
+    /// Every row of SEC-052, the strongest where several apply, and nothing for the rest.
+    #[test]
+    fn the_strongest_confirmation_that_applies_is_asked_alone() {
+        covers!("SEC-052");
+        let write = Judged {
+            effect: Effect::Write,
+            ..DESTRUCTIVE
+        };
+        let elsewhere = |judged| Judged {
+            production: false,
+            ..judged
+        };
+        let of = |items, judged| Judged { items, ..judged };
+        assert_eq!(asked(DESTRUCTIVE).as_deref(), Some("item_path"));
+        assert_eq!(asked(of(2, DESTRUCTIVE)).as_deref(), Some("project_id"));
+        assert_eq!(asked(of(26, DESTRUCTIVE)).as_deref(), Some("project_id"));
+        assert_eq!(asked(elsewhere(DESTRUCTIVE)).as_deref(), Some("item_path"));
+        assert_eq!(asked(of(2, elsewhere(DESTRUCTIVE))).as_deref(), Some("2"));
+        assert_eq!(asked(of(25, write)), None);
+        assert_eq!(asked(of(26, write)).as_deref(), Some("26"));
+        assert_eq!(asked(of(500, elsewhere(write))), None);
+        // One that cannot be undone, or by another principal, is asked whatever it does.
+        let kept_out = Judged {
+            not_undoable: Some(text!("capture_items")),
+            ..elsewhere(write)
+        };
+        assert_eq!(asked(of(3, kept_out)).as_deref(), Some("3"));
+        let other = Judged {
+            other_principal: true,
+            ..elsewhere(write)
+        };
+        assert_eq!(asked(other).as_deref(), Some("item_path"));
+        assert_eq!(asked(of(2, other)).as_deref(), Some("2"));
     }
 }

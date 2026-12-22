@@ -44,7 +44,7 @@ keychain-test = ["firecraft-platform-native/keychain-test"]
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);
 # `kv`: its `block_on`, with which the store tests put records the CLI cannot write yet;
 # `standins`: the API stand-in that the connection tests route the CLI's requests to.
-firecraft-testkit = { workspace = true, features = ["property", "kv", "standins"] }
+firecraft-testkit = { workspace = true, features = ["property", "kv", "standins", "documents"] }
 # The store, opened by the store tests in the test's own folder to seed and inspect it.
 firecraft-store.workspace = true
 # The generated pseudo-language, to show that the CLI's words go through the translation layer.

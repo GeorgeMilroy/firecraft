@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use firecraft_engine::commands::firestore_queries::{Aggregate, RunQuery};
+use firecraft_engine::commands::firestore_writes::CreateDocument;
 use firecraft_testkit::covers;
 use firecraft_testkit::requests::kind_of;
 use firecraft_ui_core::app::privacy::{Block, HostRow, statement};
@@ -40,7 +41,8 @@ fn said_of(host: &str) -> BTreeSet<String> {
 }
 
 /// The project's documents, an emulator's, a Google account, a program that prints tokens,
-/// the connection test, and the two reads that no screen of this version offers yet.
+/// the connection test, and the reads and the change that no screen of this version
+/// offers yet.
 #[test]
 fn everything_a_session_sends_is_in_the_statement() {
     covers!("SEC-093");
@@ -71,6 +73,11 @@ fn everything_a_session_sends_is_in_the_statement() {
     let count = serde_json::from_value(query(count)).unwrap();
     // The project of these tests answers no count, which is asked for all the same.
     let _ = rig.call::<Aggregate>(count);
+    // No screen changes a document yet; the engine does.
+    let create = serde_json::from_value(json!({
+        "connection": shop, "database": DEFAULT, "collection": "users", "id": "new",
+    }));
+    let _ = rig.call::<CreateDocument>(create.unwrap());
 
     let local = stocked();
     let mut stage = local.mount(setup);

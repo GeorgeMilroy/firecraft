@@ -1,4 +1,4 @@
-//! End-to-end tests of the Firestore read commands and the session meter through the built CLI
+//! End-to-end tests of the Firestore commands and the session meter through the built CLI
 //! binary (QA-051, PRD-020).
 //!
 //! These run only on a build with the test-only `testkit` feature: its store is in the folder
@@ -16,10 +16,11 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use firecraft_platform_native::store_setup::TEST_DATA_VARIABLE;
 use firecraft_ports::routing::ROUTING_VARIABLE;
+use firecraft_testkit::documents::Documents;
 use firecraft_testkit::standins::server::{Answer, Handler, ReceivedRequest, Server};
 use firecraft_testkit::{TempDir, covers};
 use serde_json::{Value, json};
@@ -165,4 +166,165 @@ fn the_firestore_reads_and_the_session_meter_run_from_the_cli() {
             format!("POST {ROOT}:batchGet"),
         ]
     );
+}
+
+/// A stand-in emulator over documents that commits change, holding `users/alice`; the connection
+/// to it, and its documents.
+fn changing(home: &Path) -> (Server, String, Arc<Mutex<Documents>>) {
+    let mut held = Documents::new();
+    held.put(
+        "(default)",
+        "users/alice",
+        json!({"age": {"integerValue": "42"}}),
+    );
+    let held = Arc::new(Mutex::new(held));
+    let documents = Arc::clone(&held);
+    let emulator = Server::start(Arc::new(move |request: &ReceivedRequest, body: &[u8]| {
+        if request.path() == "/" {
+            return Answer::json(200, "Ok", "KC-177");
+        }
+        let mut documents = documents.lock().unwrap();
+        let (status, answer) = documents.serve(request.path(), None, body);
+        Answer::json(status, &answer, "KC-571")
+    }) as Arc<Handler>)
+    .unwrap();
+    let added = run(
+        home,
+        "connections.add_emulator",
+        &json!({
+            "project_id": "demo-project",
+            "firestore": format!("127.0.0.1:{}", emulator.address().port()),
+        }),
+    );
+    let id = added["connection"]["id"].as_str().unwrap().to_owned();
+    (emulator, id, held)
+}
+
+/// A change runs from the CLI and is undone by a later run, from the log on disk; one refused
+/// because the document changed prints both versions, then ends with the error (FS-088).
+#[test]
+fn a_change_and_its_undo_run_from_the_cli_and_a_refused_one_prints_both_versions() {
+    covers!(E: "JOB-132", "SEC-055");
+    let home = TempDir::new("firecraft-cli-writes").unwrap();
+    let (_emulator, id, held) = changing(home.path());
+    let time = |held: &Mutex<Documents>| {
+        held.lock()
+            .unwrap()
+            .update_time("(default)", "users/alice")
+            .unwrap()
+    };
+    let edit = json!({
+        "connection": id, "database": "(default)", "path": "users/alice",
+        "update_time": time(&held), "fields": {"age": 43}, "updateMask": ["age"],
+    });
+    let edited = run(home.path(), "firestore.documents.update", &edit);
+    assert_eq!(edited["undoable"], true);
+
+    // The version of the first edit is not there any more.
+    let file = home.path().join("again.json");
+    std::fs::write(&file, edit.to_string()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let refused = cli(
+        home.path(),
+        &["run", "firestore.documents.update", "--params-file", &path],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    let versions: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(versions["versions"][0]["now"]["data"]["age"], 43);
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("firestore.document_changed"), "{error}");
+    assert!(!error.contains("alice"), "{error}");
+
+    let undo = json!({"connection": id, "database": "(default)", "entry": edited["entry"]});
+    std::fs::write(&file, undo.to_string()).unwrap();
+    let undo = ["run", "activity.undo", "--params-file", &path];
+    assert_eq!(
+        cli(home.path(), &undo).status.code(),
+        Some(1),
+        "unconfirmed"
+    );
+    let confirmed = [&undo[..], &["--confirm", "users/alice"]].concat();
+    let undone = cli(home.path(), &confirmed);
+    assert_eq!(undone.status.code(), Some(0), "{undone:?}");
+    assert_eq!(
+        held.lock().unwrap().fields("(default)", "users/alice"),
+        Some(&json!({"age": {"integerValue": "42"}}))
+    );
+}
+
+/// The other commands that change documents, and those of the log they leave.
+#[test]
+fn documents_are_changed_and_the_log_is_read_exported_and_cleared_from_the_cli() {
+    covers!(E: "JOB-120", "SEC-055");
+    let home = TempDir::new("firecraft-cli-log").unwrap();
+    let (_emulator, id, held) = changing(home.path());
+    let time = |path: &str| {
+        let held = held.lock().unwrap();
+        held.update_time("(default)", path).unwrap()
+    };
+    let with = |more: Value| {
+        let mut params = json!({"connection": id, "database": "(default)"});
+        for (name, value) in more.as_object().unwrap() {
+            params[name] = value.clone();
+        }
+        params
+    };
+    let created = run(
+        home.path(),
+        "firestore.documents.create",
+        &with(json!({"collection": "users", "id": "bob", "fields": {"name": "Bob"}})),
+    );
+    assert_eq!(created["documents"][0]["path"], "users/bob");
+    let copied = run(
+        home.path(),
+        "firestore.documents.duplicate",
+        &with(json!({"path": "users/bob", "id": "copy"})),
+    );
+    assert_eq!(copied["subcollections_not_copied"], false);
+    let named = |paths: &[&str]| -> Value {
+        let named = paths.iter();
+        named
+            .map(|path| json!({"path": path, "update_time": time(path)}))
+            .collect()
+    };
+    let tagged = run(
+        home.path(),
+        "firestore.documents.update_many",
+        &with(json!({
+            "documents": named(&["users/bob", "users/copy"]),
+            "change": {"add": {"field": "tag", "value": 1}},
+        })),
+    );
+    assert_eq!(tagged["changed"], 2);
+    let confirmed = |id: &str, params: &Value, confirm: &str| -> Value {
+        let file = home.path().join("confirmed.json");
+        std::fs::write(&file, params.to_string()).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let args = ["run", id, "--params-file", &path];
+        let refused = cli(home.path(), &args);
+        assert_eq!(refused.status.code(), Some(1), "{id} asks");
+        let output = cli(home.path(), &[&args[..], &["--confirm", confirm]].concat());
+        assert_eq!(output.status.code(), Some(0), "{id}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let one = with(json!({"path": "users/alice", "update_time": time("users/alice")}));
+    confirmed("firestore.documents.delete", &one, "users/alice");
+    let both = with(json!({"documents": named(&["users/bob", "users/copy"])}));
+    confirmed("firestore.documents.delete_selected", &both, "2");
+    assert!(
+        held.lock()
+            .unwrap()
+            .fields("(default)", "users/bob")
+            .is_none()
+    );
+
+    let listed = run(home.path(), "activity.list", &json!({}));
+    assert_eq!(listed["total"], 5);
+    let newest = listed["entries"][0]["entry"].clone();
+    let entry = run(home.path(), "activity.get", &json!({"entry": newest}));
+    assert_eq!(entry["before"].as_array().unwrap().len(), 2);
+    let exported = run(home.path(), "activity.export", &json!({}));
+    assert_eq!(exported["entries"], 5);
+    confirmed("activity.clear", &json!({}), "activity");
+    assert_eq!(run(home.path(), "activity.list", &json!({}))["total"], 0);
 }

@@ -150,11 +150,13 @@ fn entry() -> ActivityEntry {
         intended: vec![Intended {
             path: String::from("users/u1"),
             sha256: Some("0".repeat(64)),
+            mask: None,
         }],
         hash_rule: Some(1),
         outcome: None,
         counts: None,
         snapshots_removed: None,
+        undoes: None,
     }
 }
 
@@ -390,7 +392,7 @@ fn no_debug_form_of_an_m2_record_shows_a_path_a_name_or_a_value() {
         saved_view().filter_values,
         session(),
     );
-    assert!(shown.contains("Intended { path: \"<path>\", absent: false }"));
+    assert!(shown.contains("Intended { path: \"<path>\", absent: false, masked: false }"));
     assert!(shown.contains("existed: true"));
     assert!(shown.contains("SessionTab { connection_id: "));
     for hidden in [
@@ -857,7 +859,11 @@ fn entries() -> impl Strategy<Value = ActivityEntry> {
                 snapshots,
                 intended: intended
                     .into_iter()
-                    .map(|(path, sha256)| Intended { path, sha256 })
+                    .map(|(path, sha256)| Intended {
+                        path,
+                        sha256,
+                        mask: None,
+                    })
                     .collect(),
                 hash_rule,
                 outcome,
@@ -867,6 +873,7 @@ fn entries() -> impl Strategy<Value = ActivityEntry> {
                     skipped,
                 }),
                 snapshots_removed: removed,
+                undoes: None,
             },
         )
 }

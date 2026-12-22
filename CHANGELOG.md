@@ -570,6 +570,9 @@ All notable changes to FireCraft are recorded here. The format follows
   rename, copy, move and delete them. Each belongs to a database, a connection, or all connections.
 - Queries that ask for values when they run, each with the editor of its type, and saved queries
   that ask which document of their path to read below.
+- In `firecraft-cli`: create, edit, copy and delete Firestore documents, delete or change up to 500
+  at once, and undo each of these. A document that changed meanwhile is never written over: both
+  versions are shown. Every change is in an activity log, which can be listed, exported and cleared.
 
 ### Changed
 

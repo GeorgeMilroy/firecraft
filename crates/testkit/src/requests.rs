@@ -2,8 +2,7 @@
 //! what the code can send and to what a session sends. The names are those of the statement's
 //! kinds (`firecraft_ui_core::app::privacy::RequestKind`), which this crate does not depend on.
 
-/// The kind of the request to `path`, or `None` for a path the statement knows nothing of, as a
-/// request that changes documents is.
+/// The kind of the request to `path`, or `None` for a path the statement knows nothing of.
 #[must_use]
 pub fn kind_of(path: &str) -> Option<&'static str> {
     let kind = match path {
@@ -35,6 +34,7 @@ fn kind_of_project(path: &str) -> Option<&'static str> {
             Some((_, "batchGet")) => "DocumentsByName",
             Some((_, "runQuery")) => "Query",
             Some((_, "runAggregationQuery")) => "Aggregation",
+            Some((_, "commit")) => "Changes",
             None if documents.starts_with("documents/") => "Documents",
             _ => return None,
         },

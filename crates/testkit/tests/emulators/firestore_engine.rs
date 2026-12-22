@@ -1,4 +1,4 @@
-//! The engine's Firestore read commands and its session meter against the pinned Firestore
+//! The engine's Firestore commands and its session meter against the pinned Firestore
 //! emulator, through the desktop HTTP adapter (FS-005, FS-006, FS-008, FS-173, FS-140, FS-144).
 //!
 //! The data is written first by the client's `commit` through [`Seeder`], an `HttpClient` made
@@ -257,4 +257,141 @@ async fn the_engine_reads_the_emulator_and_counts_what_it_read() {
     let taken = engine.take_usage();
     assert!(!taken.is_empty());
     suite.stop().unwrap();
+}
+
+async fn confirmed(
+    engine: &firecraft_engine::Engine,
+    id: &str,
+    params: &Value,
+    confirm: &str,
+) -> Result<Value, Error> {
+    let options = firecraft_engine::Options {
+        confirm: Some(confirm.to_owned()),
+    };
+    engine
+        .by(firecraft_engine::Caller::Interface)
+        .invoke_with(id, params, options)
+        .outcome()
+        .await
+}
+
+/// Every command that changes documents, on the real emulator: a create, an edit of one field, an
+/// edit in a version that is no longer there, a copy, a change of several, a deletion and a
+/// deletion of several, and the undo of each.
+#[tokio::test]
+#[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
+async fn the_engine_changes_documents_of_the_emulator_and_undoes_it() {
+    firecraft_testkit::covers!(C: "FS-080", "FS-087", "FS-088", "FS-090", "FS-091", "FS-216", "FS-218", "JOB-133");
+    let suite = EmulatorSuite::start().unwrap();
+    let engine = desktop_engine(&suite);
+    let added = command(
+        &engine,
+        "connections.add_emulator",
+        &json!({
+            "project_id": suite.project_id(),
+            "firestore": format!("127.0.0.1:{}", suite.endpoint(Service::Firestore).port()),
+        }),
+    )
+    .await;
+    let id = added["connection"]["id"].as_str().unwrap().to_owned();
+    let with = |more: Value| {
+        let mut params = json!({"connection": id, "database": "(default)"});
+        for (name, value) in more.as_object().unwrap() {
+            params[name] = value.clone();
+        }
+        params
+    };
+    let data = async |path: &str| {
+        let got = command(
+            &engine,
+            "firestore.documents.get",
+            &with(json!({"path": path})),
+        )
+        .await;
+        got["document"]["data"].clone()
+    };
+    let undo = async |change: &Value, confirm: &str| {
+        let params = with(json!({"entry": change["entry"]}));
+        confirmed(&engine, "activity.undo", &params, confirm)
+            .await
+            .unwrap()
+    };
+
+    let created = command(
+        &engine,
+        "firestore.documents.create",
+        &with(json!({
+            "collection": "users", "id": "alice", "fields": {"n": 1, "a": {"b": 1, "c": 1}},
+        })),
+    )
+    .await;
+    let first = created["documents"][0]["update_time"].clone();
+    let edited = command(
+        &engine,
+        "firestore.documents.update",
+        &with(json!({
+            "path": "users/alice", "update_time": first, "fields": {"a": {"b": 2}},
+            "updateMask": ["a.b"],
+        })),
+    )
+    .await;
+    assert_eq!(
+        data("users/alice").await,
+        json!({"n": 1, "a": {"b": 2, "c": 1}})
+    );
+    // The version of the first edit is no longer there.
+    let stale = with(json!({
+        "path": "users/alice", "update_time": first, "fields": {"n": 2}, "updateMask": ["n"],
+    }));
+    let refused = confirmed(&engine, "firestore.documents.update", &stale, "users/alice").await;
+    assert_eq!(
+        refused.unwrap_err().code().as_str(),
+        "firestore.document_changed"
+    );
+    undo(&edited, "users/alice").await;
+    assert_eq!(
+        data("users/alice").await,
+        json!({"n": 1, "a": {"b": 1, "c": 1}})
+    );
+
+    let copied = command(
+        &engine,
+        "firestore.documents.duplicate",
+        &with(json!({"path": "users/alice", "id": "copy"})),
+    )
+    .await;
+    assert_eq!(data("users/copy").await, data("users/alice").await);
+    let named = async || {
+        let mut named = Vec::new();
+        for path in ["users/alice", "users/copy"] {
+            let got = command(
+                &engine,
+                "firestore.documents.get",
+                &with(json!({"path": path})),
+            )
+            .await;
+            named.push(json!({"path": path, "update_time": got["document"]["updateTime"]}));
+        }
+        Value::from(named)
+    };
+    let many = command(
+        &engine,
+        "firestore.documents.update_many",
+        &with(json!({
+            "documents": named().await, "change": {"add": {"field": "tag", "value": "x"}},
+        })),
+    )
+    .await;
+    assert_eq!(data("users/copy").await["tag"], "x");
+    undo(&many, "2").await;
+    assert_eq!(data("users/copy").await["tag"], Value::Null);
+    let params = with(json!({"documents": named().await}));
+    let deleted = confirmed(&engine, "firestore.documents.delete_selected", &params, "2")
+        .await
+        .unwrap();
+    assert_eq!(data("users/alice").await, Value::Null);
+    undo(&deleted, "2").await;
+    assert_eq!(data("users/alice").await["n"], 1);
+    undo(&copied["change"], "users/copy").await;
+    assert_eq!(data("users/copy").await, Value::Null);
 }

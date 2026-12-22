@@ -19,7 +19,7 @@ pub(crate) mod views;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::{
@@ -201,6 +201,8 @@ pub struct Changes {
     pub erased: bool,
     /// The connections that appeared, changed or went.
     pub connections: ConnectionChanges,
+    /// The activity log changed: an entry was begun, completed or cleared.
+    pub activity: bool,
     /// A retention pass ended: read what it removed with
     /// [`Engine::last_retention`](crate::Engine::last_retention) (LOC-033).
     pub retention: bool,
@@ -301,6 +303,8 @@ pub(crate) struct Local {
     vault: Mutex<Option<VaultState>>,
     /// Whether the user went on without saved data from the unlock screen (SEC-129).
     without_saved_data: AtomicBool,
+    /// This process, as an activity entry names the instance that began it (JOB-120).
+    instance: OnceLock<String>,
 }
 
 impl Local {
@@ -358,6 +362,7 @@ impl Local {
             queries: queries::SessionQueries::default(),
             vault: Mutex::new(None),
             without_saved_data: AtomicBool::new(false),
+            instance: OnceLock::new(),
         }
     }
 
@@ -377,6 +382,20 @@ impl Local {
         self.ports()
             .map(|ports| Arc::clone(&ports.random))
             .ok_or_else(|| StoreState::Absent.unavailable())
+    }
+
+    /// The instance an activity entry written to `store` names (JOB-120): the epoch the tab holds,
+    /// or, where no epoch fences the store, 128 random bits this process draws once.
+    pub(crate) fn instance(&self, store: &Store) -> Result<String, Error> {
+        if let Some(epoch) = store.epoch() {
+            return Ok(epoch.to_string());
+        }
+        if let Some(drawn) = self.instance.get() {
+            return Ok(drawn.clone());
+        }
+        let mut bits = [0_u8; 16];
+        self.random()?.fill(&mut bits)?;
+        Ok(self.instance.get_or_init(|| hex(&bits)).clone())
     }
 
     /// Whether this program has a store at all: without one no connection is ever saved. One that
@@ -613,6 +632,16 @@ impl Local {
         slot.keeper = None;
         self.set_state(slot, StoreState::Closed);
     }
+}
+
+/// `bytes` as lower-case hexadecimal digits.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// The state an error of opening leaves the store in.

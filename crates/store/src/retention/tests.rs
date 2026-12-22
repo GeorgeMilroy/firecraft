@@ -94,6 +94,7 @@ fn entry(time: i64) -> ActivityEntry {
         outcome: None,
         counts: None,
         snapshots_removed: None,
+        undoes: None,
     }
 }
 

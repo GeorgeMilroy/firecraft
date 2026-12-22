@@ -40,10 +40,10 @@ const MIB: u64 = 1_024 * 1_024;
 const VALUE_OUT_OF_RANGE: ErrorCode = crate::error_code!("firestore.value_out_of_range");
 
 /// The code of any other broken rule of a write (FS-093).
-const WRITE_INVALID: ErrorCode = crate::error_code!("firestore.write_invalid");
+pub const WRITE_INVALID: ErrorCode = crate::error_code!("firestore.write_invalid");
 
 /// The code of a commit above its size (JOB-261).
-const TOO_MANY_ITEMS: ErrorCode = crate::error_code!("command.too_many_items");
+pub const TOO_MANY_ITEMS: ErrorCode = crate::error_code!("command.too_many_items");
 
 /// A database's edition, which decides its limits (KC-040, KC-486). An edition that is not
 /// known is Standard (FS-004, FS-093), which [`Edition::default`] gives.

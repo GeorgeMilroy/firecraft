@@ -4,12 +4,14 @@
 //! the two. The file is append-only, so a command that is withdrawn (ARC-031) keeps its line and
 //! is listed in [`WITHDRAWN`] instead.
 
+pub mod activity;
 mod app_info;
 pub mod connections;
 pub mod data;
 pub mod data_views;
 pub mod firestore;
 pub mod firestore_queries;
+pub mod firestore_writes;
 pub mod gcloud;
 pub mod google;
 pub mod known_names;
@@ -66,6 +68,17 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(data::Summary)?;
     registry.register(data::Clear)?;
     registry.register(data::EraseAll)?;
+    registry.register(activity::List)?;
+    registry.register(activity::Get)?;
+    registry.register(activity::Export)?;
+    registry.register(activity::Clear)?;
+    registry.register(activity::Undo)?;
+    registry.register(firestore_writes::CreateDocument)?;
+    registry.register(firestore_writes::UpdateDocument)?;
+    registry.register(firestore_writes::DuplicateDocument)?;
+    registry.register(firestore_writes::DeleteDocument)?;
+    registry.register(firestore_writes::DeleteSelected)?;
+    registry.register(firestore_writes::UpdateMany)?;
     registry.register(store::Open)?;
     registry.register(connections::List)?;
     registry.register(connections::AddServiceAccount)?;

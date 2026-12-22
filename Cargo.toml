@@ -69,7 +69,7 @@ serde = { version = "1.0.230", default-features = false, features = ["std", "der
 # License: MIT OR Apache-2.0. Maintained: serde-rs organisation; last release 2026-12. Build time: a
 # build script that only sets cfg flags; no C code.
 # Renderer: none embedded or bound.
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "float_roundtrip"] }
 # The JSON Schemas of command parameters and results, generated from the Rust types so that they
 # cannot drift (spec 002, section 3). Default features are `derive` and `std`, both needed.
 # License: MIT. Maintained: one person's repository (GREsau); last release 2026-10. Build time: no

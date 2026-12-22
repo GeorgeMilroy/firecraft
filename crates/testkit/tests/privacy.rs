@@ -1,7 +1,7 @@
 //! The privacy statement held to the code (SEC-093): it speaks of exactly the kinds of request
 //! that `firecraft-auth` and `firecraft-clients` can send, on the hosts they send them to; it says
-//! that nothing is changed while the engine has no command that changes a project; and it names
-//! every kind of data the engine keeps. A session's own requests are held to it by the tests of
+//! that documents are changed, and of no other change, for the commands of the engine that change a
+//! project; and it names every kind of data the engine keeps. A session's own requests are held to it by the tests of
 //! `firecraft-gui`.
 //!
 //! These tests live in the test kit because it may see the clients and the interface both.
@@ -49,22 +49,6 @@ const fn paths(request: Request) -> &'static [&'static str] {
     }
 }
 
-/// The paths of Firestore's data that this version sends: all but the one that changes documents.
-fn reading() -> impl Iterator<Item = &'static str> {
-    let commits = |path: &str| path.ends_with(":commit");
-    assert_eq!(
-        EMULATOR_REQUESTS
-            .iter()
-            .filter(|(_, path)| commits(path))
-            .count(),
-        1
-    );
-    EMULATOR_REQUESTS
-        .iter()
-        .map(|(_, path)| *path)
-        .filter(move |path| !commits(path))
-}
-
 /// Every `(host, kind)` the code can send.
 fn sendable() -> BTreeSet<(String, String)> {
     let mut all = BTreeSet::new();
@@ -85,7 +69,7 @@ fn sendable() -> BTreeSet<(String, String)> {
             add(request.host(), path);
         }
     }
-    for path in reading() {
+    for (_, path) in EMULATOR_REQUESTS {
         for host in [Request::FirestoreRunQuery.host(), "127.0.0.1", "added"] {
             add(host, path);
         }
@@ -170,7 +154,7 @@ fn every_address_of_the_sign_in_is_held_to_the_statement() {
 }
 
 #[test]
-fn nothing_can_change_a_project_while_the_statement_says_so() {
+fn nothing_but_documents_can_be_changed_as_the_statement_says() {
     covers!("SEC-093");
     let about = About {
         build: BuildInfo {
@@ -189,7 +173,18 @@ fn nothing_can_change_a_project_while_the_statement_says_so() {
         // The engine's own test command, which no build of an app has.
         .filter(|id| !id.starts_with("testkit."))
         .collect();
-    assert!(changing.is_empty(), "{changing:?}");
+    // The statement speaks of creating, editing, copying and deleting documents and of undoing
+    // that. A command of another service or kind fails here until the statement speaks of it.
+    let said = [
+        "activity.undo",
+        "firestore.documents.create",
+        "firestore.documents.delete",
+        "firestore.documents.delete_selected",
+        "firestore.documents.duplicate",
+        "firestore.documents.update",
+        "firestore.documents.update_many",
+    ];
+    assert_eq!(changing, said);
 }
 
 #[test]

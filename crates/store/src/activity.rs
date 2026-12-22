@@ -82,6 +82,11 @@ pub struct Intended {
     pub path: String,
     /// The hash as 64 lower-case hexadecimal digits; `None` when the item is to be absent.
     pub sha256: Option<String>,
+    /// The field paths of a masked update, each as the update mask writes it (KC-480): the hash
+    /// covers those fields alone, and the undo restores those alone (JOB-133). `None` when the
+    /// hash is of the whole item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Vec<String>>,
 }
 
 impl fmt::Debug for Intended {
@@ -89,6 +94,7 @@ impl fmt::Debug for Intended {
         f.debug_struct("Intended")
             .field("path", &"<path>")
             .field("absent", &self.sha256.is_none())
+            .field("masked", &self.mask.is_some())
             .finish()
     }
 }
@@ -154,6 +160,10 @@ pub struct ActivityEntry {
     pub counts: Option<Counts>,
     /// Why its snapshots are gone, once they are, before the entry (JOB-139).
     pub snapshots_removed: Option<SnapshotsRemoved>,
+    /// For an undo, the number of the entry it undoes, from which that entry tells whether it was
+    /// undone already (JOB-131).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<u64>,
 }
 
 impl fmt::Debug for ActivityEntry {

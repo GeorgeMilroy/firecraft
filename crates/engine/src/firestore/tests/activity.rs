@@ -1,0 +1,127 @@
+//! The activity log's own commands: what a change left in it, listed, shown, exported and cleared
+//! (JOB-120 to JOB-123).
+
+use super::writes::*;
+use super::*;
+
+/// A project after each of the six commands.
+fn worked() -> Project {
+    let project = project();
+    for index in 0..6 {
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        project.change(id, &params, confirm).ok();
+        // Each finds the two documents as they were.
+        project.documents(|documents| {
+            documents.put(DB, "users/alice", alice());
+            documents.put(DB, "users/bob", bob());
+            documents.remove(DB, "users/new");
+        });
+        project
+            .rig
+            .clock
+            .advance(std::time::Duration::from_secs(60));
+    }
+    project
+}
+
+fn numbers(output: &Value) -> Vec<u64> {
+    output["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["entry"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_log_is_listed_newest_first_by_page_and_by_filter() {
+    covers!("JOB-120");
+    let project = worked();
+    let list = |params: Value| project.rig.ok("activity.list", &params);
+    let first = list(json!({"limit": 4}));
+    let rest = list(json!({"limit": 4, "before": first["next"]}));
+    assert_eq!(first["total"], 6);
+    let mut all = numbers(&first);
+    all.extend(numbers(&rest));
+    assert_eq!(all.len(), 6);
+    assert!(all.is_sorted_by(|newer, older| newer > older));
+    assert_eq!(rest["next"], Value::Null);
+    assert_eq!(numbers(&list(json!({"search": "USERS/BOB"}))).len(), 2);
+    assert_eq!(numbers(&list(json!({"service": "firestore"}))).len(), 6);
+    assert!(numbers(&list(json!({"service": "auth"}))).is_empty());
+    assert!(numbers(&list(json!({"outcome": "failed"}))).is_empty());
+    assert_eq!(numbers(&list(json!({"connection": project.id}))).len(), 6);
+    let newest = first["entries"][0]["time"].clone();
+    assert_eq!(numbers(&list(json!({"since": newest}))), all[..1]);
+    assert_eq!(numbers(&list(json!({"until": newest}))), all[1..]);
+    let refused = project
+        .rig
+        .run("activity.list", &json!({"since": "yesterday"}));
+    assert_eq!(code(refused), "activity.time_invalid");
+}
+
+#[test]
+fn an_entry_is_shown_with_what_was_there_before() {
+    covers!("JOB-120");
+    let project = worked();
+    let entry = &project.log()[1];
+    let shown = project
+        .rig
+        .ok("activity.get", &json!({"entry": entry["entry"]}));
+    assert_eq!(shown["change"]["command"], SELECTED);
+    assert_eq!(shown["change"]["project"], "demo-project");
+    let before = shown["before"].as_array().unwrap();
+    assert_eq!(before.len(), 2);
+    let alice: Value = serde_json::from_str(before[0]["document"].as_str().unwrap()).unwrap();
+    assert_eq!(alice["data"]["age"], 40);
+    let missing = project.rig.run("activity.get", &json!({"entry": 999}));
+    assert_eq!(code(missing), "activity.entry_not_found");
+}
+
+#[test]
+fn the_export_holds_values_and_earlier_versions_only_when_asked() {
+    covers!("JOB-122");
+    let project = worked();
+    let params = project.edit("users/bob", &json!({"nick": "Robbie"}), &["nick"]);
+    project.change(UPDATE, &params, None).ok();
+    let export = |params: Value| {
+        let output = project.rig.ok("activity.export", &params);
+        output["contents"].as_str().unwrap().to_owned()
+    };
+    let plain = export(json!({}));
+    let lines: Vec<Value> = plain
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 8, "the header and an entry a line");
+    assert_eq!(lines[0]["formatVersion"], 1);
+    assert_eq!(lines[1]["command"], CREATE, "the oldest first");
+    assert_eq!(lines[7]["parameters"]["fieldPaths"], json!(["nick"]));
+    for value in ["Robbie", "Bobby", "Colombo"] {
+        assert!(!plain.contains(value), "{value}");
+    }
+    let values = export(json!({"values": true}));
+    assert!(values.contains("Robbie") && !values.contains("Bobby"));
+    let images = export(json!({"before_images": true}));
+    assert!(images.contains("Bobby") && !images.contains("Robbie"));
+}
+
+#[test]
+fn the_log_is_cleared_with_its_confirmation() {
+    covers!("JOB-123");
+    let project = worked();
+    let clear = |confirm: Option<&str>| {
+        let options = crate::Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        project
+            .rig
+            .stream("activity.clear", &json!({}), options)
+            .outcome
+    };
+    assert_eq!(code(clear(None)), "command.confirmation_required");
+    assert_eq!(code(clear(Some("yes"))), "command.confirmation_required");
+    assert_eq!(project.log().len(), 6);
+    clear(Some("activity")).unwrap();
+    assert!(project.log().is_empty());
+}

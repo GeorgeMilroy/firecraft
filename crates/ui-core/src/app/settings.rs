@@ -705,12 +705,13 @@ mod tests {
     use super::*;
     use crate::app::kept::{key_of, setting_of};
 
-    /// A setting the engine has and the interface shows nowhere is one of these, which nothing
-    /// acts on yet, or is changed by its own act.
-    const WITHOUT_EFFECT: [&str; 7] = [
+    /// A setting the engine has and the interface shows nowhere is one of these, which act on
+    /// changes of documents alone, that no screen makes yet, or is changed by its own act.
+    const WITHOUT_EFFECT: [&str; 8] = [
         "behavior.first_run_completed",
         "retention.activity_days",
         "retention.activity_mib",
+        "safety.production_confirm_items",
         "undo.capture",
         "undo.capture_items",
         "undo.capture_mib",

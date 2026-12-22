@@ -184,6 +184,9 @@ pub struct Settings {
     /// `safety.large_read_items` (PRD-015): above how many items a read asks before it reads
     /// on, from 1 to 1,000,000.
     pub large_read_items: u32,
+    /// `safety.production_confirm_items` (SEC-052): above how many items a write on a Production
+    /// connection asks for their count, from 1 to 1,000.
+    pub production_confirm_items: u32,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -214,6 +217,7 @@ impl Default for Settings {
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
             data: DataSettings::default(),
             large_read_items: crate::firestore::queries::DEFAULT_LARGE_READ_ITEMS,
+            production_confirm_items: crate::safety::DEFAULT_PRODUCTION_CONFIRM_ITEMS,
             other: BTreeMap::new(),
             unfit: BTreeMap::new(),
             unread: false,
@@ -272,9 +276,15 @@ pub const TABLE: &[Setting] = &[
     data::ROWS[9],
     // A threshold of PRD-015: raising it makes FireCraft ask less often (SEC-065).
     weakening("safety.large_read_items", Section::Safety, raised_threshold),
+    // The threshold of SEC-052: raising it makes FireCraft ask less often (SEC-065).
+    weakening(
+        "safety.production_confirm_items",
+        Section::Safety,
+        raised_threshold,
+    ),
 ];
 
-/// A threshold raised: the user is asked less often before a large read (SEC-065).
+/// A threshold raised: the user is asked less often (SEC-065).
 fn raised_threshold(from: &Value, to: &Value) -> bool {
     match (from.as_u64(), to.as_u64()) {
         (Some(from), Some(to)) => to > from,
@@ -350,6 +360,7 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
         "safety.large_read_items" => text!("safety.large_read_items"),
+        "safety.production_confirm_items" => text!("safety.production_confirm_items"),
         _ => data::key_text(key).unwrap_or(text!("unknown")),
     }
 }
@@ -392,6 +403,18 @@ impl Settings {
         })
     }
 
+    /// The threshold of SEC-052, `safety.production_confirm_items`; the lowest value of its range
+    /// while what the user chose is not known, as for a large read.
+    #[must_use]
+    pub fn production_confirm_threshold(&self) -> u64 {
+        let known = !self.unread && !self.unfit.contains_key(crate::safety::PRODUCTION_CONFIRM);
+        u64::from(if known {
+            self.production_confirm_items
+        } else {
+            *crate::safety::PRODUCTION_CONFIRM_ITEMS.start()
+        })
+    }
+
     /// Whether a stored value of a setting that protects something does not fit it.
     pub(crate) fn has_unfit(&self) -> bool {
         !self.unfit.is_empty()
@@ -418,6 +441,7 @@ impl Settings {
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
             "safety.large_read_items" => Value::from(self.large_read_items),
+            "safety.production_confirm_items" => Value::from(self.production_confirm_items),
             _ => match self.data.get(key) {
                 Some(value) => value,
                 None => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
@@ -494,6 +518,13 @@ impl Settings {
                 }
                 self.large_read_items = items;
             }
+            "safety.production_confirm_items" => {
+                let items: u32 = read("safety.production_confirm_items", value)?;
+                if !crate::safety::PRODUCTION_CONFIRM_ITEMS.contains(&items) {
+                    return Err(invalid("safety.production_confirm_items"));
+                }
+                self.production_confirm_items = items;
+            }
             _ if data::owns(key) => self.data.set(key, value)?,
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }
@@ -543,6 +574,12 @@ impl Settings {
     #[must_use]
     pub fn unfit_data(&self) -> Option<&'static str> {
         self.unfit.keys().copied().find(|key| data::owns(key))
+    }
+
+    /// Whether what the user chose about undo snapshots is known: the settings could be read, and
+    /// each of saved data fits. If not, no before-image is kept unasked (JOB-130, JOB-136).
+    pub(crate) fn capture_known(&self) -> bool {
+        !self.unread && self.unfit_data().is_none()
     }
 
     /// The settings that the stored record's `values` hold over the defaults. A key this build
@@ -723,6 +760,11 @@ fn value_schema(key: &str) -> Value {
             "type": "integer",
             "minimum": crate::firestore::queries::LARGE_READ_ITEMS.start(),
             "maximum": crate::firestore::queries::LARGE_READ_ITEMS.end(),
+        }),
+        "safety.production_confirm_items" => serde_json::json!({
+            "type": "integer",
+            "minimum": crate::safety::PRODUCTION_CONFIRM_ITEMS.start(),
+            "maximum": crate::safety::PRODUCTION_CONFIRM_ITEMS.end(),
         }),
         _ if data::owns(key) => data::value_schema(key),
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.

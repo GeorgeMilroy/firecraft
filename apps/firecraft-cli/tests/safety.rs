@@ -55,6 +55,31 @@ fn registry(machine: &Machine) -> Vec<Value> {
         .clone()
 }
 
+/// Parameters that `command` reads whole, on the connection `id`: parameters are read before the
+/// policy judges.
+fn complete(command: &str, id: &str) -> Value {
+    const TIME: &str = "2026-12-19T10:15:30Z";
+    let more = match command {
+        "testkit.probes.write" => return json!({ "connection": id }),
+        "activity.undo" => json!({"entry": 1}),
+        "firestore.documents.create" => json!({"collection": "users"}),
+        "firestore.documents.duplicate" => json!({"path": "users/alice"}),
+        "firestore.documents.update" => {
+            json!({"path": "users/alice", "update_time": TIME, "fields": {}})
+        }
+        "firestore.documents.delete" => json!({"path": "users/alice", "update_time": TIME}),
+        "firestore.documents.delete_selected" | "firestore.documents.update_many" => {
+            json!({"documents": [{"path": "users/alice", "update_time": TIME}]})
+        }
+        other => panic!("{other} is not known here: give its parameters"),
+    };
+    let mut params = json!({"connection": id, "database": "(default)"});
+    for (name, value) in more.as_object().unwrap() {
+        params[name] = value.clone();
+    }
+    params
+}
+
 /// A read-only connection refuses every `write` and `destructive` command of the registry
 /// before any request is sent, by the read-only rule (SEC-050, QA-032). The test kit's write
 /// command stands for the services that later milestones add; each of them joins the loop as it
@@ -86,7 +111,7 @@ fn a_read_only_connection_refuses_every_write_and_destructive_command() {
             "{name} names its connection otherwise: teach this test how"
         );
         let sent = google.requests();
-        let refused = machine.fails(name, &json!({ "connection": id }));
+        let refused = machine.fails(name, &complete(name, &id));
         // Each run is a new process: the gate reads the saved connections' marks before it
         // judges, so the refusal names the read-only connection and not an unknown one.
         assert_eq!(refused["code"], "safety.read_only", "{name}: {refused}");

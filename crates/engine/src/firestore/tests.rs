@@ -8,7 +8,7 @@
 //! KC-494). A real project's connection is a pasted-token connection, whose token the engine
 //! holds in memory; an emulator connection is added as the user adds one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use firecraft_model::firestore::Edition;
@@ -27,6 +27,7 @@ use firecraft_store::records::{
 };
 
 use firecraft_testkit::covers;
+use firecraft_testkit::documents::Documents;
 use firecraft_testkit::standins::firestore::{FirestoreAnswer, FirestoreRequest, recorded};
 use serde_json::{Value, json};
 
@@ -66,6 +67,57 @@ enum Reply {
 struct State {
     replies: BTreeMap<String, Reply>,
     sent: Vec<Sent>,
+    /// The documents that answer where no reply is set, for the tests of changes.
+    documents: Option<Documents>,
+    /// What becomes of the commits to come; each after them is answered.
+    commits: VecDeque<Fate>,
+}
+
+/// What becomes of a commit.
+enum Fate {
+    /// Something else happens first, then it is answered.
+    After(Box<dyn FnOnce(&mut Documents) + Send>),
+    /// It is applied, and its answer is lost.
+    Lost,
+    /// It never arrives, and the sender cannot tell.
+    Dropped,
+    /// It is not applied, and the answer has this status, from which that cannot be told.
+    Fails(u16),
+    /// It is applied, and no answer ever comes.
+    Silent,
+}
+
+impl State {
+    /// The answer of the documents, or `None` when none comes.
+    fn documents_answer(&mut self, request: &HttpRequest) -> Option<Reply> {
+        let (url, body) = (request.url(), request.body());
+        let documents = self.documents.as_mut()?;
+        if !Documents::is_commit(url.path()) {
+            let (status, body) = documents.answer(url.path(), url.query(), body);
+            return Some(Reply::Answer(status, body));
+        }
+        let answered = |documents: &mut Documents| {
+            let (status, body) = documents.commit(url.path(), body);
+            Some(Reply::Answer(status, body))
+        };
+        match self.commits.pop_front() {
+            None => answered(documents),
+            Some(Fate::After(happens)) => {
+                happens(documents);
+                answered(documents)
+            }
+            Some(Fate::Lost) => {
+                answered(documents);
+                None
+            }
+            Some(Fate::Dropped) => None,
+            Some(Fate::Fails(status)) => Some(Reply::Answer(status, String::from("{}"))),
+            Some(Fate::Silent) => {
+                answered(documents);
+                Some(Reply::Hang)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -165,7 +217,9 @@ impl HttpClient for Firestore {
                 .find(|header| header.name() == "authorization")
                 .map(|header| String::from_utf8_lossy(header.value()).into_owned()),
         });
-        match state.replies.get(&place).cloned() {
+        let reply = state.replies.get(&place).cloned();
+        let reply = reply.or_else(|| state.documents_answer(&request));
+        match reply {
             Some(Reply::Answer(status, body)) => Box::pin(async move {
                 Ok(HttpResponse {
                     status,
@@ -1373,6 +1427,9 @@ fn the_documents_of_a_page_that_is_refused_are_counted() {
 }
 
 // The query commands (FS-009 to FS-057, FS-211), on the same rig.
+mod activity;
 mod large_reads;
 mod queries;
 mod saved_queries;
+mod undo;
+mod writes;

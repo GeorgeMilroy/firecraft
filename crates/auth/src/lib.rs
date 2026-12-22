@@ -71,3 +71,11 @@ pub use key_file::{
 pub use pkcs8::{MAX_RSA_BITS, MIN_RSA_BITS};
 pub use scopes::{Access, SCOPE_TABLE, ScopeNeed, ScopeRow, ScopeSet, scope_row, scopes_for};
 pub use token::{AccessToken, MAX_TOKEN_BYTES};
+
+/// The SHA-256 of `bytes`. The engine takes the hashes of the activity log with it (JOB-120): this
+/// is the one crate below it that holds the algorithm.
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).into()
+}

@@ -289,6 +289,11 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(
         ids,
         [
+            "activity.clear",
+            "activity.export",
+            "activity.get",
+            "activity.list",
+            "activity.undo",
             "app.info",
             "connections.add_access_token",
             "connections.add_emulator",
@@ -335,9 +340,15 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "firestore.collections.list",
             "firestore.databases.list",
             "firestore.documents.aggregate",
+            "firestore.documents.create",
+            "firestore.documents.delete",
+            "firestore.documents.delete_selected",
+            "firestore.documents.duplicate",
             "firestore.documents.get",
             "firestore.documents.list",
             "firestore.documents.query",
+            "firestore.documents.update",
+            "firestore.documents.update_many",
             "firestore.history.clear",
             "firestore.history.delete",
             "firestore.history.get",
@@ -400,7 +411,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 88);
+    assert_eq!(h.engine.registry().len(), 99);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -553,6 +564,7 @@ fn the_debug_forms_of_the_engine_name_nothing_of_the_user_s() {
             r#"Typed("view_name", <text>)"#,
         ),
         (ConfirmText::AtLeast(500), "AtLeast(500)"),
+        (ConfirmText::Count(26), "Count(26)"),
     ] {
         assert_eq!(format!("{text:?}"), expected);
     }
@@ -2128,10 +2140,10 @@ fn work_the_runtime_drops_after_a_cancel_ends_as_cancelled_and_otherwise_as_aban
     }
 }
 
-/// The emulator-only operations that wipe data (KC-021) are not reachable as commands: no
-/// registered command removes or replaces anything remotely, the only commands whose names say
-/// they clear, reset or erase act on the local store alone, and the requests the clients can send
-/// to an emulator are all reads (SEC-060). The clients' own test holds those requests to the
+/// The emulator-only operations that wipe data (KC-021) are not reachable as commands: the
+/// commands that change a project change the documents they name, by a commit, the only other
+/// commands whose names say they clear, reset or erase act on the local store alone, and no request
+/// the clients can send to find or test an emulator changes anything (SEC-060). The clients' own test holds those requests to the
 /// probe table and away from every wiping endpoint (CON-128).
 #[test]
 fn no_command_reaches_an_emulators_wiping_operations() {
@@ -2143,6 +2155,14 @@ fn no_command_reaches_an_emulators_wiping_operations() {
         // The one test-only command that writes is the probe of the safety gate, which sends
         // nothing (QA-057).
         if id == "testkit.probes.write" {
+            continue;
+        }
+        // They change named documents, each in its version, and are undone.
+        if id.starts_with("firestore.documents.") || id == "activity.undo" {
+            assert_eq!(meta.scope, Scope::Resource, "{id}");
+            if !matches!(meta.effect, Effect::Read) {
+                assert_eq!(meta.undo, firecraft_model::Undo::Snapshot, "{id}");
+            }
             continue;
         }
         assert!(
@@ -2159,6 +2179,7 @@ fn no_command_reaches_an_emulators_wiping_operations() {
             // `usage.session.reset` clears the session's meter, which lives in memory only.
             assert!(
                 [
+                    "activity.",
                     "data.",
                     "data_views.",
                     "firestore.history.",

@@ -43,9 +43,9 @@ pub use id::{
 };
 pub use limits::{
     Edition, MAX_COLLECTION_DEPTH, MAX_DOCUMENT_NAME_BYTES, MAX_FIELD_PATH_BYTES, MAX_NAME_BYTES,
-    MAX_NESTING, MAX_VIOLATIONS, Place, RangeRule, Violation, Violations, WriteRule,
-    check_commit_size, check_geopoint, document_name_size, document_size, out_of_range,
-    validate_write, value_size,
+    MAX_NESTING, MAX_VIOLATIONS, Place, RangeRule, TOO_MANY_ITEMS, Violation, Violations,
+    WRITE_INVALID, WriteRule, check_commit_size, check_geopoint, document_name_size, document_size,
+    out_of_range, validate_write, value_size,
 };
 pub use path::{AnyPath, CollectionPath, DatabaseName, DocumentPath, PathError, PathRule};
 pub use time::{Timestamp, TimestampError};

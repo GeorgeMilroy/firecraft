@@ -330,7 +330,11 @@ fn command() -> Command {
                              environment tag or read-only; the setting's key for settings.set \
                              and settings.reset, for each change that weakens a protection; \
                              a number of items not less than safety.large_read_items for a \
-                             large read, which then reads no more than that many. \
+                             large read, which then reads no more than that many; activity \
+                             for activity.clear; the document's path for a change that deletes, \
+                             replaces or removes something in one document, the number of \
+                             documents for one of several, and the project's ID for such a \
+                             change of several on a Production connection. \
                              Give it once for each text. A refusal says which text it \
                              expects"
                         )),

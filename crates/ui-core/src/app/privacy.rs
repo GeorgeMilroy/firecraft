@@ -74,18 +74,20 @@ pub enum RequestKind {
     Query,
     /// Counts and sums over a query.
     Aggregation,
+    /// Creating, editing and deleting documents.
+    Changes,
     /// Finding and testing an emulator, with nothing of the user's.
     EmulatorProbe,
 }
 
-/// What reading documents sends. A commit, which changes documents, is no kind here: this version
-/// has no command that sends one.
-const READING: [RequestKind; 5] = [
+/// What reading and changing documents sends.
+const DOCUMENTS: [RequestKind; 6] = [
     RequestKind::CollectionIds,
     RequestKind::Documents,
     RequestKind::DocumentsByName,
     RequestKind::Query,
     RequestKind::Aggregation,
+    RequestKind::Changes,
 ];
 
 /// The whole statement, as `PRIVACY.md` says it.
@@ -164,19 +166,21 @@ pub fn statement() -> Vec<Block> {
         host(
             tr!("firestore.googleapis.com"),
             tr!(
-                "Your access token and what you ask to read: the project and the database, the \
-                 paths of collections and documents, and your queries with the values in them. \
-                 Google answers with the names of databases and collections and with the \
-                 documents, which FireCraft shows and does not save. The connection test asks \
-                 only for the list of databases, and that answer is not shown and not kept. This \
-                 version sends no request that changes a document."
+                "Your access token and what you ask to read or change: the project and the \
+                 database, the paths of collections and documents, your queries with the values \
+                 in them, and, for a change you make or undo, the documents and fields it writes \
+                 or deletes. Google answers with the names of databases and collections and with \
+                 the documents, which FireCraft shows; it keeps one only to undo a change, as \
+                 Undo snapshots below says. The connection test asks only for the list of \
+                 databases, and that answer is not shown and not kept."
             ),
             tr!(
                 "When you open a database, a collection or a document, read more of one, read it \
-                 again, or run a query or count its results; and in the connection test, which \
-                 runs when you add a connection and when you ask for it."
+                 again, or run a query or count its results; when you create, edit, copy or \
+                 delete documents or undo that, which also reads the documents concerned; and in \
+                 the connection test, which runs when you add a connection and when you ask for it."
             ),
-            [&[RequestKind::Databases], &READING[..]].concat(),
+            [&[RequestKind::Databases], &DOCUMENTS[..]].concat(),
         ),
         host(
             tr!(
@@ -211,8 +215,8 @@ pub fn statement() -> Vec<Block> {
             tr!("This machine (127.0.0.1, ::1, localhost)"),
             tr!(
                 "Requests to find and test running Firebase emulators, which carry nothing of \
-                 yours; and, when you browse an emulator connection, the same paths and queries \
-                 as to Firestore above, answered with the emulator's documents. All of an \
+                 yours; and, when you browse an emulator connection, the same paths, queries \
+                 and changes as to Firestore above, answered with the emulator's documents. All of an \
                  emulator connection's requests carry the emulators' own fixed admin token and \
                  never a credential of yours."
             ),
@@ -222,7 +226,7 @@ pub fn statement() -> Vec<Block> {
                  method of Add connection, or ask to find emulators; and when you add, test \
                  or use an emulator connection."
             ),
-            [&[RequestKind::EmulatorProbe], &READING[..]].concat(),
+            [&[RequestKind::EmulatorProbe], &DOCUMENTS[..]].concat(),
         ),
         host(
             tr!("An emulator host you added (desktop app only)"),
@@ -231,7 +235,7 @@ pub fn statement() -> Vec<Block> {
                  gave an https address. The app marks such a connection as not encrypted."
             ),
             tr!("Only after you add that host yourself."),
-            [&[RequestKind::EmulatorProbe], &READING[..]].concat(),
+            [&[RequestKind::EmulatorProbe], &DOCUMENTS[..]].concat(),
         ),
         Paragraph(tr!(
             "Every request of the desktop app names the app as FireCraft/<version>; in the web \
@@ -301,8 +305,8 @@ pub fn statement() -> Vec<Block> {
              sends no request."
         )),
         Paragraph(tr!(
-            "FireCraft never saves a document it reads. A query or a filter is saved with the \
-             values you gave it, and a path with the document IDs in it. This is what it saves \
+            "FireCraft saves a document it reads only when you change it, so that you can undo \
+             the change. A query or a filter is saved with the values you gave it, and a path with the document IDs in it. This is what it saves \
              besides credentials; Data in Settings lists each kind with how long it is kept, and \
              clears it:"
         )),
@@ -333,8 +337,13 @@ pub fn statement() -> Vec<Block> {
             "Saved views and filters: how you set a collection to be shown, and your filters."
         )),
         Item(tr!(
-            "Activity log and Undo snapshots: nothing in this version. They are for changes to \
-             your data, which it cannot make yet."
+            "Activity log: the changes you make to your data: when, on which project and database \
+             and as whom, which documents, how each ended, and the values you wrote unless you \
+             turn undo off."
+        )),
+        Item(tr!(
+            "Undo snapshots: each document as it was before you changed it, unless you turn undo \
+             off."
         )),
         Item(tr!(
             "Copy kept before an update: all of the above as it was before a new version changed \
@@ -464,7 +473,7 @@ pub fn short_statement() -> Vec<String> {
             "It sends requests only to Google, for the projects you connect and the accounts \
              you sign in with, and to Firebase emulators on this machine or on a host you \
              added, straight from your device. Reading Firestore sends the paths you open and \
-             your queries, and brings the documents back."
+             your queries, and brings the documents back; changing it sends what you change."
         ),
         tr!(
             "On Windows and macOS the desktop app also looks for emulators on this machine when \
@@ -474,7 +483,8 @@ pub fn short_statement() -> Vec<String> {
         tr!(
             "FireCraft sends nothing else. What it saves stays on your device, encrypted: your \
              connections, settings and queries, the names it has seen, daily counts of what it \
-             read, and in the desktop app your credentials. It never saves a document it reads."
+             read, the changes you make with what was there before, so that you can undo them, and in \
+             the desktop app your credentials. It saves no other document it reads."
         ),
     ]
 }

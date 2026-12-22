@@ -49,11 +49,13 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
         let mut copy = defaults.clone();
         copy.set(setting.key, &value).unwrap();
         assert_eq!(copy, defaults, "{}", setting.key);
-        // No setting of M1 weakens a protection (SEC-065 names none before M2); every setting of
-        // saved data does (LOC-044), and so does the threshold of PRD-015.
+        // Every setting of saved data weakens a protection (LOC-044), and so do the thresholds of
+        // PRD-015 and SEC-052.
         assert_eq!(
             setting.weakens.is_some(),
-            setting.section == Section::Data || setting.key == "safety.large_read_items",
+            setting.section == Section::Data
+                || ["safety.large_read_items", "safety.production_confirm_items"]
+                    .contains(&setting.key),
             "{}",
             setting.key
         );
@@ -147,6 +149,35 @@ fn the_large_read_threshold_goes_from_one_to_a_million_and_raising_it_weakens() 
     assert_eq!(unconfirmed(&lowered.changes, &[]), 0);
     settings.reset(Some(Section::Safety));
     assert_eq!(settings.large_read_items, 1000);
+}
+
+/// The threshold of SEC-052: 25 by default, from 1 to 1,000; raising it is confirmed, lowering it
+/// is not, and while what the user chose is not known the lowest holds.
+#[test]
+fn the_production_threshold_goes_from_one_to_a_thousand_and_raising_it_weakens() {
+    covers!("SEC-065", "SEC-052");
+    let key = "safety.production_confirm_items";
+    let mut settings = Settings::default();
+    assert_eq!(settings.production_confirm_threshold(), 25);
+    for items in [1_u32, 1_000] {
+        settings.set(key, &json!(items)).unwrap();
+        assert_eq!(settings.production_confirm_threshold(), u64::from(items));
+    }
+    for wrong in [json!(0), json!(1_001), json!("25"), json!(2.5)] {
+        let refused = settings.set(key, &wrong).unwrap_err();
+        assert_eq!(refused.code(), INVALID_VALUE, "{wrong}");
+    }
+    let current = Settings::default();
+    let raised = plan(&current, &map(json!({key: 26})), TABLE).unwrap();
+    assert_eq!(unconfirmed(&raised.changes, &[]), 1);
+    let lowered = plan(&current, &map(json!({key: 1})), TABLE).unwrap();
+    assert_eq!(unconfirmed(&lowered.changes, &[]), 0);
+    let mut named = std::collections::BTreeMap::new();
+    named.insert(key.to_owned(), json!("many"));
+    assert_eq!(
+        Settings::from_values(&named).production_confirm_threshold(),
+        1
+    );
 }
 
 /// Whether first run was left is a fact about this device (UX-165): off by default, never

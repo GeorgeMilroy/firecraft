@@ -1,0 +1,1359 @@
+//! The one path every change of a Firestore document takes (SEC-055, FS-087, JOB-261): the create,
+//! the edit, the copy, the deletions, the change of several documents, and the undo of each.
+//!
+//! A command reads and checks what it needs, computes its effect (ARC-032) and hands a [`Plan`] to
+//! [`send`], which does the rest in one order:
+//!
+//! 1. the size of the commit and of its undo (JOB-261, JOB-130), and whether the capture fits;
+//! 2. holding the store: the connection is still the one that was read and still takes changes, and
+//!    the confirmation is judged exactly, on what is known by then (SEC-052, SEC-059);
+//! 3. the activity entry with its snapshots, in one batch. An entry that cannot be written stops the
+//!    change ([`crate::safety::LOG_UNAVAILABLE`]);
+//! 4. the commit, which a cancel no longer drops (ARC-037), its first attempt within 30 seconds of
+//!    the time the entry holds (ARC-052);
+//! 5. what became of it: as answered; or, when an attempt went unanswered, settled by reading
+//!    (JOB-260); or, when a precondition refused it, both versions of what changed (FS-088);
+//! 6. the entry completed with that outcome, and the meter (FS-141).
+//!
+//! A program that ends between 3 and 6 leaves an entry without an outcome: "outcome unknown". No
+//! step writes an outcome that is not known.
+//!
+//! What differs from the version a change was made on is remote data. It goes to the caller as a
+//! partial result ([`Differing`]) before the error, which names rules and numbers alone (SEC-091).
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use firecraft_clients::firestore::{
+    CommitOutcome, Counts, Entry, FirestoreDatabase, Precondition, ReadWatch, Write,
+    batch_get_watched, commit,
+};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, FieldPath, Map, TOO_MANY_ITEMS, Timestamp, Value,
+    check_commit_size, document_size, validate_write,
+};
+use firecraft_model::json::{self, Limits, Style};
+use firecraft_model::typed_json::{HashRule, read_document, read_value, write_document};
+use firecraft_model::{
+    Category, Effect, Error, ErrorCode, FactValue, Level, Record, StaticText, error_code, text,
+};
+use firecraft_store::activity::{self, ActivityEntry, Intended, Outcome, UndoSnapshot};
+use firecraft_store::records::{ConnectionRecord, Environment, ResourceKind};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::masks;
+use super::{CountOnDrop, Reach, path_key, reach};
+use crate::command::{Confirmation, Context};
+use crate::commands::connections::{open, saved};
+use crate::commands::firestore::typed;
+use crate::dispatch::refusal;
+use crate::given::StatedChange;
+use crate::local::hex;
+use crate::meter::PathKey;
+use crate::safety::{self, Judged, NamedResource};
+use crate::settings::Settings;
+use crate::spec::StoreNeed;
+
+/// The most documents one call changes (JOB-261).
+pub const MAX_ITEMS: usize = 500;
+/// The most bytes of an entry's parameters (JOB-120).
+const MAX_PARAMETER_BYTES: usize = 4 * 1024;
+/// The most targets an entry lists (JOB-120).
+const MAX_TARGETS: usize = 1_000;
+/// After the time an entry records, the first attempt of its commit starts within this (ARC-052).
+const START_WITHIN: Duration = Duration::from_secs(30);
+/// What one record of the store takes beside its text, at most: its key, its seal and the members
+/// of a snapshot. Used to judge whether a capture fits (JOB-130).
+const RECORD_OVERHEAD: u64 = 1_024;
+/// The largest document given as text: above what the Typed JSON of a document of 16 MiB takes.
+const MAX_TEXT_BYTES: usize = 128 * 1024 * 1024;
+
+/// A document changed since the version the change was made on, or is gone: the versions are given
+/// before the error, and nothing was written (FS-088, FS-091, FS-216).
+pub const DOCUMENT_CHANGED: ErrorCode = error_code!("firestore.document_changed");
+/// The document to delete does not exist any more (FS-091).
+pub const DOCUMENT_DELETED: ErrorCode = error_code!("firestore.document_deleted");
+/// There is no document to copy (FS-090).
+pub const DOCUMENT_NOT_FOUND: ErrorCode = error_code!("firestore.document_not_found");
+/// A create under an ID that a document has (FS-080).
+pub const DOCUMENT_EXISTS: ErrorCode = error_code!("firestore.document_exists");
+/// The change went unanswered, and every document was still as before when it was read (JOB-260):
+/// it may yet be applied.
+pub const NOT_APPLIED: ErrorCode = error_code!("firestore.write_not_applied");
+/// The change went unanswered, and what became of it is not known (JOB-260).
+pub const OUTCOME_UNKNOWN: ErrorCode = error_code!("firestore.write_outcome_unknown");
+/// The fact of [`DOCUMENT_CHANGED`] that says how many of the documents are gone.
+pub(crate) const MISSING: StaticText = text!("missing");
+/// The connection was changed while the command ran; nothing was sent.
+pub const CONNECTION_CHANGED: ErrorCode = error_code!("connections.changed_meanwhile");
+
+// ----- what a command asks for -----------------------------------------------------------------
+
+/// What happens to one document.
+#[derive(Clone)]
+pub(crate) enum Change {
+    /// It is created with these fields.
+    Create(Map),
+    /// It becomes these fields (FS-088).
+    Overwrite(Map),
+    /// The fields of `mask` become what they are in `after`, the whole document after the change.
+    Edit { after: Map, mask: Vec<FieldPath> },
+    /// It is deleted.
+    Delete,
+}
+
+/// One document of a change.
+#[derive(Clone)]
+pub(crate) struct Item {
+    pub(crate) path: DocumentPath,
+    pub(crate) change: Change,
+    /// The version the change was made on; `None` for one that does not exist.
+    pub(crate) before: Option<Document>,
+    /// Sent without a precondition: the restore anyway of an undo, and nothing else (JOB-132).
+    pub(crate) anyway: bool,
+}
+
+impl Item {
+    fn write(&self) -> Write {
+        let precondition = match (&self.before, self.anyway) {
+            // A document that is not there is never written over, not even by a restore anyway.
+            (None, _) => Precondition::Missing,
+            (Some(_), true) => Precondition::None,
+            (Some(before), false) => before
+                .update_time
+                .map_or(Precondition::Missing, Precondition::UpdateTime),
+        };
+        let path = self.path.clone();
+        match &self.change {
+            Change::Create(fields) | Change::Overwrite(fields) => Write::Update {
+                path,
+                fields: fields.clone(),
+                mask: None,
+                precondition,
+            },
+            Change::Edit { after, mask } => Write::Update {
+                path,
+                fields: masks::project(after, mask),
+                mask: Some(mask.clone()),
+                precondition,
+            },
+            Change::Delete => Write::Delete { path, precondition },
+        }
+    }
+
+    /// The whole document the change intends to leave; `None` when it is to be absent.
+    fn after(&self) -> Option<&Map> {
+        match &self.change {
+            Change::Create(fields) | Change::Overwrite(fields) => Some(fields),
+            Change::Edit { after, .. } => Some(after),
+            Change::Delete => None,
+        }
+    }
+
+    fn mask(&self) -> Option<&[FieldPath]> {
+        match &self.change {
+            Change::Edit { mask, .. } => Some(mask),
+            _ => None,
+        }
+    }
+
+    /// The bytes it counts for in the commit: a deletion counts the document as read (JOB-261).
+    fn size(&self) -> u64 {
+        self.after()
+            .or(self.before.as_ref().map(|before| &before.fields))
+            .map_or(0, |fields| document_size(&self.path, fields))
+    }
+
+    /// The bytes it counts for in the commit of its undo (JOB-130).
+    fn undo_size(&self) -> u64 {
+        self.before
+            .as_ref()
+            .map(|before| &before.fields)
+            .or(self.after())
+            .map_or(0, |fields| document_size(&self.path, fields))
+    }
+
+    /// The effect of this item alone, by what it does: at least what the command computed.
+    fn effect(&self) -> Effect {
+        match &self.change {
+            Change::Create(_) if self.before.is_none() => Effect::Write,
+            Change::Edit { after, .. }
+                if !self
+                    .before
+                    .as_ref()
+                    .is_some_and(|before| masks::removes_field(&before.fields, after)) =>
+            {
+                Effect::Write
+            }
+            _ => Effect::Destructive,
+        }
+    }
+
+    pub(crate) fn intended(&self, rule: HashRule, database: &DatabaseName) -> Intended {
+        Intended {
+            path: self.path.format(),
+            sha256: self
+                .after()
+                .map(|after| hash(rule, &self.path, after, self.mask(), database)),
+            mask: self
+                .mask()
+                .map(|mask| mask.iter().map(FieldPath::format).collect()),
+        }
+    }
+}
+
+/// The hash of JOB-120: of the whole document, or of the fields of `mask`.
+pub(crate) fn hash(
+    rule: HashRule,
+    path: &DocumentPath,
+    fields: &Map,
+    mask: Option<&[FieldPath]>,
+    database: &DatabaseName,
+) -> String {
+    let bytes = match mask {
+        Some(mask) => rule.value_bytes(&Value::Map(masks::project(fields, mask)), database),
+        None => rule.document_bytes(
+            &Document {
+                path: path.clone(),
+                fields: fields.clone(),
+                create_time: None,
+                update_time: None,
+            },
+            database,
+        ),
+    };
+    hex(&firecraft_auth::sha256(&bytes))
+}
+
+/// The parameters as the entry keeps them (JOB-120).
+#[derive(Clone, Default)]
+pub(crate) struct Parameters {
+    /// Those that hold no value to be written.
+    base: Vec<(String, json::Value)>,
+    /// Those that do: kept only while undo is captured.
+    values: Vec<(String, json::Value)>,
+    /// The field paths the values are for, kept in their place otherwise.
+    fields: Vec<String>,
+}
+
+impl Parameters {
+    pub(crate) fn of(connection: &str, database: &str) -> Self {
+        Self::default()
+            .with("connection", text_json(connection))
+            .with("database", text_json(database))
+    }
+
+    pub(crate) fn with(mut self, name: &str, value: json::Value) -> Self {
+        self.base.push((name.to_owned(), value));
+        self
+    }
+
+    pub(crate) fn with_values(mut self, name: &str, value: json::Value) -> Self {
+        self.values.push((name.to_owned(), value));
+        self
+    }
+
+    pub(crate) fn for_fields(mut self, fields: Vec<String>) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    fn text(self, with_values: bool) -> String {
+        let mut members = self.base;
+        if with_values {
+            members.extend(self.values);
+        } else if !self.values.is_empty() {
+            let count = u64::try_from(self.fields.len()).unwrap_or(u64::MAX);
+            members.push((
+                FIELD_COUNT.to_owned(),
+                json::Value::Number(json::Number::from_u64(count)),
+            ));
+            members.push((FIELD_PATHS.to_owned(), list_json(&self.fields)));
+        }
+        cut(json::write(&json::Value::Object(members), Style::Compact))
+    }
+}
+
+/// The members of an entry's parameters that stand for the values not kept (JOB-120).
+pub(crate) const FIELD_COUNT: &str = "fieldCount";
+/// See [`FIELD_COUNT`].
+pub(crate) const FIELD_PATHS: &str = "fieldPaths";
+
+pub(crate) fn text_json(text: &str) -> json::Value {
+    json::Value::String(text.to_owned())
+}
+
+pub(crate) fn list_json(texts: &[String]) -> json::Value {
+    json::Value::Array(texts.iter().map(|text| text_json(text)).collect())
+}
+
+/// `text` cut at 4 KiB, between two characters (JOB-120).
+fn cut(mut text: String) -> String {
+    if text.len() > MAX_PARAMETER_BYTES {
+        let end = (0..=MAX_PARAMETER_BYTES)
+            .rev()
+            .find(|end| text.is_char_boundary(*end))
+            .unwrap_or(0);
+        text.truncate(end);
+    }
+    text
+}
+
+/// A change ready to be sent.
+pub(crate) struct Plan {
+    /// The command's ID.
+    pub(crate) command: StaticText,
+    /// The effect computed from the parameters and the local records (ARC-032). It is raised when
+    /// the documents show that the change does more.
+    pub(crate) effect: Effect,
+    /// The documents: at least one, each once.
+    pub(crate) items: Vec<Item>,
+    /// How many documents the command left alone.
+    pub(crate) skipped: u64,
+    pub(crate) parameters: Parameters,
+    /// The entry it undoes, if it is an undo.
+    pub(crate) undoes: Option<u64>,
+    /// An undo signed by another principal than the change (JOB-140).
+    pub(crate) other_principal: bool,
+    /// What else the confirmation says.
+    pub(crate) statement: Vec<(StaticText, FactValue)>,
+}
+
+/// A change that was made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WriteOutput {
+    /// The number of its activity entry, which `activity.undo` takes. `None` when no document
+    /// needed the change, so that nothing was sent.
+    pub entry: Option<u64>,
+    /// The documents changed, in the order they were named.
+    pub documents: Vec<WrittenDocument>,
+    /// How many documents changed.
+    pub changed: u64,
+    /// How many were left alone because the change did not apply to them (FS-218).
+    pub skipped: u64,
+    /// An attempt went unanswered, and the documents were read to find that the change was applied
+    /// (JOB-260).
+    pub settled: bool,
+    /// Whether `activity.undo` can undo it.
+    pub undoable: bool,
+    /// Why it cannot be undone: `capture_off`, `below_root`, `capture_items`, `capture_size`,
+    /// `undo_size`, `store_full` or `settings_unreadable` (JOB-130, JOB-136, SEC-079).
+    pub not_undoable: Option<&'static str>,
+    /// Every confirmation that the text given covered (SEC-059): `project_id`, `count`, `item`,
+    /// `not_undoable`, `other_principal`.
+    pub confirmed: Vec<&'static str>,
+    /// Whether the entry holds the outcome. If not, the change was made and the log shows its
+    /// outcome as unknown.
+    pub outcome_logged: bool,
+}
+
+/// A document a change wrote or deleted.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WrittenDocument {
+    /// Its path.
+    pub path: String,
+    /// Its new update time, which the next edit gives back; `None` for a deleted one.
+    pub update_time: Option<String>,
+}
+
+/// A path is an identifier (SEC-041).
+impl std::fmt::Debug for WrittenDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrittenDocument").finish_non_exhaustive()
+    }
+}
+
+impl WriteOutput {
+    /// Of a call that found nothing to change.
+    pub(crate) const fn nothing(skipped: u64) -> Self {
+        Self {
+            entry: None,
+            documents: Vec::new(),
+            changed: 0,
+            skipped,
+            settled: false,
+            undoable: false,
+            not_undoable: None,
+            confirmed: Vec::new(),
+            outcome_logged: true,
+        }
+    }
+}
+
+/// The documents that are not in the version a change was made on: a partial result, before the
+/// error that ends the command.
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Differing {
+    /// Both versions of each.
+    pub versions: Vec<Versions>,
+}
+
+/// Both versions of a document (FS-088, UX-114).
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Versions {
+    /// Its path.
+    pub path: String,
+    /// The version the change was made on, in Typed JSON; `None` when there was no document, or
+    /// when that version was not given and is gone.
+    pub before: Option<serde_json::Value>,
+    /// The version there is now; `None` when there is no document.
+    pub now: Option<serde_json::Value>,
+}
+
+/// Both hold remote data (SEC-091).
+impl std::fmt::Debug for Differing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Differing")
+            .field("versions", &self.versions.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Versions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Versions")
+            .field("before", &self.before.is_some())
+            .field("now", &self.now.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn versions(
+    path: &DocumentPath,
+    before: Option<&Document>,
+    now: Option<&Document>,
+    database: &DatabaseName,
+) -> Versions {
+    Versions {
+        path: path.format(),
+        before: before.map(|document| typed(document, database)),
+        now: now.map(|document| typed(document, database)),
+    }
+}
+
+/// Gives the caller both versions, and returns `error` to end with. A caller that cancelled reads
+/// nothing more.
+pub(crate) async fn differ(context: &Context, versions: Vec<Versions>, error: Error) -> Error {
+    if !versions.is_empty() {
+        let _ = context.partial_result(&Differing { versions }).await;
+    }
+    error
+}
+
+fn count(items: usize) -> u64 {
+    u64::try_from(items).unwrap_or(u64::MAX)
+}
+
+/// The refusal of documents not in the version a change was made on.
+pub(crate) fn document_changed(documents: usize) -> Error {
+    Error::new(Category::Conflict, DOCUMENT_CHANGED).with_fact(text!("documents"), documents)
+}
+
+// ----- before the change -----------------------------------------------------------------------
+
+/// Reaches `connection` and `database` for a change. Where the store cannot take an activity entry
+/// the change is refused here, before anything is read or sent (SEC-125, ARC-045).
+pub(crate) async fn reach_to_write(
+    context: &Context,
+    connection: &str,
+    database: &str,
+) -> Result<(Reach, FirestoreDatabase), Error> {
+    {
+        let mut slot = context
+            .hold(StoreNeed::Open)
+            .await
+            .map_err(|error| safety::log_unavailable(&error))?;
+        if let Some(error) = slot.store()?.write_refusal() {
+            return Err(safety::log_unavailable(&error));
+        }
+    }
+    let reach = reach(context, connection).await?;
+    let database = reach.database(Some(database))?;
+    Ok((reach, database))
+}
+
+/// The database a change names, for the read-only marks (SEC-110).
+pub(crate) const fn named_database(database: &str) -> NamedResource<'_> {
+    NamedResource {
+        kind: ResourceKind::FirestoreDatabase,
+        name: database,
+    }
+}
+
+fn text_of(given: &serde_json::Value) -> Vec<u8> {
+    match given {
+        serde_json::Value::String(text) => text.clone().into_bytes(),
+        object => serde_json::to_vec(object).unwrap_or_default(),
+    }
+}
+
+const LIMITS: Limits = Limits {
+    max_bytes: MAX_TEXT_BYTES,
+    max_depth: usize::MAX,
+};
+
+/// A document's fields, given as the Typed JSON of a map: the object, or its text.
+pub(crate) fn read_fields(
+    given: &serde_json::Value,
+    database: &DatabaseName,
+) -> Result<Map, Error> {
+    match read_value(&text_of(given), LIMITS, database).map_err(|error| error.to_error())? {
+        Value::Map(fields) => Ok(fields),
+        _ => Err(masks::invalid(text!("fields_not_a_map"))),
+    }
+}
+
+/// One value in Typed JSON.
+pub(crate) fn read_one(given: &serde_json::Value, database: &DatabaseName) -> Result<Value, Error> {
+    let text = serde_json::to_vec(given).unwrap_or_default();
+    read_value(&text, LIMITS, database).map_err(|error| error.to_error())
+}
+
+/// The version of a document a change is made on, as its caller names it.
+pub(crate) struct Wanted {
+    pub(crate) path: DocumentPath,
+    /// The update time of the version the user loaded.
+    pub(crate) update_time: Timestamp,
+    /// That version, when the caller has it whole.
+    pub(crate) loaded: Option<Document>,
+}
+
+impl Wanted {
+    /// Reads what a call gives: the path, the update time, and the whole document in Typed JSON if
+    /// there is one, which must be that version of that document.
+    pub(crate) fn read(
+        path: &str,
+        update_time: &str,
+        loaded: Option<&serde_json::Value>,
+        database: &DatabaseName,
+    ) -> Result<Self, Error> {
+        let path = super::document_path(path)?;
+        let update_time = Timestamp::parse_rfc3339(update_time)
+            .map_err(|_| masks::invalid(text!("update_time")))?;
+        let loaded = loaded
+            .map(|loaded| {
+                read_document(&text_of(loaded), LIMITS, database).map_err(|error| error.to_error())
+            })
+            .transpose()?;
+        if loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.path != path || loaded.update_time != Some(update_time))
+        {
+            return Err(masks::invalid(text!("loaded_version")));
+        }
+        Ok(Self {
+            path,
+            update_time,
+            loaded,
+        })
+    }
+}
+
+/// Whether `items` documents may be changed by one call, before any of them is read (JOB-261).
+pub(crate) fn check_count(items: usize) -> Result<(), Error> {
+    if items == 0 {
+        return Err(masks::invalid(text!("no_documents")));
+    }
+    if items > MAX_ITEMS {
+        return Err(Error::new(Category::InvalidInput, TOO_MANY_ITEMS)
+            .with_fact(text!("limit"), MAX_ITEMS)
+            .with_fact(text!("given"), items)
+            .with_fact(text!("unit"), text!("documents")));
+    }
+    Ok(())
+}
+
+/// Refuses a call that names a document twice: one commit writes each document once.
+pub(crate) fn check_once<'a>(
+    paths: impl IntoIterator<Item = &'a DocumentPath>,
+) -> Result<(), Error> {
+    let mut seen = std::collections::BTreeSet::new();
+    if paths.into_iter().all(|path| seen.insert(path.format())) {
+        Ok(())
+    } else {
+        Err(masks::invalid(text!("document_twice")))
+    }
+}
+
+/// The path a call is counted under (PRD-052): the document's, or the collection's that several
+/// have in common, or the database's root.
+fn counted_under(paths: &[DocumentPath]) -> PathKey {
+    match paths {
+        [one] => path_key(one.segments()),
+        [first, rest @ ..] if rest.iter().all(|path| path.parent() == first.parent()) => {
+            path_key(first.parent().segments())
+        }
+        _ => PathKey::Path(String::new()),
+    }
+}
+
+/// Reads `paths`, in their order, `None` for each that does not exist, and counts it (FS-140).
+pub(crate) async fn read(
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    paths: &[DocumentPath],
+) -> Result<Vec<Option<Document>>, Error> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let id = database.name().database();
+    let under = counted_under(paths);
+    let watch = ReadWatch::new();
+    let mut cut_short = CountOnDrop::new(reach, id, under.clone(), &watch);
+    let got = batch_get_watched(&reach.retrier(), database, paths, None, &watch).await;
+    cut_short.ended();
+    let counts = match &got {
+        Ok(got) => got.counts,
+        Err(error) => error.counts(),
+    };
+    if got.is_ok() || counts != Counts::default() {
+        reach.report(id, under, &counts);
+    }
+    let mut found: BTreeMap<String, Document> = got
+        .map_err(|error| Reach::failed(&error))?
+        .entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Found(document) => Some((document.path.format(), document)),
+            Entry::Missing(_) => None,
+        })
+        .collect();
+    Ok(paths
+        .iter()
+        .map(|path| found.remove(&path.format()))
+        .collect())
+}
+
+/// The whole documents of `wanted`, in their order: as given, or read now. When one read is not the
+/// version the user loaded, nothing may be sent: the command ends as a refused commit does, with
+/// both versions of each such document (FS-216, FS-218).
+///
+/// # Errors
+///
+/// The read's; [`DOCUMENT_CHANGED`].
+pub(crate) async fn load(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    wanted: Vec<Wanted>,
+) -> Result<Vec<Document>, Error> {
+    let paths: Vec<DocumentPath> = wanted
+        .iter()
+        .filter(|one| one.loaded.is_none())
+        .map(|one| one.path.clone())
+        .collect();
+    let mut read = read(reach, database, &paths).await?.into_iter();
+    let mut documents = Vec::with_capacity(wanted.len());
+    let mut changed = Vec::new();
+    for one in wanted {
+        let now = match one.loaded {
+            Some(loaded) => Some(loaded),
+            None => read.next().flatten(),
+        };
+        match now {
+            Some(document) if document.update_time == Some(one.update_time) => {
+                documents.push(document);
+            }
+            now => changed.push(versions(&one.path, None, now.as_ref(), database.name())),
+        }
+    }
+    if changed.is_empty() {
+        return Ok(documents);
+    }
+    let missing = changed.iter().filter(|one| one.now.is_none()).count();
+    let mut error = document_changed(changed.len());
+    if missing > 0 {
+        error = error.with_fact(MISSING, missing);
+    }
+    Err(differ(context, changed, error).await)
+}
+
+/// Checks the document a write leaves (FS-093): every rule broken, at most 100 of them named with
+/// their field paths as a partial result, before the error of the first.
+pub(crate) async fn check(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    path: &DocumentPath,
+    after: &Map,
+) -> Result<(), Error> {
+    let edition = context
+        .local()
+        .net()
+        .firestore
+        .edition(&reach.listings(), database.name().database());
+    let found = validate_write(edition, database.name(), path, after);
+    let Some(first) = found.listed().first() else {
+        return Ok(());
+    };
+    let refused = Refused {
+        path: path.format(),
+        violations: found
+            .listed()
+            .iter()
+            .map(|violation| ViolationView {
+                field: match &violation.place {
+                    firecraft_model::firestore::Place::Document => None,
+                    firecraft_model::firestore::Place::Field(path) => Some(path.format()),
+                },
+                rule: rule_of(&violation.to_error()),
+            })
+            .collect(),
+        more: count(found.unlisted()),
+    };
+    let error = first
+        .to_error()
+        .with_fact(text!("violations"), found.total());
+    let _ = context.partial_result(&refused).await;
+    Err(error)
+}
+
+fn rule_of(error: &Error) -> &'static str {
+    match error.fact("rule") {
+        Some(FactValue::Static(rule)) => rule.as_str(),
+        _ => error.code().as_str(),
+    }
+}
+
+/// The rules a write breaks (FS-093): a partial result, before the error that ends the command.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Refused {
+    /// The document.
+    pub path: String,
+    /// The violations, in the order of its fields.
+    pub violations: Vec<ViolationView>,
+    /// How many more there are.
+    pub more: u64,
+}
+
+/// One violation.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ViolationView {
+    /// The field path; `None` for the document itself.
+    pub field: Option<String>,
+    /// The rule.
+    pub rule: &'static str,
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refused")
+            .field("violations", &self.violations)
+            .field("more", &self.more)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ViolationView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViolationView")
+            .field("rule", &self.rule)
+            .finish_non_exhaustive()
+    }
+}
+
+// ----- the confirmation ------------------------------------------------------------------------
+
+/// A change as SEC-052 judges it, on the connection as `record` holds it.
+fn judged<'a>(
+    record: &'a ConnectionRecord,
+    settings: &Settings,
+    effect: Effect,
+    items: usize,
+    item: &'a str,
+    other_principal: bool,
+) -> Judged<'a> {
+    Judged {
+        effect,
+        items: count(items),
+        item,
+        production: record.environment == Environment::Production,
+        project: &record.project_id,
+        threshold: settings.production_confirm_threshold(),
+        not_undoable: None,
+        other_principal,
+    }
+}
+
+/// Refuses a change that needs a confirmation when none was given, before anything is read for it
+/// (SEC-059). What was given is judged exactly in [`send`].
+pub(crate) fn ask_early(
+    context: &Context,
+    reach: &Reach,
+    effect: Effect,
+    paths: &[&DocumentPath],
+    other_principal: bool,
+    statement: &[(StaticText, FactValue)],
+) -> Result<(), Error> {
+    let item = paths.first().map(|path| path.format()).unwrap_or_default();
+    let judged = judged(
+        reach.record(),
+        reach.settings(),
+        effect,
+        paths.len(),
+        &item,
+        other_principal,
+    );
+    let Some(mut wanted) = judged.confirmation() else {
+        return Ok(());
+    };
+    let given = context.given().texts();
+    if given.iter().any(|text| judged.could_confirm(text)) {
+        return Ok(());
+    }
+    wanted.facts.extend(statement.iter().cloned());
+    Err(refusal(vec![wanted], !given.is_empty()))
+}
+
+/// Judges the confirmation of the change exactly, and gives what it covers.
+fn confirmed(context: &Context, wanted: Option<Confirmation>) -> Result<Vec<&'static str>, Error> {
+    let Some(wanted) = wanted else {
+        return Ok(Vec::new());
+    };
+    let covers = wanted
+        .facts
+        .iter()
+        .find(|(name, _)| *name == "covers")
+        .map(|(_, value)| match value {
+            FactValue::List(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    firecraft_model::FactItem::Static(name) => Some(name.as_str()),
+                    firecraft_model::FactItem::Unsigned(_) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default();
+    let question = refusal(vec![wanted.clone()], true);
+    context.still_confirmed(vec![wanted], &[StatedChange::cleared(&question)])?;
+    Ok(covers)
+}
+
+// ----- the change ------------------------------------------------------------------------------
+
+/// What the entry keeps for the undo.
+enum Capture {
+    /// Every before-image.
+    Kept,
+    /// None, as the user or the place decided: said, not asked (JOB-136, SEC-079).
+    Off(StaticText),
+    /// None, and the user is asked first (JOB-130).
+    Asked(StaticText),
+}
+
+impl Capture {
+    const fn reason(&self) -> Option<StaticText> {
+        match self {
+            Self::Kept => None,
+            Self::Off(reason) | Self::Asked(reason) => Some(*reason),
+        }
+    }
+}
+
+/// Whether `before`, the texts of the before-images, can be kept (JOB-130).
+async fn capture(
+    context: &Context,
+    settings: &Settings,
+    store: &firecraft_store::Store,
+    before: &[Option<String>],
+    undo_fits: bool,
+) -> Result<Capture, Error> {
+    if context.local().below_root() {
+        return Ok(Capture::Off(text!("below_root")));
+    }
+    if !settings.capture_known() {
+        return Ok(Capture::Asked(text!("settings_unreadable")));
+    }
+    if !settings.data.capture() {
+        return Ok(Capture::Off(text!("capture_off")));
+    }
+    const MIB: u64 = 1024 * 1024;
+    let (items, mib) = settings.data.capture_limits();
+    let bytes = before
+        .iter()
+        .flatten()
+        .fold(0_u64, |sum, text| sum.saturating_add(count(text.len())));
+    if count(before.len()) > u64::from(items) {
+        return Ok(Capture::Asked(text!("capture_items")));
+    }
+    if bytes > u64::from(mib).saturating_mul(MIB) {
+        return Ok(Capture::Asked(text!("capture_size")));
+    }
+    if !undo_fits {
+        return Ok(Capture::Asked(text!("undo_size")));
+    }
+    // At 90% of its limit the store removes the snapshots of earlier changes (LOC-033). A record
+    // holds the before-image as a JSON string, whose escapes can double it.
+    let records = count(before.len()).saturating_add(1);
+    let added = bytes
+        .saturating_mul(2)
+        .saturating_add(records.saturating_mul(RECORD_OVERHEAD));
+    let limit = u64::from(settings.data.policy(settings.time_zone).size_limit_mib);
+    let room = limit.saturating_mul(MIB).saturating_mul(9) / 10;
+    if store.stored_bytes().await?.saturating_add(added) >= room {
+        return Ok(Capture::Asked(text!("store_full")));
+    }
+    Ok(Capture::Kept)
+}
+
+/// Whether the connection still reaches the same project in the same way as when the change was
+/// prepared.
+fn same_target(before: &ConnectionRecord, now: &ConnectionRecord) -> bool {
+    before.project_id == now.project_id
+        && before.project_number == now.project_number
+        && before.method == now.method
+        && before.credential == now.credential
+        && before.principal == now.principal
+        && before.emulators == now.emulators
+}
+
+/// What became of a commit.
+struct Ended {
+    result: Result<Applied, Error>,
+    outcome: Outcome,
+    counts: Counts,
+    versions: Vec<Versions>,
+}
+
+struct Applied {
+    update_times: Vec<Option<Timestamp>>,
+    settled: bool,
+}
+
+/// Sends the change of `plan`, as the module documentation says.
+///
+/// # Errors
+///
+/// `command.too_many_items` for a commit too large; [`CONNECTION_CHANGED`]; the safety policy's;
+/// `command.confirmation_required`; [`crate::safety::LOG_UNAVAILABLE`]; and, once it is logged, why
+/// the change was not made ([`DOCUMENT_CHANGED`], [`DOCUMENT_EXISTS`], [`DOCUMENT_DELETED`], the
+/// service's refusal) or is not known to be ([`NOT_APPLIED`], [`OUTCOME_UNKNOWN`]).
+pub(crate) async fn send(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    plan: Plan,
+) -> Result<WriteOutput, Error> {
+    let name = database.name();
+    let edition = context
+        .local()
+        .net()
+        .firestore
+        .edition(&reach.listings(), name.database());
+    let items = &plan.items;
+    check_commit_size(edition, items.iter().map(Item::size))?;
+    let undo_fits = check_commit_size(edition, items.iter().map(Item::undo_size)).is_ok();
+    let effect = items
+        .iter()
+        .map(Item::effect)
+        .fold(plan.effect, |strongest, effect| strongest.max(effect));
+    let paths: Vec<String> = items.iter().map(|item| item.path.format()).collect();
+    let before: Vec<Option<String>> = items
+        .iter()
+        .map(|item| {
+            let before = item.before.as_ref()?;
+            Some(write_document(before, name, Style::Compact))
+        })
+        .collect();
+    let writes: Vec<Write> = items.iter().map(Item::write).collect();
+
+    // Everything from here to the entry is judged and written while the store is held.
+    let mut slot = open(context)
+        .await
+        .map_err(|error| safety::log_unavailable(&error))?;
+    let record = saved(&mut slot, reach.connection())?.record;
+    if !same_target(reach.record(), &record) {
+        return Err(Error::new(Category::Conflict, CONNECTION_CHANGED));
+    }
+    safety::writable(
+        effect,
+        Some(record.id.as_str()),
+        Some(named_database(name.database())),
+        &context.local().net().marks,
+    )?;
+    let store = slot.store()?;
+    let (settings, _) = crate::commands::settings::load_or_unread(store).await?;
+    let captured = capture(context, &settings, store, &before, undo_fits).await?;
+    let item = paths.first().map_or("", String::as_str);
+    let mut judged = judged(
+        &record,
+        &settings,
+        effect,
+        items.len(),
+        item,
+        plan.other_principal,
+    );
+    if let Capture::Asked(reason) = &captured {
+        judged.not_undoable = Some(*reason);
+    }
+    let wanted = judged.confirmation().map(|mut wanted| {
+        wanted.facts.extend(plan.statement.iter().cloned());
+        if let Capture::Off(reason) = &captured {
+            wanted.facts.push((text!("not_undoable"), (*reason).into()));
+        }
+        wanted
+    });
+    let confirmed = confirmed(context, wanted)?;
+
+    let rule = HashRule::CURRENT;
+    let intended: Vec<Intended> = items.iter().map(|item| item.intended(rule, name)).collect();
+    let keeps = captured.reason().is_none();
+    let instance = context.local().instance(store)?;
+    let snapshots = if keeps {
+        paths
+            .iter()
+            .zip(before)
+            .map(|(path, before)| UndoSnapshot {
+                entry: 0,
+                connection_id: record.id.clone(),
+                database_id: Some(name.database().to_owned()),
+                path: path.clone(),
+                before,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // From here a cancel no longer drops the work (ARC-037).
+    let kept = context.keep()?;
+    let clock = &context.ports().clock;
+    let entry = ActivityEntry {
+        time: clock.now_utc().millis_since_epoch(),
+        connection_id: record.id.clone(),
+        connection_name: record.name.clone(),
+        environment: record.environment,
+        project_id: record.project_id.clone(),
+        project_number: record.project_number.clone(),
+        database_id: Some(name.database().to_owned()),
+        principal: record.principal.clone(),
+        instance,
+        command: plan.command.as_str().to_owned(),
+        effect: match effect {
+            Effect::Destructive => activity::Effect::Destructive,
+            _ => activity::Effect::Write,
+        },
+        parameters: plan.parameters.clone().text(keeps),
+        targets: paths.iter().take(MAX_TARGETS).cloned().collect(),
+        target_count: count(paths.len()),
+        snapshots: Vec::new(),
+        intended: if keeps { intended.clone() } else { Vec::new() },
+        hash_rule: keeps.then(|| u32::try_from(rule.number()).unwrap_or(u32::MAX)),
+        outcome: None,
+        counts: None,
+        snapshots_removed: None,
+        undoes: plan.undoes,
+    };
+    let start_by = clock.monotonic().saturating_add(START_WITHIN);
+    let (number, _) = activity::begin(store, entry, snapshots)
+        .await
+        .map_err(|error| safety::log_unavailable(&error))?;
+    drop(slot);
+    context.local().changed(|changes| changes.activity = true);
+
+    let outcome = commit(&reach.retrier(), database, &writes, start_by).await;
+    let ended = settle(context, reach, database, &plan, outcome, &intended, keeps).await;
+    if ended.counts != Counts::default() {
+        let paths: Vec<DocumentPath> = items.iter().map(|item| item.path.clone()).collect();
+        reach.report(name.database(), counted_under(&paths), &ended.counts);
+    }
+    let outcome_logged = complete(context, number, &ended, &plan).await;
+    drop(kept);
+    context.local().changed(|changes| changes.activity = true);
+
+    let applied = match ended.result {
+        Ok(applied) => applied,
+        Err(error) => return Err(differ(context, ended.versions, error).await),
+    };
+    Ok(WriteOutput {
+        entry: Some(number),
+        documents: paths
+            .into_iter()
+            .zip(applied.update_times)
+            .map(|(path, time)| WrittenDocument {
+                path,
+                update_time: time.map(Timestamp::format_rfc3339),
+            })
+            .collect(),
+        changed: count(items.len()),
+        skipped: plan.skipped,
+        settled: applied.settled,
+        undoable: keeps,
+        not_undoable: captured.reason().map(StaticText::as_str),
+        confirmed,
+        outcome_logged,
+    })
+}
+
+/// Completes the entry with the outcome. One that cannot be written leaves the entry without an
+/// outcome, "outcome unknown", which is true of what the log knows: a tab that lost the store
+/// writes none (ARC-045).
+async fn complete(context: &Context, number: u64, ended: &Ended, plan: &Plan) -> bool {
+    let items = count(plan.items.len());
+    let counts = activity::Counts {
+        changed: if ended.outcome == Outcome::Succeeded {
+            items
+        } else {
+            0
+        },
+        failed: if matches!(ended.outcome, Outcome::Failed { .. }) {
+            items
+        } else {
+            0
+        },
+        skipped: plan.skipped,
+    };
+    let completed = async {
+        let mut slot = context.hold(StoreNeed::Open).await?;
+        activity::complete(slot.store()?, number, ended.outcome.clone(), counts).await
+    };
+    match completed.await {
+        Ok(written) => written,
+        Err(error) => {
+            context.ports().logger.log(
+                Record::new(Level::Warn, text!("activity outcome not written")).with_error(&error),
+            );
+            false
+        }
+    }
+}
+
+/// The state of a document against a change of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    /// As the change intends it.
+    Intended,
+    /// As it was before.
+    Before,
+    /// Neither.
+    Other,
+}
+
+/// How the document `now` stands to a change from `before` to `intended` (JOB-260, JOB-132), with
+/// `mask` for a change of some fields. `now` in the very version of `before` was not changed; what
+/// is compared otherwise is the content, under `rule`.
+pub(crate) fn state_of(
+    rule: HashRule,
+    path: &DocumentPath,
+    now: Option<&Document>,
+    before: Option<&Document>,
+    intended: Option<&str>,
+    mask: Option<&[FieldPath]>,
+    database: &DatabaseName,
+) -> State {
+    if let (Some(now), Some(before)) = (now, before)
+        && now.update_time.is_some()
+        && now.update_time == before.update_time
+    {
+        return State::Before;
+    }
+    let is_intended = match (now, intended) {
+        (None, None) => true,
+        (Some(now), Some(intended)) => {
+            mask.is_none_or(|mask| masks::fits(&now.fields, mask))
+                && hash(rule, path, &now.fields, mask, database) == intended
+        }
+        _ => false,
+    };
+    if is_intended {
+        return State::Intended;
+    }
+    let is_before = match (now, before) {
+        (None, None) => true,
+        (Some(now), Some(before)) => {
+            hash(rule, path, &now.fields, None, database)
+                == hash(rule, path, &before.fields, None, database)
+        }
+        _ => false,
+    };
+    if is_before {
+        State::Before
+    } else {
+        State::Other
+    }
+}
+
+/// What became of the commit of `plan`, from its `outcome` and, where that does not say it, from
+/// reading the documents once. After a cancel nothing more is sent (ARC-037).
+async fn settle(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    plan: &Plan,
+    outcome: CommitOutcome,
+    intended: &[Intended],
+    captured: bool,
+) -> Ended {
+    let name = database.name();
+    let paths: Vec<DocumentPath> = plan.items.iter().map(|item| item.path.clone()).collect();
+    let failed = |error: Error, counts: Counts, versions: Vec<Versions>| Ended {
+        outcome: if error.category() == Category::Cancelled {
+            Outcome::Cancelled
+        } else {
+            Outcome::Failed {
+                category: error.category().as_str().to_owned(),
+                code: error.code().as_str().to_owned(),
+            }
+        },
+        result: Err(error),
+        counts,
+        versions,
+    };
+    match outcome {
+        CommitOutcome::Applied(committed) => Ended {
+            outcome: Outcome::Succeeded,
+            counts: committed.counts,
+            result: Ok(Applied {
+                update_times: committed.update_times,
+                settled: false,
+            }),
+            versions: Vec::new(),
+        },
+        CommitOutcome::NotApplied(error, counts) => {
+            let refused = Reach::failed(&error);
+            let may_differ = error.refusal().is_some()
+                && matches!(
+                    refused.category(),
+                    Category::Conflict | Category::NotFound | Category::InvalidInput
+                );
+            if !may_differ || context.is_cancelled() {
+                return failed(refused, counts, Vec::new());
+            }
+            let Ok(now) = read(reach, database, &paths).await else {
+                return failed(refused, counts, Vec::new());
+            };
+            let changed: Vec<(&Item, Option<Document>)> = plan
+                .items
+                .iter()
+                .zip(now)
+                .filter(|(item, now)| match (&item.before, now) {
+                    (None, None) => false,
+                    (Some(before), Some(now)) => before.update_time != now.update_time,
+                    _ => true,
+                })
+                .collect();
+            if changed.is_empty() {
+                return failed(refused, counts, Vec::new());
+            }
+            let error = conflict(plan, &changed);
+            let versions = changed
+                .iter()
+                .map(|(item, now)| versions(&item.path, item.before.as_ref(), now.as_ref(), name))
+                .collect();
+            failed(error, counts, versions)
+        }
+        CommitOutcome::Unknown(error, counts) => {
+            let cause = error.error();
+            let unknown = |versions: Vec<Versions>, error: Error| Ended {
+                result: Err(error),
+                outcome: Outcome::Unknown,
+                counts,
+                versions,
+            };
+            let not_known = Error::new(unsent_category(&cause), OUTCOME_UNKNOWN)
+                .with_fact(text!("cause"), cause.code().text());
+            if context.is_cancelled() {
+                return unknown(Vec::new(), not_known);
+            }
+            let Ok(now) = read(reach, database, &paths).await else {
+                return unknown(Vec::new(), not_known);
+            };
+            let states: Vec<State> = plan
+                .items
+                .iter()
+                .zip(&now)
+                .zip(intended)
+                .map(|((item, now), intended)| {
+                    state_of(
+                        HashRule::CURRENT,
+                        &item.path,
+                        now.as_ref(),
+                        item.before.as_ref(),
+                        intended.sha256.as_deref(),
+                        item.mask(),
+                        name,
+                    )
+                })
+                .collect();
+            if states.iter().all(|state| *state == State::Intended) {
+                let deletes = count(writes_that_delete(plan));
+                return Ended {
+                    outcome: Outcome::Succeeded,
+                    counts: Counts {
+                        writes: count(plan.items.len()).saturating_sub(deletes),
+                        deletes,
+                        ..Counts::default()
+                    },
+                    result: Ok(Applied {
+                        update_times: now
+                            .iter()
+                            .map(|now| now.as_ref().and_then(|now| now.update_time))
+                            .collect(),
+                        settled: true,
+                    }),
+                    versions: Vec::new(),
+                };
+            }
+            // Without a before-image an item in another state is unknown (JOB-260).
+            if !captured {
+                return unknown(Vec::new(), not_known);
+            }
+            if states.iter().all(|state| *state == State::Before) {
+                let error = Error::new(unsent_category(&cause), NOT_APPLIED)
+                    .with_fact(text!("cause"), cause.code().text());
+                let counts = Counts {
+                    failed: count(plan.items.len()),
+                    ..Counts::default()
+                };
+                return failed(error, counts, Vec::new());
+            }
+            let changed: Vec<(&Item, Option<Document>)> = plan
+                .items
+                .iter()
+                .zip(now)
+                .zip(&states)
+                .filter(|(_, state)| **state != State::Intended)
+                .map(|(pair, _)| pair)
+                .collect();
+            let error = conflict(plan, &changed).with_fact(text!("settled"), true);
+            let versions = changed
+                .iter()
+                .map(|(item, now)| versions(&item.path, item.before.as_ref(), now.as_ref(), name))
+                .collect();
+            unknown(versions, error)
+        }
+    }
+}
+
+fn writes_that_delete(plan: &Plan) -> usize {
+    plan.items
+        .iter()
+        .filter(|item| matches!(item.change, Change::Delete))
+        .count()
+}
+
+/// The category of an outcome that is not known, from what left it so: never `Cancelled`, which
+/// would say that nothing was sent (ARC-037).
+fn unsent_category(cause: &Error) -> Category {
+    match cause.category() {
+        Category::Cancelled => Category::Network,
+        category => category,
+    }
+}
+
+/// The error of a change refused because of `changed`.
+fn conflict(plan: &Plan, changed: &[(&Item, Option<Document>)]) -> Error {
+    if plan.undoes.is_some() {
+        return Error::new(Category::Conflict, super::undo::UNDO_CONFLICT)
+            .with_fact(text!("documents"), changed.len());
+    }
+    match (plan.items.as_slice(), changed) {
+        ([item], [(_, now)]) => match (&item.change, now) {
+            (Change::Create(_), Some(_)) => Error::new(Category::Conflict, DOCUMENT_EXISTS),
+            (Change::Delete, None) => Error::new(Category::NotFound, DOCUMENT_DELETED),
+            _ => document_changed(1),
+        },
+        _ => document_changed(changed.len()),
+    }
+}

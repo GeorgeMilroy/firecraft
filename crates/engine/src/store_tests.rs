@@ -1453,17 +1453,19 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
     assert!(rig.run("settings.get", &json!({})).is_ok());
 }
 
-/// A write that comes before the saved connections are read ends with the store's own error
-/// when the store cannot be opened, and its body never runs: nothing can then be told of the
-/// connection (SEC-050, ARC-033). A program without a store refuses at once, as unknown.
+/// A write that comes before the saved connections are read is refused when the store cannot be
+/// opened, with the store's own code and state, and its body never runs: nothing can then be told
+/// of the connection, and no entry can be written (SEC-050, ARC-033, ARC-045). So it is, at once,
+/// in a program that saves nothing (SEC-125).
 #[test]
 fn a_write_before_the_store_is_read_fails_with_the_stores_error_when_it_cannot_open() {
-    covers!("SEC-050", "ARC-033");
+    covers!("SEC-050", "ARC-033", "SEC-125");
     let rig = rig();
     let other = block_on(rig.source.lock.try_acquire()).unwrap().unwrap();
     let write = json!({"connection": "demo"});
     let refused = rig.run("testkit.probes.write", &write).unwrap_err();
-    assert_eq!(refused.code(), STORE_UNAVAILABLE);
+    assert_eq!(refused.code(), crate::safety::LOG_UNAVAILABLE);
+    assert_eq!(text_fact(&refused, "cause"), Some("store.unavailable"));
     assert_eq!(text_fact(&refused, "state"), Some("held_elsewhere"));
     drop(other);
     // Once the other instance lets go and the store is tried again, it opens and holds no such
@@ -1496,7 +1498,7 @@ fn a_write_before_the_store_is_read_fails_with_the_stores_error_when_it_cannot_o
     assert_eq!(spawner.pending(), 0, "no store: refused at once");
     assert_eq!(
         block_on(invocation.outcome()).unwrap().unwrap_err().code(),
-        crate::safety::UNKNOWN_CONNECTION
+        crate::safety::LOG_UNAVAILABLE
     );
 }
 

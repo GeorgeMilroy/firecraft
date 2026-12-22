@@ -48,6 +48,7 @@ fn entry(connection: &RecordId) -> ActivityEntry {
         outcome: None,
         counts: None,
         snapshots_removed: None,
+        undoes: None,
     }
 }
 

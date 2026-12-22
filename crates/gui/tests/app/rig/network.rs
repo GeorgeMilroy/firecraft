@@ -207,7 +207,7 @@ impl Network {
                 ));
             }
             if at == "127.0.0.1:8080" && path.starts_with("/v1/projects/") {
-                let (status, body) = state.documents[1].answer(&path, url.query(), request.body());
+                let (status, body) = state.documents[1].serve(&path, url.query(), request.body());
                 return Ok(response(status, &body));
             }
             return match state.emulators.iter().find(|(place, _)| *place == at) {
@@ -254,7 +254,7 @@ impl Network {
                 }
                 if host == "firestore.googleapis.com" {
                     let (status, body) =
-                        state.documents[0].answer(&path, url.query(), request.body());
+                        state.documents[0].serve(&path, url.query(), request.body());
                     return Ok(response(status, &body));
                 }
                 if host == "firebase.googleapis.com" {

@@ -40,6 +40,10 @@
 //! some items keeps the lines already printed, and its error goes to standard error as for any
 //! other command.
 //!
+//! A command that changes documents prints its result as one such line, and, when it is refused
+//! because a document changed or breaks a rule, one line before that error with both versions of
+//! each document or with the rules: they are the project's data, which no error holds.
+//!
 //! ## The store
 //!
 //! The CLI opens the encrypted store, in the app's data folder and with the device key in the
@@ -345,12 +349,19 @@ async fn run_command(
 
 /// The commands whose partial results are printed as they arrive, one JSON line each, before
 /// the line of their result (see the module documentation).
-const STREAMED: [&str; 5] = [
+const STREAMED: [&str; 12] = [
     "firestore.documents.query",
     "firestore.queries.run_many",
     "firestore.documents.aggregate",
     "firestore.queries.run",
     "firestore.queries.import",
+    "firestore.documents.create",
+    "firestore.documents.update",
+    "firestore.documents.duplicate",
+    "firestore.documents.delete",
+    "firestore.documents.delete_selected",
+    "firestore.documents.update_many",
+    "activity.undo",
 ];
 
 /// `value` as one line of JSON.

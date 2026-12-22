@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::dispatch;
 use crate::given::{Given, StatedChange};
-use crate::invocation::{Emitter, PartialResult, Progress};
+use crate::invocation::{Emitter, Kept, PartialResult, Progress};
 use crate::local::{Held, Local, Slot};
 use crate::safety::{Caller, NamedResource};
 use crate::spec::{CommandMeta, StoreNeed};
@@ -59,6 +59,13 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
     /// invocation on a marked resource before anything is sent. The default names none.
     fn resource(_params: &Self::Params) -> Option<NamedResource<'_>> {
         None
+    }
+
+    /// The refusal of an invocation on a connection that is not saved, where the policy's own
+    /// `refusal` does not say it: the undo of a change made through a connection removed since
+    /// (JOB-140). The default is the policy's.
+    fn unknown_connection(refusal: Error) -> Error {
+        refusal
     }
 
     /// What the caller must confirm before the command runs; the engine compares it with what
@@ -129,6 +136,9 @@ pub enum ConfirmText {
     /// compared as a number (PRD-015, SEC-059). The refusal holds the number in its fact
     /// `confirm`; the body reads the number given from [`Context::confirmed_items`].
     AtLeast(u64),
+    /// Exactly this number of items, in decimal digits: the count confirmation of a change
+    /// (SEC-052, JOB-130, SEC-059). The refusal holds the number in its fact `confirm`.
+    Count(u64),
 }
 
 impl ConfirmText {
@@ -139,6 +149,7 @@ impl ConfirmText {
             Self::Fixed(text) => text.as_str() == given,
             Self::ConnectionName(name) | Self::Typed { text: name, .. } => name == given,
             Self::AtLeast(_) => self.number(given).is_some(),
+            Self::Count(items) => items.to_string() == given,
         }
     }
 
@@ -148,7 +159,7 @@ impl ConfirmText {
             Self::AtLeast(least) => {
                 crate::firestore::queries::large_read_confirmation(given, *least)
             }
-            Self::Fixed(_) | Self::ConnectionName(_) | Self::Typed { .. } => None,
+            Self::Fixed(_) | Self::ConnectionName(_) | Self::Typed { .. } | Self::Count(_) => None,
         }
     }
 }
@@ -161,6 +172,7 @@ impl std::fmt::Debug for ConfirmText {
             Self::ConnectionName(_) => f.write_str("ConnectionName(<name>)"),
             Self::Typed { kind, .. } => write!(f, "Typed({kind:?}, <text>)"),
             Self::AtLeast(least) => write!(f, "AtLeast({least})"),
+            Self::Count(items) => write!(f, "Count({items})"),
         }
     }
 }
@@ -305,6 +317,17 @@ impl Context {
 
     pub(crate) fn local(&self) -> &Local {
         &self.local
+    }
+
+    /// Keeps this work running through a cancel while the value returned lives: around a change
+    /// of remote data, which is not dropped once it has left (ARC-037).
+    ///
+    /// # Errors
+    ///
+    /// `Cancelled` when the cancel came first: nothing may be sent.
+    pub(crate) fn keep(&self) -> Result<Kept, Error> {
+        Kept::new(&self.events)
+            .ok_or_else(|| Error::new(Category::Cancelled, crate::invocation::CANCELLED))
     }
 
     /// The ports.

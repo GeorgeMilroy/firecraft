@@ -41,6 +41,10 @@
 //! - work that fails on its own at the same moment, with an error of any other category, ends as
 //!   `Failed` with that error, which says more than "cancelled" would.
 //!
+//! A change of remote data that has left is the one work a cancel does not drop: from just before
+//! its activity entry is written until the entry holds its outcome, the command keeps itself
+//! running ([`Kept`]), and the invocation then ends with what the change came to (ARC-037).
+//!
 //! A cancel that arrives after the end has been queued changes nothing.
 //!
 //! # One consumer, and a bounded queue
@@ -176,6 +180,27 @@ pub(crate) trait Emitter: MaybeSend + MaybeSync {
     /// Gives up the place of a waiter whose future was dropped before it was served.
     fn forget_waiter(&self, waiter: u64);
     fn is_cancelled(&self) -> bool;
+    /// Keeps the work running through a cancel until [`Emitter::let_go`]; `false`, and nothing
+    /// kept, when the cancel came first.
+    fn keep(&self) -> bool;
+    /// Lets a cancel drop the work again.
+    fn let_go(&self);
+}
+
+/// The work of an invocation kept running through a cancel, while this value lives (ARC-037).
+pub(crate) struct Kept(Arc<dyn Emitter>);
+
+impl Kept {
+    /// Keeps the work of `events`, or `None` when it was cancelled already.
+    pub(crate) fn new(events: &Arc<dyn Emitter>) -> Option<Self> {
+        events.keep().then(|| Self(Arc::clone(events)))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.0.let_go();
+    }
 }
 
 struct State<T> {
@@ -187,6 +212,8 @@ struct State<T> {
     /// A cancel was asked for before the end: only the end is accepted now. Also kept in
     /// [`Channel::cancelled`] for reading without the lock; both change together, under it.
     cancelled: bool,
+    /// The work goes on through a cancel for now ([`Kept`]).
+    kept: bool,
     /// The handle has been dropped: nobody will read what is queued.
     consumer_gone: bool,
     /// Wakes whoever awaits the next event.
@@ -240,6 +267,7 @@ impl<T> Channel<T> {
                 partials: 0,
                 closed: false,
                 cancelled: false,
+                kept: false,
                 consumer_gone: false,
                 consumer: None,
                 task: None,
@@ -336,6 +364,12 @@ impl<T> Channel<T> {
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Whether the work is to be dropped now: a cancel was asked for and the work is not kept.
+    fn drops_work(&self) -> bool {
+        let state = self.lock();
+        state.cancelled && !state.kept
     }
 
     /// Asks the invocation to stop, as the module documentation describes: unless it has ended,
@@ -478,6 +512,16 @@ impl<T: MaybeSend> Emitter for Channel<T> {
 
     fn is_cancelled(&self) -> bool {
         Self::is_cancelled(self)
+    }
+
+    fn keep(&self) -> bool {
+        let mut state = self.lock();
+        state.kept = !state.cancelled;
+        state.kept
+    }
+
+    fn let_go(&self) {
+        self.lock().kept = false;
     }
 }
 
@@ -790,7 +834,7 @@ impl<T> Future for Run<T> {
         this.channel.set_task_waker(context.waker());
         // `Started` is refused once a cancel has been asked for, even one that lands between
         // the check and the push; the work then never runs, as if the check had seen it.
-        let cancelled = this.channel.is_cancelled()
+        let cancelled = this.channel.drops_work()
             || (this.log.started.is_none() && !this.channel.push(Event::Started));
         if cancelled {
             this.work = None;

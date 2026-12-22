@@ -1249,6 +1249,13 @@ impl Store {
         self.meta
     }
 
+    /// The epoch this instance holds the store by, where one fences it: a tab's (ARC-045). An
+    /// activity entry names it as the instance that began it (JOB-120).
+    #[must_use]
+    pub const fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
     /// The reserved seal count of the live meta generation (LOC-012).
     #[must_use]
     pub const fn meta_count(&self) -> u64 {

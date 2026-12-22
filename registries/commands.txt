@@ -93,3 +93,14 @@ firestore.history.list
 firestore.history.get
 firestore.history.delete
 firestore.history.clear
+activity.list
+activity.get
+activity.export
+activity.clear
+activity.undo
+firestore.documents.create
+firestore.documents.update
+firestore.documents.duplicate
+firestore.documents.delete
+firestore.documents.delete_selected
+firestore.documents.update_many

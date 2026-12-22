@@ -18,13 +18,18 @@
 //! - **The query commands' rules** ([`queries`], [`index`]): the read time of a later page, the
 //!   large read, the meter's path of a query, the checks' refusal, the cursor of the next page,
 //!   and the index a refused query may need (FS-011, PRD-015, PRD-052, FS-048, FS-044, FS-051).
+//! - **The writes** ([`writes`], [`undo`]): the one path every change takes, with its activity
+//!   entry, and the undo of an entry (SEC-055, JOB-132).
 //! - **`query_history`** ([`record_query_run`]): where a run of a query is recorded, on a task
 //!   that no request waits for (FS-055).
 
 pub mod databases;
 pub mod index;
+pub(crate) mod masks;
 pub mod queries;
 pub mod query_schema;
+pub mod undo;
+pub mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -354,6 +359,16 @@ impl Session {
             .get(of)
             .and_then(|listings| listings.editions.get(database).copied())
             .unwrap_or(Edition::Standard)
+    }
+
+    /// Whether the last complete listing of this session did not name `database` (CON-111). With no
+    /// listing in this session nothing is known, and the answer is no.
+    pub(crate) fn is_gone(&self, of: &ListingsOf, database: &str) -> bool {
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(of)
+            .is_some_and(|listings| !listings.last.contains_key(database))
     }
 
     /// FS-003's refusal of `database`, when the last listing judged that it must not open.

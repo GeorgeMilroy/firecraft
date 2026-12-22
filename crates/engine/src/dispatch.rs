@@ -69,7 +69,7 @@ pub(crate) fn admit<C: Command>(
         {
             true
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(unknown_connection::<C>(error, &context)),
     };
     Ok(Box::pin(async move {
         if gate_after_reading {
@@ -85,7 +85,8 @@ pub(crate) fn admit<C: Command>(
 /// The safety gate once the saved connections are read from the store, for an invocation that
 /// came before them. A store that cannot be opened, or whose connections cannot be read, ends
 /// the invocation with that error: nothing can then be told of the connection, and the user
-/// needs the store's reason more than "unknown connection".
+/// needs the store's reason more than "unknown connection". It says so as every change that cannot
+/// be logged does ([`safety::LOG_UNAVAILABLE`], ARC-045).
 async fn gate_with_saved_connections<C: Command>(
     params: &C::Params,
     context: &Context,
@@ -93,7 +94,10 @@ async fn gate_with_saved_connections<C: Command>(
     let local = context.local();
     {
         // Let go before the body, which takes the store itself.
-        let mut slot = context.hold(StoreNeed::Open).await?;
+        let mut slot = context
+            .hold(StoreNeed::Open)
+            .await
+            .map_err(|error| safety::log_unavailable(&error))?;
         local.read_connections(&mut slot).await?;
     }
     let check = Check {
@@ -103,6 +107,20 @@ async fn gate_with_saved_connections<C: Command>(
         resource: C::resource(params),
     };
     safety::gate(&check, &local.net().marks)
+        .map_err(|error| unknown_connection::<C>(error, context))
+}
+
+/// The gate's refusal `error`, where it is of a connection that is not known: the command's own
+/// (JOB-140), or, in a program that saves nothing, that no change can be made because none can be
+/// logged (SEC-125).
+fn unknown_connection<C: Command>(error: Error, context: &Context) -> Error {
+    if error.code() != safety::UNKNOWN_CONNECTION {
+        return error;
+    }
+    if !context.local().has_store() {
+        return safety::log_unavailable(&crate::local::StoreState::Absent.unavailable());
+    }
+    C::unknown_connection(error)
 }
 
 /// Refuses the invocation unless every confirmation its command asks for was given exactly:
@@ -184,7 +202,9 @@ pub(crate) fn refusal(missing: Vec<Confirmation>, given: bool) -> Error {
         .iter()
         .map(|wanted| match &wanted.text {
             ConfirmText::Fixed(text) => (FactItem::Static(*text), empty),
-            ConfirmText::AtLeast(least) => (FactItem::Unsigned(*least), empty),
+            ConfirmText::AtLeast(items) | ConfirmText::Count(items) => {
+                (FactItem::Unsigned(*items), empty)
+            }
             ConfirmText::ConnectionName(_) => (empty, FactItem::Static(text!("connection_name"))),
             ConfirmText::Typed { kind, .. } => (empty, FactItem::Static(*kind)),
         })

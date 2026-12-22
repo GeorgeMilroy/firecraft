@@ -1,0 +1,498 @@
+//! The undo of an activity entry (JOB-130 to JOB-134, JOB-139, JOB-140, SEC-056).
+//!
+//! [`prepare`] judges the entry from the local records alone, before anything is read or sent:
+//! whether it can be undone ([`Undoable`]), whether its connection still reaches what it reached
+//! then, whether its snapshots are its own, and the effect of undoing it (ARC-032). [`run`] then
+//! reads the documents once and tells for each whether it is as the entry left it, as it was
+//! before, or neither, and sends what is to be put back through [`super::writes::send`], as one
+//! commit with the version just read as each document's precondition. So an undo is itself logged
+//! with its snapshots, and undoing it is the redo (JOB-134).
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use firecraft_clients::firestore::FirestoreDatabase;
+use firecraft_model::firestore::{Document, DocumentPath, FieldPath, Map};
+use firecraft_model::json::{self, Limits};
+use firecraft_model::typed_json::{HashRule, read_document};
+use firecraft_model::{Category, Effect, Error, ErrorCode, StaticText, UtcTime, error_code, text};
+use firecraft_store::activity::{
+    Activity, ActivityEntry, Outcome, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
+};
+use firecraft_store::records::ConnectionRecord;
+use firecraft_store::{Found, RecordKey};
+
+use super::Reach;
+use super::masks;
+use super::writes::{
+    Change, Item, Parameters, Plan, State, Versions, WriteOutput, ask_early, differ, hash,
+    list_json, read, send, state_of, versions,
+};
+use crate::command::Context;
+use crate::commands::connections::{open, saved};
+use crate::connections::view::parse_id;
+use crate::local::Slot;
+
+/// There is no such entry on the connection.
+pub const ENTRY_NOT_FOUND: ErrorCode = error_code!("activity.entry_not_found");
+/// The entry cannot be undone; the fact `reason` says why (JOB-131).
+pub const NOT_UNDOABLE: ErrorCode = error_code!("activity.not_undoable");
+/// The change may still be running (JOB-132): the fact `wait_seconds` says for how long.
+pub const UNDO_TOO_EARLY: ErrorCode = error_code!("activity.undo_too_early");
+/// The connection is gone or no longer reaches what the entry changed (JOB-140).
+pub const UNDO_TARGET_CHANGED: ErrorCode = error_code!("activity.undo_target_changed");
+/// A snapshot is not that of the entry (JOB-139).
+pub const UNDO_SNAPSHOT_MISMATCH: ErrorCode = error_code!("activity.undo_snapshot_mismatch");
+/// A document changed since: both versions are given before the error, and nothing was written
+/// (JOB-132).
+pub const UNDO_CONFLICT: ErrorCode = error_code!("activity.undo_conflict");
+
+/// How long after the time an entry without an outcome records its change may still run (JOB-132).
+pub const SETTLES_AFTER: Duration = Duration::from_secs(160);
+
+/// The command.
+pub(crate) const UNDO: StaticText = text!("activity.undo");
+
+// ----- whether an entry can be undone ----------------------------------------------------------
+
+/// Whether an entry can be undone, by the records alone (JOB-131).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Undoable {
+    Yes,
+    No(StaticText),
+}
+
+/// The numbers of the entries whose change is undone now: each that a later undo undid, unless
+/// that undo was itself undone (JOB-134).
+pub(crate) fn undone(entries: &[(u64, ActivityEntry)]) -> BTreeSet<u64> {
+    let mut undone = BTreeSet::new();
+    // An undo comes after what it undoes, so whether it stands is known when it is met.
+    for (number, entry) in entries.iter().rev() {
+        if let Some(of) = entry.undoes
+            && entry.outcome == Some(Outcome::Succeeded)
+            && !undone.contains(number)
+        {
+            undone.insert(of);
+        }
+    }
+    undone
+}
+
+/// Whether `entry`, number `number`, can be undone.
+pub(crate) fn undoable(
+    number: u64,
+    entry: &ActivityEntry,
+    undone: &BTreeSet<u64>,
+    below_root: bool,
+) -> Undoable {
+    if below_root {
+        return Undoable::No(text!("below_root"));
+    }
+    let known = entry
+        .hash_rule
+        .is_none_or(|rule| HashRule::from_number(u64::from(rule)).is_ok());
+    if !known {
+        return Undoable::No(text!("rule_unknown"));
+    }
+    if undone.contains(&number) {
+        return Undoable::No(text!("already_undone"));
+    }
+    match &entry.outcome {
+        Some(Outcome::Cancelled) => return Undoable::No(text!("not_applied")),
+        // One that was still as before when it was read may have been applied since (JOB-132).
+        Some(Outcome::Failed { code, .. }) if code != super::writes::NOT_APPLIED.as_str() => {
+            return Undoable::No(text!("not_applied"));
+        }
+        _ => {}
+    }
+    match entry.snapshots_removed {
+        Some(SnapshotsRemoved::Expired) => return Undoable::No(text!("expired")),
+        Some(SnapshotsRemoved::Deleted) => return Undoable::No(text!("deleted")),
+        None => {}
+    }
+    if entry.snapshots.is_empty() || entry.intended.is_empty() {
+        return Undoable::No(text!("not_captured"));
+    }
+    Undoable::Yes
+}
+
+/// How much longer an entry without an outcome waits before it is settled for undo (JOB-132). It is
+/// so for any such entry, this instance's too: its change may be the one still running.
+fn waits(entry: &ActivityEntry, now: UtcTime) -> Option<u64> {
+    if entry.outcome.is_some() {
+        return None;
+    }
+    let settles = i64::try_from(SETTLES_AFTER.as_millis()).unwrap_or(i64::MAX);
+    let left = entry
+        .time
+        .saturating_add(settles)
+        .saturating_sub(now.millis_since_epoch());
+    u64::try_from(left)
+        .ok()
+        .filter(|left| *left > 0)
+        .map(|left| left.div_ceil(1_000))
+}
+
+// ----- from the records ------------------------------------------------------------------------
+
+/// One document of an entry, from its records.
+struct Recorded {
+    path: DocumentPath,
+    before: Option<Document>,
+    /// The hash of the state the change left, `None` for a deletion.
+    intended: Option<String>,
+    mask: Option<Vec<FieldPath>>,
+}
+
+/// An entry ready to be undone.
+pub(crate) struct Prepared {
+    number: u64,
+    entry: ActivityEntry,
+    rule: HashRule,
+    recorded: Vec<Recorded>,
+    /// The effect of the undo, by the records (ARC-032).
+    effect: Effect,
+    other_principal: bool,
+}
+
+fn target_changed(what: StaticText) -> Error {
+    Error::new(Category::Conflict, UNDO_TARGET_CHANGED).with_fact(text!("changed"), what)
+}
+
+/// The refusal of an undo through a connection that is no longer saved (JOB-140).
+pub(crate) fn connection_gone() -> Error {
+    target_changed(text!("connection"))
+}
+
+fn mismatch() -> Error {
+    Error::new(Category::Conflict, UNDO_SNAPSHOT_MISMATCH)
+}
+
+/// Refuses an undo on a connection that no longer reaches what the entry changed (JOB-140).
+fn same_target(
+    entry: &ActivityEntry,
+    database: &str,
+    record: &ConnectionRecord,
+    context: &Context,
+) -> Result<(), Error> {
+    if record.project_id != entry.project_id {
+        return Err(target_changed(text!("project")));
+    }
+    if let (Some(then), Some(now)) = (&entry.project_number, &record.project_number)
+        && then != now
+    {
+        return Err(target_changed(text!("project_number")));
+    }
+    // One added by hand is offered whatever a listing names (CON-104).
+    let by_hand = record.added_resources.iter().any(|resource| {
+        resource.kind == firecraft_store::records::ResourceKind::FirestoreDatabase
+            && resource.name == database
+    });
+    let session = &context.local().net().firestore;
+    if !by_hand && session.is_gone(&super::ListingsOf::of(record), database) {
+        return Err(target_changed(text!("database")));
+    }
+    Ok(())
+}
+
+/// Reads the snapshots of `entry`, each checked against what the entry names (JOB-139).
+async fn recorded(
+    slot: &mut Slot,
+    number: u64,
+    entry: &ActivityEntry,
+    this: &FirestoreDatabase,
+) -> Result<Vec<Recorded>, Error> {
+    if entry.snapshots.len() != entry.intended.len() {
+        return Err(mismatch());
+    }
+    let store = slot.store()?;
+    let mut recorded = Vec::with_capacity(entry.snapshots.len());
+    for (snapshot, intended) in entry.snapshots.iter().zip(&entry.intended) {
+        let key = RecordKey::Sequence(*snapshot);
+        let Found::Present(kept) = store.get::<UndoSnapshots>(&key).await? else {
+            return Err(mismatch());
+        };
+        let UndoSnapshot {
+            entry: of,
+            connection_id,
+            database_id,
+            path,
+            before,
+        } = kept;
+        if of != number
+            || connection_id != entry.connection_id
+            || database_id != entry.database_id
+            || path != intended.path
+        {
+            return Err(mismatch());
+        }
+        let limits = Limits {
+            max_bytes: usize::MAX,
+            max_depth: usize::MAX,
+        };
+        let path = DocumentPath::from_text(&path).ok_or_else(mismatch)?;
+        let before = before
+            .map(|text| read_document(text.as_bytes(), limits, this.name()))
+            .transpose()
+            .map_err(|_| mismatch())?;
+        if before.as_ref().is_some_and(|before| before.path != path) {
+            return Err(mismatch());
+        }
+        let mask = intended
+            .mask
+            .as_ref()
+            .map(|mask| {
+                mask.iter()
+                    .map(|path| FieldPath::parse(path).map_err(|_| mismatch()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        recorded.push(Recorded {
+            path,
+            before,
+            intended: intended.sha256.clone(),
+            mask,
+        });
+    }
+    Ok(recorded)
+}
+
+/// The effect of putting `recorded` back: `write` only when it recreates what is absent, a document
+/// that was deleted or fields that were removed (spec 011, section 9).
+fn effect_of(rule: HashRule, recorded: &[Recorded], this: &FirestoreDatabase) -> Effect {
+    let recreates = recorded.iter().all(|one| {
+        match (&one.before, &one.intended, &one.mask) {
+            (Some(_), None, _) => true,
+            // The change left none of the fields it named: it removed them all.
+            (Some(_), Some(intended), Some(mask)) => {
+                *intended == hash(rule, &one.path, &Map::new(), Some(mask), this.name())
+            }
+            _ => false,
+        }
+    });
+    if recreates {
+        Effect::Write
+    } else {
+        Effect::Destructive
+    }
+}
+
+/// Judges the undo of the entry `number` of `connection` and `database`, from the local records.
+///
+/// # Errors
+///
+/// [`ENTRY_NOT_FOUND`]; [`UNDO_TARGET_CHANGED`]; `activity.undo_rule_unknown`; [`NOT_UNDOABLE`];
+/// [`UNDO_TOO_EARLY`]; [`UNDO_SNAPSHOT_MISMATCH`].
+pub(crate) async fn prepare(
+    context: &Context,
+    connection: &str,
+    database: &str,
+    number: u64,
+) -> Result<Prepared, Error> {
+    let id = parse_id(connection)?;
+    let mut slot = open(context)
+        .await
+        .map_err(|error| crate::safety::log_unavailable(&error))?;
+    let entries = firecraft_store::activity::entries(slot.store()?).await?;
+    let entry = entries
+        .iter()
+        .find(|(of, entry)| {
+            *of == number
+                && entry.connection_id == id
+                && entry.database_id.as_deref() == Some(database)
+        })
+        .map(|(_, entry)| entry.clone())
+        .ok_or_else(|| Error::new(Category::NotFound, ENTRY_NOT_FOUND))?;
+    let record = saved(&mut slot, &id).map_err(|_| connection_gone())?.record;
+    same_target(&entry, database, &record, context)?;
+    let rule = HashRule::from_number(
+        entry
+            .hash_rule
+            .map_or(HashRule::CURRENT.number(), u64::from),
+    )?;
+    let below_root = context.local().below_root();
+    if let Undoable::No(reason) = undoable(number, &entry, &undone(&entries), below_root) {
+        return Err(
+            Error::new(Category::Unsupported, NOT_UNDOABLE).with_fact(text!("reason"), reason)
+        );
+    }
+    if let Some(seconds) = waits(&entry, context.ports().clock.now_utc()) {
+        return Err(Error::new(Category::Conflict, UNDO_TOO_EARLY)
+            .with_fact(text!("reason"), text!("outcome_not_known_yet"))
+            .with_fact(text!("wait_seconds"), seconds));
+    }
+    let this = FirestoreDatabase::new(
+        &firecraft_clients::ProjectId::parse(&record.project_id)?,
+        database,
+        firecraft_clients::firestore::Destination::Google,
+    )?;
+    let recorded = recorded(&mut slot, number, &entry, &this).await?;
+    Ok(Prepared {
+        effect: effect_of(rule, &recorded, &this),
+        other_principal: entry.principal != record.principal,
+        number,
+        rule,
+        recorded,
+        entry,
+    })
+}
+
+// ----- the undo --------------------------------------------------------------------------------
+
+/// What an undo did.
+pub(crate) enum Undone {
+    /// The documents were put back.
+    Restored(WriteOutput),
+    /// Every document is as it was before the change: there was nothing to undo (JOB-132).
+    NothingToUndo,
+}
+
+/// The change that puts `one` back, given the document `now`; `None` when it is as before.
+///
+/// `anyway` is the user's decision for a document that changed since: its precondition is left out
+/// (JOB-132), except where there is no document now, which is only ever created.
+fn put_back(one: &Recorded, now: Option<Document>, anyway: bool) -> Option<Item> {
+    let change = match (&one.before, &now) {
+        (None, None) => return None,
+        (None, Some(_)) => Change::Delete,
+        (Some(before), None) => Change::Create(before.fields.clone()),
+        (Some(before), Some(now)) => {
+            let (after, mask) = match &one.mask {
+                Some(mask) if masks::fits(&now.fields, mask) => {
+                    masks::restored(&before.fields, &now.fields, mask)
+                }
+                // A change of the whole document, or one whose fields no longer have their maps.
+                _ => (
+                    before.fields.clone(),
+                    masks::differing(&now.fields, &before.fields),
+                ),
+            };
+            let mask = masks::changed(&now.fields, &after, mask);
+            if mask.is_empty() {
+                return None;
+            }
+            Change::Edit { after, mask }
+        }
+    };
+    Some(Item {
+        path: one.path.clone(),
+        change,
+        before: now,
+        anyway,
+    })
+}
+
+/// Undoes what `prepared` holds. `anyway` names the documents to restore whatever they became: the
+/// user's decision after seeing both versions (SEC-056).
+///
+/// # Errors
+///
+/// [`UNDO_CONFLICT`], after both versions; those of [`send`].
+pub(crate) async fn run(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    prepared: Prepared,
+    anyway: &[DocumentPath],
+) -> Result<Undone, Error> {
+    let Prepared {
+        number,
+        entry,
+        rule,
+        recorded,
+        effect,
+        other_principal,
+    } = prepared;
+    if anyway
+        .iter()
+        .any(|path| !recorded.iter().any(|one| one.path == *path))
+    {
+        return Err(masks::invalid(text!("document_not_in_entry")));
+    }
+    // Restoring over a later change replaces what somebody else wrote.
+    let effect = if anyway.is_empty() {
+        effect
+    } else {
+        Effect::Destructive
+    };
+    // The connection may have changed since the entry was judged; `send` judges it once more.
+    same_target(&entry, database.name().database(), reach.record(), context)?;
+    let paths: Vec<DocumentPath> = recorded.iter().map(|one| one.path.clone()).collect();
+    ask_early(
+        context,
+        reach,
+        effect,
+        &paths.iter().collect::<Vec<_>>(),
+        other_principal,
+        &[],
+    )?;
+    let now = read(reach, database, &paths).await?;
+    let mut items = Vec::new();
+    let mut conflicts: Vec<Versions> = Vec::new();
+    for (one, now) in recorded.iter().zip(now) {
+        let state = state_of(
+            rule,
+            &one.path,
+            now.as_ref(),
+            one.before.as_ref(),
+            one.intended.as_deref(),
+            one.mask.as_deref(),
+            database.name(),
+        );
+        let decided = anyway.contains(&one.path);
+        match state {
+            State::Before => {}
+            State::Intended => items.extend(put_back(one, now, false)),
+            State::Other if decided => items.extend(put_back(one, now, true)),
+            State::Other => conflicts.push(versions(
+                &one.path,
+                one.before.as_ref(),
+                now.as_ref(),
+                database.name(),
+            )),
+        }
+    }
+    if !conflicts.is_empty() {
+        let error = Error::new(Category::Conflict, UNDO_CONFLICT)
+            .with_fact(text!("documents"), conflicts.len());
+        return Err(differ(context, conflicts, error).await);
+    }
+    if items.is_empty() {
+        return Ok(Undone::NothingToUndo);
+    }
+    let mut parameters = Parameters::of(entry.connection_id.as_str(), database.name().database())
+        .with("entry", json::Value::Number(json::Number::from_u64(number)));
+    if !anyway.is_empty() {
+        let paths: Vec<String> = anyway.iter().map(DocumentPath::format).collect();
+        parameters = parameters.with("restore_anyway", list_json(&paths));
+    }
+    let plan = Plan {
+        command: UNDO,
+        effect,
+        items,
+        skipped: 0,
+        parameters,
+        undoes: Some(number),
+        other_principal,
+        statement: Vec::new(),
+    };
+    send(context, reach, database, plan)
+        .await
+        .map(Undone::Restored)
+}
+
+/// The entry `number`, whatever its connection.
+pub(crate) async fn entry_of(slot: &mut Slot, number: u64) -> Result<ActivityEntry, Error> {
+    match slot
+        .store()?
+        .get::<Activity>(&RecordKey::Sequence(number))
+        .await?
+    {
+        Found::Present(entry) => Ok(entry),
+        Found::Unreadable(_) => Err(Error::new(
+            Category::Conflict,
+            firecraft_store::errors::RECORD_UNREADABLE,
+        )),
+        Found::Missing => Err(Error::new(Category::NotFound, ENTRY_NOT_FOUND)),
+    }
+}

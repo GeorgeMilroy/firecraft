@@ -183,7 +183,8 @@ impl std::fmt::Debug for Tab {
     }
 }
 
-/// The path a request named (PRD-052): for Firestore, the collection path with its document IDs.
+/// The path a request named (PRD-052): for Firestore, the collection path with its document IDs,
+/// or the collection ID of a collection-group query.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathKey {
     /// The request named no path, as the database listing does.
@@ -192,6 +193,16 @@ pub enum PathKey {
     Path(String),
     /// Any path beyond the first [`MAX_PATHS`] of a connection, database and service.
     Other,
+    /// The collection ID of a collection-group query (PRD-052), kept apart from a root
+    /// collection of the same ID.
+    Group(String),
+}
+
+impl PathKey {
+    /// Whether the key names a path, and so counts towards [`MAX_PATHS`].
+    const fn names_path(&self) -> bool {
+        matches!(self, Self::Path(_) | Self::Group(_))
+    }
 }
 
 impl std::fmt::Debug for PathKey {
@@ -201,6 +212,7 @@ impl std::fmt::Debug for PathKey {
             Self::None => f.write_str("None"),
             Self::Path(_) => f.write_str("Path(<path>)"),
             Self::Other => f.write_str("Other"),
+            Self::Group(_) => f.write_str("Group(<collection ID>)"),
         }
     }
 }
@@ -311,7 +323,7 @@ impl Meter {
         let known = resource
             .paths
             .keys()
-            .filter(|known| matches!(known, PathKey::Path(_)))
+            .filter(|known| known.names_path())
             .count();
         let path = bounded(caused.path.clone(), known, holds);
         resource.paths.entry(path).or_default().add(figures);
@@ -326,7 +338,7 @@ impl Meter {
         pending.emulator = caused.emulator;
         let holds = pending.by.keys().any(|(_, known)| *known == caused.path);
         let path = bounded(caused.path.clone(), pending.paths, holds);
-        if !holds && matches!(path, PathKey::Path(_)) {
+        if !holds && path.names_path() {
             pending.paths = pending.paths.saturating_add(1);
         }
         pending
@@ -524,6 +536,8 @@ pub struct PathUsage {
     pub path: Option<String>,
     /// The figure counts the paths beyond the first 1,000 together ("other paths").
     pub other_paths: bool,
+    /// `path` is the collection ID of a collection-group query (PRD-052).
+    pub collection_group: bool,
     /// Its figures.
     pub figures: Figures,
 }
@@ -532,10 +546,11 @@ impl PathUsage {
     fn of(path: &PathKey, figures: &Figures) -> Self {
         Self {
             path: match path {
-                PathKey::Path(path) => Some(path.clone()),
+                PathKey::Path(path) | PathKey::Group(path) => Some(path.clone()),
                 PathKey::None | PathKey::Other => None,
             },
             other_paths: *path == PathKey::Other,
+            collection_group: matches!(path, PathKey::Group(_)),
             figures: *figures,
         }
     }
@@ -546,6 +561,7 @@ impl std::fmt::Debug for PathUsage {
         f.debug_struct("PathUsage")
             .field("path", &self.path.as_ref().map(|_| "<path>"))
             .field("other_paths", &self.other_paths)
+            .field("collection_group", &self.collection_group)
             .field("figures", &self.figures)
             .finish()
     }

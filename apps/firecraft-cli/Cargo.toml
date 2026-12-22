@@ -144,5 +144,11 @@ required-features = ["testkit"]
 name = "firestore"
 required-features = ["testkit"]
 
+# The Firestore queries end to end, printed one JSON line per document, with the large read
+# confirmed by its threshold (QA-051, PRD-015, SEC-059).
+[[test]]
+name = "queries"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

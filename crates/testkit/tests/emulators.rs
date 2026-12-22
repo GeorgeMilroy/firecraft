@@ -51,6 +51,8 @@ mod firestore_queries;
 // (`emulators/firestore_engine.rs`).
 #[path = "emulators/firestore_engine.rs"]
 mod firestore_engine;
+#[path = "emulators/firestore_engine_queries.rs"]
+mod firestore_engine_queries;
 
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{

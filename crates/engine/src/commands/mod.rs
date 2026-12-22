@@ -8,6 +8,7 @@ mod app_info;
 pub mod connections;
 pub mod data;
 pub mod firestore;
+pub mod firestore_queries;
 pub mod gcloud;
 pub mod google;
 #[cfg(any(test, feature = "testkit"))]
@@ -97,6 +98,10 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(firestore::ListCollections)?;
     registry.register(firestore::ListDocuments)?;
     registry.register(firestore::GetDocument)?;
+    // Firestore's queries (M2: FS-160, FS-047, FS-211).
+    registry.register(firestore_queries::RunQuery)?;
+    registry.register(firestore_queries::Aggregate)?;
+    registry.register(firestore_queries::RunMany)?;
     registry.register(usage::GetSession)?;
     registry.register(usage::ResetSession)?;
     // Only test builds register the probe of the safety policy (QA-057).

@@ -15,8 +15,15 @@
 //! - **The rules** ([`databases`]): FS-003's judgement and CON-115's console address, pure.
 //! - **`known_names`** ([`remember_known_names`]): where the listings will write the names they
 //!   read, once that record family exists.
+//! - **The query commands' rules** ([`queries`], [`index`]): the read time of a later page, the
+//!   large read, the meter's path of a query, the checks' refusal, the cursor of the next page,
+//!   and the index a refused query may need (FS-011, PRD-015, PRD-052, FS-048, FS-044, FS-051).
+//! - **`query_history`** ([`record_query_run`]): where a run of a query will be recorded, once
+//!   that record family exists (FS-055).
 
 pub mod databases;
+pub mod index;
+pub mod queries;
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +37,11 @@ use firecraft_clients::firestore::{
 use firecraft_clients::{
     Cancellation, EmulatorService, ProjectId, Retrier, RetryAttempts, RetryProgress, RetryWait,
 };
-use firecraft_model::firestore::{CollectionPath, DocumentPath, IdRule, PathError, PathRule};
-use firecraft_model::{Category, Error, ErrorCode, error_code, text};
+use firecraft_model::firestore::query::{Answers, Query};
+use firecraft_model::firestore::{
+    CollectionPath, DocumentPath, Edition, IdRule, PathError, PathRule,
+};
+use firecraft_model::{Category, Error, ErrorCode, UtcTime, error_code, text};
 use firecraft_ports::{Clock, HttpClient, Random};
 use firecraft_store::records::{ConnectionRecord, Method, RecordId, ResourceKind};
 
@@ -151,6 +161,26 @@ pub(crate) fn remember_known_names(
 ) {
 }
 
+/// Records a run of `query` on `database` of `connection` at `at`, with the parameter values and
+/// the wildcard IDs given (`answers`), in the record family `query_history` (FS-055): its
+/// connection, database and time, its query JSON (FS-303), the values given, and never a result
+/// (SEC-091). A run whose query JSON and answers equal those of the newest entry of its connection
+/// and database updates that entry's time instead (`firecraft_model::firestore::query::same_run`).
+///
+/// That family is added by another package; until it is, this records nothing. It is called once
+/// for each run as FS-055 defines it, when the call's parameters hold `recordHistory: true`, after
+/// the query is resolved and checked and before its request is sent; a run on several targets
+/// calls it once per target (FS-211).
+pub(crate) fn record_query_run(
+    _context: &Context,
+    _connection: &RecordId,
+    _database: &str,
+    _at: UtcTime,
+    _query: &Query,
+    _answers: &Answers,
+) {
+}
+
 // ----- the session's listings ------------------------------------------------------------------
 
 /// What one connection's database listings told in this session.
@@ -160,6 +190,8 @@ pub(crate) struct Listings {
     pub(crate) seen: BTreeSet<String>,
     /// The last complete listing: each database ID with FS-003's refusal, when it must not open.
     pub(crate) last: BTreeMap<String, Option<Unsupported>>,
+    /// The edition the last complete listing told of each database (FS-003, FS-048).
+    pub(crate) editions: BTreeMap<String, Edition>,
 }
 
 /// The database listings of the session, per connection (CON-111, FS-003).
@@ -187,6 +219,23 @@ impl Session {
             .collect();
         entry.last = listed;
         gone
+    }
+
+    /// Records the edition of each database the last listing of `connection` named.
+    pub(crate) fn editions(&self, connection: &RecordId, editions: BTreeMap<String, Edition>) {
+        let mut all = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(connection.clone()).or_default().editions = editions;
+    }
+
+    /// The edition of `database` of `connection` as the last listing of this session told it;
+    /// Standard when no listing named it (FS-004, FS-048).
+    pub(crate) fn edition(&self, connection: &RecordId, database: &str) -> Edition {
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(connection)
+            .and_then(|listings| listings.editions.get(database).copied())
+            .unwrap_or(Edition::Standard)
     }
 
     /// FS-003's refusal of `database` of `connection`, when its last listing judged that it must

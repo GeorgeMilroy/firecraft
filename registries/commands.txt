@@ -59,3 +59,6 @@ firestore.documents.list
 firestore.documents.get
 usage.session.get
 usage.session.reset
+firestore.documents.query
+firestore.documents.aggregate
+firestore.queries.run_many

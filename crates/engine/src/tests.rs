@@ -326,8 +326,11 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "data.summary",
             "firestore.collections.list",
             "firestore.databases.list",
+            "firestore.documents.aggregate",
             "firestore.documents.get",
             "firestore.documents.list",
+            "firestore.documents.query",
+            "firestore.queries.run_many",
             "projects.list",
             "settings.export",
             "settings.get",
@@ -364,7 +367,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 54);
+    assert_eq!(h.engine.registry().len(), 57);
     assert!(!h.engine.registry().is_empty());
 }
 

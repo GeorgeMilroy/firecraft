@@ -35,7 +35,7 @@ use crate::spec::{CommandMeta, StoreNeed};
 
 /// The meta of a read of this module: a call that nothing undoes, needing the store for the
 /// connection.
-const fn read_meta(
+pub(crate) const fn read_meta(
     id: StaticText,
     title: firecraft_i18n::Key,
     summary: firecraft_i18n::Key,
@@ -61,7 +61,7 @@ const fn read_meta(
 /// The model's JSON as a `serde_json` value, every number kept as its exact value: a whole number
 /// as an integer, any other read as the nearest double, which writes back to a token of the same
 /// value (the Typed JSON writer gives each double its shortest exact form).
-fn to_serde(value: &json::Value) -> Value {
+pub(crate) fn to_serde(value: &json::Value) -> Value {
     match value {
         json::Value::Null => Value::Null,
         json::Value::Bool(flag) => Value::Bool(*flag),
@@ -89,7 +89,7 @@ fn to_serde(value: &json::Value) -> Value {
 
 /// `document` of `database` in Typed JSON, written by the model's writer: its path relative to the
 /// database, its times and its data (spec 011).
-fn typed(document: &Document, database: &DatabaseName) -> Value {
+pub(crate) fn typed(document: &Document, database: &DatabaseName) -> Value {
     to_serde(&firecraft_model::typed_json::encode_document(
         document, database,
     ))
@@ -219,6 +219,7 @@ impl Command for ListDatabases {
             };
             // The listing reads no document: the meter counts nothing for it (FS-140).
             let mut judged: BTreeMap<String, Option<Unsupported>> = BTreeMap::new();
+            let mut editions = BTreeMap::new();
             let mut databases = Vec::new();
             for database in &listed.databases {
                 let id = database.name.database().to_owned();
@@ -228,6 +229,7 @@ impl Command for ListDatabases {
                     &judgement,
                     added.contains(&id),
                 ));
+                editions.insert(id.clone(), judgement.edition);
                 judged.insert(id, judgement.unsupported);
             }
             let names: Vec<String> = judged.keys().cloned().collect();
@@ -239,11 +241,10 @@ impl Command for ListDatabases {
                     .map(|id| DatabaseView::not_known(id, true, false)),
             );
             let none_listed = judged.is_empty();
-            let gone = context
-                .local()
-                .net()
-                .firestore
-                .listed(reach.connection(), judged);
+            let session = &context.local().net().firestore;
+            // The query commands check a query with the edition the last listing told (FS-048).
+            session.editions(reach.connection(), editions);
+            let gone = session.listed(reach.connection(), judged);
             databases.extend(
                 gone.iter()
                     .map(|id| DatabaseView::not_known(id, added.contains(id), true)),

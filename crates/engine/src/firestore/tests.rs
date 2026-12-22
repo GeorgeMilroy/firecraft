@@ -51,6 +51,8 @@ struct Sent {
 #[derive(Clone)]
 enum Reply {
     Answer(u16, String),
+    /// A success whose body begins with this text and then never goes on.
+    Stalled(String),
     /// The request never ends.
     Hang,
 }
@@ -67,11 +69,18 @@ struct Firestore {
     policy: EgressPolicy,
 }
 
-struct Body(Option<Vec<u8>>);
+struct Body {
+    chunk: Option<Vec<u8>>,
+    /// Whether nothing more arrives after the chunk, not even the end.
+    stalls: bool,
+}
 
 impl BodyStream for Body {
     fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
-        let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
+        let chunk = self.chunk.take().filter(|chunk| !chunk.is_empty());
+        if chunk.is_none() && self.stalls {
+            return Box::pin(std::future::pending());
+        }
         Box::pin(async move { Ok(chunk) })
     }
 }
@@ -92,6 +101,14 @@ impl Firestore {
             answer.status,
             std::str::from_utf8(&answer.body).unwrap(),
         );
+    }
+
+    fn stall(&self, place: &str, begun: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .replies
+            .insert(place.to_owned(), Reply::Stalled(begun.to_owned()));
     }
 
     fn hang(&self, place: &str) {
@@ -148,7 +165,20 @@ impl HttpClient for Firestore {
                 Ok(HttpResponse {
                     status,
                     headers: Vec::new(),
-                    body: Box::new(Body(Some(body.into_bytes()))),
+                    body: Box::new(Body {
+                        chunk: Some(body.into_bytes()),
+                        stalls: false,
+                    }),
+                })
+            }),
+            Some(Reply::Stalled(begun)) => Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Box::new(Body {
+                        chunk: Some(begun.into_bytes()),
+                        stalls: true,
+                    }),
                 })
             }),
             Some(Reply::Hang) => Box::pin(std::future::pending()),
@@ -169,6 +199,8 @@ struct Rig {
     firestore: Firestore,
     engine: Engine,
     logs: FakeLogSink,
+    /// The device clock the commands read (FS-011).
+    clock: FakeClock,
 }
 
 fn rig_with(source: &Source) -> Rig {
@@ -178,7 +210,7 @@ fn rig_with(source: &Source) -> Rig {
     let ports = Ports {
         spawner: Arc::new(spawner.clone()),
         clock: Arc::new(clock.clone()),
-        logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock)),
+        logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock.clone())),
     };
     let store = StorePorts {
         source: Arc::new(source.clone()),
@@ -213,6 +245,7 @@ fn rig_with(source: &Source) -> Rig {
         spawner,
         firestore,
         logs,
+        clock,
     }
 }
 
@@ -652,8 +685,8 @@ fn collections_are_listed_a_page_of_a_hundred_at_a_time_at_the_root_and_under_a_
     assert_eq!(
         database["paths"],
         json!([
-            {"path": "", "other_paths": false, "figures": figures(2, 0)},
-            {"path": "users/al ice", "other_paths": false, "figures": figures(1, 0)},
+            {"path": "", "other_paths": false, "collection_group": false, "figures": figures(2, 0)},
+            {"path": "users/al ice", "other_paths": false, "collection_group": false, "figures": figures(1, 0)},
         ])
     );
 }
@@ -787,7 +820,7 @@ fn a_collection_is_listed_one_page_at_a_time_in_typed_json_without_a_read_time()
     let meter = rig.meter();
     assert_eq!(
         meter["connections"][0]["resources"][0]["paths"],
-        json!([{"path": "users", "other_paths": false, "figures": figures(2, 0)}])
+        json!([{"path": "users", "other_paths": false, "collection_group": false, "figures": figures(2, 0)}])
     );
 }
 
@@ -890,8 +923,8 @@ fn a_document_is_read_by_batch_get_and_a_missing_one_is_answered_as_missing() {
     assert_eq!(
         *paths,
         json!([
-            {"path": "users/alice", "other_paths": false, "figures": figures(1, 0)},
-            {"path": "users/nobody", "other_paths": false, "figures": figures(0, 1)},
+            {"path": "users/alice", "other_paths": false, "collection_group": false, "figures": figures(1, 0)},
+            {"path": "users/nobody", "other_paths": false, "collection_group": false, "figures": figures(0, 1)},
         ])
     );
 }
@@ -1148,3 +1181,6 @@ fn a_page_size_is_the_call_s_or_the_setting_s_and_between_ten_and_a_thousand() {
     }
     assert!(page_size(None, 9).is_err());
 }
+
+// The query commands (FS-009 to FS-057, FS-211), on the same rig.
+mod queries;

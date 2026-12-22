@@ -30,10 +30,11 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
     keys.dedup();
     assert_eq!(keys.len(), TABLE.len(), "keys are unique");
     for setting in TABLE {
-        // Behavior shows the network settings too (ARC-052, SEC-123).
+        // Behavior shows the network settings too (ARC-052, SEC-123), and the threshold of a
+        // large read (PRD-015).
         let sections: &[&str] = match setting.section {
             Section::Appearance => &["appearance."],
-            Section::Behavior => &["behavior.", "network."],
+            Section::Behavior => &["behavior.", "network.", "safety."],
             Section::Interface => &["interface."],
             Section::Data => &["retention.", "undo.", "store."],
         };
@@ -49,10 +50,10 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
         copy.set(setting.key, &value).unwrap();
         assert_eq!(copy, defaults, "{}", setting.key);
         // No setting of M1 weakens a protection (SEC-065 names none before M2); every setting of
-        // saved data does (LOC-044).
+        // saved data does (LOC-044), and so does the threshold of PRD-015.
         assert_eq!(
             setting.weakens.is_some(),
-            setting.section == Section::Data,
+            setting.section == Section::Data || setting.key == "safety.large_read_items",
             "{}",
             setting.key
         );
@@ -110,6 +111,42 @@ fn the_retry_attempts_go_from_one_to_ten_and_default_to_five() {
     // A reset of Behavior brings the default back.
     settings.reset(Some(Section::Behavior));
     assert_eq!(settings.retry_attempts.get(), 5);
+}
+
+/// The large read threshold of PRD-015 goes from one to a million items and defaults to a
+/// thousand; raising it weakens a safety check, so an import that raises it is confirmed on its
+/// own (SEC-065), and lowering it is not.
+#[test]
+fn the_large_read_threshold_goes_from_one_to_a_million_and_raising_it_weakens() {
+    covers!("SEC-065", "LOC-046");
+    let key = "safety.large_read_items";
+    assert_eq!(Settings::default().get(key).unwrap(), json!(1000));
+    let mut settings = Settings::default();
+    for items in [1_u32, 1_000_000] {
+        settings.set(key, &json!(items)).unwrap();
+        assert_eq!(settings.large_read_items, items);
+    }
+    for wrong in [
+        json!(0),
+        json!(1_000_001),
+        json!(-1),
+        json!("1000"),
+        json!(2.5),
+    ] {
+        let refused = settings.set(key, &wrong).unwrap_err();
+        assert_eq!(refused.code(), INVALID_VALUE, "{wrong}");
+    }
+    assert_eq!(settings.large_read_items, 1_000_000);
+    let row = TABLE.iter().find(|setting| setting.key == key).unwrap();
+    assert_eq!(row.section, Section::Behavior);
+    let current = Settings::default();
+    let raised = plan(&current, &map(json!({key: 5000})), TABLE).unwrap();
+    assert_eq!(unconfirmed(&raised.changes, &[]), 1);
+    assert_eq!(unconfirmed(&raised.changes, &[key.to_owned()]), 0);
+    let lowered = plan(&current, &map(json!({key: 10})), TABLE).unwrap();
+    assert_eq!(unconfirmed(&lowered.changes, &[]), 0);
+    settings.reset(Some(Section::Behavior));
+    assert_eq!(settings.large_read_items, 1000);
 }
 
 /// Whether first run was left is a fact about this device (UX-165): off by default, never

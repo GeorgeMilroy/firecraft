@@ -30,6 +30,16 @@
 //! does not depend on whether a decision was needed. `answer` is null when the command needed no
 //! decision, or when the answer failed or was not offered, whose error goes to standard error.
 //!
+//! ## Results that arrive in parts
+//!
+//! A command that delivers its items as they are read, a Firestore query and its kin of
+//! [`STREAMED`], prints standard output as JSON Lines: one line of compact JSON for each partial
+//! result as it arrives (a document, with the index of its target for a run on several targets),
+//! then one line for the command's result. A script reads the items one line at a time and the
+//! last line for the page's facts, such as the cursor of the next page. A command that fails after
+//! some items keeps the lines already printed, and its error goes to standard error as for any
+//! other command.
+//!
 //! ## The store
 //!
 //! The CLI opens the encrypted store, in the app's data folder and with the device key in the
@@ -57,7 +67,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use firecraft_engine::{
-    About, BuildInfo, Caller, Engine, Invoker, Options, Ports, Registry, commands,
+    About, BuildInfo, Caller, Engine, Event, Invoker, Options, Ports, Registry, commands,
 };
 use firecraft_i18n::{tr, translate};
 use firecraft_model::{Category, Error, StaticText, error_code, package_version, text};
@@ -314,12 +324,30 @@ async fn run_command(
     watcher: &interrupt::Watcher,
 ) -> u8 {
     match outcome(engine, id, source, options, watcher).await {
+        Ok(result) if STREAMED.contains(&id) => {
+            output::out(&compact(&result));
+            0
+        }
         Ok(result) => {
             output::out_json(&result);
             0
         }
         Err(code) => code,
     }
+}
+
+/// The commands whose partial results are printed as they arrive, one JSON line each, before
+/// the line of their result (see the module documentation).
+const STREAMED: [&str; 3] = [
+    "firestore.documents.query",
+    "firestore.queries.run_many",
+    "firestore.documents.aggregate",
+];
+
+/// `value` as one line of JSON.
+fn compact(value: &Value) -> String {
+    // As in `output::pretty`: serializing a `Value` to memory cannot fail.
+    serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
 /// The commands whose result can be a sign-in's decision (`decision_needed`), which `--answer`
@@ -455,6 +483,24 @@ async fn outcome(
     // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.
     watcher.watch(invocation.canceller());
+    if !STREAMED.contains(&id) {
+        return invocation.outcome().await.map_err(|error| failure(&error));
+    }
+    while let Some(event) = invocation.next().await {
+        match event {
+            Event::PartialResult(part) => output::out(&compact(&part)),
+            Event::Finished(result) => return Ok(result),
+            Event::Failed(error) => return Err(failure(&error)),
+            Event::Cancelled => {
+                return Err(failure(&Error::new(
+                    Category::Cancelled,
+                    firecraft_engine::CANCELLED,
+                )));
+            }
+            Event::Started | Event::Progress(_) => {}
+        }
+    }
+    // The end was taken already: what `outcome` answers in that case.
     invocation.outcome().await.map_err(|error| failure(&error))
 }
 

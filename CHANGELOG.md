@@ -479,6 +479,20 @@ All notable changes to FireCraft are recorded here. The format follows
 - The copy of the saved data kept before an update is deleted with any saved data the user or the
   clean-up deletes, and **Settings → Data** shows it, says why it is kept, and deletes it on
   request.
+- Firestore queries from the command line: `firestore.documents.query` runs a saved query's JSON
+  one page at a time, with the cursor of the last page and that page's read time, and prints each
+  document as a line of JSON as it arrives, then the page's facts; `firestore.documents.aggregate`
+  runs up to five counts, sums and averages in one request; `firestore.queries.run_many` runs one
+  query on up to twenty collections, collection groups or databases and says for each what it
+  read or why it failed. A query is checked against Firestore's limits before it is sent, with
+  every broken limit named at once; a refusal for a missing index shows the server's message and
+  the fields of the index the query may need; a stream that breaks keeps the documents it
+  delivered. The meter counts queries under their collection, or under the collection ID of a
+  collection-group query.
+- The setting `safety.large_read_items` (1000 by default, from 1 to 1,000,000): a query that would
+  load more items than this stops before the page that would pass it until it is confirmed, with
+  `--confirm <the threshold>` from the command line. Raising it is confirmed on its own when a
+  settings file is imported.
 
 ### Changed
 

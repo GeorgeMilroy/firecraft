@@ -178,6 +178,9 @@ pub struct Settings {
     /// The settings of saved data (LOC-044): `retention.*`, `undo.*` and
     /// `store.size_limit_mib`.
     pub data: DataSettings,
+    /// `safety.large_read_items` (PRD-015): above how many items a read asks before it reads
+    /// on, from 1 to 1,000,000.
+    pub large_read_items: u32,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -200,6 +203,7 @@ impl Default for Settings {
             retry_attempts: RetryAttempts::DEFAULT,
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
             data: DataSettings::default(),
+            large_read_items: crate::firestore::queries::DEFAULT_LARGE_READ_ITEMS,
             other: BTreeMap::new(),
         }
     }
@@ -254,7 +258,29 @@ pub const TABLE: &[Setting] = &[
     data::ROWS[7],
     data::ROWS[8],
     data::ROWS[9],
+    // A threshold of PRD-015: raising it makes FireCraft ask less often (SEC-065). Shown in
+    // Behavior, whatever its key's first part, until a section of its own exists.
+    weakening(
+        "safety.large_read_items",
+        Section::Behavior,
+        raised_threshold,
+    ),
 ];
+
+/// A threshold raised: the user is asked less often before a large read (SEC-065).
+fn raised_threshold(from: &Value, to: &Value) -> bool {
+    match (from.as_u64(), to.as_u64()) {
+        (Some(from), Some(to)) => to > from,
+        _ => true,
+    }
+}
+
+const fn weakening(key: &'static str, section: Section, weakens: Weakens) -> Setting {
+    Setting {
+        weakens: Some(weakens),
+        ..setting(key, section)
+    }
+}
 
 const fn setting(key: &'static str, section: Section) -> Setting {
     Setting {
@@ -311,6 +337,7 @@ fn key_text(key: &'static str) -> StaticText {
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
+        "safety.large_read_items" => text!("safety.large_read_items"),
         _ => data::key_text(key).unwrap_or(text!("unknown")),
     }
 }
@@ -346,6 +373,7 @@ impl Settings {
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
+            "safety.large_read_items" => Value::from(self.large_read_items),
             _ => match self.data.get(key) {
                 Some(value) => value,
                 None => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
@@ -413,6 +441,13 @@ impl Settings {
                     return Err(invalid("behavior.firestore_page_size"));
                 }
                 self.firestore_page_size = size;
+            }
+            "safety.large_read_items" => {
+                let items: u32 = read("safety.large_read_items", value)?;
+                if !crate::firestore::queries::LARGE_READ_ITEMS.contains(&items) {
+                    return Err(invalid("safety.large_read_items"));
+                }
+                self.large_read_items = items;
             }
             _ if data::owns(key) => self.data.set(key, value)?,
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
@@ -598,6 +633,11 @@ fn value_schema(key: &str) -> Value {
             "type": "integer",
             "minimum": crate::firestore::PAGE_SIZES.start(),
             "maximum": crate::firestore::PAGE_SIZES.end(),
+        }),
+        "safety.large_read_items" => serde_json::json!({
+            "type": "integer",
+            "minimum": crate::firestore::queries::LARGE_READ_ITEMS.start(),
+            "maximum": crate::firestore::queries::LARGE_READ_ITEMS.end(),
         }),
         _ if data::owns(key) => data::value_schema(key),
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.

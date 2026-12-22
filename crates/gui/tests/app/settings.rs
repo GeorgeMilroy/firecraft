@@ -17,7 +17,7 @@ use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::data::clear_action;
 use serde_json::json;
 
-use crate::firestore::{collection, stocked};
+use crate::firestore::{DEFAULT, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::{ACCOUNT, PROJECT, Rig, Saved, window};
 use crate::say::{assert_says, enabled, everything, fill, has, says};
@@ -462,6 +462,52 @@ fn a_file_says_what_its_settings_delete_before_it_is_imported() {
     assert_eq!(names(&rig), 3);
     rig.click(&mut stage, "Button", "Import 1 change");
     assert_eq!(names(&rig), 0);
+}
+
+#[test]
+fn a_file_that_changes_nothing_says_so_once() {
+    covers!("SEC-065");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    let file = export(&rig, &mut stage);
+    import(&rig, &mut stage, &file);
+    let connections = stage.tree().starting("CheckBox", "Connections: ");
+    stage.click(&connections);
+    rig.settle(&mut stage);
+    let nothing = "The file changes no setting.";
+    let tree = stage.tree();
+    let said = tree.nodes.iter().filter(|node| node.name == nothing);
+    assert_eq!(said.count(), 1);
+}
+
+#[test]
+fn the_question_before_a_large_read_waits_for_a_dialog_that_is_open() {
+    covers!(UI: "PRD-015", "UX-162");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        for number in 0..200 {
+            firestore.put(DEFAULT, &format!("many/{number:04}"), json!({}));
+        }
+    });
+    let mut stage = rig.mount(tall());
+    collection(&rig, &mut stage, "many");
+    rig.click(&mut stage, "Button", "Load more");
+    rig.set("safety.large_read_items", 60);
+    rig.settle(&mut stage);
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    rig.click(&mut stage, "Button", "Erase all data");
+    fill(&rig, &mut stage, "Type erase to confirm", "eras");
+    rig.network.gate.release();
+    for _ in 0..3 {
+        rig.settle(&mut stage);
+    }
+    let typed = stage.node("TextInput", "Type erase to confirm");
+    assert_eq!(typed.value, "eras");
+    rig.click(&mut stage, "Button", "Cancel");
+    assert!(has(&mut stage, "Button", "Read on"));
 }
 
 #[test]

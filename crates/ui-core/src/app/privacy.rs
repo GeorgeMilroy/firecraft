@@ -309,7 +309,7 @@ pub fn statement() -> Vec<Block> {
         Item(tr!("Settings: what you choose in Settings.")),
         Item(tr!(
             "Connections: the project of each, its name, group, colour and notes, how it signs in \
-             and as whom, and what you set for it."
+             and as whom, what you set for it, and when it was added and last used."
         )),
         Item(tr!(
             "Open tabs and panes: the connection, database and path that each one shows, and how."

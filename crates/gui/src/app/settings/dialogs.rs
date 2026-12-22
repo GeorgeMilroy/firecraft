@@ -354,10 +354,14 @@ impl AppView {
             .child(say(&intro, Type::Small, theme.colors.text, theme))
             .child(self.import_settings(review, theme, cx))
             .children(self.import_connections(review, theme, cx))
-            // Why it waits is said in words too, not only on the button.
+            // Why it waits is said in words too, not only on the button, and once.
             .children(
                 blocked
                     .as_deref()
+                    .filter(|why| {
+                        !review.output.changes.is_empty()
+                            || *why != tr!("The file changes no setting.")
+                    })
                     .map(|why| say(why, Type::Small, theme.colors.text_secondary, theme)),
             );
         (body, guarded(confirm, blocked.as_deref()))

@@ -783,7 +783,6 @@ impl Collection {
         self.shown.next.is_some()
     }
 
-    /// Why the last read brought nothing, or not all.
     /// Why what is shown is from before a refresh: until one has succeeded, whatever else was
     /// read since (FS-012).
     #[must_use]

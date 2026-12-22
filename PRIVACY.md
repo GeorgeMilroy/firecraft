@@ -85,7 +85,7 @@ Settings lists each kind with how long it is kept, and clears it:
 
 - **Settings**: what you choose in Settings.
 - **Connections**: the project of each, its name, group, colour and notes, how it signs in and as
-  whom, and what you set for it.
+  whom, what you set for it, and when it was added and last used.
 - **Open tabs and panes**: the connection, database and path that each one shows, and how.
 - **Saved queries**: the queries you save, with their names.
 - **Query history**: the queries you ran, on which database and when, and never what they

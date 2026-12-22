@@ -149,8 +149,8 @@ pub fn forgotten() -> String {
 pub fn unprotected() -> String {
     tr!(
         "Without a passphrase, credentials last until the tab closes, and whoever can use this \
-         browser profile can open the rest of what is saved here. With one, credentials can be \
-         saved too, and each tab asks for it."
+         browser profile can open the rest of what is saved here. With one, what is saved opens \
+         only with it, and each tab asks for it."
     )
 }
 

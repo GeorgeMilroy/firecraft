@@ -180,9 +180,12 @@ impl AppView {
                 Naming::Rename(group) => group.clone(),
             }));
         }
-        self.large_read()
-            .map(|question| Kind::LargeRead(question.asker))
-            .or_else(|| self.wanted_of_settings())
+        // The question before a large read comes when a page has arrived, whatever is open. It
+        // waits for what the user has begun, whose fields would otherwise be lost.
+        self.wanted_of_settings().or_else(|| {
+            self.large_read()
+                .map(|question| Kind::LargeRead(question.asker))
+        })
     }
 
     fn wanted_of_settings(&self) -> Option<Kind> {

@@ -668,6 +668,13 @@ mod kept_queries {
         rig.settle();
         let front = rig.front_tab();
         assert!(rig.collection(front).origin().is_none());
+        // Back at the query, its changes are saved.
+        assert_eq!(front, tab);
+        rig.read(Reading::Back(tab));
+        rig.read(Reading::Load(tab));
+        let edition = rig.front.firestore.edition_in(tab);
+        assert!(rig.collection(tab).origin().is_some());
+        assert!(!rig.collection(tab).is_unsaved(edition));
 
         // The user goes on to another connection before the query is there.
         let other = rig.second();
@@ -831,6 +838,22 @@ mod kept_queries {
             (Kind::String, WhenEmpty::DropCondition)
         );
         assert_eq!(form.declared("a").unwrap().kind, Kind::Integer);
+        // Written here and asked for anew, it is asked for as it is now.
+        let ab = rig.change(tab, |form| {
+            let first = form.conditions()[0].id;
+            form.name_value(first, "a");
+            form.set_draft(first, text("1"));
+            first
+        });
+        let this = rig.collection(tab).this().clone();
+        rig.change(tab, |form| {
+            form.write_value(ab, &this);
+            form.set_draft(ab, Draft::Integer(String::from("1")));
+            form.ask_for(ab);
+            form.name_value(ab, "abc");
+        });
+        let form = rig.collection(tab).builder.form();
+        assert_eq!(form.declared("abc").unwrap().kind, Kind::Integer);
         // One of two that ask together takes a list: the other goes on as it was.
         rig.change(tab, |form| {
             let first = form.conditions()[0].id;
@@ -865,6 +888,16 @@ mod kept_queries {
         rig.read(Reading::Save { replace: false });
         let saved = rig.saved().remove(0);
         assert_eq!(saved.query.wildcards, ["user_id"]);
+        // The tab reads its own document, which is no change; a change is saved without it.
+        let edition = rig.front.firestore.edition_in(tab);
+        for limit in ["2", "1"] {
+            assert!(!rig.collection(tab).is_unsaved(edition));
+            rig.change(tab, |form| form.limit = limit.to_owned());
+            assert!(rig.collection(tab).is_unsaved(edition));
+            rig.deed(LibraryDeed::SaveChanges(tab));
+            assert_eq!(rig.saved()[0].query.wildcards, ["user_id"]);
+        }
+        assert!(!rig.collection(tab).is_unsaved(edition));
 
         // From another place it asks which document, and sends nothing for that.
         let _ = rig.open("users");

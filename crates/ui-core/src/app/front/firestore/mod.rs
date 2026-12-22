@@ -997,7 +997,7 @@ impl Firestore {
                     }
                     let (query, origin) = (query.clone(), origin.clone());
                     let of = (tab, collection.mark().clone());
-                    self.library.save_changes(engine, of, &origin, query);
+                    self.library.save_changes(engine, of, &origin, &query);
                 }
             }
             LibraryDeed::Name(what) => {
@@ -1063,7 +1063,9 @@ impl Firestore {
             .library
             .follow(engine, connections, state, changes, &shown);
         for News::Saved(tab, mark, origin) in news {
-            // Another query may be in the tab by now (ARC-047).
+            // Another query may be in the tab by now (ARC-047), and this one be kept for Back.
+            let kept = self.kept.values_mut();
+            kept.for_each(|kept| kept.was_saved(&mark, &origin));
             let collection = self.collection_mut(tab);
             if let Some(collection) = collection.filter(|it| Arc::ptr_eq(it.mark(), &mark)) {
                 collection.set_origin(Some(origin));

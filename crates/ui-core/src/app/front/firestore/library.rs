@@ -17,7 +17,9 @@ use firecraft_engine::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Timestamp;
-use firecraft_model::firestore::query::{Answers, ParentSegment, Query, read_query, write_query};
+use firecraft_model::firestore::query::{
+    Answers, ParentSegment, Query, Target, read_query, write_query,
+};
 use firecraft_model::json::Style;
 use firecraft_model::{Error, FactValue, UtcTime};
 
@@ -472,6 +474,20 @@ pub struct Origin {
     pub query: Query,
     /// The database that the saved query names.
     pub named: Option<String>,
+    /// What the tab reads where the saved query asks for the documents in its path.
+    pub reads: Option<Target>,
+}
+
+impl Origin {
+    /// `written` as it is saved: it still asks for the documents that it was saved to ask for.
+    #[must_use]
+    pub fn as_saved(&self, written: &Query) -> Query {
+        let mut query = written.clone();
+        if self.reads.as_ref() == Some(&query.target) {
+            query.target.clone_from(&self.query.target);
+        }
+        query
+    }
 }
 
 /// Which query a tab holds: another one that takes its place has another mark (ARC-047).
@@ -583,8 +599,8 @@ struct Opening {
 struct Changing {
     tab: TabId,
     mark: Mark,
-    written: Query,
-    named: Option<String>,
+    /// The saved query as it is with the changes.
+    origin: Origin,
     running: Invocation<saved_queries::SaveOutput>,
 }
 
@@ -862,6 +878,7 @@ impl Library {
                 name,
                 query: query.clone(),
                 named,
+                reads: None,
             }),
             query,
             connection,
@@ -1017,9 +1034,10 @@ impl Library {
         engine: &Invoker,
         (tab, mark): (TabId, Mark),
         origin: &Origin,
-        written: Query,
+        written: &Query,
     ) {
         // The tab is of one database; which one the saved query names stays its own.
+        let written = origin.as_saved(written);
         let mut query = written.clone();
         query.database.clone_from(&origin.named);
         let running = engine.call::<saved_queries::Save>(saved_queries::SaveParams {
@@ -1030,8 +1048,10 @@ impl Library {
         self.changing.push(Changing {
             tab,
             mark,
-            written,
-            named: origin.named.clone(),
+            origin: Origin {
+                query: written,
+                ..origin.clone()
+            },
             running,
         });
     }
@@ -1052,8 +1072,7 @@ impl Library {
                     let origin = Origin {
                         id: saved.id,
                         name: saved.name,
-                        query: changing.written,
-                        named: changing.named,
+                        ..changing.origin
                     };
                     news.push(News::Saved(changing.tab, changing.mark, origin));
                     self.saved.stale = true;
@@ -1094,6 +1113,7 @@ impl Library {
                         name: saved.name,
                         query,
                         named,
+                        reads: saving.ask_ids.then(|| written.target.clone()),
                     };
                     news.push(News::Saved(*tab, mark.clone(), origin));
                 }

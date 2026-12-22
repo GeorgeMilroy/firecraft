@@ -310,6 +310,13 @@ pub struct Collection {
 }
 
 impl Kept {
+    /// Notes that the query, if it is the one of `mark`, was saved while the tab was elsewhere.
+    pub(super) fn was_saved(&mut self, mark: &Mark, origin: &Origin) {
+        if Arc::ptr_eq(&self.opened.mark, mark) {
+            self.opened.origin = Some(origin.clone());
+        }
+    }
+
     /// What the query that was run asks, in a few words; none for the whole collection.
     pub(super) fn in_short(&self) -> Option<String> {
         match &self.by {
@@ -464,7 +471,7 @@ impl Collection {
         let checked = self.builder.checked(edition);
         self.origin().is_some_and(|origin| {
             checked.query.as_ref().is_none_or(|written| {
-                let mut same = written.clone();
+                let mut same = origin.as_saved(written);
                 same.database.clone_from(&origin.query.database);
                 same != origin.query || self.reads_elsewhere(written, origin)
             })

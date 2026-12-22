@@ -93,6 +93,7 @@ impl Form {
             kind,
             when_empty: WhenEmpty::Error,
         });
+        self.asked_before.retain(|(it, _)| *it != id);
         if let Some(condition) = self.condition_mut(id) {
             condition.compared = Compared::Asked { name };
         }
@@ -113,6 +114,7 @@ impl Form {
             Kind::Reference if condition.is_on_id() => Kind::String,
             kind => kind,
         };
+        self.asked_before.retain(|(it, _)| *it != id);
         if let Some(condition) = self.condition_mut(id) {
             condition.compared = Compared::Value(answer(kind, this));
         }

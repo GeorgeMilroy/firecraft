@@ -312,7 +312,10 @@ impl AppView {
             };
             controls.push(control);
         }
-        let first = controls.first().map(|control| control.focus(cx));
+        // One that is left out is not drawn.
+        let mut drawn = controls.iter().zip(asking.answers());
+        let first = drawn.find(|(_, answer)| !answer.leave_out);
+        let first = first.map(|(control, _)| control.focus(cx));
         (Fields::Ask(controls), first, events)
     }
 

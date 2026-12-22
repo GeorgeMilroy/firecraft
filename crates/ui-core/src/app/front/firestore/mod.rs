@@ -21,6 +21,7 @@ pub mod spot;
 pub mod words;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
 use firecraft_engine::connections::view::{
@@ -33,10 +34,10 @@ use firecraft_model::firestore::query::{Answers, Query, Target};
 use firecraft_model::firestore::{DatabaseName, Edition};
 
 use self::asking::{Asking, Then, ids_in, place_of};
-use self::collection::{Collection, Kept};
+use self::collection::{Answered, Collection, Kept};
 use self::databases::Databases;
 use self::document::Document;
-use self::library::{Found, Library, LibraryDeed, Naming, News, Origin};
+use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::meter::Meter;
 pub use self::running::LargeRead;
@@ -52,6 +53,18 @@ use crate::wire;
 pub enum Asker {
     Tab(TabId),
     Listing(Spot),
+}
+
+/// The tab in front, and what it shows.
+fn in_front(workspace: &Workspace) -> Option<InFront> {
+    workspace.focused_tab().map(|tab| {
+        let place = &tab.visit().place;
+        InFront {
+            tab: tab.id(),
+            connection: place.connection.clone(),
+            spot: Spot::of(place),
+        }
+    })
 }
 
 /// What the user can ask of Firestore. A [`Spot`] prints its kind only.
@@ -739,9 +752,7 @@ impl Firestore {
                     // The tab is of that database now.
                     query.database = None;
                     let there = there.clone();
-                    let answers = Answers::default();
-                    let tab =
-                        self.write_in(workspace, None, there, &query, answers, None, &project);
+                    let tab = self.write_in(workspace, None, there, &query, None, None, &project);
                     if let Some(tab) = tab {
                         self.begin(engine, Then::Run(tab));
                     }
@@ -815,10 +826,10 @@ impl Firestore {
             self.send(engine, then, Answers::default());
             return;
         }
-        let mut given = collection.answered().clone();
+        let mut given = collection.answered().cloned().unwrap_or_default();
         // The tab knows the documents above its collection.
         if let Some(ids) = ids_in(query, collection.spot()) {
-            given.wildcards.extend(ids.wildcards);
+            given.answers.wildcards.extend(ids.wildcards);
         }
         let (spot, mut this) = (collection.spot().clone(), collection.this().clone());
         // A document that is answered is one of the database that the query reads.
@@ -859,6 +870,21 @@ impl Firestore {
             self.opening = None;
             return false;
         }
+        // The answers are to the query that asked, and to no other that came into the tab since.
+        if let Some(asking) = &self.asking
+            && let Then::Run(tab) | Then::Calculate(tab) = asking.then
+            && !self.collection(tab).is_some_and(|collection| {
+                let checked = collection.builder.checked(asking.edition);
+                *collection.spot() == asking.at && checked.runnable() == Some(asking.query())
+            })
+        {
+            self.asking = None;
+            self.library.problem = Some(said(tr!(
+                "Nothing was run: the query of the tab changed while it was asked about. Run it \
+                 again."
+            )));
+            return false;
+        }
         let Some(answers) = self.asking.as_mut().and_then(Asking::settle) else {
             return false;
         };
@@ -870,7 +896,7 @@ impl Firestore {
             return false;
         };
         let here = there == asking.at || query.target.all_descendants;
-        if here && asking.then != Then::Open {
+        if here && matches!(asking.then, Then::Run(_) | Then::Calculate(_)) {
             self.send(engine, asking.then, answers);
             return false;
         }
@@ -880,12 +906,14 @@ impl Firestore {
         };
         let origin = match asking.then {
             Then::Run(tab) | Then::Calculate(tab) => {
-                self.collection(tab).and_then(|it| it.origin().cloned())
+                let origin = self.collection(tab).and_then(|it| it.origin().cloned());
+                // What is saved for one database is not changed from a tab of another.
+                origin.filter(|_| there.database == asking.at.database)
             }
-            Then::Open => self.opening.take(),
+            Then::Open | Then::OpenAndRun => self.opening.take(),
         };
         let project = &project.project_id;
-        let given = answers.clone();
+        let given = (asking.then != Then::Open).then(|| answers.clone());
         // The tab is of that database now.
         query.database = None;
         let tab = self.write_in(workspace, None, there, &query, given, origin, project);
@@ -893,7 +921,7 @@ impl Firestore {
             return false;
         };
         let then = match asking.then {
-            Then::Run(_) => Then::Run(tab),
+            Then::Run(_) | Then::OpenAndRun => Then::Run(tab),
             Then::Calculate(_) => Then::Calculate(tab),
             Then::Open => return true,
         };
@@ -913,7 +941,7 @@ impl Firestore {
         into: Option<TabId>,
         spot: Spot,
         query: &Query,
-        answers: Answers,
+        answers: Option<Answers>,
         origin: Option<Origin>,
         project: &str,
     ) -> Option<TabId> {
@@ -943,8 +971,14 @@ impl Firestore {
     ) {
         match deed {
             LibraryDeed::ReadAgain => self.library.read_again(),
-            LibraryDeed::OpenRun { entry, run } => self.library.open_run(engine, entry, run),
-            LibraryDeed::OpenSaved { id, run } => self.library.open_saved(engine, &id, run),
+            LibraryDeed::OpenRun { entry, run } => {
+                let front = in_front(workspace);
+                self.library.open_run(engine, entry, run, front);
+            }
+            LibraryDeed::OpenSaved { id, run } => {
+                let front = in_front(workspace);
+                self.library.open_saved(engine, &id, run, front);
+            }
             LibraryDeed::Delete(what) => self.library.ask_delete(engine, connections, what),
             LibraryDeed::Fold(folder) => self.library.fold(folder),
             LibraryDeed::SaveChanges(tab) => {
@@ -954,8 +988,16 @@ impl Firestore {
                 };
                 let checked = collection.builder.checked(edition);
                 if let (Some(query), Some(origin)) = (checked.runnable(), collection.origin()) {
+                    if collection.reads_elsewhere(query, origin) {
+                        self.library.problem = Some(said(tr!(
+                            "The changes were not saved: the query reads another database now. \
+                             Save it as a new query."
+                        )));
+                        return;
+                    }
                     let (query, origin) = (query.clone(), origin.clone());
-                    self.library.save_changes(engine, tab, &origin, query);
+                    let of = (tab, collection.mark().clone());
+                    self.library.save_changes(engine, of, &origin, query);
                 }
             }
             LibraryDeed::Name(what) => {
@@ -965,14 +1007,17 @@ impl Firestore {
                 };
                 let of_tab = tab.and_then(|tab| self.collection(tab));
                 let edition = tab.map_or(Edition::Standard, |tab| self.edition_in(tab));
-                let query = of_tab.and_then(|it| it.builder.checked(edition).runnable().cloned());
-                if matches!(what, Naming::Written(_)) && query.is_none() {
+                let written = of_tab.and_then(|it| {
+                    let query = it.builder.checked(edition).runnable().cloned()?;
+                    Some((query, it.mark().clone()))
+                });
+                if matches!(what, Naming::Written(_)) && written.is_none() {
                     return;
                 }
                 let spot = of_tab.map(|it| it.spot().clone());
                 let view = spot.as_ref().and_then(|it| connections.get(&it.connection));
                 let database = spot.as_ref().map(|it| it.database.clone());
-                self.library.name(what, query, view, database);
+                self.library.name(what, written, view, database);
             }
         }
     }
@@ -1017,8 +1062,10 @@ impl Firestore {
         let (found, news) = self
             .library
             .follow(engine, connections, state, changes, &shown);
-        for News::Saved(tab, origin) in news {
-            if let Some(collection) = self.collection_mut(tab) {
+        for News::Saved(tab, mark, origin) in news {
+            // Another query may be in the tab by now (ARC-047).
+            let collection = self.collection_mut(tab);
+            if let Some(collection) = collection.filter(|it| Arc::ptr_eq(it.mark(), &mark)) {
                 collection.set_origin(Some(origin));
             }
         }
@@ -1035,56 +1082,64 @@ impl Firestore {
         connections: &Connections,
         found: Found,
     ) -> bool {
-        let front = workspace.focused_tab();
-        let front = front.map(|tab| (tab.id(), tab.visit().place.clone()));
-        let in_use = front.as_ref().map(|(_, place)| place.connection.clone());
-        let Some(view) = found
-            .connection
-            .or(in_use)
-            .and_then(|id| connections.get(&id))
-        else {
+        let Some(view) = connections.get(&found.connection) else {
             self.library.problem = Some(said(tr!(
                 "The query was not opened: its connection is not saved any more, or none is open."
             )));
             return false;
         };
-        let here = front.and_then(|(tab, place)| Some((tab, Spot::of(&place)?)));
-        let here = here.filter(|(_, spot)| spot.connection == view.id);
-        let database = found
-            .database
-            .or_else(|| here.as_ref().map(|(_, spot)| spot.database.clone()))
-            .unwrap_or_else(|| view.default_database.clone());
+        let database = found.database;
+        let database = database.unwrap_or_else(|| view.default_database.clone());
         let base = Spot::database(&view.id, database);
-        let mut query = found.query;
-        // The tab is of that database now.
-        query.database = None;
+        let query = found.query;
         let mut answers = found.answers;
-        let here = here.filter(|(_, spot)| spot.database == base.database);
+        // The tab in front counts when it is the one the user asked from, unchanged.
+        let here = found
+            .front
+            .filter(|it| in_front(workspace).as_ref() == Some(it));
+        let here = here.and_then(|it| Some((it.tab, it.spot?)));
+        let here = here.filter(|(_, spot)| {
+            spot.connection == base.connection && spot.database == base.database
+        });
         let ids = here
             .as_ref()
             .and_then(|(_, spot)| ids_in(&query, spot))
             .filter(|ids| {
                 // A run read the documents that it names.
-                answers.wildcards.is_empty() || answers.wildcards == ids.wildcards
+                let given = answers.as_ref().map(|answers| &answers.wildcards);
+                given.is_none_or(|it| it.is_empty() || *it == ids.wildcards)
             });
         let (into, there) = match (ids, here) {
             (Some(ids), Some((tab, spot))) => {
-                answers.wildcards = ids.wildcards;
+                if let Some(answers) = &mut answers {
+                    answers.wildcards = ids.wildcards;
+                }
                 let edition = self.edition(&spot);
                 let into = self.collection(tab).filter(|it| it.gives_way(edition));
                 (into.map(|_| tab), Some(spot))
             }
-            _ => (None, place_of(&query, &base, &answers)),
+            _ => {
+                let none = Answers::default();
+                let given = answers.as_ref().unwrap_or(&none);
+                (None, place_of(&query, &base, given))
+            }
         };
         let Some(there) = there else {
-            // Which document the collection is below is asked first. Nothing is sent for it.
+            // Which document the collection is below is asked first.
             let Some(this) = DatabaseName::new(&view.project_id, &base.database) else {
                 return false;
             };
             self.questions = self.questions.wrapping_add(1);
             let edition = self.edition(&base);
             let number = self.questions;
-            let asking = Asking::new(Then::Open, query, base, this, edition, &answers, number);
+            let given = answers.map(|answers| Answered::new(&query, answers));
+            let given = given.unwrap_or_default();
+            let then = if found.run {
+                Then::OpenAndRun
+            } else {
+                Then::Open
+            };
+            let asking = Asking::new(then, query, base, this, edition, &given, number);
             self.asking = Some(asking);
             self.opening = found.origin;
             return false;

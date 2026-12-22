@@ -13,12 +13,12 @@ use firecraft_engine::commands::firestore::{
 use firecraft_engine::commands::firestore_queries::{PageOutput, QueryParams, RunQuery};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::query::{Answers, Query, write_query};
+use firecraft_model::firestore::query::{Answers, Parameter, Query, write_query};
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Map, Value};
 use firecraft_model::json::{Style, write};
 
 use super::halted::{Halted, Why};
-use super::library::Origin;
+use super::library::{Mark, Origin};
 use super::query::check::collection_at;
 use super::query::fields::{Known, known};
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
@@ -240,10 +240,28 @@ struct Opened {
     /// The saved query it was opened from or saved as.
     origin: Option<Origin>,
     /// What was answered last, to begin the next question with. In memory only.
-    answers: Answers,
+    answered: Option<Answered>,
+    /// Which query it is.
+    mark: Mark,
     /// The revision of the builder when a query was opened in it: until it changes, another one
     /// may take its place.
     revision: Option<u64>,
+}
+
+/// What was answered, and to which parameters.
+#[derive(Clone, Default)]
+pub(super) struct Answered {
+    pub to: Vec<Parameter>,
+    pub answers: Answers,
+}
+
+impl Answered {
+    pub(super) fn new(query: &Query, answers: Answers) -> Self {
+        Self {
+            to: query.parameters.clone(),
+            answers,
+        }
+    }
 }
 
 /// See the module documentation.
@@ -382,14 +400,35 @@ impl Collection {
 
     /// Writes `query` in the builder in place of what is there, and sends nothing. `answers`
     /// are what it was given before.
-    pub(super) fn put(&mut self, query: &Query, answers: Answers, origin: Option<Origin>) {
+    pub(super) fn put(&mut self, query: &Query, answers: Option<Answers>, origin: Option<Origin>) {
         self.builder.put(query);
         self.builder.open = true;
         self.opened = Opened {
             origin,
-            answers,
+            answered: answers.map(|answers| Answered::new(query, answers)),
+            mark: Mark::default(),
             revision: Some(self.builder.revision()),
         };
+    }
+
+    /// Asks for the whole collection again. What is written next is another query than the saved
+    /// one that was here.
+    pub fn clear_query(&mut self) {
+        self.builder.clear();
+        self.opened = Opened::default();
+    }
+
+    /// Puts the query that `text` writes here (FS-210), which is no saved one. A text that cannot
+    /// be read changes nothing.
+    pub fn paste_query(&mut self, text: &str) {
+        self.builder.paste(text);
+        if self.builder.refused().is_empty() {
+            self.opened = Opened::default();
+        }
+    }
+
+    pub(super) const fn mark(&self) -> &Mark {
+        &self.opened.mark
     }
 
     /// Whether another query may take the place of what is written: nothing of the user's would
@@ -398,7 +437,15 @@ impl Collection {
         self.opened.revision == Some(self.builder.revision())
             || self.builder.is_blank()
             || (self.origin().is_some() && !self.is_unsaved(edition))
-            || (self.read && !self.is_changed(edition))
+            || (self.read && !self.is_changed(edition) && self.totals_are_kept(edition))
+    }
+
+    /// Whether what is to be calculated was calculated, or is nothing.
+    fn totals_are_kept(&self, edition: Edition) -> bool {
+        let checked = self.builder.checked(edition);
+        let written = checked.query.as_ref().map(|query| &query.aggregations);
+        let asked = self.totals.asked().map(|(query, _)| &query.aggregations);
+        written.is_none_or(Vec::is_empty) || written == asked
     }
 
     /// The saved query that the written one was opened from or saved as.
@@ -417,15 +464,24 @@ impl Collection {
         let checked = self.builder.checked(edition);
         self.origin().is_some_and(|origin| {
             checked.query.as_ref().is_none_or(|written| {
-                let mut written = written.clone();
-                written.database.clone_from(&origin.query.database);
-                written != origin.query
+                let mut same = written.clone();
+                same.database.clone_from(&origin.query.database);
+                same != origin.query || self.reads_elsewhere(written, origin)
             })
         })
     }
 
-    pub(super) const fn answered(&self) -> &Answers {
-        &self.opened.answers
+    /// Whether `written` reads another database than the query that was saved.
+    pub(super) fn reads_elsewhere(&self, written: &Query, origin: &Origin) -> bool {
+        let reads = |query: &Query| {
+            let named = query.database.clone();
+            named.unwrap_or_else(|| self.spot.database.clone())
+        };
+        reads(written) != reads(&origin.query)
+    }
+
+    pub(super) const fn answered(&self) -> Option<&Answered> {
+        self.opened.answered.as_ref()
     }
 
     pub(super) fn new(spot: Spot, this: DatabaseName) -> Self {
@@ -498,12 +554,12 @@ impl Collection {
         let Some(query) = checked.runnable() else {
             return;
         };
+        self.opened.answered = Some(Answered::new(query, answers.clone()));
         // What is calculated is asked for apart.
         let query = Query {
             aggregations: Vec::new(),
             ..query.clone()
         };
-        self.opened.answers.clone_from(&answers);
         let by = Source::Query(Arc::new(Asked { query, answers }));
         self.read_anew(engine, by, 1, true);
     }
@@ -512,7 +568,7 @@ impl Collection {
     pub(super) fn calculate(&mut self, engine: &Reader, edition: Edition, answers: Answers) {
         let checked = self.builder.checked(edition);
         if let Some(query) = checked.runnable().filter(|it| !it.aggregations.is_empty()) {
-            self.opened.answers.clone_from(&answers);
+            self.opened.answered = Some(Answered::new(query, answers.clone()));
             self.totals.ask(engine, &self.spot, query.clone(), answers);
         }
     }
@@ -1090,10 +1146,12 @@ impl Collection {
             let Ok(path) = FieldPath::parse(condition.field.trim()) else {
                 continue;
             };
-            // A part of a map that was asked for makes the map itself be there too.
+            // A part of a map that was asked for makes the map itself be there too, but not whole:
+            // it cannot be compared.
+            let compared = condition.operator.takes_value();
             let there = asked.iter().any(|it| {
                 let (asked, wanted) = (it.segments(), path.segments());
-                wanted.starts_with(asked) || asked.starts_with(wanted)
+                wanted.starts_with(asked) || (!compared && asked.starts_with(wanted))
             });
             let name = inert(&path.format()).0;
             if !there && !condition.is_on_id() && !missed.contains(&name) {

@@ -22,6 +22,14 @@ fn kind_for(condition: &ConditionForm, now: Kind) -> Kind {
     }
 }
 
+/// How many conditions of `form` ask for `name`.
+fn conditions_of(form: &Form, name: &str) -> usize {
+    let conditions = form.conditions();
+    let asks =
+        |it: &&ConditionForm| matches!(&it.compared, Compared::Asked { name: it } if it == name);
+    conditions.into_iter().filter(asks).count()
+}
+
 fn answer(kind: Kind, this: &DatabaseName) -> Draft {
     blank(kind, this).unwrap_or(Draft::String(String::new()))
 }
@@ -42,6 +50,17 @@ impl Form {
                 .conditions()
                 .iter()
                 .any(|it| matches!(&it.compared, Compared::Asked { name: it, .. } if it == name))
+    }
+
+    /// `first`, or with a number after it, as a name that nothing asks for yet.
+    fn free_name(&self, first: &str) -> String {
+        let mut name = first.to_owned();
+        let mut number = 1_usize;
+        while self.uses(&name) {
+            number = number.saturating_add(1);
+            name = format!("{first}{number}");
+        }
+        name
     }
 
     /// Has the value of the condition `id` asked for when the query runs, under a name that its
@@ -67,12 +86,7 @@ impl Form {
         } else {
             wire!("value").to_owned()
         };
-        let mut name = first.clone();
-        let mut number = 1_usize;
-        while self.uses(&name) {
-            number = number.saturating_add(1);
-            name = format!("{first}{number}");
-        }
+        let name = self.free_name(&first);
         self.parameters.retain(|it| it.name != name);
         self.parameters.push(Parameter {
             name: name.clone(),
@@ -117,10 +131,18 @@ impl Form {
         if old == name {
             return;
         }
-        if self.declared(name).is_none()
-            && let Some(at) = self.parameters.iter().position(|it| it.name == old)
-        {
-            let renamed = self.parameters.get(at).cloned().map(|it| Parameter {
+        // A name that is typed can pass that of another value on its way: this one is then asked
+        // for as it was before.
+        let before = self.asked_before.iter().position(|(it, _)| *it == id);
+        let at = self.parameters.iter().position(|it| it.name == old);
+        let own = at.and_then(|at| self.parameters.get(at)).cloned();
+        if self.declared(name).is_some() {
+            if before.is_none() {
+                self.asked_before.extend(own.map(|own| (id, own)));
+            }
+        } else if let Some(at) = at {
+            let own = before.map_or(own, |before| Some(self.asked_before.remove(before).1));
+            let renamed = own.map(|it| Parameter {
                 name: name.to_owned(),
                 ..it
             });
@@ -137,6 +159,7 @@ impl Form {
 
     /// Asks for `name` as a value of the type `kind`.
     pub fn set_asked_kind(&mut self, name: &str, kind: Kind) {
+        self.asked_before.clear();
         if let Some(declared) = self.parameters.iter_mut().find(|it| it.name == name) {
             declared.kind = kind;
         }
@@ -144,6 +167,7 @@ impl Form {
 
     /// What an empty answer to `name` does: it leaves the conditions out, or is refused.
     pub fn set_when_empty(&mut self, name: &str, when_empty: WhenEmpty) {
+        self.asked_before.clear();
         if let Some(declared) = self.parameters.iter_mut().find(|it| it.name == name) {
             declared.when_empty = when_empty;
         }
@@ -160,7 +184,15 @@ impl Form {
             && let Some(declared) = self.declared(name)
         {
             let (name, kind) = (name.clone(), kind_for(condition, declared.kind));
-            self.set_asked_kind(&name, kind);
+            let shared = conditions_of(self, &name) > 1;
+            if shared && kind != declared.kind {
+                // The others go on asking for what they take.
+                let free = self.free_name(&name);
+                self.name_value(id, &free);
+                self.set_asked_kind(&free, kind);
+            } else {
+                self.set_asked_kind(&name, kind);
+            }
         }
     }
 

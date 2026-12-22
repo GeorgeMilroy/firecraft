@@ -468,7 +468,7 @@ impl AppView {
         let paste = Deed::does(tr!("Paste a query"), None, move |this, window, cx| {
             let text = clipboard::read(cx).unwrap_or_default();
             if let Some(collection) = this.front.firestore.collection_mut(tab) {
-                collection.builder.paste(&text);
+                collection.paste_query(&text);
             }
             this.settle(window, cx);
         })
@@ -513,7 +513,7 @@ impl AppView {
 
     fn clear_query(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
-            collection.builder.clear();
+            collection.clear_query();
         }
         self.settle(window, cx);
         // What had the focus may be gone.

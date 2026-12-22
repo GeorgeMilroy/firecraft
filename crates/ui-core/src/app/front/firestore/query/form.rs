@@ -198,6 +198,8 @@ pub struct Form {
     cursors_cut: bool,
     pub aggregations: Vec<AggregationForm>,
     pub(super) parameters: Vec<Parameter>,
+    /// How a condition asked before it was given the name of another one.
+    pub(super) asked_before: Vec<(PartId, Parameter)>,
     last: PartId,
 }
 
@@ -283,6 +285,7 @@ impl Form {
             cursors_cut: false,
             aggregations: Vec::new(),
             parameters: Vec::new(),
+            asked_before: Vec::new(),
             last: id,
         }
     }

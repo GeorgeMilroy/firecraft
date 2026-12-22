@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use super::connections::{open, saved as saved_connection};
 use super::saved_queries::{
     QueryView, deletion_facts, kept_in, limit_of, list_invalid, page_of, query_holds, query_view,
-    read_kept, search_of, session_only, value_text_holds,
+    read_kept, search_of, session_only, still_as_shown, value_text_holds,
 };
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Book;
@@ -418,6 +418,37 @@ async fn of_connection(
         .collect())
 }
 
+/// What clearing removes.
+async fn clear_question(
+    params: &ClearParams,
+    context: &Context,
+    slot: &mut Slot,
+) -> Result<Confirmation, Error> {
+    let (text, entries) = match &params.connection {
+        Some(id) => {
+            let id = parse_id(id)?;
+            let name = saved_connection(slot, &id)?.record.name;
+            let entries = of_connection(context, slot, &id).await?.len();
+            (
+                ConfirmText::ConnectionName(name),
+                u64::try_from(entries).unwrap_or(u64::MAX),
+            )
+        }
+        None => {
+            let kept = history(context, slot).await?;
+            (
+                ConfirmText::Fixed(text!("query_history")),
+                u64::try_from(kept.entries.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(kept.unreadable),
+            )
+        }
+    };
+    let mut facts = vec![(text!("entries"), entries.into())];
+    facts.extend(deletion_facts(context, slot).await?);
+    Ok(Confirmation { text, facts })
+}
+
 impl Command for Clear {
     type Params = ClearParams;
     type Output = RemovedOutput;
@@ -439,29 +470,7 @@ impl Command for Clear {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let mut slot = open(context).await?;
-            let (text, entries) = match &params.connection {
-                Some(id) => {
-                    let id = parse_id(id)?;
-                    let name = saved_connection(&mut slot, &id)?.record.name;
-                    let entries = of_connection(context, &mut slot, &id).await?.len();
-                    (
-                        ConfirmText::ConnectionName(name),
-                        u64::try_from(entries).unwrap_or(u64::MAX),
-                    )
-                }
-                None => {
-                    let kept = history(context, &mut slot).await?;
-                    (
-                        ConfirmText::Fixed(text!("query_history")),
-                        u64::try_from(kept.entries.len())
-                            .unwrap_or(u64::MAX)
-                            .saturating_add(kept.unreadable),
-                    )
-                }
-            };
-            let mut facts = vec![(text!("entries"), entries.into())];
-            facts.extend(deletion_facts(context, &mut slot).await?);
-            Ok(Some(Confirmation { text, facts }))
+            clear_question(params, context, &mut slot).await.map(Some)
         })
     }
 
@@ -472,6 +481,11 @@ impl Command for Clear {
     ) -> BoxFuture<'a, Result<RemovedOutput, Error>> {
         Box::pin(async move {
             let mut slot = open(&context).await?;
+            // A run that was noted since the user was asked is not cleared unseen.
+            if context.given().shown().is_some() {
+                let question = clear_question(&params, &context, &mut slot).await?;
+                still_as_shown(&context, question)?;
+            }
             let queries = &context.local().queries;
             if let Some(id) = &params.connection {
                 let id = parse_id(id)?;

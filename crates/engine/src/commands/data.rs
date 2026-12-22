@@ -26,9 +26,8 @@ use firecraft_store::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::saved_queries::still_as_shown;
 use crate::command::{Command, ConfirmText, Confirmation, Context};
-use crate::dispatch::outdated;
-use crate::given::StatedChange;
 use crate::local::StoreState;
 use crate::local::retention::{self, RetentionReport};
 use crate::settings::{Settings, SettingsFamily};
@@ -575,12 +574,9 @@ impl Command for Clear {
             let store = slot.store()?;
             // What goes is judged again under the hold that deletes it: a confirmation of a
             // question that said something else confirms nothing (SEC-131).
-            if let Some(shown) = context.given().shown() {
+            if context.given().shown().is_some() {
                 let question = clear_question(params.family, Some(&*store), &context).await?;
-                let refusal = outdated(vec![question]);
-                if shown != [StatedChange::cleared(&refusal)] {
-                    return Err(refusal);
-                }
+                still_as_shown(&context, question)?;
             }
             // The store's own clearing: one batch, fenced as every write of the store is, so
             // that a tab that lost the store deletes nothing (LOC-030, ARC-045); every record of

@@ -6,7 +6,7 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::library::{
-    Doomed, Library, LibraryDeed, Naming, has_place,
+    Doomed, Library, LibraryDeed, Naming, has_place, session_words,
 };
 use firecraft_ui_core::app::view::Load;
 use gpui::{Context, Window};
@@ -96,6 +96,10 @@ impl AppView {
                 let mut root = Folder::default();
                 library.saved_for(&view.id).for_each(|it| root.put(it));
                 root.items("", 0, library, !typed.is_empty(), &mut items);
+                if saved.session_only && !saved.queries.is_empty() {
+                    let said = session_words();
+                    items.say(Say::Note, "session", 0, &said, Icon::Info, Tone::Neutral);
+                }
                 if saved.unreadable > 0 {
                     let said = tr!(
                         one: "{count} saved query cannot be read by this version.",

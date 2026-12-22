@@ -5,10 +5,11 @@
 //! Names, folders, paths and queries are the user's: no `Debug` form shows them (SEC-091).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_engine::commands::query_history::{self, EntryView};
 use firecraft_engine::commands::saved_queries::{
-    self, DatabaseParams, FolderView, SavedQueryView, ScopeParams, ScopeView,
+    self, DatabaseParams, DatabaseUse, FolderView, SavedQueryView, ScopeParams, ScopeView,
 };
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{
@@ -20,6 +21,7 @@ use firecraft_model::firestore::query::{Answers, ParentSegment, Query, read_quer
 use firecraft_model::json::Style;
 use firecraft_model::{Error, FactValue, UtcTime};
 
+use super::spot::Spot;
 use crate::app::connections::Connections;
 use crate::app::data::{Statement, failure, statement_by};
 use crate::app::following::ended;
@@ -259,9 +261,10 @@ pub struct Saving {
     pub problem: Option<(Part, String)>,
     /// What is saved: the query of a tab.
     query: Option<Query>,
+    /// What the query of the tab was when the form was opened.
+    mark: Option<Mark>,
     connection: String,
     database: String,
-    default_database: String,
     /// Counts the forms, so that a view takes each over anew.
     pub number: u64,
     waits: Option<Invocation<saved_queries::SaveOutput>>,
@@ -305,10 +308,14 @@ impl Saving {
     /// The query as it is saved, and its scope.
     fn as_saved(&self) -> (Option<Query>, ScopeParams) {
         let mut query = self.query.clone();
+        let mut database = self.database.clone();
         if let Some(query) = &mut query {
-            // A connection's own default needs no name, and the scope names the one database.
-            let named = self.reach == Reach::Connection && self.database != self.default_database;
-            query.database = named.then(|| self.database.clone());
+            // The scope names the one database, which is the one that the query reads.
+            if self.reach == Reach::Database
+                && let Some(named) = query.database.take()
+            {
+                database = named;
+            }
             if self.ask_ids {
                 ask_for_ids(query);
             }
@@ -316,7 +323,7 @@ impl Saving {
         let scope = match self.reach {
             Reach::Database => ScopeParams::Databases(vec![DatabaseParams {
                 connection: self.connection.clone(),
-                database: self.database.clone(),
+                database,
             }]),
             Reach::Connection => ScopeParams::Connection(self.connection.clone()),
             Reach::All => ScopeParams::All,
@@ -327,7 +334,10 @@ impl Saving {
     fn send(&mut self, engine: &Invoker, replace: bool) {
         self.problem = None;
         self.taken = false;
-        let (name, folder) = (Some(self.name.clone()), Some(self.folder.clone()));
+        let name = Some(self.name.clone());
+        // One that is replaced stays in its folder, unless another is written.
+        let stays = replace && self.folder.trim().is_empty();
+        let folder = (!stays).then(|| self.folder.clone());
         let params = match &self.what {
             Naming::Written(_) | Naming::Run(_) => {
                 let (query, scope) = self.as_saved();
@@ -458,8 +468,80 @@ fn ask_for_ids(query: &mut Query) {
 pub struct Origin {
     pub id: String,
     pub name: String,
-    /// The query as it is saved.
+    /// The query as it is saved, naming its database as the tab does.
     pub query: Query,
+    /// The database that the saved query names.
+    pub named: Option<String>,
+}
+
+/// Which query a tab holds: another one that takes its place has another mark (ARC-047).
+pub(super) type Mark = Arc<()>;
+
+/// What was in front when the user asked for a query.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct InFront {
+    pub tab: TabId,
+    pub connection: String,
+    pub spot: Option<Spot>,
+}
+
+/// Where a saved query runs that names the database `named`, asked for from `front`: the
+/// connection, and the database unless it is the connection's default; or why nowhere.
+fn place_for(
+    scope: &ScopeView,
+    used: &DatabaseUse,
+    named: Option<String>,
+    front: Option<&InFront>,
+) -> Result<(String, Option<String>), String> {
+    let gone =
+        || tr!("The query was not opened: its connection is not saved any more, or none is open.");
+    let here = front.and_then(|front| front.spot.as_ref());
+    let here = here.map(|spot| (spot.connection.as_str(), spot.database.as_str()));
+    match scope {
+        ScopeView::All => {
+            let front = front.ok_or_else(gone)?;
+            let database = named.or_else(|| here.map(|(_, it)| it.to_owned()));
+            Ok((front.connection.clone(), database))
+        }
+        ScopeView::Connection(on) => {
+            let here = here.filter(|(connection, _)| *connection == on.id);
+            let database = named.or_else(|| here.map(|(_, it)| it.to_owned()));
+            Ok((on.id.clone(), database))
+        }
+        ScopeView::Databases(_) => {
+            let all = used.runs_on.iter();
+            let all: Vec<(&str, &str)> = all
+                .filter_map(|on| Some((on.connection.as_deref()?, on.database.as_deref()?)))
+                .collect();
+            let there = |(connection, database): (&str, &str)| {
+                Ok((connection.to_owned(), Some(database.to_owned())))
+            };
+            // The one that the user looks at, or the only one it can mean.
+            if let Some(here) = here.filter(|here| all.contains(here)) {
+                return there(here);
+            }
+            let mut near = all
+                .iter()
+                .filter(|(connection, _)| front.is_some_and(|it| it.connection == *connection));
+            match (all.as_slice(), near.next(), near.next()) {
+                ([], ..) => Err(gone()),
+                ([only], ..) | (_, Some(only), None) => there(*only),
+                _ => Err(tr!(
+                    "The query was not opened: it is saved for several databases. Open a \
+                     collection of the one it should read, and then the query again."
+                )),
+            }
+        }
+    }
+}
+
+/// Why nothing of this is kept once `FireCraft` is closed (SEC-079).
+#[must_use]
+pub fn session_words() -> String {
+    tr!(
+        "Kept until FireCraft is closed: it was not opened at the root of this site, whose other \
+         pages could use what is saved."
+    )
 }
 
 /// Whether a connection is left on which `query` can run.
@@ -475,10 +557,13 @@ pub fn has_place(query: &SavedQueryView) -> bool {
 /// A query that was read to be opened.
 pub(super) struct Found {
     pub query: Query,
-    pub answers: Answers,
-    /// Where it ran or runs; none for the connection or the database in use.
-    pub connection: Option<String>,
+    /// What was given to the run; none for a saved query, which was not answered.
+    pub answers: Option<Answers>,
+    pub connection: String,
+    /// None for the default database.
     pub database: Option<String>,
+    /// What was in front when it was asked for.
+    pub front: Option<InFront>,
     pub origin: Option<Origin>,
     pub run: bool,
 }
@@ -486,6 +571,21 @@ pub(super) struct Found {
 enum Fetch {
     Run(Invocation<query_history::GetOutput>),
     Saved(Invocation<saved_queries::GetOutput>),
+}
+
+struct Opening {
+    fetch: Fetch,
+    run: bool,
+    front: Option<InFront>,
+}
+
+/// The query of a tab, on its way to the saved query it came from.
+struct Changing {
+    tab: TabId,
+    mark: Mark,
+    written: Query,
+    named: Option<String>,
+    running: Invocation<saved_queries::SaveOutput>,
 }
 
 /// The runs of a database, by its connection and its ID.
@@ -498,11 +598,11 @@ pub struct Library {
     saved: Pages<SavedQueries, saved_queries::ListOutput>,
     /// The folders that are folded in the navigator.
     folded: HashSet<String>,
-    opening: Option<(Fetch, bool)>,
+    opening: Option<Opening>,
     pub removing: Option<Removing>,
     deleting: Vec<(Doomed, Pending)>,
     pub saving: Option<Saving>,
-    changing: Vec<(TabId, Query, Invocation<saved_queries::SaveOutput>)>,
+    changing: Vec<Changing>,
     /// What did not work, until the user has read it.
     pub problem: Option<ErrorReport>,
     /// What was done, for the view to say once.
@@ -523,8 +623,8 @@ impl std::fmt::Debug for Library {
 
 /// What a tab learns of its query.
 pub(super) enum News {
-    /// The query of the tab is saved.
-    Saved(TabId, Origin),
+    /// The query that the tab held is saved.
+    Saved(TabId, Mark, Origin),
 }
 
 impl Library {
@@ -562,6 +662,13 @@ impl Library {
                 all.iter().any(|on| on.connection == connection) || !has_place(query)
             }
         })
+    }
+
+    /// Whether what is saved now is gone once `FireCraft` is closed (SEC-079).
+    #[must_use]
+    pub fn session_only(&self) -> bool {
+        let saved = self.saved().and_then(Load::ready);
+        saved.is_some_and(|saved| saved.session_only)
     }
 
     #[must_use]
@@ -672,82 +779,96 @@ impl Library {
 
     // ----- opening ------------------------------------------------------------------------------
 
-    pub(super) fn open_run(&mut self, engine: &Invoker, entry: u64, run: bool) {
+    pub(super) fn open_run(
+        &mut self,
+        engine: &Invoker,
+        entry: u64,
+        run: bool,
+        front: Option<InFront>,
+    ) {
         let params = query_history::EntryParams { entry };
         let fetch = Fetch::Run(engine.call::<query_history::Get>(params));
-        self.opening = Some((fetch, run));
+        self.opening = Some(Opening { fetch, run, front });
     }
 
-    pub(super) fn open_saved(&mut self, engine: &Invoker, id: &str, run: bool) {
+    pub(super) fn open_saved(
+        &mut self,
+        engine: &Invoker,
+        id: &str,
+        run: bool,
+        front: Option<InFront>,
+    ) {
         let params = saved_queries::IdParams { id: id.to_owned() };
         let fetch = Fetch::Saved(engine.call::<saved_queries::Get>(params));
-        self.opening = Some((fetch, run));
+        self.opening = Some(Opening { fetch, run, front });
     }
 
     fn follow_opening(&mut self) -> Option<Found> {
-        let (fetch, run) = self.opening.as_mut()?;
-        let run = *run;
-        let found = match fetch {
+        let opening = self.opening.as_mut()?;
+        let found = match &mut opening.fetch {
             Fetch::Run(running) => ended(running)?.map(|got| {
                 let query = read_query(got.text.as_bytes()).ok();
-                (
-                    query,
-                    got.answers,
-                    Some(got.run.connection),
-                    Some(got.run.database),
-                    None,
-                )
+                let place = Ok((got.run.connection, Some(got.run.database)));
+                (query, Some(got.answers), place, None, true)
             }),
             Fetch::Saved(running) => ended(running)?.map(|got| {
                 let query = read_query(got.text.as_bytes()).ok();
-                let on = got.saved.databases.runs_on.into_iter().next();
-                let connection = match got.saved.scope {
-                    ScopeView::All => None,
-                    ScopeView::Connection(on) => Some(on.id),
-                    ScopeView::Databases(_) => on.as_ref().and_then(|on| on.connection.clone()),
-                };
-                let origin = Some((got.saved.id, got.saved.name));
-                let database = on.and_then(|on| on.database);
-                (query, Default::default(), connection, database, origin)
+                let named = query.as_ref().and_then(|query| query.database.clone());
+                let (saved, front) = (got.saved, opening.front.as_ref());
+                let place = place_for(&saved.scope, &saved.databases, named, front);
+                // One whose text names another database than its scope is looked at first.
+                let may_run = !saved.databases.needs_choice;
+                (query, None, place, Some((saved.id, saved.name)), may_run)
             }),
         };
-        self.opening = None;
-        let what = tr!("The query was not opened.");
-        match found {
+        let Opening { run, front, .. } = self.opening.take()?;
+        let (query, answers, place, origin, may_run) = match found {
+            Ok(found) => found,
             Err(error) => {
-                self.problem = Some(report(&error, &what));
-                None
+                self.problem = Some(report(&error, &tr!("The query was not opened.")));
+                return None;
             }
-            Ok((None, ..)) => {
-                self.problem = Some(said(tr!(
-                    "The query was not opened: this version of FireCraft cannot read it."
-                )));
-                None
+        };
+        let Some(mut query) = query else {
+            self.problem = Some(said(tr!(
+                "The query was not opened: this version of FireCraft cannot read it."
+            )));
+            return None;
+        };
+        let (connection, database) = match place {
+            Ok(place) => place,
+            Err(why) => {
+                self.problem = Some(said(why));
+                return None;
             }
-            Ok((Some(query), answers, connection, database, origin)) => Some(Found {
-                answers: Answers {
-                    values: answers
-                        .values
-                        .iter()
-                        .filter_map(|(name, text)| {
-                            let json = super::query::index::part_of(text)?;
-                            let value = firecraft_model::firestore::rest::read_value(&json).ok()?;
-                            Some((name.clone(), value))
-                        })
-                        .collect(),
-                    wildcards: answers.wildcards,
-                },
-                origin: origin.map(|(id, name)| Origin {
-                    id,
-                    name,
-                    query: query.clone(),
-                }),
-                query,
-                connection,
-                database,
-                run,
+        };
+        // The tab is of that database.
+        let named = query.database.take();
+        Some(Found {
+            answers: answers.map(|answers| Answers {
+                values: answers
+                    .values
+                    .iter()
+                    .filter_map(|(name, text)| {
+                        let json = super::query::index::part_of(text)?;
+                        let value = firecraft_model::firestore::rest::read_value(&json).ok()?;
+                        Some((name.clone(), value))
+                    })
+                    .collect(),
+                wildcards: answers.wildcards,
             }),
-        }
+            origin: origin.map(|(id, name)| Origin {
+                id,
+                name,
+                query: query.clone(),
+                named,
+            }),
+            query,
+            connection,
+            database,
+            front,
+            run: run && may_run,
+        })
     }
 
     // ----- deleting -----------------------------------------------------------------------------
@@ -818,6 +939,14 @@ impl Library {
                 // user is asked about something else by now.
                 Err(error) if error.code() == CONFIRMATION_REQUIRED && self.removing.is_none() => {
                     self.ask_delete(engine, connections, what);
+                    self.read_again();
+                    // The refusal says itself what goes now, and that this is not what was shown.
+                    if error.fact(wire!("outdated")).is_some()
+                        && let Some(removing) = &mut self.removing
+                    {
+                        removing.waits = None;
+                        removing.take(Err(error));
+                    }
                 }
                 Err(error) => self.problem = Some(failure(&error)),
             }
@@ -826,11 +955,11 @@ impl Library {
 
     // ----- saving -------------------------------------------------------------------------------
 
-    /// Opens the form for `what`. `query` is that of the tab, or of the run.
+    /// Opens the form for `what`. `written` is the query of the tab.
     pub(super) fn name(
         &mut self,
         what: Naming,
-        query: Option<Query>,
+        written: Option<(Query, Mark)>,
         view: Option<&ConnectionView>,
         database: Option<String>,
     ) {
@@ -854,9 +983,12 @@ impl Library {
         let default_database = view
             .map(|it| it.default_database.clone())
             .unwrap_or_default();
+        // A run is saved by its number: the engine has all of its query.
+        let written = written.filter(|_| matches!(what, Naming::Written(_)));
+        let (query, mark) = written.unzip();
         self.saving = Some(Saving {
-            // A run is saved by its number: the engine has all of its query.
-            query: query.filter(|_| matches!(what, Naming::Written(_))),
+            query,
+            mark,
             what,
             name,
             folder,
@@ -865,8 +997,7 @@ impl Library {
             taken: false,
             problem: None,
             connection: view.map(|it| it.id.clone()).unwrap_or_default(),
-            database: database.unwrap_or_else(|| default_database.clone()),
-            default_database,
+            database: database.unwrap_or(default_database),
             number: self.number,
             waits: None,
             moves: None,
@@ -884,41 +1015,47 @@ impl Library {
     pub(super) fn save_changes(
         &mut self,
         engine: &Invoker,
-        tab: TabId,
+        (tab, mark): (TabId, Mark),
         origin: &Origin,
-        mut query: Query,
+        written: Query,
     ) {
-        // The tab is of one database; where the saved query runs is its own.
-        query.database.clone_from(&origin.query.database);
+        // The tab is of one database; which one the saved query names stays its own.
+        let mut query = written.clone();
+        query.database.clone_from(&origin.named);
         let running = engine.call::<saved_queries::Save>(saved_queries::SaveParams {
             id: Some(origin.id.clone()),
             query: Some(write_query(&query, Style::Compact).into()),
             ..Default::default()
         });
-        self.changing.push((tab, query, running));
+        self.changing.push(Changing {
+            tab,
+            mark,
+            written,
+            named: origin.named.clone(),
+            running,
+        });
     }
 
     fn follow_saves(&mut self) -> Vec<News> {
         let mut news = Vec::new();
         let mut over = Vec::new();
-        self.changing.retain_mut(|(tab, query, running)| {
-            let result = ended(running);
-            let runs = result.is_none();
-            over.extend(result.map(|result| (*tab, query.clone(), result)));
-            runs
-        });
-        for (tab, query, result) in over {
+        for mut changing in std::mem::take(&mut self.changing) {
+            match ended(&mut changing.running) {
+                Some(result) => over.push((changing, result)),
+                None => self.changing.push(changing),
+            }
+        }
+        for (changing, result) in over {
             match result {
                 Ok(saved) => {
                     self.done = Some(tr!("The changes were saved."));
-                    news.push(News::Saved(
-                        tab,
-                        Origin {
-                            id: saved.id,
-                            name: saved.name,
-                            query,
-                        },
-                    ));
+                    let origin = Origin {
+                        id: saved.id,
+                        name: saved.name,
+                        query: changing.written,
+                        named: changing.named,
+                    };
+                    news.push(News::Saved(changing.tab, changing.mark, origin));
                     self.saved.stale = true;
                 }
                 Err(error) => {
@@ -947,14 +1084,18 @@ impl Library {
         saving.waits = None;
         match result {
             Ok(saved) => {
-                if let (Naming::Written(tab), (Some(query), _)) = (&saving.what, saving.as_saved())
+                if let (Naming::Written(tab), Some(mark), Some(written), (Some(mut query), _)) =
+                    (&saving.what, &saving.mark, &saving.query, saving.as_saved())
                 {
+                    let named = query.database.take();
+                    query.database.clone_from(&written.database);
                     let origin = Origin {
                         id: saved.id,
                         name: saved.name,
                         query,
+                        named,
                     };
-                    news.push(News::Saved(*tab, origin));
+                    news.push(News::Saved(*tab, mark.clone(), origin));
                 }
                 if saving.is_new() {
                     self.done = Some(tr!("The query was saved."));

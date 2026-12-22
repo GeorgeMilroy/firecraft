@@ -8,7 +8,9 @@ use firecraft_model::json::Style;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::asking::ids_in;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
-use firecraft_ui_core::app::front::firestore::library::{Doomed, LibraryDeed, Naming, Run, Runs};
+use firecraft_ui_core::app::front::firestore::library::{
+    Doomed, LibraryDeed, Naming, Run, Runs, session_words,
+};
 use firecraft_ui_core::app::front::firestore::query::words::in_words;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -225,7 +227,7 @@ impl AppView {
         let most = RUNS_LISTED.saturating_mul(collection.looks.more_runs.saturating_add(1));
         let mut parts = Vec::new();
         if runs.session_only {
-            parts.push(note(&tr!("The history is kept until FireCraft is closed.")));
+            parts.push(note(&session_words()));
         }
         if count == 0 {
             parts.push(note(&if all || runs.runs.is_empty() {

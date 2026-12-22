@@ -478,11 +478,16 @@ fn a_query_asks_for_its_values_by_type_and_sends_nothing_before() {
     assert_eq!(rig.network.sent(), Vec::<String>::new());
     rig.press(&mut stage, "secondary-a");
     types(&rig, &mut stage, "40");
-    rig.click(&mut stage, "CheckBox", "Leave its condition out");
+    // Nobody chose true or false yet, so its condition is out until the user puts it in.
+    assert!(stage.tree().find("RadioButton", "true").is_none());
     rig.confirm(&mut stage);
     assert_eq!(dialog(&mut stage), None);
     assert_eq!(ids(&mut stage), ["berto", "fumiko", "dana"]);
     assert_eq!(rig.network.sent().len(), 1);
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", "Leave its condition out");
+    assert!(stage.tree().find("RadioButton", "true").is_some());
+    rig.press(&mut stage, "escape");
     // The next run asks again, with what was answered to begin with; leaving it sends nothing.
     run(&rig, &mut stage);
     assert_eq!(last(&mut stage, "TextInput", "Value").value, "40");
@@ -649,7 +654,7 @@ fn the_keyboard_walks_the_history_and_the_dialogs() {
 
 #[test]
 fn drawing_and_resizing_the_history_sends_nothing() {
-    covers!(UI: "UX-361");
+    covers!(UI: "FS-055");
     let rig = stocked();
     let mut stage = after_runs(&rig);
     history(&rig, &mut stage);

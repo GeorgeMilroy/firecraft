@@ -5,7 +5,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::asking::{Answer, Asking, Asks, Then};
 use firecraft_ui_core::app::front::firestore::library::{
-    Doomed, Naming, Part, Reach, Removing, Saving,
+    Doomed, Naming, Part, Reach, Removing, Saving, session_words,
 };
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::Load;
@@ -122,14 +122,18 @@ impl AppView {
                 let path = inert(&path).0;
                 let title = match asking.then {
                     Then::Open => tr!("Which collection?"),
-                    Then::Run(_) | Then::Calculate(_) => tr!("What the query asks for"),
+                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun => {
+                        tr!("What the query asks for")
+                    }
                 };
                 let text = match asking.then {
                     Then::Open => tr!(
                         "The query reads {path}. Nothing is sent before you run it.",
                         path = path
                     ),
-                    Then::Run(_) | Then::Calculate(_) => tr!("It reads {path}.", path = path),
+                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun => {
+                        tr!("It reads {path}.", path = path)
+                    }
                 };
                 return (title, text, Tone::Neutral);
             }
@@ -413,7 +417,7 @@ impl AppView {
                 };
                 let confirm = main(match asking.then {
                     Then::Open => tr!("Open"),
-                    Then::Run(_) => tr!("Run"),
+                    Then::Run(_) | Then::OpenAndRun => tr!("Run"),
                     Then::Calculate(_) => tr!("Calculate"),
                 });
                 (self.asking_body(asking, controls, body, theme, cx), confirm)
@@ -577,7 +581,19 @@ impl AppView {
                     theme,
                 ))
         });
+        let library = &self.front.firestore.library;
+        let session =
+            (library.session_only() && !matches!(saving.what, Naming::Folder(_))).then(|| {
+                banner(
+                    "session",
+                    Status::Warning,
+                    &session_words(),
+                    Vec::new(),
+                    theme,
+                )
+            });
         body.children(refused)
+            .children(session)
             .children(named.then(|| name.clone()))
             .children(taken)
             .children(filed.then(|| folder.clone()))
@@ -597,7 +613,7 @@ impl AppView {
         let view = self.front.connections.get(&asking.at.connection);
         let place = view.map(|view| {
             named(view, theme).child(say(
-                &asking.at.database,
+                asking.database(),
                 Type::MonoSmall,
                 c.text_secondary,
                 theme,

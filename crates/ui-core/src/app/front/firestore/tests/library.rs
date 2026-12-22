@@ -7,7 +7,9 @@ mod kept_queries {
         AddEmulator, AddEmulatorParams, Remove, RemoveParams,
     };
     use firecraft_engine::commands::query_history;
-    use firecraft_engine::commands::saved_queries::{self, SavedQueryView, ScopeParams};
+    use firecraft_engine::commands::saved_queries::{
+        self, DatabaseParams, SavedQueryView, ScopeParams,
+    };
     use firecraft_model::firestore::Kind;
     use firecraft_model::firestore::query::{FieldOperator, WhenEmpty};
     use firecraft_testkit::covers;
@@ -19,7 +21,8 @@ mod kept_queries {
         Doomed, LibraryDeed, Naming, Part, Reach, Runs, Saving, has_place,
     };
     use crate::app::front::firestore::query::Mode;
-    use crate::app::front::firestore::query::form::{Compared, Operator};
+    use crate::app::front::firestore::query::form::{Compared, Form, Operator};
+    use crate::app::front::firestore::spot::Spot;
     use crate::app::view::Load;
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
@@ -283,7 +286,7 @@ mod kept_queries {
         covers!("FS-056", "FS-303");
         let mut rig = Rig::with_orders();
         rig.put_in("other", "orders/one");
-        let there = crate::app::front::firestore::spot::Spot::database(&rig.connection, "other");
+        let there = Spot::database(&rig.connection, "other");
         rig.read(Reading::Open(there.at("orders")));
         let tab = rig.front_tab();
         rig.change(tab, |form| form.limit = String::from("5"));
@@ -301,17 +304,18 @@ mod kept_queries {
         }
         let _ = rig.open("orders");
         for saved in rig.saved() {
-            let of_all = matches!(saved.scope, saved_queries::ScopeView::All);
             rig.forget();
             rig.deed(LibraryDeed::OpenSaved {
                 id: saved.id,
                 run: false,
             });
             let (_, spot) = rig.front.firestore_tab().unwrap();
-            // One of every connection runs on the database that is shown.
+            // Only the one of a single database leaves the database that is shown.
             assert_eq!(spot.path(), Some("orders"));
-            assert!(of_all || spot.database == "other");
+            let of_one = matches!(saved.scope, saved_queries::ScopeView::Databases(_));
+            assert_eq!(spot.database == "other", of_one);
             assert_eq!(rig.sent(), 0);
+            let _ = rig.open("orders");
         }
     }
 
@@ -336,7 +340,7 @@ mod kept_queries {
             ..Default::default()
         });
         rig.settle();
-        let there = crate::app::front::firestore::spot::Spot::database(&rig.connection, "other");
+        let there = Spot::database(&rig.connection, "other");
         rig.read(Reading::Open(there.at("users")));
         rig.deed(LibraryDeed::OpenSaved { id, run: false });
         let (_, spot) = rig.front.firestore_tab().unwrap();
@@ -455,6 +459,387 @@ mod kept_queries {
             assert!(!said.contains(SECRET));
         }
         assert_eq!(rig.sent(), 0);
+    }
+
+    /// The query JSON of the first `limit` orders, of the database `named` if any.
+    fn orders(limit: u32, named: Option<&str>) -> serde_json::Value {
+        let mut query = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "orders"}], "limit": limit}});
+        if let Some(named) = named {
+            query["database"] = json!(named);
+        }
+        query
+    }
+
+    impl Rig {
+        fn keep(&mut self, name: &str, scope: ScopeParams, limit: u32) -> String {
+            let params = saved_queries::SaveParams {
+                name: Some(name.to_owned()),
+                scope: Some(scope),
+                query: Some(orders(limit, None)),
+                ..Default::default()
+            };
+            self.call::<saved_queries::Save>(params).id
+        }
+
+        fn databases(&self, databases: &[&str]) -> ScopeParams {
+            let all = databases.iter().map(|database| DatabaseParams {
+                connection: self.connection.clone(),
+                database: (*database).to_owned(),
+            });
+            ScopeParams::Databases(all.collect())
+        }
+
+        fn second(&mut self) -> String {
+            let params = AddEmulatorParams {
+                project_id: Some(String::from("second-project")),
+                name: Some(String::from("Second")),
+                firestore: Some(String::from("127.0.0.1:8081")),
+                ..Default::default()
+            };
+            let id = self.call::<AddEmulator>(params).connection.unwrap().id;
+            self.settle();
+            id
+        }
+
+        fn at(&self, connection: &str, database: &str) -> Spot {
+            Spot::database(connection, database).at("orders")
+        }
+
+        fn front_spot(&self) -> Spot {
+            self.front.firestore_tab().unwrap().1
+        }
+
+        fn problem(&mut self) -> bool {
+            self.front.firestore.library.problem.take().is_some()
+        }
+
+        /// Has the status of the one condition of `tab` asked for as `kind`, or left out.
+        fn ask_status(&mut self, tab: TabId, kind: Kind) {
+            self.only(tab, "status", EQUAL, text(""));
+            self.change(tab, |form| {
+                let id = form.conditions()[0].id;
+                form.ask_for(id);
+                form.set_asked_kind("status", kind);
+                form.set_when_empty("status", WhenEmpty::DropCondition);
+            });
+        }
+    }
+
+    #[test]
+    fn a_query_of_a_database_that_is_gone_runs_nowhere_else() {
+        covers!("FS-056");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        // The scope that the form begins with.
+        rig.save(tab, "Here", "");
+        let id = rig.saved()[0].id.clone();
+        let other = rig.second();
+        rig.read(Reading::Open(rig.at(&other, "(default)")));
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams {
+            connection: rig.connection.clone(),
+        };
+        let name = rig
+            .front
+            .connections
+            .get(&rig.connection)
+            .unwrap()
+            .name
+            .clone();
+        let _removing = engine.call_confirming::<Remove>(params, vec![name]);
+        rig.settle();
+        assert!(!has_place(&rig.saved()[0]));
+        rig.forget();
+        let before = rig.front_spot();
+        for run in [false, true] {
+            rig.deed(LibraryDeed::OpenSaved {
+                id: id.clone(),
+                run,
+            });
+            assert!(rig.problem());
+            assert_eq!((rig.front_spot(), rig.sent()), (before.clone(), 0));
+        }
+        assert!(rig.fields(rig.front_tab()).is_empty());
+    }
+
+    #[test]
+    fn a_query_of_several_databases_runs_on_the_one_in_front_or_says_so() {
+        covers!("FS-056");
+        let mut rig = Rig::with_orders();
+        rig.put_in("other", "orders/one");
+        let scope = rig.databases(&["(default)", "other"]);
+        let id = rig.keep("Both", scope, 3);
+        for database in ["other", "(default)"] {
+            let there = rig.at(&rig.connection, database);
+            rig.read(Reading::Open(there.clone()));
+            rig.deed(LibraryDeed::OpenSaved {
+                id: id.clone(),
+                run: false,
+            });
+            assert_eq!(rig.front_spot(), there);
+        }
+        let third = rig.at(&rig.connection, "third");
+        rig.read(Reading::Open(third.clone()));
+        rig.forget();
+        rig.deed(LibraryDeed::OpenSaved { id, run: true });
+        assert!(rig.problem());
+        assert_eq!((rig.front_spot(), rig.sent()), (third, 0));
+    }
+
+    #[test]
+    fn a_query_that_names_another_database_is_saved_for_that_one() {
+        covers!("FS-056", "FS-303");
+        let mut rig = Rig::with_orders();
+        rig.put_in("other", "users/ada/orders/one");
+        let tab = rig.open("users/ada/orders");
+        let written = json!({"firecraft": "query", "formatVersion": 1, "parent": "users/{user}",
+            "database": "other",
+            "structuredQuery": {"from": [{"collectionId": "orders"}], "limit": 1}});
+        rig.collection(tab).paste_query(&written.to_string());
+        rig.save(tab, "There", "");
+        let edition = rig.front.firestore.edition_in(tab);
+        assert!(!rig.collection(tab).is_unsaved(edition));
+        let saved = rig.saved().remove(0);
+        let saved_queries::ScopeView::Databases(on) = &saved.scope else {
+            panic!("another scope");
+        };
+        assert_eq!(on[0].database, "other");
+        // What is asked says which database is read.
+        rig.read(Reading::Run(tab));
+        let asking = rig.front.firestore.asking.as_ref().unwrap();
+        assert_eq!(asking.database(), "other");
+        rig.read(Reading::Settle(false));
+
+        // Naming a third one is a change, and is not saved over it.
+        let third = written.to_string().replace("\"other\"", "\"third\"");
+        rig.collection(tab).builder.set_text(&third);
+        assert!(rig.collection(tab).is_unsaved(edition));
+        rig.deed(LibraryDeed::SaveChanges(tab));
+        assert!(rig.problem());
+        assert!(rig.collection(tab).is_unsaved(edition));
+    }
+
+    #[test]
+    fn a_condition_that_was_left_out_begins_left_out() {
+        covers!("FS-057", "FS-208");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        for kind in [Kind::Boolean, Kind::Map, Kind::Bytes, Kind::Integer] {
+            rig.collection(tab).clear_query();
+            rig.ask_status(tab, kind);
+            let empty = kind == Kind::Integer;
+            // What cannot look empty is left out until the user chooses.
+            for left_out in [!empty, true] {
+                rig.read(Reading::Run(tab));
+                let asking = rig.front.firestore.asking.as_ref().unwrap();
+                assert_eq!(asking.answers()[0].leave_out, left_out, "{kind:?}");
+                rig.read(Reading::Settle(true));
+                assert_eq!(rig.ids(tab).len(), 20);
+            }
+        }
+        // The same from the history.
+        rig.read(Reading::ShowRuns(tab, true));
+        let entry = rig.runs().runs[0].entry;
+        rig.deed(LibraryDeed::OpenRun { entry, run: true });
+        let asking = rig.front.firestore.asking.as_mut().unwrap();
+        assert!(asking.answers()[0].leave_out);
+        // Once it is chosen it is an answer.
+        asking.leave_out(0, false);
+        asking.set(0, Draft::Integer(String::from("7")));
+        rig.read(Reading::Settle(true));
+        assert!(rig.ids(rig.front_tab()).is_empty());
+    }
+
+    #[test]
+    fn a_late_answer_reaches_only_the_query_that_asked() {
+        covers!("ARC-047", "FS-056");
+        let mut rig = Rig::with_orders();
+        let id = rig.keep("Any", ScopeParams::All, 2);
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.save(tab, "Paid", "");
+        rig.change(tab, |form| form.limit = String::from("3"));
+        // The tab shows another collection before the changes are saved.
+        rig.ask(Reading::Library(LibraryDeed::SaveChanges(tab)));
+        let users = Spot::database(&rig.connection, "(default)").at("users");
+        rig.ask(Reading::Open(users));
+        rig.settle();
+        let front = rig.front_tab();
+        assert!(rig.collection(front).origin().is_none());
+
+        // The user goes on to another connection before the query is there.
+        let other = rig.second();
+        rig.forget();
+        rig.ask(Reading::Library(LibraryDeed::OpenSaved { id, run: false }));
+        rig.ask(Reading::Open(rig.at(&other, "(default)")));
+        rig.settle();
+        assert_eq!(rig.front_spot().connection, rig.connection);
+    }
+
+    #[test]
+    fn an_answer_is_to_the_query_that_asked_for_it() {
+        covers!("ARC-047", "FS-208");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.ask_status(tab, Kind::String);
+        rig.read(Reading::Run(tab));
+        rig.change(tab, |form| form.limit = String::from("5"));
+        rig.forget();
+        rig.read(Reading::Settle(true));
+        assert!(rig.problem());
+        assert!(rig.front.firestore.asking.is_none());
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn a_total_that_was_not_calculated_is_not_lost() {
+        covers!("FS-055");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.run_status(tab, "paid");
+        rig.read(Reading::ShowRuns(tab, true));
+        let entry = rig.runs().runs[0].entry;
+        let _ = rig.change(tab, Form::add_aggregation);
+        rig.deed(LibraryDeed::OpenRun { entry, run: false });
+        assert_ne!(rig.front_tab(), tab);
+        assert_eq!(rig.collection(tab).builder.form().aggregations.len(), 1);
+    }
+
+    #[test]
+    fn what_is_deleted_is_what_the_question_counted() {
+        covers!("FS-055", "FS-056", "SEC-124");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.run_status(tab, "paid");
+        rig.read(Reading::ShowRuns(tab, true));
+        rig.deed(LibraryDeed::Delete(Doomed::History(Some(
+            rig.connection.clone(),
+        ))));
+        rig.run_status(tab, "open");
+        let counted = |rig: &Rig| {
+            let removing = rig.front.firestore.library.removing.as_ref().unwrap();
+            let Load::Ready(statement) = &removing.statement else {
+                panic!("not answered");
+            };
+            (removing.count, statement.again_sentence().is_some())
+        };
+        assert_eq!(counted(&rig), (Some(1), false));
+        rig.read(Reading::Delete(true));
+        // It is asked again, and says that it is.
+        assert_eq!(counted(&rig), (Some(2), true));
+        assert_eq!(rig.runs().runs.len(), 2);
+        rig.read(Reading::Delete(true));
+        assert!(rig.runs().runs.is_empty());
+
+        rig.save(tab, "One", "Shop");
+        rig.deed(LibraryDeed::Delete(Doomed::Folder(String::from("Shop"))));
+        let params = saved_queries::SaveParams {
+            name: Some(String::from("Two")),
+            folder: Some(String::from("Shop/Daily")),
+            scope: Some(ScopeParams::All),
+            query: Some(orders(1, None)),
+            ..Default::default()
+        };
+        let _ = rig.call::<saved_queries::Save>(params);
+        rig.read(Reading::Delete(true));
+        assert_eq!(counted(&rig), (Some(2), true));
+        assert_eq!(rig.saved().len(), 2);
+        rig.read(Reading::Delete(true));
+        assert!(rig.saved().is_empty());
+    }
+
+    #[test]
+    fn a_query_that_is_replaced_stays_in_its_folder() {
+        covers!("FS-056");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.save(tab, "Paid", "Shop/Daily");
+        for (folder, there) in [("", "Shop/Daily"), ("Old", "Old")] {
+            rig.save(tab, "Paid", folder);
+            assert!(rig.saving().taken);
+            rig.read(Reading::Save { replace: true });
+            assert_eq!(rig.saved()[0].folder, there);
+        }
+    }
+
+    #[test]
+    fn what_is_pasted_or_begun_anew_is_no_saved_query() {
+        covers!("FS-056", "FS-210");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.save(tab, "All", "");
+        rig.collection(tab).paste_query("no query");
+        assert!(rig.collection(tab).origin().is_some(), "it is still there");
+        rig.collection(tab)
+            .paste_query(&orders(2, None).to_string());
+        assert!(rig.collection(tab).origin().is_none());
+        rig.save(tab, "Two", "");
+        rig.collection(tab).clear_query();
+        assert!(rig.collection(tab).origin().is_none());
+    }
+
+    #[test]
+    fn running_a_saved_query_asks_for_its_document_once() {
+        covers!("FS-056", "FS-057");
+        let mut rig = Rig::new();
+        rig.put("users/bob/orders/one", json!({}));
+        let tab = rig.open("users/ada/orders");
+        rig.deed(LibraryDeed::Name(Naming::Written(tab)));
+        rig.saving().change(|form| {
+            form.name = String::from("Orders");
+            form.ask_ids = true;
+        });
+        rig.read(Reading::Save { replace: false });
+        let id = rig.saved()[0].id.clone();
+        let _ = rig.open("users");
+        rig.forget();
+        rig.deed(LibraryDeed::OpenSaved { id, run: true });
+        let asking = rig.front.firestore.asking.as_mut().unwrap();
+        assert_eq!(asking.then, Then::OpenAndRun);
+        asking.set(0, text("bob"));
+        assert_eq!(rig.sent(), 0);
+        rig.read(Reading::Settle(true));
+        assert!(rig.front.firestore.asking.is_none());
+        assert_eq!(rig.ids(rig.front_tab()), ["one"]);
+    }
+
+    #[test]
+    fn a_name_typed_past_another_keeps_how_the_value_is_asked_for() {
+        covers!("FS-208");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.ask_status(tab, Kind::String);
+        let second = rig.change(tab, |form| {
+            let first = form.conditions()[0].id;
+            form.name_value(first, "x");
+            let root = form.root().id;
+            let second = form.add_condition(root).unwrap();
+            form.set_field(second, "a");
+            form.ask_for(second);
+            form.set_asked_kind("a", Kind::Integer);
+            for name in ["", "a", "ab"] {
+                form.name_value(first, name);
+            }
+            second
+        });
+        let form = rig.collection(tab).builder.form();
+        let ab = form.declared("ab").unwrap();
+        assert_eq!(
+            (ab.kind, ab.when_empty),
+            (Kind::String, WhenEmpty::DropCondition)
+        );
+        assert_eq!(form.declared("a").unwrap().kind, Kind::Integer);
+        // One of two that ask together takes a list: the other goes on as it was.
+        rig.change(tab, |form| {
+            let first = form.conditions()[0].id;
+            form.name_value(first, "a");
+            form.set_operator(second, IN);
+        });
+        let form = rig.collection(tab).builder.form();
+        assert_eq!(form.declared("a").unwrap().kind, Kind::Integer);
+        assert_eq!(form.declared("a2").unwrap().kind, Kind::Array);
     }
 
     #[test]

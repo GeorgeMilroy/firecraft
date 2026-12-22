@@ -57,7 +57,9 @@ use super::usage_history::copy_facts;
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Book;
 use crate::connections::view::{Shown, UNKNOWN, parse_id};
+use crate::dispatch::outdated;
 use crate::firestore::queries::{CURSOR_INVALID, MAX_TARGETS};
+use crate::given::StatedChange;
 use crate::local::Slot;
 use crate::local::queries::Saved;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -139,6 +141,20 @@ pub(crate) async fn deletion_facts(
         None => false,
     };
     Ok(copy_facts(copy))
+}
+
+/// Refuses, as `outdated`, a confirmation of another `question` than the one there is now, when
+/// the caller says what the user was shown.
+pub(crate) fn still_as_shown(context: &Context, question: Confirmation) -> Result<(), Error> {
+    let Some(shown) = context.given().shown() else {
+        return Ok(());
+    };
+    let refusal = outdated(vec![question]);
+    if shown == [StatedChange::cleared(&refusal)] {
+        Ok(())
+    } else {
+        Err(refusal)
+    }
 }
 
 pub(crate) fn list_invalid(rule: StaticText) -> Error {
@@ -1690,6 +1706,24 @@ impl fmt::Debug for DeleteFolderParams {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeleteFolder;
 
+/// What deleting `folder` removes, with `count` saved queries in it.
+async fn folder_question(
+    folder: String,
+    count: usize,
+    context: &Context,
+    slot: &mut Slot,
+) -> Result<Confirmation, Error> {
+    let mut facts = vec![(text!("queries"), count.into())];
+    facts.extend(deletion_facts(context, slot).await?);
+    Ok(Confirmation {
+        text: ConfirmText::Typed {
+            kind: text!("folder_name"),
+            text: folder,
+        },
+        facts,
+    })
+}
+
 impl Command for DeleteFolder {
     type Params = DeleteFolderParams;
     type Output = DeleteOutput;
@@ -1712,16 +1746,10 @@ impl Command for DeleteFolder {
         Box::pin(async move {
             let folder = some_folder(&params.folder)?;
             let mut slot = context.hold(StoreNeed::Open).await?;
-            let found = in_folder(saved(context, &mut slot).await?, &folder)?;
-            let mut facts = vec![(text!("queries"), found.len().into())];
-            facts.extend(deletion_facts(context, &mut slot).await?);
-            Ok(Some(Confirmation {
-                text: ConfirmText::Typed {
-                    kind: text!("folder_name"),
-                    text: folder,
-                },
-                facts,
-            }))
+            let found = in_folder(saved(context, &mut slot).await?, &folder)?.len();
+            folder_question(folder, found, context, &mut slot)
+                .await
+                .map(Some)
         })
     }
 
@@ -1737,6 +1765,11 @@ impl Command for DeleteFolder {
                 .into_iter()
                 .map(|query| query.id)
                 .collect();
+            // A query that came into the folder since the user was asked is not deleted unseen.
+            if context.given().shown().is_some() {
+                let question = folder_question(folder, gone.len(), &context, &mut slot).await?;
+                still_as_shown(&context, question)?;
+            }
             delete(&context, &mut slot, &gone).await?;
             Ok(DeleteOutput {
                 removed: gone.len(),

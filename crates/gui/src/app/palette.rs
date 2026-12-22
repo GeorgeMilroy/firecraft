@@ -378,7 +378,7 @@ impl AppView {
                 continue;
             };
             let ago = run.time.map(|at| dates::ago(at, front.now()));
-            let parts = [Some(place), ago];
+            let parts = [Some(place), Some(inert(&run.database).0), ago];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             let entry = run.entry;
             add(

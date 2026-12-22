@@ -1148,6 +1148,15 @@ mod written {
         });
         assert_eq!(rig.shown(tab).len(), 20);
         assert!(rig.collection(tab).filter_misses().is_empty());
+        // The map as a whole cannot be compared when only a part of it was read.
+        rig.filter(tab, |filter| {
+            filter.clear();
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                condition(form, root, "to", EQUAL, text("Oslo"));
+            });
+        });
+        assert_eq!(rig.collection(tab).filter_misses(), ["to"]);
         rig.filter(tab, |filter| {
             filter.clear();
             filter.conditions_mut().change(|form| {

@@ -8,6 +8,7 @@ use firecraft_model::firestore::query::{
 };
 use firecraft_model::firestore::{DatabaseName, Edition, Kind, check_id};
 
+use super::collection::Answered;
 use super::query::check::{is_unfilled, rule_words};
 use super::spot::Spot;
 use crate::app::workspace::model::TabId;
@@ -77,6 +78,8 @@ pub enum Then {
     Calculate(TabId),
     /// Opens the query, which names no place yet, and sends nothing.
     Open,
+    /// Opens it and runs it there.
+    OpenAndRun,
 }
 
 /// The open question. See the module documentation.
@@ -166,9 +169,10 @@ impl Asking {
         at: Spot,
         this: DatabaseName,
         edition: Edition,
-        given: &Answers,
+        given: &Answered,
         number: u64,
     ) -> Self {
+        let Answered { to, answers: given } = given;
         let mut answers: Vec<Answer> = Vec::new();
         for name in query.target.wildcards() {
             if answers.iter().any(|it| it.name == name) {
@@ -187,19 +191,26 @@ impl Asking {
             for parameter in &query.parameters {
                 let known = given.values.get(&parameter.name);
                 let known = known.filter(|value| value.kind() == parameter.kind);
-                let draft = known.map(|value| Draft::of(value, &this));
-                answers.push(Answer {
+                let may_be_empty = parameter.when_empty == WhenEmpty::DropCondition;
+                let mut answer = Answer {
                     name: parameter.name.clone(),
                     asks: Asks::Value {
                         kind: parameter.kind,
-                        may_be_empty: parameter.when_empty == WhenEmpty::DropCondition,
+                        may_be_empty,
                     },
-                    draft: draft
+                    draft: known
+                        .map(|value| Draft::of(value, &this))
                         .or_else(|| blank(parameter.kind, &this))
                         .unwrap_or(Draft::String(String::new())),
                     leave_out: false,
                     problem: None,
-                });
+                };
+                // It was left out the last time, or it is of a type that cannot look empty, such
+                // as a boolean, and nobody chose the value that stands there.
+                answer.leave_out = may_be_empty
+                    && known.is_none()
+                    && (to.contains(parameter) || !answer.is_empty());
+                answers.push(answer);
             }
         }
         Self {
@@ -222,6 +233,12 @@ impl Asking {
     #[must_use]
     pub const fn this(&self) -> &DatabaseName {
         &self.this
+    }
+
+    /// The database that is read: the one the query names, or else that of the tab.
+    #[must_use]
+    pub fn database(&self) -> &str {
+        self.this.database()
     }
 
     #[must_use]

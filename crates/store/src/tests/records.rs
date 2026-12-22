@@ -400,3 +400,119 @@ fn an_adapter_that_returns_a_seal_of_the_wrong_length_is_refused() {
     );
     assert_eq!(rig.entries(), before);
 }
+
+/// A record is replaced on the strength of a reading only while that reading still holds: the
+/// refresh token of a renewal never overwrites what was stored meanwhile (CON-135).
+#[test]
+fn a_record_is_replaced_only_while_it_is_the_one_read() {
+    covers!("CON-135", "ARC-024");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let read = |store: &crate::store::Store, n| run(store.get_witnessed::<Notes>(&note_key(n)));
+    // Nothing of the family, then nothing at the key, gives no witness.
+    assert!(read(&store, 1).unwrap().is_none());
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    assert!(read(&store, 2).unwrap().is_none());
+
+    let (found, witness) = read(&store, 1).unwrap().unwrap();
+    assert_eq!(found, note(1));
+    assert_eq!(
+        format!("{witness:?}"),
+        r#"Witness { family: "test_notes", .. }"#
+    );
+    run(store.put_if_unchanged::<Notes>(note_key(1), &witness, note(2))).unwrap();
+    // The same witness again, a witness for another key and one for another family.
+    let before = rig.entries();
+    for result in [
+        run(store.put_if_unchanged::<Notes>(note_key(1), &witness, note(3))),
+        run(store.put_if_unchanged::<Notes>(note_key(2), &witness, note(3))),
+        run(store.put_if_unchanged::<Tags>(note_key(1), &witness, String::from("tag"))),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.code(), crate::errors::RECORD_CHANGED);
+        assert_eq!(error.category(), firecraft_model::Category::Conflict);
+    }
+    assert_eq!(
+        present(run(store.get::<Notes>(&note_key(1))).unwrap()),
+        Some(note(2))
+    );
+    assert_eq!(rig.entries().len(), before.len());
+
+    // A record that cannot be read is no reading to go by (LOC-015).
+    let key = rig
+        .keys_text()
+        .into_iter()
+        .find(|key| key.starts_with("test_notes/"))
+        .unwrap();
+    rig.kv.tamper(RECORDS, key.into_bytes(), vec![1; 64]);
+    assert!(read(&store, 1).unwrap().is_none());
+}
+
+/// A store fenced by its epoch has its one precondition taken already, so the conditional write
+/// is refused rather than made without its condition.
+#[test]
+fn a_conditional_write_is_refused_where_the_epoch_is_the_condition() {
+    covers!("ARC-024", "ARC-045");
+    let rig = Rig::new();
+    let mut store = rig
+        .open_with(&super::FAMILIES, crate::store::Fencing::Epoch)
+        .unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let (_, witness) = run(store.get_witnessed::<Notes>(&note_key(1)))
+        .unwrap()
+        .unwrap();
+    let before = rig.entries();
+    let error = run(store.put_if_unchanged::<Notes>(note_key(1), &witness, note(2))).unwrap_err();
+    assert_eq!(error.code(), crate::errors::CONDITION_UNFENCED);
+    assert_eq!(rig.entries(), before);
+}
+
+/// Only a record of the family named is deleted as unreadable, and one that is gone already is
+/// no failure.
+#[test]
+fn an_unreadable_record_is_deleted_through_its_own_family_only() {
+    covers!("LOC-015");
+    let rig = Rig::new();
+    let (key, _) = two_notes(&rig);
+    rig.kv.tamper(RECORDS, key.clone(), vec![1; 64]);
+    let mut store = rig.open().unwrap();
+    run(store.put::<Tags>(note_key(1), String::from("tag"))).unwrap();
+    let [unreadable] = run(store.list::<Notes>())
+        .unwrap()
+        .unreadable
+        .try_into()
+        .unwrap();
+    assert_eq!(unreadable.key().as_bytes(), key);
+    let before = rig.entries();
+    assert_eq!(
+        run(store.delete_unreadable::<Tags>(&unreadable))
+            .unwrap_err()
+            .code(),
+        crate::errors::WRONG_RECORD_KEY
+    );
+    assert_eq!(rig.entries(), before);
+    run(store.delete_unreadable::<Notes>(&unreadable)).unwrap();
+    assert_eq!(rig.entries().len(), before.len() - 1);
+    run(store.delete_unreadable::<Notes>(&unreadable)).unwrap();
+}
+
+/// The debug form of an open store, which a failed assertion prints, holds counts and the
+/// families' own names.
+#[test]
+fn the_debug_form_of_a_store_shows_its_counts_and_none_of_its_keys() {
+    covers!("SEC-040");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let shown = format!("{store:?} {:?}", RecordKey::Sequence(7));
+    assert!(
+        shown.starts_with("Store { format: 2, meta: 1, meta_reserved: "),
+        "{shown}"
+    );
+    assert!(shown.contains("\"test_notes\""));
+    assert!(shown.ends_with("Sequence(7)"));
+    assert!(
+        !shown.contains("note-") && !shown.contains("Note "),
+        "{shown}"
+    );
+}

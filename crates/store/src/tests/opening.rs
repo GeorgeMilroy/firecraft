@@ -966,3 +966,39 @@ fn a_takeover_that_starts_again_first_waits_a_time_drawn_for_this_tab() {
     assert!(drawn.iter().any(|waits| waits[0] < first));
     assert!(drawn.iter().any(|waits| waits[0] >= first));
 }
+
+/// A store that lost the record of its seal count, or holds one that is no number, is refused as
+/// damaged: going on could seal two records under one nonce (LOC-012).
+#[test]
+fn a_store_without_a_readable_seal_count_is_refused_untouched() {
+    covers!("LOC-012", "LOC-064");
+    let missing = filled();
+    missing
+        .kv
+        .tamper_remove(RECORDS, OwnRecord::Count.key(1).as_bytes());
+    let no_number = filled();
+    no_number.plant_own(1, &OwnRecord::Count, b"many");
+    for rig in [missing, no_number] {
+        let before = rig.entries();
+        assert_eq!(rig.open().unwrap_err().code(), META_DAMAGED);
+        assert_eq!(rig.entries(), before);
+    }
+}
+
+/// The refusal of a family whose `current` record is gone names that reason.
+#[test]
+fn a_family_without_its_current_record_says_so_when_it_is_used() {
+    covers!("LOC-066");
+    let rig = filled();
+    rig.kv.tamper_remove(
+        RECORDS,
+        OwnRecord::Current("test_notes".into()).key(1).as_bytes(),
+    );
+    let mut store = rig.open().unwrap();
+    let error = run(store.put::<Notes>(note_key(3), note(3))).unwrap_err();
+    assert_eq!(error.code(), FAMILY_REFUSED);
+    assert_eq!(
+        error.fact("reason").and_then(|fact| fact.as_text()),
+        Some("missing_pointer")
+    );
+}

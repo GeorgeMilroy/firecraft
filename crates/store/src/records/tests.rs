@@ -7,8 +7,9 @@ use firecraft_testkit::covers;
 
 use super::{
     ConnectionRecord, Connections, CredentialRecord, Credentials, EmulatorHost, EmulatorService,
-    Environment, GoogleSignInRecord, Method, OAuthClientRecord, ProxyCredentialRecord, RecordId,
-    Secret, ServiceAccountKeyRecord, UserProject,
+    Environment, GcloudLocationRecord, GoogleSignInRecord, Method, OAuthClientRecord,
+    ProjectNumber, ProxyCredentialRecord, RecordId, Resource, ResourceKind, ResourceMark,
+    ResourceSetEntry, ResourceSetKind, Secret, ServiceAccountKeyRecord, UserProject,
 };
 use crate::family::Family;
 
@@ -82,6 +83,16 @@ pub fn oauth_client() -> CredentialRecord {
         name: String::from("My client"),
         client_id: String::from("123-abc.apps.googleusercontent.com"),
         client_secret: Secret::new(SecretBytes::new(CLIENT_SECRET.to_vec())),
+    })
+}
+
+fn manual_proxy() -> CredentialRecord {
+    CredentialRecord::ManualProxy(ProxyCredentialRecord {
+        id: id(5),
+        host: String::from("proxy.example.com"),
+        port: 3128,
+        user_name: String::from("someone"),
+        password: Secret::new(SecretBytes::new(b"password-made-in-the-test".to_vec())),
     })
 }
 
@@ -248,6 +259,74 @@ fn no_debug_form_shows_a_secret_or_an_identifier() {
     }
 }
 
+/// What a connection reaches, the place of `gcloud` and a proxy's credential identify the user
+/// as much as an account does.
+#[test]
+fn no_debug_form_of_a_part_of_a_record_shows_a_host_a_path_or_a_resource() {
+    covers!("SEC-040", "SEC-041");
+    let host = EmulatorHost {
+        service: EmulatorService::Firestore,
+        host: String::from("held.internal"),
+        port: 8080,
+        https: true,
+    };
+    let resource = Resource {
+        kind: ResourceKind::Bucket,
+        name: String::from("held-bucket"),
+    };
+    let entry = ResourceSetEntry {
+        kind: ResourceSetKind::Bucket,
+        name: String::from("held-bucket"),
+        mark: ResourceMark::Confirmed,
+    };
+    let location = GcloudLocationRecord {
+        id: id(4),
+        location: String::from("/home/held/gcloud"),
+        real_path: String::from("/home/held/sdk/gcloud"),
+        owner: Some(1000),
+        mode: 0o755,
+        size: 1,
+        modified: None,
+    };
+    let shown = format!(
+        "{host:?}\n{resource:?}\n{entry:?}\n{:?}\n{:?} {:?}\n{location:?}\n{:?}\n{:?}",
+        ProjectNumber::parse("70010000").unwrap(),
+        UserProject::Project(String::from("held-project")),
+        UserProject::NoHeader,
+        CredentialRecord::GcloudLocation(location.clone()),
+        manual_proxy(),
+    );
+    let id = format!("{:?}", id(4));
+    assert_eq!(
+        shown,
+        format!(
+            "EmulatorHost {{ service: Firestore, host: \"<host>\", port: 8080, https: true }}\n\
+             Resource {{ kind: Bucket, name: \"<identifier>\" }}\n\
+             ResourceSetEntry {{ kind: Bucket, name: \"<identifier>\", mark: Confirmed }}\n\
+             ProjectNumber(<identifier>)\n\
+             Project(<identifier>) NoHeader\n\
+             GcloudLocationRecord {{ id: {id}, .. }}\n\
+             GcloudLocation(<redacted>)\n\
+             ManualProxy(<redacted>)"
+        )
+    );
+}
+
+/// A proxy's credential is copied whole, its password in a buffer of its own, and is found by
+/// its own ID; it belongs to no connection.
+#[test]
+fn a_manual_proxy_s_credential_is_copied_whole_and_belongs_to_no_connection() {
+    covers!("LOC-070", "LOC-068");
+    let proxy = manual_proxy();
+    assert_eq!(proxy.id(), Some(&id(5)));
+    assert!(!proxy.goes_with_its_last_connection());
+    let copy = proxy.duplicate();
+    assert_eq!(
+        Credentials::encode(&copy).unwrap(),
+        Credentials::encode(&proxy).unwrap()
+    );
+}
+
 #[test]
 fn only_a_service_account_key_goes_with_its_last_connection() {
     covers!("CON-054", "CON-132", "SEC-007");
@@ -348,13 +427,7 @@ fn a_secret_serializes_only_into_the_plaintext_the_store_seals() {
 #[test]
 fn a_manual_proxy_record_is_valid_at_version_2_only() {
     covers!("LOC-070", "LOC-068", "LOC-015");
-    let proxy = CredentialRecord::ManualProxy(ProxyCredentialRecord {
-        id: id(5),
-        host: String::from("proxy.example.com"),
-        port: 3128,
-        user_name: String::from("someone"),
-        password: Secret::new(SecretBytes::new(b"password-made-in-the-test".to_vec())),
-    });
+    let proxy = manual_proxy();
     let plaintext = Credentials::encode(&proxy).unwrap();
     assert!(matches!(
         Credentials::decode(2, &plaintext),

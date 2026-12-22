@@ -296,6 +296,36 @@ mod tests {
         named: BTreeMap<String, u8>,
     }
 
+    #[derive(JsonSchema)]
+    #[allow(dead_code, reason = "read through its schema only")]
+    struct Widths {
+        i8: i8,
+        i16: i16,
+        i32: i32,
+        i64: i64,
+        u16: u16,
+        u32: u32,
+        u64: u64,
+    }
+
+    /// Every integer is described with the range its type holds, the only one the reader takes.
+    #[test]
+    fn integers_are_described_with_the_range_of_their_type() {
+        covers!("ARC-035");
+        let schema = schema::<Widths>();
+        let range = |field: &str| {
+            let described = &schema["properties"][field];
+            (described["minimum"].clone(), described["maximum"].clone())
+        };
+        assert_eq!(range("i8"), (json!(-128), json!(127)));
+        assert_eq!(range("i16"), (json!(-32_768), json!(32_767)));
+        assert_eq!(range("i32"), (json!(i32::MIN), json!(i32::MAX)));
+        assert_eq!(range("i64"), (json!(i64::MIN), json!(i64::MAX)));
+        assert_eq!(range("u16"), (json!(0), json!(65_535)));
+        assert_eq!(range("u32"), (json!(0), json!(u32::MAX)));
+        assert_eq!(range("u64"), (json!(0), json!(u64::MAX)));
+    }
+
     /// The patterns of integer keys admit what the parameter reader admits: no leading zero,
     /// no `-0`, and ASCII digits only.
     #[test]

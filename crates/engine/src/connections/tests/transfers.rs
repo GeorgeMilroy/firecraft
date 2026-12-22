@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use firecraft_model::{Category, Error, SecretBytes, UtcTime};
+use firecraft_model::{Category, Error, SecretBytes, UtcTime, text};
 use firecraft_ports::fakes::{
     FakeClock, FakeKvStore, FakeLogSink, FakeRandom, FakeSpawner, block_on,
 };
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::{ACCOUNT, Google, PASTED, WITH_VAULT, id_of, key_file, rig_with};
 use crate::commands::settings::{IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, IMPORT_UNCONFIRMED};
+use crate::connections::transfer::{self, FileConnection, FileQuotaProject, FileTag};
 use crate::store_tests::{Source, about, new_source};
 use crate::{Caller, CredentialHome, Engine, Options, Ports, StorePorts, StoreSource, commands};
 
@@ -1142,5 +1143,111 @@ fn a_file_of_version_1_reads_with_the_defaults_and_holds_no_member_of_version_2(
         .unwrap();
     for member in crate::connections::transfer::VERSION_2_MEMBERS {
         assert!(saved.get(member).is_none(), "{member} takes its default");
+    }
+}
+
+/// A connection with every member that holds something, as a file of this version gives it.
+fn every_member(method: &str, extra: &Value) -> FileConnection {
+    let mut form = json!({
+        "id": EMULATOR_ID, "name": "Hidden name", "projectId": "demo-hidden", "method": method,
+        "readOnly": true, "quotaProject": { "kind": "connectionProject" },
+        "defaultDatabase": "(default)", "requestConcurrency": 6,
+        "addedResources": [
+            { "kind": "firestoreDatabase", "name": "hidden-a" },
+            { "kind": "databaseInstance", "name": "hidden-b" },
+            { "kind": "bucket", "name": "hidden-c" },
+        ],
+        "resourceSet": [{ "kind": "bucket", "name": "hidden-d", "mark": "confirmed" }],
+    });
+    super::merge(&mut form, extra);
+    serde_json::from_value(form).unwrap()
+}
+
+/// What an emulator connection reaches and whose quota a real one uses are the same after a file
+/// is read and written again, for every service and every choice of quota project (CON-031,
+/// CON-023).
+#[test]
+fn every_service_and_quota_project_is_the_same_after_a_file() {
+    covers!("CON-031", "CON-023");
+    let emulators = json!([
+        { "service": "firestore", "address": "http://127.0.0.1:8080" },
+        { "service": "authentication", "address": "http://127.0.0.1:9099" },
+        { "service": "realtimeDatabase", "address": "https://[::1]:9000" },
+        { "service": "cloudStorage", "address": "http://localhost:9199" },
+    ]);
+    let own = json!({ "kind": "connectionProject" });
+    let other = json!({ "kind": "project", "projectId": "demo-billed" });
+    let none = json!({ "kind": "none" });
+    for (method, extra) in [
+        ("emulator", json!({ "emulators": emulators })),
+        ("googleSignIn", json!({ "quotaProject": own })),
+        ("googleSignIn", json!({ "quotaProject": other })),
+        ("googleSignIn", json!({ "quotaProject": none })),
+    ] {
+        let given = every_member(method, &extra);
+        let written = FileConnection::of(&given.record(1).unwrap());
+        assert_eq!(written.emulators, given.emulators);
+        assert_eq!(written.quota_project, given.quota_project);
+        assert_eq!(written.added_resources, given.added_resources);
+    }
+    let refused = every_member("gcloud", &json!({ "quotaProject": none }))
+        .record(3)
+        .unwrap_err();
+    assert_eq!(refused.fact("item"), Some(3_u64.into()));
+    assert_eq!(refused.fact("member"), Some(text!("quotaProject").into()));
+}
+
+/// A difference between a saved connection and the file's is read back as the types of the file,
+/// and as nothing where the member is of another type (SEC-065).
+#[test]
+fn a_difference_is_read_as_the_file_s_own_types() {
+    covers!("SEC-065");
+    let record = |quota: Value| {
+        every_member("googleSignIn", &json!({ "quotaProject": quota }))
+            .record(1)
+            .unwrap()
+    };
+    let saved = record(json!({ "kind": "connectionProject" }));
+    let file = record(json!({ "kind": "project", "projectId": "demo-billed" }));
+    let found = transfer::differences(&saved, &file);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].saved_as::<FileQuotaProject>(),
+        Some(FileQuotaProject::ConnectionProject)
+    );
+    assert_eq!(
+        found[0].file_as::<FileQuotaProject>(),
+        Some(FileQuotaProject::Project {
+            project_id: "demo-billed".to_owned()
+        })
+    );
+    assert_eq!(found[0].file_as::<FileTag>(), None);
+}
+
+/// The `Debug` form of a file's connection says of which kind each part is and hides every name,
+/// project, address and resource (SEC-041).
+#[test]
+fn the_debug_form_of_a_file_s_connection_hides_its_identifiers() {
+    covers!("SEC-041");
+    let shown = format!(
+        "{:?}",
+        every_member(
+            "emulator",
+            &json!({
+                "emulators": [{ "service": "firestore", "address": "http://hidden-host:8080" }],
+                "quotaProject": { "kind": "project", "projectId": "demo-hidden" },
+                "group": "Hidden group", "notes": "hidden notes",
+                "principal": "hidden@example.com",
+            }),
+        )
+    );
+    assert!(!shown.to_lowercase().contains("hidden"), "{shown}");
+    for part in [
+        "FileEmulator { service: Firestore, address: \"<address>\" }",
+        "quota_project: Project(<identifier>)",
+        "FileResource { kind: Bucket, name: \"<identifier>\" }",
+        "FileResourceSetEntry { kind: Bucket, name: \"<identifier>\", mark: Confirmed }",
+    ] {
+        assert!(shown.contains(part), "{part} in {shown}");
     }
 }

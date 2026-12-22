@@ -1064,6 +1064,44 @@ mod tests {
         assert_eq!(parse_json("{} x").unwrap_err().code(), PARAMS_MALFORMED);
     }
 
+    /// A variant that holds members or items is refused where its name stands alone or what it
+    /// holds has another shape, by the name of the variant.
+    #[test]
+    fn a_variant_with_content_is_refused_without_it() {
+        covers!("ARC-035", "SEC-040");
+        #[derive(Debug, Deserialize, PartialEq)]
+        enum Range {
+            Pair(u8, u8),
+            Bounds { low: u8, high: u8 },
+        }
+        assert_eq!(
+            from_value::<Range>(&json!({"Pair": [1, 2]})).unwrap(),
+            Range::Pair(1, 2)
+        );
+        assert_eq!(
+            from_value::<Range>(&json!({"Bounds": {"low": 1, "high": 2}})).unwrap(),
+            Range::Bounds { low: 1, high: 2 }
+        );
+        for value in [
+            json!("Pair"),
+            json!("Bounds"),
+            json!({"Pair": "secret"}),
+            json!({"Bounds": "secret"}),
+        ] {
+            let error = from_value::<Range>(&value).unwrap_err();
+            assert_eq!(
+                error.fact("problem").and_then(|v| v.as_text()),
+                Some("invalid_type"),
+                "{value}"
+            );
+            assert!(!error.to_string().contains("secret"));
+        }
+        assert_eq!(
+            from_value::<Name>(&json!("x")).unwrap(),
+            Name("x".to_owned())
+        );
+    }
+
     #[derive(Debug, Deserialize, PartialEq)]
     enum Shape {
         Unit,

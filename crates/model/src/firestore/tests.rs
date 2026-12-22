@@ -200,6 +200,15 @@ fn debug_forms_show_kinds_and_sizes_never_data() {
             update_time: None,
         },
     );
+    let shown = format!(
+        "{shown} {:?} {:?} {:?}",
+        reference.database,
+        path("held/secret").parent(),
+        GeoPoint {
+            latitude: 7.003,
+            longitude: 7.004,
+        },
+    );
     for hidden in [
         "held",
         "secret",
@@ -522,6 +531,67 @@ fn paths_parse_format_and_measure_their_names() {
         database.resource_name(&document.to_any()),
         "projects/demo-project/databases/(default)/documents/users/abc/orders/8HqT"
     );
+}
+
+/// A refusal names the rule broken by a name of its own, never by the text refused.
+#[test]
+fn every_rule_of_ids_and_field_paths_is_named_in_its_refusal() {
+    covers!("FS-093", "ARC-054");
+    let long = "a".repeat(1_501);
+    for (id, name) in [
+        ("", "id_empty"),
+        (long.as_str(), "id_too_long"),
+        ("a/b", "id_slash"),
+        (".", "id_dot"),
+        ("..", "id_dot_dot"),
+        ("__a__", "id_reserved"),
+    ] {
+        assert_eq!(check_id(id).unwrap_err().name().as_str(), name);
+    }
+    for (id, name) in [
+        ("abc", "database_id_length"),
+        ("orders_1", "database_id_character"),
+        ("1orders", "database_id_start"),
+        ("orders-", "database_id_end"),
+        ("a0000000-0000-4000-8000-000000000000", "database_id_uuid"),
+    ] {
+        assert_eq!(check_database_id(id).unwrap_err().name().as_str(), name);
+    }
+    for (name, rule) in [
+        ("", "field_name_empty"),
+        (long.as_str(), "field_name_too_long"),
+        ("__a__", "field_name_reserved"),
+    ] {
+        assert_eq!(check_field_name(name).unwrap_err().name().as_str(), rule);
+    }
+    for (text, name) in [
+        ("a..b", "field_path_empty_segment"),
+        ("a-b", "field_path_unquoted_character"),
+        ("`a", "field_path_unclosed"),
+        ("`a\\b`", "field_path_escape"),
+        ("`a`b", "field_path_after_quote"),
+        ("a.b`c`", "field_path_unquoted_character"),
+        (long.as_str(), "field_path_too_long"),
+    ] {
+        let refused = FieldPath::parse(text).unwrap_err();
+        assert_eq!(refused.rule.name().as_str(), name, "{text}");
+    }
+    for (path, name) in [("users", "path_not_document"), ("users/..", "id_dot_dot")] {
+        let refused = DocumentPath::parse(path).unwrap_err();
+        assert_eq!(refused.rule.name().as_str(), name, "{path}");
+    }
+    let refused = CollectionPath::parse("users/a").unwrap_err();
+    assert_eq!(refused.rule.name().as_str(), "path_not_collection");
+}
+
+#[test]
+fn a_child_of_a_field_path_is_one_name_deeper_and_never_empty() {
+    covers!("FS-084");
+    let parent = FieldPath::parse("a.b").unwrap();
+    let child = parent.child("c.d").unwrap();
+    assert_eq!(child.segments(), ["a", "b", "c.d"]);
+    assert_eq!(child.format(), "a.b.`c.d`");
+    assert_eq!(parent.child(""), None);
 }
 
 /// The 6 KiB of a resource name (FS-093, the largest reading until KC-615) and the 100 nested
@@ -953,6 +1023,65 @@ fn names_paths_ranges_and_references_are_checked_before_a_write() {
         Value::Map(map(vec![(&"b".repeat(1_498), Value::Null)])),
     )]);
     assert_eq!(validate(Edition::Standard, &at_limit), []);
+}
+
+/// The violations of a document as a whole, each with the numbers a person needs to repair it.
+#[test]
+fn a_document_too_large_too_deep_or_too_long_a_name_says_by_how_much() {
+    covers!("FS-093", "FS-083", "ARC-054");
+    let numbers = |violation: &Violation, name: &str| match violation.to_error().fact(name) {
+        Some(FactValue::Unsigned(number)) => number,
+        other => panic!("{name}: {other:?}"),
+    };
+    let rule = |violation: &Violation| {
+        let error = violation.to_error();
+        assert_eq!(error.code().as_str(), "firestore.write_invalid");
+        let text = |name| {
+            error
+                .fact(name)
+                .and_then(|fact| fact.as_text().map(str::to_owned))
+                .unwrap()
+        };
+        (text("rule"), text("place"))
+    };
+    let limit = Edition::Standard.max_document_bytes();
+    let fields = document_of_size(limit + 1);
+    let found = validate_write(Edition::Standard, &database(), &path("c/d"), &fields);
+    let [large] = found.into_listed().try_into().unwrap();
+    assert_eq!(large.place.to_string(), "document");
+    assert_eq!(
+        rule(&large),
+        ("document_too_large".to_owned(), "document".to_owned())
+    );
+    assert_eq!(
+        (numbers(&large, "size"), numbers(&large, "limit")),
+        (limit + 1, limit)
+    );
+
+    let deep = nested(21, false, Value::Null);
+    let found = validate_write(Edition::Standard, &database(), &path("c/d"), &deep);
+    let [deep] = found.into_listed().try_into().unwrap();
+    assert_eq!(deep.place.to_string(), "field");
+    assert_eq!(
+        rule(&deep),
+        ("nesting_too_deep".to_owned(), "field".to_owned())
+    );
+    assert_eq!((numbers(&deep, "level"), numbers(&deep, "limit")), (21, 20));
+
+    // Every ID within its limit, and the whole name beyond 6 KiB.
+    let id = "a".repeat(1_500);
+    let long = path(&[id.as_str(); 6].join("/"));
+    let found = validate_write(Edition::Standard, &database(), &long, &Map::new());
+    let [long] = found.into_listed().try_into().unwrap();
+    assert_eq!(
+        rule(&long),
+        ("document_name_too_long".to_owned(), "document".to_owned())
+    );
+    assert_eq!(numbers(&long, "segment"), 0);
+    let nested = path(&["c/d"; 101].join("/"));
+    let found = validate_write(Edition::Standard, &database(), &nested, &Map::new());
+    let [nested] = found.into_listed().try_into().unwrap();
+    assert_eq!(rule(&nested).0, "collections_too_deep");
 }
 
 #[test]

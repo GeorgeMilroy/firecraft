@@ -116,6 +116,15 @@ fn the_debug_form_shows_nothing_a_document_holds() {
             "Some(Number)"
         ]
     );
+    // A number on its own, and the two kinds that hold one of a few values.
+    let number = value.get("n").and_then(Value::as_array).unwrap()[0].clone();
+    let Value::Number(number) = number else {
+        panic!("a number")
+    };
+    assert_eq!(
+        format!("{number:?} {:?} {:?}", Value::Null, Value::Bool(true)),
+        "Number Null Bool"
+    );
     let all = format!("{value:#?} {inner:?}");
     for hidden in ["demo-shown-nowhere", "person@example.com", "owner", "7001"] {
         assert!(!all.contains(hidden), "{hidden}");

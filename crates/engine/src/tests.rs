@@ -19,7 +19,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::command::ConfirmText;
 use crate::commands::{self, AppInfo, AppInfoParams};
+use crate::safety::NamedResource;
 use crate::{
     About, BuildInfo, CANCELLED, Caller, Command, CommandMeta, Context, Engine, Event, Invocation,
     NOT_FOUND, PANICKED, PARTIAL_RESULTS_CAPACITY, Ports, Progress, Registry,
@@ -426,6 +428,142 @@ fn the_registry_refuses_a_duplicate_or_malformed_id() {
     let malformed = registry.register(Malformed).unwrap_err();
     assert_eq!(malformed.code().as_str(), "registry.malformed_id");
     assert_eq!(registry.len(), 1);
+}
+
+/// A short form is taken only for a command that is registered in full, and is not listed: JSON
+/// parameters never reach it (ARC-031, ARC-035).
+#[test]
+fn a_short_form_needs_its_full_form_and_is_not_listed() {
+    covers!("ARC-031", "ARC-035");
+    let mut registry = Registry::new();
+    assert!(registry.is_empty());
+    let alone = registry.register_short_form(Fail).unwrap_err();
+    assert_eq!(alone.code().as_str(), "registry.no_full_form");
+    assert_eq!(alone.category(), Category::Internal);
+    registry.register(Fail).unwrap();
+    registry.register_short_form(Fail).unwrap();
+    assert_eq!(format!("{registry:?}"), r#"["test.things.fail"]"#);
+}
+
+/// A map whose keys JSON cannot name.
+type Unwritable = std::collections::BTreeMap<Vec<u8>, u8>;
+
+fn unwritable() -> Unwritable {
+    Unwritable::from([(vec![1], 1)])
+}
+
+/// Delivers, or gives as its result, what JSON cannot hold.
+struct Unwritten;
+
+impl Command for Unwritten {
+    type Params = bool;
+    type Output = Unwritable;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("test.things.unwritten"),
+        title: key!("Unwritten"),
+        summary: key!("Gives what JSON cannot hold."),
+        ..Slow::META
+    };
+
+    fn run<'a>(
+        &'a self,
+        as_partial: bool,
+        context: Context,
+    ) -> BoxFuture<'a, Result<Unwritable, Error>> {
+        Box::pin(async move {
+            if as_partial {
+                context.partial_result(&unwritable()).await?;
+            }
+            Ok(unwritable())
+        })
+    }
+}
+
+/// A result or a partial result that JSON cannot hold ends the invocation with an error that says
+/// which of the two it was, and the end is given once (ARC-036).
+#[test]
+fn what_json_cannot_hold_fails_the_invocation_and_the_end_is_given_once() {
+    covers!("ARC-036");
+    let h = harness();
+    let mut registry = Registry::new();
+    registry.register(Unwritten).unwrap();
+    let engine = Engine::new(registry, h.engine_ports(), None);
+    for (as_partial, code) in [
+        (true, "command.partial.not_serializable"),
+        (false, "command.result.not_serializable"),
+    ] {
+        let mut invocation = engine
+            .by(Caller::Interface)
+            .invoke("test.things.unwritten", &json!(as_partial));
+        h.spawner.run_until_stalled();
+        let failed = block_on(invocation.outcome()).unwrap().unwrap_err();
+        assert_eq!(failed.code().as_str(), code);
+        assert_eq!(failed.category(), Category::Internal);
+        let again = block_on(invocation.outcome()).unwrap().unwrap_err();
+        assert_eq!(again.code().as_str(), "command.outcome_already_taken");
+    }
+}
+
+/// The `Debug` forms of what runs commands name no connection, resource, parameter or result
+/// (SEC-041).
+#[test]
+fn the_debug_forms_of_the_engine_name_nothing_of_the_user_s() {
+    covers!("SEC-041");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
+    let shown = format!("{engine:?}");
+    assert!(
+        shown.starts_with(r#"Engine { registry: ["test.things.crash", "#),
+        "{shown}"
+    );
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
+    h.spawner.run_until_stalled();
+    let context = kept.lock().unwrap().clone().unwrap();
+    assert_eq!(format!("{context:?}"), "Context { cancelled: false, .. }");
+    assert_eq!(
+        format!("{:?}", context.partial_result("hidden")),
+        "PartialResult { .. }"
+    );
+    assert_eq!(format!("{invocation:?}"), "Invocation { ended: false, .. }");
+    assert_eq!(format!("{:?}", invocation.canceller()), "Canceller { .. }");
+    gate.open();
+    h.spawner.run_until_stalled();
+    assert_eq!(format!("{invocation:?}"), "Invocation { ended: true, .. }");
+    assert!(block_on(invocation.outcome()).unwrap().is_ok());
+
+    let hidden = || String::from("hidden");
+    for (text, expected) in [
+        (
+            ConfirmText::Fixed(text!("query_history")),
+            r#"Fixed("query_history")"#,
+        ),
+        (
+            ConfirmText::ConnectionName(hidden()),
+            "ConnectionName(<name>)",
+        ),
+        (
+            ConfirmText::Typed {
+                kind: text!("view_name"),
+                text: hidden(),
+            },
+            r#"Typed("view_name", <text>)"#,
+        ),
+        (ConfirmText::AtLeast(500), "AtLeast(500)"),
+    ] {
+        assert_eq!(format!("{text:?}"), expected);
+    }
+    let resource = NamedResource {
+        kind: firecraft_store::records::ResourceKind::Bucket,
+        name: "hidden",
+    };
+    assert_eq!(
+        format!("{resource:?}"),
+        r#"NamedResource { kind: Bucket, name: "<identifier>" }"#
+    );
 }
 
 /// The allocation rule of QA-022 for an append-only file: every registered ID is allocated, and

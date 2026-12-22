@@ -6,8 +6,8 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
-use super::{Events, FAMILIES, Rig, run};
-use crate::errors::{META_DAMAGED, META_REPLACEMENT_BLOCKED};
+use super::{Events, FAMILIES, Rig, Tags, run};
+use crate::errors::{META_DAMAGED, META_REPLACEMENT_BLOCKED, SAME_FAMILY, WRONG_RECORD_KEY};
 use crate::layout::{OwnRecord, RECORDS};
 use crate::store::{Change, FamilyStatus, Fencing, RecordKey, Refusal, Store};
 
@@ -287,4 +287,49 @@ proptest! {
         }
         prop_assert!(!rig.keys.nonce_reused());
     }
+}
+
+/// Sizes and numbers are asked of a family read in order; another family has no numbers.
+#[test]
+fn a_family_found_by_its_key_has_no_sequence_numbers() {
+    covers!("LOC-063");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    assert_eq!(run(store.sequences::<Events>()).unwrap(), Vec::<u64>::new());
+    add(&mut store);
+    assert_eq!(run(store.sequences::<Events>()).unwrap(), [1]);
+    assert_eq!(
+        run(store.sequences::<Tags>()).unwrap_err().code(),
+        WRONG_RECORD_KEY
+    );
+}
+
+/// Clearing two families together needs two families, and either clears the first or changes it.
+#[test]
+fn a_clear_of_two_families_refuses_one_family_twice_and_changes_to_a_cleared_one() {
+    covers!("LOC-042", "ARC-024");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    add(&mut store);
+    let tag = || RecordKey::Natural(b"t".to_vec());
+    run(store.put::<Tags>(tag(), String::from("tag"))).unwrap();
+    let before = rig.entries();
+    assert_eq!(
+        run(store.clear_with::<Events, Events>(Vec::new(), true))
+            .unwrap_err()
+            .code(),
+        SAME_FAMILY
+    );
+    assert_eq!(
+        run(store.clear_with::<Tags, Events>(vec![Change::Delete(tag())], true))
+            .unwrap_err()
+            .code(),
+        WRONG_RECORD_KEY
+    );
+    assert_eq!(rig.entries(), before);
+    assert_eq!(
+        run(store.clear_with::<Tags, Events>(Vec::new(), true)).unwrap(),
+        (1, 1)
+    );
+    assert_eq!(run(store.sequences::<Events>()).unwrap(), Vec::<u64>::new());
 }

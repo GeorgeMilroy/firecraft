@@ -302,3 +302,54 @@ fn a_document_is_read_with_its_path_and_times_and_only_in_its_own_database() {
     assert_eq!(error.rule, WireRule::GeoPoint);
     assert_eq!(error.place, vec![PlaceStep::Field("p".to_owned())]);
 }
+
+/// The name of a rule is what an error's facts carry, so it says which type was damaged.
+#[test]
+fn each_damaged_type_is_refused_under_the_name_of_its_own_rule() {
+    covers!("SEC-061", "ARC-050");
+    for (text, name) in [
+        ("[]", "value_not_an_object"),
+        ("{}", "value_no_member"),
+        (
+            r#"{"nullValue":null,"booleanValue":true}"#,
+            "value_two_members",
+        ),
+        (r#"{"vectorValue":[]}"#, "value_unknown_member"),
+        (r#"{"nullValue":0}"#, "null_value_invalid"),
+        (r#"{"booleanValue":"true"}"#, "boolean_value_invalid"),
+        (r#"{"integerValue":true}"#, "integer_value_invalid"),
+        (r#"{"doubleValue":null}"#, "double_value_invalid"),
+        (r#"{"timestampValue":1}"#, "timestamp_value_invalid"),
+        (r#"{"stringValue":1}"#, "string_value_invalid"),
+        (r#"{"bytesValue":[]}"#, "bytes_value_invalid"),
+        (r#"{"referenceValue":7}"#, "reference_value_invalid"),
+        (r#"{"geoPointValue":"0,0"}"#, "geopoint_value_invalid"),
+        (r#"{"arrayValue":[]}"#, "array_value_invalid"),
+        (r#"{"mapValue":[]}"#, "map_value_invalid"),
+        (r#"{"mapValue":{"field":{}}}"#, "map_value_invalid"),
+        (&nested(MAX_VALUE_DEPTH + 1), "value_too_deep"),
+    ] {
+        assert_eq!(read(text).unwrap_err().rule.name().as_str(), name, "{text}");
+    }
+    let name = "projects/demo-project/databases/(default)/documents/c/d";
+    for (text, rule) in [
+        ("[]".to_owned(), "value_not_an_object"),
+        ("{}".to_owned(), "document_name_invalid"),
+        (r#"{"name":7}"#.to_owned(), "document_name_invalid"),
+        (
+            format!(r#"{{"name":"{name}","fields":[]}}"#),
+            "fields_invalid",
+        ),
+        (
+            format!(r#"{{"name":"{name}","createTime":"yesterday"}}"#),
+            "document_time_invalid",
+        ),
+        (
+            format!(r#"{{"name":"{name}","updateTime":7}}"#),
+            "document_time_invalid",
+        ),
+    ] {
+        let error = read_document(&parse(&text), &this()).unwrap_err();
+        assert_eq!(error.rule.name().as_str(), rule, "{text}");
+    }
+}

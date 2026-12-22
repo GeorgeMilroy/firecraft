@@ -547,6 +547,252 @@ fn a_query_error_shows_no_value_and_no_name() {
     assert!(!format!("{answers:?}").contains("Ada"));
 }
 
+/// Every part of a query holds field names, IDs or values of the user's project; a debug form of
+/// one, and of the request made of it, shows kinds, operators and counts only.
+#[test]
+fn no_debug_form_of_a_query_or_its_request_shows_a_name_or_a_value() {
+    covers!("SEC-091", "SEC-041");
+    let hidden = "heldSecret";
+    let target = |parent: Vec<ParentSegment>| Target::group(parent, hidden).unwrap();
+    let mut query = Query::new(target(vec![
+        ParentSegment::Id(hidden.to_owned()),
+        ParentSegment::Id(hidden.to_owned()),
+    ]));
+    query.filter = Some(or(vec![
+        cond(hidden, FieldOperator::Equal, text(hidden)),
+        unary(hidden, UnaryOperator::IsNan),
+    ]));
+    query.orders = vec![Order::new(field(hidden), Direction::Descending)];
+    query.start_at = Some(Cursor {
+        values: vec![Operand::Value(text(hidden))],
+        before: true,
+    });
+    query.projection = Some(vec![field("other")]);
+    let row = document("held/secret", vec![(hidden, text(hidden))]);
+    let page = Page {
+        page_size: 10,
+        loaded: 1,
+        after: Some(&row),
+    };
+    assert_eq!(
+        format!("{page:?}"),
+        "Page { page_size: 10, loaded: 1, after: true }"
+    );
+    let first = prepare_page(
+        &query,
+        &this(),
+        &Page {
+            after: None,
+            ..page
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        format!("{first:?} {:?}", first.request),
+        "PreparedPage(<1 hidden fields>) RunQueryRequest"
+    );
+    let parts = format!(
+        "{query:?} {:?} {:?} {:?} {:?}",
+        query.filter, query.orders, query.start_at, query.target.parent
+    );
+    for shown in [
+        "Group { op: Or",
+        "Unary { op: IsNan, .. }",
+        "Order { direction: Descending, .. }",
+        "Cursor(<1 values>, before: true)",
+        "[Id, Id]",
+    ] {
+        assert!(parts.contains(shown), "{shown} in {parts}");
+    }
+    let functions = [
+        AggregationFunction::Count { up_to: None },
+        AggregationFunction::Sum(field(hidden)),
+        AggregationFunction::Average(field(hidden)),
+    ]
+    .map(|function| Aggregation {
+        alias: Some(hidden.to_owned()),
+        function,
+    });
+    let declared = format!(
+        "{functions:?} {:?} {:?} {:?} {:?}",
+        Parameter {
+            name: hidden.to_owned(),
+            kind: Kind::String,
+            when_empty: WhenEmpty::Error,
+        },
+        Operand::Parameter(hidden.to_owned()),
+        ParentSegment::Wildcard(hidden.to_owned()),
+        [SortColumn::Field(field(hidden)), SortColumn::Id],
+    );
+    assert_eq!(
+        declared,
+        "[Aggregation { function: Count, .. }, Aggregation { function: Sum, .. }, \
+         Aggregation { function: Average, .. }] \
+         Parameter { kind: String, when_empty: Error, .. } Parameter Wildcard [Field, Id]"
+    );
+    let all = format!("{page:?} {first:?} {parts} {declared}").to_lowercase();
+    assert!(!all.contains("held") && !all.contains("secret"), "{all}");
+}
+
+/// Each part of a query text that cannot be read is refused under its own rule, at its place.
+#[test]
+fn each_damaged_part_of_a_query_text_is_refused_by_name_at_its_place() {
+    covers!("FS-303", "SEC-061");
+    let refused = |text: &str| {
+        let Err(QueryTextError::Parts { parts, more: 0 }) = read_query(text.as_bytes()) else {
+            panic!("not refused by its parts: {text}");
+        };
+        assert_eq!(parts.len(), 1, "{text}: {parts:?}");
+        let error = QueryTextError::Parts {
+            parts: parts.clone(),
+            more: 0,
+        }
+        .to_error();
+        assert_eq!(error.code().as_str(), "queries.paste_invalid");
+        let rule = error.fact("first").unwrap();
+        (
+            crate::typed_json::format_json_path(&parts[0].place),
+            rule.as_text().unwrap().to_owned(),
+        )
+    };
+    let structured = |member: &str| {
+        format!(
+            r#"{{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{{"from":[{{"collectionId":"c"}}],{member}}}}}"#
+        )
+    };
+    for (member, place, rule) in [
+        (r#""where":[]"#, "where", "not_object"),
+        (r#""where":{}"#, "where", "not_object"),
+        (
+            r#""where":{"rangeFilter":{}}"#,
+            "where.rangeFilter",
+            "unsupported",
+        ),
+        (
+            r#""where":{"compositeFilter":{"op":"AND","filters":{}}}"#,
+            "where.compositeFilter.filters",
+            "wrong_type",
+        ),
+        (
+            r#""where":{"compositeFilter":{"op":"AND","filters":[]}}"#,
+            "where.compositeFilter.filters",
+            "group_empty",
+        ),
+        (
+            r#""where":{"unaryFilter":{"field":{"fieldPath":"a-b"},"op":"IS_NAN"}}"#,
+            "where.unaryFilter.field.fieldPath",
+            "field_path_invalid",
+        ),
+        (
+            r#""where":{"fieldFilter":{"field":{"fieldPath":"a"},"op":"EQUAL","value":{"$parameter":"p"}}}"#,
+            r#"where.fieldFilter.value["$parameter"]"#,
+            "parameter_unknown",
+        ),
+        (r#""orderBy":{}"#, "orderBy", "wrong_type"),
+        (
+            r#""orderBy":[{"field":{"fieldPath":"a"},"direction":"UP"}]"#,
+            "orderBy[0].direction",
+            "operator_invalid",
+        ),
+        (r#""startAt":{"before":1}"#, "startAt.before", "wrong_type"),
+        (r#""endAt":{"values":{}}"#, "endAt.values", "wrong_type"),
+        (
+            r#""endAt":{"values":[{"nullValue":null}]}"#,
+            "endAt",
+            "cursor_too_long",
+        ),
+        (r#""select":{"fields":{}}"#, "select.fields", "wrong_type"),
+        (r#""offset":-1"#, "offset", "offset_range"),
+        (r#""limit":0"#, "limit", "limit_range"),
+    ] {
+        assert_eq!(
+            refused(&structured(member)),
+            (format!("$.structuredQuery.{place}"), rule.to_owned()),
+            "{member}"
+        );
+    }
+    let whole = |members: &str, from: &str| {
+        format!(r#"{{"parent":"",{members},"structuredQuery":{{"from":{from}}}}}"#)
+    };
+    let (header, from) = (
+        r#""firecraft":"query","formatVersion":1"#,
+        r#"[{"collectionId":"c"}]"#,
+    );
+    for (text, place, rule) in [
+        (
+            whole(r#""firecraft":"export","formatVersion":1"#, from),
+            "firecraft",
+            "not_query",
+        ),
+        (
+            whole(&format!(r#"{header},"database":"No""#), from),
+            "database",
+            "database_invalid",
+        ),
+        (
+            whole(&format!(r#"{header},"parameters":{{}}"#), from),
+            "parameters",
+            "wrong_type",
+        ),
+        (
+            whole(
+                &format!(r#"{header},"parameters":[{{"name":"p","type":"vectorValue"}}]"#),
+                from,
+            ),
+            "parameters[0]",
+            "parameter_invalid",
+        ),
+        (
+            whole(&format!(r#"{header},"aggregations":{{}}"#), from),
+            "aggregations",
+            "wrong_type",
+        ),
+        (
+            whole(
+                &format!(r#"{header},"aggregations":[{{"count":{{"upTo":true}}}}]"#),
+                from,
+            ),
+            "aggregations[0].count",
+            "aggregation_invalid",
+        ),
+        (whole(header, "[]"), "structuredQuery.from", "from_invalid"),
+        (
+            whole(header, r#"[{"collectionId":"c","allDescendants":1}]"#),
+            "structuredQuery.from[0].allDescendants",
+            "wrong_type",
+        ),
+    ] {
+        assert_eq!(
+            refused(&text),
+            (format!("$.{place}"), rule.to_owned()),
+            "{text}"
+        );
+    }
+}
+
+/// The forms of a refused text for the log and for the error: its rule and numbers.
+#[test]
+fn a_query_text_too_deep_newer_or_from_the_console_is_refused_with_its_numbers() {
+    covers!("FS-303", "FS-210");
+    let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    let refused = read_query(deep.as_bytes()).unwrap_err();
+    let error = refused.to_error();
+    assert_eq!(
+        fact(&error, "rule"),
+        Some(FactValue::Static(crate::text!("too_deep")))
+    );
+    assert_eq!(fact(&error, "limit"), Some(FactValue::Unsigned(64)));
+    assert_eq!(fact(&error, "column"), Some(FactValue::Unsigned(65)));
+    assert!(format!("{refused:?}").starts_with("Read(TooDeep("));
+    let newer = read_query(br#"{"firecraft":"query","formatVersion":2}"#).unwrap_err();
+    assert_eq!(format!("{newer:?}"), "NewerVersion { found: 2 }");
+    assert_eq!(
+        format!("{:?}", QueryTextError::ConsoleAddress),
+        "ConsoleAddress"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // FS-210: pasted queries.
 
@@ -641,6 +887,53 @@ fn other_members_of_a_request_body_are_reported() {
 
 // ---------------------------------------------------------------------------------------------
 // FS-048, FS-047, FS-305: the checks at each limit, one under, at and one over.
+
+/// A query is sent only once every parameter and wildcard has its answer.
+#[test]
+fn a_query_with_a_parameter_or_a_wildcard_left_is_never_sent() {
+    covers!("FS-057");
+    let page = Page {
+        page_size: 10,
+        loaded: 0,
+        after: None,
+    };
+    let waiting = Operand::Parameter("since".to_owned());
+    let mut filtered = with_filter(Filter::Condition(Condition::field(
+        field("a"),
+        FieldOperator::Equal,
+        waiting.clone(),
+    )));
+    filtered.parameters = vec![Parameter {
+        name: "since".to_owned(),
+        kind: Kind::Integer,
+        when_empty: WhenEmpty::Error,
+    }];
+    let mut from_cursor = query("orders");
+    from_cursor.parameters = filtered.parameters.clone();
+    from_cursor.orders = vec![Order::new(field("a"), Direction::Ascending)];
+    from_cursor.start_at = Some(Cursor {
+        values: vec![waiting],
+        before: true,
+    });
+    let below = Query::new(
+        Target::group(
+            vec![
+                ParentSegment::Id("users".to_owned()),
+                ParentSegment::Wildcard("uid".to_owned()),
+            ],
+            "orders",
+        )
+        .unwrap(),
+    );
+    for query in [filtered, from_cursor, below] {
+        let error = prepare_page(&query, &this(), &page).unwrap_err();
+        assert_eq!(error.code().as_str(), "firestore.query_invalid");
+        assert_eq!(
+            fact(&error, "rule"),
+            Some(FactValue::Static(crate::text!("parameter_unresolved")))
+        );
+    }
+}
 
 #[test]
 fn in_and_array_contains_any_take_up_to_30_values_and_not_in_up_to_10() {
@@ -873,6 +1166,54 @@ fn conditions_orders_and_parent_depth_count_at_most_100() {
             .iter()
             .any(|v| v.rule == QueryRule::FiltersAndOrders)
     );
+}
+
+/// The error of a refused query names its rule and its operator as the builder writes it.
+#[test]
+fn a_refused_query_names_the_rule_and_the_operator_as_written() {
+    covers!("FS-048");
+    let any = |count| cond("t", FieldOperator::ArrayContainsAny, list(count));
+    let contains = cond("t", FieldOperator::ArrayContains, int(1));
+    let not_in = cond("a", FieldOperator::NotIn, list(2));
+    let ranges = (0..11)
+        .map(|index| cond(&format!("f{index}"), FieldOperator::LessThan, int(1)))
+        .collect();
+    for (filter, rule) in [
+        (any(31), "array_contains_any_values"),
+        (and(vec![contains, any(2)]), "array_contains_with_any"),
+        (
+            and(vec![not_in, cond("b", FieldOperator::In, list(2))]),
+            "not_in_combined",
+        ),
+        (and(ranges), "inequality_fields"),
+    ] {
+        let error = check_query(&with_filter(filter), Edition::Standard).unwrap_err();
+        assert_eq!(error.code().as_str(), "firestore.query_invalid");
+        let named = fact(&error, "rule").unwrap();
+        assert_eq!(named.as_text(), Some(rule));
+    }
+    let symbols: Vec<&str> = FieldOperator::ALL
+        .into_iter()
+        .map(|op| op.symbol().as_str())
+        .collect();
+    assert_eq!(
+        symbols,
+        [
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "==",
+            "!=",
+            "array-contains",
+            "in",
+            "array-contains-any",
+            "not-in"
+        ]
+    );
+    for op in UnaryOperator::ALL {
+        assert_eq!(op.symbol().as_str(), op.rest_name());
+    }
 }
 
 #[test]
@@ -1665,6 +2006,79 @@ fn field_values_are_found_through_maps_and_the_name_is_a_reference() {
     assert_eq!(
         field_value(&row, &name_field(), &this()).map(Cow::into_owned),
         Some(reference(&this(), "c/d"))
+    );
+}
+
+/// A condition that is not finished, or whose value has not the type its operator takes, hides
+/// every row rather than showing one that does not match.
+#[test]
+fn a_condition_without_a_usable_value_matches_no_row() {
+    covers!("FS-053");
+    let row = document("c/d", vec![("a", int(1)), ("l", list(2))]);
+    let matches = |path: &str, op, operand: Operand| {
+        condition_matches(&Condition::field(field(path), op, operand), &row, &this())
+    };
+    for op in FieldOperator::ALL {
+        assert!(!matches("a", op, Operand::Parameter("p".to_owned())));
+    }
+    assert!(matches("a", FieldOperator::In, list(2).into()));
+    assert!(!matches("a", FieldOperator::In, int(1).into()));
+    assert!(matches("a", FieldOperator::NotIn, list(1).into()));
+    assert!(!matches("a", FieldOperator::NotIn, int(2).into()));
+    assert!(matches("l", FieldOperator::ArrayContains, int(1).into()));
+    assert!(!matches("a", FieldOperator::ArrayContains, int(1).into()));
+    assert!(matches(
+        "l",
+        FieldOperator::ArrayContainsAny,
+        list(1).into()
+    ));
+    assert!(!matches(
+        "l",
+        FieldOperator::ArrayContainsAny,
+        int(1).into()
+    ));
+}
+
+#[test]
+fn a_sort_by_id_goes_either_way_and_nan_comes_before_every_number() {
+    covers!("UX-202");
+    let rows = vec![
+        document("c/10", vec![("a", int(0))]),
+        document("c/b", vec![("a", Value::Double(f64::NAN))]),
+        document("c/9", vec![("a", Value::Double(-1.5))]),
+        document("c/a", vec![]),
+        document("c/c", vec![]),
+    ];
+    let sorted = |keys: &[(SortColumn, Direction)]| {
+        let keys: Vec<SortKey> = keys
+            .iter()
+            .map(|(column, direction)| SortKey {
+                column: column.clone(),
+                direction: *direction,
+            })
+            .collect();
+        let mut rows = rows.clone();
+        sort_documents(&mut rows, &keys, &this());
+        rows.iter()
+            .map(|row| row.path.id().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let by_id = |direction| (SortColumn::Id, direction);
+    assert_eq!(
+        sorted(&[by_id(Direction::Ascending)]),
+        ["9", "10", "a", "b", "c"]
+    );
+    assert_eq!(
+        sorted(&[by_id(Direction::Descending)]),
+        ["c", "b", "a", "10", "9"]
+    );
+    // Two rows without the field are equal under it, so the next key orders them.
+    assert_eq!(
+        sorted(&[
+            (SortColumn::Field(field("a")), Direction::Ascending),
+            by_id(Direction::Descending),
+        ]),
+        ["c", "a", "b", "9", "10"]
     );
 }
 

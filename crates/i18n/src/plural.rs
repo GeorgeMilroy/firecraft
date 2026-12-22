@@ -155,6 +155,17 @@ mod tests {
     }
 
     #[test]
+    fn arabic_numbers_take_all_six_forms_under_their_catalog_names() {
+        covers!("ARC-071");
+        let names: Vec<&str> = [0_u64, 1, 2, 3, 11, 100]
+            .into_iter()
+            .map(|count| of("ar", count).name())
+            .collect();
+        assert_eq!(names, ["zero", "one", "two", "few", "many", "other"]);
+        assert_eq!(categories("ar"), Some(Category::ALL.to_vec()));
+    }
+
+    #[test]
     fn french_uses_many_for_a_million() {
         covers!("ARC-071");
         assert_eq!(of("fr", 0_u32), Category::One);

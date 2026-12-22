@@ -9,13 +9,14 @@ use firecraft_model::text;
 use firecraft_ports::KvStore as _;
 use firecraft_ports::fakes::FakeKvStore;
 use firecraft_store::Family;
-use firecraft_store::queries::{QueryHistory, SavedQueries};
+use firecraft_store::queries::{QueryHistory, QueryScope, QueryTarget, SavedQueries, SavedQuery};
 use firecraft_store::retention::Place;
 
 use super::super::query_schema::{FILE_SCHEMA_PATH, file_schema};
 use super::queries::{answer, found, run_query_at, users_query};
 use super::*;
 use crate::Options;
+use crate::commands::firestore_queries as queries;
 use crate::commands::query_history;
 use crate::commands::saved_queries as saved;
 
@@ -1468,6 +1469,479 @@ fn no_debug_form_shows_the_user_s_text() {
     for shown in shown {
         assert!(!shown.contains(SECRET), "{shown}");
     }
+}
+
+/// `value`, read as the parameters `T`, in its `Debug` form.
+fn debug_of<T: serde::de::DeserializeOwned + std::fmt::Debug>(value: Value) -> String {
+    format!("{:?}", serde_json::from_value::<T>(value).unwrap())
+}
+
+/// The `Debug` forms of what the commands take say how much there is and of which kind, and hold
+/// no name, path or value of it (SEC-091).
+#[test]
+fn the_debug_forms_of_parameters_count_what_they_do_not_show() {
+    covers!("SEC-091");
+    let scope = |scope: Value| debug_of::<saved::ScopeParams>(scope);
+    assert_eq!(scope(json!({"connection": SECRET})), "Connection");
+    assert_eq!(scope(one_database(SECRET, SECRET)), "Databases(1)");
+    let answers = json!({"values": {SECRET: {"stringValue": SECRET}}, "wildcards": {}});
+    for (shown, expected) in [
+        (
+            debug_of::<queries::PlaceParams>(json!({"collection_group": SECRET, "parent": SECRET})),
+            "PlaceParams { collection: false, collection_group: true, parent: true }",
+        ),
+        (
+            debug_of::<queries::QueryParams>(json!({
+                "connection": SECRET, "query": SECRET, "answers": answers,
+                "loaded": 50, "after": SECRET,
+            })),
+            "QueryParams { page_size: None, loaded: 50, after: true, record_history: false, .. }",
+        ),
+        (
+            debug_of::<queries::AggregateParams>(
+                json!({"connection": SECRET, "query": SECRET, "recordHistory": true}),
+            ),
+            "AggregateParams { record_history: true, .. }",
+        ),
+        (
+            debug_of::<queries::TargetParams>(json!({"connection": SECRET, "collection": SECRET})),
+            "TargetParams { .. }",
+        ),
+        (
+            debug_of::<queries::RunManyParams>(json!({
+                "query": SECRET, "targets": [{"connection": SECRET}], "page_size": 20,
+            })),
+            "RunManyParams { targets: 1, page_size: Some(20), record_history: false, .. }",
+        ),
+        (
+            debug_of::<queries::AnswersParams>(answers.clone()),
+            "AnswersParams(<1 values>, <0 wildcards>)",
+        ),
+        (
+            debug_of::<saved::DuplicateParams>(json!({"id": GONE, "name": SECRET})),
+            &format!("DuplicateParams {{ id: {GONE:?}, .. }}"),
+        ),
+        (
+            debug_of::<saved::MoveFolderParams>(json!({"folder": SECRET, "to": SECRET})),
+            "MoveFolderParams { .. }",
+        ),
+        (
+            debug_of::<saved::DeleteFolderParams>(json!({"folder": SECRET})),
+            "DeleteFolderParams { .. }",
+        ),
+    ] {
+        assert_eq!(shown, expected);
+    }
+}
+
+/// The `Debug` forms of what the commands answer hold none of it either (SEC-091).
+#[test]
+fn the_debug_forms_of_answers_hold_no_name_path_or_value() {
+    covers!("SEC-091");
+    let text = || SECRET.to_owned();
+    let query = || saved::QueryView {
+        database: Some(text()),
+        target: Some(saved::TargetView {
+            path: text(),
+            collection_group: false,
+            parent: Some(text()),
+        }),
+        wildcards: vec![text()],
+        ..saved::QueryView::default()
+    };
+    let shown_query = "QueryView { aggregation: false, parameters: 0, wildcards: 1, \
+                       problem: None, .. }";
+    let databases = || saved::DatabaseUse {
+        runs_on: vec![saved::RunsOn {
+            connection: Some(text()),
+            database: Some(text()),
+        }],
+        overridden: Some(text()),
+        needs_choice: true,
+    };
+    let shown_databases = "DatabaseUse { runs_on: 1, overridden: true, needs_choice: true }";
+    let view = saved::SavedQueryView {
+        id: GONE.to_owned(),
+        name: text(),
+        folder: text(),
+        scope: saved::ScopeView::Databases(vec![saved::DatabaseView {
+            connection: text(),
+            project: Some(text()),
+            database: text(),
+            unresolved: None,
+        }]),
+        databases: databases(),
+        query: query(),
+    };
+    assert_eq!(
+        format!("{:?}", view.scope),
+        "Databases([DatabaseView { unresolved: None, .. }])"
+    );
+    let shown_view = format!("SavedQueryView {{ id: {GONE:?}, query: {shown_query}, .. }}");
+    let run = query_history::EntryView {
+        entry: 3,
+        connection: text(),
+        connection_saved: true,
+        database: text(),
+        time: text(),
+        query: query(),
+        text: Some(text()),
+    };
+    let shown_run = format!("EntryView {{ entry: 3, query: {shown_query}, .. }}");
+    let mut answers = query_history::AnswersView::default();
+    answers.values.insert(text(), text());
+    for (shown, expected) in [
+        (
+            format!(
+                "{:?}",
+                saved::GetOutput {
+                    saved: view,
+                    text: text(),
+                    session_only: false,
+                }
+            ),
+            format!("GetOutput {{ saved: {shown_view}, .. }}"),
+        ),
+        (
+            format!(
+                "{:?}",
+                saved::SaveOutput {
+                    id: GONE.to_owned(),
+                    name: text(),
+                    folder: text(),
+                    databases: databases(),
+                    replaced: true,
+                    session_only: false,
+                }
+            ),
+            format!(
+                "SaveOutput {{ id: {GONE:?}, databases: {shown_databases}, replaced: true, \
+                 session_only: false, .. }}"
+            ),
+        ),
+        (
+            format!(
+                "{:?}",
+                saved::FolderView {
+                    folder: text(),
+                    queries: 4,
+                }
+            ),
+            "FolderView { queries: 4, .. }".to_owned(),
+        ),
+        (
+            format!("{:?}", saved::ExportOutput { contents: text() }),
+            "ExportOutput { .. }".to_owned(),
+        ),
+        (
+            format!(
+                "{:?}",
+                query_history::GetOutput {
+                    run,
+                    text: text(),
+                    answers,
+                }
+            ),
+            format!("GetOutput {{ run: {shown_run}, .. }}"),
+        ),
+    ] {
+        assert_eq!(shown, expected);
+    }
+}
+
+// ----- what a search finds, and what a scope refuses -------------------------------------------
+
+/// A search finds a query by each part the user sees of it, whatever its case: its values of
+/// every type, a map's own fields, its cursors, orders, projection, aggregations and the document
+/// a group is read below; not by the names of the REST form around them (FS-056).
+#[test]
+fn a_search_finds_a_query_by_each_part_the_user_sees() {
+    covers!("FS-056");
+    let rig = rig();
+    let field = |name: &str| json!({"fieldPath": name});
+    let equal =
+        |value: Value| json!({"fieldFilter": {"field": field("f"), "op": "EQUAL", "value": value}});
+    let all = json!("all");
+    for (name, value) in [
+        ("yes", json!({"booleanValue": true})),
+        ("no", json!({"booleanValue": false})),
+        ("ratio", json!({"doubleValue": 2.75})),
+        (
+            "list",
+            json!({"arrayValue": {"values": [{"nullValue": null}, {"stringValue": "Blue"}]}}),
+        ),
+        (
+            "map",
+            json!({"mapValue": {"fields": {"Shade": {"integerValue": "41"}}}}),
+        ),
+    ] {
+        let query = users_query(&json!({"where": equal(value)}));
+        rig.save(name, "", &all, &query);
+    }
+    let group = json!({
+        "firecraft": "query", "formatVersion": 1, "parent": "regions/north",
+        "structuredQuery": {
+            "from": [{"collectionId": "orders", "allDescendants": true}],
+            "select": {"fields": [field("Total")]},
+            "orderBy": [{"field": field("placed"), "direction": "DESCENDING"}],
+            "startAt": {"values": [{"stringValue": "Harbour"}]},
+        },
+    });
+    rig.save("group", "", &all, &group);
+    let mut summed = users_query(&json!({}));
+    summed["aggregations"] = json!([{"alias": "a", "sum": {"field": field("Weight")}}]);
+    rig.save("sum", "", &all, &summed);
+    for (search, found) in [
+        ("TRUE", "yes"),
+        ("false", "no"),
+        ("2.75", "ratio"),
+        ("blue", "list"),
+        ("shade", "map"),
+        ("41", "map"),
+        ("regions/NORTH", "group"),
+        ("placed", "group"),
+        ("harbour", "group"),
+        ("total", "group"),
+        ("weight", "sum"),
+    ] {
+        assert_eq!(rig.listed(&json!({"search": search})), [found], "{search}");
+    }
+    for of_the_form in ["fieldPath", "mapValue", "values", "DESCENDING"] {
+        assert_eq!(
+            rig.listed(&json!({"search": of_the_form})),
+            Vec::<String>::new(),
+            "{of_the_form}"
+        );
+    }
+    let listed = rig.ok("firestore.queries.list", &json!({"search": "harbour"}));
+    assert_eq!(
+        listed["queries"][0]["query"]["target"],
+        json!({"path": "orders", "collection_group": true, "parent": "regions/north"})
+    );
+}
+
+/// The history is searched by the values and the document IDs a run was given, which are not in
+/// its query (FS-055).
+#[test]
+fn a_run_is_found_by_the_answers_it_was_given() {
+    covers!("FS-055");
+    let rig = rig();
+    let id = rig.real();
+    rig.firestore.answer(
+        &run_query_at(GOOGLE, "(default)", "/users/alice"),
+        200,
+        &answer(&[]),
+    );
+    for least in ["1234", "5678"] {
+        rig.ok(
+            "firestore.documents.query",
+            &json!({
+                "connection": id, "query": orders_of_a_user(), "answers": answers(least),
+                "recordHistory": true,
+            }),
+        );
+    }
+    let found = |search: &str| numbers(&rig.history(&json!({"search": search})));
+    assert_eq!(found("5678"), [2]);
+    assert_eq!(found("ALICE"), [2, 1]);
+    assert_eq!(found("integerValue"), Vec::<u64>::new());
+}
+
+/// A saved query for every connection, as a later build may have kept it.
+fn of_a_later_build(number: usize, target: QueryTarget) -> SavedQuery {
+    SavedQuery {
+        id: RecordId::parse(&format!("00000000-0000-4000-8000-{number:012}")).unwrap(),
+        name: format!("later {number}"),
+        folder: String::new(),
+        scope: QueryScope::All,
+        target,
+        query: r#"{"firecraft":"query","formatVersion":2}"#.to_owned(),
+    }
+}
+
+impl Rig {
+    /// Keeps `queries` as they are, without the command that saves one.
+    fn keep(&self, queries: Vec<SavedQuery>) {
+        let local = self.engine.local();
+        block_on(async {
+            let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+            let store = Some(slot.store().unwrap());
+            local.queries.save(store, queries).await.unwrap();
+        });
+    }
+}
+
+/// A saved query whose text only a later build reads is listed with what it is for and why it
+/// cannot be read, is found by its target, and is renamed with its text left as it is; it is
+/// neither run nor exported (FS-056, FS-303).
+#[test]
+fn a_saved_query_of_a_later_build_is_shown_and_left_as_it_is() {
+    covers!("FS-056", "FS-303");
+    let rig = rig();
+    let connection = rig.real();
+    let pattern = of_a_later_build(1, QueryTarget::Pattern("users/{uid}/orders".to_owned()));
+    let group = of_a_later_build(2, QueryTarget::CollectionGroup("invoices".to_owned()));
+    let (id, text) = (pattern.id.as_str().to_owned(), pattern.query.clone());
+    rig.keep(vec![pattern, group]);
+    let listed = rig.ok("firestore.queries.list", &json!({}));
+    for (at, path, collection_group) in [(0, "users/{uid}/orders", false), (1, "invoices", true)] {
+        let query = &listed["queries"][at]["query"];
+        assert_eq!(query["problem"], "queries.version_newer");
+        assert_eq!(query["target"]["path"], path);
+        assert_eq!(query["target"]["collection_group"], collection_group);
+    }
+    assert_eq!(rig.listed(&json!({"search": "Invoices"})), ["later 2"]);
+    rig.ok(
+        "firestore.queries.save",
+        &json!({"id": id, "name": "renamed"}),
+    );
+    let got = rig.ok("firestore.queries.get", &json!({"id": id}));
+    assert_eq!(got["saved"]["name"], "renamed");
+    assert_eq!(got["text"], text);
+    for (command, params) in [
+        ("firestore.queries.export", json!({"id": id})),
+        (
+            "firestore.queries.run",
+            json!({"id": id, "connection": connection}),
+        ),
+    ] {
+        let refused = rig.refused(command, &params);
+        assert_eq!(refused.code().as_str(), "queries.version_newer");
+    }
+    assert!(rig.firestore.data_sent().is_empty());
+}
+
+/// At the most saved queries kept, another is refused with that bound, while one of them is still
+/// replaced (FS-056).
+#[test]
+fn a_saved_query_beyond_the_most_kept_is_refused() {
+    covers!("FS-056");
+    let rig = rig();
+    let target = || QueryTarget::Pattern("users".to_owned());
+    rig.keep(
+        (0..saved::MAX_QUERIES)
+            .map(|number| of_a_later_build(number, target()))
+            .collect(),
+    );
+    let mut params = json!({"name": "one more", "scope": "all", "query": users_query(&json!({}))});
+    let refused = rig.refused("firestore.queries.save", &params);
+    assert_eq!(refused.code(), saved::TOO_MANY);
+    assert_eq!(refused.fact("limit"), Some(1_000_u64.into()));
+    params["name"] = json!("later 7");
+    params["replace"] = json!(true);
+    let output = rig.ok("firestore.queries.save", &params);
+    assert_eq!(output["replaced"], true);
+}
+
+/// A set of databases is the same scope in any order and each of its databases is held once, so
+/// that one name is one query of it (FS-056, FS-212).
+#[test]
+fn a_set_of_databases_is_one_scope_in_any_order() {
+    covers!("FS-056", "FS-212");
+    let rig = rig();
+    let (one, two) = (rig.real(), rig.emulator());
+    let entry =
+        |connection: &str, database: &str| json!({"connection": connection, "database": database});
+    let query = users_query(&json!({}));
+    let set = json!({"databases": [entry(&one, "first-db"), entry(&two, "second-db"), entry(&one, "first-db")]});
+    let id = rig.save("Daily", "", &set, &query);
+    let got = rig.ok("firestore.queries.get", &json!({"id": id}));
+    let held = got["saved"]["scope"]["databases"].as_array().unwrap();
+    assert_eq!(held.len(), 2);
+    let turned = json!({"databases": [entry(&two, "second-db"), entry(&one, "first-db")]});
+    let mut params = json!({"name": "Daily", "scope": turned, "query": query});
+    let taken = rig.refused("firestore.queries.save", &params);
+    assert_eq!(taken.code(), saved::NAME_EXISTS);
+    params["scope"] = json!({"databases": [entry(&two, "second-db")]});
+    rig.ok("firestore.queries.save", &params);
+    assert_eq!(rig.listed(&json!({})), ["Daily", "Daily"]);
+}
+
+/// A change that changes nothing, a replacement of a query named by its ID, a folder without a
+/// name or with one too long, and a database of no connection are each refused by their rule
+/// (FS-056).
+#[test]
+fn a_change_or_a_listing_without_sense_is_refused_by_its_rule() {
+    covers!("FS-056");
+    let rig = rig();
+    let id = rig.save("a", "", &json!("all"), &users_query(&json!({})));
+    for (command, params, code, wrong) in [
+        (
+            "firestore.queries.save",
+            json!({"id": id}),
+            saved::SAVE_INVALID,
+            text!("nothing_to_change"),
+        ),
+        (
+            "firestore.queries.save",
+            json!({"id": id, "name": "b", "replace": true}),
+            saved::SAVE_INVALID,
+            text!("replace_with_id"),
+        ),
+        (
+            "firestore.queries.save",
+            json!({"id": id, "folder": "x".repeat(121)}),
+            saved::FOLDER_INVALID,
+            text!("name_too_long"),
+        ),
+        (
+            "firestore.query_folders.move",
+            json!({"folder": " ", "to": "New"}),
+            saved::FOLDER_INVALID,
+            text!("empty_name"),
+        ),
+        (
+            "firestore.queries.list",
+            json!({"database": "other"}),
+            saved::LIST_INVALID,
+            text!("database_without_connection"),
+        ),
+    ] {
+        let refused = rig.refused(command, &params);
+        assert_eq!(refused.code(), code);
+        assert_eq!(rule(&refused), Some(wrong.into()));
+    }
+    assert_eq!(rig.listed(&json!({})), ["a"]);
+}
+
+/// A run that names a database without its connection, pages a run on several targets, or is left
+/// with no target because every connection of the set is gone, is refused and sends nothing
+/// (FS-212).
+#[test]
+fn a_run_without_a_target_it_can_use_is_refused_by_its_rule() {
+    covers!("FS-212");
+    let rig = rig();
+    let (one, two) = (rig.real(), rig.real());
+    let set = rig.save(
+        "set",
+        "",
+        &json!({"databases": [
+            {"connection": one, "database": "(default)"},
+            {"connection": two, "database": "(default)"},
+        ]}),
+        &users_query(&json!({})),
+    );
+    let refused = |extra: Value| {
+        let mut params = json!({"id": set});
+        for (name, value) in extra.as_object().unwrap() {
+            params[name] = value.clone();
+        }
+        rig.refused("firestore.queries.run", &params)
+    };
+    let error = refused(json!({"database": "(default)"}));
+    assert_eq!(error.code(), saved::TARGET_MISSING);
+    assert_eq!(rule(&error), Some(text!("connection_missing").into()));
+    let error = refused(json!({"loaded": 10, "after": "{}"}));
+    assert_eq!(rule(&error), Some(text!("several_targets").into()));
+    rig.remove(&one);
+    rig.remove(&two);
+    let error = refused(json!({}));
+    assert_eq!(error.code(), saved::TARGET_MISSING);
+    assert_eq!(rule(&error), Some(text!("unresolved").into()));
+    assert_eq!(error.fact("databases"), Some(2_u64.into()));
+    let error = refused(json!({"connection": one}));
+    assert_eq!(rule(&error), Some(text!("connection_unknown").into()));
+    assert!(rig.firestore.data_sent().is_empty());
 }
 
 // ----- the database of a saved query -----------------------------------------------------------

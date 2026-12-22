@@ -16,9 +16,9 @@ use firecraft_testkit::property::proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Rig, WITH_VAULT, rig};
-use crate::commands::utilities;
-use crate::commands::view_state::MAX_VIEW_BYTES;
+use crate::commands::view_state::{MAX_VIEW_BYTES, ViewState};
 use crate::commands::workspace_session::{SESSION_INVALID, SESSION_UNREADABLE};
+use crate::commands::{data_views, utilities, workspace_session};
 use crate::connections::view::UNKNOWN;
 
 const GONE: &str = "99999999-9999-4999-8999-999999999999";
@@ -101,6 +101,115 @@ fn the_session_is_restored_as_it_was_saved() {
     );
     let rig = rig.restarted(&WITH_VAULT);
     assert_eq!(rig.session(), json!({ "panes": panes, "focused": focused }));
+}
+
+/// A tab of each service, and a split side by side, come back as they were (UX-024).
+#[test]
+fn a_tab_of_each_service_and_a_split_side_by_side_are_restored() {
+    covers!("UX-024");
+    let rig = rig();
+    let id = rig.emulator();
+    let of = |service: &str| {
+        let mut tab = tab(&id, "a");
+        tab["service"] = json!(service);
+        pane(&[tab])
+    };
+    let mut panes = split(5_000, &of("storage"), &of("database"));
+    panes["split"]["direction"] = json!("horizontal");
+    rig.save_session(&panes, &Value::Null).unwrap();
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(rig.session()["panes"], panes);
+}
+
+/// The `Debug` forms of tabs, views and layouts, and of what saves them, hold no path, title,
+/// name, column or filter (SEC-040, SEC-091).
+#[test]
+fn no_debug_form_of_saved_work_shows_a_name_a_path_or_a_value() {
+    covers!("SEC-040", "SEC-091");
+    const HIDDEN: &str = "s3cret-value";
+    fn shown<T: serde::de::DeserializeOwned + std::fmt::Debug>(value: Value) -> String {
+        format!("{:?}", serde_json::from_value::<T>(value).unwrap())
+    }
+    let mut hidden = state(HIDDEN);
+    hidden["filter"] = json!(HIDDEN);
+    let mut titled = tab(GONE, HIDDEN);
+    titled["title"] = json!(HIDDEN);
+    titled["view"] = hidden.clone();
+    let values = json!({ "connection": GONE, "database": HIDDEN, "values": HIDDEN });
+    let layout = json!({ "columns": HIDDEN, "preview": HIDDEN });
+    let of = |extra: Value| {
+        let mut params = json!({ "service": "storage", "pattern": HIDDEN });
+        super::merge(&mut params, &extra);
+        params
+    };
+    for (form, expected) in [
+        (
+            shown::<workspace_session::Tab>(titled),
+            format!("Tab {{ connection: {GONE:?}, service: Firestore, pinned: true, .. }}"),
+        ),
+        (
+            shown::<ViewState>(hidden.clone()),
+            "ViewState { filter: true, .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::FilterValues>(values.clone()),
+            format!("FilterValues {{ connection: {GONE:?}, .. }}"),
+        ),
+        (
+            shown::<data_views::ListParams>(of(json!({ "database": HIDDEN }))),
+            "ListParams { service: Storage, .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::SaveParams>(of(json!({
+                "name": HIDDEN, "view": hidden, "filter_values": values, "rename_to": HIDDEN,
+                "default": true,
+            }))),
+            "SaveParams { service: Storage, default: Some(true), replace: false, .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::DeleteParams>(of(json!({ "name": HIDDEN }))),
+            "DeleteParams { service: Storage, .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::Layout>(layout.clone()),
+            "Layout { .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::GetLayoutParams>(of(json!({}))),
+            "GetLayoutParams { service: Storage, .. }".to_owned(),
+        ),
+        (
+            shown::<data_views::SaveLayoutParams>(of(json!({ "layout": layout }))),
+            "SaveLayoutParams { service: Storage, .. }".to_owned(),
+        ),
+        (
+            format!(
+                "{:?}",
+                data_views::SavedViewShown {
+                    name: HIDDEN.to_owned(),
+                    default: true,
+                    view: serde_json::from_value(state(HIDDEN)).unwrap(),
+                    filter_values: Some(HIDDEN.to_owned()),
+                    filter_values_withheld: false,
+                }
+            ),
+            "SavedViewShown { default: true, filter_values_withheld: false, .. }".to_owned(),
+        ),
+        (
+            format!(
+                "{:?}",
+                data_views::SaveOutput {
+                    name: HIDDEN.to_owned(),
+                    default: false,
+                    replaced: true,
+                    session_only: false,
+                }
+            ),
+            "SaveOutput { default: false, replaced: true, session_only: false, .. }".to_owned(),
+        ),
+    ] {
+        assert_eq!(form, expected);
+    }
 }
 
 /// What rounding, an older build or a removed connection explains is repaired; a tab whose
@@ -478,6 +587,41 @@ fn below_the_root_saved_views_last_for_the_session() {
     let views = rig.views(&json!({}));
     assert_eq!(views["views"].as_array().unwrap().len(), 1);
     assert_eq!(views["views"][0]["name"], "Kept");
+}
+
+/// The views kept for the session only are replaced and deleted by name like the stored ones,
+/// and lose the filter values of a connection that is removed (UX-213, CON-136).
+#[test]
+fn the_session_s_views_are_deleted_by_name_and_lose_a_removed_connection_s_values() {
+    covers!("UX-213", "CON-136");
+    let rig = rig();
+    let id = rig.emulator();
+    rig.engine.set_place(Place::BelowRoot);
+    let values = json!({ "connection": id, "database": "d", "values": "[1]" });
+    let kept = json!({ "name": "Kept", "view": state("[1]"), "filter_values": values });
+    rig.save_view(&kept).unwrap();
+    rig.save_view(&json!({ "name": "Gone", "view": state("[2]") }))
+        .unwrap();
+    let params = |name: &str| json!({ "service": "firestore", "pattern": "users/{uid}/orders", "name": name });
+    rig.confirmed("data_views.delete", &params("Gone"), "Gone")
+        .unwrap();
+    let missing = rig.run("data_views.delete", &params("Gone")).unwrap_err();
+    assert_eq!(missing.code(), data_views::NOT_FOUND);
+    let here = json!({ "connection": id, "database": "d" });
+    let listed = rig.views(&here);
+    assert_eq!(listed["views"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["views"][0]["filter_values"], "[1]");
+    let shown = rig.run("connections.list", &json!({})).unwrap();
+    let name = shown["connections"][0]["name"].as_str().unwrap().to_owned();
+    rig.confirmed("connections.remove", &json!({ "connection": id }), &name)
+        .unwrap();
+    let left = &rig.views(&here)["views"][0];
+    assert_eq!(left["name"], "Kept");
+    assert_eq!(left["filter_values"], Value::Null);
+    assert_eq!(
+        left["filter_values_withheld"], false,
+        "none is held any more"
+    );
 }
 
 /// Each kind has its form, a range is inclusive and checked, and the four kinds whose format is

@@ -1317,3 +1317,207 @@ fn a_part_whose_plain_json_did_not_change_stays_as_it_is() {
     let deep = format!(r#"{{"a":[1,{}{}]}}"#, "[".repeat(63), "]".repeat(63));
     assert_eq!(refused(&deep).rule(), DecodeRule::TooDeep);
 }
+
+/// JOB-041: a text that cannot be read is refused with the place and the rule it breaks, under
+/// the rule's own name.
+#[test]
+fn every_refusal_carries_the_name_of_the_rule_broken() {
+    covers!("JOB-041", "ARC-050");
+    let rule = |error: &FileError| {
+        let error = error.to_error();
+        assert_eq!(error.category(), Category::InvalidInput);
+        error
+            .fact("rule")
+            .and_then(|fact| fact.as_text().map(str::to_owned))
+            .unwrap()
+    };
+    for (text, place, name) in [
+        (r#"{"$int":1}"#, r#"$["$int"]"#, "int_invalid"),
+        (
+            r#"{"$int":"9223372036854775808"}"#,
+            r#"$["$int"]"#,
+            "integer_out_of_range",
+        ),
+        (r#"{"$double":true}"#, r#"$["$double"]"#, "double_invalid"),
+        (r#"{"$double":"1"}"#, r#"$["$double"]"#, "double_invalid"),
+        (
+            r#"{"$double":1e999}"#,
+            r#"$["$double"]"#,
+            "double_out_of_range",
+        ),
+        (
+            r#"{"$timestamp":7}"#,
+            r#"$["$timestamp"]"#,
+            "timestamp_invalid",
+        ),
+        (
+            r#"{"$timestamp":"0000-12-19T10:15:30Z"}"#,
+            r#"$["$timestamp"]"#,
+            "timestamp_out_of_range",
+        ),
+        (
+            r#"{"$geopoint":[1,2]}"#,
+            r#"$["$geopoint"]"#,
+            "geopoint_invalid",
+        ),
+        (
+            r#"{"$geopoint":{"latitude":{"$int":"1"},"longitude":2}}"#,
+            r#"$["$geopoint"].latitude"#,
+            "geopoint_invalid",
+        ),
+        (
+            r#"{"$geopoint":{"latitude":1e999,"longitude":2}}"#,
+            r#"$["$geopoint"].latitude"#,
+            "double_out_of_range",
+        ),
+        (
+            r#"{"$reference":7}"#,
+            r#"$["$reference"]"#,
+            "reference_invalid",
+        ),
+        (
+            r#"{"$reference":{"path":"a/b"}}"#,
+            r#"$["$reference"]"#,
+            "reference_invalid",
+        ),
+        (r#"{"$bytes":"?"}"#, r#"$["$bytes"]"#, "bytes_invalid"),
+        (r#"{"$vector":{}}"#, r#"$["$vector"]"#, "vector_invalid"),
+        (
+            r#"{"$vector":[1,"2"]}"#,
+            r#"$["$vector"][1]"#,
+            "vector_invalid",
+        ),
+        (r#"{"$map":[]}"#, r#"$["$map"]"#, "map_invalid"),
+        (r#"{"$set":{}}"#, r#"$["$set"]"#, "unknown_marker"),
+    ] {
+        let error = read(text).unwrap_err();
+        assert_eq!(rule(&error), name, "{text}");
+        let FileError::Decode { error, .. } = error else {
+            panic!("{text}: {error:?}")
+        };
+        assert_eq!(format_json_path(&error.path()), place, "{text}");
+    }
+    for (text, name) in [
+        ("[]", "envelope_invalid"),
+        (r#"{"path":"a/b"}"#, "envelope_invalid"),
+        (r#"{"path":"a","data":{}}"#, "path_invalid"),
+        (r#"{"path":"a/b","data":[]}"#, "data_invalid"),
+        (r#"{"path":"a/b","data":{},"createTime":7}"#, "time_invalid"),
+        (
+            r#"{"path":"a/b","data":{},"updateTime":"soon"}"#,
+            "time_invalid",
+        ),
+    ] {
+        let error = read_document(text.as_bytes(), LIMITS, &this()).unwrap_err();
+        assert_eq!(rule(&error), name, "{text}");
+    }
+    let file = |firecraft: &str, version: &str, service: &str, rest: &str| {
+        format!(
+            r#"{{"firecraft":"{firecraft}","formatVersion":{version},"service":"{service}"{rest}}}"#
+        )
+    };
+    for (text, place, name) in [
+        (
+            file("settings", "1", "firestore", ""),
+            "$.firecraft",
+            "not_export",
+        ),
+        (
+            file("export", "0", "firestore", ""),
+            "$.formatVersion",
+            "version_invalid",
+        ),
+        (
+            file("export", "1", "auth", ""),
+            "$.service",
+            "service_unknown",
+        ),
+        (
+            file("export", "1", "firestore", r#","exportedAt":7"#),
+            "$.exportedAt",
+            "header_invalid",
+        ),
+        (
+            file(
+                "export",
+                "1",
+                "firestore",
+                r#","scope":{"collections":"orders","subcollections":true}"#,
+            ),
+            "$.scope",
+            "header_invalid",
+        ),
+        (
+            file(
+                "export",
+                "1",
+                "firestore",
+                r#","scope":{"collections":[7],"subcollections":true}"#,
+            ),
+            "$.scope",
+            "header_invalid",
+        ),
+        (
+            file("export", "1", "firestore", ""),
+            "$.documents",
+            "documents_invalid",
+        ),
+        // The place of a refused document counts the documents before it.
+        (
+            file(
+                "export",
+                "1",
+                "firestore",
+                r#","documents":[{"path":"a/b","data":{}},{"path":"a/c","data":{"n":{"$int":"x"}}}]"#,
+            ),
+            r#"$.documents[1].data.n["$int"]"#,
+            "int_invalid",
+        ),
+    ] {
+        let error = read_file(text.as_bytes(), LIMITS, &this()).unwrap_err();
+        assert_eq!(rule(&error), name, "{text}");
+        let FileError::Decode { error, .. } = error else {
+            panic!("{text}: {error:?}")
+        };
+        assert_eq!(format_json_path(&error.path()), place, "{text}");
+    }
+}
+
+/// A name given twice would leave it open which value is meant, so the text is refused at the
+/// second one, in a file of lines by the line of the file; so is a file of lines too large.
+#[test]
+fn a_repeated_name_and_a_text_too_large_are_refused_before_a_document_is_read() {
+    covers!("JOB-041", "SEC-061");
+    let lines = concat!(
+        r#"{"firecraft":"export","formatVersion":1,"service":"firestore"}"#,
+        "\n",
+        r#"{"path":"a/b","data":{},"data":{"held-secret":1}}"#,
+        "\n",
+    );
+    let refused = read_lines(lines.as_bytes(), LIMITS, &this()).unwrap_err();
+    let error = refused.to_error();
+    assert_eq!(error.code().as_str(), "typed_json.repeated_name");
+    assert_eq!(error.category(), Category::InvalidInput);
+    assert_eq!(error.fact("line"), Some(FactValue::Unsigned(2)));
+    assert_eq!(error.fact("column"), Some(FactValue::Unsigned(25)));
+    assert!(!format!("{refused:?} {error:?}").contains("held-secret"));
+    let small = Limits {
+        max_bytes: lines.len() - 1,
+        ..LIMITS
+    };
+    assert_eq!(
+        read_lines(lines.as_bytes(), small, &this()),
+        Err(FileError::Read(json::ReadError::TooLarge))
+    );
+}
+
+/// The collections a file was exported from are named in the file, not in a debug form.
+#[test]
+fn the_debug_form_of_a_file_s_scope_counts_its_collections() {
+    covers!("SEC-091");
+    let scope = Scope {
+        collections: vec!["held-orders".to_owned(), "held-users".to_owned()],
+        subcollections: false,
+    };
+    assert_eq!(format!("{scope:?}"), "Scope(<2 collections>)");
+}

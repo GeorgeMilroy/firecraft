@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use firecraft_model::text;
 use firecraft_testkit::standins::firestore::{FirestoreAnswer, FirestoreRequest, recorded};
 
 use super::*;
@@ -852,6 +853,47 @@ fn a_query_runs_on_several_targets_and_one_failing_does_not_stop_the_others() {
             assert_eq!(reads, 1);
         }
     }
+}
+
+/// A target that names both a collection and a group, or a document to read below without the
+/// group to read, is refused by its rule, and an aggregation is not run as a query (FS-047,
+/// ARC-050).
+#[test]
+fn a_place_of_two_kinds_and_an_aggregation_run_as_a_query_are_refused() {
+    covers!("FS-047", "ARC-050");
+    let rig = rig();
+    let id = rig.real();
+    let run = |query: &Value, place: Value| {
+        rig.run(
+            "firestore.documents.query",
+            &json!({"connection": id, "query": query, "place": place}),
+        )
+        .unwrap_err()
+    };
+    let users = users_query(&json!({}));
+    let below = json!({"parent": "users/alice"});
+    let mut both = below.clone();
+    both["collection"] = json!("users");
+    for (place, wrong) in [
+        (
+            json!({"collection": "users", "collection_group": "orders"}),
+            text!("collection_and_group"),
+        ),
+        (below, text!("parent_without_group")),
+        (both, text!("parent_without_group")),
+    ] {
+        let refused = run(&users, place);
+        assert_eq!(refused.code().as_str(), "firestore.targets_invalid");
+        assert_eq!(refused.fact("rule"), Some(wrong.into()));
+    }
+    let mut counted = users;
+    counted["aggregations"] = json!([{"alias": "c", "count": {}}]);
+    let refused = run(&counted, json!({}));
+    assert_eq!(
+        refused.fact("rule"),
+        Some(text!("aggregation_query").into())
+    );
+    assert!(rig.firestore.data_sent().is_empty());
 }
 
 /// FS-211: no target, or more than twenty, is refused before anything is sent.

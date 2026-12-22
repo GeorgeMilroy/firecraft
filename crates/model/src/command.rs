@@ -538,6 +538,34 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_command_id_says_which_segment_breaks_which_rule() {
+        covers!("ARC-031");
+        for (text, message) in [
+            ("", "a command ID cannot be empty"),
+            (
+                "info",
+                "a command ID has 2 or 3 dot-separated segments, not 1",
+            ),
+            ("app.", "segment 2 of the command ID is empty"),
+            (
+                "app.1info",
+                "segment 2 of the command ID starts with '1', not a lower-case letter",
+            ),
+            (
+                "app.in-fo",
+                "segment 2 of the command ID contains '-'; only lower-case letters, digits and \
+                 underscores are allowed",
+            ),
+            (
+                "app.in__fo",
+                "segment 2 of the command ID has an underscore that does not join two words",
+            ),
+        ] {
+            assert_eq!(CommandId::new(text).unwrap_err().to_string(), message);
+        }
+    }
+
+    #[test]
     fn command_id_length_is_limited() {
         covers!("ARC-031", "ARC-004");
         // 64 characters exactly: "abc.def." plus 56 letters.

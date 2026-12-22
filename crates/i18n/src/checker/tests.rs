@@ -111,6 +111,35 @@ fn a_broken_catalog_fails_with_every_problem_named() {
     }));
 }
 
+/// A catalog of a language CLDR does not know, and a plural message translated as plain text.
+static NO_RULES: Catalog = Catalog {
+    tag: "not a tag",
+    name: "None",
+    complete: false,
+    reviewed: false,
+    pseudo: false,
+    default_for_language: false,
+    entries: &[Entry {
+        context: "",
+        key: "{count} items",
+        message: Translation::Text("{count}"),
+    }],
+};
+
+#[test]
+fn a_language_without_plural_rules_and_a_plural_translated_as_text_are_reported() {
+    covers!("UX-348");
+    let source = r#"tr!(one: "{count} item", other: "{count} items", count = n);"#;
+    let problems = check_sources(&[("x.rs", source)], &[Language { catalog: &NO_RULES }]);
+    assert_eq!(
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "not a tag: no CLDR plural rules for this language tag",
+            "not a tag: \"{count} items\" is plural in the source but plain text in the catalog",
+        ]
+    );
+}
+
 /// A Polish catalog whose plural forms each get their placeholders wrong in a different way.
 static PER_FORM: Catalog = Catalog {
     tag: "pl",

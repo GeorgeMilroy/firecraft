@@ -7,7 +7,7 @@ use firecraft_ports::fakes::{FakeKvStore, FakeRandom};
 use firecraft_testkit::covers;
 
 use super::{Rig, run};
-use crate::errors::{PREMIGRATION_NOT_REMOVED, SAME_FAMILY};
+use crate::errors::{FAMILY_UNKNOWN, PREMIGRATION_NOT_REMOVED, SAME_FAMILY};
 use crate::family::{FAMILIES, Family};
 use crate::layout::RECORDS;
 use crate::queries::{self, KnownName, KnownNames};
@@ -314,4 +314,57 @@ enum WrittenAsIs {}
 impl Family for WrittenAsIs {
     const SPEC: crate::family::FamilySpec = crate::family::WORKSPACE_SESSION;
     type Record = WorkspaceSession;
+}
+
+/// A deletion names the families it changes, and nothing of their records.
+#[test]
+fn a_deletion_shows_its_families_and_none_of_its_records() {
+    covers!("CON-136", "SEC-091");
+    let nothing = Deletion::new().with::<KnownNames>(Vec::new());
+    assert!(nothing.is_empty());
+    let deletion = nothing
+        .with::<KnownNames>(vec![Change::Put(
+            name("held-users").record_key().unwrap(),
+            name("held-users"),
+        )])
+        .with::<UsageHistory>(vec![Change::Delete(day().record_key().unwrap())]);
+    assert!(!deletion.is_empty());
+    assert_eq!(deletion.families(), ["known_names", "usage_history"]);
+    assert_eq!(
+        format!("{deletion:?}"),
+        r#"Deletion { families: ["known_names", "usage_history"] }"#
+    );
+}
+
+/// A deletion with a family the store was not opened with writes nothing of the others, and one
+/// that finds nothing stored writes no batch.
+#[test]
+fn a_deletion_of_an_undeclared_family_or_of_nothing_writes_nothing() {
+    covers!("LOC-001", "ARC-024");
+    let rig = Rig::new();
+    let mut store = rig
+        .open_with(&[KnownNames::SPEC], Fencing::Exclusive)
+        .unwrap();
+    run(queries::see_names(&mut store, vec![name("users")])).unwrap();
+    let before = rig.entries();
+    let deletion = Deletion::new()
+        .with::<KnownNames>(vec![Change::Delete(name("users").record_key().unwrap())])
+        .with::<UsageHistory>(vec![Change::Delete(day().record_key().unwrap())]);
+    assert_eq!(
+        run(store.write_several_deletion(deletion))
+            .unwrap_err()
+            .code(),
+        FAMILY_UNKNOWN
+    );
+    assert_eq!(rig.entries(), before);
+
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    let committed = rig.kv.committed();
+    run(store.write_several_deletion(Deletion::new())).unwrap();
+    run(store.write_several_deletion(
+        Deletion::new().with::<UsageHistory>(vec![Change::Delete(day().record_key().unwrap())]),
+    ))
+    .unwrap();
+    assert_eq!(rig.kv.committed(), committed);
 }

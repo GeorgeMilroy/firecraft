@@ -327,6 +327,91 @@ fn the_fixture_of_every_m2_family_at_version_1_reads() {
     );
 }
 
+/// Each record holds paths, names, queries or values of the user's project: a debug form of one,
+/// which a log or a failed test may print, tells its kind, its numbers and its connection only.
+#[test]
+fn no_debug_form_of_an_m2_record_shows_a_path_a_name_or_a_value() {
+    covers!("SEC-040", "SEC-041", "SEC-091");
+    let id = format!("{:?}", id(1));
+    assert_eq!(
+        format!("{:?}", history_entry(5)),
+        format!("HistoryEntry {{ connection_id: {id}, time: 5, .. }}")
+    );
+    assert_eq!(
+        format!("{:?}", known_name("users")),
+        format!("KnownName {{ connection_id: {id}, last_seen: 1766102400000, .. }}")
+    );
+    let mut deleted = usage_day().counts;
+    deleted.truncate(1);
+    assert_eq!(
+        format!("{deleted:?}"),
+        "[UsageCount { source: Interactive, other_paths: false, group: false, emulator: false, \
+         reads: 20, writes: 1, deletes: 0, bytes: 4096 }]"
+    );
+    assert_eq!(
+        format!("{:?}", usage_day()),
+        format!(
+            "UsageDay {{ connection_id: {id}, service: Firestore, day: \"2026-12-19\", \
+             counts: 2, .. }}"
+        )
+    );
+    assert_eq!(
+        format!("{:?}", saved_view()),
+        "SavedView { service: Firestore, default: true, .. }"
+    );
+    let failed = ActivityEntry {
+        outcome: Some(Outcome::Failed {
+            category: String::from("conflict"),
+            code: String::from("google.failed_precondition"),
+        }),
+        ..entry()
+    };
+    let shown = format!("{failed:?}");
+    assert!(
+        shown.contains("target_count: 1, snapshots: 0, outcome: Some(Failed(conflict, google.failed_precondition))"),
+        "{shown}"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            [Outcome::Succeeded, Outcome::Cancelled, Outcome::Unknown]
+        ),
+        "[Succeeded, Cancelled, Unknown]"
+    );
+    let shown = format!(
+        "{shown} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        entry().intended,
+        snapshot("users/u1"),
+        saved_query(),
+        history_entry(5),
+        known_name("users"),
+        usage_day().counts,
+        view(),
+        saved_view().filter_values,
+        session(),
+    );
+    assert!(shown.contains("Intended { path: \"<path>\", absent: false }"));
+    assert!(shown.contains("existed: true"));
+    assert!(shown.contains("SessionTab { connection_id: "));
+    for hidden in [
+        "users",
+        "orders",
+        "status",
+        "open",
+        "Open",
+        "Reports",
+        "Demo",
+        "demo-",
+        "someone@",
+        "(default)",
+        "structuredQuery",
+        "123456789",
+        "stringValue",
+    ] {
+        assert!(!shown.contains(hidden), "{hidden} in {shown}");
+    }
+}
+
 /// A plaintext with a member version 1 does not have is not a record of version 1: it is set
 /// aside, as a record that fails authentication is (LOC-068, LOC-015).
 #[test]

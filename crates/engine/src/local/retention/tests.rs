@@ -22,8 +22,10 @@ use firecraft_store::activity::{
 };
 use firecraft_store::errors::PREMIGRATION_NOT_REMOVED;
 use firecraft_store::layout::RECORDS;
-use firecraft_store::queries::{HistoryEntry, QueryHistory, SavedQueries, SavedQuery};
+use firecraft_store::queries::{HistoryEntry, KnownName, QueryHistory, SavedQueries, SavedQuery};
 use firecraft_store::records::{Environment, RecordId};
+use firecraft_store::usage::UsageDay;
+use firecraft_store::workspace::Service;
 use firecraft_store::{FAMILIES, Family, Fencing, Found, RecordKey, Store};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
@@ -294,6 +296,28 @@ fn a_shorter_retention_says_what_it_deletes_and_then_deletes_it() {
     assert_eq!(report.removed, preview.removed);
 }
 
+/// The runs beyond the newest that a lowered number keeps are told, and go, as beyond that number
+/// and not as too old (LOC-032, LOC-044).
+#[test]
+fn runs_beyond_the_newest_kept_are_told_apart_from_old_ones() {
+    covers!("LOC-032", "LOC-044");
+    let source = new_source();
+    seed_history(&source, &[1; 12]);
+    let rig = rig_on(&source, Fencing::Exclusive);
+    assert_eq!(rig.records("query_history"), 12);
+    let key = "retention.query_history_items";
+    let preview = wait(rig.engine.retention_preview(key, &json!(10))).unwrap();
+    assert_eq!(preview.removed.len(), 1);
+    assert_eq!(preview.removed[0].reason, "items");
+    assert_eq!(preview.removed[0].records, 2);
+    let set = json!({"key": key, "value": 10});
+    rig.run("settings.set", &set, Some(key)).unwrap();
+    assert_eq!(
+        rig.engine.last_retention().unwrap().removed,
+        preview.removed
+    );
+}
+
 /// An imported file that turns capture off and lowers the size limit lists both for
 /// confirmation, and nothing is deleted before they are confirmed (LOC-044, SEC-065); once
 /// confirmed, what the new settings delete goes at once.
@@ -528,6 +552,49 @@ fn the_summary_lists_the_families_of_m2_and_each_is_cleared_alone() {
     .unwrap();
     assert_eq!(rig.records("query_history"), 0);
     assert_eq!(rig.records("saved_queries"), 1, "the others stay");
+}
+
+/// The names seen, the usage history and the saved views are each cleared by their own name, with
+/// what the app holds of them, and take nothing of one another (LOC-042).
+#[test]
+fn names_usage_and_views_are_each_cleared_alone() {
+    covers!("LOC-042");
+    let source = new_source();
+    {
+        let mut store = store_on(&source);
+        let name = KnownName {
+            connection_id: id(1),
+            database_id: String::from("(default)"),
+            path: String::from("orders"),
+            last_seen: NOW,
+        };
+        wait(firecraft_store::queries::see_names(&mut store, vec![name])).unwrap();
+        let day = UsageDay {
+            connection_id: id(1),
+            service: Service::Firestore,
+            resource: String::from("(default)"),
+            day: String::from("2026-12-20"),
+            counts: Vec::new(),
+        };
+        wait(firecraft_store::usage::save_days(&mut store, vec![day])).unwrap();
+    }
+    let rig = rig_on(&source, Fencing::Exclusive);
+    rig.run(
+        "data_views.save",
+        &json!({
+            "service": "firestore", "pattern": "orders", "name": "Mine",
+            "view": {"view_kind": "table", "columns": "[]", "sort": "[]", "preview": "{}"},
+        }),
+        None,
+    )
+    .unwrap();
+    let families = ["known_names", "usage_history", "saved_views"];
+    assert_eq!(families.map(|family| rig.records(family)), [1, 1, 1]);
+    for (family, left) in families.into_iter().zip([[0, 1, 1], [0, 0, 1], [0, 0, 0]]) {
+        rig.run("data.clear", &json!({"family": family}), Some(family))
+            .unwrap();
+        assert_eq!(families.map(|family| rig.records(family)), left, "{family}");
+    }
 }
 
 /// The copy kept before a migration is shown, and deleted after a confirmation that says a

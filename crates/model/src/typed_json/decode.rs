@@ -388,20 +388,20 @@ fn marked(name: &str, content: &json::Value, this: &DatabaseName, depth: usize) 
             .and_then(base64::decode)
             .map(Value::Bytes)
             .ok_or_else(|| DecodeError::new(DecodeRule::BytesInvalid)),
-        "$vector" => {
-            let items = content
-                .as_array()
-                .ok_or_else(|| DecodeError::new(DecodeRule::VectorInvalid))?;
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    coordinate(item, DecodeRule::VectorInvalid)
-                        .map_err(|error| error.within(Step::Index(index)))
-                })
-                .collect::<Decoded<Vec<f64>>>()
-                .map(Value::Vector)
-        }
+        "$vector" => content
+            .as_array()
+            .ok_or_else(|| DecodeError::new(DecodeRule::VectorInvalid))
+            .and_then(|items| {
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        coordinate(item, DecodeRule::VectorInvalid)
+                            .map_err(|error| error.within(Step::Index(index)))
+                    })
+                    .collect::<Decoded<Vec<f64>>>()
+            })
+            .map(Value::Vector),
         "$map" => content
             .as_object()
             .ok_or_else(|| DecodeError::new(DecodeRule::MapInvalid))

@@ -137,7 +137,7 @@ fn a_query_goes_from_the_history_to_a_saved_query_and_a_file() {
     );
     assert_eq!(moved["moved"], 2);
     let refused = machine.fails("firestore.queries.delete", &json!({"id": copy["id"]}));
-    assert_eq!(fact(&refused, "confirm_with"), Some(&json!("query_name")));
+    assert_eq!(fact(&refused, "confirm_with"), Some(&json!(["query_name"])));
     machine.confirmed(
         "firestore.queries.delete",
         &json!({"id": copy["id"]}),
@@ -145,7 +145,10 @@ fn a_query_goes_from_the_history_to_a_saved_query_and_a_file() {
     );
     let folder = json!({"folder": "Old"});
     let refused = machine.fails("firestore.query_folders.delete", &folder);
-    assert_eq!(fact(&refused, "confirm_with"), Some(&json!("folder_name")));
+    assert_eq!(
+        fact(&refused, "confirm_with"),
+        Some(&json!(["folder_name"]))
+    );
     machine.confirmed("firestore.query_folders.delete", &folder, "Old");
     let left = machine.ok("firestore.queries.list", &json!({}));
     assert_eq!(left["queries"][0]["name"], "From a file");
@@ -177,7 +180,7 @@ fn the_history_is_cleared_only_once_confirmed() {
     let refused = machine.fails("firestore.history.delete", &entry);
     assert_eq!(
         fact(&refused, "confirm_with"),
-        Some(&json!("history_entry"))
+        Some(&json!(["history_entry"]))
     );
     machine.confirmed(
         "firestore.history.delete",
@@ -197,7 +200,7 @@ fn the_history_is_cleared_only_once_confirmed() {
         "Local",
     );
     let refused = machine.fails("firestore.history.clear", &json!({}));
-    assert_eq!(fact(&refused, "confirm"), Some(&json!("query_history")));
+    assert_eq!(fact(&refused, "confirm"), Some(&json!(["query_history"])));
     machine.confirmed("firestore.history.clear", &json!({}), "query_history");
 
     let output = machine.run(

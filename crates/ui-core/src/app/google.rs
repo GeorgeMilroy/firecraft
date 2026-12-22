@@ -7,6 +7,7 @@ use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 
+use super::asked::asked_one;
 use super::view::{self, ErrorReport};
 use crate::status::Status;
 use crate::wire;
@@ -46,10 +47,9 @@ impl Statement {
             revokes: matches!(error.fact(wire!("revokes")), Some(FactValue::Flag(true))),
             connections: count(wire!("connections")),
             others: count(wire!("other_credentials")),
-            confirm_with: error
-                .fact(wire!("confirm_with"))
-                .and_then(|value| value.as_text().map(str::to_owned))
-                .unwrap_or_default(),
+            confirm_with: asked_one(error, wire!("confirm_with"))
+                .unwrap_or_default()
+                .to_owned(),
         })
     }
 }

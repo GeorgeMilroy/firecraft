@@ -35,7 +35,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use firecraft_model::{Error, FactValue, must_escape};
+use firecraft_model::{Error, FactItem, FactValue, must_escape};
 use firecraft_ports::CrashNote;
 use serde_json::{Map, Value};
 
@@ -213,7 +213,9 @@ pub fn printable(text: &str) -> String {
 }
 
 /// An error as JSON: its category, its code and its facts, in order. A fact name can occur more
-/// than once (a parameter path has one `path` fact per step), so the facts are a list.
+/// than once (a parameter path has one `path` fact per step), so the facts are a list. A fact's
+/// value is a text, a number, a flag, or a list of texts and numbers (the confirmations an
+/// invocation still needs, SEC-059).
 ///
 /// ```json
 /// {"error": {"category": "invalid_input", "code": "command.params.invalid",
@@ -225,12 +227,19 @@ pub fn error_json(error: &Error) -> Value {
         .facts()
         .iter()
         .map(|fact| {
-            let value = match fact.value {
+            let value = match &fact.value {
                 FactValue::Static(text) => Value::from(text.as_str()),
                 FactValue::Declared(name) => Value::from(name.as_str()),
-                FactValue::Unsigned(number) => Value::from(number),
-                FactValue::Signed(number) => Value::from(number),
-                FactValue::Flag(flag) => Value::from(flag),
+                FactValue::Unsigned(number) => Value::from(*number),
+                FactValue::Signed(number) => Value::from(*number),
+                FactValue::Flag(flag) => Value::from(*flag),
+                FactValue::List(items) => items
+                    .iter()
+                    .map(|item| match item {
+                        FactItem::Static(text) => Value::from(text.as_str()),
+                        FactItem::Unsigned(number) => Value::from(*number),
+                    })
+                    .collect(),
             };
             fact_json(fact.name.as_str(), value)
         })

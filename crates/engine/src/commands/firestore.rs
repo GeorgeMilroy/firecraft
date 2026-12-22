@@ -8,10 +8,11 @@
 //! (SEC-091); the engine logs a command's ID, effect, duration and error code alone (ARC-081).
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use firecraft_clients::firestore::{
-    COLLECTION_PAGE_SIZE, Counts, Entry, FirestoreError, batch_get, list_collection_ids,
-    list_databases, list_documents, list_with_missing,
+    COLLECTION_PAGE_SIZE, Counts, Entry, FirestoreError, Listing as Documents, ReadWatch,
+    batch_get_watched, list_collection_ids, list_databases, list_watched,
 };
 use firecraft_i18n::key;
 use firecraft_model::firestore::{CollectionPath, DatabaseName, Document};
@@ -23,12 +24,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::command::{Command, Context};
+use crate::command::{Command, Confirmation, Context};
+use crate::commands::firestore_queries::settings_of;
 use crate::commands::projects::ListingRefused;
 use crate::connections::view::{ReportFor, remedy_report};
 use crate::firestore::databases::{DatabaseView, Unsupported, console_address, judge_listed};
+use crate::firestore::queries::{ReadAsk, large_read_allowed, large_read_asked};
 use crate::firestore::{
-    Reach, collection_path, document_path, page_size, path_key, reach, remember_known_names, token,
+    CountOnDrop, Reach, collection_path, document_path, page_size, path_key, reach,
+    remember_known_names, token,
 };
 use crate::meter::PathKey;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -423,6 +427,10 @@ pub struct DocumentsListParams {
     /// Also list the paths that have no document but have documents below them (FS-008).
     #[serde(default)]
     pub show_missing: bool,
+    /// How many entries are loaded already: the previous page's `loaded`; 0 for the first page.
+    /// The total is judged before a large read (PRD-015).
+    #[serde(default)]
+    pub loaded: u64,
 }
 
 /// One entry of a listing.
@@ -442,15 +450,21 @@ pub enum ListedEntry {
 pub struct DocumentsListOutput {
     /// The entries, in the listing's order (KC-465); a page may hold fewer than asked.
     pub entries: Vec<ListedEntry>,
-    /// The page size asked for.
+    /// The page size asked for: less than the call's when a confirmed large read had less left.
     pub page_size: u32,
+    /// How many entries are loaded with this page, paths without a document included: give it
+    /// back as `loaded` for the next page.
+    pub loaded: u64,
+    /// The number of items a large read was confirmed for is loaded (PRD-015): more exist, and
+    /// reading them needs a larger confirmation.
+    pub confirmed_items_reached: bool,
     /// The token of the next page; `None` on the last.
     pub next_page_token: Option<String>,
     /// More exist: exactly while a token is returned (FS-009).
     pub more_exist: bool,
 }
 
-/// `firestore.documents.list` (FS-006, FS-008, FS-009, FS-011).
+/// `firestore.documents.list` (FS-006, FS-008, FS-009, FS-011, PRD-015).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListDocuments;
 
@@ -469,6 +483,19 @@ impl Command for ListDocuments {
         Some(&params.connection)
     }
 
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a DocumentsListParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            let settings = settings_of(context).await?;
+            let size = page_size(params.page_size, settings.firestore_page_size)?;
+            let ask = ReadAsk::of_listing(params.loaded, u64::from(size.get()));
+            Ok(large_read_asked(&ask, settings.large_read_threshold()))
+        })
+    }
+
     fn run<'a>(
         &'a self,
         params: DocumentsListParams,
@@ -479,28 +506,36 @@ impl Command for ListDocuments {
             let size = page_size(params.page_size, reach.settings().firestore_page_size)?;
             let database = reach.database(params.database.as_deref())?;
             let collection = collection_path(&params.collection)?;
+            let ask = ReadAsk::of_listing(params.loaded, u64::from(size.get()));
+            let confirmed = large_read_allowed(
+                &ask,
+                reach.settings().large_read_threshold(),
+                context.confirmed_items(),
+            )?;
+            let size = u32::try_from(ask.page_within(confirmed))
+                .ok()
+                .and_then(NonZeroU32::new)
+                .unwrap_or(NonZeroU32::MIN);
             let page = token(params.page_token.as_ref());
             let id = database.name().database().to_owned();
             let path = path_key(collection.segments());
-            let listed = if params.show_missing {
-                list_with_missing(
-                    &reach.retrier(),
-                    &database,
-                    &collection,
-                    size,
-                    page.as_ref(),
-                )
-                .await
-            } else {
-                list_documents(
-                    &reach.retrier(),
-                    &database,
-                    &collection,
-                    size,
-                    page.as_ref(),
-                )
-                .await
-            };
+            let watch = ReadWatch::new();
+            let mut cut_short = CountOnDrop::new(&reach, &id, path.clone(), &watch);
+            let listed = list_watched(
+                &reach.retrier(),
+                &database,
+                &collection,
+                size,
+                page.as_ref(),
+                if params.show_missing {
+                    Documents::WithMissing
+                } else {
+                    Documents::Documents
+                },
+                &watch,
+            )
+            .await;
+            cut_short.ended();
             let listed = match listed {
                 Ok(listed) => listed,
                 Err(error) => {
@@ -513,6 +548,9 @@ impl Command for ListDocuments {
                 }
             };
             reach.report(&id, path, &listed.counts);
+            let loaded = params
+                .loaded
+                .saturating_add(u64::try_from(listed.entries.len()).unwrap_or(u64::MAX));
             let entries = listed
                 .entries
                 .iter()
@@ -525,6 +563,9 @@ impl Command for ListDocuments {
             Ok(DocumentsListOutput {
                 entries,
                 page_size: size.get(),
+                loaded,
+                confirmed_items_reached: next.is_some()
+                    && confirmed.is_some_and(|number| loaded >= number),
                 more_exist: next.is_some(),
                 next_page_token: next.map(|next| next.as_received().to_owned()),
             })
@@ -587,13 +628,22 @@ impl Command for GetDocument {
             let reach = reach(&context, &params.connection).await?;
             let database = reach.database(params.database.as_deref())?;
             let path = document_path(&params.path)?;
-            let got = batch_get(
+            let watch = ReadWatch::new();
+            let mut cut_short = CountOnDrop::new(
+                &reach,
+                database.name().database(),
+                path_key(path.segments()),
+                &watch,
+            );
+            let got = batch_get_watched(
                 &reach.retrier(),
                 &database,
                 std::slice::from_ref(&path),
                 None,
+                &watch,
             )
             .await;
+            cut_short.ended();
             // A read that failed is counted for what it had received (FS-140).
             let counts = match &got {
                 Ok(got) => got.counts,

@@ -434,6 +434,11 @@ fn fact(error: &Error, name: &str) -> Option<&'static str> {
     error.fact(name).and_then(|value| value.as_text())
 }
 
+/// The list `name` of a refusal for want of a confirmation (SEC-059).
+fn asked(error: &Error, name: &str) -> String {
+    error.fact(name).unwrap().to_string()
+}
+
 fn connection_of(added: &Value) -> Value {
     added["added"]["connection"].clone()
 }
@@ -515,7 +520,7 @@ fn adding_follows_its_fixed_order() {
         .run("connections.confirm_gcloud_location", &params)
         .unwrap_err();
     assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
-    assert_eq!(fact(&refused, "confirm_with"), Some("gcloud_location"));
+    assert_eq!(asked(&refused, "confirm_with"), "[gcloud_location]");
     assert_eq!(
         code(rig.confirmed("connections.confirm_gcloud_location", &params, "gcloud")),
         CONFIRMATION_REQUIRED.as_str()
@@ -1278,7 +1283,7 @@ fn a_location_is_confirmed_by_the_whole_cleaned_text_the_decision_shows() {
             .confirmed("connections.confirm_gcloud_location", &params, &look_alike)
             .unwrap_err();
         assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{look_alike:?}");
-        assert_eq!(fact(&refused, "confirm_with"), Some("gcloud_location"));
+        assert_eq!(asked(&refused, "confirm_with"), "[gcloud_location]");
     }
     assert!(rig.process.runs().is_empty(), "nothing ran on a look-alike");
 

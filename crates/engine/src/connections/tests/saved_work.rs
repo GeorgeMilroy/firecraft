@@ -424,8 +424,8 @@ fn a_saved_view_is_deleted_on_confirmation() {
     let refused = rig.run("data_views.delete", &params).unwrap_err();
     assert_eq!(refused.code(), crate::CONFIRMATION_REQUIRED);
     assert_eq!(
-        refused.fact("confirm_with").and_then(|kind| kind.as_text()),
-        Some("view_name")
+        refused.fact("confirm_with").unwrap().to_string(),
+        "[view_name]"
     );
     assert_eq!(refused.fact("deletes_premigration_copy"), Some(true.into()));
     assert!(rig.has_copy());

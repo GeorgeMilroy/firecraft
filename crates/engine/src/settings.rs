@@ -189,6 +189,8 @@ pub struct Settings {
     /// The setting shows its default, the value stays stored until the setting is changed, and
     /// no retention pass runs while one of saved data is among them ([`Settings::unfit_data`]).
     unfit: BTreeMap<&'static str, Value>,
+    /// The stored settings could not be read: these are the defaults, not what the user chose.
+    unread: bool,
 }
 
 impl Default for Settings {
@@ -211,6 +213,7 @@ impl Default for Settings {
             large_read_items: crate::firestore::queries::DEFAULT_LARGE_READ_ITEMS,
             other: BTreeMap::new(),
             unfit: BTreeMap::new(),
+            unread: false,
         }
     }
 }
@@ -364,6 +367,38 @@ fn port(key: &'static str, value: &Value) -> Result<u16, Error> {
 }
 
 impl Settings {
+    /// The settings shown while the stored ones cannot be read: the defaults, marked as not being
+    /// what the user chose (LOC-015).
+    #[must_use]
+    pub(crate) fn unread() -> Self {
+        Self {
+            unread: true,
+            ..Self::default()
+        }
+    }
+
+    /// The threshold a large read is judged against (PRD-015): `safety.large_read_items`, or the
+    /// lowest value of its range while what the user chose is not known, because the settings
+    /// cannot be read or the stored value does not fit. The user may have chosen less than the
+    /// default, so more is asked then, and nothing is blocked (LOC-015).
+    #[must_use]
+    pub fn large_read_threshold(&self) -> u64 {
+        let known = !self.unread
+            && !self
+                .unfit
+                .contains_key(crate::firestore::queries::LARGE_READ_SETTING);
+        u64::from(if known {
+            self.large_read_items
+        } else {
+            *crate::firestore::queries::LARGE_READ_ITEMS.start()
+        })
+    }
+
+    /// Whether a stored value of a setting that protects something does not fit it.
+    pub(crate) fn has_unfit(&self) -> bool {
+        !self.unfit.is_empty()
+    }
+
     /// The value of the setting `key`.
     ///
     /// # Errors
@@ -805,7 +840,7 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
         let mut refusal = Error::new(Category::InvalidInput, FILE_NOT_JSON);
         for fact in error.facts() {
             if fact.name.as_str() == "line" || fact.name.as_str() == "column" {
-                refusal = refusal.with_fact(fact.name, fact.value);
+                refusal = refusal.with_fact(fact.name, fact.value.clone());
             }
         }
         refusal

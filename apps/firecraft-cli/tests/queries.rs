@@ -208,12 +208,11 @@ fn a_query_is_paged_to_its_end_from_the_cli() {
 
 /// PRD-015 and SEC-059: a page that would take the total above `safety.large_read_items` stops
 /// before it is read, with exit code 1, `command.confirmation_required` whose `confirm` is the
-/// threshold, and no item printed; `--confirm` with the threshold reads up to it, and the result
-/// says that more may exist. The rows are proven only in part: a number above the threshold, which
-/// they also accept, does not confirm yet, so the marker does not name them.
+/// threshold, and no item printed; `--confirm` with the threshold, or with any number above it,
+/// reads up to that number, and the result says that more may exist.
 #[test]
-fn a_large_read_stops_until_confirmed_with_the_threshold() {
-    covers!(E: "QA-051");
+fn a_large_read_stops_until_confirmed_with_a_number_not_less_than_the_threshold() {
+    covers!(E: "QA-051", "PRD-015", "SEC-059");
     let home = TempDir::new("firecraft-cli-large-read").unwrap();
     let emulator = firestore();
     let id = connection(home.path(), &emulator);
@@ -232,7 +231,8 @@ fn a_large_read_stops_until_confirmed_with_the_threshold() {
     assert_eq!(error["error"]["code"], "command.confirmation_required");
     let facts = error["error"]["facts"].as_array().unwrap();
     assert!(
-        facts.contains(&json!({"name": "confirm", "value": 15})),
+        facts.contains(&json!({"name": "confirm", "value": [15]}))
+            && facts.contains(&json!({"name": "confirm_with", "value": [""]})),
         "{facts:?}"
     );
     assert_eq!(
@@ -243,13 +243,16 @@ fn a_large_read_stops_until_confirmed_with_the_threshold() {
             .count(),
         0
     );
-    let wrong = run_with(
-        home.path(),
-        "firestore.documents.query",
-        &params,
-        &["--confirm", "14"],
-    );
-    assert_eq!(wrong.status.code(), Some(1));
+    for text in ["14", "018", "18.0"] {
+        let wrong = run_with(
+            home.path(),
+            "firestore.documents.query",
+            &params,
+            &["--confirm", text],
+        );
+        assert_eq!(wrong.status.code(), Some(1), "{text}");
+        assert!(wrong.stdout.is_empty());
+    }
 
     let (documents, page) = lines(&run_with(
         home.path(),
@@ -261,6 +264,29 @@ fn a_large_read_stops_until_confirmed_with_the_threshold() {
     assert_eq!(page["loaded"], 15);
     assert_eq!(page["more_may_follow"], true);
     assert_eq!(page["confirmed_items_reached"], true);
+
+    // Of several numbers the largest counts.
+    let (documents, page) = lines(&run_with(
+        home.path(),
+        "firestore.documents.query",
+        &params,
+        &["--confirm", "18", "--confirm", "15"],
+    ));
+    assert_eq!(documents.len(), 18);
+    assert_eq!(page["confirmed_items_reached"], true);
+
+    // A listing is judged the same way.
+    let listing = json!({"connection": id, "collection": "users", "page_size": 500});
+    let refused = run_with(home.path(), "firestore.documents.list", &listing, &[]);
+    assert_eq!(refused.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "command.confirmation_required");
+    assert!(
+        error["error"]["facts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name": "items", "value": 500}))
+    );
 }
 
 /// An aggregation and one query on two targets run from the CLI: the aggregation's labelled

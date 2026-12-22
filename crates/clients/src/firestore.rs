@@ -69,6 +69,7 @@ mod databases;
 mod listing;
 mod query;
 mod stream;
+mod watch;
 
 /// The REST JSON of a value, both ways: the model's one converter
 /// ([`firecraft_model::firestore::rest`]), which the query JSON uses too.
@@ -91,7 +92,7 @@ use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 pub use address::{
     ADDRESS_INVALID, ADDRESS_TOO_LONG, EMULATOR_REQUEST_LINE_LIMIT, EMULATOR_REQUESTS, encode_id,
 };
-pub use batch_get::{BatchGot, batch_get, batch_get_request};
+pub use batch_get::{BatchGot, batch_get, batch_get_request, batch_get_watched};
 pub use collections::{CollectionIdsPage, list_collection_ids, list_collection_ids_request};
 pub use commit::{
     CommitOutcome, Committed, Precondition, Write, commit, commit_request, write_shapes,
@@ -102,14 +103,15 @@ pub use databases::{
 };
 pub use firecraft_model::firestore::MAX_VALUE_DEPTH;
 pub use listing::{
-    DocumentsPage, Entry, list_documents, list_documents_request, list_with_missing,
-    list_with_missing_request,
+    DocumentsPage, Entry, Listing, list_documents, list_documents_request, list_watched,
+    list_with_missing, list_with_missing_request,
 };
 pub use query::{
     AGGREGATION_ANSWER_LIMIT, AggregateResult, AggregateValue, Aggregated, PARENT_INVALID,
     QueryFailure, QueryPage, run_aggregation, run_aggregation_request, run_query,
     run_query_request, structured_query_json,
 };
+pub use watch::ReadWatch;
 pub use wire::{PlaceStep, WireError, WireRule};
 
 use crate::emulators::address::EmulatorAddress;
@@ -337,7 +339,7 @@ impl FirestoreError {
     }
 
     /// What a `batchGet` received before it failed, the attempts that were retried included, or
-    /// what a page of a listing held that was then refused, for the meter (FS-140, FS-142): each
+    /// what the pages of a listing held that broke off or were refused, for the meter (FS-140, FS-142): each
     /// document that arrived, one that cannot be read included; nothing for any other call. A query's page and a commit's
     /// outcome carry their own counts.
     #[must_use]

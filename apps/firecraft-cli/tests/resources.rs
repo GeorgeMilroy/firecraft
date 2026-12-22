@@ -57,7 +57,7 @@ fn a_resource_is_added_with_its_name_typed_back() {
     );
     assert_eq!(
         fact(&refused, "confirm_with"),
-        Some(&json!("instance_host"))
+        Some(&json!(["instance_host"]))
     );
     assert_eq!(resources(&machine), json!([]), "nothing was added");
 
@@ -124,7 +124,10 @@ fn a_marked_resource_refuses_writes_and_is_unmarked_only_with_its_name() {
 
     let unmark = machine.fails("connections.read_only_marks.set", &mark(false));
     assert_eq!(unmark["code"], "command.confirmation_required", "{unmark}");
-    assert_eq!(fact(&unmark, "confirm_with"), Some(&json!("resource_name")));
+    assert_eq!(
+        fact(&unmark, "confirm_with"),
+        Some(&json!(["resource_name"]))
+    );
     assert!(!unmark.to_string().contains("demo-bucket"), "{unmark}");
     assert_eq!(
         resources(&machine)[0]["read_only"],
@@ -134,7 +137,10 @@ fn a_marked_resource_refuses_writes_and_is_unmarked_only_with_its_name() {
 
     let remove = machine.fails("connections.resources.remove", &bucket);
     assert_eq!(remove["code"], "command.confirmation_required", "{remove}");
-    assert_eq!(fact(&remove, "confirm_with"), Some(&json!("resource_name")));
+    assert_eq!(
+        fact(&remove, "confirm_with"),
+        Some(&json!(["resource_name"]))
+    );
     assert_eq!(
         resources(&machine)[0]["read_only"],
         true,

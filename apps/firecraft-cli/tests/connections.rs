@@ -170,7 +170,7 @@ fn a_pasted_token_connection_through_the_cli() {
     assert_eq!(refused["code"], "command.confirmation_required");
     assert_eq!(
         fact(&refused, "confirm_with"),
-        Some(&json!("connection_name"))
+        Some(&json!(["connection_name"]))
     );
     assert!(!refused.to_string().contains("Demo staging"));
     let removed = ok(&run(

@@ -11,8 +11,8 @@ use firecraft_model::{FactValue, UtcTime};
 use firecraft_testkit::covers;
 
 use super::{
-    LargeRead, MAX_VIOLATIONS_LISTED, check_violations, judge_large_read, large_read_confirmation,
-    query_path_key, read_cursor, read_time_usable, write_cursor,
+    LargeRead, MAX_VIOLATIONS_LISTED, ReadAsk, check_violations, judge_large_read,
+    large_read_confirmation, query_path_key, read_cursor, read_time_usable, write_cursor,
 };
 use crate::meter::PathKey;
 
@@ -47,42 +47,67 @@ fn the_first_pages_read_time_is_used_while_it_is_less_than_fifty_five_minutes_ol
     assert!(read_time_usable(precise, now(55, 0)));
 }
 
-/// PRD-015 through the pages of FS-009: the total judged is what is loaded plus the page asked
-/// for; at the threshold nothing is asked, one above it is, and a confirmation reads no further
-/// than its number.
+/// PRD-015 through the pages of FS-009: the total judged is what is loaded plus what the page can
+/// deliver; at the threshold nothing is asked, one above it is, and a confirmation reads no
+/// further than its number and confirms nothing once that many are loaded.
 #[test]
 fn a_read_is_asked_about_above_the_threshold_and_reads_no_further_than_confirmed() {
     covers!("FS-009");
-    assert_eq!(judge_large_read(950, 50, 1_000, None), LargeRead::Within);
-    assert_eq!(judge_large_read(0, 1_000, 1_000, None), LargeRead::Within);
-    assert_eq!(
-        judge_large_read(951, 50, 1_000, None),
-        LargeRead::Unconfirmed { threshold: 1_000 }
-    );
-    assert_eq!(
-        judge_large_read(0, 1_001, 1_000, None),
-        LargeRead::Unconfirmed { threshold: 1_000 }
-    );
+    let judged = |loaded, size, threshold, confirmed| {
+        judge_large_read(&ReadAsk::of_listing(loaded, size), threshold, confirmed)
+    };
+    assert_eq!(judged(950, 50, 1_000, None), LargeRead::Within);
+    assert_eq!(judged(0, 1_000, 1_000, None), LargeRead::Within);
+    let asked = LargeRead::Unconfirmed { least: 1_000 };
+    assert_eq!(judged(951, 50, 1_000, None), asked);
+    assert_eq!(judged(0, 1_001, 1_000, None), asked);
     // A number below the threshold confirms nothing.
+    assert_eq!(judged(951, 50, 1_000, Some(999)), asked);
+    for number in [1_000, 5_000] {
+        assert_eq!(
+            judged(951, 50, 1_000, Some(number)),
+            LargeRead::Confirmed { number }
+        );
+    }
+    let page = ReadAsk::of_listing(951, 50);
+    assert_eq!(page.page_within(Some(1_000)), 49);
+    assert_eq!(page.page_within(Some(5_000)), 50);
+    assert_eq!(page.page_within(None), 50);
+    assert_eq!(page.page_within(Some(900)), 0);
+    // Once that many are loaded it asks for a number that reads on.
     assert_eq!(
-        judge_large_read(951, 50, 1_000, Some(999)),
-        LargeRead::Unconfirmed { threshold: 1_000 }
+        judged(1_000, 50, 1_000, Some(1_000)),
+        LargeRead::Unconfirmed { least: 1_001 }
     );
+    assert_eq!(ReadAsk::of_listing(u64::MAX, 50).total(), u64::MAX);
+}
+
+/// What an offset skips counts, what the query's own limit leaves is what can come, and a run on
+/// several targets is judged by its total.
+#[test]
+fn what_a_query_can_read_counts_its_offset_its_limit_and_its_targets() {
+    covers!("FS-009", "FS-044");
+    let mut query = Query::new(Target::collection("users").unwrap());
+    let ask = |query: &Query, loaded, times| ReadAsk::of_query(query, loaded, 50, times);
+    assert_eq!(ask(&query, 0, 1).total(), 50);
+    assert_eq!(ask(&query, 0, 3).total(), 150);
+    query.limit = Some(60);
+    assert_eq!(ask(&query, 0, 1).page, 50);
+    assert_eq!(ask(&query, 50, 1).page, 10);
+    assert_eq!(ask(&query, 60, 1).page, 0);
+    // Nothing is sent for an empty page, whatever was loaded.
     assert_eq!(
-        judge_large_read(951, 50, 1_000, Some(1_000)),
-        LargeRead::Confirmed { page: 49 }
+        judge_large_read(&ask(&query, 60, 1), 1, None),
+        LargeRead::Within
     );
+    query.offset = Some(500);
+    let skipping = ask(&query, 50, 1);
+    assert_eq!(skipping.total(), 560);
+    assert_eq!(ask(&query, 0, 3).total(), 1_650);
+    assert_eq!(skipping.page_within(Some(553)), 3);
     assert_eq!(
-        judge_large_read(951, 50, 1_000, Some(5_000)),
-        LargeRead::Confirmed { page: 50 }
-    );
-    assert_eq!(
-        judge_large_read(1_000, 50, 1_000, Some(1_000)),
-        LargeRead::Confirmed { page: 0 }
-    );
-    assert_eq!(
-        judge_large_read(u64::MAX, 50, 1, Some(u64::MAX)),
-        LargeRead::Confirmed { page: 0 }
+        judge_large_read(&skipping, 100, Some(550)),
+        LargeRead::Unconfirmed { least: 551 }
     );
 }
 
@@ -170,7 +195,7 @@ fn facts(error: &firecraft_model::Error, name: &str) -> Vec<FactValue> {
         .facts()
         .iter()
         .filter(|fact| fact.name.as_str() == name)
-        .map(|fact| fact.value)
+        .map(|fact| fact.value.clone())
         .collect()
 }
 

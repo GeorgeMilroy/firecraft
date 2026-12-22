@@ -360,7 +360,7 @@ impl Record {
         self.facts
             .iter()
             .find(|fact| fact.name == name)
-            .map(|fact| fact.value)
+            .map(|fact| fact.value.clone())
     }
 }
 

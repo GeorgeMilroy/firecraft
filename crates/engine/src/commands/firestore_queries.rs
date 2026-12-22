@@ -45,19 +45,19 @@ use firecraft_model::firestore::{
     DatabaseName, Document, FieldPath, Map, Timestamp, Value as FirestoreValue, rest,
 };
 use firecraft_model::json::{self, Limits};
-use firecraft_model::{Category, Error, ErrorCode, FactValue, Scope, error_code, text};
+use firecraft_model::{Category, Error, ErrorCode, FactItem, FactValue, Scope, error_code, text};
 use firecraft_ports::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::command::{Command, ConfirmText, Confirmation, Context};
+use crate::command::{Command, Confirmation, Context};
 use crate::commands::firestore::{read_meta, to_serde, typed};
 use crate::connections::view::Shown;
 use crate::firestore::index::{IndexNeeded, index_needed};
 use crate::firestore::queries::{
-    LargeRead, MAX_TARGETS, Retarget, check_violations, judge_large_read, query_path_key,
-    read_cursor, read_time_usable, retarget, targets_invalid, write_cursor,
+    MAX_TARGETS, ReadAsk, Retarget, check_violations, large_read_allowed, large_read_asked,
+    query_path_key, read_cursor, read_time_usable, retarget, targets_invalid, write_cursor,
 };
 use crate::firestore::{Reach, collection_path, document_path, page_size, reach, record_query_run};
 use crate::invocation::PartialResult;
@@ -239,7 +239,7 @@ fn read_time_param(text: Option<&String>) -> Result<Option<Timestamp>, Error> {
 pub struct FactView {
     /// The fact's name.
     pub name: &'static str,
-    /// Its value: a text fixed in the source, a number or a flag.
+    /// Its value: a text fixed in the source, a number, a flag, or a list of texts and numbers.
     pub value: Value,
 }
 
@@ -277,6 +277,13 @@ impl FailureView {
                         FactValue::Unsigned(number) => Value::from(*number),
                         FactValue::Signed(number) => Value::from(*number),
                         FactValue::Flag(flag) => Value::from(*flag),
+                        FactValue::List(items) => items
+                            .iter()
+                            .map(|item| match item {
+                                FactItem::Static(text) => Value::from(text.as_str()),
+                                FactItem::Unsigned(number) => Value::from(*number),
+                            })
+                            .collect(),
                     },
                 })
                 .collect(),
@@ -396,15 +403,15 @@ enum PageError {
     /// The invocation ends with this error: a cancellation, or a partial result that could not
     /// be delivered.
     Stop(Error),
-    /// The page failed with this error and what is shown of it; a run on several targets goes on
-    /// with the others.
-    Failed(Error, Box<FailureView>),
+    /// The page failed with this error and what is shown of it, after this many reads (FS-140); a
+    /// run on several targets goes on with the others.
+    Failed(Error, Box<FailureView>, u64),
 }
 
 impl PageError {
     fn failed(error: Error) -> Self {
         let view = FailureView::of(&error, None, None);
-        Self::Failed(error, Box::new(view))
+        Self::Failed(error, Box::new(view), 0)
     }
 }
 
@@ -478,13 +485,13 @@ struct PageAsk<'a> {
     warnings: &'a [QueryViolation],
 }
 
-/// The empty result of a page that sends nothing.
-fn nothing_read(ask: &PageAsk<'_>, more: bool, after: Option<String>) -> PageOutput {
+/// The empty result of a page that sends nothing: the query's own limit is reached (FS-009).
+fn nothing_read(ask: &PageAsk<'_>) -> PageOutput {
     PageOutput {
         received: 0,
         loaded: ask.loaded,
-        more_may_follow: more,
-        next: if more { after } else { None },
+        more_may_follow: false,
+        next: None,
         first_read_time: ask.first_read_time.map(Timestamp::format_rfc3339),
         read_time: None,
         spans_two_times: false,
@@ -577,7 +584,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
     .map_err(PageError::failed)?;
     // The query's own limit is reached: nothing more is asked (FS-009).
     let Some(mut prepared) = prepared else {
-        return Ok(nothing_read(ask, false, None));
+        return Ok(nothing_read(ask));
     };
     if let Some(limit) = &mut prepared.request.structured_query.limit {
         *limit = ask.page.min(*limit);
@@ -672,7 +679,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
     let error = match failure {
         Some(error) if page.received == 0 => {
             let (error, view) = failure_of(&error, ask.query, ask.reach.is_emulator());
-            return Err(PageError::Failed(error, Box::new(view)));
+            return Err(PageError::Failed(error, Box::new(view), page.counts.reads));
         }
         Some(error) => Some(failure_of(&error, ask.query, ask.reach.is_emulator()).1),
         None => None,
@@ -711,52 +718,34 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
 // ----- the large read --------------------------------------------------------------------------
 
 /// The settings, read from the store.
-async fn settings_of(context: &Context) -> Result<crate::settings::Settings, Error> {
+pub(crate) async fn settings_of(context: &Context) -> Result<crate::settings::Settings, Error> {
     let mut slot = context.hold(StoreNeed::Open).await?;
-    Ok(crate::commands::settings::load(slot.store()?).await?.0)
+    Ok(crate::commands::settings::load_or_unread(slot.store()?)
+        .await?
+        .0)
 }
 
-/// The confirmation a read of `pages` pages of the call's page size after `loaded` documents
-/// needs (PRD-015, SEC-059): none within `safety.large_read_items`; above it, the threshold, as
-/// the fact `confirm` holds it, with the fact `items`, the total judged.
-///
-/// The confirmation an invocation carries reaches the command as text compared exactly
-/// ([`ConfirmText`]), so the threshold itself is the text that confirms; PRD-015's comparison as
-/// a number ([`crate::firestore::queries::large_read_confirmation`]) needs the text itself to
-/// reach the command.
-async fn large_read_asked(
+/// The query of documents in `text`, the query JSON of FS-303.
+fn documents_query(text: &Value) -> Result<Query, Error> {
+    let query = read_query_param(text)?;
+    refuse_aggregations(&query)?;
+    Ok(query)
+}
+
+/// The confirmation the next page of `query` after `loaded` documents, on each of `targets`
+/// targets, needs (PRD-015).
+async fn query_read_asked(
     context: &Context,
+    query: &Value,
     page_size_given: Option<u32>,
-    pages: u64,
+    targets: u64,
     loaded: u64,
 ) -> Result<Option<Confirmation>, Error> {
+    let query = documents_query(query)?;
     let settings = settings_of(context).await?;
     let size = page_size(page_size_given, settings.firestore_page_size)?;
-    let asked = u64::from(size.get()).saturating_mul(pages);
-    let threshold = u64::from(settings.large_read_items);
-    Ok(match judge_large_read(loaded, asked, threshold, None) {
-        LargeRead::Within | LargeRead::Confirmed { .. } => None,
-        LargeRead::Unconfirmed { threshold } => Some(Confirmation {
-            text: ConfirmText::Typed {
-                kind: text!(""),
-                text: threshold.to_string(),
-            },
-            facts: vec![
-                (text!("confirm"), threshold.into()),
-                (text!("items"), loaded.saturating_add(asked).into()),
-            ],
-        }),
-    })
-}
-
-/// The most documents the page may ask for after `loaded`, of `asked`: all of them within the
-/// threshold; once confirmed (the engine runs the body only then), no more than the threshold in
-/// all.
-fn large_read_page(loaded: u64, asked: u64, threshold: u64) -> u64 {
-    match judge_large_read(loaded, asked, threshold, Some(threshold)) {
-        LargeRead::Within | LargeRead::Unconfirmed { .. } => asked,
-        LargeRead::Confirmed { page } => page,
-    }
+    let ask = ReadAsk::of_query(&query, loaded, u64::from(size.get()), targets);
+    Ok(large_read_asked(&ask, settings.large_read_threshold()))
 }
 
 // ----- firestore.documents.query ---------------------------------------------------------------
@@ -836,8 +825,9 @@ impl Command for RunQuery {
         params: &'a QueryParams,
         context: &'a Context,
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
-        Box::pin(large_read_asked(
+        Box::pin(query_read_asked(
             context,
+            &params.query,
             params.page_size,
             1,
             params.loaded,
@@ -852,8 +842,7 @@ impl Command for RunQuery {
         Box::pin(async move {
             let reach = reach(&context, &params.connection).await?;
             let size = page_size(params.page_size, reach.settings().firestore_page_size)?;
-            let query = read_query_param(&params.query)?;
-            refuse_aggregations(&query)?;
+            let query = documents_query(&params.query)?;
             let place = place_of(&params.place)?;
             let database =
                 reach.database(params.database.as_deref().or(query.database.as_deref()))?;
@@ -876,12 +865,12 @@ impl Command for RunQuery {
             if first_read_time.is_some() && after.is_none() {
                 return Err(cursor_rule(text!("read_time_without_cursor")));
             }
-            let size = u64::from(size.get());
-            let page = large_read_page(
-                params.loaded,
-                size,
-                u64::from(reach.settings().large_read_items),
-            );
+            let read = ReadAsk::of_query(&query, params.loaded, u64::from(size.get()), 1);
+            let confirmed = large_read_allowed(
+                &read,
+                reach.settings().large_read_threshold(),
+                context.confirmed_items(),
+            )?;
             // A page after the first is never a run (FS-055).
             if params.record_history && after.is_none() {
                 record_query_run(
@@ -901,23 +890,20 @@ impl Command for RunQuery {
                 target: None,
                 loaded: params.loaded,
                 after: after.as_ref(),
-                page: u32::try_from(page).unwrap_or(u32::MAX),
+                page: u32::try_from(read.page_within(confirmed)).unwrap_or(u32::MAX),
                 first_read_time,
                 warnings: &warned,
             };
-            if page == 0 {
-                // The number confirmed is loaded: nothing more is read (PRD-015).
-                let mut output = nothing_read(&ask, true, params.after.clone());
-                output.confirmed_items_reached = true;
-                return Ok(output);
-            }
             match read_page(&ask).await {
                 Ok(mut output) => {
-                    output.confirmed_items_reached = page < size && output.more_may_follow;
+                    output.confirmed_items_reached = output.more_may_follow
+                        && confirmed.is_some_and(|number| {
+                            output.loaded.saturating_add(read.skipped) >= number
+                        });
                     Ok(output)
                 }
                 Err(PageError::Stop(error)) => Err(error),
-                Err(PageError::Failed(error, view)) => {
+                Err(PageError::Failed(error, view, _)) => {
                     if view.message.is_some() || view.index.is_some() {
                         context.partial_result(&Refused { refusal: &view }).await?;
                     }
@@ -1351,7 +1337,13 @@ impl Command for RunMany {
             return Box::pin(async { Ok(None) });
         }
         let targets = u64::try_from(params.targets.len()).unwrap_or(u64::MAX);
-        Box::pin(large_read_asked(context, params.page_size, targets, 0))
+        Box::pin(query_read_asked(
+            context,
+            &params.query,
+            params.page_size,
+            targets,
+            0,
+        ))
     }
 
     fn run<'a>(
@@ -1366,13 +1358,17 @@ impl Command for RunMany {
                     .with_fact(text!("found"), count)
                     .with_fact(text!("limit"), MAX_TARGETS));
             }
-            let query = read_query_param(&params.query)?;
-            refuse_aggregations(&query)?;
+            let query = documents_query(&params.query)?;
             let settings = settings_of(&context).await?;
             let size = u64::from(page_size(params.page_size, settings.firestore_page_size)?.get());
-            let asked = size.saturating_mul(u64::try_from(count).unwrap_or(u64::MAX));
-            // Confirmed or within the threshold: the documents all targets may still deliver.
-            let mut left = large_read_page(0, asked, u64::from(settings.large_read_items));
+            let times = u64::try_from(count).unwrap_or(u64::MAX);
+            let ask = ReadAsk::of_query(&query, 0, size, times);
+            // The items all targets may still read, when their number was confirmed.
+            let mut left = large_read_allowed(
+                &ask,
+                settings.large_read_threshold(),
+                context.confirmed_items(),
+            )?;
             let mut output = RunManyOutput {
                 targets: Vec::with_capacity(count),
                 read: 0,
@@ -1395,7 +1391,8 @@ impl Command for RunMany {
                     error: None,
                     not_read: false,
                 };
-                if left == 0 {
+                let page = ask.page_within(left);
+                if page == 0 && ask.page > 0 {
                     shown.not_read = true;
                     shown.database = place.database;
                     output.not_read = output.not_read.saturating_add(1);
@@ -1403,7 +1400,8 @@ impl Command for RunMany {
                     continue;
                 }
                 let read =
-                    run_target(&context, &query, &params, target, number, left, &mut place).await;
+                    run_target(&context, &query, &params, target, number, page, &mut place).await;
+                let spent;
                 shown.database = place.database;
                 match place.path {
                     Some(PathKey::Path(path)) => shown.path = Some(path),
@@ -1414,18 +1412,21 @@ impl Command for RunMany {
                     Some(PathKey::None | PathKey::Other) | None => {}
                 }
                 match read {
-                    Ok(page) => {
-                        left = left.saturating_sub(page.received);
-                        output.documents = output.documents.saturating_add(page.received);
+                    Ok(mut read) => {
+                        spent = read.received.saturating_add(read.skipped);
+                        output.documents = output.documents.saturating_add(read.received);
                         output.read = output.read.saturating_add(1);
-                        shown.page = Some(page);
+                        read.confirmed_items_reached = page < ask.page && read.more_may_follow;
+                        shown.page = Some(read);
                     }
                     Err(PageError::Stop(error)) => return Err(error),
-                    Err(PageError::Failed(_, view)) => {
+                    Err(PageError::Failed(_, view, reads)) => {
+                        spent = reads;
                         output.failed = output.failed.saturating_add(1);
                         shown.error = Some(*view);
                     }
                 }
+                left = left.map(|left| left.saturating_sub(spent));
                 output.targets.push(shown);
             }
             Ok(output)

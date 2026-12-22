@@ -286,9 +286,51 @@ impl fmt::Debug for DeclaredName {
     }
 }
 
+/// One item of a [`FactValue::List`]: a text fixed in the source or a number, so that a list
+/// holds nothing a single fact could not (SEC-059, ARC-081).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FactItem {
+    /// Text fixed at compile time; the empty text where the item does not apply.
+    Static(StaticText),
+    /// An unsigned number, such as a count or a threshold.
+    Unsigned(u64),
+}
+
+impl FactItem {
+    /// The text of a textual item, `None` for a number.
+    #[must_use]
+    pub const fn as_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Static(text) => Some(text.as_str()),
+            Self::Unsigned(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for FactItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(text) => write!(f, "{}", Escaped(text.as_str())),
+            Self::Unsigned(number) => write!(f, "{number}"),
+        }
+    }
+}
+
+impl From<StaticText> for FactItem {
+    fn from(value: StaticText) -> Self {
+        Self::Static(value)
+    }
+}
+
+impl From<u64> for FactItem {
+    fn from(value: u64) -> Self {
+        Self::Unsigned(value)
+    }
+}
+
 /// The value of one diagnostic fact. There is deliberately no variant for text known only at run
 /// time: see the module documentation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FactValue {
     /// Text fixed at compile time, such as the name of a rule or a field.
     Static(StaticText),
@@ -300,6 +342,9 @@ pub enum FactValue {
     Signed(i64),
     /// A flag.
     Flag(bool),
+    /// Several values of one fact, in an order the fact's name gives a meaning, such as the
+    /// confirmations an invocation still needs (SEC-059).
+    List(Vec<FactItem>),
 }
 
 impl fmt::Display for FactValue {
@@ -310,18 +355,37 @@ impl fmt::Display for FactValue {
             Self::Unsigned(number) => write!(f, "{number}"),
             Self::Signed(number) => write!(f, "{number}"),
             Self::Flag(flag) => write!(f, "{flag}"),
+            Self::List(items) => {
+                f.write_str("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                f.write_str("]")
+            }
         }
     }
 }
 
 impl FactValue {
-    /// The text of a textual value, `None` for a number or a flag.
+    /// The text of a textual value, `None` for a number, a flag or a list.
     #[must_use]
     pub const fn as_text(&self) -> Option<&'static str> {
         match self {
             Self::Static(text) => Some(text.as_str()),
             Self::Declared(name) => Some(name.as_str()),
-            Self::Unsigned(_) | Self::Signed(_) | Self::Flag(_) => None,
+            Self::Unsigned(_) | Self::Signed(_) | Self::Flag(_) | Self::List(_) => None,
+        }
+    }
+
+    /// The items of a list, `None` for any other value.
+    #[must_use]
+    pub fn as_list(&self) -> Option<&[FactItem]> {
+        match self {
+            Self::List(items) => Some(items),
+            _ => None,
         }
     }
 }
@@ -374,8 +438,14 @@ impl From<bool> for FactValue {
     }
 }
 
+impl From<Vec<FactItem>> for FactValue {
+    fn from(value: Vec<FactItem>) -> Self {
+        Self::List(value)
+    }
+}
+
 /// One named diagnostic fact, such as `status = 503` or `rule = "https_required"`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fact {
     /// The fact's name, fixed at compile time.
     pub name: StaticText,
@@ -440,7 +510,7 @@ impl Error {
         self.facts
             .iter()
             .find(|fact| fact.name == name)
-            .map(|fact| fact.value)
+            .map(|fact| fact.value.clone())
     }
 
     /// Whether this error may be retried automatically, from its category (spec 002, section 9).
@@ -464,7 +534,7 @@ impl StdError for Error {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Category, DeclaredName, Error, ErrorCode, FactValue, Retry};
+    use super::{Category, DeclaredName, Error, ErrorCode, FactItem, FactValue, Retry};
     use crate::text;
 
     #[test]
@@ -556,6 +626,30 @@ mod tests {
         assert_eq!(error.fact("missing"), None);
         assert_eq!(error.facts().len(), 3);
         assert_eq!(error.code().text(), "network.timeout");
+    }
+
+    /// A list holds texts fixed in the source and numbers, each shown as it would be alone.
+    #[test]
+    fn a_list_fact_shows_its_items_in_order() {
+        firecraft_testkit::covers!("ARC-081");
+        let items = vec![
+            FactItem::from(text!("erase")),
+            FactItem::from(1000_u64),
+            FactItem::from(text!("")),
+            FactItem::from(text!("one\ntwo")),
+        ];
+        let error = Error::new(Category::InvalidInput, crate::error_code!("a.b"))
+            .with_fact(text!("confirm"), items.clone());
+        assert_eq!(
+            error.to_string(),
+            "invalid_input: a.b confirm=[erase,1000,,one\\ntwo]"
+        );
+        let value = error.fact("confirm").unwrap();
+        assert_eq!(value.as_list(), Some(items.as_slice()));
+        assert_eq!(value.as_text(), None);
+        assert_eq!(items[0].as_text(), Some("erase"));
+        assert_eq!(items[1].as_text(), None);
+        assert_eq!(FactValue::Flag(true).as_list(), None);
     }
 
     #[test]

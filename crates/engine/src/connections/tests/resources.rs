@@ -190,7 +190,7 @@ fn resources_added_by_hand_are_confirmed_saved_listed_and_removed() {
         assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
         assert_eq!(
             fact(&refused, "confirm_with").as_deref(),
-            Some("instance_host")
+            Some("[instance_host]")
         );
         assert_eq!(
             fact(&refused, "may_belong_to_another_project").as_deref(),
@@ -212,7 +212,7 @@ fn resources_added_by_hand_are_confirmed_saved_listed_and_removed() {
     let refused = rig.add_resource(&id, "bucket", BUCKET, None).unwrap_err();
     assert_eq!(
         fact(&refused, "confirm_with").as_deref(),
-        Some("bucket_name")
+        Some("[bucket_name]")
     );
     let added = rig
         .add_resource(&id, "bucket", BUCKET, Some(BUCKET))
@@ -384,7 +384,7 @@ fn a_marked_resource_refuses_writes_and_its_mark_is_removed_only_with_its_name()
         assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
         assert_eq!(
             fact(&refused, "confirm_with").as_deref(),
-            Some("resource_name")
+            Some("[resource_name]")
         );
         assert_eq!(
             fact(&refused, "resource_kind").as_deref(),
@@ -450,7 +450,7 @@ fn removing_a_marked_resource_asks_for_its_name_and_takes_its_mark() {
         assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
         assert_eq!(
             fact(&refused, "confirm_with").as_deref(),
-            Some("resource_name")
+            Some("[resource_name]")
         );
     }
     assert_eq!(rig.view(&id)["resources"].as_array().unwrap().len(), 1);

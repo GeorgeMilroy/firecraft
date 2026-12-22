@@ -125,15 +125,30 @@ pub enum ConfirmText {
         /// The text.
         text: String,
     },
+    /// A number of items not less than this one: the confirmation of a large read, the one
+    /// compared as a number (PRD-015, SEC-059). The refusal holds the number in its fact
+    /// `confirm`; the body reads the number given from [`Context::confirmed_items`].
+    AtLeast(u64),
 }
 
 impl ConfirmText {
-    /// Whether `given` is this text, exactly.
+    /// Whether `given` is this text, exactly, or a number that confirms a large read.
     #[must_use]
     pub fn is(&self, given: &str) -> bool {
         match self {
             Self::Fixed(text) => text.as_str() == given,
             Self::ConnectionName(name) | Self::Typed { text: name, .. } => name == given,
+            Self::AtLeast(_) => self.number(given).is_some(),
+        }
+    }
+
+    /// The number of items `given` confirms, when this asks for one.
+    pub(crate) fn number(&self, given: &str) -> Option<u64> {
+        match self {
+            Self::AtLeast(least) => {
+                crate::firestore::queries::large_read_confirmation(given, *least)
+            }
+            Self::Fixed(_) | Self::ConnectionName(_) | Self::Typed { .. } => None,
         }
     }
 }
@@ -145,6 +160,7 @@ impl std::fmt::Debug for ConfirmText {
             Self::Fixed(text) => write!(f, "Fixed({text:?})"),
             Self::ConnectionName(_) => f.write_str("ConnectionName(<name>)"),
             Self::Typed { kind, .. } => write!(f, "Typed({kind:?}, <text>)"),
+            Self::AtLeast(least) => write!(f, "AtLeast({least})"),
         }
     }
 }
@@ -181,6 +197,8 @@ pub struct Context {
     tab: Option<crate::meter::Tab>,
     /// What the invocation confirms (SEC-124, SEC-131).
     given: Arc<Given>,
+    /// The number of items the caller confirmed for a large read, when it had to (PRD-015).
+    confirmed_items: Option<u64>,
 }
 
 impl Context {
@@ -198,6 +216,7 @@ impl Context {
             caller,
             tab: None,
             given: Arc::default(),
+            confirmed_items: None,
         }
     }
 
@@ -229,6 +248,18 @@ impl Context {
         changes: &[StatedChange],
     ) -> Result<(), Error> {
         dispatch::judge_change(wanted, changes, &self.given)
+    }
+
+    /// The same context, once the caller confirmed a large read of `number` items, if it did.
+    pub(crate) fn with_confirmed_items(mut self, number: Option<u64>) -> Self {
+        self.confirmed_items = number;
+        self
+    }
+
+    /// The number of items the caller confirmed for a large read (PRD-015); `None` when none was
+    /// asked for.
+    pub(crate) const fn confirmed_items(&self) -> Option<u64> {
+        self.confirmed_items
     }
 
     /// The same context, for an invocation from `tab`.

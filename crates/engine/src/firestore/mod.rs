@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_clients::firestore::{
-    Counts, Destination, FirestoreDatabase, FirestoreError, PageToken,
+    Counts, Destination, FirestoreDatabase, FirestoreError, PageToken, ReadWatch,
 };
 use firecraft_clients::{
     Cancellation, EmulatorService, ProjectId, Retrier, RetryAttempts, RetryProgress, RetryWait,
@@ -431,7 +431,7 @@ pub(crate) async fn reach(context: &Context, connection: &str) -> Result<Reach, 
     let (held, settings) = {
         let mut slot = open(context).await?;
         let held = saved(&mut slot, &id)?;
-        let (settings, _) = crate::commands::settings::load(slot.store()?).await?;
+        let (settings, _) = crate::commands::settings::load_or_unread(slot.store()?).await?;
         (held, settings)
     };
     if !usable(held.holding) {
@@ -606,6 +606,55 @@ impl Reach {
                     .with_fact(text!("request"), refusal.request().name())
             }
             _ => failure,
+        }
+    }
+}
+
+/// Reports what a read of documents had received when its command was dropped, as a cancelled one
+/// is where it waits (FS-140): at least that much was read, since the answer had not ended.
+pub(crate) struct CountOnDrop<'a> {
+    reach: &'a Reach,
+    database: &'a str,
+    path: PathKey,
+    watch: &'a ReadWatch,
+    ended: bool,
+}
+
+impl<'a> CountOnDrop<'a> {
+    pub(crate) const fn new(
+        reach: &'a Reach,
+        database: &'a str,
+        path: PathKey,
+        watch: &'a ReadWatch,
+    ) -> Self {
+        Self {
+            reach,
+            database,
+            path,
+            watch,
+            ended: false,
+        }
+    }
+
+    /// The read ended: its own counts are reported.
+    pub(crate) const fn ended(&mut self) {
+        self.ended = true;
+    }
+}
+
+impl Drop for CountOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let counts = self.watch.counts();
+        if counts != Counts::default() {
+            let figures = Figures {
+                at_least: true,
+                ..Figures::of_counts(&counts)
+            };
+            self.reach
+                .report_figures(self.database, self.path.clone(), &figures);
         }
     }
 }

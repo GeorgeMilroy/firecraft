@@ -82,6 +82,10 @@ impl FakeKvStore {
     pub const SCAN: &'static str = "scan";
     /// The operation name of `write`: a queued failure rejects the whole batch.
     pub const WRITE: &'static str = "write";
+    /// The operation name of a `write` whose outcome the caller does not learn: the batch
+    /// commits, and the call fails with the queued failure all the same, as a disk may do
+    /// (`store.commit_failed`).
+    pub const WRITE_UNCERTAIN: &'static str = "write_uncertain";
     /// The operation name of `make_backup`.
     pub const MAKE_BACKUP: &'static str = "make_backup";
     /// The operation name of `has_backup`, for [`FakeKvStore::interject_at`].
@@ -480,10 +484,11 @@ impl KvStore for FakeKvStore {
                 Self::land(&mut state, Self::WRITE);
                 match state.writes_left {
                     Some(0) => Err(cut()),
-                    left => apply(&state.tables, &batch).map(|next| {
+                    left => apply(&state.tables, &batch).and_then(|next| {
                         state.tables = next;
                         state.writes_left = left.map(|left| left.saturating_sub(1));
                         state.committed = state.committed.saturating_add(1);
+                        self.faults.take(Self::WRITE_UNCERTAIN).map_or(Ok(()), Err)
                     }),
                 }
             }
@@ -649,6 +654,22 @@ mod tests {
         block_on(store.write(batch)).unwrap().unwrap();
         assert_eq!(block_on(store.get(T, b"k")).unwrap().unwrap(), None);
         assert_eq!(store.len(T), 1);
+    }
+
+    #[test]
+    fn an_uncertain_batch_is_applied_and_reported_as_failed() {
+        covers!("ARC-020");
+        let store = FakeKvStore::new();
+        let failed = Error::new(Category::Internal, error_code!("test.commit_failed"));
+        store
+            .faults()
+            .fail_next(FakeKvStore::WRITE_UNCERTAIN, failed.clone());
+        let batch = WriteBatch::new().put(T, b"k".to_vec(), b"new".to_vec());
+        assert_eq!(block_on(store.write(batch)).unwrap(), Err(failed));
+        assert_eq!(
+            block_on(store.get(T, b"k")).unwrap().unwrap(),
+            Some(b"new".to_vec())
+        );
     }
 
     #[test]

@@ -34,6 +34,7 @@ use super::address::{Target, address};
 use super::listing::Entry;
 use super::query::stream_ended;
 use super::stream::{MessageStream, StreamError};
+use super::watch::ReadWatch;
 use super::wire::{document_path, read_document, read_timestamp, write_timestamp};
 use super::{
     Counts, DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, MAX_JSON_DEPTH, PlaceStep,
@@ -97,7 +98,31 @@ pub async fn batch_get(
     paths: &[DocumentPath],
     read_time: Option<Timestamp>,
 ) -> Result<BatchGot, FirestoreError> {
-    batch_get_within(runner, database, paths, read_time, DOCUMENTS_ANSWER_LIMIT).await
+    batch_get_watched(runner, database, paths, read_time, &ReadWatch::new()).await
+}
+
+/// [`batch_get`], for a caller that may drop the read before it ends: `watch` tells what had
+/// arrived by then (FS-140).
+///
+/// # Errors
+///
+/// As [`batch_get`].
+pub async fn batch_get_watched(
+    runner: &Retrier<'_>,
+    database: &FirestoreDatabase,
+    paths: &[DocumentPath],
+    read_time: Option<Timestamp>,
+    watch: &ReadWatch,
+) -> Result<BatchGot, FirestoreError> {
+    batch_get_within(
+        runner,
+        database,
+        paths,
+        read_time,
+        DOCUMENTS_ANSWER_LIMIT,
+        watch,
+    )
+    .await
 }
 
 /// [`batch_get`], refusing the answer once it passes `limit` bytes: the limit is a parameter so
@@ -108,6 +133,7 @@ pub(crate) async fn batch_get_within(
     paths: &[DocumentPath],
     read_time: Option<Timestamp>,
     limit: usize,
+    watch: &ReadWatch,
 ) -> Result<BatchGot, FirestoreError> {
     if paths.is_empty() {
         return Ok(BatchGot {
@@ -118,7 +144,7 @@ pub(crate) async fn batch_get_within(
     }
     let request = Request::FirestoreBatchGet;
     let built = batch_get_request(database, paths, read_time).map_err(FirestoreError::NotSent)?;
-    let mut reading = Reading::new(database, paths, limit);
+    let mut reading = Reading::new(database, paths, limit, watch);
     let streamed = runner
         .read_streamed(request, built, limit, &mut reading)
         .await;
@@ -145,6 +171,8 @@ struct Reading<'a> {
     before: Counts,
     limit: usize,
     stream: MessageStream,
+    /// Told what arrived after each chunk, for a caller that drops the read.
+    watch: &'a ReadWatch,
     /// Why the reading stopped before the answer's end.
     failed: Option<FirestoreError>,
 }
@@ -153,7 +181,9 @@ struct Reading<'a> {
 /// is read, never once it is held whole (SEC-061).
 impl ChunkSink for Reading<'_> {
     fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
-        match self.feed(chunk) {
+        let read = self.feed(chunk);
+        self.watch.attempt_received(self.total());
+        match read {
             Ok(()) => ControlFlow::Continue(()),
             Err(error) => {
                 self.failed = Some(error);
@@ -182,7 +212,12 @@ fn new_stream(limit: usize) -> MessageStream {
 }
 
 impl<'a> Reading<'a> {
-    fn new(database: &'a FirestoreDatabase, paths: &'a [DocumentPath], limit: usize) -> Self {
+    fn new(
+        database: &'a FirestoreDatabase,
+        paths: &'a [DocumentPath],
+        limit: usize,
+        watch: &'a ReadWatch,
+    ) -> Self {
         Self {
             database,
             paths,
@@ -194,6 +229,7 @@ impl<'a> Reading<'a> {
             before: Counts::default(),
             limit,
             stream: new_stream(limit),
+            watch,
             failed: None,
         }
     }

@@ -315,7 +315,7 @@ fn clearing_one_family_leaves_the_others() {
         None,
     ));
     assert_eq!(refused["code"], "command.confirmation_required");
-    assert_eq!(fact(&refused, "confirm"), Some(&json!("connections")));
+    assert_eq!(fact(&refused, "confirm"), Some(&json!(["connections"])));
     let wrong = failed(&run(
         home.path(),
         "data.clear",
@@ -423,7 +423,7 @@ fn clearing_the_undo_snapshots_marks_their_entries_after_the_confirmation() {
         None,
     ));
     assert_eq!(refused["code"], "command.confirmation_required");
-    assert_eq!(fact(&refused, "confirm"), Some(&json!("undo_snapshots")));
+    assert_eq!(fact(&refused, "confirm"), Some(&json!(["undo_snapshots"])));
     assert_eq!(fact(&refused, "undo_lost"), Some(&json!(true)));
     let left = with_every_family(home.path(), async |store| {
         store.list::<UndoSnapshots>().await.unwrap().records.len()
@@ -465,7 +465,7 @@ fn erasing_everything_leaves_no_record_and_no_key() {
     let before = stored_entries(home.path());
     let refused = failed(&run(home.path(), "data.erase_all", &json!({}), Some("yes")));
     assert_eq!(refused["code"], "command.confirmation_required");
-    assert_eq!(fact(&refused, "confirm"), Some(&json!("erase")));
+    assert_eq!(fact(&refused, "confirm"), Some(&json!(["erase"])));
     assert!(key.exists());
     assert_eq!(stored_entries(home.path()), before);
 

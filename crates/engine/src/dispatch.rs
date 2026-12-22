@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use firecraft_model::{Category, Confirm, Error, ErrorCode, error_code, text};
+use firecraft_model::{Category, Confirm, Error, ErrorCode, FactItem, error_code, text};
 use firecraft_ports::BoxFuture;
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
@@ -17,8 +17,8 @@ use crate::safety::{self, Check, Marks};
 use crate::spec::StoreNeed;
 
 /// The code of an invocation refused because the confirmation its command requires was not
-/// given, or not exactly. The fact `confirm` is the text to give; the command adds the facts of
-/// its statement.
+/// given, or not exactly. The facts `confirm` and `confirm_with` are two lists of what to give
+/// (SEC-059); the command adds the facts of its statement.
 pub const CONFIRMATION_REQUIRED: ErrorCode = error_code!("command.confirmation_required");
 
 /// How an invocation is made: with which confirmation. Who makes it is said once, by the
@@ -75,8 +75,10 @@ pub(crate) fn admit<C: Command>(
         if gate_after_reading {
             gate_with_saved_connections::<C>(&params, &context).await?;
         }
-        confirmed(&*command, &params, &context).await?;
-        command.run(params, context).await
+        let items = confirmed(&*command, &params, &context).await?;
+        command
+            .run(params, context.with_confirmed_items(items))
+            .await
     }))
 }
 
@@ -105,14 +107,17 @@ async fn gate_with_saved_connections<C: Command>(
 
 /// Refuses the invocation unless every confirmation its command asks for was given exactly:
 /// always for a command that requires one, and for another command when its parameters call for
-/// one or more (SEC-131). It is judged before the body, which then takes the store itself: a
-/// command that can weaken a protection judges again with [`Context::still_confirmed`], under the
-/// hold of the store that writes.
+/// one or more (SEC-131). Returns the number of items confirmed for a large read, the largest
+/// given, when the command asks for one (PRD-015).
+///
+/// It is judged before the body, which then takes the store itself: a command that can weaken a
+/// protection judges again with [`Context::still_confirmed`], under the hold of the store that
+/// writes.
 async fn confirmed<C: Command>(
     command: &C,
     params: &C::Params,
     context: &Context,
-) -> Result<(), Error> {
+) -> Result<Option<u64>, Error> {
     let wanted = command.confirmations(params, context).await?;
     if wanted.is_empty() && C::META.confirm == Confirm::Required {
         return Err(Error::new(
@@ -120,7 +125,16 @@ async fn confirmed<C: Command>(
             error_code!("command.confirmation_undeclared"),
         ));
     }
-    judge(wanted, context.given())
+    let given = context.given();
+    let number = wanted
+        .iter()
+        .flat_map(|wanted| {
+            let texts = given.texts().iter();
+            texts.filter_map(|given| wanted.text.number(given))
+        })
+        .max();
+    judge(wanted, given)?;
+    Ok(number)
 }
 
 /// Judges a change about to be written, under the hold of the store that writes it: the
@@ -157,29 +171,28 @@ fn judge(wanted: Vec<Confirmation>, given: &Given) -> Result<(), Error> {
     Err(refusal(missing, !given.texts().is_empty()))
 }
 
-/// The refusal for want of the confirmations `missing`; `given` says whether any text was given.
+/// The refusal of an invocation whose confirmations `missing` were not given, in the command's
+/// order.
 ///
-/// The refusal lists those still missing in the command's order: the fact `confirm` is the text
-/// to give when it is fixed in the source, and `confirm_with` names its kind when it was met at
-/// run time. One missing confirmation has the one of the two that applies; several have both,
-/// once each per confirmation and in the same order, the one that does not apply empty (SEC-059).
-fn refusal(missing: Vec<Confirmation>, given: bool) -> Error {
-    let several = missing.len() > 1;
-    let mut refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED);
-    for wanted in &missing {
-        let (confirm, confirm_with) = match &wanted.text {
-            ConfirmText::Fixed(text) => (Some(*text), None),
-            ConfirmText::ConnectionName(_) => (None, Some(text!("connection_name"))),
-            ConfirmText::Typed { kind, .. } => (None, Some(*kind)),
-        };
-        if several || confirm.is_some() {
-            refusal = refusal.with_fact(text!("confirm"), confirm.unwrap_or(text!("")));
-        }
-        if several || confirm_with.is_some() {
-            refusal = refusal.with_fact(text!("confirm_with"), confirm_with.unwrap_or(text!("")));
-        }
-    }
-    refusal = refusal.with_fact(text!("given"), given);
+/// The facts `confirm` and `confirm_with` are always two lists of one item per confirmation, in
+/// the same order (SEC-059): at the place of a text fixed in the source or of a number, `confirm`
+/// holds it and `confirm_with` the empty text; at the place of a text met at run time, `confirm`
+/// holds the empty text and `confirm_with` names its kind.
+pub(crate) fn refusal(missing: Vec<Confirmation>, given: bool) -> Error {
+    let empty = FactItem::Static(text!(""));
+    let (confirm, confirm_with): (Vec<FactItem>, Vec<FactItem>) = missing
+        .iter()
+        .map(|wanted| match &wanted.text {
+            ConfirmText::Fixed(text) => (FactItem::Static(*text), empty),
+            ConfirmText::AtLeast(least) => (FactItem::Unsigned(*least), empty),
+            ConfirmText::ConnectionName(_) => (empty, FactItem::Static(text!("connection_name"))),
+            ConfirmText::Typed { kind, .. } => (empty, FactItem::Static(*kind)),
+        })
+        .unzip();
+    let mut refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
+        .with_fact(text!("confirm"), confirm)
+        .with_fact(text!("confirm_with"), confirm_with)
+        .with_fact(text!("given"), given);
     // What several confirmations of one invocation have in common is said once.
     let mut said = Vec::new();
     for fact in missing.into_iter().flat_map(|wanted| wanted.facts) {

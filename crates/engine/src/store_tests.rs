@@ -18,7 +18,8 @@ use firecraft_store::records::{
     CredentialRecord, Credentials, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
 };
 use firecraft_store::{
-    CONNECTIONS, CREDENTIALS, Family, FamilySpec, Fencing, M1_FAMILIES, SETTINGS,
+    CONNECTIONS, CREDENTIALS, FAMILIES, Family, FamilySpec, Fencing, M1_FAMILIES, RecordKey,
+    SETTINGS, Store,
 };
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
@@ -221,6 +222,77 @@ impl Rig {
 
 fn fact(error: &Error, name: &str) -> Option<FactValue> {
     error.fact(name)
+}
+
+/// The store in `source`, opened a second time with `families`, to write what a test needs before
+/// the engine opens it.
+fn store_with(source: &Source, families: &[FamilySpec]) -> Store {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(17)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(Store::open(ports, families, Fencing::Exclusive))
+        .unwrap()
+        .unwrap()
+}
+
+fn settings_record(values: &[(&str, Value)]) -> crate::settings::SettingsRecord {
+    crate::settings::SettingsRecord {
+        values: values
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    }
+}
+
+/// Stores `values` as the settings, whether each fits its setting or not.
+pub(crate) fn put_settings(source: &Source, values: &[(&str, Value)]) {
+    let mut store = store_with(source, &FAMILIES);
+    block_on(store.put::<crate::settings::SettingsFamily>(
+        RecordKey::Natural(Vec::new()),
+        settings_record(values),
+    ))
+    .unwrap()
+    .unwrap();
+}
+
+/// Stores `values` as the settings of a later version, which this build refuses to read.
+pub(crate) fn put_newer_settings(source: &Source, values: &[(&str, Value)]) {
+    struct Newer;
+    impl Family for Newer {
+        const SPEC: FamilySpec =
+            FamilySpec::new("settings", 2, firecraft_store::Lookup::NaturalKey);
+        type Record = crate::settings::SettingsRecord;
+    }
+    let families: Vec<FamilySpec> = FAMILIES
+        .iter()
+        .map(|spec| {
+            if spec.id() == "settings" {
+                Newer::SPEC
+            } else {
+                *spec
+            }
+        })
+        .collect();
+    let mut store = store_with(source, &families);
+    block_on(store.put::<Newer>(RecordKey::Natural(Vec::new()), settings_record(values)))
+        .unwrap()
+        .unwrap();
+}
+
+/// Changes a byte of the stored settings record, so that it cannot be read.
+pub(crate) fn spoil_settings(source: &Source) {
+    use firecraft_ports::KvStore as _;
+    let range = firecraft_ports::KeyRange::prefix(b"settings/");
+    let records = firecraft_store::layout::RECORDS;
+    let page = block_on(source.kv.scan(records, range, 10))
+        .unwrap()
+        .unwrap();
+    let (key, mut value) = page.into_iter().next().unwrap();
+    *value.last_mut().unwrap() ^= 1;
+    source.kv.tamper(records, key, value);
 }
 
 fn text_fact(error: &Error, name: &str) -> Option<&'static str> {
@@ -1026,7 +1098,7 @@ fn clearing_runs_only_with_the_family_name_as_confirmation() {
             )
             .unwrap_err();
         assert_eq!(error.code(), CONFIRMATION_REQUIRED, "{confirm:?}");
-        assert_eq!(text_fact(&error, "confirm"), Some("connections"));
+        assert_eq!(error.fact("confirm").unwrap().to_string(), "[connections]");
         assert_eq!(rig.entries(), before, "nothing was deleted");
     }
     // The typed call is refused the same way.

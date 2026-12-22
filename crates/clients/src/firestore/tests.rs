@@ -1446,6 +1446,7 @@ fn a_document_answer_is_refused_once_it_passes_its_limit_or_announces_more() {
             &paths,
             None,
             10 * message.len(),
+            &super::ReadWatch::new(),
         ))
         .unwrap_err();
     assert_eq!(error.error().code().as_str(), "http.body_too_large");
@@ -1456,7 +1457,12 @@ fn a_document_answer_is_refused_once_it_passes_its_limit_or_announces_more() {
     );
     let built = list_documents_request(&google(), &collection("c"), page_size(10), None).unwrap();
     let error = rig
-        .drive(super::listing::read_listing(&rig.retrier(), built, 4096))
+        .drive(super::listing::read_listing(
+            &rig.retrier(),
+            built,
+            4096,
+            &super::ReadWatch::new(),
+        ))
         .unwrap_err();
     assert_eq!(error.error().code().as_str(), "http.body_too_large");
     // A length announced beyond the limit is refused before the body is read.
@@ -1562,6 +1568,44 @@ fn a_listing_page_whose_body_breaks_off_is_asked_again() {
         });
         assert_eq!(sent, 2);
         assert_eq!(got.unwrap().entries.len(), 1);
+    }
+}
+
+/// FS-140: the documents of an attempt that broke off were returned too, whether a later attempt
+/// succeeds, every attempt breaks off, or the last page cannot be read.
+#[test]
+fn a_listing_page_that_breaks_off_counts_every_attempt() {
+    covers!("FS-140", "FS-142");
+    let (d, e) = (name("c/d"), name("c/e"));
+    let time = r#""createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z""#;
+    let page = format!(r#"{{"documents":[{{"name":"{d}",{time}}},{{"name":"{e}"}}]}}"#);
+    let cut = || broken_after(page.split_at(page.len() - 2).0);
+    let unread = format!("{}{{]}}", page.split_at(page.len() - 2).0);
+    for missing in [false, true] {
+        for (steps, attempts, times) in [
+            (vec![whole(&page)], 5, 1),
+            (vec![cut(), whole(&page)], 5, 2),
+            (vec![cut(), cut()], 2, 2),
+            (vec![cut(), whole(&unread)], 5, 2),
+        ] {
+            let sends = steps.len();
+            let (got, sent) = scripted(steps, attempts, async |runner| {
+                let (google, c) = (google(), collection("c"));
+                if missing {
+                    list_with_missing(runner, &google, &c, page_size(10), None).await
+                } else {
+                    list_documents(runner, &google, &c, page_size(10), None).await
+                }
+            });
+            assert_eq!(sent, sends);
+            let counts = got.map_or_else(|error| error.counts(), |page| page.counts);
+            let expected = if missing {
+                (times, times)
+            } else {
+                (2 * times, 0)
+            };
+            assert_eq!((counts.reads, counts.estimated_reads), expected);
+        }
     }
 }
 

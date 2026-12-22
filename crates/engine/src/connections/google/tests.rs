@@ -778,8 +778,8 @@ fn a_client_in_use_is_neither_replaced_nor_removed() {
         .unwrap_err();
     assert_eq!(unconfirmed.code(), CONFIRMATION_REQUIRED);
     assert_eq!(
-        unconfirmed.fact("confirm_with"),
-        Some(firecraft_model::text!("client_name").into())
+        unconfirmed.fact("confirm_with").unwrap().to_string(),
+        "[client_name]"
     );
     assert_eq!(unconfirmed.fact("deletes_premigration_copy"), None);
     // A copy kept before a migration may hold the client: the statement says that it goes, and
@@ -1557,8 +1557,8 @@ fn signing_out_revokes_first_then_deletes_whatever_the_answer() {
             .unwrap_err();
         assert_eq!(asked.code(), CONFIRMATION_REQUIRED);
         assert_eq!(
-            asked.fact("confirm_with"),
-            Some(firecraft_model::text!("account_address").into())
+            asked.fact("confirm_with").unwrap().to_string(),
+            "[account_address]"
         );
         assert_eq!(asked.fact("connections"), Some(1_u64.into()));
         assert_eq!(asked.fact("revokes"), Some(true.into()));
@@ -1633,8 +1633,8 @@ fn a_hostile_address_is_signed_out_with_the_text_the_listing_shows() {
             .unwrap_err();
         assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
         assert_eq!(
-            refused.fact("confirm_with"),
-            Some(firecraft_model::text!("account_address").into())
+            refused.fact("confirm_with").unwrap().to_string(),
+            "[account_address]"
         );
     }
     assert_eq!(rig.stored("credentials"), 2);

@@ -567,7 +567,9 @@ pub(crate) fn clock_times(error: &Error) -> (Option<UtcTime>, Option<UtcTime>) {
         FactValue::Unsigned(millis) => i64::try_from(millis)
             .ok()
             .map(UtcTime::from_millis_since_epoch),
-        FactValue::Static(_) | FactValue::Declared(_) | FactValue::Flag(_) => None,
+        FactValue::Static(_) | FactValue::Declared(_) | FactValue::Flag(_) | FactValue::List(_) => {
+            None
+        }
     };
     (time("device_time_ms"), time("server_time_ms"))
 }

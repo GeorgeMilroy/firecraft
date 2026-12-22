@@ -489,9 +489,13 @@ All notable changes to FireCraft are recorded here. The format follows
   the fields of the index the query may need; a stream that breaks keeps the documents it
   delivered. The meter counts queries under their collection, or under the collection ID of a
   collection-group query.
-- The setting `safety.large_read_items` (1000 by default, from 1 to 1,000,000): a query that would
-  load more items than this stops before the page that would pass it until it is confirmed, with
-  `--confirm <the threshold>` from the command line. Raising it is confirmed on its own when a
+- The setting `safety.large_read_items` (1000 by default, from 1 to 1,000,000): a query or a
+  listing that would load more items than this stops before the page that would pass it until it
+  is confirmed, with `--confirm <a number not less than the threshold>` from the command line. It
+  then reads no more than that many and asks again past it. A document skipped by an offset counts
+  as one item, a query's own limit is taken into account, and a run on several targets is judged
+  by its total. `firestore.documents.list` takes the count already loaded as `loaded` and gives
+  the new one back. Raising it is confirmed on its own when a
   settings file is imported.
 - FireCraft remembers for itself: the database and collection names its listings saw, for
   completion without a request; a history of the reads, writes and deletes it caused, by day,
@@ -579,6 +583,9 @@ All notable changes to FireCraft are recorded here. The format follows
   connection; files of version 1 are still read. An import asks you to confirm, one by one, each
   connection it would add or change that skips single confirmations or counts automatically, and
   a resource that a file lists is never taken as found on this computer.
+- The refusal `command.confirmation_required` always has the facts `confirm` and `confirm_with` as
+  two lists of the same length, one item for each confirmation that is missing; the CLI prints
+  them as JSON arrays.
 
 ### Fixed
 
@@ -637,6 +644,16 @@ All notable changes to FireCraft are recorded here. The format follows
 - After another tab removes the web passphrase, a tab that was unlocked says that no passphrase is
   set, and can set one, without being loaded again; and an unlock while another tab changes the
   passphrase no longer reports the saved data as unreadable.
+- So do the documents that had arrived when a listing or the reading of a document was cancelled,
+  and those of an attempt that broke off and was repeated.
+- While the settings cannot be read, are those of a newer version, or hold a threshold for large
+  reads that does not fit, every read of more than one item asks first. Before, the default of
+  1,000 applied, whatever you had chosen, and settings of a newer version stopped every read.
+- An export leaves the settings out, and says so, also when a stored setting does not fit; with
+  settings of a newer version it keeps the connections instead of failing.
+- The usage history counts its days in the time zone you chose from the first minute of a run, no
+  longer counts twice what was saved although the disk reported a failure, and always shows the
+  counts that are being written.
 
 ### Security
 

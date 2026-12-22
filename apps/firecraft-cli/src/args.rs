@@ -328,7 +328,9 @@ fn command() -> Command {
                              without one, for firestore.history.clear; the \
                              connection's name for connections.update when it changes the \
                              environment tag or read-only; the setting's key for settings.set \
-                             and settings.reset, for each change that weakens a protection. \
+                             and settings.reset, for each change that weakens a protection; \
+                             a number of items not less than safety.large_read_items for a \
+                             large read, which then reads no more than that many. \
                              Give it once for each text. A refusal says which text it \
                              expects"
                         )),

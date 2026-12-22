@@ -11,6 +11,7 @@ use firecraft_model::{
     Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText, Undo, error_code, text,
 };
 use firecraft_ports::{BoxFuture, PlatformKind};
+use firecraft_store::errors::{FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED};
 use firecraft_store::queries::KnownNames;
 use firecraft_store::records::{ConnectionRecord, Connections, RecordId};
 use firecraft_store::{Change, Deletion, Found, RecordKey, Store};
@@ -39,7 +40,7 @@ pub const IMPORT_UNCONFIRMED: firecraft_model::ErrorCode =
 
 /// The code of a commit whose outcome is not known (the desktop adapter's
 /// `store.commit_failed`): the settings are read again before anything is reported.
-const COMMIT_FAILED: &str = "store.commit_failed";
+pub(crate) const COMMIT_FAILED: &str = "store.commit_failed";
 
 /// The settings record's key: the family holds one record, whose natural key is empty.
 fn record_key() -> RecordKey {
@@ -52,8 +53,19 @@ pub(crate) async fn load(store: &Store) -> Result<(Settings, bool), Error> {
     Ok(match store.get::<SettingsFamily>(&record_key()).await? {
         Found::Missing => (Settings::default(), false),
         Found::Present(record) => (Settings::from_values(&record.values), false),
-        Found::Unreadable(_) => (Settings::default(), true),
+        Found::Unreadable(_) => (Settings::unread(), true),
     })
+}
+
+/// [`load`], where settings of a version this build does not read are settings that cannot be
+/// read, like a record that cannot be opened (LOC-015): for a caller that goes on without them.
+pub(crate) async fn load_or_unread(store: &Store) -> Result<(Settings, bool), Error> {
+    match load(store).await {
+        Err(error) if [FAMILY_REFUSED, FAMILY_NEEDS_MIGRATION].contains(&error.code()) => {
+            Ok((Settings::unread(), true))
+        }
+        loaded => loaded,
+    }
 }
 
 /// The error of a change of settings that cannot be read, as the store gives it when they are
@@ -492,20 +504,23 @@ impl Command for Export {
     ) -> BoxFuture<'a, Result<ExportOutput, Error>> {
         Box::pin(async move {
             let mut slot = open(&context).await?;
-            let (settings, unreadable) = load(slot.store()?).await?;
+            let (settings, unreadable) = load_or_unread(slot.store()?).await?;
+            // A stored value that does not fit its setting is not in the file, and the default
+            // shown in its place is not what the user chose: the section is left out whole.
+            let left_out = unreadable || settings.has_unfit();
             let (_, _, book) = slot.connections()?;
             let connections: Vec<FileConnection> = in_order(book)
                 .into_iter()
                 .map(|held| FileConnection::of(&held.record))
                 .collect();
             Ok(ExportOutput {
-                contents: if unreadable {
+                contents: if left_out {
                     settings::export_connections(&connections)
                 } else {
                     settings::export(&settings, &connections)
                 },
                 connections: connections.len(),
-                settings_left_out: unreadable,
+                settings_left_out: left_out,
             })
         })
     }

@@ -3,9 +3,10 @@
 //!
 //! - **The read time** (FS-011): a later page is read at the first page's read time while that
 //!   time is less than 55 minutes old by the device clock ([`read_time_usable`]).
-//! - **The large read** (PRD-015, SEC-059): a page that would take the invocation's total of
-//!   documents above `safety.large_read_items` is read only once confirmed, and then no further
-//!   than the number confirmed ([`judge_large_read`], [`large_read_confirmation`]).
+//! - **The large read** (PRD-015, SEC-059): a read that would take the total of items above
+//!   `safety.large_read_items` is made only once confirmed, and then no further than the number
+//!   confirmed. [`judge_large_read`] judges it for every command that reads documents: a listing,
+//!   a query, a run on several targets and a saved query.
 //! - **The meter's path** (FS-140, PRD-052): a query is counted under its collection path, or
 //!   under its collection ID for a collection group ([`query_path_key`]).
 //! - **The checks' refusal** (FS-048): every violation a database of the edition refuses, in one
@@ -26,6 +27,7 @@ use firecraft_model::firestore::{DatabaseName, Document, Edition, Timestamp, res
 use firecraft_model::json::{self, Limits, Style};
 use firecraft_model::{Category, Error, ErrorCode, UtcTime, error_code, text};
 
+use crate::command::{ConfirmText, Confirmation};
 use crate::meter::PathKey;
 
 /// The key of the threshold of a large read (PRD-015).
@@ -94,46 +96,138 @@ pub fn large_read_confirmation(text: &str, threshold: u64) -> Option<u64> {
     (number >= threshold).then_some(number)
 }
 
-/// What a read of `asked` more documents after `loaded` may do (PRD-015).
+/// A read to judge, in items as PRD-015 counts them: what the service bills as one read, so a
+/// document delivered and a document an offset skips (FS-044, FS-140).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadAsk {
+    /// The documents loaded already.
+    pub loaded: u64,
+    /// The documents the query's offset skips: billed with its first page, and part of the total
+    /// of every later one.
+    pub skipped: u64,
+    /// The documents the next page can deliver: its page size, or what is left of the query's own
+    /// limit when that is less (FS-009). Nothing is sent for none.
+    pub page: u64,
+    /// How many times this is read: the targets of a run on several (FS-211), 1 for any other.
+    pub times: u64,
+}
+
+impl ReadAsk {
+    /// A page of `size` entries of a listing, after `loaded`.
+    #[must_use]
+    pub const fn of_listing(loaded: u64, size: u64) -> Self {
+        Self {
+            loaded,
+            skipped: 0,
+            page: size,
+            times: 1,
+        }
+    }
+
+    /// A page of `size` documents of `query` after `loaded`, on each of `times` targets.
+    #[must_use]
+    pub fn of_query(query: &Query, loaded: u64, size: u64, times: u64) -> Self {
+        let left = query
+            .limit
+            .map_or(u64::MAX, |limit| u64::from(limit).saturating_sub(loaded));
+        Self {
+            loaded,
+            skipped: query.offset.map_or(0, u64::from),
+            page: size.min(left),
+            times,
+        }
+    }
+
+    /// The items read in all once this is read.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.loaded.saturating_add(
+            self.skipped
+                .saturating_add(self.page)
+                .saturating_mul(self.times),
+        )
+    }
+
+    /// The most documents a page may ask for when `confirmed` items were confirmed in all: the
+    /// whole page when none had to be. 0 when nothing is left of that number.
+    #[must_use]
+    pub const fn page_within(&self, confirmed: Option<u64>) -> u64 {
+        let Some(number) = confirmed else {
+            return self.page;
+        };
+        let left = number
+            .saturating_sub(self.loaded)
+            .saturating_sub(self.skipped);
+        if left < self.page { left } else { self.page }
+    }
+}
+
+/// What a read may do (PRD-015).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LargeRead {
-    /// The total stays within the threshold: the page is read as asked.
+    /// The total stays within the threshold: it is read as asked.
     Within,
-    /// The total would pass the threshold and nothing confirms it: nothing is sent, and the
-    /// caller is asked for the threshold.
+    /// The total would pass the threshold and no number confirms it: nothing is sent, and the
+    /// caller is asked.
     Unconfirmed {
-        /// The threshold, which the confirmation names.
-        threshold: u64,
+        /// The least number that confirms it: the threshold, or, once that many items are read
+        /// or an offset skips them, the first number that lets the read go on.
+        least: u64,
     },
-    /// Confirmed: the page asks for at most `page` documents, so that the total stays within
-    /// the number confirmed. `page` is 0 once that number is loaded: nothing more is read.
+    /// Confirmed: no more than `number` items are read in all.
     Confirmed {
-        /// The most documents the page asks for.
-        page: u64,
+        /// The number confirmed.
+        number: u64,
     },
 }
 
-/// The judgement of PRD-015 of a read that has `loaded` documents and asks for `asked` more,
-/// against `threshold`, with `confirmed`, the number the caller confirmed, if any: the total
-/// judged is `loaded + asked`.
+/// The one judgement of a large read (PRD-015), for every command that reads documents: `ask`
+/// against `threshold`, with `confirmed`, the number the caller confirmed, if any.
 #[must_use]
-pub const fn judge_large_read(
-    loaded: u64,
-    asked: u64,
-    threshold: u64,
-    confirmed: Option<u64>,
-) -> LargeRead {
-    if loaded.saturating_add(asked) <= threshold {
+pub const fn judge_large_read(ask: &ReadAsk, threshold: u64, confirmed: Option<u64>) -> LargeRead {
+    if ask.page == 0 || ask.total() <= threshold {
         return LargeRead::Within;
     }
+    let first = ask.loaded.saturating_add(ask.skipped).saturating_add(1);
+    let least = if first > threshold { first } else { threshold };
     match confirmed {
-        Some(number) if number >= threshold => {
-            let left = number.saturating_sub(loaded);
-            LargeRead::Confirmed {
-                page: if left < asked { left } else { asked },
-            }
-        }
-        _ => LargeRead::Unconfirmed { threshold },
+        Some(number) if number >= least => LargeRead::Confirmed { number },
+        _ => LargeRead::Unconfirmed { least },
+    }
+}
+
+/// The confirmation `ask` needs before it is read (PRD-015, SEC-059), with the fact `items`, the
+/// total judged; `None` within `threshold`.
+#[must_use]
+pub fn large_read_asked(ask: &ReadAsk, threshold: u64) -> Option<Confirmation> {
+    match judge_large_read(ask, threshold, None) {
+        LargeRead::Within | LargeRead::Confirmed { .. } => None,
+        LargeRead::Unconfirmed { least } => Some(Confirmation {
+            text: ConfirmText::AtLeast(least),
+            facts: vec![(text!("items"), ask.total().into())],
+        }),
+    }
+}
+
+/// The number of items `ask` may read in all, `None` when it needed no confirmation: judged
+/// again where it is read, since the threshold or a saved query can have changed after the
+/// engine compared the confirmation.
+///
+/// # Errors
+///
+/// [`crate::CONFIRMATION_REQUIRED`], as the engine gives it.
+pub(crate) fn large_read_allowed(
+    ask: &ReadAsk,
+    threshold: u64,
+    confirmed: Option<u64>,
+) -> Result<Option<u64>, Error> {
+    match judge_large_read(ask, threshold, confirmed) {
+        LargeRead::Within => Ok(None),
+        LargeRead::Confirmed { number } => Ok(Some(number)),
+        LargeRead::Unconfirmed { .. } => Err(crate::dispatch::refusal(
+            large_read_asked(ask, threshold).into_iter().collect(),
+            confirmed.is_some(),
+        )),
     }
 }
 
@@ -184,7 +278,7 @@ pub fn check_violations(query: &Query, edition: Edition) -> Result<Vec<QueryViol
     let listed = rest.len().min(MAX_VIOLATIONS_LISTED.saturating_sub(1));
     for violation in rest.iter().take(listed) {
         for fact in violation.to_error().facts() {
-            error = error.with_fact(fact.name, fact.value);
+            error = error.with_fact(fact.name, fact.value.clone());
         }
     }
     let more = rest.len().saturating_sub(listed);

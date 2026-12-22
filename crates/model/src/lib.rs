@@ -27,7 +27,7 @@ pub use command::{
     CommandId, CommandIdError, Confirm, Effect, ParseEffectError, ParseRunsAsError, RunsAs, Scope,
     Undo,
 };
-pub use error::{Category, DeclaredName, Error, ErrorCode, Fact, FactValue, Retry};
+pub use error::{Category, DeclaredName, Error, ErrorCode, Fact, FactItem, FactValue, Retry};
 pub use literal::{Literal, StaticText, must_escape};
 pub use log::{Level, Record, SourceLocation};
 pub use outside::OutsideText;

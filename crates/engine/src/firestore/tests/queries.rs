@@ -20,7 +20,7 @@ pub(super) struct Streamed {
 }
 
 impl Streamed {
-    fn ok(&self) -> &Value {
+    pub(super) fn ok(&self) -> &Value {
         self.outcome
             .as_ref()
             .unwrap_or_else(|error| panic!("{error:?}"))
@@ -556,8 +556,8 @@ fn documents_are_delivered_while_the_answer_arrives_and_counted_when_it_is_cut_s
 
 /// PRD-015 through FS-009's pages: a page that would take the total loaded above
 /// `safety.large_read_items` is refused until confirmed with the threshold, naming it and the
-/// total; confirmed, it reads no more than the threshold in all, and once that many are loaded
-/// it reads nothing more and says more may exist.
+/// total; confirmed, it reads no more than the threshold in all and says more may exist, and once
+/// that many are loaded it asks again, for a number that reads on.
 #[test]
 fn a_page_above_the_large_read_threshold_waits_for_its_confirmation() {
     covers!(C: "FS-009");
@@ -578,7 +578,7 @@ fn a_page_above_the_large_read_threshold_waits_for_its_confirmation() {
     let refused = rig.query(&second);
     let error = refused.error();
     assert_eq!(error.code().as_str(), "command.confirmation_required");
-    assert_eq!(error.fact("confirm"), Some(15_u64.into()));
+    assert_eq!(error.fact("confirm").unwrap().to_string(), "[15]");
     assert_eq!(error.fact("items"), Some(20_u64.into()));
     assert!(refused.partials.is_empty());
     assert!(rig.firestore.data_sent().is_empty());
@@ -598,14 +598,16 @@ fn a_page_above_the_large_read_threshold_waits_for_its_confirmation() {
     rig.firestore.forget_sent();
     let third = json!({"connection": id, "query": query, "page_size": 10, "loaded": 15,
                        "after": confirmed.ok()["next"], "read_time": T});
-    let at_limit = rig.stream(
+    let past = rig.stream(
         "firestore.documents.query",
         &third,
         Options::default().confirmed("15"),
     );
-    assert_eq!(at_limit.ok()["received"], 0);
-    assert_eq!(at_limit.ok()["more_may_follow"], true);
-    assert_eq!(at_limit.ok()["confirmed_items_reached"], true);
+    assert_eq!(
+        past.error().code().as_str(),
+        "command.confirmation_required"
+    );
+    assert_eq!(past.error().fact("confirm").unwrap().to_string(), "[16]");
     assert!(rig.firestore.data_sent().is_empty());
 }
 

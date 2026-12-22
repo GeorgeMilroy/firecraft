@@ -4,6 +4,7 @@
 
 pub mod about;
 pub mod add;
+pub mod asked;
 pub mod capability;
 pub mod confirming;
 pub mod connections;

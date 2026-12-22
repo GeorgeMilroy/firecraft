@@ -1431,8 +1431,8 @@ fn a_duplicate_shares_the_key_which_goes_with_the_last_connection() {
         .unwrap_err();
     assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
     assert_eq!(
-        refused.fact("confirm_with").and_then(|v| v.as_text()),
-        Some("connection_name")
+        refused.fact("confirm_with").unwrap().to_string(),
+        "[connection_name]"
     );
     assert_eq!(refused.fact("credential_destroyed"), Some(false.into()));
     assert!(

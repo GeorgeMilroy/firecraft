@@ -36,7 +36,7 @@ impl Rig {
     }
 
     /// Saves `query` and gives its ID.
-    fn save(&self, name: &str, folder: &str, scope: &Value, query: &Value) -> String {
+    pub(super) fn save(&self, name: &str, folder: &str, scope: &Value, query: &Value) -> String {
         let saved = self.ok(
             "firestore.queries.save",
             &json!({"name": name, "folder": folder, "scope": scope, "query": query}),
@@ -317,8 +317,8 @@ fn the_history_is_paged_searched_and_cleared() {
     let one_entry = json!({"entry": 2});
     let refused = rig.refused("firestore.history.delete", &one_entry);
     assert_eq!(
-        refused.fact("confirm_with"),
-        Some(text!("history_entry").into())
+        refused.fact("confirm_with").unwrap().to_string(),
+        "[history_entry]"
     );
     rig.confirmed("firestore.history.delete", &one_entry, "3")
         .unwrap_err();
@@ -455,8 +455,8 @@ fn a_query_is_saved_changed_duplicated_and_deleted() {
     let one = json!({"id": first});
     let refused = rig.refused("firestore.queries.delete", &one);
     assert_eq!(
-        refused.fact("confirm_with"),
-        Some(text!("query_name").into())
+        refused.fact("confirm_with").unwrap().to_string(),
+        "[query_name]"
     );
     rig.confirmed("firestore.queries.delete", &one, "orders")
         .unwrap_err();
@@ -801,7 +801,7 @@ fn a_large_run_of_a_saved_query_is_confirmed() {
         "firestore.queries.run",
         &json!({"id": users, "page_size": 20}),
     );
-    assert_eq!(refused.fact("confirm"), Some(15_u64.into()));
+    assert_eq!(refused.fact("confirm").unwrap().to_string(), "[15]");
     assert!(rig.firestore.data_sent().is_empty());
 }
 

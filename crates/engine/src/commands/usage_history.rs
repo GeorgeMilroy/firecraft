@@ -232,7 +232,9 @@ impl Command for Get {
             if held {
                 context.local().read_connections(&mut slot).await?;
                 let store = slot.store()?;
-                let (settings, _) = crate::commands::settings::load(store).await?;
+                let (settings, unreadable) =
+                    crate::commands::settings::load_or_unread(store).await?;
+                background.follow_time_zone(&settings, unreadable);
                 kept_days = settings.data.policy(settings.time_zone).usage_history_days;
                 days = store
                     .list::<UsageHistory>()
@@ -242,8 +244,10 @@ impl Command for Get {
                     .map(|listed| listed.record)
                     .collect();
             }
-            drop(slot);
+            // Before the store is given up: a write that waits for it moves counts from the
+            // unwritten to the saved ones, and would hide them from both readings.
             let unwritten = background.unwritten(connection.as_ref().map(|id| id.as_str()));
+            drop(slot);
             let session_only = !held || background.session_only();
             let today_millis = now.millis_since_epoch();
             let day_back = |back: u32| {

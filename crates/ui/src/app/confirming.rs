@@ -18,6 +18,7 @@ use firecraft_engine::settings::{SettingChange, Settings, TABLE, changes_between
 use firecraft_engine::{CONFIRMATION_REQUIRED, Given, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_ui_core::app::asked::asked;
 use firecraft_ui_core::app::confirming;
 
 use super::kept::setting_of;
@@ -146,7 +147,7 @@ impl Statement {
         before: &Settings,
         after: &Settings,
     ) -> Option<Self> {
-        let texts = facts(error, wire!("confirm"))?;
+        let texts = asked(error, wire!("confirm"))?;
         if texts.is_empty() {
             return None;
         }
@@ -175,8 +176,8 @@ impl Statement {
         before: &ConnectionView,
         params: &UpdateParams,
     ) -> Option<Self> {
-        let asked = facts(error, wire!("confirm_with"))?;
-        if asked != [wire!("connection_name")] {
+        let kinds = asked(error, wire!("confirm_with"))?;
+        if kinds != [wire!("connection_name")] {
             return None;
         }
         let changes = facts(error, wire!("change"))?
@@ -204,7 +205,7 @@ impl Statement {
     }
 }
 
-/// The texts of every fact `name` of `error`, a refusal for want of a confirmation; `None` for
+/// The texts of every fact `name` of the statement of `error`, a refusal for want of a confirmation; `None` for
 /// another error, and when one of them is not text.
 fn facts(error: &Error, name: &str) -> Option<Vec<&'static str>> {
     if error.code() != CONFIRMATION_REQUIRED {
@@ -353,7 +354,7 @@ pub(crate) fn change_words(change: &SettingChange) -> (String, String, String) {
 mod tests {
     use firecraft_engine::connections::view::{ConnectionState, MethodName, QuotaProject};
     use firecraft_engine::settings;
-    use firecraft_model::{Category, StaticText, error_code, text};
+    use firecraft_model::{Category, FactItem, StaticText, error_code, text};
     use firecraft_testkit::covers;
 
     use super::*;
@@ -415,11 +416,27 @@ mod tests {
         }
     }
 
+    /// The engine's refusal: `confirm` and `confirm_with` as its two lists (SEC-059), the other
+    /// facts each on its own.
     fn refusal(facts: &[(StaticText, StaticText)]) -> Error {
-        facts.iter().fold(
+        let lists = [text!("confirm"), text!("confirm_with")];
+        let refusal = lists.iter().fold(
             Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED),
-            |error, (name, value)| error.with_fact(*name, *value),
-        )
+            |error, list| {
+                let items: Vec<FactItem> = facts
+                    .iter()
+                    .filter(|(name, _)| name == list)
+                    .map(|(_, value)| (*value).into())
+                    .collect();
+                error.with_fact(*list, items)
+            },
+        );
+        facts
+            .iter()
+            .filter(|(name, _)| !lists.contains(name))
+            .fold(refusal, |error, (name, value)| {
+                error.with_fact(*name, *value)
+            })
     }
 
     /// The settings with `key` set to `value`.
@@ -524,7 +541,7 @@ mod tests {
         let items = (text!("confirm"), text!("undo.capture_items"));
         let empty = (text!("confirm_with"), text!(""));
         assert_eq!(
-            of(&refusal(&[days])).unwrap().into_given().texts(),
+            of(&refusal(&[days, empty])).unwrap().into_given().texts(),
             ["retention.activity_days"]
         );
         // Several: the list that does not apply is empty (SEC-059).
@@ -535,7 +552,7 @@ mod tests {
             ["retention.activity_days", "undo.capture_items"]
         );
         let other = (text!("confirm"), text!("store.size_limit_mib"));
-        assert_eq!(of(&refusal(&[days, other])), None);
+        assert_eq!(of(&refusal(&[days, empty, other, empty])), None);
         assert_eq!(of(&refusal(&[(text!("confirm"), text!(""))])), None);
         assert_eq!(of(&refusal(&[])), None);
     }

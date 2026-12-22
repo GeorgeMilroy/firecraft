@@ -9,7 +9,8 @@
 //! (FS-140, FS-142). An entry outside the collection asked refuses the page whole (FS-306); a
 //! member FireCraft does not know is passed over (SEC-061). A page is refused once it passes
 //! 64 MiB while it arrives (SEC-061). A page is handed on whole or not at all, so one whose body
-//! breaks off is read again from its first byte (ARC-052).
+//! breaks off is read again from its first byte (ARC-052); the documents it had brought until then
+//! count with those of the attempts after it (FS-140).
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -20,6 +21,7 @@ use firecraft_model::text;
 use firecraft_ports::{HttpRequest, Method};
 
 use super::address::{Target, address};
+use super::watch::{ReadWatch, entries_arrived};
 use super::wire::{document_path, read_document};
 use super::{
     Counts, DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, MAX_JSON_DEPTH, PageToken,
@@ -55,7 +57,8 @@ pub struct DocumentsPage {
     pub entries: Vec<Entry>,
     /// The token of the next page; more exist exactly while one is returned (FS-009).
     pub next: Option<PageToken>,
-    /// One read per document, one estimated read per path without a document.
+    /// One read per document, one estimated read per path without a document, those received by
+    /// an attempt that broke off and was retried included.
     pub counts: Counts,
 }
 
@@ -120,10 +123,17 @@ pub async fn list_documents(
     page_size: NonZeroU32,
     page: Option<&PageToken>,
 ) -> Result<DocumentsPage, FirestoreError> {
-    let built = list_documents_request(database, collection, page_size, page)
-        .map_err(FirestoreError::NotSent)?;
-    let body = read_listing(runner, built, DOCUMENTS_ANSWER_LIMIT).await?;
-    read_page(&body, database, collection, Listing::Documents)
+    let watch = ReadWatch::new();
+    list_watched(
+        runner,
+        database,
+        collection,
+        page_size,
+        page,
+        Listing::Documents,
+        &watch,
+    )
+    .await
 }
 
 /// Reads one page of `collection` with its paths without documents (FS-008).
@@ -138,10 +148,51 @@ pub async fn list_with_missing(
     page_size: NonZeroU32,
     page: Option<&PageToken>,
 ) -> Result<DocumentsPage, FirestoreError> {
-    let built = list_with_missing_request(database, collection, page_size, page)
-        .map_err(FirestoreError::NotSent)?;
-    let body = read_listing(runner, built, DOCUMENTS_ANSWER_LIMIT).await?;
-    read_page(&body, database, collection, Listing::WithMissing)
+    let watch = ReadWatch::new();
+    list_watched(
+        runner,
+        database,
+        collection,
+        page_size,
+        page,
+        Listing::WithMissing,
+        &watch,
+    )
+    .await
+}
+
+/// [`list_documents`] or [`list_with_missing`], as `listing` says, for a caller that may drop the
+/// read before it ends: `watch` tells what had arrived by then (FS-140).
+///
+/// # Errors
+///
+/// [`FirestoreError`].
+pub async fn list_watched(
+    runner: &Retrier<'_>,
+    database: &FirestoreDatabase,
+    collection: &CollectionPath,
+    page_size: NonZeroU32,
+    page: Option<&PageToken>,
+    listing: Listing,
+    watch: &ReadWatch,
+) -> Result<DocumentsPage, FirestoreError> {
+    let built = match listing {
+        Listing::Documents => list_documents_request(database, collection, page_size, page),
+        Listing::WithMissing => list_with_missing_request(database, collection, page_size, page),
+    }
+    .map_err(FirestoreError::NotSent)?;
+    watch.reads_page_of(listing);
+    let body = read_listing(runner, built, DOCUMENTS_ANSWER_LIMIT, watch).await?;
+    // What the attempts that broke off received counts too, and everything that arrived does,
+    // whatever of it is then refused (FS-140).
+    let before = watch.counts();
+    match read_page(&body, database, collection, listing) {
+        Ok(page) => Ok(DocumentsPage {
+            counts: before.plus(page.counts),
+            ..page
+        }),
+        Err(error) => Err(error.with_counts(before.plus(entries_arrived(&body, listing)))),
+    }
 }
 
 /// The body of a page of the listing, `built`: refused once it passes `limit` bytes while it
@@ -151,34 +202,35 @@ pub(crate) async fn read_listing(
     runner: &Retrier<'_>,
     built: HttpRequest,
     limit: usize,
+    watch: &ReadWatch,
 ) -> Result<Vec<u8>, FirestoreError> {
-    let mut sink = WholePage(Vec::new());
+    let mut sink = WholePage(watch);
     runner
         .read_streamed(Request::FirestoreDocumentsList, built, limit, &mut sink)
         .await
-        .map_err(FirestoreError::Failed)?;
-    Ok(sink.0)
+        .map_err(|failure| FirestoreError::Failed(failure).with_counts(watch.counts()))?;
+    Ok(watch.take_page())
 }
 
-/// The body of a page as it arrives. Nothing of it is read before its end, so a page that broke
-/// off is asked again.
-struct WholePage(Vec<u8>);
+/// The body of a page as it arrives, held by the watch. Nothing of it is read before its end, so a
+/// page that broke off is asked again; the documents it had brought stay counted (FS-140).
+struct WholePage<'w>(&'w ReadWatch);
 
-impl ChunkSink for WholePage {
+impl ChunkSink for WholePage<'_> {
     fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
-        self.0.extend_from_slice(chunk);
+        self.0.page_bytes(chunk);
         ControlFlow::Continue(())
     }
 
     fn restart(&mut self) -> bool {
-        self.0.clear();
+        self.0.attempt_broke_off();
         true
     }
 }
 
 /// Which listing a page is of.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Listing {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
     /// The documents alone.
     Documents,
     /// The documents and the paths without one (`showMissing`).
@@ -242,14 +294,22 @@ pub(crate) fn read_page(
 /// one estimated read for a path without a document (FS-140, FS-142).
 fn arrived(items: &[json::Value], listing: Listing) -> Counts {
     let mut counts = Counts::default();
-    for item in items.iter().filter(|item| item.is_object()) {
-        if is_without_document(item, listing) {
-            counts.estimated_reads = counts.estimated_reads.saturating_add(1);
-        } else {
-            counts.reads = counts.reads.saturating_add(1);
-        }
+    for item in items {
+        count_entry(&mut counts, item, listing);
     }
     counts
+}
+
+/// Adds `item`, one entry of a page, to `counts`; what is no object is no entry.
+pub(super) fn count_entry(counts: &mut Counts, item: &json::Value, listing: Listing) {
+    if !item.is_object() {
+        return;
+    }
+    if is_without_document(item, listing) {
+        counts.estimated_reads = counts.estimated_reads.saturating_add(1);
+    } else {
+        counts.reads = counts.reads.saturating_add(1);
+    }
 }
 
 /// Whether `item` is a path without a document: with `showMissing`, an entry that holds no field

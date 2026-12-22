@@ -50,6 +50,7 @@ use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::space;
 use crate::{ident, wire};
+use firecraft_ui_core::app::asked::asked_one;
 
 /// The colors of Settings → Data (UX-064).
 pub const INKS: &[Ink] = &[NAME, DETAIL, DIALOG_TEXT, DIALOG_DATA, DATA_ON_CANVAS];
@@ -105,7 +106,7 @@ impl Statement {
         if error.code() != CONFIRMATION_REQUIRED {
             return None;
         }
-        let confirm = error.fact(wire!("confirm"))?.as_text()?.to_owned();
+        let confirm = asked_one(error, wire!("confirm"))?.to_owned();
         let sign_ins = match error.fact(wire!("google_sign_ins")) {
             Some(FactValue::Unsigned(count)) => Some(count),
             _ if error.fact(wire!("google_sign_ins_unknown")).is_some() => None,

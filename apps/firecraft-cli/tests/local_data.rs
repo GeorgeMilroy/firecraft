@@ -109,7 +109,7 @@ fn a_later_run_finds_the_names_and_the_usage_of_an_earlier_one() {
     assert_eq!(usage["billed"]["reads"], 0);
     assert_eq!(emulator.received().len(), asked, "no request was sent");
     let refused = machine.fails("usage.history.clear", &json!({}));
-    assert_eq!(fact(&refused, "confirm"), Some(&json!("usage_history")));
+    assert_eq!(fact(&refused, "confirm"), Some(&json!(["usage_history"])));
     machine.confirmed("usage.history.clear", &json!({}), "usage_history");
     let usage = machine.ok("usage.history.get", &json!({ "period": "last_7_days" }));
     assert_eq!(usage["emulator"]["reads"], 0);
@@ -130,7 +130,7 @@ fn saved_views_layouts_the_session_and_ids_run_from_the_cli() {
     assert_eq!(listed["views"][0]["filter_values_withheld"], true);
     let named = json!({ "service": "firestore", "pattern": "users", "name": "Adults" });
     let refused = machine.fails("data_views.delete", &named);
-    assert_eq!(fact(&refused, "confirm_with"), Some(&json!("view_name")));
+    assert_eq!(fact(&refused, "confirm_with"), Some(&json!(["view_name"])));
     machine.confirmed("data_views.delete", &named, "Adults");
     assert_eq!(machine.ok("data_views.list", &of)["views"], json!([]));
 
@@ -201,7 +201,7 @@ fn a_change_that_weakens_a_protection_needs_its_confirmation() {
     assert_eq!(refused["code"], "command.confirmation_required");
     assert_eq!(
         fact(&refused, "confirm"),
-        Some(&json!("retention.activity_days"))
+        Some(&json!(["retention.activity_days"]))
     );
     assert_eq!(setting(&machine, "retention.activity_days"), 30);
     machine.confirmed("settings.set", &shorter, "retention.activity_days");
@@ -212,17 +212,14 @@ fn a_change_that_weakens_a_protection_needs_its_confirmation() {
         "retention.known_names_days",
     );
     let refused = failed(&machine.cli(&["run", "settings.reset"]));
-    let missing: Vec<&Value> = refused["facts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|fact| fact["name"] == "confirm")
-        .map(|fact| &fact["value"])
-        .collect();
     assert_eq!(
-        missing,
-        ["retention.activity_days", "retention.known_names_days"]
+        fact(&refused, "confirm"),
+        Some(&json!([
+            "retention.activity_days",
+            "retention.known_names_days"
+        ]))
     );
+    assert_eq!(fact(&refused, "confirm_with"), Some(&json!(["", ""])));
     ok(&machine.cli(&[
         "run",
         "settings.reset",
@@ -244,7 +241,7 @@ fn a_change_that_weakens_a_protection_needs_its_confirmation() {
     assert_eq!(refused["code"], "command.confirmation_required");
     assert_eq!(
         fact(&refused, "confirm_with"),
-        Some(&json!("connection_name"))
+        Some(&json!(["connection_name"]))
     );
     assert_eq!(machine.connections()[0]["environment"], "production");
     machine.confirmed("connections.update", &change, "Shop");

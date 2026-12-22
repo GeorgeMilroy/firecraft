@@ -16,7 +16,7 @@ use firecraft_model::{Category, Error, UtcTime};
 use firecraft_ports::fakes::{
     FakeClock, FakeKvStore, FakeLogSink, FakeRandom, FakeSpawner, block_on,
 };
-use firecraft_ports::{KeyRange, KvStore, Logger};
+use firecraft_ports::{KvStore, Logger};
 use firecraft_store::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
@@ -24,14 +24,14 @@ use firecraft_store::errors::PREMIGRATION_NOT_REMOVED;
 use firecraft_store::layout::RECORDS;
 use firecraft_store::queries::{HistoryEntry, QueryHistory, SavedQueries, SavedQuery};
 use firecraft_store::records::{Environment, RecordId};
-use firecraft_store::{FAMILIES, Family, FamilySpec, Fencing, Found, Lookup, RecordKey, Store};
+use firecraft_store::{FAMILIES, Family, Fencing, Found, RecordKey, Store};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::EVERY;
 use crate::commands;
 use crate::settings::{SettingsFamily, SettingsRecord};
-use crate::store_tests::{Source, about, new_source};
+use crate::store_tests::{Source, about, new_source, put_newer_settings, spoil_settings};
 use crate::{
     CONFIRMATION_REQUIRED, Caller, CredentialHome, Engine, Options, Place, Ports, StoreNeed,
     StorePorts,
@@ -621,15 +621,6 @@ fn a_year_of_history(source: &Source) {
     seed_history(source, &[40]);
 }
 
-/// Changes a byte of the stored settings record, so that it cannot be read.
-fn spoil_settings(source: &Source) {
-    let page = wait(source.kv.scan(RECORDS, KeyRange::prefix(b"settings/"), 10)).unwrap();
-    let (key, mut value) = page.into_iter().next().unwrap();
-    let last = value.len() - 1;
-    value[last] ^= 1;
-    source.kv.tamper(RECORDS, key, value);
-}
-
 /// While the settings cannot be read the defaults are shown, but no pass deletes by them, at the
 /// start or on a later day, and the state says why. An export leaves the settings out instead of
 /// giving the defaults as the user's. Once the user clears them, which says what goes, the
@@ -662,10 +653,7 @@ fn settings_that_cannot_be_read_delete_nothing_until_the_user_clears_them() {
     .unwrap_err();
     assert_eq!(refused.code(), crate::SETTINGS_UNREADABLE);
 
-    let exported = rig.run("settings.export", &json!({}), None).unwrap();
-    assert_eq!(exported["settings_left_out"], true);
-    let file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
-    assert_eq!(file.get("settings"), None);
+    assert_settings_left_out(&rig);
 
     let clear = json!({"family": "settings"});
     let asked = rig.run("data.clear", &clear, None).unwrap_err();
@@ -681,44 +669,32 @@ fn settings_that_cannot_be_read_delete_nothing_until_the_user_clears_them() {
 #[test]
 fn settings_of_a_newer_version_delete_nothing() {
     covers!("LOC-015", "LOC-032");
-    struct Newer;
-    impl Family for Newer {
-        const SPEC: FamilySpec = FamilySpec::new("settings", 2, Lookup::NaturalKey);
-        type Record = SettingsRecord;
-    }
     let source = new_source();
-    {
-        let ports = firecraft_store::Ports {
-            kv: Arc::new(source.kv.clone()),
-            keys: Arc::new(source.keys.clone()),
-            random: Arc::new(FakeRandom::with_seed(17)),
-            clock: Arc::new(FakeClock::new(UtcTime::from_millis_since_epoch(NOW))),
-        };
-        let families: Vec<FamilySpec> = FAMILIES
-            .iter()
-            .map(|spec| {
-                if spec.id() == "settings" {
-                    Newer::SPEC
-                } else {
-                    *spec
-                }
-            })
-            .collect();
-        let mut later = wait(Store::open(ports, &families, Fencing::Exclusive)).unwrap();
-        let values = BTreeMap::from([(
-            String::from("retention.query_history_days"),
+    seed_history(&source, &[40]);
+    put_newer_settings(
+        &source,
+        &[(
+            "retention.query_history_days",
             json!({"unit": "years", "count": 2}),
-        )]);
-        wait(later.put::<Newer>(RecordKey::Natural(Vec::new()), SettingsRecord { values }))
-            .unwrap();
-        wait(later.append::<QueryHistory>(history(NOW - 40 * DAY))).unwrap();
-    }
+        )],
+    );
     let rig = rig_on(&source, Fencing::Exclusive);
     assert_eq!(rig.records("query_history"), 1);
     assert_eq!(
         rig.engine.last_retention().unwrap().failed,
         Some("retention.settings_unreadable")
     );
+    // The connections can still be exported, and the file says that the settings are not in it.
+    assert_settings_left_out(&rig);
+}
+
+/// The export of `rig` leaves the settings out and says so (LOC-015).
+fn assert_settings_left_out(rig: &Rig) {
+    let exported = rig.run("settings.export", &json!({}), None).unwrap();
+    assert_eq!(exported["settings_left_out"], true);
+    let file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(file.get("settings"), None);
+    assert!(file["connections"].is_array());
 }
 
 /// A stored period that does not fit its setting, such as one of another version's wider range,
@@ -755,6 +731,7 @@ fn a_stored_period_that_does_not_fit_deletes_nothing_and_is_kept() {
     let theme = json!({"key": "appearance.theme", "value": "dark"});
     rig.run("settings.set", &theme, None).unwrap();
     assert_eq!(stored(), json!(4000));
+    assert_settings_left_out(&rig);
     assert_eq!(rig.records("query_history"), 1);
 
     // The default itself is a change of what is stored, and deletes.

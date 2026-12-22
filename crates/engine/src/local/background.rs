@@ -15,7 +15,9 @@
 //!   are held here: a write that fails is logged and tried again a minute later, and a program
 //!   that does not hold the store keeps them for the session only, which the history says.
 //!
-//! The day of a count is the day it is taken in: "your system's time zone" follows the offset
+//! The day of a count is the day it is taken in. Counts taken before the settings were read wait
+//! with their time, so that none is filed under the day of a zone the user did not choose:
+//! "your system's time zone" follows the offset
 //! the system's port reports ([`crate::Engine::set_time_format`]); where no port reports one, the
 //! day is UTC's, as ARC-072 shows a time then. Time comes from the `Clock` port only.
 
@@ -35,9 +37,10 @@ use firecraft_store::workspace::Service as StoredService;
 
 use super::queries::SessionQueries;
 use super::{AsyncLock, Slot, StoreState};
+use crate::commands::settings::COMMIT_FAILED;
 use crate::firestore::ListingsOf;
 use crate::meter::{self, Meter, PathKey, Taken};
-use crate::settings::TimeZone;
+use crate::settings::{Settings, TimeZone};
 
 /// How often, at most, the usage history is written while the program runs (PRD-051).
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -57,6 +60,9 @@ type DayKey = (String, &'static str, String, String);
 /// The counts taken and not yet written.
 #[derive(Default)]
 struct Usage {
+    /// The counts taken whose day is not told yet, each with the time it was taken at: the time
+    /// zone may not have been read from the settings.
+    taken: Vec<(UtcTime, Taken)>,
     days: BTreeMap<DayKey, UsageDay>,
     /// The time zone the days are counted in, as the settings last read said.
     time_zone: TimeZone,
@@ -267,11 +273,12 @@ impl Background {
                 }
                 let now = background.inner.clock.now_utc();
                 let wait = background.next_wait(now);
-                // The counts taken on waking are the day's the wait was planned to end in: a
+                // The counts taken on waking are of the time the wait was planned to end at: a
                 // wake that comes late, after the day's end, still gives them to that day.
-                let day = background.day_of(now.saturating_add(wait));
                 background.inner.clock.sleep(wait).await;
-                background.write_usage_of(Some(day)).await;
+                background
+                    .write_usage_of(Some(now.saturating_add(wait)))
+                    .await;
             }
         });
         if self.inner.spawner.spawn(task).is_err() {
@@ -296,27 +303,38 @@ impl Background {
         Duration::from_millis(u64::try_from(wait).unwrap_or(0))
     }
 
-    /// Takes the meter's counts into the days not yet written: each into the day it is taken in.
-    pub(crate) fn collect(&self) {
-        self.collect_into(None);
-    }
-
-    /// Takes the meter's counts into `day`, or into the day they are taken in.
-    fn collect_into(&self, day: Option<String>) {
+    /// Takes the meter's counts, as taken at `at`. Their day is told by [`Background::file`].
+    fn collect(&self, at: UtcTime) {
         let taken = self.inner.meter.take();
-        if taken.is_empty() {
-            return;
-        }
-        let day = day.unwrap_or_else(|| self.day_of(self.inner.clock.now_utc()));
-        let mut usage = self.usage();
-        for counted in taken {
-            add_taken(&mut usage.days, &day, counted);
+        self.usage()
+            .taken
+            .extend(taken.into_iter().map(|counted| (at, counted)));
+    }
+
+    /// Adds every count taken to its day in the time zone of the usage history: once the settings
+    /// were read, or could not be.
+    fn file(&self) {
+        let taken = std::mem::take(&mut self.usage().taken);
+        for (at, counted) in taken {
+            let day = self.day_of(at);
+            add_taken(&mut self.usage().days, &day, counted);
         }
     }
 
-    /// The days counted and not yet written, of `connection` or of every connection.
+    /// Counts the days in the time zone of `settings` from here. While the settings cannot be
+    /// read, the days go on in the time zone last read.
+    pub(crate) fn follow_time_zone(&self, settings: &Settings, unreadable: bool) {
+        if !unreadable {
+            self.usage().time_zone = settings.time_zone;
+        }
+    }
+
+    /// The days counted and not yet written, of `connection` or of every connection, in the time
+    /// zone last read. Whoever adds them to what is saved holds the store meanwhile, since a
+    /// write moves them from here to there while it holds the store.
     pub(crate) fn unwritten(&self, connection: Option<&str>) -> Vec<UsageDay> {
-        self.collect();
+        self.collect(self.inner.clock.now_utc());
+        self.file();
         self.usage()
             .days
             .values()
@@ -327,16 +345,20 @@ impl Background {
 
     /// Forgets the counts of `connection` not yet written: it was removed (CON-136).
     pub(crate) fn forget_usage(&self, connection: &RecordId) {
-        self.collect();
-        self.usage()
-            .days
-            .retain(|key, _| key.0 != connection.as_str());
+        self.collect(self.inner.clock.now_utc());
+        let mut usage = self.usage();
+        usage.days.retain(|key, _| key.0 != connection.as_str());
+        usage
+            .taken
+            .retain(|(_, counted)| counted.connection != connection.as_str());
     }
 
     /// Forgets every count not yet written: the history was cleared.
     pub(crate) fn clear_usage(&self) {
-        self.collect();
-        self.usage().days.clear();
+        self.collect(self.inner.clock.now_utc());
+        let mut usage = self.usage();
+        usage.days.clear();
+        usage.taken.clear();
     }
 
     /// Writes the counts taken to the usage history, in one batch, holding the store for that
@@ -347,28 +369,30 @@ impl Background {
         self.write_usage_of(None).await;
     }
 
-    /// [`Background::write_usage`], the counts taken now given to `day`, or to the day they are
-    /// taken in.
-    async fn write_usage_of(&self, day: Option<String>) {
-        self.collect_into(day);
+    /// [`Background::write_usage`], the counts taken now counted as taken at `at`, when given.
+    async fn write_usage_of(&self, at: Option<UtcTime>) {
+        self.collect(at.unwrap_or_else(|| self.inner.clock.now_utc()));
         let Some(slot) = self.inner.slot.upgrade() else {
             return;
         };
         let mut held = slot.lock().await;
-        match held.state {
-            StoreState::Ready { .. } => {}
-            // Not opened yet: a later write may find it open.
-            StoreState::Closed | StoreState::Opening => return,
-            _ => {
-                self.usage().session_only = true;
-                return;
-            }
+        // Not opened yet: a later write may find it open.
+        if matches!(held.state, StoreState::Closed | StoreState::Opening) {
+            return;
+        }
+        let ready = matches!(held.state, StoreState::Ready { .. });
+        // The time zone before the days are told.
+        if let Ok(store) = held.store()
+            && let Ok((settings, unreadable)) = crate::commands::settings::load(store).await
+        {
+            self.follow_time_zone(&settings, unreadable);
+        }
+        self.file();
+        if !ready {
+            self.usage().session_only = true;
+            return;
         }
         let Ok(store) = held.store() else { return };
-        // While the settings cannot be read, the days go on in the time zone last read.
-        if let Ok((settings, false)) = crate::commands::settings::load(store).await {
-            self.usage().time_zone = settings.time_zone;
-        }
         let mut days = std::mem::take(&mut self.usage().days);
         if days.is_empty() {
             return;
@@ -402,9 +426,19 @@ impl Background {
         }
         let result = match failed {
             Some(error) => Err(error),
-            None => usage::save_days(store, sums).await,
+            None => match usage::save_days(store, sums.clone()).await {
+                // The changes may have reached the disk all the same: counts that are saved are
+                // not added again (PRD-051).
+                Err(error)
+                    if error.code().as_str() == COMMIT_FAILED && are_saved(store, &sums).await =>
+                {
+                    Ok(())
+                }
+                other => other,
+            },
         };
-        drop(held);
+        // Held until the counts of a failed write are back: whoever holds the store next finds
+        // each count either saved or not yet written.
         if let Err(error) = result {
             self.log(text!("usage history not saved"), &error);
             let mut usage = self.usage();
@@ -421,6 +455,7 @@ impl Background {
                 }
             }
         }
+        drop(held);
     }
 
     /// Lets the writes on their way end, then writes the usage history: what the program does
@@ -434,6 +469,17 @@ impl Background {
         }
         self.write_usage().await;
     }
+}
+
+/// Whether the store holds each of `days` as it is. One that cannot be read is not known to be
+/// saved.
+async fn are_saved(store: &Store, days: &[UsageDay]) -> bool {
+    for day in days {
+        if !matches!(usage::usage_day(store, day).await, Ok(Some(saved)) if saved == *day) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The connections among `named` that the store no longer holds: a request that ended after its

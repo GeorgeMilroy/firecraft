@@ -7,12 +7,13 @@
     reason = "test code: times of a few days and counts of a few thousand"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime};
-use firecraft_ports::LocalTimeFormat;
-use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::fakes::{FakeKvStore, block_on};
+use firecraft_ports::{BoxFuture, LocalTimeFormat};
 use firecraft_store::queries::KnownName;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
 use firecraft_store::usage::{Source, UsageCount, UsageDay};
@@ -21,6 +22,7 @@ use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::{Rig, WITH_VAULT, id_of, rig};
+use crate::Caller;
 use crate::firestore::ListingsOf;
 use crate::local::background::{MAX_DAY_PATHS, add_count};
 use crate::meter::{
@@ -451,6 +453,158 @@ fn a_failed_write_of_the_usage_history_is_logged_and_tried_again() {
     assert_eq!(reads_of(&rig.history("today"), &id), 3);
 }
 
+/// Counts whose write is reported as failed after it reached the disk are not added a second time
+/// (PRD-051).
+#[test]
+fn a_write_that_failed_after_it_was_saved_is_not_counted_twice() {
+    covers!("PRD-051");
+    let rig = rig();
+    let id = rig.token();
+    // The first write of all reserves the family's seals in a batch of its own; the fault is for
+    // the batch that holds the counts.
+    rig.read(&id, false, "users", 3);
+    rig.wait(MINUTE);
+    rig.read(&id, false, "users", 4);
+    rig.source.kv.faults().fail_next(
+        FakeKvStore::WRITE_UNCERTAIN,
+        Error::new(
+            Category::Internal,
+            firecraft_model::error_code!("store.commit_failed"),
+        ),
+    );
+    rig.wait(MINUTE);
+    assert_eq!(reads_of(&rig.history("today"), &id), 7);
+    rig.wait(MINUTE);
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(reads_of(&rig.history("today"), &id), 7);
+}
+
+/// The days are counted in the time zone the settings say from the first count of a run on, for
+/// what is written and for the first answer of `usage.history.get`, whether or not the settings
+/// were read before (PRD-051, ARC-072).
+#[test]
+fn a_run_counts_its_days_in_the_chosen_time_zone_from_the_start() {
+    covers!("PRD-051", "ARC-072");
+    let rig = rig();
+    let id = rig.token();
+    rig.set("appearance.time_zone", &json!("utc"));
+    // Midnight in UTC, still the day before in the system's time zone.
+    let behind = || Arc::new(Zone(-300));
+    let rig = rig.restarted(&WITH_VAULT);
+    rig.engine.set_time_format(behind());
+    let first = rig.history("today");
+    assert_eq!(first["to"], "2025-12-19");
+
+    // Written as the program ends, before anything asked for the settings.
+    let rig = rig.restarted(&WITH_VAULT);
+    rig.engine.set_time_format(behind());
+    rig.run("data.summary", &json!({})).unwrap();
+    rig.read(&id, false, "users", 7);
+    block_on(rig.engine.finish()).unwrap();
+    let rig = rig.restarted(&WITH_VAULT);
+    let today = rig.history("today");
+    assert_eq!(today["to"], "2025-12-19");
+    assert_eq!(reads_of(&today, &id), 7);
+}
+
+/// A task that runs on as soon as it is woken, inside the call that wakes it: another thread at
+/// the worst moment.
+struct AtOnce(Mutex<Option<BoxFuture<'static, ()>>>);
+
+impl AtOnce {
+    /// Starts `task`, which waits for the store.
+    fn start(task: BoxFuture<'static, ()>) -> Arc<Self> {
+        let started = Arc::new(Self(Mutex::new(Some(task))));
+        Arc::clone(&started).wake();
+        assert!(!started.is_ended(), "the task waits for the store");
+        started
+    }
+
+    fn is_ended(&self) -> bool {
+        self.0.lock().unwrap().is_none()
+    }
+}
+
+impl Wake for AtOnce {
+    fn wake(self: Arc<Self>) {
+        let waker = Waker::from(Arc::clone(&self));
+        let mut task = self.0.lock().unwrap();
+        if let Some(future) = task.as_mut()
+            && future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_ready()
+        {
+            *task = None;
+        }
+    }
+}
+
+/// A count is in the answer of the history once, saved or not yet written, also when a write
+/// takes the store as soon as the answer has read it (PRD-051).
+#[test]
+fn a_write_right_after_the_history_was_read_hides_no_count() {
+    covers!("PRD-051");
+    let rig = rig();
+    let id = rig.token();
+    rig.read(&id, false, "users", 3);
+    let slot = rig.engine.local().net().slot.clone().unwrap();
+    let background = rig.engine.local().background.clone();
+
+    // The history waits behind the test, then holds the store with the write behind it.
+    let held = block_on(slot.lock()).unwrap();
+    let mut asked = rig
+        .engine
+        .by(Caller::Interface)
+        .invoke("usage.history.get", &json!({ "period": "today" }));
+    rig.spawner.run_until_stalled();
+    let mut second = Box::pin(slot.lock());
+    let mut idle = Context::from_waker(Waker::noop());
+    assert!(second.as_mut().poll(&mut idle).is_pending());
+    drop(held);
+    rig.spawner.run_until_stalled();
+    let Poll::Ready(held) = second.as_mut().poll(&mut idle) else {
+        panic!("the store is handed to the test");
+    };
+    let write = AtOnce::start(Box::pin(async move { background.write_usage().await }));
+    drop(held);
+    rig.spawner.run_until_stalled();
+    assert!(write.is_ended());
+    let history = block_on(asked.outcome()).unwrap().unwrap();
+    assert_eq!(reads_of(&history, &id), 3);
+    assert_eq!(reads_of(&rig.history("today"), &id), 3);
+}
+
+/// Whoever holds the store right after a write that failed finds its counts not yet written.
+#[test]
+fn the_counts_of_a_failed_write_are_back_before_the_store_is_given_up() {
+    covers!("PRD-051");
+    let rig = rig();
+    let id = rig.token();
+    rig.read(&id, false, "users", 3);
+    rig.source.kv.faults().fail_next(
+        FakeKvStore::WRITE,
+        Error::new(
+            Category::Internal,
+            firecraft_model::error_code!("test.write_failed"),
+        ),
+    );
+    let slot = rig.engine.local().net().slot.clone().unwrap();
+    let background = rig.engine.local().background.clone();
+    let held = block_on(slot.lock()).unwrap();
+    let writer = background.clone();
+    let write = AtOnce::start(Box::pin(async move { writer.write_usage().await }));
+    let found = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&found);
+    let read = AtOnce::start(Box::pin(async move {
+        let _held = slot.lock().await;
+        *seen.lock().unwrap() = Some(background.unwritten(None).len());
+    }));
+    drop(held);
+    assert!(write.is_ended() && read.is_ended());
+    assert_eq!(*found.lock().unwrap(), Some(1));
+}
+
 /// The counts are written when the program ends; clearing the history deletes them, confirmed
 /// with `usage_history` (PRD-051, SEC-124).
 #[test]
@@ -469,8 +623,8 @@ fn the_counts_are_written_when_the_program_ends_and_cleared_on_confirmation() {
     let refused = rig.run("usage.history.clear", &json!({})).unwrap_err();
     assert_eq!(refused.code(), crate::CONFIRMATION_REQUIRED);
     assert_eq!(
-        refused.fact("confirm").and_then(|value| value.as_text()),
-        Some("usage_history")
+        refused.fact("confirm").unwrap().to_string(),
+        "[usage_history]"
     );
     rig.confirmed("usage.history.clear", &json!({}), "usage_history")
         .unwrap();

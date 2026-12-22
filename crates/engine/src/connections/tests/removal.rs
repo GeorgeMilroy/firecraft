@@ -154,7 +154,7 @@ fn facts(error: &Error, name: &str) -> Vec<FactValue> {
         .facts()
         .iter()
         .filter(|fact| fact.name.as_str() == name)
-        .map(|fact| fact.value)
+        .map(|fact| fact.value.clone())
         .collect()
 }
 
@@ -381,8 +381,8 @@ fn a_weakening_change_of_a_setting_is_confirmed_with_its_key() {
     let refused = rig.run("settings.set", &shorter).unwrap_err();
     assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
     assert_eq!(
-        refused.fact("confirm").and_then(|text| text.as_text()),
-        Some("retention.activity_days")
+        refused.fact("confirm").unwrap().to_string(),
+        "[retention.activity_days]"
     );
     assert!(
         rig.confirmed("settings.set", &shorter, "retention.activity")
@@ -421,9 +421,10 @@ fn a_weakening_change_of_a_setting_is_confirmed_with_its_key() {
     };
     let refused = missing(&[]).unwrap_err();
     let texts = |name| {
-        facts(&refused, name)
-            .iter()
-            .map(|value| value.as_text().unwrap().to_owned())
+        let value = refused.fact(name).unwrap();
+        let items = value.as_list().unwrap().iter();
+        items
+            .map(|item| item.as_text().unwrap())
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -432,7 +433,16 @@ fn a_weakening_change_of_a_setting_is_confirmed_with_its_key() {
     );
     assert_eq!(texts("confirm_with"), ["", ""]);
     let refused = missing(&["undo.capture_items"]).unwrap_err();
-    assert_eq!(facts(&refused, "confirm").len(), 1);
+    // One missing is told in the same form as several (SEC-059).
+    for (name, items) in [
+        ("confirm", "[retention.activity_days]"),
+        ("confirm_with", "[]"),
+    ] {
+        let told = facts(&refused, name);
+        assert_eq!(told.len(), 1, "{name}");
+        assert_eq!(told[0].as_list().unwrap().len(), 1, "{name}");
+        assert_eq!(told[0].to_string(), items);
+    }
     assert_eq!(value("appearance.theme"), "dark", "nothing was reset");
     missing(&["undo.capture_items", "retention.activity_days"]).unwrap();
     assert_eq!(value("retention.activity_days"), 30);
@@ -451,8 +461,8 @@ fn a_change_of_a_connections_tag_or_read_only_state_is_confirmed() {
     let refused = rig.run("connections.update", &tag).unwrap_err();
     assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
     assert_eq!(
-        refused.fact("confirm_with").and_then(|kind| kind.as_text()),
-        Some("connection_name")
+        refused.fact("confirm_with").unwrap().to_string(),
+        "[connection_name]"
     );
     assert!(!format!("{refused:?}").contains("Shop"));
     assert_eq!(rig.list(), before);

@@ -12,7 +12,7 @@ use firecraft_ports::KvStore;
 use firecraft_ports::fakes::{FakeKvStore, FakeRandom};
 use firecraft_testkit::covers;
 
-use super::{Pass, Place, Policy, Reason, Removal, Report, preview};
+use super::{BATCH, Pass, Place, Policy, Reason, Removal, Report, preview};
 use crate::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
@@ -628,4 +628,209 @@ fn a_mark_keeps_every_other_member_of_the_entry_as_stored() {
     let mut expected = stored;
     expected.snapshots_removed = Some(SnapshotsRemoved::Expired);
     assert_eq!(marked, expected);
+}
+
+/// Whatever a pass deletes was said beforehand: aged records go first, the size limit is judged
+/// on what they leave, and so the least is deleted (LOC-033, LOC-044). Each of the families that
+/// can hold the aged bytes is tried, since each is counted on its own.
+#[test]
+fn the_size_limit_is_judged_on_what_the_aged_records_leave_as_the_preview_says() {
+    covers!("LOC-033", "LOC-044", "LOC-032");
+    for family in ["query_history", "known_names", "usage_history"] {
+        let rig = Rig::new();
+        let mut store = open(&rig);
+        let long = "x".repeat(120_000);
+        match family {
+            "query_history" => {
+                let mut old = history(1, "(default)", NOW - 40 * DAY);
+                old.query = long;
+                run(store.append::<QueryHistory>(old)).unwrap();
+            }
+            "known_names" => {
+                let names = (0..120)
+                    .map(|n| name(&format!("{n}/{}", "x".repeat(1_000)), NOW - 40 * DAY))
+                    .collect();
+                run(queries::see_names(&mut store, names)).unwrap();
+            }
+            _ => {
+                let mut old = day("2026-10-01");
+                old.counts = vec![usage::UsageCount {
+                    source: usage::Source::Interactive,
+                    path: Some(long),
+                    group: false,
+                    emulator: false,
+                    reads: 1,
+                    writes: 0,
+                    deletes: 0,
+                    bytes: 0,
+                }];
+                run(usage::save_days(&mut store, vec![old])).unwrap();
+            }
+        }
+        for _ in 0..6 {
+            begin(&mut store, NOW - DAY, 1, 145_000);
+        }
+        // At 90% of 1 MiB with the aged record, and between 80% and 90% without it.
+        let policy = Policy {
+            size_limit_mib: 1,
+            ..Policy::default()
+        };
+        let bytes = run(store.stored_bytes()).unwrap();
+        assert!(
+            bytes >= 943_718 && (838_860..943_718).contains(&(bytes - 120_000)),
+            "{family}: {bytes}"
+        );
+        let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+        let made = pass(&mut store, policy, Place::Root);
+        assert_eq!(made, said, "{family}");
+        assert_eq!(removed(&made, "undo_snapshots", Reason::SizeLimit), 0);
+        assert_eq!(count::<UndoSnapshots>(&store), 6, "{family}");
+        assert!(removed(&made, family, Reason::Age) > 0);
+    }
+}
+
+/// A pass at the size limit goes on until the store is below 80%, over as many batches as that
+/// takes, although the first of them brings it below 90% (LOC-033); and the preview names the
+/// same records.
+#[test]
+fn a_pass_at_the_size_limit_goes_on_below_ninety_percent_until_it_is_below_eighty() {
+    covers!("LOC-033", "LOC-044");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    for n in 0..400 {
+        begin(&mut store, NOW - DAY + n, 1, 800);
+    }
+    let sizes = run(store.sizes::<UndoSnapshots>()).unwrap();
+    let first: u64 = sizes.iter().take(BATCH).map(|size| size.bytes).sum();
+    let (low, high) = (838_860_u64, 943_718_u64);
+    // Padded so that one batch ends about 40 KB above 80%.
+    let size = run(store.stored_bytes()).unwrap();
+    let padding = usize::try_from(low + 40_000 + first - size).unwrap();
+    run(queries::record_run(
+        &mut store,
+        HistoryEntry {
+            query: "y".repeat(padding),
+            ..history(1, "a", NOW)
+        },
+    ))
+    .unwrap();
+    let policy = Policy {
+        size_limit_mib: 1,
+        ..Policy::default()
+    };
+    assert!(run(store.stored_bytes()).unwrap() >= high);
+    let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+    let mut making = Pass::new(policy, Place::Root);
+    assert!(run(making.step(&mut store, now())).unwrap());
+    let after_one = run(store.stored_bytes()).unwrap();
+    assert!((low..high).contains(&after_one), "{after_one}");
+    let made = run(making.run(&mut store, now())).unwrap();
+    let left = run(store.stored_bytes()).unwrap();
+    assert!(left < low, "{left}");
+    assert!(removed(&made, "undo_snapshots", Reason::SizeLimit) > count_of(BATCH));
+    assert_eq!(made, said);
+}
+
+fn count_of(n: usize) -> u64 {
+    u64::try_from(n).unwrap()
+}
+
+/// A pass follows the settings as they are at each batch: a size limit raised between two of
+/// them is judged anew (LOC-032, LOC-033).
+#[test]
+fn a_pass_follows_the_policy_given_between_two_batches() {
+    covers!("LOC-032", "LOC-033");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 40 * DAY)],
+    ))
+    .unwrap();
+    run(queries::record_run(
+        &mut store,
+        history(1, "a", NOW - 40 * DAY),
+    ))
+    .unwrap();
+    let small = Policy {
+        size_limit_mib: 0,
+        ..Policy::default()
+    };
+    begin(&mut store, NOW, 1, 10);
+    let mut making = Pass::new(small, Place::Root);
+    assert!(run(making.step(&mut store, now())).unwrap());
+    making.follow(Policy {
+        known_names_days: 365,
+        ..Policy::default()
+    });
+    let report = run(making.run(&mut store, now())).unwrap();
+    assert_eq!(removed(&report, "query_history", Reason::Age), 1);
+    assert_eq!(count::<KnownNames>(&store), 1);
+    assert_eq!(count::<UndoSnapshots>(&store), 1);
+}
+
+/// The newest runs are those made last, whatever the device's clock said when they were made
+/// (LOC-032).
+#[test]
+fn a_run_made_after_the_clock_was_set_back_is_kept_before_older_runs() {
+    covers!("LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    // Ten runs while the clock was a year ahead, then one after it was corrected.
+    for n in 0..10 {
+        run(queries::record_run(
+            &mut store,
+            history(1, "(default)", NOW + 365 * DAY + n),
+        ))
+        .unwrap();
+    }
+    let newest = run(queries::record_run(
+        &mut store,
+        history(1, "(default)", NOW),
+    ))
+    .unwrap();
+    let policy = Policy {
+        query_history_items: 10,
+        ..Policy::default()
+    };
+    let report = pass(&mut store, policy, Place::Root);
+    assert_eq!(removed(&report, "query_history", Reason::Items), 1);
+    let kept = numbers::<QueryHistory>(&store);
+    assert!(kept.contains(&newest) && !kept.contains(&1), "{kept:?}");
+}
+
+/// Clearing a family deletes the copy kept before a migration, as the confirmation said, also
+/// when the family holds nothing any more: the copy may still hold what was deleted from it
+/// (LOC-073).
+#[test]
+fn clearing_a_family_that_is_empty_now_still_deletes_the_copy() {
+    covers!("LOC-073", "LOC-042");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::see_names(&mut store, vec![name("gone", NOW)])).unwrap();
+    run(rig.kv.make_backup(None)).unwrap();
+    let key = name("gone", NOW).record_key().unwrap();
+    run(store.write::<KnownNames>(vec![crate::store::Change::Delete(key)])).unwrap();
+    assert!(run(rig.kv.has_backup()).unwrap());
+    // A copy that cannot be deleted fails the clearing, as for a family that holds records.
+    rig.kv.faults().fail_next(
+        FakeKvStore::REMOVE_BACKUP,
+        firecraft_model::Error::new(
+            firecraft_model::Category::Internal,
+            firecraft_model::error_code!("test.remove_failed"),
+        ),
+    );
+    assert_eq!(
+        run(store.clear::<KnownNames>()).unwrap_err().code(),
+        PREMIGRATION_NOT_REMOVED
+    );
+    assert_eq!(run(store.clear::<KnownNames>()).unwrap(), 0);
+    assert!(!run(rig.kv.has_backup()).unwrap());
+    // The activity log with its snapshots, and the snapshots alone.
+    run(rig.kv.make_backup(None)).unwrap();
+    run(store.clear_with::<Activity, UndoSnapshots>(Vec::new(), true)).unwrap();
+    assert!(!run(rig.kv.has_backup()).unwrap());
+    run(rig.kv.make_backup(None)).unwrap();
+    run(activity::delete_every_snapshot(&mut store)).unwrap();
+    assert!(!run(rig.kv.has_backup()).unwrap());
 }

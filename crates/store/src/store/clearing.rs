@@ -18,6 +18,8 @@ impl Store {
     ///
     /// Clearing a family is a deletion of LOC-073: the copy kept before a migration is deleted
     /// first, and when it cannot be, nothing is cleared ([`crate::errors::PREMIGRATION_NOT_REMOVED`]).
+    /// It is deleted for a family that holds nothing now too, since the copy may hold what was
+    /// deleted from it before.
     ///
     /// The family's `current` and `next` records are kept, with their counts: a later record is
     /// sealed under the same key and count as before, never under a count that starts again
@@ -41,6 +43,9 @@ impl Store {
         let keys = self.keys_under(&format!("{}/", spec.id())).await?;
         let removed = u64::try_from(keys.len()).unwrap_or(u64::MAX);
         if keys.is_empty() {
+            // The copy may still hold records this family no longer has, and the user was told
+            // that it goes (LOC-073).
+            self.remove_copy().await?;
             return Ok(0);
         }
         let batch = keys

@@ -11,7 +11,7 @@ use firecraft_store::family::{
     CREDENTIALS, QUERY_HISTORY, SAVED_QUERIES, SAVED_VIEWS, UNDO_SNAPSHOTS,
 };
 use firecraft_store::layout::RECORDS;
-use firecraft_store::queries::{KnownNames, QueryHistory};
+use firecraft_store::queries::{KnownName, KnownNames, QueryHistory};
 use firecraft_store::records::RecordId;
 use firecraft_store::retention::Place;
 use firecraft_store::usage::UsageHistory;
@@ -104,12 +104,7 @@ pub(crate) async fn saved_for(
         .filter(|listed| connections.contains(&listed.record.connection_id))
         .filter_map(|listed| numbered(listed.sequence))
         .collect();
-    let mut names = Vec::new();
-    for listed in store.list::<KnownNames>().await?.records {
-        if connections.contains(&listed.record.connection_id) {
-            names.push(Change::Delete(listed.record.record_key()?));
-        }
-    }
+    let names = known_names_of(store, connections).await?;
     let mut days = Vec::new();
     for listed in store.list::<UsageHistory>().await?.records {
         if connections.contains(&listed.record.connection_id) {
@@ -167,6 +162,24 @@ pub(crate) async fn saved_for(
         .with::<Session>(session)
         .with::<Activity>(entries)
         .with::<UndoSnapshots>(snapshots))
+}
+
+/// The deletion of the names seen in the listings of `connections` (UX-026).
+///
+/// # Errors
+///
+/// The store's error.
+pub(crate) async fn known_names_of(
+    store: &Store,
+    connections: &[RecordId],
+) -> Result<Vec<Change<KnownName>>, Error> {
+    let mut names = Vec::new();
+    for listed in store.list::<KnownNames>().await?.records {
+        if connections.contains(&listed.record.connection_id) {
+            names.push(Change::Delete(listed.record.record_key()?));
+        }
+    }
+    Ok(names)
 }
 
 /// Whether a tab of `panes` names one of `connections`.

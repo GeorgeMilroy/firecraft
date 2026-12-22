@@ -666,6 +666,43 @@ fn a_settings_file_gives_a_connection_no_project_number() {
     assert_eq!(copy["project_number"], Value::Null);
 }
 
+/// The project number belongs to the project: a replace by a connection to another project keeps
+/// none, so that the credential of the new one never reaches the old project by its number
+/// (SEC-027, CON-040).
+#[test]
+fn a_replace_by_another_project_drops_the_project_number() {
+    covers!("SEC-027", "LOC-041");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    run_number(&rig, &RecordId::parse(&id).unwrap()).unwrap();
+    assert_eq!(rig.view(&id)["project_number"], "123456789012");
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    let mut file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    for connection in file["connections"].as_array_mut().unwrap() {
+        if connection["id"] == id.as_str() {
+            connection["projectId"] = json!("demo-other");
+        }
+    }
+    let import = |confirmed: Value| {
+        rig.run(
+            "settings.import",
+            &json!({
+                "contents": file.to_string(),
+                "sections": ["connections"],
+                "apply": true,
+                "connections": [{ "id": id, "choice": "replace" }],
+                "confirmed": confirmed,
+            }),
+        )
+    };
+    assert!(import(json!([])).is_err(), "it drops the credential");
+    let done = import(json!([format!("connection:{id}:credential")])).unwrap();
+    assert_eq!(done["replaced"], 1);
+    let view = rig.view(&id);
+    assert_eq!(view["project_id"], "demo-other");
+    assert_eq!(view["project_number"], Value::Null);
+}
+
 fn run_number(
     rig: &Rig,
     id: &RecordId,

@@ -134,6 +134,26 @@ impl Store {
     /// [`errors::SAME_FAMILY`] when a family is named twice; otherwise as [`Store::write`] for
     /// each family, and as [`Store::write_deletion`].
     pub async fn write_several_deletion(&mut self, deletion: Deletion) -> Result<(), Error> {
+        self.write_several_as(deletion, Deleting::SavedData).await
+    }
+
+    /// [`Store::write_several_deletion`], for changes that no row of LOC-073 names, such as a
+    /// connection replaced together with what was only cached for it: the copy kept before a
+    /// migration stays.
+    ///
+    /// # Errors
+    ///
+    /// [`errors::SAME_FAMILY`] when a family is named twice; otherwise as [`Store::write`] for
+    /// each family.
+    pub async fn write_several(&mut self, changes: Deletion) -> Result<(), Error> {
+        self.write_several_as(changes, Deleting::Records).await
+    }
+
+    async fn write_several_as(
+        &mut self,
+        deletion: Deletion,
+        deleting: Deleting,
+    ) -> Result<(), Error> {
         let mut seen = Vec::new();
         for part in &deletion.parts {
             let spec = part.spec();
@@ -178,8 +198,7 @@ impl Store {
             staged.push((spec, part.stage(self, puts, &mut batch, &mut own).await?));
         }
         if deletes {
-            self.commit_deletion(batch, own, Deleting::SavedData)
-                .await?;
+            self.commit_deletion(batch, own, deleting).await?;
         } else {
             self.commit(batch, own).await?;
         }

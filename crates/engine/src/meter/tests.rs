@@ -258,3 +258,38 @@ fn no_debug_form_of_the_meter_shows_a_path_or_a_tab() {
     assert!(!shown.contains("alice"), "{shown}");
     assert!(!shown.contains("tab-secret"), "{shown}");
 }
+
+/// Counts keep the label of the connection as it was when they were made: a connection that was a
+/// real project's and is an emulator's now has both, apart, in the session, per tab and in what
+/// the history takes; a reset of it zeroes both (FS-144).
+#[test]
+fn counts_keep_the_label_they_were_made_with_when_the_connection_changes() {
+    covers!("PRD-016");
+    let meter = Meter::default();
+    let real = caused("one", "(default)", Some("t"), "users");
+    let mut emulator = real.clone();
+    emulator.emulator = true;
+    meter.report(&real, &reads(500, 0));
+    meter.report(&emulator, &reads(1, 0));
+    let session = meter.session();
+    let shown: Vec<_> = session
+        .connections
+        .iter()
+        .map(|c| (c.emulator, c.figures.exact.reads))
+        .collect();
+    assert_eq!(shown, [(false, 500), (true, 1)]);
+    let tabs: Vec<_> = session
+        .tabs
+        .iter()
+        .map(|tab| (tab.emulator, tab.figures.exact.reads))
+        .collect();
+    assert_eq!(tabs, [(false, 500), (true, 1)]);
+    let taken: Vec<_> = meter
+        .take()
+        .iter()
+        .map(|taken| (taken.emulator, taken.figures.exact.reads))
+        .collect();
+    assert_eq!(taken, [(false, 500), (true, 1)]);
+    meter.reset(Some("one"));
+    assert_eq!(meter.session(), super::SessionUsage::default());
+}

@@ -31,6 +31,7 @@ use firecraft_store::usage::{self, Source as StoredSource, UsageCount, UsageDay}
 use firecraft_store::workspace::Service as StoredService;
 
 use super::{AsyncLock, Slot, StoreState};
+use crate::firestore::ListingsOf;
 use crate::meter::{self, Meter, PathKey, Taken};
 use crate::settings::TimeZone;
 
@@ -178,10 +179,12 @@ impl Background {
 
     // ----- known names ---------------------------------------------------------------------
 
-    /// Writes that `names` were seen, in one batch, on a task of its own (UX-026). Nothing is
+    /// Writes that `names` were seen by a listing `of` a connection and its project, in one batch,
+    /// on a task of its own (UX-026), unless the connection is gone or reaches another project by
+    /// then (CON-136, LOC-041). Nothing is
     /// written while the store is not open for writing; a write that fails is logged without the
     /// names and fails nothing.
-    pub(crate) fn remember_names(&self, names: Vec<KnownName>) {
+    pub(crate) fn remember_names(&self, of: ListingsOf, names: Vec<KnownName>) {
         if names.is_empty() {
             return;
         }
@@ -197,8 +200,14 @@ impl Background {
                 return;
             }
             let Ok(store) = held.store() else { return };
-            let written = match of_saved(store, names).await {
-                Ok(names) => queries::see_names(store, names).await,
+            let written = match store
+                .get::<Connections>(&of.connection().record_key())
+                .await
+            {
+                Ok(Found::Present(record)) if ListingsOf::of(&record) == of => {
+                    queries::see_names(store, names).await
+                }
+                Ok(_) => return,
                 Err(error) => Err(error),
             };
             if let Err(error) = written {
@@ -324,7 +333,8 @@ impl Background {
             }
         }
         let Ok(store) = held.store() else { return };
-        if let Ok((settings, _)) = crate::commands::settings::load(store).await {
+        // While the settings cannot be read, the days go on in the time zone last read.
+        if let Ok((settings, false)) = crate::commands::settings::load(store).await {
             self.usage().time_zone = settings.time_zone;
         }
         let mut days = std::mem::take(&mut self.usage().days);
@@ -413,15 +423,6 @@ async fn missing<'a>(
     Ok(gone)
 }
 
-/// The names of connections the store still holds.
-async fn of_saved(store: &Store, names: Vec<KnownName>) -> Result<Vec<KnownName>, Error> {
-    let gone = missing(store, names.iter().map(|name| &name.connection_id)).await?;
-    Ok(names
-        .into_iter()
-        .filter(|name| !gone.contains(&name.connection_id))
-        .collect())
-}
-
 /// The date `YYYY-MM-DD` of `millis` in a time zone `offset_minutes` east of UTC.
 pub(crate) fn date_at(millis: i64, offset_minutes: i32) -> String {
     let shifted = millis.saturating_add(i64::from(offset_minutes).saturating_mul(60_000));
@@ -465,6 +466,7 @@ fn add_taken(days: &mut BTreeMap<DayKey, UsageDay>, day: &str, counted: Taken) {
         counts: Vec::new(),
     });
     let figures = counted.figures;
+    let group = matches!(counted.path, PathKey::Group(_));
     add_count(
         record,
         UsageCount {
@@ -472,10 +474,12 @@ fn add_taken(days: &mut BTreeMap<DayKey, UsageDay>, day: &str, counted: Taken) {
             path: match counted.path {
                 // A request that named no path is counted at the database's root.
                 PathKey::None => Some(String::new()),
-                // A collection group is kept under its collection ID (PRD-052).
+                // A collection group is kept under its collection ID, marked as one (PRD-052).
                 PathKey::Path(path) | PathKey::Group(path) => Some(path),
                 PathKey::Other => None,
             },
+            group,
+            emulator: counted.emulator,
             // What FireCraft estimates Google bills is counted with what it knows (FS-142): the
             // history keeps one figure of reads.
             reads: figures.exact.reads.saturating_add(figures.estimated.reads),
@@ -486,32 +490,29 @@ fn add_taken(days: &mut BTreeMap<DayKey, UsageDay>, day: &str, counted: Taken) {
     );
 }
 
-/// Adds `count` to the day's record: to its own source and path, or, when the day already holds
+/// Whether two counts are of the same path: a collection group is not the root collection of
+/// the same ID (PRD-052).
+fn same_path(a: &UsageCount, b: &UsageCount) -> bool {
+    a.path == b.path && a.group == b.group
+}
+
+/// Adds `count` to the day's record: to its own source, path and label, or, when the day already holds
 /// [`MAX_DAY_PATHS`] other paths, to its source's "other paths" (PRD-052).
 pub(crate) fn add_count(day: &mut UsageDay, mut count: UsageCount) {
-    if let Some(path) = &count.path {
-        let known = day
+    if count.path.is_some() && !day.counts.iter().any(|kept| same_path(kept, &count)) {
+        let paths: BTreeSet<(&String, bool)> = day
             .counts
             .iter()
-            .any(|kept| kept.path.as_ref() == Some(path));
-        if !known {
-            let mut paths: Vec<&String> = day
-                .counts
-                .iter()
-                .filter_map(|kept| kept.path.as_ref())
-                .collect();
-            paths.sort_unstable();
-            paths.dedup();
-            if paths.len() >= MAX_DAY_PATHS {
-                count.path = None;
-            }
+            .filter_map(|kept| kept.path.as_ref().map(|path| (path, kept.group)))
+            .collect();
+        if paths.len() >= MAX_DAY_PATHS {
+            count.path = None;
+            count.group = false;
         }
     }
-    match day
-        .counts
-        .iter_mut()
-        .find(|kept| kept.source == count.source && kept.path == count.path)
-    {
+    match day.counts.iter_mut().find(|kept| {
+        kept.source == count.source && kept.emulator == count.emulator && same_path(kept, &count)
+    }) {
         Some(kept) => {
             kept.reads = kept.reads.saturating_add(count.reads);
             kept.writes = kept.writes.saturating_add(count.writes);

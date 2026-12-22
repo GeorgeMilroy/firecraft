@@ -603,6 +603,23 @@ All notable changes to FireCraft are recorded here. The format follows
   store go, and a page shown again with the back button loads again.
 - In the web app, clearing the clipboard says that it was emptied only once the browser did it;
   when the browser refuses, it says so and asks to copy something else over it.
+- While the settings cannot be read, or are those of a newer version, no old data is deleted: the
+  defaults are shown, never acted on, and the report of the last clean-up says why. An export then
+  leaves the settings out instead of writing the defaults as yours.
+- A clean-up at the size limit deletes no more than it must: records past their age go first, and
+  the limit is judged on what is left. Runs and entries are ordered as they were made, also after
+  the clock was set back.
+- While old data is cleaned up, whatever you ask for is answered between two steps of it.
+- What a clean-up removed stays shown when a later one finds nothing to remove.
+- Clearing a kind of saved data that is empty also deletes the copy kept before an update, as the
+  confirmation says.
+- An imported connection that replaces one of another project takes over nothing of what was read
+  of the old project: its list of databases, their editions and the names offered for completion.
+- The session's counts and the usage history keep requests to an emulator and to a real project
+  apart when a connection changes from one to the other, and a collection group apart from the
+  collection of the same name.
+- A database added by hand that no longer exists is listed once.
+- The documents of an answer that is refused count as read, as they are billed.
 
 ### Security
 
@@ -610,6 +627,11 @@ All notable changes to FireCraft are recorded here. The format follows
   number and resources, and the adapter that sends it refuses a Firestore path of another project,
   a Realtime Database instance or a Cloud Storage bucket that is not one of the connection's;
   each redirect is judged again.
+- Such a request is also refused when a part of its address holds an encoded slash, backslash or
+  dot segment where a project, instance or bucket is named, which could hide another one.
+- The confirmation of a change to how long, or how much, saved data is kept names everything that
+  is deleted at once, by kind, undo snapshots included; the review of an import and the clearing
+  of the settings say it too.
 - `firecraft-cli run` refuses a private key, a token or a client secret given in `--params` on
   the command line, where other programs can read it; give it with `--params-file` or on
   standard input. Each such parameter is marked in its command's schema.

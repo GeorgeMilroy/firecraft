@@ -123,8 +123,9 @@ pub enum Listing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DatabasesOutput {
     /// The databases: those listed, in the listing's order, each marked when it was also added
-    /// by hand; then those added by hand that the listing did not name; then those a listing of
-    /// this session named that this one no longer names, marked gone (CON-111). On an emulator,
+    /// by hand; then those added by hand that no listing of this session named; then those a
+    /// listing of this session named that this one no longer names, marked gone, and added by
+    /// hand too where they were (CON-111). Each is there once. On an emulator,
     /// or when the listing was refused, `(default)` first and then those added by hand.
     pub databases: Vec<DatabaseView>,
     /// How they were found.
@@ -233,18 +234,23 @@ impl Command for ListDatabases {
                 judged.insert(id, judgement.unsupported);
             }
             let names: Vec<String> = judged.keys().cloned().collect();
-            remember_known_names(&context, reach.connection(), None, &names);
-            databases.extend(
-                added
-                    .iter()
-                    .filter(|id| !judged.contains_key(*id))
-                    .map(|id| DatabaseView::not_known(id, true, false)),
-            );
+            remember_known_names(&context, &reach, None, &names);
             let none_listed = judged.is_empty();
+            let not_listed: Vec<&String> = added
+                .iter()
+                .filter(|id| !judged.contains_key(*id))
+                .collect();
             let session = &context.local().net().firestore;
             // The query commands check a query with the edition the last listing told (FS-048).
-            session.editions(reach.connection(), editions);
-            let gone = session.listed(reach.connection(), judged);
+            let gone = session.listed(reach.listings(), judged, editions);
+            // One that has gone is shown once, with the gone, marked as added by hand too
+            // (CON-104, CON-111).
+            databases.extend(
+                not_listed
+                    .into_iter()
+                    .filter(|id| !gone.contains(*id))
+                    .map(|id| DatabaseView::not_known(id, true, false)),
+            );
             databases.extend(
                 gone.iter()
                     .map(|id| DatabaseView::not_known(id, added.contains(id), true)),
@@ -380,7 +386,7 @@ impl Command for ListCollections {
                 .collect();
             remember_known_names(
                 &context,
-                reach.connection(),
+                &reach,
                 Some(database.name().database()),
                 &collections,
             );
@@ -494,8 +500,18 @@ impl Command for ListDocuments {
                     page.as_ref(),
                 )
                 .await
-            }
-            .map_err(|error| Reach::failed(&error))?;
+            };
+            let listed = match listed {
+                Ok(listed) => listed,
+                Err(error) => {
+                    // The documents of a page that is refused were read (FS-140).
+                    let counts = error.counts();
+                    if counts != firecraft_clients::firestore::Counts::default() {
+                        reach.report(&id, path, &counts);
+                    }
+                    return Err(Reach::failed(&error));
+                }
+            };
             reach.report(&id, path, &listed.counts);
             let entries = listed
                 .entries

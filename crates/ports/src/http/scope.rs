@@ -43,6 +43,14 @@
 //! bucket. A request to a real project that carries a credential and no scope at all is judged
 //! by that scope, so that a credential attached outside the token client reaches no resource.
 //!
+//! **No segment hides another.** A server, or a proxy before it, may read `projects%2Fother` as
+//! two segments and `%5C` as a separator, so a segment that holds a slash, a backslash or a dot
+//! segment once decoded is refused on every host, wherever the path can name a project, an
+//! instance or a bucket. What follows cannot name one where a name is free text: the document
+//! path after `…/databases/{database}/documents`, and the object of a Cloud Storage path after
+//! its `o` segment. There an encoded slash is part of a name, and passes. A Realtime Database
+//! instance is named by its host, and its paths are keys.
+//!
 //! Segments are compared as the server reads them: percent-decoded, then exactly, so neither a
 //! percent-encoded nor a case variant of another project's ID slips through, and a segment that
 //! does not decode to UTF-8 is refused. The `projects` segment itself is found in any letter case
@@ -196,6 +204,12 @@ impl ResourceScope {
             };
         }
         match host {
+            // The two have rules of their own for an object's name.
+            STORAGE_HOST | FIREBASE_STORAGE_HOST => {}
+            FIRESTORE_HOST => plain(&decode_all(&segments)?, document_path)?,
+            _ => plain(&decode_all(&segments)?, |_| None)?,
+        }
+        match host {
             FIRESTORE_HOST => self.project_rule(&segments, true, WhileUnknown::RefuseNumber),
             STORAGE_HOST => storage_buckets(&segments)?
                 .into_iter()
@@ -293,8 +307,14 @@ impl ResourceScope {
             && version == "v0"
             && b == "b"
         {
+            // `/v0/b/{bucket}/o/{object}`: the object's name is free text.
+            plain(&decoded, |decoded| {
+                (decoded.get(3).is_some_and(|o| o == "o")).then_some(4..5)
+            })
+            .map_err(|_| refused(BUCKET_OUTSIDE_SCOPE))?;
             return self.bucket_rule(bucket.clone());
         }
+        plain(&decoded, |_| None)?;
         self.project_rule(segments, true, WhileUnknown::RefuseNumber)?;
         let after_project = decoded
             .iter()
@@ -382,6 +402,40 @@ fn names_own_namespace(url: &Url, host: &str) -> bool {
         .all(|(_, value)| value.eq_ignore_ascii_case(own))
 }
 
+/// Whether a decoded segment can be read as more than one, or as a step up the path.
+fn is_disguised(segment: &str) -> bool {
+    segment.contains(['/', '\\']) || matches!(segment, "." | "..")
+}
+
+/// Refuses a path in which a segment outside the range `free` gives can be read as more than one
+/// ([module](self)).
+fn plain(
+    decoded: &[String],
+    free: impl FnOnce(&[String]) -> Option<std::ops::Range<usize>>,
+) -> Result<(), Error> {
+    let free = free(decoded).unwrap_or(0..0);
+    let disguised = decoded
+        .iter()
+        .enumerate()
+        .any(|(at, segment)| !free.contains(&at) && is_disguised(segment));
+    if disguised {
+        Err(refused(PROJECT_OUTSIDE_SCOPE))
+    } else {
+        Ok(())
+    }
+}
+
+/// Where the document path of a Cloud Firestore path is: what follows
+/// `/{version}/projects/{project}/databases/{database}/documents`.
+fn document_path(decoded: &[String]) -> Option<std::ops::Range<usize>> {
+    matches!(
+        decoded,
+        [_, projects, _, databases, _, documents, ..]
+            if projects == "projects" && databases == "databases" && documents == "documents"
+    )
+    .then_some(6..usize::MAX)
+}
+
 /// Every bucket a Cloud Storage JSON API path names: the one after `/storage/v1/b`, or the same
 /// after `/upload` or `/download`, and each bucket named again further on, after the object, as
 /// the destination of a copy or a rewrite is (`…/o/{object}/copyTo/b/{bucket}/o/{object}`). An
@@ -392,12 +446,16 @@ fn storage_buckets(segments: &[&str]) -> Result<Vec<String>, Error> {
         Some("upload" | "download") => decoded.get(1..).unwrap_or_default(),
         _ => decoded.as_slice(),
     };
-    let [storage, _, b, bucket, tail @ ..] = rest else {
+    let [storage, version, b, bucket, tail @ ..] = rest else {
         return Err(refused(BUCKET_OUTSIDE_SCOPE));
     };
     if storage != "storage" || b != "b" {
         return Err(refused(BUCKET_OUTSIDE_SCOPE));
     }
+    // The name of an object is free text; the position of each is found as the buckets are.
+    let mut named_plainly = !is_disguised(version)
+        && !is_disguised(bucket)
+        && !tail.first().is_some_and(|o| is_disguised(o));
     let mut buckets = vec![bucket.clone()];
     // `tail` is `o`, the object's name, and what follows it. A `b` there introduces a bucket,
     // and an `o` after that bucket an object, whose name is passed over: it may be `b` itself.
@@ -405,19 +463,25 @@ fn storage_buckets(segments: &[&str]) -> Result<Vec<String>, Error> {
     let mut at = 0_usize;
     while let Some(segment) = after_object.get(at) {
         at = at.saturating_add(1);
+        named_plainly = named_plainly && !is_disguised(segment);
         if segment != "b" {
             continue;
         }
         let Some(named) = after_object.get(at) else {
             return Err(refused(BUCKET_OUTSIDE_SCOPE));
         };
+        named_plainly = named_plainly && !is_disguised(named);
         buckets.push(named.clone());
         at = at.saturating_add(1);
         if after_object.get(at).is_some_and(|next| next == "o") {
             at = at.saturating_add(2);
         }
     }
-    Ok(buckets)
+    if named_plainly {
+        Ok(buckets)
+    } else {
+        Err(refused(BUCKET_OUTSIDE_SCOPE))
+    }
 }
 
 fn decode_all(segments: &[&str]) -> Result<Vec<String>, Error> {

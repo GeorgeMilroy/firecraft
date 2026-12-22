@@ -192,6 +192,8 @@ impl Store {
         let counted = |keys: &[Vec<u8>]| u64::try_from(keys.len()).unwrap_or(u64::MAX);
         let removed = (counted(&first_keys), counted(&second_keys));
         if batch.is_empty() && first_keys.is_empty() && second_keys.is_empty() {
+            // As in [`Store::clear`]: the copy may hold what these families no longer do.
+            self.remove_copy().await?;
             return Ok(removed);
         }
         let batch = first_keys

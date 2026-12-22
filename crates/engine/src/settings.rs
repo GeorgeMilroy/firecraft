@@ -184,6 +184,11 @@ pub struct Settings {
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
+    /// Stored values of this build's settings that do not fit them, by key, of the settings that
+    /// protect something (those with a `weakens` column): another version's wider range, say.
+    /// The setting shows its default, the value stays stored until the setting is changed, and
+    /// no retention pass runs while one of saved data is among them ([`Settings::unfit_data`]).
+    unfit: BTreeMap<&'static str, Value>,
 }
 
 impl Default for Settings {
@@ -205,6 +210,7 @@ impl Default for Settings {
             data: DataSettings::default(),
             large_read_items: crate::firestore::queries::DEFAULT_LARGE_READ_ITEMS,
             other: BTreeMap::new(),
+            unfit: BTreeMap::new(),
         }
     }
 }
@@ -303,6 +309,11 @@ pub const UNKNOWN_SETTING: ErrorCode = error_code!("settings.unknown_key");
 /// The code of a value that does not fit its setting; the fact `setting` names it.
 pub const INVALID_VALUE: ErrorCode = error_code!("settings.invalid_value");
 
+/// Whether `key` is a setting of saved data (LOC-044).
+pub(crate) fn of_saved_data(key: &str) -> bool {
+    data::owns(key)
+}
+
 /// The row of `key`, if this build has that setting.
 #[must_use]
 pub fn find(key: &str) -> Option<&'static Setting> {
@@ -396,6 +407,7 @@ impl Settings {
             self.data = before;
             return Err(error);
         }
+        self.unfit.remove(key);
         Ok(())
     }
 
@@ -476,23 +488,43 @@ impl Settings {
     pub fn to_values(&self) -> BTreeMap<String, Value> {
         let mut values = self.other.clone();
         for setting in TABLE {
-            if let Ok(value) = self.get(setting.key) {
+            if let Ok(value) = self.as_stored(setting.key) {
                 values.insert(setting.key.to_owned(), value);
             }
         }
         values
     }
 
+    /// The value of the setting `key` as it is stored: the one that does not fit it, when that
+    /// is what the store holds, and its value otherwise.
+    fn as_stored(&self, key: &str) -> Result<Value, Error> {
+        match self.unfit.get(key) {
+            Some(value) => Ok(value.clone()),
+            None => self.get(key),
+        }
+    }
+
+    /// A setting of saved data whose stored value does not fit it, if there is one. What the
+    /// user chose is then not known, and nothing is deleted by the default shown in its place
+    /// (LOC-015, LOC-032).
+    #[must_use]
+    pub fn unfit_data(&self) -> Option<&'static str> {
+        self.unfit.keys().copied().find(|key| data::owns(key))
+    }
+
     /// The settings that the stored record's `values` hold over the defaults. A key this build
     /// does not know is kept, since only this user's own newer build can have stored it; a value
     /// that does not fit its setting leaves the default, so that one setting stored by another
-    /// version never makes the others unreadable.
+    /// version never makes the others unreadable. Such a value of a setting that protects
+    /// something is kept as stored until that setting is changed.
     #[must_use]
     pub fn from_values(values: &BTreeMap<String, Value>) -> Self {
         let mut settings = Self::default();
         for (key, value) in values {
-            if find(key).is_some() {
-                let _ = settings.set(key, value);
+            if let Some(setting) = find(key) {
+                if settings.set(key, value).is_err() && setting.weakens.is_some() {
+                    settings.unfit.insert(setting.key, value.clone());
+                }
             } else {
                 settings.other.insert(key.clone(), value.clone());
             }
@@ -582,15 +614,32 @@ pub const FILE_INVALID_SECTION: ErrorCode = error_code!("settings.file.invalid_s
 /// setting.
 #[must_use]
 pub fn export(settings: &Settings, connections: &[FileConnection]) -> String {
-    let mut file = Map::new();
-    file.insert(String::from("firecraft"), Value::from(FILE_KIND));
-    file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
     let values: Map<String, Value> = settings
         .to_values()
         .into_iter()
-        .filter(|(key, _)| find(key).is_none_or(|setting| !setting.device_local))
+        .filter(|(key, _)| {
+            // A value that does not fit its setting is one no reader of the file would take.
+            find(key).is_none_or(|setting| !setting.device_local)
+                && !settings.unfit.contains_key(key.as_str())
+        })
         .collect();
-    file.insert(String::from("settings"), Value::Object(values));
+    file_of(Some(values), connections)
+}
+
+/// [`export`], without the `settings` section: for settings that cannot be read, so that the
+/// file does not give the defaults as what the user chose (LOC-015).
+#[must_use]
+pub fn export_connections(connections: &[FileConnection]) -> String {
+    file_of(None, connections)
+}
+
+fn file_of(settings: Option<Map<String, Value>>, connections: &[FileConnection]) -> String {
+    let mut file = Map::new();
+    file.insert(String::from("firecraft"), Value::from(FILE_KIND));
+    file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
+    if let Some(settings) = settings {
+        file.insert(String::from("settings"), Value::Object(settings));
+    }
     // A connection has no member that could fail to write: none holds a secret.
     file.insert(
         String::from("connections"),
@@ -881,7 +930,10 @@ pub fn plan(
     for (key, value) in incoming {
         match table.iter().find(|setting| setting.key == key.as_str()) {
             Some(setting) if setting.device_local => {}
-            Some(setting) => after.set_one(setting.key, value)?,
+            Some(setting) => {
+                after.set_one(setting.key, value)?;
+                after.unfit.remove(setting.key);
+            }
             None => unknown = unknown.saturating_add(1),
         }
     }
@@ -895,7 +947,9 @@ pub fn plan(
 }
 
 /// The settings that differ between `current` and `after`, in the order of `table`, which says
-/// of each change whether it weakens a protection (SEC-065, SEC-131).
+/// of each change whether it weakens a protection (SEC-065, SEC-131). A setting whose stored
+/// value does not fit it changes when it is given one that does, its default included, and
+/// that change counts as weakening: how much was protected is not known.
 #[must_use]
 pub fn changes_between(
     current: &Settings,
@@ -904,11 +958,14 @@ pub fn changes_between(
 ) -> Vec<SettingChange> {
     let mut changes = Vec::new();
     for setting in table {
-        let (Ok(from), Ok(to)) = (current.get(setting.key), after.get(setting.key)) else {
+        let (Ok(from), Ok(to)) = (current.as_stored(setting.key), after.as_stored(setting.key))
+        else {
             continue;
         };
         if from != to {
-            let weakens = setting.weakens.is_some_and(|weakens| weakens(&from, &to));
+            let weakens = setting.weakens.is_some_and(|weakens| {
+                current.unfit.contains_key(setting.key) || weakens(&from, &to)
+            });
             changes.push(SettingChange {
                 key: setting.key,
                 from,

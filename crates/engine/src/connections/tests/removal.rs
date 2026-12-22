@@ -291,15 +291,15 @@ fn a_connection_removed_with_its_credential_leaves_nothing() {
             "With key",
         )
         .unwrap();
-        rig.engine
-            .local()
-            .background
-            .remember_names(vec![KnownName {
+        rig.engine.local().background.remember_names(
+            super::local_data::reached(&id, "demo-project"),
+            vec![KnownName {
                 connection_id: RecordId::parse(&id).unwrap(),
                 database_id: String::from("(default)"),
                 path: String::from("late"),
                 last_seen: NOW,
-            }]);
+            }],
+        );
         rig.read(&id, false, "late", 1);
         rig.wait(std::time::Duration::from_secs(60));
         rig.with_store(async |store| {

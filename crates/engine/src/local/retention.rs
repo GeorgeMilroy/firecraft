@@ -2,7 +2,13 @@
 //! one a day while the program runs, through the `Clock` port's timer, and one after a change
 //! of the settings of saved data (LOC-044). A pass runs on a task of its own and holds the store
 //! for one batch at a time, so that a request waits at most for one batch, never for the pass.
-//! What the last pass removed is kept for `data.summary` and the interface (LOC-033, LOC-073).
+//! What the last pass that removed something removed is kept for `data.summary` and the
+//! interface (LOC-033, LOC-073), with when the last pass of all ended and what stopped it.
+//!
+//! **A pass deletes only by what the user chose.** The settings are read again before each batch.
+//! While they cannot be read, are of a newer version, or hold a value for saved data that does
+//! not fit its setting, the defaults are shown in their place but nothing is deleted by them, in
+//! any family and for any reason; the report says so with [`SETTINGS_UNREADABLE`].
 //!
 //! On the web below the root of the origin a pass follows the limits of SEC-079. Where the app
 //! runs is told to the engine by the program ([`crate::Engine::set_place`]); until then a
@@ -13,9 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use firecraft_model::Error;
+use firecraft_model::{Category, Error, ErrorCode, FactValue, StaticText, error_code, text};
 use firecraft_ports::{BoxFuture, Clock, Spawner};
-use firecraft_store::retention::{self, Pass, Place, Reason, Report};
+use firecraft_store::errors::{FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED};
+use firecraft_store::retention::{self, Pass, Place, Policy, Reason, Report};
 use firecraft_store::{Fencing, Store};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -28,6 +35,11 @@ use crate::settings::Settings;
 
 /// How long the engine waits between two passes while it runs: a day (LOC-032).
 pub const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The settings of saved data cannot be read, are of a newer version, or hold a value that does
+/// not fit: retention deletes nothing until they are readable or the user resets, clears or
+/// changes them (LOC-015, LOC-032).
+pub const SETTINGS_UNREADABLE: ErrorCode = error_code!("retention.settings_unreadable");
 
 /// How many records of one family were removed for one reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -44,9 +56,12 @@ pub struct RemovedRecords {
 /// would remove (LOC-044).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RetentionReport {
-    /// When the pass ended, in milliseconds since the Unix epoch; for a preview, when it was
-    /// made.
+    /// When the pass that removed these records ended, in milliseconds since the Unix epoch;
+    /// for a preview, when it was made. While no pass has removed any, when the last one ended.
     pub at: i64,
+    /// When the last pass ended. A pass that removes nothing leaves what an earlier one removed
+    /// in the report, and gives only this, `waits_for_root`, `still_full` and `failed`.
+    pub last_pass: i64,
     /// The records removed, by family and reason.
     pub removed: Vec<RemovedRecords>,
     /// How many activity entries were marked "expired" because their snapshots were removed
@@ -60,8 +75,9 @@ pub struct RetentionReport {
     /// Whether the store was still at or above 80% of `store.size_limit_mib` at the end,
     /// because nothing more could be removed (LOC-033).
     pub still_full: bool,
-    /// The code of the error that stopped the pass, such as `store.premigration.not_removed`:
+    /// The code of the error that stopped the last pass, such as `store.premigration.not_removed`:
     /// what it would have deleted in that batch is still there, and the next pass tries again.
+    /// `retention.settings_unreadable` while the settings of saved data are not known.
     pub failed: Option<&'static str>,
 }
 
@@ -78,6 +94,7 @@ impl RetentionReport {
     fn of(report: &Report, at: i64, failed: Option<&Error>) -> Self {
         Self {
             at,
+            last_pass: at,
             removed: report
                 .removed
                 .iter()
@@ -100,10 +117,71 @@ impl RetentionReport {
     pub fn is_empty(&self) -> bool {
         self.removed.is_empty() && self.marked == 0
     }
+
+    /// The report once a pass ended with `self`, after the report `before`: a pass that removed
+    /// nothing keeps what the one before it removed, and when.
+    fn after(self, before: Option<Self>) -> Self {
+        match before {
+            Some(before) if self.is_empty() && !before.is_empty() => Self {
+                at: before.at,
+                removed: before.removed,
+                marked: before.marked,
+                copy_removed: before.copy_removed,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// What it removes, as facts of a confirmation (LOC-044): `deletes_<family>` with how many
+    /// records, whatever the reason, undo snapshots included.
+    pub(crate) fn facts(&self) -> Vec<(StaticText, FactValue)> {
+        let mut facts: Vec<(StaticText, u64)> = Vec::new();
+        for removal in &self.removed {
+            let name = match removal.family {
+                "query_history" => text!("deletes_query_history"),
+                "known_names" => text!("deletes_known_names"),
+                "activity" => text!("deletes_activity"),
+                "undo_snapshots" => text!("deletes_undo_snapshots"),
+                "usage_history" => text!("deletes_usage_history"),
+                _ => text!("deletes_other"),
+            };
+            match facts.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, records)) => *records = records.saturating_add(removal.records),
+                None => facts.push((name, removal.records)),
+            }
+        }
+        facts
+            .into_iter()
+            .map(|(name, records)| (name, records.into()))
+            .collect()
+    }
 }
 
-/// The engine's retention: where the app runs, the last pass's report, and whether the daily
-/// pass runs.
+/// What a pass follows under the stored settings.
+///
+/// # Errors
+///
+/// [`SETTINGS_UNREADABLE`] when what the user chose is not known, the fact `cause` with why;
+/// the store's error.
+async fn stored_policy(store: &Store) -> Result<Policy, Error> {
+    let unknown = |cause: StaticText| {
+        Error::new(Category::Conflict, SETTINGS_UNREADABLE).with_fact(text!("cause"), cause)
+    };
+    match crate::commands::settings::load(store).await {
+        Ok((_, true)) => Err(unknown(text!("unreadable"))),
+        Ok((settings, false)) if settings.unfit_data().is_some() => {
+            Err(unknown(text!("value_does_not_fit")))
+        }
+        Ok((settings, false)) => Ok(settings.data.policy(settings.time_zone)),
+        Err(error) if [FAMILY_REFUSED, FAMILY_NEEDS_MIGRATION].contains(&error.code()) => {
+            Err(unknown(text!("refused")))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The engine's retention: where the app runs, the report kept, and whether the daily pass runs.
 pub(crate) struct Retention {
     place: Mutex<Place>,
     last: Mutex<Option<RetentionReport>>,
@@ -134,6 +212,16 @@ impl Retention {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn keep(&self, report: RetentionReport) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = Some(report.after(last.take()));
+    }
+
+    /// Forgets the report: everything was erased.
+    pub(crate) fn forget(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -185,21 +273,11 @@ impl Runner {
         }));
     }
 
-    /// One pass: the settings are read, then each batch is committed holding the store for that
-    /// batch only. A store that is not open for writing is left alone.
+    /// One pass: each batch is planned and committed holding the store for that batch only,
+    /// under the settings as they are then. The lock is fair, so whoever waits for the store has
+    /// it before the next batch. A store that is not open for writing is left alone.
     async fn pass_on(&self, slot_lock: &Arc<AsyncLock<Slot>>) {
-        let policy = {
-            let mut slot = slot_lock.lock().await;
-            if !matches!(slot.state, StoreState::Ready { .. }) {
-                return;
-            }
-            let Ok(store) = slot.store() else { return };
-            let Ok((settings, _)) = crate::commands::settings::load(store).await else {
-                return;
-            };
-            settings.data.policy(settings.time_zone)
-        };
-        let mut pass = Pass::new(policy, self.retention.place());
+        let mut making: Option<Pass> = None;
         let mut failed = None;
         loop {
             let mut slot = slot_lock.lock().await;
@@ -207,6 +285,15 @@ impl Runner {
                 break;
             }
             let Ok(store) = slot.store() else { break };
+            let policy = match stored_policy(store).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            };
+            let pass = making.get_or_insert_with(|| Pass::new(policy, self.retention.place()));
+            pass.follow(policy);
             match pass.step(store, self.clock.now_utc()).await {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -216,20 +303,25 @@ impl Runner {
                 }
             }
         }
+        if making.is_none() && failed.is_none() {
+            // The store was not open for writing: no pass was made.
+            return;
+        }
         let at = self.clock.now_utc().millis_since_epoch();
-        let report = RetentionReport::of(pass.report(), at, failed.as_ref());
-        let removed = !report.is_empty();
-        *self
-            .retention
-            .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(report);
-        // The interface tells the user what was removed and why (LOC-033).
+        let nothing = Report::default();
+        let report = RetentionReport::of(
+            making.as_ref().map_or(&nothing, Pass::report),
+            at,
+            failed.as_ref(),
+        );
+        let tell = !report.is_empty() || failed.is_some();
+        self.retention.keep(report);
+        // The interface tells the user what was removed and why, or why nothing is (LOC-033).
         self.changes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retention = true;
-        if removed && let Some(notify) = &self.notify {
+        if tell && let Some(notify) = &self.notify {
             notify.notify();
         }
     }
@@ -248,6 +340,16 @@ pub(crate) async fn preview(
     clock: &dyn Clock,
 ) -> Result<RetentionReport, Error> {
     let now = clock.now_utc();
+    if settings.unfit_data().is_some() {
+        // Another setting of saved data still holds a value that does not fit: no pass runs.
+        let error = Error::new(Category::Conflict, SETTINGS_UNREADABLE);
+        let nothing = Report::default();
+        return Ok(RetentionReport::of(
+            &nothing,
+            now.millis_since_epoch(),
+            Some(&error),
+        ));
+    }
     let policy = settings.data.policy(settings.time_zone);
     let report = retention::preview(store, now, &policy, place).await?;
     Ok(RetentionReport::of(&report, now.millis_since_epoch(), None))
@@ -266,7 +368,8 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner) = place;
     }
 
-    /// What the last retention pass removed and why, once one has run (LOC-033).
+    /// What the last retention pass that removed something removed and why, and how the last
+    /// pass ended, once one has run (LOC-033).
     #[must_use]
     pub fn last_retention(&self) -> Option<RetentionReport> {
         self.runner().retention.last()
@@ -278,7 +381,8 @@ impl Engine {
     /// # Errors
     ///
     /// [`crate::STORE_UNAVAILABLE`] while the store is not open; the setting's own errors, as
-    /// `settings.set` gives them; the store's error.
+    /// `settings.set` gives them; [`SETTINGS_UNREADABLE`] while the settings cannot be read,
+    /// since they cannot be changed then; the store's error.
     pub fn retention_preview(
         &self,
         key: &str,
@@ -295,8 +399,11 @@ impl Engine {
             let mut slot = held.lock().await;
             let unavailable = slot.state.unavailable();
             let store = slot.store().map_err(|_| unavailable)?;
-            let (mut settings, _) = crate::commands::settings::load(store).await?;
+            let (mut settings, unreadable) = crate::commands::settings::load(store).await?;
             settings.set(&key, &value)?;
+            if unreadable {
+                return Err(Error::new(Category::Conflict, SETTINGS_UNREADABLE));
+            }
             preview(store, &settings, runner.retention.place(), &*runner.clock).await
         })
     }

@@ -147,19 +147,21 @@ pub fn collection_path(text: &str) -> Result<CollectionPath, Error> {
     CollectionPath::from_text(text).ok_or_else(|| path_invalid(structure_error(text, false)))
 }
 
-/// Writes `names`, read by a listing of `connection` (the database IDs of `firestore.databases.list`
+/// Writes `names`, read by a listing through `reach` (the database IDs of `firestore.databases.list`
 /// with `database` `None`; the collection paths of `firestore.collections.list` in `database`), to
 /// the record family `known_names` (UX-026, FS-001, FS-005), from which Go to path completes.
 ///
 /// Each name is written with the time it was seen (a database's own name as the path of zero
 /// segments), in one batch per listing, on a task that no request waits for; a write that fails
-/// is logged without the names and fails nothing (UX-026).
+/// is logged without the names and fails nothing (UX-026). Nothing is written when the connection
+/// reaches another project by then (LOC-041).
 pub(crate) fn remember_known_names(
     context: &Context,
-    connection: &RecordId,
+    reach: &Reach,
     database: Option<&str>,
     names: &[String],
 ) {
+    let connection = reach.connection();
     let last_seen = context.ports().clock.now_utc().millis_since_epoch();
     let seen = names
         .iter()
@@ -178,7 +180,10 @@ pub(crate) fn remember_known_names(
             },
         })
         .collect();
-    context.local().background.remember_names(seen);
+    context
+        .local()
+        .background
+        .remember_names(reach.listings(), seen);
 }
 
 /// Records a run of `query` on `database` of `connection` at `at`, with the parameter values and
@@ -214,22 +219,58 @@ pub(crate) struct Listings {
     pub(crate) editions: BTreeMap<String, Edition>,
 }
 
-/// The database listings of the session, per connection (CON-111, FS-003).
+/// Whose listings: a connection, with the project it reached when it listed. An import can
+/// replace a connection by one to another project under the same ID (LOC-041), and what one
+/// project's listing said is never applied to another, also when an answer arrives after the
+/// change.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ListingsOf {
+    connection: RecordId,
+    project: String,
+    emulator: bool,
+}
+
+impl ListingsOf {
+    /// The connection.
+    pub(crate) const fn connection(&self) -> &RecordId {
+        &self.connection
+    }
+
+    /// The listings of `record`'s connection as it is.
+    pub(crate) fn of(record: &ConnectionRecord) -> Self {
+        Self {
+            connection: record.id.clone(),
+            project: record.project_id.clone(),
+            emulator: record.method == Method::Emulator,
+        }
+    }
+}
+
+/// Shows nothing of the connection or its project: identifiers (SEC-041).
+impl std::fmt::Debug for ListingsOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ListingsOf(<identifiers>)")
+    }
+}
+
+/// The database listings of the session, per connection and project (CON-111, FS-003).
 #[derive(Debug, Default)]
 pub(crate) struct Session {
-    listings: Mutex<BTreeMap<RecordId, Listings>>,
+    listings: Mutex<BTreeMap<ListingsOf, Listings>>,
 }
 
 impl Session {
-    /// Records the listing of `connection` that named `listed`, and returns the IDs of the
-    /// databases a listing of this session named that this one no longer names (CON-111).
+    /// Records the listing that named `listed`, with the edition it told of each (FS-048), and
+    /// returns the IDs of the databases a listing of this session named that this one no longer
+    /// names (CON-111).
     pub(crate) fn listed(
         &self,
-        connection: &RecordId,
+        of: ListingsOf,
         listed: BTreeMap<String, Option<Unsupported>>,
+        editions: BTreeMap<String, Edition>,
     ) -> Vec<String> {
         let mut all = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = all.entry(connection.clone()).or_default();
+        let entry = all.entry(of).or_default();
         entry.seen.extend(listed.keys().cloned());
         let gone = entry
             .seen
@@ -238,33 +279,35 @@ impl Session {
             .cloned()
             .collect();
         entry.last = listed;
+        entry.editions = editions;
         gone
     }
 
-    /// Records the edition of each database the last listing of `connection` named.
-    pub(crate) fn editions(&self, connection: &RecordId, editions: BTreeMap<String, Edition>) {
-        let mut all = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
-        all.entry(connection.clone()).or_default().editions = editions;
-    }
-
-    /// The edition of `database` of `connection` as the last listing of this session told it;
-    /// Standard when no listing named it (FS-004, FS-048).
-    pub(crate) fn edition(&self, connection: &RecordId, database: &str) -> Edition {
+    /// Forgets every listing of `connection`: it was removed, or replaced by an import.
+    pub(crate) fn forget(&self, connection: &RecordId) {
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(connection)
+            .retain(|of, _| of.connection != *connection);
+    }
+
+    /// The edition of `database` as the last listing of this session told it; Standard when no
+    /// listing named it (FS-004, FS-048).
+    pub(crate) fn edition(&self, of: &ListingsOf, database: &str) -> Edition {
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(of)
             .and_then(|listings| listings.editions.get(database).copied())
             .unwrap_or(Edition::Standard)
     }
 
-    /// FS-003's refusal of `database` of `connection`, when its last listing judged that it must
-    /// not open.
-    pub(crate) fn refusal(&self, connection: &RecordId, database: &str) -> Option<Unsupported> {
+    /// FS-003's refusal of `database`, when the last listing judged that it must not open.
+    pub(crate) fn refusal(&self, of: &ListingsOf, database: &str) -> Option<Unsupported> {
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(connection)
+            .get(of)
             .and_then(|listings| listings.last.get(database).cloned().flatten())
     }
 }
@@ -427,6 +470,11 @@ impl Reach {
         &self.record
     }
 
+    /// Whose listings of the session are this connection's ([`Session`]).
+    pub(crate) fn listings(&self) -> ListingsOf {
+        ListingsOf::of(&self.record)
+    }
+
     /// The project.
     pub(crate) const fn project(&self) -> &ProjectId {
         &self.project
@@ -468,7 +516,7 @@ impl Reach {
             .local()
             .net()
             .firestore
-            .refusal(&self.connection, id)
+            .refusal(&self.listings(), id)
         {
             return Err(refusal.error());
         }

@@ -7,19 +7,25 @@
 use std::collections::BTreeMap;
 
 use firecraft_i18n::key;
-use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, error_code, text};
+use firecraft_model::{
+    Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText, Undo, error_code, text,
+};
 use firecraft_ports::{BoxFuture, PlatformKind};
+use firecraft_store::queries::KnownNames;
 use firecraft_store::records::{ConnectionRecord, Connections, RecordId};
-use firecraft_store::{Change, Found, RecordKey, Store};
+use firecraft_store::{Change, Deletion, Found, RecordKey, Store};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::open;
+use crate::commands::usage_history::copy_facts;
 use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, confirmation_key};
 use crate::connections::view::{MethodName, Shown, Tag};
-use crate::connections::{Held, Holding, emulators};
+use crate::connections::{Held, Holding, emulators, removal};
+use crate::firestore::ListingsOf;
+use crate::local::retention::{self, RetentionReport};
 use crate::settings::{
     self, Plan, Section, SettingChange, Settings, SettingsFamily, SettingsRecord, TABLE,
 };
@@ -47,6 +53,15 @@ pub(crate) async fn load(store: &Store) -> Result<(Settings, bool), Error> {
         Found::Present(record) => (Settings::from_values(&record.values), false),
         Found::Unreadable(_) => (Settings::default(), true),
     })
+}
+
+/// The error of a change of settings that cannot be read, as the store gives it when they are
+/// written over: they are set aside until the user clears them (LOC-015).
+fn unreadable_settings() -> Error {
+    Error::new(
+        Category::Conflict,
+        firecraft_store::errors::RECORD_UNREADABLE,
+    )
 }
 
 /// Stores `settings`. A commit whose outcome is not known is read back: it counts as done only
@@ -127,27 +142,73 @@ fn output(settings: &Settings, unreadable: bool) -> Result<SettingsOutput, Error
 
 /// After a change of the settings of saved data, what it deletes follows at once (LOC-044): a
 /// retention pass runs on its own task.
-fn data_changed(context: &Context, before: &settings::DataSettings, after: &Settings) {
-    if *before != after.data {
+fn data_changed(context: &Context, before: &Settings, after: &Settings) {
+    if data_differs(before, after) {
         context.local().runner.now();
     }
 }
 
+/// What the retention pass that follows a change to `after` will delete at once, when the change
+/// from `before` is one of the settings of saved data (LOC-044); planned as the pass plans it.
+async fn will_delete(
+    store: &Store,
+    context: &Context,
+    before: &Settings,
+    after: &Settings,
+) -> Result<Option<RetentionReport>, Error> {
+    if !data_differs(before, after) {
+        return Ok(None);
+    }
+    let place = context.local().runner.retention.place();
+    retention::preview(store, after, place, &*context.ports().clock)
+        .await
+        .map(Some)
+}
+
+/// Whether the settings of saved data differ, a stored value that does not fit its setting
+/// included.
+fn data_differs(before: &Settings, after: &Settings) -> bool {
+    before.data != after.data || before.unfit_data() != after.unfit_data()
+}
+
+/// The facts of a confirmation that say what `report`, of the pass that follows, deletes: the
+/// records of each family, and the copy kept before a migration (LOC-044, LOC-073).
+fn deletion_facts(report: &RetentionReport) -> Vec<(StaticText, FactValue)> {
+    let mut facts = report.facts();
+    facts.extend(copy_facts(report.copy_removed));
+    facts
+}
+
 /// A confirmation for each change from `before` to `after` that weakens a protection, with the
-/// setting's key as its text, in the order of the keys (SEC-131).
-fn weakening(before: &Settings, after: &Settings) -> Vec<Confirmation> {
+/// setting's key as its text, in the order of the keys (SEC-131). Those of the settings of saved
+/// data say everything the pass that follows deletes, undo snapshots included (LOC-044).
+async fn weakening(
+    store: &Store,
+    context: &Context,
+    before: &Settings,
+    after: &Settings,
+) -> Result<Vec<Confirmation>, Error> {
+    let deletes = will_delete(store, context, before, after)
+        .await?
+        .map(|report| deletion_facts(&report))
+        .unwrap_or_default();
     let mut keys: Vec<&'static str> = settings::changes_between(before, after, TABLE)
         .into_iter()
         .filter(|change| change.weakens)
         .map(|change| change.key)
         .collect();
     keys.sort_unstable();
-    keys.into_iter()
+    Ok(keys
+        .into_iter()
         .map(|key| Confirmation {
             text: ConfirmText::Fixed(settings::key_text(key)),
-            facts: Vec::new(),
+            facts: if settings::of_saved_data(key) {
+                deletes.clone()
+            } else {
+                Vec::new()
+            },
         })
-        .collect()
+        .collect())
 }
 
 // ----- settings.get --------------------------------------------------------------------------
@@ -244,10 +305,14 @@ impl Command for Set {
     ) -> BoxFuture<'a, Result<Vec<Confirmation>, Error>> {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
-            let (before, _) = load(slot.store()?).await?;
+            let store = slot.store()?;
+            let (before, unreadable) = load(store).await?;
             let mut after = before.clone();
             after.set(&params.key, &params.value)?;
-            Ok(weakening(&before, &after))
+            if unreadable {
+                return Err(unreadable_settings());
+            }
+            weakening(store, context, &before, &after).await
         })
     }
 
@@ -260,7 +325,7 @@ impl Command for Set {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
             let (mut settings, _) = load(store).await?;
-            let before = settings.data.clone();
+            let before = settings.clone();
             settings.set(&params.key, &params.value)?;
             save(store, &settings).await?;
             drop(slot);
@@ -315,10 +380,14 @@ impl Command for Reset {
     ) -> BoxFuture<'a, Result<Vec<Confirmation>, Error>> {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
-            let (before, _) = load(slot.store()?).await?;
+            let store = slot.store()?;
+            let (before, unreadable) = load(store).await?;
+            if unreadable {
+                return Err(unreadable_settings());
+            }
             let mut after = before.clone();
             after.reset(params.section);
-            Ok(weakening(&before, &after))
+            weakening(store, context, &before, &after).await
         })
     }
 
@@ -331,7 +400,7 @@ impl Command for Reset {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
             let (mut settings, _) = load(store).await?;
-            let before = settings.data.clone();
+            let before = settings.clone();
             settings.reset(params.section);
             save(store, &settings).await?;
             drop(slot);
@@ -357,6 +426,9 @@ pub struct ExportOutput {
     pub contents: String,
     /// How many connections the file holds, without their credentials.
     pub connections: usize,
+    /// The stored settings could not be read (LOC-015): the file holds no settings, so that the
+    /// defaults shown in their place are not taken for what the user chose.
+    pub settings_left_out: bool,
 }
 
 /// The saved connections in the user's order (CON-061): by position, then by name.
@@ -404,15 +476,20 @@ impl Command for Export {
     ) -> BoxFuture<'a, Result<ExportOutput, Error>> {
         Box::pin(async move {
             let mut slot = open(&context).await?;
-            let (settings, _) = load(slot.store()?).await?;
+            let (settings, unreadable) = load(slot.store()?).await?;
             let (_, _, book) = slot.connections()?;
             let connections: Vec<FileConnection> = in_order(book)
                 .into_iter()
                 .map(|held| FileConnection::of(&held.record))
                 .collect();
             Ok(ExportOutput {
-                contents: settings::export(&settings, &connections),
+                contents: if unreadable {
+                    settings::export_connections(&connections)
+                } else {
+                    settings::export(&settings, &connections)
+                },
                 connections: connections.len(),
+                settings_left_out: unreadable,
             })
         })
     }
@@ -535,6 +612,9 @@ pub struct ImportOutput {
     pub settings_in_file: bool,
     /// The settings that change. Each with `weakens` set must be confirmed on its own.
     pub changes: Vec<SettingChange>,
+    /// When settings of saved data change: everything the retention pass that follows the import
+    /// deletes, undo snapshots included (LOC-044, SEC-065).
+    pub deletes: Option<RetentionReport>,
     /// How many settings of the file this build does not know: they are left out, never stored
     /// (SEC-065).
     pub unknown_settings: usize,
@@ -671,12 +751,19 @@ impl Command for Import {
             }
 
             let mut slot = open(&context).await?;
-            let (current, _) = load(slot.store()?).await?;
+            let (current, unreadable) = load(slot.store()?).await?;
             let Plan {
                 after,
                 changes,
                 unknown,
             } = settings::plan(&current, &incoming_settings, TABLE)?;
+            // Settings that cannot be read are not changed by an import, and nothing is deleted
+            // (LOC-015).
+            let deletes = if unreadable {
+                None
+            } else {
+                will_delete(slot.store()?, &context, &current, &after).await?
+            };
             let (store, _, book) = slot.connections()?;
             let mut shown = Vec::with_capacity(incoming.len());
             let mut chosen_list = Vec::new();
@@ -775,6 +862,7 @@ impl Command for Import {
                 applied: false,
                 settings_in_file,
                 changes,
+                deletes,
                 unknown_settings: unknown,
                 skipped_sections: skipped,
                 unknown_sections: file.unknown_sections,
@@ -788,8 +876,12 @@ impl Command for Import {
                 return Ok(output);
             }
             if unconfirmed > 0 {
-                return Err(Error::new(Category::InvalidInput, IMPORT_UNCONFIRMED)
-                    .with_fact(text!("unconfirmed"), unconfirmed));
+                let mut refusal = Error::new(Category::InvalidInput, IMPORT_UNCONFIRMED)
+                    .with_fact(text!("unconfirmed"), unconfirmed);
+                for (name, value) in output.deletes.iter().flat_map(deletion_facts) {
+                    refusal = refusal.with_fact(name, value);
+                }
+                return Err(refusal);
             }
 
             // Every connection is saved in one batch with the settings: all of it, or none
@@ -853,6 +945,22 @@ impl Command for Import {
                 .iter()
                 .map(|saving| Change::Put(saving.record.id.record_key(), saving.record.clone()))
                 .collect();
+            // The names seen in the listings of a project that a connection no longer reaches go
+            // with it, in the same batch: Go to path would complete them in the new project
+            // (UX-026, LOC-041).
+            let elsewhere: Vec<RecordId> = saving
+                .iter()
+                .filter_map(|saving| {
+                    let (held, _) = saving.replacing.as_ref()?;
+                    (ListingsOf::of(&held.record) != ListingsOf::of(&saving.record))
+                        .then(|| saving.record.id.clone())
+                })
+                .collect();
+            let names = if elsewhere.is_empty() {
+                Vec::new()
+            } else {
+                removal::known_names_of(store, &elsewhere).await?
+            };
             let settings_change = after != current;
             match (settings_change, puts.is_empty()) {
                 (true, true) => save(store, &after).await?,
@@ -861,13 +969,23 @@ impl Command for Import {
                         values: after.to_values(),
                     };
                     store
-                        .write_pair::<SettingsFamily, Connections>(
-                            vec![Change::Put(record_key(), record)],
-                            puts,
+                        .write_several(
+                            Deletion::new()
+                                .with::<SettingsFamily>(vec![Change::Put(record_key(), record)])
+                                .with::<Connections>(puts)
+                                .with::<KnownNames>(names),
                         )
                         .await?;
                 }
-                (false, false) => store.write::<Connections>(puts).await?,
+                (false, false) => {
+                    store
+                        .write_several(
+                            Deletion::new()
+                                .with::<Connections>(puts)
+                                .with::<KnownNames>(names),
+                        )
+                        .await?;
+                }
                 (false, true) => {}
             }
             let mut appeared = Vec::new();
@@ -909,7 +1027,7 @@ impl Command for Import {
                     told.connections.changed.insert(id.as_str().to_owned());
                 }
             });
-            data_changed(&context, &current.data, &after);
+            data_changed(&context, &current, &after);
             Ok(ImportOutput {
                 applied: true,
                 ..output

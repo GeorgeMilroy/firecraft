@@ -1627,6 +1627,28 @@ fn a_batch_read_that_fails_says_what_it_had_received() {
     assert_eq!(got.unwrap_err().counts(), Counts::default());
 }
 
+/// A document that arrives counts even when it cannot be read or is not the one asked for: Google
+/// read it before it sent it (FS-140).
+#[test]
+fn a_document_that_arrives_and_is_refused_is_counted() {
+    covers!("FS-140");
+    let paths = [document("c/d"), document("c/e")];
+    let good = found("c/d", EARLY);
+    let strange = found("c/x", EARLY);
+    let unknown = r#""found":{"fields":{"a":{"newKindValue":1}},"#;
+    let spoiled = good.replace("\"found\":{", unknown);
+    assert_ne!(good, spoiled);
+    for (answer, reads) in [
+        (format!("[{good},{strange}]"), 2),
+        (format!("[{spoiled}]"), 1),
+    ] {
+        let (got, _) = scripted(vec![whole(&answer)], 5, async |runner| {
+            batch_get(runner, &google(), &paths, None).await
+        });
+        assert_eq!(got.unwrap_err().counts().reads, reads, "{answer}");
+    }
+}
+
 #[test]
 fn a_batch_reads_time_is_its_latest_whatever_the_order_of_the_messages() {
     covers!("FS-306");

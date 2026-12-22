@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use firecraft_model::firestore::Edition;
 use firecraft_model::{Category, Error, UtcTime, error_code};
 use firecraft_ports::fakes::{
     FakeClock, FakeLogSink, FakeRandom, FakeSigner, FakeSpawner, block_on,
@@ -21,11 +22,15 @@ use firecraft_ports::{
 };
 use firecraft_store::Fencing;
 use firecraft_store::keeping::CredentialHome;
-use firecraft_store::records::{RecordId, Resource, ResourceKind};
+use firecraft_store::records::{
+    ConnectionRecord, Environment, Method, RecordId, Resource, ResourceKind,
+};
+
 use firecraft_testkit::covers;
 use firecraft_testkit::standins::firestore::{FirestoreAnswer, FirestoreRequest, recorded};
 use serde_json::{Value, json};
 
+use super::{ListingsOf, Session};
 use crate::commands;
 use crate::connections::NetworkPorts;
 use crate::connections::emulators::EmulatorReach;
@@ -1197,6 +1202,174 @@ fn a_page_size_is_the_call_s_or_the_setting_s_and_between_ten_and_a_thousand() {
         );
     }
     assert!(page_size(None, 9).is_err());
+}
+
+const ONLY_DEFAULT: &str = r#"{"databases":[{"name":"projects/demo-project/databases/(default)","type":"FIRESTORE_NATIVE","databaseEdition":"STANDARD","firestoreDataAccessMode":"DATA_ACCESS_MODE_ENABLED"}]}"#;
+
+/// A database added by hand that a later listing no longer names is one row, marked both added
+/// and gone (CON-104, CON-111).
+#[test]
+fn a_database_added_by_hand_that_has_gone_is_listed_once() {
+    covers!(C: "CON-111", "FS-001");
+    let rig = rig();
+    let id = rig.real();
+    rig.add_by_hand(&id, "legacy");
+    rig.add_by_hand(&id, "never-listed");
+    let at = place("GET", GOOGLE, LISTING);
+    rig.firestore.recorded(&at, &recorded::databases());
+    rig.ok("firestore.databases.list", &json!({"connection": id}));
+    rig.firestore.answer(&at, 200, ONLY_DEFAULT);
+    let again = rig.ok("firestore.databases.list", &json!({"connection": id}));
+    let rows = |database: &str| -> Vec<Value> {
+        again["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == database)
+            .cloned()
+            .collect()
+    };
+    let legacy = rows("legacy");
+    assert_eq!(legacy.len(), 1, "{again}");
+    assert_eq!(legacy[0]["gone"], true);
+    assert_eq!(legacy[0]["added_by_hand"], true);
+    let never = rows("never-listed");
+    assert_eq!(never.len(), 1);
+    assert_eq!(never[0]["gone"], false);
+}
+
+/// What one project's listing told, and the names seen in it, are not applied to another project
+/// once an import replaces the connection, which keeps its ID (LOC-041, FS-003, CON-111).
+#[test]
+fn a_replaced_connection_keeps_nothing_of_the_listing_of_its_old_project() {
+    covers!("LOC-041", "FS-003");
+    let rig = rig();
+    let real = rig.real();
+    let at = place("GET", GOOGLE, LISTING);
+    rig.firestore.recorded(&at, &recorded::databases());
+    rig.ok("firestore.databases.list", &json!({"connection": real}));
+    let names = || rig.ok("known_names.list", &json!({"connection": real}))["names"].clone();
+    assert_ne!(names(), json!([]));
+    let emulator = rig.emulator();
+    let exported = rig.ok("settings.export", &json!({}));
+    let mut file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    let connections = file["connections"].as_array_mut().unwrap();
+    connections.retain(|connection| connection["id"] == emulator.as_str());
+    connections[0]["id"] = json!(real);
+    connections[0]["projectId"] = json!("demo-other");
+    let confirmed = [
+        "hosts",
+        "environment",
+        "read_only",
+        "credential",
+        "resource_set",
+        "read_only_marks",
+    ]
+    .map(|what| format!("connection:{real}:{what}"));
+    rig.ok(
+        "settings.import",
+        &json!({
+            "contents": file.to_string(),
+            "sections": ["connections"],
+            "connections": [{"id": real, "choice": "replace"}],
+            "apply": true,
+            "confirmed": confirmed,
+        }),
+    );
+    assert_eq!(names(), json!([]));
+    // `legacy` must not open in the old project; the new one's was never judged.
+    rig.firestore.answer(
+        &place(
+            "POST",
+            EMULATOR,
+            "/v1/projects/demo-other/databases/legacy/documents:listCollectionIds",
+        ),
+        200,
+        "{}",
+    );
+    rig.ok(
+        "firestore.collections.list",
+        &json!({"connection": real, "database": "legacy"}),
+    );
+}
+
+/// A listing's answer that arrives after its connection was replaced is kept for the project it
+/// was asked of only (LOC-041, CON-111).
+#[test]
+fn a_late_listing_is_not_taken_for_the_project_that_replaced_its_own() {
+    covers!("LOC-041");
+    let session = Session::default();
+    let old = ConnectionRecord::new(
+        RecordId::parse("11111111-1111-4111-8111-111111111111").unwrap(),
+        String::from("Demo"),
+        String::from("demo-project"),
+        Method::PastedToken,
+        Environment::Development,
+        None,
+        None,
+    );
+    let new = ConnectionRecord {
+        project_id: String::from("demo-other"),
+        ..old.clone()
+    };
+    let one = |database: &str| BTreeMap::from([(database.to_owned(), None)]);
+    let editions = BTreeMap::from([(String::from("(default)"), Edition::Enterprise)]);
+    assert!(
+        session
+            .listed(ListingsOf::of(&new), one("(default)"), BTreeMap::new())
+            .is_empty()
+    );
+    session.listed(ListingsOf::of(&old), one("orders"), editions);
+    assert_eq!(
+        session.edition(&ListingsOf::of(&new), "(default)"),
+        Edition::Standard
+    );
+    let gone = session.listed(ListingsOf::of(&new), one("(default)"), BTreeMap::new());
+    assert!(gone.is_empty(), "the old project's database is not gone");
+    session.forget(&old.id);
+    assert_eq!(
+        session.edition(&ListingsOf::of(&old), "(default)"),
+        Edition::Standard
+    );
+}
+
+/// The documents of a page that is refused were read: each counts, the one that cannot be read
+/// included, and a path without a document as an estimate (FS-140, FS-142).
+#[test]
+fn the_documents_of_a_page_that_is_refused_are_counted() {
+    covers!("FS-140", "FS-142");
+    let document = |n: u32, fields: Value| {
+        json!({
+            "name": format!("projects/demo-project/databases/(default)/documents/users/u{n}"),
+            "fields": fields,
+            "createTime": "2025-01-01T00:00:00Z",
+            "updateTime": "2025-01-01T00:00:00Z",
+        })
+    };
+    let missing = json!({"name": "projects/demo-project/databases/(default)/documents/users/m"});
+    let page = json!({"documents": [
+        document(1, json!({})),
+        document(2, json!({"a": {"newKindValue": 1}})),
+        document(3, json!({})),
+        missing,
+    ]});
+    for (show_missing, exact, estimated) in [(true, 3, 1), (false, 4, 0)] {
+        let rig = rig();
+        let id = rig.real();
+        rig.firestore.answer(
+            &place("GET", GOOGLE, &format!("{ROOT}/users")),
+            200,
+            &page.to_string(),
+        );
+        let failed = rig.run(
+            "firestore.documents.list",
+            &json!({"connection": id, "collection": "users", "show_missing": show_missing}),
+        );
+        assert!(failed.is_err(), "{failed:?}");
+        let figures = rig.meter()["connections"][0]["figures"].clone();
+        assert_eq!(figures["exact"]["reads"], exact, "{figures}");
+        assert_eq!(figures["estimated"]["reads"], estimated, "{figures}");
+    }
 }
 
 // The query commands (FS-009 to FS-057, FS-211), on the same rig.

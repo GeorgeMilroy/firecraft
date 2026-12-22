@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use firecraft_i18n::key;
 use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::BoxFuture;
-use firecraft_store::records::Method;
 use firecraft_store::usage::{Source as StoredSource, UsageDay, UsageHistory};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -123,6 +122,8 @@ pub struct PathTotals {
     /// The path a request named: for Firestore the collection path with its document IDs, or a
     /// collection group's ID; `null` for "other paths", beyond the first 1,000 of a day.
     pub path: Option<String>,
+    /// `path` is the ID of a collection group (PRD-052), not the root collection of that ID.
+    pub collection_group: bool,
     /// The source.
     pub source: Source,
     /// Its counts over the period.
@@ -145,12 +146,14 @@ pub struct ResourceHistory {
     pub paths: Vec<PathTotals>,
 }
 
-/// One connection's history.
+/// One connection's history; a connection that was an emulator's for some of the period and a
+/// real project's for the rest has one for each.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ConnectionHistory {
     /// The connection, by ID.
     pub connection: String,
-    /// An emulator's: "Emulator requests, not billed", counted apart (FS-144).
+    /// An emulator's: "Emulator requests, not billed", counted apart (FS-144), as the connection
+    /// was when the requests were made.
     pub emulator: bool,
     /// Its counts over the period.
     pub totals: Totals,
@@ -222,14 +225,13 @@ impl Command for Get {
             let mut slot = context.hold(StoreNeed::None).await?;
             let mut days: Vec<UsageDay> = Vec::new();
             let mut kept_days = firecraft_store::retention::Policy::default().usage_history_days;
-            let mut emulators = BTreeMap::new();
             let held = matches!(
                 slot.state,
                 StoreState::Ready { .. } | StoreState::ReadOnly { .. }
             );
             if held {
                 context.local().read_connections(&mut slot).await?;
-                let (store, _, book) = slot.connections()?;
+                let store = slot.store()?;
                 let (settings, _) = crate::commands::settings::load(store).await?;
                 kept_days = settings.data.policy(settings.time_zone).usage_history_days;
                 days = store
@@ -239,12 +241,6 @@ impl Command for Get {
                     .into_iter()
                     .map(|listed| listed.record)
                     .collect();
-                for (id, entry) in &book.entries {
-                    emulators.insert(
-                        id.as_str().to_owned(),
-                        entry.record.method == Method::Emulator,
-                    );
-                }
             }
             drop(slot);
             let unwritten = background.unwritten(connection.as_ref().map(|id| id.as_str()));
@@ -297,34 +293,30 @@ impl Command for Get {
                 emulator: Totals::default(),
                 connections: Vec::new(),
             };
-            summarize(&mut output, merged.into_values(), &emulators);
+            summarize(&mut output, merged.into_values());
             Ok(output)
         })
     }
 }
 
 /// Adds the days `days` to `output`, by connection, resource, source and path.
-fn summarize(
-    output: &mut GetOutput,
-    days: impl Iterator<Item = UsageDay>,
-    emulators: &BTreeMap<String, bool>,
-) {
+fn summarize(output: &mut GetOutput, days: impl Iterator<Item = UsageDay>) {
     type Resources = BTreeMap<
         (&'static str, String),
         (
             Totals,
             BTreeMap<Source, Totals>,
-            BTreeMap<(Option<String>, Source), Totals>,
+            BTreeMap<(Option<String>, bool, Source), Totals>,
         ),
     >;
-    let mut by_connection: BTreeMap<String, Resources> = BTreeMap::new();
+    let mut by_connection: BTreeMap<(String, bool), Resources> = BTreeMap::new();
     for day in days {
-        let resource = by_connection
-            .entry(day.connection_id.as_str().to_owned())
-            .or_default()
-            .entry((day.service.as_str(), day.resource.clone()))
-            .or_default();
         for count in day.counts {
+            let resource = by_connection
+                .entry((day.connection_id.as_str().to_owned(), count.emulator))
+                .or_default()
+                .entry((day.service.as_str(), day.resource.clone()))
+                .or_default();
             let totals = Totals {
                 reads: count.reads,
                 writes: count.writes,
@@ -336,13 +328,12 @@ fn summarize(
             resource.1.entry(source).or_default().add(&totals);
             resource
                 .2
-                .entry((count.path, source))
+                .entry((count.path, count.group, source))
                 .or_default()
                 .add(&totals);
         }
     }
-    for (connection, resources) in by_connection {
-        let emulator = emulators.get(&connection).copied().unwrap_or(false);
+    for ((connection, emulator), resources) in by_connection {
         let mut totals = Totals::default();
         let resources = resources
             .into_iter()
@@ -358,8 +349,9 @@ fn summarize(
                         .collect(),
                     paths: paths
                         .into_iter()
-                        .map(|((path, source), totals)| PathTotals {
+                        .map(|((path, collection_group, source), totals)| PathTotals {
                             path,
+                            collection_group,
                             source,
                             totals,
                         })

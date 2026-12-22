@@ -14,13 +14,14 @@ use firecraft_model::{Category, Error, UtcTime};
 use firecraft_ports::LocalTimeFormat;
 use firecraft_ports::fakes::FakeKvStore;
 use firecraft_store::queries::KnownName;
-use firecraft_store::records::RecordId;
+use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
 use firecraft_store::usage::{Source, UsageCount, UsageDay};
 use firecraft_store::workspace::Service;
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::{Rig, WITH_VAULT, id_of, rig};
+use crate::firestore::ListingsOf;
 use crate::local::background::{MAX_DAY_PATHS, add_count};
 use crate::meter::{
     Caused, Figures, PathKey, Service as MeteredService, Source as MeteredSource, Tally,
@@ -59,6 +60,11 @@ impl Rig {
 
     /// `reads` documents read on `connection` at `path`, as the Firestore commands report them.
     pub(super) fn read(&self, connection: &str, emulator: bool, path: &str, reads: u64) {
+        self.read_at(connection, emulator, PathKey::Path(path.to_owned()), reads);
+    }
+
+    /// [`Rig::read`], at a path or a collection group.
+    fn read_at(&self, connection: &str, emulator: bool, path: PathKey, reads: u64) {
         self.engine.local().net().meter.report(
             &Caused {
                 connection: connection.to_owned(),
@@ -67,7 +73,7 @@ impl Rig {
                 emulator,
                 tab: None,
                 source: MeteredSource::Interactive,
-                path: PathKey::Path(path.to_owned()),
+                path,
             },
             &Figures {
                 exact: Tally {
@@ -97,6 +103,19 @@ impl Rig {
     }
 }
 
+/// The emulator connection `id` when it reached `project`.
+pub(super) fn reached(id: &str, project: &str) -> ListingsOf {
+    ListingsOf::of(&ConnectionRecord::new(
+        RecordId::parse(id).unwrap(),
+        String::from("Demo"),
+        project.to_owned(),
+        Method::Emulator,
+        Environment::Local,
+        None,
+        None,
+    ))
+}
+
 fn reads_of(history: &Value, connection: &str) -> u64 {
     history["connections"]
         .as_array()
@@ -110,7 +129,7 @@ fn reads_of(history: &Value, connection: &str) -> u64 {
 /// under a prefix, at most twenty, and with no request (UX-026, UX-316).
 #[test]
 fn the_names_a_listing_saw_are_kept_and_listed_for_completion() {
-    covers!("UX-359");
+    covers!("UX-359", "LOC-041");
     let rig = rig();
     let id = rig.emulator();
     let connection = RecordId::parse(&id).unwrap();
@@ -121,8 +140,17 @@ fn the_names_a_listing_saw_are_kept_and_listed_for_completion() {
         last_seen: 1_766_102_400_000,
     };
     let background = &rig.engine.local().background;
-    background.remember_names(vec![seen("(default)", ""), seen("orders-db", "")]);
     background.remember_names(
+        reached(&id, "demo-local"),
+        vec![seen("(default)", ""), seen("orders-db", "")],
+    );
+    // An answer asked of the project the connection reached before is not kept (LOC-041).
+    background.remember_names(
+        reached(&id, "demo-before"),
+        vec![seen("(default)", "products-before")],
+    );
+    background.remember_names(
+        reached(&id, "demo-local"),
         (0..25)
             .map(|n| seen("(default)", &format!("users/u{n:02}/orders")))
             .chain([seen("(default)", "products")])
@@ -173,15 +201,15 @@ fn a_write_of_names_that_fails_is_logged_without_them() {
             firecraft_model::error_code!("test.write_failed"),
         ),
     );
-    rig.engine
-        .local()
-        .background
-        .remember_names(vec![KnownName {
+    rig.engine.local().background.remember_names(
+        reached(&id, "demo-local"),
+        vec![KnownName {
             connection_id: RecordId::parse(&id).unwrap(),
             database_id: String::from("(default)"),
             path: String::from("secret-collection-name"),
             last_seen: 1,
-        }]);
+        }],
+    );
     rig.spawner.run_until_stalled();
     let logged = rig.logged();
     assert!(logged.contains("known names not saved"), "{logged}");
@@ -267,12 +295,56 @@ fn emulator_counts_are_apart_and_a_longer_period_says_what_is_kept() {
     assert_eq!(row["emulator"], true);
     assert_eq!(
         row["resources"][0]["paths"],
-        json!([{ "path": "users", "source": "interactive", "totals": { "reads": 7, "writes": 0, "deletes": 0, "bytes": 0 } }])
+        json!([{ "path": "users", "collection_group": false, "source": "interactive", "totals": { "reads": 7, "writes": 0, "deletes": 0, "bytes": 0 } }])
     );
     rig.set("retention.usage_history_days", &json!(7));
     let month = rig.history("last_30_days");
     assert_eq!(month["kept_days"], 7);
     assert_eq!(month["longer_than_kept"], true);
+}
+
+/// The history keeps the label each count was made with, whatever the connection is now, before
+/// and after it is written (FS-144); and a collection group's reads apart from those of the root
+/// collection of the same ID (PRD-052).
+#[test]
+fn the_history_keeps_a_counts_label_and_a_collection_group_apart() {
+    covers!("PRD-052");
+    let rig = rig();
+    let id = rig.emulator();
+    // Made while the connection was a real project's.
+    rig.read(&id, false, "users", 500);
+    rig.read_at(&id, false, PathKey::Group(String::from("users")), 40);
+    rig.read(&id, true, "users", 1);
+    for written in [false, true] {
+        if written {
+            rig.wait(MINUTE);
+        }
+        let today = rig.history("today");
+        assert_eq!(today["billed"]["reads"], 540, "{written}");
+        assert_eq!(today["emulator"]["reads"], 1, "{written}");
+        let rows = today["connections"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{written}");
+        let paths: Vec<_> = rows[0]["resources"][0]["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| {
+                (
+                    path["path"].clone(),
+                    path["collection_group"].clone(),
+                    path["totals"]["reads"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                (json!("users"), json!(false), json!(500)),
+                (json!("users"), json!(true), json!(40)),
+            ],
+            "{written}"
+        );
+    }
 }
 
 /// At most 1,000 distinct paths are kept per connection, database, service and day; the rest are
@@ -290,6 +362,8 @@ fn a_day_keeps_a_thousand_paths_and_counts_the_rest_together() {
     let count = |path: Option<String>, source| UsageCount {
         source,
         path,
+        group: false,
+        emulator: false,
         reads: 1,
         writes: 0,
         deletes: 0,

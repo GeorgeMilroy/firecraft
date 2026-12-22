@@ -178,6 +178,8 @@ fn usage_day() -> UsageDay {
             UsageCount {
                 source: Source::Interactive,
                 path: Some(String::from("users")),
+                group: false,
+                emulator: false,
                 reads: 20,
                 writes: 1,
                 deletes: 0,
@@ -186,6 +188,8 @@ fn usage_day() -> UsageDay {
             UsageCount {
                 source: Source::Interactive,
                 path: None,
+                group: false,
+                emulator: false,
                 reads: 3,
                 writes: 0,
                 deletes: 0,
@@ -805,6 +809,8 @@ proptest! {
                 .into_iter()
                 .map(|(path, reads)| UsageCount {
                     source: Source::Job,
+                    group: path.is_some() && reads % 2 == 1,
+                    emulator: reads % 3 == 0,
                     path,
                     reads,
                     writes: reads / 2,

@@ -148,7 +148,14 @@ async fn confirmed<C: Command>(
         }
     }
     refusal = refusal.with_fact(text!("given"), !given.is_empty());
-    for (name, value) in missing.into_iter().flat_map(|wanted| wanted.facts) {
+    // What several confirmations of one invocation have in common is said once.
+    let mut said = Vec::new();
+    for fact in missing.into_iter().flat_map(|wanted| wanted.facts) {
+        if !said.contains(&fact) {
+            said.push(fact);
+        }
+    }
+    for (name, value) in said {
         refusal = refusal.with_fact(name, value);
     }
     Err(refusal)

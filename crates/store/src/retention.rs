@@ -18,10 +18,14 @@
 //! 4. activity entries older than `retention.activity_days`, and the oldest entries beyond
 //!    `retention.activity_mib` of stored size, counted with their undo snapshots (JOB-123); the
 //!    snapshots of every entry deleted go in the entry's batch (ARC-024);
-//! 5. when the whole store reaches 90% of `store.size_limit_mib`, undo snapshots, those of the
-//!    oldest entries first, each entry marked "expired" in the batch that removes them
-//!    (JOB-139), and then the oldest entries, until the store is below 80% (LOC-033). No other
-//!    family is ever deleted to make room.
+//! 5. when what those deletions leave of the whole store is at 90% of `store.size_limit_mib` or
+//!    more, undo snapshots, those of the oldest entries first, each entry marked "expired" in the
+//!    batch that removes them (JOB-139), and then the oldest entries, until the store is below 80%
+//!    (LOC-033). No other family is ever deleted to make room. The size is judged after the deletions above, so that
+//!    the least is deleted, and a pass and its preview judge it by the same function.
+//!
+//! "Newest" and "oldest" follow the sequence numbers, which are given in the order the records
+//! were made, and never their times: a device's clock can be set back.
 //!
 //! Below the root of the origin on the web (SEC-079) a pass deletes nothing at all while a copy
 //! kept before a migration exists; otherwise the query history waits for the app at the root,
@@ -42,6 +46,7 @@ use firecraft_model::{Error, UtcTime};
 use serde::Serialize;
 
 use crate::activity::{self, Activity, ActivityEntry, SnapshotsRemoved, UndoSnapshots};
+use crate::family::Family;
 use crate::queries::{KnownNames, QueryHistory};
 use crate::store::{Change, RecordKey, Store};
 use crate::usage::UsageHistory;
@@ -207,7 +212,7 @@ trait Id {
     const ID: &'static str;
 }
 
-impl<F: crate::family::Family> Id for F {
+impl<F: Family> Id for F {
     const ID: &'static str = F::SPEC.id();
 }
 
@@ -224,6 +229,8 @@ pub struct EntryRead {
     pub keeps_snapshots: bool,
     /// Its stored size.
     pub bytes: u64,
+    /// How much larger the mark of JOB-139 makes it; 0 for an entry that takes none.
+    pub mark_bytes: u64,
     /// The entry, for the mark of JOB-139.
     pub entry: ActivityEntry,
 }
@@ -235,10 +242,10 @@ pub struct Reading {
     pub history: Vec<(u64, String, String, i64)>,
     /// The stored size of each history entry, by number.
     pub history_bytes: BTreeMap<u64, u64>,
-    /// Each readable known name: its key and when it was last seen.
-    pub known_names: Vec<(RecordKey, i64)>,
-    /// Each readable usage day: its key and its day.
-    pub usage: Vec<(RecordKey, String)>,
+    /// Each readable known name: its key, when it was last seen and its stored size.
+    pub known_names: Vec<(RecordKey, i64, u64)>,
+    /// Each readable usage day: its key, its day and its stored size.
+    pub usage: Vec<(RecordKey, String, u64)>,
     /// Each readable activity entry, oldest first.
     pub entries: Vec<EntryRead>,
     /// The stored size of each undo snapshot, by number.
@@ -290,6 +297,9 @@ pub struct Plan {
     pub batches: Vec<Batch>,
     /// Whether the size limit could not bring the store below 80%.
     pub still_full: bool,
+    /// Whether the store is being brought below 80%: it is at 90% or more once everything else
+    /// that is due is deleted, or an earlier step of the pass found it so (LOC-033).
+    pub reducing: bool,
 }
 
 /// The date `YYYY-MM-DD` of `millis` in a time zone `offset_minutes` east of UTC.
@@ -343,21 +353,22 @@ pub fn plan(
             .map(|(number, ..)| *number)
             .collect();
         let aged: Vec<u64> = gone.iter().copied().collect();
-        let mut groups: BTreeMap<(&str, &str), Vec<(i64, u64)>> = BTreeMap::new();
-        for (number, connection, database, time) in &reading.history {
+        let mut groups: BTreeMap<(&str, &str), Vec<u64>> = BTreeMap::new();
+        for (number, connection, database, _) in &reading.history {
             if !gone.contains(number) {
                 groups
                     .entry((connection.as_str(), database.as_str()))
                     .or_default()
-                    .push((*time, *number));
+                    .push(*number);
             }
         }
         let keep = usize::try_from(policy.query_history_items).unwrap_or(usize::MAX);
         let mut beyond = Vec::new();
         for mut group in groups.into_values() {
-            // The newest first: by the time of the last run, then by the order of the runs.
-            group.sort_by(|a, b| b.cmp(a));
-            beyond.extend(group.into_iter().skip(keep).map(|(_, number)| number));
+            // The newest first, by the order the runs were made in: only the newest entry's time
+            // is ever updated (FS-055), and a time a wrong clock gave says nothing of the order.
+            group.sort_unstable_by(|a, b| b.cmp(a));
+            beyond.extend(group.into_iter().skip(keep));
         }
         beyond.sort_unstable();
         gone.extend(beyond.iter().copied());
@@ -379,24 +390,26 @@ pub fn plan(
     }
 
     // 2. Known names, and 3. the usage history: no remote data, as anywhere.
-    let names: Vec<RecordKey> = reading
-        .known_names
-        .iter()
-        .filter(|(_, seen)| older(now, *seen, policy.known_names_days))
-        .map(|(key, _)| key.clone())
-        .collect();
+    let mut names: Vec<RecordKey> = Vec::new();
+    for (key, seen, bytes) in &reading.known_names {
+        if older(now, *seen, policy.known_names_days) {
+            names.push(key.clone());
+            freed = freed.saturating_add(*bytes);
+        }
+    }
     batches.extend(chunks(&names).map(Batch::KnownNames));
     let offset = policy.offset_minutes.unwrap_or(EARLIEST_OFFSET_MINUTES);
     let cutoff = date_at(
         now.saturating_sub(i64::from(policy.usage_history_days).saturating_mul(DAY_MS)),
         offset,
     );
-    let days: Vec<RecordKey> = reading
-        .usage
-        .iter()
-        .filter(|(_, day)| day.as_str() < cutoff.as_str())
-        .map(|(key, _)| key.clone())
-        .collect();
+    let mut days: Vec<RecordKey> = Vec::new();
+    for (key, day, bytes) in &reading.usage {
+        if day.as_str() < cutoff.as_str() {
+            days.push(key.clone());
+            freed = freed.saturating_add(*bytes);
+        }
+    }
     batches.extend(chunks(&days).map(Batch::Usage));
 
     // 4. The activity log: by age, then by its size with its snapshots.
@@ -460,13 +473,14 @@ pub fn plan(
         }
     }
 
-    // 5. The size limit (LOC-033).
+    // 5. The size limit (LOC-033), judged on what the deletions above leave.
     let size_limit = u64::from(policy.size_limit_mib).saturating_mul(MIB);
     let high = size_limit.saturating_mul(9) / 10;
     let low = size_limit.saturating_mul(8) / 10;
     let mut size = reading.store_bytes.saturating_sub(freed);
     let mut still_full = false;
-    if size >= high || (reducing && size >= low) {
+    let reducing = reducing || size >= high;
+    if reducing && size >= low {
         // The snapshots of the oldest entries first, never below the root.
         if !below {
             let mut marked = Vec::new();
@@ -478,7 +492,9 @@ pub fn plan(
                 if gone_entries.contains(&entry.number) || entry.snapshots.is_empty() {
                     continue;
                 }
-                size = size.saturating_sub(snapshot_size(entry));
+                size = size
+                    .saturating_sub(snapshot_size(entry))
+                    .saturating_add(entry.mark_bytes);
                 snapshots.extend(entry.snapshots.iter().copied());
                 if entry.entry.snapshots_removed.is_none() {
                     marked.push((entry.number, entry.entry.clone()));
@@ -507,7 +523,13 @@ pub fn plan(
             if gone_entries.contains(&entry.number) || (below && entry.keeps_snapshots) {
                 continue;
             }
-            size = size.saturating_sub(entry.bytes);
+            // An entry whose snapshots go above is marked first, and larger by its mark.
+            let marked = if entry.snapshots.is_empty() {
+                0
+            } else {
+                entry.mark_bytes
+            };
+            size = size.saturating_sub(entry.bytes.saturating_add(marked));
             entries.push(entry.number);
         }
         for chunk in chunks(&entries) {
@@ -522,7 +544,24 @@ pub fn plan(
     Plan {
         batches,
         still_full,
+        reducing,
     }
+}
+
+/// How much larger the mark "expired" makes `entry` once stored: 0 for an entry that names no
+/// snapshot or is marked already.
+fn mark_bytes(entry: &ActivityEntry) -> Result<u64, Error> {
+    if !entry.keeps_snapshots() {
+        return Ok(0);
+    }
+    let marked = ActivityEntry {
+        snapshots_removed: Some(SnapshotsRemoved::Expired),
+        ..entry.clone()
+    };
+    let grown = Activity::encode(&marked)?
+        .len()
+        .saturating_sub(Activity::encode(entry)?.len());
+    Ok(count(grown))
 }
 
 /// Reads what a step plans from.
@@ -562,13 +601,13 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
             let seen = listed.record.last_seen;
             reading
                 .known_names
-                .push((listed.record.record_key()?, seen));
+                .push((listed.record.record_key()?, seen, listed.bytes));
         }
     }
     if store.knows(UsageHistory::ID) {
         for listed in store.list::<UsageHistory>().await?.records {
             let key = listed.record.record_key()?;
-            reading.usage.push((key, listed.record.day));
+            reading.usage.push((key, listed.record.day, listed.bytes));
         }
     }
     if store.knows(Activity::ID) && store.knows(UndoSnapshots::ID) {
@@ -597,6 +636,7 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
                 snapshots,
                 keeps_snapshots: entry.keeps_snapshots(),
                 bytes: sizes.get(&number).copied().unwrap_or(0),
+                mark_bytes: mark_bytes(&entry)?,
                 entry,
             });
         }
@@ -680,6 +720,15 @@ impl Pass {
         }
     }
 
+    /// Follows `policy` from the next step on: the settings can change between two batches. A
+    /// size limit that changed is judged anew.
+    pub fn follow(&mut self, policy: Policy) {
+        if policy.size_limit_mib != self.policy.size_limit_mib {
+            self.reducing = false;
+        }
+        self.policy = policy;
+    }
+
     /// Commits the next batch the pass has to make at `now`, and returns whether there may be
     /// more: `false` once nothing is left to delete, with the report then complete.
     ///
@@ -698,13 +747,7 @@ impl Pass {
             return Ok(false);
         }
         let plan = plan(&reading, now, &self.policy, self.place, self.reducing);
-        let high = u64::from(self.policy.size_limit_mib)
-            .saturating_mul(MIB)
-            .saturating_mul(9)
-            / 10;
-        if reading.store_bytes >= high {
-            self.reducing = true;
-        }
+        self.reducing = plan.reducing;
         let Some(batch) = plan.batches.first() else {
             self.report.still_full = plan.still_full;
             return Ok(false);

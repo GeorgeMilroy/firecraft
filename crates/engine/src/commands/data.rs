@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::local::StoreState;
-use crate::local::retention::RetentionReport;
-use crate::settings::SettingsFamily;
+use crate::local::retention::{self, RetentionReport};
+use crate::settings::{Settings, SettingsFamily};
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// The page of the Google Account where the user removes FireCraft's access by hand (KC-387):
@@ -276,7 +276,8 @@ pub struct SummaryOutput {
     pub families: Vec<FamilySummary>,
     /// The copy kept before a migration, when one exists (LOC-073).
     pub copy: Option<CopySummary>,
-    /// What the last retention pass removed and why, once one has run (LOC-033).
+    /// What the last retention pass that removed something removed and why, and how the last
+    /// pass ended, once one has run (LOC-033).
     pub retention: Option<RetentionReport>,
     /// On the web below the root of the origin: the families that hold remote data are kept for
     /// the app at the root, and their clean-up by age waits for it (SEC-079).
@@ -529,6 +530,17 @@ impl Command for Clear {
             // Clearing the activity log clears its undo snapshots (JOB-123); clearing the
             // snapshots leaves the entries, marked, and nothing they name can be undone (JOB-139).
             match params.family {
+                // With the settings go the periods and limits the user chose, and the pass that
+                // follows deletes by the defaults (LOC-044).
+                DataFamily::Settings => {
+                    if let Some(store) = store {
+                        let place = context.local().runner.retention.place();
+                        let defaults = Settings::default();
+                        let clock = &*context.ports().clock;
+                        let report = retention::preview(store, &defaults, place, clock).await?;
+                        facts.extend(report.facts());
+                    }
+                }
                 DataFamily::Activity => {
                     facts.push((text!("clears_too"), text!("undo_snapshots").into()))
                 }
@@ -601,6 +613,8 @@ impl Command for Clear {
                 .changed(|changes| _ = changes.cleared.insert(params.family.id().as_str()));
             if params.family == DataFamily::Settings {
                 context.local().changed(|changes| changes.settings = true);
+                // What the defaults delete follows at once, as the confirmation said (LOC-044).
+                context.local().runner.now();
             }
             Ok(ClearOutput {
                 family: params.family,

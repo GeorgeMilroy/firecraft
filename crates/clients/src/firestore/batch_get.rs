@@ -290,6 +290,12 @@ fn read_message<'a>(
     if let Some(error) = message.get("error") {
         return Err(stream_ended(request, error));
     }
+    // What arrived counts, whatever of it is then refused (FS-140, FS-142).
+    if message.get("found").is_some() {
+        counts.reads = counts.reads.saturating_add(1);
+    } else if message.get("missing").is_some() {
+        counts.estimated_reads = counts.estimated_reads.saturating_add(1);
+    }
     let mut entry = None;
     for (name, value) in members {
         let read = match name.as_str() {
@@ -327,10 +333,6 @@ fn read_message<'a>(
     };
     if answered.contains_key(key) {
         return Err(unreadable(request, text!("name_repeated"), place()));
-    }
-    match entry {
-        Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
-        Entry::Missing(_) => counts.estimated_reads = counts.estimated_reads.saturating_add(1),
     }
     answered.insert(key, entry);
     arrived.push(key);

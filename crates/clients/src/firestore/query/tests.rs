@@ -311,6 +311,30 @@ fn an_error_that_ends_the_stream_keeps_what_arrived_and_reports_it_with_the_coun
     assert_eq!(rig.sent().len(), 1);
 }
 
+/// A document that cannot be read, or of another collection, arrived and was read by Google: it
+/// counts, and is not handed on (FS-140, FS-306).
+#[test]
+fn a_document_of_a_query_that_is_refused_is_counted() {
+    covers!("FS-140");
+    let query = Query::new(Target::collection("c").unwrap());
+    let request = page_of(&query, 10, None);
+    let spoiled = format!(
+        r#"{{"document":{{"name":"{}","fields":{{"a":{{"newKindValue":1}}}}}},"readTime":"{T1}"}}"#,
+        name("c/d1")
+    );
+    for refused in [spoiled, document_message("other/d1", T1)] {
+        let rig = Rig::new();
+        rig.answer(200, &stream(&[document_message("c/d0", T1), refused]));
+        let failure = rig
+            .drive(run_query(&rig.retrier(), &google(), &request, None, |_| {
+                ControlFlow::Continue(())
+            }))
+            .unwrap_err();
+        assert_eq!(failure.page.received, 1);
+        assert_eq!(failure.page.counts.reads, 2);
+    }
+}
+
 #[test]
 fn skipped_results_are_summed_on_google_and_taken_at_their_largest_on_an_emulator() {
     covers!("FS-140");

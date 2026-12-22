@@ -169,6 +169,7 @@ impl Local {
     pub(crate) fn after_erasure(&self, slot: &mut Slot, erased: bool) {
         slot.was_locked = false;
         if erased {
+            self.runner.retention.forget();
             if self.needs_a_vault().is_ok() {
                 self.show_vault(VaultState::NoPassphrase);
             }

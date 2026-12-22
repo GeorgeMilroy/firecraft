@@ -208,6 +208,8 @@ pub enum Found<R> {
 pub struct Listed<R> {
     /// The sequence number, for a family read in order.
     pub sequence: Option<u64>,
+    /// The bytes of its store key and its stored value (LOC-002).
+    pub bytes: u64,
     /// The record.
     pub record: R,
 }
@@ -1542,9 +1544,11 @@ impl Store {
             for (key, stored) in page {
                 let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
                 let sequence = key.strip_prefix(&prefix).and_then(parse_sequence);
+                let bytes = key.len().saturating_add(stored.len());
                 match self.read_record::<F>(current, key, &stored).await? {
                     Found::Present(record) => listing.records.push(Listed {
                         sequence: sequence.filter(|_| F::SPEC.lookup() == Lookup::InOrder),
+                        bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
                         record,
                     }),
                     Found::Unreadable(unreadable) => listing.unreadable.push(unreadable),

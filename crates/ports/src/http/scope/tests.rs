@@ -103,6 +103,48 @@ fn a_firestore_request_names_the_connections_project_by_id_or_known_number() {
     );
 }
 
+/// A segment that holds an encoded slash, backslash or dot segment can hide the project, the
+/// instance or the bucket a server reads, and is refused on every host the guard knows (SEC-027).
+#[test]
+fn an_encoded_separator_hides_no_project_instance_or_bucket() {
+    covers!("SEC-027");
+    let scope = scope();
+    for url in [
+        "https://identitytoolkit.googleapis.com/v1/projects%2Fdemo-other/accounts:query",
+        "https://identitytoolkit.googleapis.com/v1/projects%5Cdemo-other/accounts:query",
+        "https://identitytoolkit.googleapis.com/v1%2Fprojects%2fdemo-other/accounts:query",
+        "https://identitytoolkit.googleapis.com/v1/projects/demo-project/x%2F..%2F..%2Fdemo-other",
+        "https://firebase.googleapis.com/v1beta1/projects%2Fdemo-other/webApps",
+        "https://firebase.googleapis.com/v1beta1/projects/demo-project%2F..%2Fdemo-other",
+        "https://oauth2.googleapis.com/v1/projects%2Fdemo-other",
+        "https://firestore.googleapis.com/v1/x%2F..%2Fprojects/demo-project/databases",
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases%2F..%2F..%2Fdemo-other/documents",
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases/..%5C..%5C..%5Cdemo-other/documents",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/x/instances%2Fdemo-other",
+        "https://firebasestorage.googleapis.com/v1beta/projects/demo-project/buckets%2Fdemo-other.appspot.com",
+    ] {
+        assert_refused(&scope, url, PROJECT_OUTSIDE_SCOPE);
+    }
+    for url in [
+        "https://storage.googleapis.com/storage/v1%2Fb/b/demo-project.firebasestorage.app/o",
+        "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o%2F..%2F..%2Fdemo-other",
+        "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o/a/copyTo%2Fb%2Fdemo-other/o/a",
+        "https://firebasestorage.googleapis.com/v0/b/demo-project.firebasestorage.app/x%2F..%2F..%2Fdemo-other",
+    ] {
+        assert_refused(&scope, url, BUCKET_OUTSIDE_SCOPE);
+    }
+    // What follows the resource is free text: a document ID and an object's name may hold one.
+    for url in [
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents/users/a%2Fb",
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents/users/a%5Cb/orders",
+        "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o/images%2Fa.png",
+        "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o/a%2Fb/copyTo/b/demo-project.firebasestorage.app/o/c%2Fd",
+        "https://firebasestorage.googleapis.com/v0/b/demo-project.firebasestorage.app/o/images%2Fa.png",
+    ] {
+        judged(&scope, url).expect(url);
+    }
+}
+
 #[test]
 fn an_instance_or_a_bucket_outside_the_resource_set_is_refused() {
     covers!("SEC-027");

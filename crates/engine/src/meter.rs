@@ -248,13 +248,14 @@ impl std::fmt::Debug for Caused {
     }
 }
 
-/// The key of a resource's figures: connection, service, database.
-type ResourceKey = (String, Service, String);
+/// The key of a resource's figures: connection, whether it was an emulator's when the call was
+/// made, service, database. A connection that is replaced keeps the figures it had under the
+/// label they were counted with (FS-144).
+type ResourceKey = (String, bool, Service, String);
 
 /// A resource's figures in the session.
 #[derive(Clone, Default)]
 struct ResourceState {
-    emulator: bool,
     total: Figures,
     sources: BTreeMap<Source, Figures>,
     paths: BTreeMap<PathKey, Figures>,
@@ -263,7 +264,6 @@ struct ResourceState {
 /// The counts added since the last take, for one resource.
 #[derive(Clone, Default)]
 struct Pending {
-    emulator: bool,
     by: BTreeMap<(Source, PathKey), Figures>,
     paths: usize,
 }
@@ -307,12 +307,12 @@ impl Meter {
     pub fn report(&self, caused: &Caused, figures: &Figures) {
         let key: ResourceKey = (
             caused.connection.clone(),
+            caused.emulator,
             caused.service,
             caused.database.clone(),
         );
         let mut state = self.lock();
         let resource = state.resources.entry(key.clone()).or_default();
-        resource.emulator = caused.emulator;
         resource.total.add(figures);
         resource
             .sources
@@ -335,7 +335,6 @@ impl Meter {
                 .add(figures);
         }
         let pending = state.pending.entry(key).or_default();
-        pending.emulator = caused.emulator;
         let holds = pending.by.keys().any(|(_, known)| *known == caused.path);
         let path = bounded(caused.path.clone(), pending.paths, holds);
         if !holds && path.names_path() {
@@ -354,7 +353,7 @@ impl Meter {
     pub fn session(&self) -> SessionUsage {
         let state = self.lock();
         let mut connections: Vec<ConnectionUsage> = Vec::new();
-        for ((connection, service, database), resource) in &state.resources {
+        for ((connection, emulator, service, database), resource) in &state.resources {
             let usage = ResourceUsage {
                 service: *service,
                 database: database.clone(),
@@ -374,14 +373,13 @@ impl Meter {
                     .collect(),
             };
             match connections.last_mut() {
-                Some(last) if last.connection == *connection => {
+                Some(last) if last.connection == *connection && last.emulator == *emulator => {
                     last.figures.add(&usage.figures);
-                    last.emulator |= resource.emulator;
                     last.resources.push(usage);
                 }
                 _ => connections.push(ConnectionUsage {
                     connection: connection.clone(),
-                    emulator: resource.emulator,
+                    emulator: *emulator,
                     figures: usage.figures,
                     resources: vec![usage],
                 }),
@@ -391,15 +389,12 @@ impl Meter {
             .tabs
             .iter()
             .map(
-                |((tab, (connection, service, database)), figures)| TabUsage {
+                |((tab, (connection, emulator, service, database)), figures)| TabUsage {
                     tab: tab.clone(),
                     connection: connection.clone(),
                     service: *service,
                     database: database.clone(),
-                    emulator: state
-                        .resources
-                        .get(&(connection.clone(), *service, database.clone()))
-                        .is_some_and(|resource| resource.emulator),
+                    emulator: *emulator,
                     figures: *figures,
                 },
             )
@@ -417,12 +412,8 @@ impl Meter {
                 state.tabs.clear();
             }
             Some(connection) => {
-                state
-                    .resources
-                    .retain(|(owner, _, _), _| owner != connection);
-                state
-                    .tabs
-                    .retain(|(_, (owner, _, _)), _| owner != connection);
+                state.resources.retain(|(owner, ..), _| owner != connection);
+                state.tabs.retain(|(_, (owner, ..)), _| owner != connection);
             }
         }
     }
@@ -434,13 +425,13 @@ impl Meter {
     pub fn take(&self) -> Vec<Taken> {
         let pending = std::mem::take(&mut self.lock().pending);
         let mut taken = Vec::new();
-        for ((connection, service, database), resource) in pending {
+        for ((connection, emulator, service, database), resource) in pending {
             for ((source, path), figures) in resource.by {
                 taken.push(Taken {
                     connection: connection.clone(),
                     service,
                     database: database.clone(),
-                    emulator: resource.emulator,
+                    emulator,
                     source,
                     path,
                     figures,
@@ -485,7 +476,8 @@ impl std::fmt::Debug for Taken {
 /// What `usage.session.get` returns: the meter of this session (PRD-016, PRD-050).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SessionUsage {
-    /// Each connection that caused a request since the session began or its last reset, by ID.
+    /// Each connection that caused a request since the session began or its last reset, by ID;
+    /// twice when it was an emulator's for some of them and a real project's for others.
     pub connections: Vec<ConnectionUsage>,
     /// Each tab's figures, per connection and resource (PRD-050).
     pub tabs: Vec<TabUsage>,
@@ -496,7 +488,9 @@ pub struct SessionUsage {
 pub struct ConnectionUsage {
     /// The connection's ID.
     pub connection: String,
-    /// An emulator connection: "Emulator requests, not billed" (FS-144).
+    /// An emulator's requests: "Emulator requests, not billed" (FS-144), as the connection was
+    /// when they were made. A connection that was an emulator's and is a real project's now has
+    /// one entry for each.
     pub emulator: bool,
     /// The connection's totals.
     pub figures: Figures,

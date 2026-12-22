@@ -1828,6 +1828,7 @@ mod tests {
                 to: after.get(key).unwrap(),
                 weakens: true,
             }],
+            deletes: None,
             settings_in_file: true,
             unknown_settings: 0,
             skipped_sections: Vec::new(),

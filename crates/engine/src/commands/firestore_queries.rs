@@ -855,7 +855,7 @@ impl Command for RunQuery {
                 .local()
                 .net()
                 .firestore
-                .edition(reach.connection(), database.name().database());
+                .edition(&reach.listings(), database.name().database());
             let warned = check_violations(&query, edition)?;
             let after = match (&params.after, params.loaded) {
                 (None, 0) => None,
@@ -1073,7 +1073,7 @@ impl Command for Aggregate {
                 .local()
                 .net()
                 .firestore
-                .edition(reach.connection(), database.name().database());
+                .edition(&reach.listings(), database.name().database());
             let warned = check_violations(&query, edition)?;
             let request = prepare_aggregation(&query, database.name())?;
             let given = read_time_param(params.read_time.as_ref())?;
@@ -1292,7 +1292,7 @@ async fn run_target(
         .local()
         .net()
         .firestore
-        .edition(reach.connection(), database.name().database());
+        .edition(&reach.listings(), database.name().database());
     let warned = check_violations(&resolved, edition).map_err(PageError::failed)?;
     if params.record_history {
         record_query_run(

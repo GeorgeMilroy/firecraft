@@ -336,8 +336,9 @@ impl FirestoreError {
         }
     }
 
-    /// What a `batchGet` received before it failed, for the meter (FS-140, FS-142), the attempts
-    /// that were retried included; nothing for any other call. A query's page and a commit's
+    /// What a `batchGet` received before it failed, the attempts that were retried included, or
+    /// what a page of a listing held that was then refused, for the meter (FS-140, FS-142): each
+    /// document that arrived, one that cannot be read included; nothing for any other call. A query's page and a commit's
     /// outcome carry their own counts.
     #[must_use]
     pub fn counts(&self) -> Counts {

@@ -552,6 +552,8 @@ impl<F: FnMut(Document) -> ControlFlow<()>> ChunkSink for PageSink<'_, F> {
 
 /// Where the reading of a query's answer stands.
 struct PageReading {
+    /// The page so far. Its `counts.reads` holds the documents that arrived, one that is then
+    /// refused included, until [`PageReading::counted`] adds the rest.
     page: QueryPage,
     database: DatabaseName,
     /// The collection of every document of the answer; `None` for a collection group, whose
@@ -615,13 +617,13 @@ impl PageReading {
         }
     }
 
-    /// The reads of this attempt (FS-140): the documents, the results skipped, and one for a
+    /// The reads of this attempt (FS-140): the documents that arrived, the results skipped, and one for a
     /// query that ran and returned no document (KC-501), which one refused, or lost before its
     /// answer began, did not.
     fn reads(&self) -> u64 {
-        let empty = self.page.received == 0 && self.begun && !self.refused;
-        self.page
-            .received
+        let arrived = self.page.counts.reads;
+        let empty = arrived == 0 && self.begun && !self.refused;
+        arrived
             .saturating_add(self.page.skipped.min(self.offset))
             .saturating_add(u64::from(empty))
     }
@@ -725,6 +727,8 @@ fn read_message(
     for (name, value) in members {
         match name.as_str() {
             "document" => {
+                // It arrived, so it counts, even when it is then refused (FS-140).
+                page.counts.reads = page.counts.reads.saturating_add(1);
                 document = Some(
                     read_document(value, database)
                         .map_err(|error| unreadable_value(request, Some(index), error))?,

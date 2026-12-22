@@ -212,32 +212,54 @@ pub(crate) fn read_page(
         let Some(items) = value.as_array() else {
             return Err(unreadable(request, text!("documents_invalid"), Vec::new()));
         };
+        // Everything that arrived counts, whatever of it is then refused (FS-140): Google read
+        // each document before it sent the page.
+        counts = arrived(items, listing);
+        let refused = |error: FirestoreError| error.with_counts(counts);
         entries.reserve(items.len());
         for (index, item) in items.iter().enumerate() {
-            let entry = read_entry(item, database, index, listing)?;
+            let entry = read_entry(item, database, index, listing).map_err(refused)?;
             // An entry outside the collection asked would be shown, and later written, in the
             // wrong place: the page is refused whole (FS-306).
             if entry.path().parent() != *collection {
-                return Err(unreadable(
+                return Err(refused(unreadable(
                     request,
                     text!("name_outside_collection"),
                     vec![PlaceStep::Entry(index)],
-                ));
-            }
-            match entry {
-                Entry::Found(_) => counts.reads = counts.reads.saturating_add(1),
-                Entry::Missing(_) => {
-                    counts.estimated_reads = counts.estimated_reads.saturating_add(1);
-                }
+                )));
             }
             entries.push(entry);
         }
     }
     Ok(DocumentsPage {
         entries,
-        next: next_page(request, &answer)?,
+        next: next_page(request, &answer).map_err(|error| error.with_counts(counts))?,
         counts,
     })
+}
+
+/// What `items`, the entries of a page as they arrived, count for the meter: one read each, or
+/// one estimated read for a path without a document (FS-140, FS-142).
+fn arrived(items: &[json::Value], listing: Listing) -> Counts {
+    let mut counts = Counts::default();
+    for item in items.iter().filter(|item| item.is_object()) {
+        if is_without_document(item, listing) {
+            counts.estimated_reads = counts.estimated_reads.saturating_add(1);
+        } else {
+            counts.reads = counts.reads.saturating_add(1);
+        }
+    }
+    counts
+}
+
+/// Whether `item` is a path without a document: with `showMissing`, an entry that holds no field
+/// and no time (KC-110, KC-532).
+fn is_without_document(item: &json::Value, listing: Listing) -> bool {
+    listing == Listing::WithMissing
+        && item.is_object()
+        && ["fields", "createTime", "updateTime"]
+            .iter()
+            .all(|member| item.get(member).is_none())
 }
 
 /// One entry. With `showMissing`, a path without a document holds no field and no time (KC-110,
@@ -249,12 +271,7 @@ fn read_entry(
     listing: Listing,
 ) -> Result<Entry, FirestoreError> {
     let request = Request::FirestoreDocumentsList;
-    let without_document = listing == Listing::WithMissing
-        && item.is_object()
-        && ["fields", "createTime", "updateTime"]
-            .iter()
-            .all(|member| item.get(member).is_none());
-    if without_document {
+    if is_without_document(item, listing) {
         return item
             .get("name")
             .and_then(|name| document_path(name, database.name()))

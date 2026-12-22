@@ -401,12 +401,14 @@ impl Net {
     }
 
     /// Forgets the connection `id`: its tokens are discarded at once (CON-054), and the safety
-    /// policy no longer knows it, so that a write to it is refused as unknown.
+    /// policy no longer knows it, so that a write to it is refused as unknown. What its listings
+    /// told goes too (CON-111, FS-003).
     pub(crate) fn detach(&self, id: &RecordId) {
         self.driver.remove(id);
         self.gates.forget(id);
         self.gcloud.forget(id);
         self.uses.forget(id);
+        self.firestore.forget(id);
         self.marks.set(id.as_str(), None);
         self.marks.set_resources(id.as_str(), None);
     }

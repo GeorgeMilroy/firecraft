@@ -1,0 +1,180 @@
+//! The saved queries in the navigator (FS-056): those that can run on the connection it shows, in
+//! their folders.
+
+use firecraft_engine::commands::saved_queries::SavedQueryView;
+use firecraft_engine::connections::view::ConnectionView;
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::library::{
+    Doomed, Library, LibraryDeed, Naming, has_place,
+};
+use firecraft_ui_core::app::view::Load;
+use gpui::{Context, Window};
+use std::collections::BTreeMap;
+
+use super::super::super::AppView;
+use super::super::super::offers::{Deed, Offer};
+use super::super::navigator::{Fitting, Items, Say, Stands};
+use super::super::tab::read;
+use crate::components::tag::Tone;
+use crate::components::tree::Node;
+use crate::icons::Icon;
+
+/// What the lines about the section as a whole are about.
+const SECTION: &str = "saved-queries";
+
+/// A folder with what is in it.
+#[derive(Default)]
+struct Folder<'a> {
+    folders: BTreeMap<&'a str, Folder<'a>>,
+    queries: Vec<&'a SavedQueryView>,
+}
+
+impl<'a> Folder<'a> {
+    fn put(&mut self, query: &'a SavedQueryView) {
+        let names = query.folder.split('/').filter(|name| !name.is_empty());
+        let folder = names.fold(self, |folder, name| folder.folders.entry(name).or_default());
+        folder.queries.push(query);
+    }
+
+    fn items(&self, path: &str, level: usize, library: &Library, all: bool, items: &mut Items) {
+        let inner = level.saturating_add(1);
+        for (name, folder) in &self.folders {
+            let path = if path.is_empty() {
+                (*name).to_owned()
+            } else {
+                format!("{path}/{name}")
+            };
+            // What is looked for is found in a folder that is folded too.
+            let open = all || !library.is_folded(&path);
+            let node = Node::new(format!("folder:{path}"), (*name).to_owned(), Icon::Folder);
+            let stands = Stands::Folder(path.clone());
+            items.push(level, None, node.open(open), Some(stands));
+            if open {
+                folder.items(&path, inner, library, all, items);
+            }
+        }
+        for query in &self.queries {
+            let node = Node::new(
+                format!("query:{}", query.id),
+                query.name.clone(),
+                Icon::Star,
+            )
+            .leads();
+            let node = if has_place(query) {
+                node
+            } else {
+                node.detail(tr!("No connection"))
+                    .hint(tr!("The connection it was saved for is not here any more."))
+            };
+            items.push(level, None, node, Some(Stands::Saved(query.id.clone())));
+        }
+    }
+}
+
+impl AppView {
+    /// The saved queries in the tree of `view`, those that fit `typed`. None are shown while
+    /// there are none.
+    pub(in crate::app) fn saved_nodes(&self, view: &ConnectionView, typed: &str) -> Fitting {
+        let mut items = Items::default();
+        let library = &self.front.firestore.library;
+        match library.saved() {
+            Some(Load::Failed(report)) => {
+                let said = [report.message.as_str(), &report.next_step].join(" ");
+                let icon = Icon::CircleAlert;
+                items.say(Say::Failed, SECTION, 0, said.trim(), icon, Tone::Danger);
+                items.offer(
+                    Say::Again,
+                    SECTION,
+                    0,
+                    tr!("Try again"),
+                    Icon::RefreshCw,
+                    Stands::Does(read(Reading::Library(LibraryDeed::ReadAgain))),
+                );
+            }
+            Some(Load::Ready(saved)) => {
+                let mut root = Folder::default();
+                library.saved_for(&view.id).for_each(|it| root.put(it));
+                root.items("", 0, library, !typed.is_empty(), &mut items);
+                if saved.unreadable > 0 {
+                    let said = tr!(
+                        one: "{count} saved query cannot be read by this version.",
+                        other: "{count} saved queries cannot be read by this version.",
+                        count = saved.unreadable,
+                    );
+                    items.say(Say::Note, SECTION, 0, &said, Icon::Info, Tone::Neutral);
+                }
+            }
+            Some(Load::Loading) | None => {}
+        }
+        items.filter(typed)
+    }
+
+    pub(in crate::app) fn saved_offers(&self, id: &str) -> Vec<Offer> {
+        let Some(query) = self.front.firestore.library.query(id) else {
+            return Vec::new();
+        };
+        let gone = || {
+            (!has_place(query))
+                .then(|| tr!("The connection it was saved for is not here any more."))
+        };
+        let open = |run: bool| {
+            let id = id.to_owned();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let id = id.clone();
+                this.open_kept(LibraryDeed::OpenSaved { id, run }, window, cx);
+            }
+        };
+        let deed =
+            |label, icon, deed| Deed::new(label, Some(icon), vec![read(Reading::Library(deed))]);
+        vec![
+            Deed::does(tr!("Open in the builder"), Some(Icon::Pencil), open(false))
+                .unless(gone())
+                .into(),
+            Deed::does(tr!("Run"), None, open(true))
+                .unless(gone())
+                .into(),
+            Offer::Line,
+            deed(
+                tr!("Rename or move"),
+                Icon::Folder,
+                LibraryDeed::Name(Naming::Rename(id.to_owned())),
+            )
+            .into(),
+            deed(
+                tr!("Duplicate"),
+                Icon::Copy,
+                LibraryDeed::Name(Naming::Copy(id.to_owned())),
+            )
+            .into(),
+            Offer::Line,
+            deed(
+                tr!("Delete"),
+                Icon::Trash,
+                LibraryDeed::Delete(Doomed::Saved(id.to_owned())),
+            )
+            .danger()
+            .into(),
+        ]
+    }
+
+    pub(in crate::app) fn folder_offers(path: &str) -> Vec<Offer> {
+        let deed =
+            |label, icon, deed| Deed::new(label, Some(icon), vec![read(Reading::Library(deed))]);
+        vec![
+            deed(
+                tr!("Rename or move the folder"),
+                Icon::Pencil,
+                LibraryDeed::Name(Naming::Folder(path.to_owned())),
+            )
+            .into(),
+            deed(
+                tr!("Delete the folder"),
+                Icon::Trash,
+                LibraryDeed::Delete(Doomed::Folder(path.to_owned())),
+            )
+            .danger()
+            .into(),
+        ]
+    }
+}

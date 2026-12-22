@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
-    Aggregation, AggregationFunction, Answers, Condition, Filter, MAX_LIMIT, Operand,
-    ParentSegment, Query, QueryRule, QueryViolation, Target, added_orders, document_name_value,
-    fields_that_must_exist, query_violations,
+    Aggregation, AggregationFunction, Condition, Filter, MAX_LIMIT, Operand, ParentSegment, Query,
+    QueryRule, QueryViolation, Target, added_orders, document_name_value, fields_that_must_exist,
+    is_parameter_name, query_violations,
 };
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Value};
 
@@ -68,8 +68,6 @@ impl std::fmt::Debug for Problem {
 pub struct Checked {
     /// The query; none while a part is missing or wrong.
     pub query: Option<Query>,
-    /// The answers to what the query asks for when it runs.
-    pub answers: Answers,
     pub problems: Vec<Problem>,
     /// The place the query reads, when it is not the one of the tab.
     pub elsewhere: Option<Spot>,
@@ -222,18 +220,12 @@ impl Reads<'_> {
         };
         let operand = match &form.compared {
             Compared::Value(draft) => Operand::Value(self.value(form, draft)?),
-            Compared::Asked { name, answer } => {
-                let left_empty =
-                    is_unfilled(answer) || matches!(answer, Draft::String(text) if text.is_empty());
-                if !left_empty && let Some(value) = self.value(form, answer) {
-                    let before = self.out.answers.values.insert(name.clone(), value.clone());
-                    if before.is_some_and(|before| before != value) {
-                        let message = tr!(
-                            "This value is asked for as the ID of a document and as the value of \
-                             a field. Use two values."
-                        );
-                        self.add(At::Value(form.id), Severity::Wrong, message);
-                    }
+            Compared::Asked { name } => {
+                if !is_parameter_name(name) {
+                    let message = tr!(
+                        "Name the value with letters, digits and _, not beginning with a digit."
+                    );
+                    self.add(At::Value(form.id), Severity::Wrong, message);
                 }
                 Operand::Parameter(name.clone())
             }
@@ -335,7 +327,7 @@ impl Reads<'_> {
 }
 
 /// Whether nothing was typed where a value cannot be without text.
-fn is_unfilled(draft: &Draft) -> bool {
+pub(in crate::app::front::firestore) fn is_unfilled(draft: &Draft) -> bool {
     match draft {
         Draft::Integer(text) | Draft::Double(text) | Draft::Timestamp(text) => {
             text.trim().is_empty()
@@ -496,7 +488,6 @@ pub fn check(
                 reads.violation(&violation);
             }
         }
-        ask(&mut reads, form, &query);
         reads.out.query = Some(query);
     }
     reads.out
@@ -523,30 +514,11 @@ pub(super) fn without_unused(mut query: Query) -> Query {
     query
 }
 
-/// The answers that are still missing.
-fn ask(reads: &mut Reads<'_>, form: &Form, query: &Query) {
-    for condition in form.conditions() {
-        if let Compared::Asked { name, .. } = &condition.compared
-            && condition.operator.takes_value()
-            && !reads.out.answers.values.contains_key(name)
-            && !form.may_be_left_empty(name)
-        {
-            let (at, kind) = (At::Value(condition.id), Severity::Missing);
-            reads.add(at, kind, tr!("The query asks for this value."));
-        }
-    }
-    let in_cursor = [&query.start_at, &query.end_at]
-        .into_iter()
-        .flatten()
-        .flat_map(|cursor| &cursor.values)
-        .any(|value| matches!(value, Operand::Parameter(_)));
-    if in_cursor || !query.target.wildcards().is_empty() {
-        let message = tr!(
-            "The query asks for a part of its path or of its start, which cannot be answered \
-             here yet."
-        );
-        reads.add(At::Whole, Severity::Wrong, message);
-    }
+/// Whether `query` reads one collection whose place is asked for when it runs. The parts of a
+/// tab stand for the tab's own collection, so such a query is written as JSON.
+#[must_use]
+pub fn asks_where(query: &Query) -> bool {
+    !query.target.all_descendants && !query.target.wildcards().is_empty()
 }
 
 /// The collection at `spot`, whose IDs are what they are and never a wildcard.

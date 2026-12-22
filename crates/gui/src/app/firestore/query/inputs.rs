@@ -24,6 +24,7 @@ use gpui::{Context, Entity, FocusHandle, Focusable as _, SharedString, Subscript
 
 use super::super::super::AppView;
 use super::super::panes::Pane;
+use super::asked::Asked;
 use crate::components::editor::{self, Allowed, ValueEditor};
 use crate::components::field::{self, TextField};
 use crate::components::select::{self, Chosen, Select};
@@ -56,6 +57,8 @@ pub(super) struct Condition {
     pub field: Entity<SuggestField>,
     pub operator: Entity<Select>,
     pub value: Option<Entity<ValueEditor>>,
+    /// In place of the value, how it is asked for when the query runs.
+    pub asked: Option<Asked>,
     events: Vec<Subscription>,
 }
 
@@ -326,13 +329,16 @@ impl AppView {
                     select.set(operators(), at, window, cx);
                 });
             }
-            if !condition.operator.takes_value() {
+            self.sync_asked(which, form, condition, controls, window, cx);
+            if !condition.operator.takes_value() || controls.asked.is_some() {
                 controls.value = None;
                 controls.events.truncate(2);
                 continue;
             }
+            let Some(draft) = condition.compared.draft() else {
+                continue;
+            };
             let allowed = allowed(condition, collection, edition);
-            let draft = condition.compared.draft();
             let value = if let Some(value) = &controls.value {
                 value.update(cx, |value, cx| value.set(draft, allowed, window, cx));
                 value.clone()
@@ -602,6 +608,7 @@ impl AppView {
             field,
             operator,
             value: None,
+            asked: None,
             events: vec![typed, chosen],
         }
     }

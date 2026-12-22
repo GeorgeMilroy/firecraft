@@ -371,6 +371,15 @@ impl Front {
         self.leave_empty_workspace();
         self.firestore
             .follow(&self.engine, &self.workspace, self.clock.now_utc());
+        let opened = self.firestore.follow_library(
+            &self.engine,
+            &mut self.workspace,
+            &self.connections,
+            (&state, &changes),
+        );
+        if opened {
+            self.follow_tab();
+        }
         self.palette.follow(&self.engine);
         self.begin();
     }
@@ -890,6 +899,9 @@ impl Front {
 
     fn read_firestore(&mut self, reading: Reading, class: LayoutClass) {
         let browses = matches!(reading, Reading::Browse(_));
+        if reading.opens_kept() && overlays(class) {
+            self.close_sides(class);
+        }
         let leads = self.firestore.perform(
             reading,
             &self.engine,
@@ -898,6 +910,7 @@ impl Front {
         );
         // Back and Forward leave what the tab showed.
         self.firestore.let_go(&self.workspace);
+        self.firestore.read_library(&self.engine, &self.state);
         if browses {
             self.sides.get_mut(class).navigator.open = true;
         }

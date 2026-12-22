@@ -2,6 +2,7 @@
 //! asked for, then the conditions, the order and what is returned, each part with what is wrong
 //! with it. Writing sends nothing; **Run** does.
 
+mod asked;
 mod filter;
 mod inputs;
 mod totals;
@@ -10,6 +11,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{Cursor, Direction, GroupOperator};
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, Naming};
 use firecraft_ui_core::app::front::firestore::query::check::{At, Checked, Problem, Severity};
 use firecraft_ui_core::app::front::firestore::query::form::{
     Compared, ConditionForm, Form, Group, Node, OrderForm, PartId,
@@ -114,6 +116,7 @@ impl AppView {
         tab: TabId,
         collection: &Collection,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !collection.builder.open {
@@ -121,6 +124,9 @@ impl AppView {
         }
         let edition = self.front.firestore.edition_in(tab);
         let pane = self.pane(tab)?;
+        if collection.looks.runs {
+            return Some(self.runs_panel(tab, collection, pane, theme, window, cx));
+        }
         let inputs = pane.query.as_ref()?;
         let checked = collection.builder.checked(edition);
         let drawn = Drawn {
@@ -156,6 +162,21 @@ impl AppView {
             parts.splice(3..3, cursors);
             parts
         };
+        // A narrow window has no room for it beside the actions.
+        let noted = [
+            self.origin_note(tab, collection, theme),
+            self.changed_note(tab, collection, theme),
+        ];
+        let noted: Vec<AnyElement> = noted.into_iter().flatten().collect();
+        let narrow = self.class == LayoutClass::Compact;
+        let noted = (narrow && !noted.is_empty()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space.s)
+                .children(noted)
+        });
         let notes = checked.notes(edition);
         let notes = notes
             .iter()
@@ -167,6 +188,7 @@ impl AppView {
             .gap(theme.space.s)
             .px(theme.space.m)
             .py(theme.space.s)
+            .children(noted)
             .children(parts)
             .children(drawn.said(At::Whole, |_| false))
             .children(notes);
@@ -276,7 +298,6 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let mode = collection.builder.mode();
         let compact = self.class == LayoutClass::Compact;
         let clear = Button::new("clear-query", tr!("Clear"))
             .kind(Kind::Quiet)
@@ -306,6 +327,100 @@ impl AppView {
                 None => run.on_click(self.on(read(Reading::Run(tab)), cx)),
             }
         };
+        strip("query-bar", theme)
+            .semantics(Role::Toolbar, tr!("Query actions"), States::default())
+            .border_b(theme.hairline)
+            .child(self.written_ways(tab, collection, cx))
+            .child(
+                // It gives way to the rest.
+                div().flex_1().min_w_0().children(
+                    (!compact)
+                        .then(|| self.origin_note(tab, collection, theme))
+                        .flatten(),
+                ),
+            )
+            .children(
+                (!compact)
+                    .then(|| self.changed_note(tab, collection, theme))
+                    .flatten(),
+            )
+            .child(self.menu_button(
+                "query-menu",
+                tr!("Actions for the query"),
+                move |this| this.query_offers(tab),
+                cx,
+            ))
+            // In a narrow window they are in the menu.
+            .children((!compact).then_some(clear))
+            .children((!compact).then(|| self.save_button(tab, collection, checked, cx)))
+            .children(there)
+            .child(run)
+    }
+
+    /// The saved query that the written one came from, and whether it differs.
+    fn origin_note(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+    ) -> Option<AnyElement> {
+        let origin = collection.origin()?;
+        let name = inert(&origin.name).0;
+        let unsaved = collection.is_unsaved(self.front.firestore.edition_in(tab));
+        let said = if unsaved {
+            tr!("{name} · unsaved changes", name = name)
+        } else {
+            name
+        };
+        let note = say(&said, Type::Caption, theme.colors.text_secondary, theme);
+        Some(note.truncate().into_any_element())
+    }
+
+    /// Why the written query cannot be saved now.
+    fn not_saved(checked: &Checked) -> Option<String> {
+        checked.refusal().map(|problem| problem.message.clone())
+    }
+
+    /// Saves the query under a name, or its changes under the name it has.
+    fn save_button(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        checked: &Checked,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let edition = self.front.firestore.edition_in(tab);
+        let has_name = collection.origin().is_some();
+        let button = Button::new("save-query", tr!("Save"))
+            .icon(Icon::Star)
+            .height(Height::Compact);
+        let button = if let Some(reason) = Self::not_saved(checked) {
+            button.disabled(reason)
+        } else if has_name && !collection.is_unsaved(edition) {
+            button.disabled(tr!("Nothing changed since it was saved."))
+        } else if has_name {
+            button
+                .tip(tr!("Saves the changes under the name it has"))
+                .on_click(self.on(read(Reading::Library(LibraryDeed::SaveChanges(tab))), cx))
+        } else {
+            button
+                .tip(tr!("Keeps the query under a name"))
+                .on_click(self.on(
+                    read(Reading::Library(LibraryDeed::Name(Naming::Written(tab)))),
+                    cx,
+                ))
+        };
+        button.into_any_element()
+    }
+
+    /// The query as its parts, as JSON, or what was run before.
+    pub(in crate::app::firestore) fn written_ways(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> Choice {
+        let mode = collection.builder.mode();
         let edition = self.front.firestore.edition_in(tab);
         let held = collection.builder.held_in(edition);
         let way = |of: Mode, id: &'static str, name: String| {
@@ -318,33 +433,25 @@ impl AppView {
         let ways = vec![
             way(Mode::Parts, "parts", tr!("Builder")),
             way(Mode::Json, "json", tr!("JSON")),
+            Item::new("runs", tr!("History")),
         ];
-        let chosen = usize::from(mode == Mode::Json);
-        let ways = Choice::segments("written-as", tr!("Write the query as"), ways, chosen)
+        let chosen = if collection.looks.runs {
+            2
+        } else {
+            usize::from(mode == Mode::Json)
+        };
+        Choice::segments("written-as", tr!("Show the query as"), ways, chosen)
             .compact()
             .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-                let mode = if at == 0 { Mode::Parts } else { Mode::Json };
-                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                let written = [Mode::Parts, Mode::Json].get(at).copied();
+                if let (Some(mode), Some(collection)) =
+                    (written, this.front.firestore.collection_mut(tab))
+                    && collection.builder.mode() != mode
+                {
                     collection.builder.set_mode(mode, edition);
                 }
-                this.settle(window, cx);
-            }));
-        strip("query-bar", theme)
-            .semantics(Role::Toolbar, tr!("Query actions"), States::default())
-            .border_b(theme.hairline)
-            .child(ways)
-            .child(div().flex_1())
-            .children(self.changed_note(tab, collection, theme))
-            .child(self.menu_button(
-                "query-menu",
-                tr!("Copy or paste the query"),
-                move |this| this.query_offers(tab),
-                cx,
-            ))
-            // In a narrow window it is in the menu.
-            .children((!compact).then_some(clear))
-            .children(there)
-            .child(run)
+                this.perform(read(Reading::ShowRuns(tab, written.is_none())), window, cx);
+            }))
     }
 
     /// What can be done with the query as a text.
@@ -367,8 +474,35 @@ impl AppView {
         })
         // A page reads the clipboard only when the user pastes with the keys.
         .unless(self.is_web().then(|| tr!("Choose JSON and paste it there with the keys.")));
-        let mut offers = vec![copy, paste.into()];
+        let mut offers = vec![copy, paste.into(), Offer::Line];
+        let checked = collection.map(|it| it.builder.checked(edition));
+        let reason = checked.and_then(|checked| Self::not_saved(&checked));
+        if let Some(origin) = collection.and_then(Collection::origin) {
+            let same = collection.is_some_and(|it| !it.is_unsaved(edition));
+            offers.push(
+                Deed::new(
+                    tr!("Save the changes to {name}", name = inert(&origin.name).0),
+                    Some(Icon::Star),
+                    vec![read(Reading::Library(LibraryDeed::SaveChanges(tab)))],
+                )
+                .unless(reason.clone())
+                .unless(same.then(|| tr!("Nothing changed since it was saved.")))
+                .into(),
+            );
+        }
+        offers.push(
+            Deed::new(
+                tr!("Save as a new query"),
+                Some(Icon::Plus),
+                vec![read(Reading::Library(LibraryDeed::Name(Naming::Written(
+                    tab,
+                ))))],
+            )
+            .unless(reason)
+            .into(),
+        );
         if self.class == LayoutClass::Compact {
+            offers.push(Offer::Line);
             let clear = Deed::does(tr!("Clear the query"), None, move |this, window, cx| {
                 this.clear_query(tab, window, cx);
             });
@@ -672,6 +806,7 @@ impl AppView {
         if group {
             offers.push(deed(tr!("Dissolve the group"), None, true, Form::unwrap_group).into());
         }
+        offers.extend(self.asking_offers(which, id));
         offers
     }
 
@@ -692,6 +827,7 @@ impl AppView {
             .saturating_add(1);
         let controls = drawn.inputs.conditions.get(&id);
         let list = condition.operator.takes_list();
+        let asks = matches!(condition.compared, Compared::Asked { .. });
         let inner = controls.map(|controls| {
             div()
                 .flex_1()
@@ -714,6 +850,13 @@ impl AppView {
                         .w(px(sizes.operator))
                         .child(controls.operator.clone()),
                 )
+                .children(controls.asked.as_ref().map(|asked| {
+                    div()
+                        .flex_grow_1()
+                        .flex_basis(px(sizes.path[1]))
+                        .min_w_0()
+                        .child(self.asked_controls(drawn, id, condition, asked, cx))
+                }))
                 .children(controls.value.clone().map(|value| {
                     div()
                         .flex_grow_1()
@@ -728,21 +871,15 @@ impl AppView {
         let edition = self.front.firestore.edition_in(drawn.tab);
         // The editor says at its place why a value cannot be read.
         let said_there = !condition.is_on_id()
-            && builder.is_some_and(|it| own.value(it.this(), edition).is_err());
+            && own
+                .zip(builder)
+                .is_some_and(|(own, it)| own.value(it.this(), edition).is_err());
         let said = drawn.said(At::Field(id), |_| false).into_iter().chain(
             drawn.said(At::Value(id), |problem| {
                 said_there && problem.severity == Severity::Wrong
             }),
         );
-        let asked = match &condition.compared {
-            Compared::Asked { name, .. } => {
-                let name = inert(name).0;
-                let text = tr!("The query asks for this value as {name}.", name = name);
-                Some(say(&text, Type::Caption, theme.colors.text_muted, theme).into_any_element())
-            }
-            Compared::Value(_) => None,
-        };
-        let said: Vec<AnyElement> = asked.into_iter().chain(said).collect();
+        let said: Vec<AnyElement> = said.collect();
         div()
             .id(("condition", id))
             .semantics(
@@ -757,7 +894,7 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .when(!list, |el| {
+                    .when(!list && !asks, |el| {
                         // The buttons stay beside the value.
                         el.max_w(px(sizes.path[1] + sizes.operator + sizes.value))
                     })

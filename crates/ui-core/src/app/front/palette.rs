@@ -5,15 +5,17 @@
 use std::collections::{BTreeSet, HashSet};
 
 use firecraft_engine::commands::known_names::{List, ListOutput, ListParams};
+use firecraft_engine::commands::query_history;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 
-use crate::app::following::all_ended;
+use crate::app::following::{all_ended, ended};
+use crate::app::front::firestore::library::Run;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::palette::in_order;
 use crate::icons::Icon;
-use crate::tokens::palette::RECENT;
+use crate::tokens::palette::{RECENT, RUNS};
 
 /// The groups of entries, in the order they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +23,20 @@ pub enum Group {
     Recent,
     Commands,
     GoTo,
+    Saved,
+    Runs,
     Utilities,
 }
 
 impl Group {
-    pub const ALL: [Self; 4] = [Self::Recent, Self::Commands, Self::GoTo, Self::Utilities];
+    pub const ALL: [Self; 6] = [
+        Self::Recent,
+        Self::Commands,
+        Self::GoTo,
+        Self::Saved,
+        Self::Runs,
+        Self::Utilities,
+    ];
 
     #[must_use]
     pub fn title(self) -> String {
@@ -33,6 +44,8 @@ impl Group {
             Self::Recent => tr!("Recent"),
             Self::Commands => tr!("Commands"),
             Self::GoTo => tr!("Go to"),
+            Self::Saved => tr!("Saved queries"),
+            Self::Runs => tr!("Query history"),
             Self::Utilities => tr!("Utilities"),
         }
     }
@@ -44,6 +57,8 @@ impl Group {
             Self::Recent => '#',
             Self::Commands => '>',
             Self::GoTo => '@',
+            Self::Saved => '*',
+            Self::Runs => '~',
             Self::Utilities => '!',
         }
     }
@@ -84,6 +99,9 @@ pub struct Palette {
     /// The answers that held only the first of the names there are.
     cut: HashSet<Asked>,
     failed: bool,
+    /// The last runs of every connection, the newest first.
+    runs: Vec<Run>,
+    reading_runs: Option<Invocation<query_history::ListOutput>>,
 }
 
 impl Palette {
@@ -135,6 +153,12 @@ impl Palette {
         })
     }
 
+    /// The last runs, the newest first.
+    #[must_use]
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
     /// What there is to say of the names shown.
     #[must_use]
     pub fn note(&self) -> Option<String> {
@@ -160,6 +184,13 @@ impl Palette {
         self.asked.clear();
         self.cut.clear();
         self.failed = false;
+        self.runs.clear();
+        self.reading_runs = Some(
+            engine.call::<query_history::List>(query_history::ListParams {
+                limit: Some(RUNS),
+                ..Default::default()
+            }),
+        );
         for view in connections {
             self.ask(engine, &view.id, None, "");
             self.ask(engine, &view.id, Some(&view.default_database), "");
@@ -200,6 +231,13 @@ impl Palette {
     }
 
     pub(super) fn follow(&mut self, engine: &Invoker) {
+        if let Some(result) = self.reading_runs.as_mut().and_then(ended) {
+            self.reading_runs = None;
+            // Without them the palette is whole for everything else.
+            if let Ok(page) = result {
+                self.runs = page.entries.into_iter().map(Run::of).collect();
+            }
+        }
         for (asked, result) in all_ended(&mut self.reading) {
             let Ok(answer) = result else {
                 self.failed = true;

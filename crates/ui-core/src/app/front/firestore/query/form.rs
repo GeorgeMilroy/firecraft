@@ -7,7 +7,7 @@
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
     AggregationFunction, Condition, Cursor, Direction, FieldOperator, Filter, GroupOperator,
-    Operand, Order, Parameter, ParentSegment, Query, UnaryOperator, WhenEmpty, is_document_name,
+    Operand, Order, Parameter, ParentSegment, Query, UnaryOperator, is_document_name,
 };
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
@@ -71,18 +71,18 @@ impl Operator {
 #[derive(Clone, PartialEq)]
 pub enum Compared {
     Value(Draft),
-    /// A value that is asked for when the query runs (FS-057), and what was answered.
+    /// A value that is asked for when the query runs, under this name (FS-057).
     Asked {
         name: String,
-        answer: Draft,
     },
 }
 
 impl Compared {
     #[must_use]
-    pub const fn draft(&self) -> &Draft {
+    pub const fn draft(&self) -> Option<&Draft> {
         match self {
-            Self::Value(draft) | Self::Asked { answer: draft, .. } => draft,
+            Self::Value(draft) => Some(draft),
+            Self::Asked { .. } => None,
         }
     }
 }
@@ -239,25 +239,6 @@ fn condition_mut(group: &mut Group, id: PartId) -> Option<&mut ConditionForm> {
     })
 }
 
-/// Answers the value that is asked for as `name` with `given`, in every condition.
-fn answer(group: &mut Group, name: &str, given: &Draft) {
-    for node in &mut group.nodes {
-        match node {
-            Node::Group(inner) => answer(inner, name, given),
-            Node::Condition(condition) => {
-                if let Compared::Asked {
-                    name: asked,
-                    answer,
-                } = &mut condition.compared
-                    && asked == name
-                {
-                    given.clone_into(answer);
-                }
-            }
-        }
-    }
-}
-
 fn collect<'a>(group: &'a Group, out: &mut Vec<&'a ConditionForm>) {
     for node in &group.nodes {
         match node {
@@ -389,15 +370,7 @@ impl Form {
                             Operator::Compares(*op),
                             match operand {
                                 Operand::Value(value) => Compared::Value(reads.draft(value, on_id)),
-                                Operand::Parameter(name) => Compared::Asked {
-                                    name: name.clone(),
-                                    answer: self
-                                        .parameters
-                                        .iter()
-                                        .find(|parameter| parameter.name == *name)
-                                        .and_then(|it| blank(it.kind, reads.this))
-                                        .unwrap_or_else(text_draft),
-                                },
+                                Operand::Parameter(name) => Compared::Asked { name: name.clone() },
                             },
                         ),
                     };
@@ -465,15 +438,11 @@ impl Form {
         self.cursors_cut
     }
 
-    /// Whether an empty answer to the parameter `name` leaves its condition out (FS-208).
-    #[must_use]
-    pub fn may_be_left_empty(&self, name: &str) -> bool {
-        self.parameters
-            .iter()
-            .any(|it| it.name == name && it.when_empty == WhenEmpty::DropCondition)
-    }
-
     // ----- writing ------------------------------------------------------------------------------
+
+    pub(super) fn condition_mut(&mut self, id: PartId) -> Option<&mut ConditionForm> {
+        condition_mut(&mut self.root, id)
+    }
 
     /// Adds an empty condition at the end of the group `to`, and gives its number.
     pub fn add_condition(&mut self, to: PartId) -> Option<PartId> {
@@ -631,6 +600,7 @@ impl Form {
                 }
             }
         }
+        self.suit_asked(id);
     }
 
     /// Sets the operator of the condition `id`. A list keeps its first value for an operator
@@ -642,6 +612,7 @@ impl Form {
         let (had, has) = (condition.operator.takes_list(), operator.takes_list());
         condition.operator = operator;
         let Compared::Value(draft) = &mut condition.compared else {
+            self.suit_asked(id);
             return;
         };
         if has && !had {
@@ -657,39 +628,12 @@ impl Form {
         }
     }
 
-    /// Sets the value of the condition `id`. One that is asked for is one value, wherever it is
-    /// used.
+    /// Sets the value of the condition `id`, unless it is asked for when the query runs.
     pub fn set_draft(&mut self, id: PartId, given: Draft) {
-        let Some(condition) = condition_mut(&mut self.root, id) else {
-            return;
-        };
-        match &mut condition.compared {
-            Compared::Value(draft) => *draft = given,
-            Compared::Asked { name, .. } => {
-                let name = name.clone();
-                answer(&mut self.root, &name, &given);
-            }
-        }
-    }
-
-    /// Takes over what was answered in `before` to the values that are asked for here too.
-    pub(super) fn answer_as(&mut self, before: &Self) {
-        for condition in before.conditions() {
-            if let Compared::Asked {
-                name,
-                answer: given,
-            } = &condition.compared
-            {
-                let declared = |form: &Self| {
-                    form.parameters
-                        .iter()
-                        .find(|it| it.name == *name)
-                        .map(|it| it.kind)
-                };
-                if declared(self) == declared(before) {
-                    answer(&mut self.root, name, given);
-                }
-            }
+        if let Some(condition) = condition_mut(&mut self.root, id)
+            && let Compared::Value(draft) = &mut condition.compared
+        {
+            *draft = given;
         }
     }
 

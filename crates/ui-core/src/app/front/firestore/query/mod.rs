@@ -2,6 +2,7 @@
 //! the one whose results are shown, checked as it is written, and sent by **Run** alone. It is
 //! written in parts or as JSON, and each shows what was changed in the other (FS-050).
 
+pub mod asked;
 pub mod check;
 pub mod fields;
 pub mod form;
@@ -9,6 +10,7 @@ pub mod index;
 pub mod local;
 pub mod text;
 pub mod totals;
+pub mod words;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,7 +24,9 @@ use firecraft_model::firestore::query::{
 use firecraft_model::firestore::{DatabaseName, Edition, rest};
 use firecraft_model::json::{self, Style};
 
-use self::check::{At, Checked, Problem, Severity, check, elsewhere, rule_words, without_unused};
+use self::check::{
+    At, Checked, Problem, Severity, asks_where, check, elsewhere, rule_words, without_unused,
+};
 use self::form::Form;
 use self::text::{Unread, read_text};
 use crate::app::front::firestore::spot::Spot;
@@ -159,6 +163,15 @@ impl Builder {
         }
     }
 
+    /// Whether nothing is written.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        match self.mode {
+            Mode::Parts => self.form.is_plain(),
+            Mode::Json => false,
+        }
+    }
+
     /// Asks for the whole collection again.
     pub fn clear(&mut self) {
         self.form = Form::after(self.form.last());
@@ -169,24 +182,16 @@ impl Builder {
     }
 
     /// Puts `query` here in place of what is written: as JSON when it reads another place than
-    /// the parts can name. What was answered to the one before is no answer to it.
+    /// the parts can name.
     pub fn put(&mut self, query: &Query) {
-        self.form = Form::after(self.form.last());
-        self.rewrite(query);
-    }
-
-    /// Writes the query that is here as `query`, with what was answered to it.
-    pub(super) fn rewrite(&mut self, query: &Query) {
-        if elsewhere(query, &self.spot).is_some() || asks_for_its_path(query) {
+        if elsewhere(query, &self.spot).is_some() || asks_where(query) {
             self.mode = Mode::Json;
             self.text = inert_json(&write_query(query, Style::Indented));
         } else {
             if self.mode == Mode::Json {
                 self.text = inert_json(&write_query(query, Style::Indented));
             }
-            let mut form = Form::of(query, &self.this, self.form.last());
-            form.answer_as(&self.form);
-            self.form = form;
+            self.form = Form::of(query, &self.this, self.form.last());
         }
         self.replaced = self.replaced.wrapping_add(1);
         self.changed();
@@ -211,7 +216,7 @@ impl Builder {
             return;
         };
         self.mode = mode;
-        self.rewrite(&query);
+        self.put(&query);
     }
 
     /// Why the query cannot be shown in the other mode now.
@@ -224,8 +229,10 @@ impl Builder {
                 Mode::Json => tr!("Mend the JSON first."),
             });
         }
-        if self.mode == Mode::Json && checked.query.as_ref().is_some_and(asks_for_its_path) {
-            return Some(path_asked());
+        if self.mode == Mode::Json && checked.query.as_ref().is_some_and(asks_where) {
+            return Some(tr!(
+                "The query asks for a document of its path when it runs. Only JSON writes that."
+            ));
         }
         (self.mode == Mode::Json && checked.elsewhere.is_some())
             .then(|| tr!("The query reads another place than this tab. Open it there first."))
@@ -234,8 +241,7 @@ impl Builder {
     /// Why `query` cannot be sent to a database of `edition` from here.
     pub(super) fn refuses(&self, query: &Query, edition: Edition) -> Option<String> {
         let mut other = Self::new(self.spot.clone(), self.this.clone());
-        other.form = self.form.clone();
-        other.rewrite(query);
+        other.put(query);
         let checked = other.checked(edition);
         checked.refusal().map(|problem| problem.message.clone())
     }
@@ -307,17 +313,11 @@ impl Builder {
             );
             add(Severity::Wrong, message);
         }
-        if asks_for_its_path(&query) {
-            add(Severity::Wrong, path_asked());
-        } else if query.needs_answers() {
-            let message = tr!("The query asks for values. Give them in the builder.");
-            add(Severity::Missing, message);
-        }
+
         Checked {
             query: Some(query),
             problems,
             elsewhere,
-            ..Checked::default()
         }
     }
 
@@ -328,16 +328,6 @@ impl Builder {
         let query = checked.query.as_ref()?;
         Some(inert_json(&write_query(query, Style::Indented)))
     }
-}
-
-/// Whether `query` reads one collection whose path has a part that is asked for when it runs. The
-/// parts of the builder name the tab's own collection, so they cannot stand for it.
-fn asks_for_its_path(query: &Query) -> bool {
-    !query.target.all_descendants && !query.target.wildcards().is_empty()
-}
-
-fn path_asked() -> String {
-    tr!("The query asks for a part of its path, which cannot be answered here yet.")
 }
 
 /// `answers` as the engine takes them.

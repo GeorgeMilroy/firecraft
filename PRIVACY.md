@@ -88,8 +88,8 @@ Settings lists each kind with how long it is kept, and clears it:
   whom, what you set for it, and when it was added and last used.
 - **Open tabs and panes**: the connection, database and path that each one shows, and how.
 - **Saved queries**: the queries you save, with their names.
-- **Query history**: the queries you ran, on which database and when, and never what they
-  returned.
+- **Query history**: the queries you ran, with the values you gave them, on which database and
+  when, and never what they returned.
 - **Known names**: the databases and the paths of collections that FireCraft has seen, and when
   it last saw them.
 - **Usage history**: for each day, connection, database and path, how many documents were read,

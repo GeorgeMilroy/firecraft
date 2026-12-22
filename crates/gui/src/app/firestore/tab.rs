@@ -82,7 +82,7 @@ impl AppView {
         let body = if loaded {
             match spot.kind() {
                 SpotKind::Database => self.database_body(tab, spot, theme, window, cx),
-                SpotKind::Collection => self.collection_body(tab, theme, cx),
+                SpotKind::Collection => self.collection_body(tab, theme, window, cx),
                 SpotKind::Document => self.document_body(tab, spot, theme, cx),
             }
         } else {
@@ -124,10 +124,16 @@ impl AppView {
     ) -> AnyElement {
         let what = match spot.kind() {
             SpotKind::Database => tr!("Loading it lists the root collections of the database."),
-            SpotKind::Collection => tr!(
-                "Loading it reads the first page of the collection. Each document counts as one \
-                 read."
-            ),
+            SpotKind::Collection => match self.front.firestore.runs_again(tab, spot) {
+                Some(query) => tr!(
+                    "Loading it runs its query again: {query}. Each document counts as one read.",
+                    query = query
+                ),
+                None => tr!(
+                    "Loading it reads the first page of the collection. Each document counts as \
+                     one read."
+                ),
+            },
             SpotKind::Document => tr!("Loading it reads the document: one read."),
         };
         let load = Button::new("load", tr!("Load"))

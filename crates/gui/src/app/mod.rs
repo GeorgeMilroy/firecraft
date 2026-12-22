@@ -76,6 +76,8 @@ pub struct AppView {
     side: side::Side,
     /// The tables and trees of the Firestore tabs.
     panes: HashMap<TabId, firestore::panes::Pane>,
+    /// What the view keeps for the runs and the saved queries.
+    held: firestore::library::Held,
     search: Entity<TextField>,
     /// The sidebar's filter.
     filter: Entity<TextField>,
@@ -186,6 +188,7 @@ impl AppView {
             picker: None,
             side: side::Side::default(),
             panes: HashMap::new(),
+            held: firestore::library::Held::new(cx),
             search,
             filter,
             rows: Rows::default(),
@@ -269,6 +272,7 @@ impl AppView {
         self.sync_lock(window, cx);
         self.sync_palette(cx);
         self.sync_dialog(window, cx);
+        self.sync_library(window, cx);
         cx.notify();
     }
 
@@ -466,6 +470,7 @@ impl Render for AppView {
         let theme = Theme::of(cx);
         self.class = theme.layout(window.viewport_size().width);
         self.rows.clear();
+        self.held.clear_rows();
         keys::root(
             self.shell(&theme, window, cx)
                 .capture_key_down(cx.listener(Self::keys)),

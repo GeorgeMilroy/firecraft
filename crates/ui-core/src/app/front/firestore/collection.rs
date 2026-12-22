@@ -18,12 +18,13 @@ use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Map, Va
 use firecraft_model::json::{Style, write};
 
 use super::halted::{Halted, Why};
+use super::library::Origin;
 use super::query::check::collection_at;
 use super::query::fields::{Known, known};
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
 use super::query::local::LocalFilter;
 use super::query::totals::Totals;
-use super::query::{Builder, given};
+use super::query::{Builder, given, in_short};
 use super::rows;
 use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
@@ -72,6 +73,12 @@ pub struct Looks {
     pub as_table: bool,
     /// The details panel is open.
     pub details: bool,
+    /// The runs of the database are shown in place of the written query.
+    pub runs: bool,
+    /// The runs of the whole database, not only those that read this collection.
+    pub all_runs: bool,
+    /// How many times the user asked for more of the runs than are listed at first.
+    pub more_runs: usize,
     /// The columns' widths that the user set, by the column's name in [`Column::name`].
     pub widths: HashMap<String, f32>,
     /// The open nodes of the tree.
@@ -86,6 +93,7 @@ impl std::fmt::Debug for Looks {
             .field(wire!("view"), &self.view)
             .field(wire!("as_table"), &self.as_table)
             .field(wire!("details"), &self.details)
+            .field(wire!("runs"), &self.runs)
             .field(wire!("widths"), &self.widths.len())
             .field(wire!("open"), &self.open.len())
             .field(wire!("json"), &self.json)
@@ -216,6 +224,28 @@ impl Loaded {
     }
 }
 
+/// What a tab keeps of a collection that it went away from: the query as it was written, the one
+/// that was run, and the view; never a document (UX-023, FS-012).
+pub(super) struct Kept {
+    builder: Builder,
+    opened: Opened,
+    by: Source,
+    view: DataView,
+    as_table: bool,
+}
+
+/// How the query that is written came here, and what was answered to it.
+#[derive(Default)]
+struct Opened {
+    /// The saved query it was opened from or saved as.
+    origin: Option<Origin>,
+    /// What was answered last, to begin the next question with. In memory only.
+    answers: Answers,
+    /// The revision of the builder when a query was opened in it: until it changes, another one
+    /// may take its place.
+    revision: Option<u64>,
+}
+
 /// See the module documentation.
 pub struct Collection {
     spot: Spot,
@@ -223,6 +253,7 @@ pub struct Collection {
     pub looks: Looks,
     /// The query being written.
     pub builder: Builder,
+    opened: Opened,
     /// Its counts, sums and averages.
     totals: Totals,
     /// What of the loaded rows is shown.
@@ -260,6 +291,16 @@ pub struct Collection {
     known: RefCell<Option<(u64, Rc<Vec<Known>>)>>,
 }
 
+impl Kept {
+    /// What the query that was run asks, in a few words; none for the whole collection.
+    pub(super) fn in_short(&self) -> Option<String> {
+        match &self.by {
+            Source::Listing => None,
+            Source::Query(asked) => in_short(&asked.query),
+        }
+    }
+}
+
 /// Counts only (SEC-091).
 impl std::fmt::Debug for Collection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -281,6 +322,49 @@ impl Collection {
         collection
     }
 
+    /// The collection that the tab went back to, as it `kept` it. With `again`, the query that
+    /// was run there runs once more, which is a run of its own (FS-055); otherwise the whole
+    /// collection is read, and the query stays written.
+    pub(super) fn open_again(
+        engine: &Reader,
+        spot: Spot,
+        this: DatabaseName,
+        kept: Kept,
+        again: bool,
+    ) -> Self {
+        let mut collection = Self::new(spot, this);
+        collection.builder = kept.builder;
+        collection.opened = kept.opened;
+        collection.looks.view = kept.view;
+        collection.looks.as_table = kept.as_table;
+        let plain = collection.plain();
+        let by = if again { kept.by } else { plain.clone() };
+        let run = by != plain && matches!(by, Source::Query(_));
+        collection.read_anew(engine, by, 1, run);
+        collection
+    }
+
+    /// What there is to keep of it when the tab goes elsewhere; none when nothing was written
+    /// or chosen here.
+    pub(super) fn leave(self) -> Option<Kept> {
+        let plain = self.plain();
+        let by = match self.aim {
+            // It was asked for, and has not answered yet.
+            Aim::Anew { by, run: true, .. } => by,
+            _ if self.read => self.shown.by,
+            _ => plain.clone(),
+        };
+        let looks = (self.looks.view, self.looks.as_table);
+        let anything = by != plain || !self.builder.is_blank() || looks != Default::default();
+        anything.then_some(Kept {
+            builder: self.builder,
+            opened: self.opened,
+            by,
+            view: looks.0,
+            as_table: looks.1,
+        })
+    }
+
     /// The tab for the collection at `spot` that shows `query` in place of it, run.
     pub(super) fn open_with(
         engine: &Reader,
@@ -292,13 +376,62 @@ impl Collection {
         let mut collection = Self::new(spot, this);
         collection.builder.put(query);
         collection.builder.open = true;
-        collection.run(engine, edition);
+        collection.run(engine, edition, Answers::default());
         collection
     }
 
-    fn new(spot: Spot, this: DatabaseName) -> Self {
+    /// Writes `query` in the builder in place of what is there, and sends nothing. `answers`
+    /// are what it was given before.
+    pub(super) fn put(&mut self, query: &Query, answers: Answers, origin: Option<Origin>) {
+        self.builder.put(query);
+        self.builder.open = true;
+        self.opened = Opened {
+            origin,
+            answers,
+            revision: Some(self.builder.revision()),
+        };
+    }
+
+    /// Whether another query may take the place of what is written: nothing of the user's would
+    /// be lost.
+    pub(super) fn gives_way(&self, edition: Edition) -> bool {
+        self.opened.revision == Some(self.builder.revision())
+            || self.builder.is_blank()
+            || (self.origin().is_some() && !self.is_unsaved(edition))
+            || (self.read && !self.is_changed(edition))
+    }
+
+    /// The saved query that the written one was opened from or saved as.
+    #[must_use]
+    pub const fn origin(&self) -> Option<&Origin> {
+        self.opened.origin.as_ref()
+    }
+
+    pub(super) fn set_origin(&mut self, origin: Option<Origin>) {
+        self.opened.origin = origin;
+    }
+
+    /// Whether the written query differs from the saved one that it came from.
+    #[must_use]
+    pub fn is_unsaved(&self, edition: Edition) -> bool {
+        let checked = self.builder.checked(edition);
+        self.origin().is_some_and(|origin| {
+            checked.query.as_ref().is_none_or(|written| {
+                let mut written = written.clone();
+                written.database.clone_from(&origin.query.database);
+                written != origin.query
+            })
+        })
+    }
+
+    pub(super) const fn answered(&self) -> &Answers {
+        &self.opened.answers
+    }
+
+    pub(super) fn new(spot: Spot, this: DatabaseName) -> Self {
         Self {
             builder: Builder::new(spot.clone(), this.clone()),
+            opened: Opened::default(),
             totals: Totals::default(),
             filter: LocalFilter::new(spot.clone(), this.clone()),
             spot,
@@ -342,19 +475,25 @@ impl Collection {
 
     /// Reads as many pages again as are there, from a new first one (FS-012). What is shown
     /// stays until they have come.
-    pub(super) fn refresh(&mut self, engine: &Reader, edition: Edition) {
+    pub(super) fn refresh(&mut self, engine: &Reader) {
         let by = match &self.aim {
             _ if self.read => self.shown.by.clone(),
             // Nothing was read yet: what the tab was opened for is still what is wanted.
             Aim::Anew { by, .. } => by.clone(),
-            // Nothing was asked for either: the query is written and could not be sent yet.
-            Aim::More => return self.run(engine, edition),
+            Aim::More => self.plain(),
         };
         self.read_anew(engine, by, self.shown.pages.max(1), false);
     }
 
-    /// Runs the query as it is written (FS-052), when nothing in it is missing or refused.
-    pub(super) fn run(&mut self, engine: &Reader, edition: Edition) {
+    /// Whether nothing was asked for yet: the tab was opened with a query that is written, and
+    /// waits for the user.
+    pub(super) const fn waits(&self) -> bool {
+        !self.read && matches!(self.aim, Aim::More)
+    }
+
+    /// Runs the query as it is written (FS-052), when nothing in it is missing or refused, with
+    /// the `answers` to what it asks for.
+    pub(super) fn run(&mut self, engine: &Reader, edition: Edition, answers: Answers) {
         let checked = self.builder.checked(edition);
         let Some(query) = checked.runnable() else {
             return;
@@ -364,18 +503,16 @@ impl Collection {
             aggregations: Vec::new(),
             ..query.clone()
         };
-        let by = Source::Query(Arc::new(Asked {
-            query,
-            answers: checked.answers.clone(),
-        }));
+        self.opened.answers.clone_from(&answers);
+        let by = Source::Query(Arc::new(Asked { query, answers }));
         self.read_anew(engine, by, 1, true);
     }
 
     /// Has the counts, sums and averages of the query calculated, as it is written (FS-047).
-    pub(super) fn calculate(&mut self, engine: &Reader, edition: Edition) {
+    pub(super) fn calculate(&mut self, engine: &Reader, edition: Edition, answers: Answers) {
         let checked = self.builder.checked(edition);
         if let Some(query) = checked.runnable().filter(|it| !it.aggregations.is_empty()) {
-            let answers = checked.answers.clone();
+            self.opened.answers.clone_from(&answers);
             self.totals.ask(engine, &self.spot, query.clone(), answers);
         }
     }
@@ -988,15 +1125,15 @@ impl Collection {
     }
 
     /// Has the server answer what the local filter shows: its conditions go to the query, which
-    /// is run (FS-053).
-    pub(super) fn run_filter(&mut self, engine: &Reader, edition: Edition) {
+    /// is then run (FS-053). Whether they could.
+    pub(super) fn take_filter(&mut self, edition: Edition) -> bool {
         let Ok(query) = self.with_filter(edition) else {
-            return;
+            return false;
         };
         self.filter.clear();
         self.reorder();
-        self.builder.rewrite(&query);
-        self.run(engine, edition);
+        self.builder.put(&query);
+        true
     }
 
     /// Selects the rows at `places` of the order shown; `current` is the one the details show.
@@ -1143,9 +1280,8 @@ impl Collection {
             Source::Listing => None,
         };
         match (written, shown) {
-            (Some(written), Some(shown)) => {
-                written != shown.query || checked.answers != shown.answers
-            }
+            // What was answered belongs to the run, and is asked for anew by the next.
+            (Some(written), Some(shown)) => written != shown.query,
             // A listing shows the whole collection too.
             (Some(written), None) => {
                 collection_at(&self.spot).is_none_or(|target| written != Query::new(target))
@@ -1223,7 +1359,9 @@ impl Collection {
         self.shown.is_listing()
     }
 
-    pub(super) const fn asks(&self) -> Option<LargeRead> {
+    /// The large read that waits for an answer.
+    #[must_use]
+    pub const fn asks(&self) -> Option<LargeRead> {
         self.asks
     }
 

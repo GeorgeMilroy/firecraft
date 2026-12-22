@@ -12,7 +12,7 @@ use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
 use firecraft_ui_core::data_views::rows::More;
 use firecraft_ui_core::dates;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, div, px};
+use gpui::{AnyElement, Context, Window, div, px};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
@@ -50,6 +50,7 @@ impl AppView {
         &self,
         tab: TabId,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(collection) = self.front.firestore.collection(tab) else {
@@ -57,7 +58,7 @@ impl AppView {
         };
         let controls = self.collection_controls(tab, collection, cx);
         let mut parts = vec![self.tab_bar(tab, collection.spot(), controls, theme, cx)];
-        parts.extend(self.query_panel(tab, collection, theme, cx));
+        parts.extend(self.query_panel(tab, collection, theme, window, cx));
         parts.extend(self.totals(tab, collection, theme, cx));
         if !collection.is_read() {
             let again = Reading::Again(tab);
@@ -73,6 +74,15 @@ impl AppView {
                         tr!("Reading the documents")
                     };
                     self.reading(tab, &text, theme, cx)
+                }
+                // A query was opened, which sends nothing.
+                None if collection.asks().is_none() => {
+                    let text = tr!("Nothing was read. Run the query to see its documents.");
+                    middle(
+                        "not-run",
+                        empty(Icon::Search, &tr!("Not run yet"), &text, None, theme),
+                        theme,
+                    )
                 }
                 // The question before a large read is open.
                 None => middle(

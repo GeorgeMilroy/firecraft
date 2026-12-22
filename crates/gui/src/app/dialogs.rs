@@ -28,6 +28,7 @@ use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, 
 
 use super::AppView;
 use super::adding::{Inputs, replace_body};
+use super::firestore::library;
 use super::home::guarded;
 use super::parts::{
     banner, environment_tag, facts, failure, id_of, labelled, loading, rows_of, say, titled,
@@ -95,6 +96,8 @@ pub(super) enum Kind {
     Erase,
     Import,
     Passphrase(Deed),
+    /// Naming, deleting or answering for a query that is kept.
+    Library(library::Kind),
 }
 
 /// What is typed and chosen in the open dialog.
@@ -116,6 +119,7 @@ pub(super) enum Fields {
     /// The word that confirms erasing everything.
     Word(Entity<TextField>),
     Passphrase(Passphrase),
+    Library(library::Fields),
 }
 
 pub(super) struct Settings {
@@ -135,6 +139,15 @@ pub(super) struct Shown {
     pub(super) cancel: FocusHandle,
     pub(super) fields: Fields,
     _events: Vec<Subscription>,
+}
+
+impl Shown {
+    pub(super) const fn of_library(&self) -> Option<&library::Fields> {
+        match &self.fields {
+            Fields::Library(fields) => Some(fields),
+            _ => None,
+        }
+    }
 }
 
 impl AppView {
@@ -182,10 +195,12 @@ impl AppView {
         }
         // The question before a large read comes when a page has arrived, whatever is open. It
         // waits for what the user has begun, whose fields would otherwise be lost.
-        self.wanted_of_settings().or_else(|| {
-            self.large_read()
-                .map(|question| Kind::LargeRead(question.asker))
-        })
+        self.wanted_of_settings()
+            .or_else(|| self.wanted_of_library().map(Kind::Library))
+            .or_else(|| {
+                self.large_read()
+                    .map(|question| Kind::LargeRead(question.asker))
+            })
     }
 
     fn wanted_of_settings(&self) -> Option<Kind> {
@@ -231,6 +246,9 @@ impl AppView {
         self.sync_settings(cx);
         self.sync_passphrase(cx);
         self.sync_adding(window, cx);
+        if let Some(fields) = self.dialog.as_ref().and_then(Shown::of_library) {
+            self.sync_library_fields(fields, cx);
+        }
     }
 
     fn open_dialog(
@@ -304,6 +322,12 @@ impl AppView {
                     .next()
                     .map(|field| gpui::Focusable::focus_handle(field.read(cx), cx));
                 Fields::Passphrase(fields)
+            }
+            (Kind::Library(kind), _) => {
+                let (fields, focus, more) = self.library_fields(window, cx, *kind);
+                first = focus.or(first);
+                events.extend(more);
+                Fields::Library(fields)
             }
             _ => Fields::None,
         };
@@ -499,6 +523,7 @@ impl AppView {
                     .unwrap_or_default(),
             ),
             Kind::Passphrase(deed) => Self::passphrase_words(*deed),
+            Kind::Library(kind) => self.library_words(*kind),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -523,8 +548,14 @@ impl AppView {
         let Some(shown) = &self.dialog else {
             return;
         };
+        if let Kind::Library(kind) = shown.kind {
+            self.cancel_library(kind, window, cx);
+            return;
+        }
         let front = &mut self.front;
         match &shown.kind {
+            // Done above.
+            Kind::Library(_) => {}
             Kind::Add => front.cancel_adding(),
             Kind::Replace(_) => front.with_adding(|adding, _| adding.keep_credential()),
             Kind::Remove(_) => front.home.cancel_remove(),
@@ -553,6 +584,10 @@ impl AppView {
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.dialog, Some(shown) if shown.kind == Kind::Add) {
             self.confirm_adding(window, cx);
+            return;
+        }
+        if matches!(&self.dialog, Some(shown) if matches!(shown.kind, Kind::Library(_))) {
+            self.confirm_library(window, cx);
             return;
         }
         let Some(shown) = &mut self.dialog else {
@@ -673,7 +708,10 @@ impl AppView {
         let layer = dialog::layer(&shown.dialog, Some(content.into_any_element()), actions);
         let form = matches!(
             shown.kind,
-            Kind::Settings(_) | Kind::AddFrom(..) | Kind::Import
+            Kind::Settings(_)
+                | Kind::AddFrom(..)
+                | Kind::Import
+                | Kind::Library(library::Kind::Ask(_) | library::Kind::Save(_))
         );
         Some(
             if form {
@@ -887,6 +925,10 @@ impl AppView {
                 Fields::Passphrase(fields) => {
                     self.passphrase_body(*deed, fields, body(), theme, cx)
                 }
+                _ => (body(), main(String::new())),
+            },
+            Kind::Library(kind) => match &shown.fields {
+                Fields::Library(fields) => self.library_body(*kind, fields, body(), theme, cx),
                 _ => (body(), main(String::new())),
             },
         }
@@ -1437,7 +1479,7 @@ impl Settings {
 }
 
 /// A connection by its name, project and tag.
-fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div> {
+pub(super) fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors;
     div()
         .id(id_of("named", &view.id))

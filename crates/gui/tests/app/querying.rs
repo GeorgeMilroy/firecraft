@@ -13,7 +13,7 @@ use crate::rig::Rig;
 use crate::shell::{is_sound, is_walked, windows};
 
 /// Unfolds the builder in the tab of `users`.
-fn building(rig: &Rig) -> Stage<AppView> {
+pub fn building(rig: &Rig) -> Stage<AppView> {
     let mut stage = rig.mount(first());
     collection(rig, &mut stage, "users");
     rig.click(&mut stage, "Button", "Query");
@@ -21,13 +21,13 @@ fn building(rig: &Rig) -> Stage<AppView> {
 }
 
 /// Types `text` where the focus is.
-fn types(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+pub fn types(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
     stage.enter(text);
     rig.settle(stage);
 }
 
 /// The last `role` named `name`: that of the part that was added last.
-fn last(stage: &mut Stage<AppView>, role: &str, name: &str) -> Node {
+pub fn last(stage: &mut Stage<AppView>, role: &str, name: &str) -> Node {
     let tree = stage.tree();
     tree.all(role)
         .filter(|node| node.name == name)
@@ -36,14 +36,14 @@ fn last(stage: &mut Stage<AppView>, role: &str, name: &str) -> Node {
         .clone()
 }
 
-fn choose(rig: &Rig, stage: &mut Stage<AppView>, name: &str, option: &str) {
+pub fn choose(rig: &Rig, stage: &mut Stage<AppView>, name: &str, option: &str) {
     let select = last(stage, "ComboBox", name);
     stage.click(&select);
     rig.click(stage, "ListBoxOption", option);
 }
 
 /// Adds the condition `field` `operator` `value`, whose type follows the loaded documents.
-fn condition(rig: &Rig, stage: &mut Stage<AppView>, field: &str, operator: &str, value: &str) {
+pub fn condition(rig: &Rig, stage: &mut Stage<AppView>, field: &str, operator: &str, value: &str) {
     rig.click(stage, "Button", "Add condition");
     types(rig, stage, field);
     choose(rig, stage, "Operator", operator);
@@ -54,11 +54,11 @@ fn condition(rig: &Rig, stage: &mut Stage<AppView>, field: &str, operator: &str,
     }
 }
 
-fn run(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn run(rig: &Rig, stage: &mut Stage<AppView>) {
     rig.click(stage, "Button", "Run");
 }
 
-fn queries(rig: &Rig) -> usize {
+pub fn queries(rig: &Rig) -> usize {
     let sent = rig.network.sent();
     sent.iter().filter(|it| it.ends_with(":runQuery")).count()
 }
@@ -481,7 +481,7 @@ fn a_query_that_finds_nothing_says_so() {
 }
 
 /// The segment of the builder, not the one of the documents.
-fn as_json(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn as_json(rig: &Rig, stage: &mut Stage<AppView>) {
     let json = last(stage, "RadioButton", "JSON");
     stage.click(&json);
     rig.settle(stage);
@@ -541,7 +541,7 @@ fn a_query_is_pasted_and_one_that_cannot_be_read_says_why() {
     rig.network.forget_sent();
     let paste = |stage: &mut Stage<AppView>, text: &str| {
         stage.set_clipboard(text);
-        rig.click(stage, "Button", "Copy or paste the query");
+        rig.click(stage, "Button", "Actions for the query");
         rig.click(stage, "MenuItem", "Paste a query");
     };
     paste(&mut stage, AGE);
@@ -564,7 +564,7 @@ fn a_query_is_pasted_and_one_that_cannot_be_read_says_why() {
     rig.click(&mut stage, "Button", "Run in its own tab");
     assert_eq!(ids(&mut stage), ["blue"]);
 
-    rig.click(&mut stage, "Button", "Copy or paste the query");
+    rig.click(&mut stage, "Button", "Actions for the query");
     rig.click(&mut stage, "MenuItem", "Copy the query as JSON");
     assert!(
         stage
@@ -767,7 +767,7 @@ fn a_start_and_an_end_are_shown_and_go_with_the_order_they_are_of() {
         "startAt": {"values": [{"integerValue": "33"}], "before": true},
         "endAt": {"values": [{"integerValue": "47"}], "before": true}}"#,
     );
-    rig.click(&mut stage, "Button", "Copy or paste the query");
+    rig.click(&mut stage, "Button", "Actions for the query");
     rig.click(&mut stage, "MenuItem", "Paste a query");
     assert!(says(&mut stage, "Starts at 33") && says(&mut stage, "Ends before 47"));
     run(&rig, &mut stage);

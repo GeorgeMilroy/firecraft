@@ -513,7 +513,7 @@ All notable changes to FireCraft are recorded here. The format follows
   cannot be recovered when it is forgotten. Under a passphrase, and only then,
   `connections.save_credential` keeps a connection's service account key in the browser. The
   screens for it are not made yet.
-- Saved queries, from the command line until their screens are made: `firestore.queries.save`
+- Saved queries on the command line: `firestore.queries.save`
   keeps a query under a name, in a folder, for one connection, a chosen set of databases or every
   connection, from its query JSON or from an entry of the history; `firestore.queries.list` pages
   and searches them, and others rename, move, duplicate, delete, export and import them.
@@ -562,6 +562,14 @@ All notable changes to FireCraft are recorded here. The format follows
 - A query that the server refuses shows the index it may need, as a list to copy.
 - A filter of the loaded rows by conditions and by text, which sends nothing and can be added to
   the query to run on the server.
+- A query that is being written stays with its tab: going back, or to another tab, and returning
+  finds it as it was.
+- The history of the queries you ran, in each collection and for its whole database: open one
+  without running it, run it again, save it, delete it, or clear all of it.
+- Saved queries, by name and folder, in the navigator and the command palette: open, run, change,
+  rename, copy, move and delete them. Each belongs to a database, a connection, or all connections.
+- Queries that ask for values when they run, each with the editor of its type, and saved queries
+  that ask which document of their path to read below.
 
 ### Changed
 

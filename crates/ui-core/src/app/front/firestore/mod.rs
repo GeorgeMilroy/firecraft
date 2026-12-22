@@ -6,10 +6,12 @@
 //! holds its own request, and dropping it cancels the request, so a late answer reaches nothing.
 //! All of it is the project's data: it lives here only, and no `Debug` form shows it (SEC-091).
 
+pub mod asking;
 pub mod collection;
 pub mod databases;
 pub mod document;
 pub mod halted;
+pub mod library;
 pub mod listed;
 pub mod meter;
 pub mod query;
@@ -20,26 +22,28 @@ pub mod words;
 
 use std::collections::{HashMap, HashSet};
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
 };
+use firecraft_engine::{Changes, Invoker, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
-use firecraft_model::firestore::query::{Query, Target};
+use firecraft_model::firestore::query::{Answers, Query, Target};
 use firecraft_model::firestore::{DatabaseName, Edition};
 
-use self::collection::Collection;
+use self::asking::{Asking, Then, ids_in, place_of};
+use self::collection::{Collection, Kept};
 use self::databases::Databases;
 use self::document::Document;
+use self::library::{Found, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::meter::Meter;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
 use self::spot::{Spot, SpotKind};
 use crate::app::connections::Connections;
-use crate::app::view::{ErrorReport, report};
+use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
 use crate::wire;
 
@@ -88,6 +92,19 @@ pub enum Reading {
     CalculateAgain(TabId),
     StopCalculating(TabId),
     HideTotals(TabId),
+    /// Goes on with what the open question for values was asked for, or does not.
+    Settle(bool),
+    /// Shows the runs of its database in a tab, or the query that is written.
+    ShowRuns(TabId, bool),
+    /// What is asked of the runs and the saved queries.
+    Library(LibraryDeed),
+    /// Deletes what was asked about, or does not.
+    Delete(bool),
+    /// Saves under the name that is typed, over the one that has it with `replace`.
+    Save {
+        replace: bool,
+    },
+    StopSaving,
     /// Runs the query that is written in a tab, which reads another place, in a tab of its own.
     RunThere(TabId),
     /// Reads every collection with the ID of this one, in a tab of its own (FS-046).
@@ -99,6 +116,17 @@ pub enum Reading {
     ResetMeter(String),
     /// Saves the ID of a database that was typed, after saving failed.
     SaveTyped(Spot),
+}
+
+impl Reading {
+    /// Whether it opens a run or a saved query, in a tab that is known once it was read.
+    #[must_use]
+    pub const fn opens_kept(&self) -> bool {
+        matches!(
+            self,
+            Self::Library(LibraryDeed::OpenRun { .. } | LibraryDeed::OpenSaved { .. })
+        )
+    }
 }
 
 /// The question before a large read that waits for an answer.
@@ -136,6 +164,9 @@ pub struct Firestore {
     open: HashSet<Spot>,
     listed: HashMap<Spot, Listed>,
     tabs: HashMap<TabId, Content>,
+    /// What each tab keeps of the collections in its history, but the one it shows. In memory
+    /// only, and for as long as the tab can go back to them.
+    kept: HashMap<(TabId, Spot), Kept>,
     /// Databases opened by a typed ID that is not saved yet.
     typed: HashSet<Spot>,
     saving: Vec<(Spot, Running<ResourceOutput>)>,
@@ -144,6 +175,14 @@ pub struct Firestore {
     /// The requests that were cancelled, until they have ended.
     endings: Endings,
     pub meter: Meter,
+    /// The runs and the saved queries.
+    pub library: Library,
+    /// What a query asks for before it runs.
+    pub asking: Option<Asking>,
+    /// The saved query that is opened once its place was asked for.
+    opening: Option<Origin>,
+    /// How many times something was asked for.
+    questions: u64,
 }
 
 impl std::fmt::Debug for Firestore {
@@ -326,11 +365,41 @@ impl Firestore {
         self.listed.retain(|spot, _| kept(spot));
         self.typed.retain(kept);
         self.unsaved.retain(|spot, _| kept(spot));
-        self.tabs.retain(|tab, content| {
+        let left: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|(tab, content)| {
+                !workspace.tab(**tab).is_some_and(|tab| {
+                    tab.loaded() && Spot::of(&tab.visit().place).as_ref() == Some(content.spot())
+                })
+            })
+            .map(|(tab, _)| *tab)
+            .collect();
+        for tab in left {
+            self.put_away(tab);
+        }
+        self.kept.retain(|(tab, spot), _| {
             workspace.tab(*tab).is_some_and(|tab| {
-                tab.loaded() && Spot::of(&tab.visit().place).as_ref() == Some(content.spot())
+                tab.visits()
+                    .any(|visit| Spot::of(&visit.place).as_ref() == Some(spot))
             })
         });
+    }
+
+    /// Drops what `tab` holds, but for what it keeps of a collection.
+    fn put_away(&mut self, tab: TabId) {
+        if let Some(Content::Collection(collection)) = self.tabs.remove(&tab) {
+            let spot = collection.spot().clone();
+            if let Some(kept) = collection.leave() {
+                self.kept.insert((tab, spot), kept);
+            }
+        }
+    }
+
+    /// What the query asks, in a few words, that loading `spot` in `tab` runs again.
+    #[must_use]
+    pub fn runs_again(&self, tab: TabId, spot: &Spot) -> Option<String> {
+        self.kept.get(&(tab, spot.clone()))?.in_short()
     }
 
     // ----- following ----------------------------------------------------------------------------
@@ -378,7 +447,14 @@ impl Firestore {
         for (tab, content) in &mut self.tabs {
             let engine = reader.in_tab(tab_name(*tab));
             ended |= match content {
-                Content::Collection(collection) => collection.follow(&engine).is_some(),
+                Content::Collection(collection) => {
+                    let over = collection.follow(&engine).is_some();
+                    if over {
+                        let spot = collection.spot();
+                        self.library.ran(&spot.connection, &spot.database);
+                    }
+                    over
+                }
                 Content::Document(document) => document.follow().is_some(),
             };
         }
@@ -447,8 +523,16 @@ impl Firestore {
         }
     }
 
-    /// Reads what `tab` shows: this is what a user asks for by opening it.
-    fn load(&mut self, engine: &Reader, workspace: &mut Workspace, tab: TabId, project: &str) {
+    /// Reads what `tab` shows: this is what a user asks for by opening it, or, with `again`, by
+    /// loading what it went back to, with its query (UX-023).
+    fn load(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        tab: TabId,
+        project: &str,
+        again: bool,
+    ) {
         let Some(spot) = workspace
             .tab(tab)
             .and_then(|tab| Spot::of(&tab.visit().place))
@@ -458,6 +542,7 @@ impl Firestore {
         let Some(this) = DatabaseName::new(project, &spot.database) else {
             return;
         };
+        self.put_away(tab);
         workspace.set_loaded(tab, true);
         let in_tab = engine.in_tab(tab_name(tab));
         let content = match spot.kind() {
@@ -466,7 +551,11 @@ impl Firestore {
                 return;
             }
             SpotKind::Collection => {
-                Content::Collection(Box::new(Collection::open(&in_tab, spot, this)))
+                let kept = self.kept.remove(&(tab, spot.clone()));
+                Content::Collection(Box::new(match kept {
+                    Some(kept) => Collection::open_again(&in_tab, spot, this, kept, again),
+                    None => Collection::open(&in_tab, spot, this),
+                }))
             }
             SpotKind::Document => Content::Document(Box::new(Document::open(&in_tab, spot, this))),
         };
@@ -484,7 +573,7 @@ impl Firestore {
         let (tab, _) = workspace.open(Visit::at(spot.place()), new_tab);
         let there = workspace.tab(tab).is_some_and(|tab| tab.loaded());
         if !there {
-            self.load(engine, workspace, tab, project);
+            self.load(engine, workspace, tab, project, false);
         }
     }
 
@@ -514,12 +603,12 @@ impl Firestore {
     pub(super) fn perform(
         &mut self,
         reading: Reading,
-        engine: &Invoker,
+        invoker: &Invoker,
         workspace: &mut Workspace,
         connections: &Connections,
     ) -> bool {
         // What the navigator asks for is no tab's: only a tab's own requests name one (PRD-050).
-        let engine = &Reader::new(engine, &self.endings);
+        let engine = &Reader::new(invoker, &self.endings);
         let project = |id: &str| connections.get(id).map(|view| view.project_id.clone());
         let project_of = |workspace: &Workspace, tab: TabId| {
             let tab = workspace.tab(tab)?;
@@ -589,7 +678,7 @@ impl Firestore {
             }
             Reading::Load(tab) => {
                 if let Some(project) = project_of(workspace, tab) {
-                    self.load(engine, workspace, tab, &project);
+                    self.load(engine, workspace, tab, &project, true);
                 }
             }
             Reading::Refresh(tab) => self.refresh(engine, workspace, tab),
@@ -612,24 +701,16 @@ impl Firestore {
                     collection.set_show_missing(&of_tab(tab), show);
                 }
             }
-            Reading::Run(tab) => {
-                let edition = self.edition_in(tab);
-                if let Some(collection) = self.collection_mut(tab) {
-                    collection.run(&of_tab(tab), edition);
-                }
-            }
+            Reading::Run(tab) => self.begin(engine, Then::Run(tab)),
             Reading::RunFilter(tab) => {
                 let edition = self.edition_in(tab);
-                if let Some(collection) = self.collection_mut(tab) {
-                    collection.run_filter(&of_tab(tab), edition);
+                if let Some(collection) = self.collection_mut(tab)
+                    && collection.take_filter(edition)
+                {
+                    self.begin(engine, Then::Run(tab));
                 }
             }
-            Reading::Calculate(tab) => {
-                let edition = self.edition_in(tab);
-                if let Some(collection) = self.collection_mut(tab) {
-                    collection.calculate(&of_tab(tab), edition);
-                }
-            }
+            Reading::Calculate(tab) => self.begin(engine, Then::Calculate(tab)),
             Reading::CalculateAgain(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
                     collection.calculate_again(&of_tab(tab));
@@ -657,7 +738,14 @@ impl Firestore {
                     let mut query = query.clone();
                     // The tab is of that database now.
                     query.database = None;
-                    return self.open_with(engine, workspace, there.clone(), &query, &project);
+                    let there = there.clone();
+                    let answers = Answers::default();
+                    let tab =
+                        self.write_in(workspace, None, there, &query, answers, None, &project);
+                    if let Some(tab) = tab {
+                        self.begin(engine, Then::Run(tab));
+                    }
+                    return tab.is_some();
                 }
             }
             Reading::OpenGroup(spot) => {
@@ -687,17 +775,337 @@ impl Firestore {
                     listed.answer(&in_tab(engine, listed.asked_by), go_on);
                 }
             }
+            Reading::Settle(go_on) => return self.settle(engine, workspace, connections, go_on),
+            Reading::ShowRuns(tab, show) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.looks.runs = show;
+                    collection.builder.open = true;
+                }
+            }
+            Reading::Library(deed) => self.do_deed(invoker, workspace, connections, deed),
+            Reading::Delete(true) => self.library.confirm_delete(invoker),
+            Reading::Delete(false) => self.library.removing = None,
+            Reading::Save { replace } => self.library.confirm_save(invoker, replace),
+            Reading::StopSaving => self.library.saving = None,
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
         }
         false
     }
 
-    fn refresh(&mut self, engine: &Reader, workspace: &Workspace, tab: TabId) {
+    // ----- queries that ask, and queries that are kept -------------------------------------------
+
+    /// Runs or calculates what is written in a tab: at once when it asks for nothing, and
+    /// otherwise once it is answered (FS-208).
+    fn begin(&mut self, engine: &Reader, then: Then) {
+        let (Then::Run(tab) | Then::Calculate(tab)) = then else {
+            return;
+        };
         let edition = self.edition_in(tab);
+        self.questions = self.questions.wrapping_add(1);
+        let number = self.questions;
+        let Some(collection) = self.collection_mut(tab) else {
+            return;
+        };
+        let checked = collection.builder.checked(edition);
+        let Some(query) = checked.runnable() else {
+            return;
+        };
+        if !query.needs_answers() {
+            self.send(engine, then, Answers::default());
+            return;
+        }
+        let mut given = collection.answered().clone();
+        // The tab knows the documents above its collection.
+        if let Some(ids) = ids_in(query, collection.spot()) {
+            given.wildcards.extend(ids.wildcards);
+        }
+        let (spot, mut this) = (collection.spot().clone(), collection.this().clone());
+        // A document that is answered is one of the database that the query reads.
+        if let Some(named) = query.database.as_ref()
+            && let Some(named) = DatabaseName::new(this.project(), named)
+        {
+            this = named;
+        }
+        let asking = Asking::new(then, query.clone(), spot, this, edition, &given, number);
+        self.asking = Some(asking);
+    }
+
+    fn send(&mut self, engine: &Reader, then: Then, answers: Answers) {
+        let (Then::Run(tab) | Then::Calculate(tab)) = then else {
+            return;
+        };
+        let edition = self.edition_in(tab);
+        let engine = engine.in_tab(tab_name(tab));
+        if let Some(collection) = self.collection_mut(tab) {
+            if matches!(then, Then::Run(_)) {
+                collection.run(&engine, edition, answers);
+            } else {
+                collection.calculate(&engine, edition, answers);
+            }
+        }
+    }
+
+    /// The user answered what a query asks for, or does not `go_on`. Whether it leads to a tab.
+    fn settle(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        connections: &Connections,
+        go_on: bool,
+    ) -> bool {
+        if !go_on {
+            self.asking = None;
+            self.opening = None;
+            return false;
+        }
+        let Some(answers) = self.asking.as_mut().and_then(Asking::settle) else {
+            return false;
+        };
+        let Some(asking) = self.asking.take() else {
+            return false;
+        };
+        let mut query = asking.query().clone();
+        let Some(there) = place_of(&query, &asking.at, &answers) else {
+            return false;
+        };
+        let here = there == asking.at || query.target.all_descendants;
+        if here && asking.then != Then::Open {
+            self.send(engine, asking.then, answers);
+            return false;
+        }
+        // Another document was named than the one the tab is below: its collection gets a tab.
+        let Some(project) = connections.get(&there.connection) else {
+            return false;
+        };
+        let origin = match asking.then {
+            Then::Run(tab) | Then::Calculate(tab) => {
+                self.collection(tab).and_then(|it| it.origin().cloned())
+            }
+            Then::Open => self.opening.take(),
+        };
+        let project = &project.project_id;
+        let given = answers.clone();
+        // The tab is of that database now.
+        query.database = None;
+        let tab = self.write_in(workspace, None, there, &query, given, origin, project);
+        let Some(tab) = tab else {
+            return false;
+        };
+        let then = match asking.then {
+            Then::Run(_) => Then::Run(tab),
+            Then::Calculate(_) => Then::Calculate(tab),
+            Then::Open => return true,
+        };
+        self.send(engine, then, answers);
+        true
+    }
+
+    /// Writes `query` in the tab `into`, or in a new one at `spot`, and sends nothing. Gives the
+    /// tab.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one part of what is opened"
+    )]
+    fn write_in(
+        &mut self,
+        workspace: &mut Workspace,
+        into: Option<TabId>,
+        spot: Spot,
+        query: &Query,
+        answers: Answers,
+        origin: Option<Origin>,
+        project: &str,
+    ) -> Option<TabId> {
+        let tab = match into {
+            Some(tab) => tab,
+            None => {
+                let this = DatabaseName::new(project, &spot.database)?;
+                let (tab, _) = workspace.open(Visit::at(spot.place()), true);
+                workspace.set_loaded(tab, true);
+                let collection = Box::new(Collection::new(spot, this));
+                self.tabs.insert(tab, Content::Collection(collection));
+                tab
+            }
+        };
+        let collection = self.collection_mut(tab)?;
+        collection.looks.runs = false;
+        collection.put(query, answers, origin);
+        Some(tab)
+    }
+
+    fn do_deed(
+        &mut self,
+        engine: &Invoker,
+        workspace: &Workspace,
+        connections: &Connections,
+        deed: LibraryDeed,
+    ) {
+        match deed {
+            LibraryDeed::ReadAgain => self.library.read_again(),
+            LibraryDeed::OpenRun { entry, run } => self.library.open_run(engine, entry, run),
+            LibraryDeed::OpenSaved { id, run } => self.library.open_saved(engine, &id, run),
+            LibraryDeed::Delete(what) => self.library.ask_delete(engine, connections, what),
+            LibraryDeed::Fold(folder) => self.library.fold(folder),
+            LibraryDeed::SaveChanges(tab) => {
+                let edition = self.edition_in(tab);
+                let Some(collection) = self.collection(tab) else {
+                    return;
+                };
+                let checked = collection.builder.checked(edition);
+                if let (Some(query), Some(origin)) = (checked.runnable(), collection.origin()) {
+                    let (query, origin) = (query.clone(), origin.clone());
+                    self.library.save_changes(engine, tab, &origin, query);
+                }
+            }
+            LibraryDeed::Name(what) => {
+                let tab = match what {
+                    Naming::Written(tab) => Some(tab),
+                    _ => workspace.focused_tab().map(|tab| tab.id()),
+                };
+                let of_tab = tab.and_then(|tab| self.collection(tab));
+                let edition = tab.map_or(Edition::Standard, |tab| self.edition_in(tab));
+                let query = of_tab.and_then(|it| it.builder.checked(edition).runnable().cloned());
+                if matches!(what, Naming::Written(_)) && query.is_none() {
+                    return;
+                }
+                let spot = of_tab.map(|it| it.spot().clone());
+                let view = spot.as_ref().and_then(|it| connections.get(&it.connection));
+                let database = spot.as_ref().map(|it| it.database.clone());
+                self.library.name(what, query, view, database);
+            }
+        }
+    }
+
+    /// The databases whose runs a tab shows.
+    fn runs_shown(&self) -> HashSet<(String, String)> {
+        let mut shown = HashSet::new();
+        for content in self.tabs.values() {
+            if let Content::Collection(collection) = content
+                && collection.looks.runs
+            {
+                let spot = collection.spot();
+                shown.insert((spot.connection.clone(), spot.database.clone()));
+            }
+        }
+        shown
+    }
+
+    /// Begins to read the runs and the saved queries that are shown by now. They are on this
+    /// device.
+    pub(super) fn read_library(&mut self, engine: &Invoker, state: &StoreState) {
+        let shown = self.runs_shown();
+        self.library.read(engine, state, &shown);
+    }
+
+    /// Takes in what the engine did with the runs and the saved queries. Whether a query was
+    /// opened, which leads to its tab.
+    pub(super) fn follow_library(
+        &mut self,
+        engine: &Invoker,
+        workspace: &mut Workspace,
+        connections: &Connections,
+        (state, changes): (&StoreState, &Changes),
+    ) -> bool {
+        let shown = self.runs_shown();
+        let asked = self.asking.as_ref().map(|asking| asking.then);
+        if let Some(Then::Run(tab) | Then::Calculate(tab)) = asked
+            && self.collection(tab).is_none()
+        {
+            self.asking = None;
+        }
+        let (found, news) = self
+            .library
+            .follow(engine, connections, state, changes, &shown);
+        for News::Saved(tab, origin) in news {
+            if let Some(collection) = self.collection_mut(tab) {
+                collection.set_origin(Some(origin));
+            }
+        }
+        let reader = Reader::new(engine, &self.endings);
+        found.is_some_and(|found| self.open_found(&reader, workspace, connections, found))
+    }
+
+    /// Opens a query that was kept: in the tab in front when that shows its place and nothing of
+    /// the user's would be lost, or else in a new one.
+    fn open_found(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        connections: &Connections,
+        found: Found,
+    ) -> bool {
+        let front = workspace.focused_tab();
+        let front = front.map(|tab| (tab.id(), tab.visit().place.clone()));
+        let in_use = front.as_ref().map(|(_, place)| place.connection.clone());
+        let Some(view) = found
+            .connection
+            .or(in_use)
+            .and_then(|id| connections.get(&id))
+        else {
+            self.library.problem = Some(said(tr!(
+                "The query was not opened: its connection is not saved any more, or none is open."
+            )));
+            return false;
+        };
+        let here = front.and_then(|(tab, place)| Some((tab, Spot::of(&place)?)));
+        let here = here.filter(|(_, spot)| spot.connection == view.id);
+        let database = found
+            .database
+            .or_else(|| here.as_ref().map(|(_, spot)| spot.database.clone()))
+            .unwrap_or_else(|| view.default_database.clone());
+        let base = Spot::database(&view.id, database);
+        let mut query = found.query;
+        // The tab is of that database now.
+        query.database = None;
+        let mut answers = found.answers;
+        let here = here.filter(|(_, spot)| spot.database == base.database);
+        let ids = here
+            .as_ref()
+            .and_then(|(_, spot)| ids_in(&query, spot))
+            .filter(|ids| {
+                // A run read the documents that it names.
+                answers.wildcards.is_empty() || answers.wildcards == ids.wildcards
+            });
+        let (into, there) = match (ids, here) {
+            (Some(ids), Some((tab, spot))) => {
+                answers.wildcards = ids.wildcards;
+                let edition = self.edition(&spot);
+                let into = self.collection(tab).filter(|it| it.gives_way(edition));
+                (into.map(|_| tab), Some(spot))
+            }
+            _ => (None, place_of(&query, &base, &answers)),
+        };
+        let Some(there) = there else {
+            // Which document the collection is below is asked first. Nothing is sent for it.
+            let Some(this) = DatabaseName::new(&view.project_id, &base.database) else {
+                return false;
+            };
+            self.questions = self.questions.wrapping_add(1);
+            let edition = self.edition(&base);
+            let number = self.questions;
+            let asking = Asking::new(Then::Open, query, base, this, edition, &answers, number);
+            self.asking = Some(asking);
+            self.opening = found.origin;
+            return false;
+        };
+        let origin = found.origin;
+        let project = &view.project_id;
+        let tab = self.write_in(workspace, into, there, &query, answers, origin, project);
+        if let Some(tab) = tab.filter(|_| found.run) {
+            self.begin(engine, Then::Run(tab));
+        }
+        tab.is_some()
+    }
+
+    fn refresh(&mut self, engine: &Reader, workspace: &Workspace, tab: TabId) {
+        if self.collection(tab).is_some_and(Collection::waits) {
+            self.begin(engine, Then::Run(tab));
+            return;
+        }
         let of_tab = engine.in_tab(tab_name(tab));
         match self.tabs.get_mut(&tab) {
-            Some(Content::Collection(collection)) => collection.refresh(&of_tab, edition),
+            Some(Content::Collection(collection)) => collection.refresh(&of_tab),
             Some(Content::Document(document)) => document.read(&of_tab),
             None => {
                 let shown = workspace.tab(tab).filter(|tab| tab.loaded());
@@ -764,6 +1172,8 @@ mod tests {
     use crate::data_views::layout::ColumnKey;
     use crate::data_views::rows::More;
 
+    mod kept;
+    mod library;
     mod queries;
 
     const SECRET: &str = "held-secret";

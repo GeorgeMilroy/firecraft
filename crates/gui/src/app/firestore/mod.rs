@@ -10,6 +10,7 @@ mod collection;
 mod copy;
 mod database;
 mod document;
+pub(super) mod library;
 mod meter;
 pub(super) mod navigator;
 pub(super) mod panes;

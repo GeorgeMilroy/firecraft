@@ -1,18 +1,23 @@
 //! The command palette (UX-025, UX-316): one field that finds what the application can do now, the
-//! open tabs, the connections, the databases and collections seen before, and the settings. What it
-//! does is what the menus offer, so that the two never differ.
+//! open tabs, the connections, the databases and collections seen before, the queries that are kept
+//! and the settings. What it does is what the menus offer, so that the two never differ.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
+use firecraft_engine::commands::saved_queries::ScopeView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, has_place};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::palette::{Entry, Group};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::{Section, Setting};
-use firecraft_ui_core::{shortcuts, wire};
+use firecraft_ui_core::app::view::Load;
+use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::{dates, shortcuts, wire};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable as _, Point, Subscription, Window,
@@ -135,6 +140,7 @@ impl AppView {
         };
         self.offer_commands(&mut all);
         self.offer_places(&mut all);
+        self.offer_kept(&mut all);
         self.offer_utilities(&mut all);
         all.entries
     }
@@ -304,6 +310,84 @@ impl AppView {
                 detail,
                 icon_of(spot.kind()),
                 Action::Firestore(Reading::Open(spot)),
+            );
+        }
+    }
+
+    /// The saved queries and the last runs. Choosing one opens it, and sends nothing.
+    fn offer_kept(&self, all: &mut Collected) {
+        let front = &self.front;
+        let named = |id: &str| {
+            let view = front.connections.get(id)?;
+            let environment = connections::environment(view).name();
+            Some(tr!(
+                "{connection} · {environment}",
+                connection = view.name.as_str(),
+                environment = environment
+            ))
+        };
+        let mut add = |group, id: String, title, detail, icon, deed: LibraryDeed| {
+            all.add(Entry {
+                id,
+                group,
+                title,
+                detail,
+                icon,
+                shortcut: None,
+                act: (
+                    Vec::new(),
+                    Some(Rc::new(move |this: &mut Self, window, cx| {
+                        this.open_kept(deed.clone(), window, cx);
+                    })),
+                ),
+            });
+        };
+        let library = &front.firestore.library;
+        let saved = library.saved().and_then(Load::ready);
+        for query in saved.into_iter().flat_map(|saved| &saved.queries) {
+            if !has_place(query) {
+                continue;
+            }
+            let place = match &query.scope {
+                ScopeView::All => Some(tr!("Every connection")),
+                ScopeView::Connection(on) => named(&on.id),
+                ScopeView::Databases(on) => {
+                    let mut on = on.iter().filter(|on| on.unresolved.is_none());
+                    on.next().and_then(|on| named(&on.connection))
+                }
+            };
+            let target = query.query.target.as_ref();
+            let parts = [
+                (!query.folder.is_empty()).then(|| query.folder.clone()),
+                target.map(|target| inert(&target.path).0),
+                place,
+            ];
+            let parts: Vec<String> = parts.into_iter().flatten().collect();
+            let id = query.id.clone();
+            add(
+                Group::Saved,
+                format!("saved/{id}"),
+                query.name.clone(),
+                parts.join(" · "),
+                Icon::Star,
+                LibraryDeed::OpenSaved { id, run: false },
+            );
+        }
+        for run in front.palette.runs() {
+            let Some(place) = named(&run.connection).filter(|_| !run.unreadable) else {
+                continue;
+            };
+            let ago = run.time.map(|at| dates::ago(at, front.now()));
+            let parts = [Some(place), ago];
+            let parts: Vec<String> = parts.into_iter().flatten().collect();
+            let entry = run.entry;
+            add(
+                Group::Runs,
+                format!("run/{entry}"),
+                format!("{} · {}", inert(&run.path).0, self.told_run(run)),
+                parts.join(" · "),
+                Icon::History,
+                LibraryDeed::OpenRun { entry, run: false },
             );
         }
     }

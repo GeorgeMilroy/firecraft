@@ -2,6 +2,7 @@
 //! workspace shows. From the Expanded class up it stands beside the workspace. In Medium it is a
 //! drawer over it, and in Compact a page of its own.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
@@ -134,9 +135,18 @@ impl AppView {
                 nodes,
             });
         }
+        let saved = self.saved_nodes(view, typed);
+        if !saved.nodes.is_empty() {
+            sections.push(Section {
+                label: tr!("Saved queries").into(),
+                nodes: saved.nodes,
+            });
+        }
+        let mut meaning = HashMap::clone(&fitting.meaning);
+        meaning.extend(HashMap::clone(&saved.meaning));
         Side {
             sections: sections.into(),
-            meaning: fitting.meaning,
+            meaning: Rc::new(meaning),
             filtered: !typed.is_empty(),
             more_elsewhere: fitting.more_elsewhere,
             more: fitting.more,

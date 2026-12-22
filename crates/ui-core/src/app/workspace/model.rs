@@ -231,6 +231,12 @@ impl Tab {
         !self.forward.is_empty()
     }
 
+    /// Every resource it can show again: the one it shows, and those of its history.
+    pub fn visits(&self) -> impl Iterator<Item = &Visit> {
+        let history = self.back.iter().chain(&self.forward);
+        std::iter::once(&self.visit).chain(history)
+    }
+
     /// How many entries its history holds, the resource shown included.
     #[must_use]
     pub const fn history_len(&self) -> usize {

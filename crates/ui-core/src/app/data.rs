@@ -78,10 +78,17 @@ impl Statement {
     /// The statement in the engine's refusal of an invocation sent without a confirmation.
     #[must_use]
     pub fn of(error: &Error) -> Option<Self> {
+        let confirm = asked_one(error, wire!("confirm"))?.to_owned();
+        Self::with(error, confirm)
+    }
+
+    /// The same where the refusal does not say the text that confirms, because it is the user's
+    /// own, such as a name: the caller knows it, and gives it as `confirm`.
+    #[must_use]
+    pub fn with(error: &Error, confirm: String) -> Option<Self> {
         if error.code() != CONFIRMATION_REQUIRED {
             return None;
         }
-        let confirm = asked_one(error, wire!("confirm"))?.to_owned();
         let sign_ins = match error.fact(wire!("google_sign_ins")) {
             Some(FactValue::Unsigned(count)) => Some(count),
             _ if error.fact(wire!("google_sign_ins_unknown")).is_some() => None,
@@ -238,10 +245,19 @@ pub struct Chosen {
 
 /// The statement of an invocation sent without its confirmation, or why there is none.
 pub fn statement<T>(result: Result<T, Error>) -> Load<Statement> {
+    statement_by(result, Statement::of)
+}
+
+/// The same with the statement that `read` makes of the refusal.
+pub fn statement_by<T>(
+    result: Result<T, Error>,
+    read: impl FnOnce(&Error) -> Option<Statement>,
+) -> Load<Statement> {
     let what = tr!("What this would remove could not be read.");
     match result {
-        Err(error) => Statement::of(&error)
-            .map_or_else(|| Load::Failed(view::report(&error, &what)), Load::Ready),
+        Err(error) => {
+            read(&error).map_or_else(|| Load::Failed(view::report(&error, &what)), Load::Ready)
+        }
         // The engine runs such a command only with its confirmation; it never ran here.
         Ok(_) => Load::Failed(view::report(
             &Error::new(Category::Internal, CONFIRMATION_REQUIRED),

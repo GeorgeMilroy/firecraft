@@ -278,6 +278,8 @@ pub mod workspace {
     pub const HISTORY: usize = 50;
     /// How many closed tabs **Recently closed** keeps, the most recent first (UX-308).
     pub const RECENTLY_CLOSED: usize = 20;
+    /// How many runs of queries a tab lists before the user asks for more.
+    pub const RUNS_LISTED: usize = 50;
     /// The most panes the window is split into (UX-022).
     pub const MAX_PANES: usize = 4;
     /// The narrowest and the lowest a pane is made, tab bar included, in points (UX-022).
@@ -308,10 +310,22 @@ pub mod settings {
     pub const KEPT_QUERIES: RangeInclusive<u32> = 10..=1_000;
 }
 
+/// The queries that are written and those that were run.
+pub mod query {
+    /// The most characters of a field that the name of its asked value takes over.
+    pub const NAME_CHARACTERS: usize = 40;
+    /// The most characters of one value in the line that tells a query.
+    pub const VALUE_CHARACTERS: usize = 32;
+    /// The most characters of that line.
+    pub const LINE_CHARACTERS: usize = 160;
+}
+
 /// The command palette's ranking (UX-025) and what the app remembers of recent use.
 pub mod palette {
     /// How many entries the palette remembers as recently used.
     pub const RECENT: usize = 8;
+    /// How many runs of queries the palette offers, the newest ones.
+    pub const RUNS: usize = 30;
     /// A matched character right after the one before it.
     pub const RUN: i32 = 4;
     /// A matched character at the start of a word.

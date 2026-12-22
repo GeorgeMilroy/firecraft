@@ -318,8 +318,8 @@ pub fn statement() -> Vec<Block> {
             "Saved queries: the queries you save, with their names."
         )),
         Item(tr!(
-            "Query history: the queries you ran, on which database and when, and never what they \
-             returned."
+            "Query history: the queries you ran, with the values you gave them, on which database \
+             and when, and never what they returned."
         )),
         Item(tr!(
             "Known names: the databases and the paths of collections that FireCraft has seen, and \

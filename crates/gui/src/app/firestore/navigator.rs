@@ -14,6 +14,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections::{self, Lock};
 use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::library::LibraryDeed;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{self, Reading, halted::Why, listed::Listed, words};
 use firecraft_ui_core::app::overview::tested_at;
@@ -40,6 +41,10 @@ pub(in crate::app) enum Stands {
     Does(Action),
     /// Pressing it opens the panel where a database is chosen or its ID typed.
     Chooses,
+    /// A saved query, by its ID.
+    Saved(String),
+    /// A folder of saved queries, by its path.
+    Folder(String),
 }
 
 /// What the items stand for, by their IDs.
@@ -50,7 +55,7 @@ const SERVICE: &str = "firestore";
 
 /// What a line says of the item that holds it, or offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Say {
+pub(super) enum Say {
     Busy,
     Nothing,
     Failed,
@@ -105,7 +110,7 @@ fn item_id(spot: &Spot) -> String {
 
 /// The items with what they stand for, as they are gathered.
 #[derive(Default)]
-struct Items {
+pub(super) struct Items {
     nodes: Vec<Node>,
     levels: Vec<usize>,
     /// What an item says of another, when it stands for nothing itself.
@@ -124,7 +129,13 @@ pub(in crate::app) struct Fitting {
 }
 
 impl Items {
-    fn push(&mut self, level: usize, says: Option<Say>, node: Node, stands: Option<Stands>) {
+    pub(super) fn push(
+        &mut self,
+        level: usize,
+        says: Option<Say>,
+        node: Node,
+        stands: Option<Stands>,
+    ) {
         if let Some(stands) = stands {
             self.meaning.insert(node.id().clone(), stands);
         }
@@ -133,14 +144,22 @@ impl Items {
         self.says.push(says);
     }
 
-    fn say(&mut self, say: Say, holder: &str, level: usize, text: &str, icon: Icon, tone: Tone) {
+    pub(super) fn say(
+        &mut self,
+        say: Say,
+        holder: &str,
+        level: usize,
+        text: &str,
+        icon: Icon,
+        tone: Tone,
+    ) {
         let node = Node::note(say.id(holder), text.to_owned(), icon)
             .about(holder.to_owned())
             .tone(tone);
         self.push(level, Some(say), node, None);
     }
 
-    fn offer(
+    pub(super) fn offer(
         &mut self,
         say: Say,
         holder: &str,
@@ -194,7 +213,7 @@ impl Items {
 
     /// Leaves the items that fit `typed`, those that hold one, and what says that such an item
     /// has more.
-    fn filter(self, typed: &str) -> Fitting {
+    pub(super) fn filter(self, typed: &str) -> Fitting {
         let meaning = Rc::new(self.meaning);
         let more = self.says.iter().flatten().any(|says| says.tells_of_more());
         if typed.is_empty() {
@@ -521,6 +540,12 @@ impl AppView {
             }
             Some(Stands::Does(action)) => self.perform(action, window, cx),
             Some(Stands::Chooses) => self.open_picker(window, cx),
+            Some(Stands::Saved(id)) => {
+                self.open_kept(LibraryDeed::OpenSaved { id, run: false }, window, cx);
+            }
+            Some(Stands::Folder(path)) => {
+                self.perform(read(Reading::Library(LibraryDeed::Fold(path))), window, cx);
+            }
             Some(Stands::Service) | None => {}
         }
     }
@@ -549,6 +574,7 @@ impl AppView {
     ) {
         let reading = match meaning.get(id) {
             Some(Stands::Spot(spot)) => Reading::Toggle(spot.clone()),
+            Some(Stands::Folder(path)) => Reading::Library(LibraryDeed::Fold(path.clone())),
             Some(Stands::Service) => match self.front.shown() {
                 Some(view) => Reading::ToggleService(view.id.clone()),
                 None => return,
@@ -574,6 +600,12 @@ impl AppView {
                 };
                 (tr!("Firestore"), Self::service_offers(view))
             }
+            Some(Stands::Saved(id)) => {
+                let query = self.front.firestore.library.query(id);
+                let name = query.map(|it| it.name.clone()).unwrap_or_default();
+                (name, self.saved_offers(id))
+            }
+            Some(Stands::Folder(path)) => (path.clone(), Self::folder_offers(path)),
             _ => return,
         };
         if !offers.is_empty() {

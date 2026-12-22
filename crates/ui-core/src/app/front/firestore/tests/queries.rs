@@ -14,7 +14,7 @@ mod written {
     use firecraft_testkit::documents::Mood;
     use serde_json::json;
 
-    use super::super::{Reading, Rig, SECRET, Why};
+    use super::super::{Action, Reading, Rig, SECRET, Why};
     use crate::app::front::firestore::collection::Collection;
     use crate::app::front::firestore::query::check::{At, Checked, Severity, collection_at};
     use crate::app::front::firestore::query::fields::completions;
@@ -74,16 +74,29 @@ mod written {
     }
 
     impl Rig {
-        fn collection(&mut self, tab: TabId) -> &mut Collection {
+        pub(in crate::app::front::firestore::tests) fn collection(
+            &mut self,
+            tab: TabId,
+        ) -> &mut Collection {
             self.front.firestore.collection_mut(tab).unwrap()
         }
 
-        fn change<T>(&mut self, tab: TabId, how: impl FnOnce(&mut Form) -> T) -> T {
+        pub(in crate::app::front::firestore::tests) fn change<T>(
+            &mut self,
+            tab: TabId,
+            how: impl FnOnce(&mut Form) -> T,
+        ) -> T {
             self.collection(tab).builder.change(how)
         }
 
         /// Writes one condition in the tab.
-        fn only(&mut self, tab: TabId, field: &str, op: Operator, draft: Draft) {
+        pub(in crate::app::front::firestore::tests) fn only(
+            &mut self,
+            tab: TabId,
+            field: &str,
+            op: Operator,
+            draft: Draft,
+        ) {
             self.change(tab, |form| {
                 let root = form.root().id;
                 condition(form, root, field, op, draft)
@@ -91,7 +104,7 @@ mod written {
         }
 
         /// Twenty orders with a status and a total.
-        fn with_orders() -> Self {
+        pub(in crate::app::front::firestore::tests) fn with_orders() -> Self {
             let rig = Self::new();
             for at in 0..20 {
                 let status = if at % 2 == 0 { "paid" } else { "open" };
@@ -133,7 +146,7 @@ mod written {
         let mut form = Form::default();
         let root = form.root().id;
         let id = condition(&mut form, root, "status", EQUAL, text("paid"));
-        let draft = |form: &Form| form.conditions()[0].compared.draft().clone();
+        let draft = |form: &Form| form.conditions()[0].compared.draft().unwrap().clone();
         form.set_operator(id, IN);
         assert_eq!(draft(&form), Draft::Array(vec![text("paid")]));
         form.set_operator(id, EQUAL);
@@ -580,7 +593,7 @@ mod written {
     }
 
     #[test]
-    fn an_asked_value_is_answered_where_it_stands() {
+    fn a_value_that_the_query_asks_for_is_asked_before_anything_is_sent() {
         covers!("FS-057");
         let mut rig = Rig::with_orders();
         let tab = rig.open("orders");
@@ -592,10 +605,14 @@ mod written {
         rig.forget();
         rig.read(Reading::Run(tab));
         assert_eq!(rig.sent(), 0, "the value is missing");
-        let id = rig.collection(tab).builder.form().conditions()[0].id;
-        rig.change(tab, |form| form.set_draft(id, text("open")));
-        rig.read(Reading::Run(tab));
-        assert_eq!(rig.ids(tab).len(), 10);
+        rig.read(Reading::Settle(true));
+        let asking = rig.front.firestore.asking.as_mut().unwrap();
+        assert!(asking.answers()[0].problem.is_some());
+        asking.set(0, text("open"));
+        assert_eq!(rig.sent(), 0);
+        rig.read(Reading::Settle(true));
+        assert!(rig.front.firestore.asking.is_none());
+        assert_eq!((rig.ids(tab).len(), rig.sent()), (10, 1));
     }
 
     #[test]
@@ -630,6 +647,23 @@ mod written {
         assert!(start(&builder).is_null());
     }
 
+    impl Rig {
+        /// Answers what is asked for with `texts`, where `before` stood, and goes on.
+        fn answers(&mut self, texts: &[&str], before: &[&str]) {
+            let asking = self.front.firestore.asking.as_mut().unwrap();
+            let stood: Vec<_> = asking
+                .answers()
+                .iter()
+                .map(|it| it.draft().clone())
+                .collect();
+            assert_eq!(stood, before.iter().map(|it| text(it)).collect::<Vec<_>>());
+            for (at, answer) in texts.iter().enumerate() {
+                asking.set(at, text(answer));
+            }
+            self.read(Reading::Settle(true));
+        }
+    }
+
     /// The query JSON of `collection` with one condition for each of `asked`, on the value `s`.
     fn asking(parent: &str, collection: &str, asked: &[&str], when_empty: &str) -> String {
         let conditions = asked.iter().map(|field| {
@@ -653,38 +687,59 @@ mod written {
 
     #[test]
     fn a_path_that_is_asked_for_never_becomes_the_collection_of_the_tab() {
-        covers!("FS-050", "FS-210");
+        covers!("FS-050", "FS-210", "FS-057");
         let mut rig = Rig::with_orders();
         let tab = rig.open("orders");
-        rig.forget();
-        let builder = &mut rig.collection(tab).builder;
-        builder.paste(&asking("users/{uid}", "invoices", &[], ""));
-        assert_eq!(builder.mode(), Mode::Json);
-        assert!(builder.text().contains("invoices") && builder.text().contains("users/{uid}"));
-        let said = checked(builder).refusal().unwrap().message.clone();
-        assert!(said.contains("a part of its path"), "{said}");
-        assert!(builder.held_in(Edition::Standard).is_some());
-        builder.set_mode(Mode::Parts, Edition::Standard);
-        assert_eq!(builder.mode(), Mode::Json);
-        rig.read(Reading::Run(tab));
-        assert_eq!(rig.sent(), 0);
+        let asks = asking("users/{uid}", "invoices", &[], "");
+        for (database, asks) in [
+            ("(default)", asks.clone()),
+            (
+                "other",
+                asks.replace(
+                    "\"formatVersion\"",
+                    "\"database\": \"other\", \"formatVersion\"",
+                ),
+            ),
+        ] {
+            rig.read(Reading::Open(rig.root().at("orders")));
+            rig.forget();
+            let builder = &mut rig.collection(tab).builder;
+            builder.paste(&asks);
+            assert_eq!(builder.mode(), Mode::Json);
+            assert!(builder.text().contains("invoices") && builder.text().contains("users/{uid}"));
+            assert!(builder.held_in(Edition::Standard).is_some());
+            builder.set_mode(Mode::Parts, Edition::Standard);
+            assert_eq!(builder.mode(), Mode::Json);
+            rig.read(Reading::Run(tab));
+            assert_eq!(rig.sent(), 0);
+            // What is answered names the collection that is read, in the database of the query.
+            rig.answers(&["ada"], &[""]);
+            let (there, spot) = rig.front.firestore_tab().unwrap();
+            assert_ne!(there, tab);
+            assert_eq!(
+                (spot.path(), spot.database.as_str()),
+                (Some("users/ada/invoices"), database)
+            );
+        }
     }
 
     #[test]
     fn an_answer_stays_when_the_query_is_shown_as_json_or_filtered_on_the_server() {
         covers!("FS-057", "FS-053");
         let mut rig = Rig::with_orders();
-        let tab = rig.open("orders");
+        let mut tab = rig.open("orders");
         for when_empty in ["dropCondition", "error"] {
-            let text_of = asking("", "orders", &["status"], when_empty);
             let builder = &mut rig.collection(tab).builder;
-            builder.paste(&text_of);
+            builder.paste(&asking("", "orders", &["status"], when_empty));
             builder.change(|form| form.limit.clear());
-            let id = builder.form().conditions()[0].id;
-            builder.change(|form| form.set_draft(id, text("open")));
+            rig.read(Reading::Run(tab));
+            rig.answers(&["open"], &[""]);
+            assert_eq!(rig.ids(tab).len(), 10, "{when_empty}");
+            let builder = &mut rig.collection(tab).builder;
             builder.set_mode(Mode::Json, Edition::Standard);
             builder.set_mode(Mode::Parts, Edition::Standard);
             rig.read(Reading::Run(tab));
+            rig.answers(&["open"], &["open"]);
             assert_eq!(rig.ids(tab).len(), 10, "{when_empty}");
             rig.filter(tab, |filter| {
                 filter.conditions_mut().change(|form| {
@@ -694,13 +749,11 @@ mod written {
                 });
             });
             rig.read(Reading::RunFilter(tab));
+            rig.answers(&["open"], &["open"]);
             assert_eq!(rig.ids(tab), ["o11", "o13", "o15", "o17", "o19"]);
-            // Another query that is pasted asks anew.
-            rig.collection(tab).builder.paste(&text_of);
-            let form = rig.collection(tab).builder.form();
-            assert!(
-                matches!(form.conditions()[0].compared.draft(), Draft::String(it) if it.is_empty())
-            );
+            // Forgotten, so that the next one begins with nothing answered.
+            rig.act(Action::CloseTab(tab));
+            tab = rig.open("orders");
         }
     }
 
@@ -709,26 +762,25 @@ mod written {
         covers!("FS-057");
         let mut rig = Rig::with_orders();
         let tab = rig.open("orders");
-        let builder = &mut rig.collection(tab).builder;
-        builder.paste(&asking("", "orders", &["status", "other"], "error"));
-        let ids: Vec<PartId> = builder.form().conditions().iter().map(|it| it.id).collect();
-        builder.change(|form| form.set_draft(ids[0], text("one")));
-        builder.change(|form| form.set_draft(ids[1], text("two")));
-        for condition in builder.form().conditions() {
-            assert!(matches!(condition.compared.draft(), Draft::String(it) if it == "two"));
-        }
+        let twice = asking("", "orders", &["status", "other"], "error");
+        rig.collection(tab).builder.paste(&twice);
+        rig.read(Reading::Run(tab));
+        rig.answers(&["open"], &[""]);
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (0, None));
+        let ids_of = |builder: &Builder| {
+            let conditions = builder.form().conditions();
+            conditions.iter().map(|it| it.id).collect::<Vec<_>>()
+        };
         // An operator that takes no value asks for none.
-        builder.paste(&asking("", "orders", &["status", "other"], "error"));
-        let ids: Vec<PartId> = builder.form().conditions().iter().map(|it| it.id).collect();
-        for id in &ids {
+        let builder = &mut rig.collection(tab).builder;
+        for id in ids_of(builder) {
             let is_null = Operator::Is(UnaryOperator::IsNull);
-            builder.change(|form| form.set_operator(*id, is_null));
+            builder.change(|form| form.set_operator(id, is_null));
         }
         assert!(query(builder).parameters.is_empty());
-        builder.change(|form| form.set_operator(ids[1], EQUAL));
-        assert!(checked(builder).runnable().is_none());
-        builder.change(|form| form.set_draft(ids[1], text("two")));
         // A declaration that nothing uses would be refused by the engine.
+        builder.paste(&twice);
+        let ids = ids_of(builder);
         builder.change(|form| form.remove(ids[0]));
         assert_eq!(query(builder).parameters.len(), 1);
         builder.change(|form| form.remove(ids[1]));
@@ -749,11 +801,10 @@ mod written {
         rig.read(Reading::RunThere(tab));
         let there = rig.front.firestore_tab().unwrap().0;
         assert_ne!(there, tab);
+        rig.read(Reading::Settle(false));
         rig.read(Reading::Refresh(there));
         assert_eq!(rig.sent(), 0);
-        let id = rig.collection(there).builder.form().conditions()[0].id;
-        rig.change(there, |form| form.set_draft(id, text("paid")));
-        rig.read(Reading::Refresh(there));
+        rig.answers(&["paid"], &[""]);
         assert_eq!((rig.sent(), rig.ids(there).len()), (1, 0));
     }
 

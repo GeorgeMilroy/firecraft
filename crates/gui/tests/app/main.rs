@@ -12,6 +12,7 @@ mod firestore;
 mod firestore_states;
 mod first;
 mod home;
+mod mac;
 mod overview;
 mod palette;
 mod pictures;

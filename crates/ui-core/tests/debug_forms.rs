@@ -19,7 +19,7 @@ use firecraft_ui_core::data_views::json_state::{
 use firecraft_ui_core::data_views::layout::Discovery;
 use firecraft_ui_core::data_views::paste::{PasteTarget, parse_cells};
 use firecraft_ui_core::data_views::previews::{PathStep, RecordPreview, Template, TemplatePath};
-use firecraft_ui_core::data_views::rows::{DataRow, More, TableAction, TableInput};
+use firecraft_ui_core::data_views::rows::{CellPlace, DataRow, More, TableAction, TableInput};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
     LoadedChildren, NodePath, Step, TreeAction, TreeInput,
@@ -45,6 +45,7 @@ fn no_debug_form_prints_an_identifier_a_name_or_a_value() {
         row_id: SECRET.to_owned(),
         column: FieldPath::of(SECRET).unwrap(),
         before: Some(Value::Integer(1)),
+        place: CellPlace::Open,
     };
     let copied = Copied {
         headers: vec![SECRET.to_owned()],

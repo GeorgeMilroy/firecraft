@@ -619,7 +619,7 @@ impl Walk<'_, '_> {
                     .text_style(Type::Small.style())
                     .color(EDITOR_TYPE.color(&palette)),
             );
-            if !matches!(draft, Draft::ReadOnly(_)) {
+            if !holds_read_only(draft) {
                 let open = self.changing.is_some_and(|changing| changing.at == at);
                 if Button::quiet(tr!("Change type"))
                     .selected(open)

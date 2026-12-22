@@ -391,9 +391,10 @@ proptest! {
         match convert(&Value::Double(double), Kind::Integer, &this) {
             Ok(Conversion::Exact(Value::Integer(back))) => {
                 prop_assert!(compare_integer_double(back, double) == Some(std::cmp::Ordering::Equal));
+                prop_assert!(same_double(back as f64, double));
             }
             Ok(Conversion::Lossy(Value::Integer(back))) => {
-                prop_assert!(double.fract() != 0.0);
+                prop_assert!(double.fract() != 0.0 || double.to_bits() == (-0.0_f64).to_bits());
                 prop_assert!(compare_integer_double(back, double.trunc()) == Some(std::cmp::Ordering::Equal));
             }
             Err(error) => {
@@ -401,6 +402,37 @@ proptest! {
                 prop_assert!(!double.is_finite() || double.abs() >= 9_223_372_036_854_775_808.0);
             }
             other => return Err(TestCaseError::fail(format!("{other:?}"))),
+        }
+    }
+
+    /// FS-085, FS-094: whatever the value and the type, a conversion marked exact converts back to
+    /// the same value (a string is judged by what it names instead), and none replaces or writes a
+    /// value FireCraft does not edit.
+    #[test]
+    fn an_exact_conversion_converts_back_and_none_touches_a_value_not_edited(value in value(2)) {
+        covers!(P: "FS-085");
+        let this = this_database();
+        for target in [
+            Kind::Null, Kind::Boolean, Kind::Integer, Kind::Double, Kind::Timestamp, Kind::String,
+            Kind::Bytes, Kind::Reference, Kind::GeoPoint, Kind::Array, Kind::Map, Kind::Vector,
+        ] {
+            let after = match convert(&value, target, &this) {
+                Ok(Conversion::Exact(after)) => {
+                    if value.kind() != Kind::String {
+                        let back = match convert(&after, value.kind(), &this) {
+                            Ok(Conversion::Exact(back) | Conversion::Lossy(back)) => Some(back),
+                            _ => None,
+                        };
+                        prop_assert_eq!(back.as_ref(), Some(&value));
+                    }
+                    after
+                }
+                Ok(Conversion::Lossy(after)) => after,
+                Ok(Conversion::NotOffered) | Err(_) => continue,
+            };
+            prop_assert!(!value.holds_read_only());
+            prop_assert!(!after.holds_read_only());
+            prop_assert_eq!(after.kind(), target);
         }
     }
 

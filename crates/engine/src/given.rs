@@ -3,13 +3,14 @@
 
 use serde_json::Value;
 
+use crate::commands::connections::edit::CheckCredentialOutput;
 use crate::connections::view::Tag;
 use crate::dispatch::Options;
 use crate::settings::SettingChange;
 
 /// One change that weakens a protection, as a confirmation states it (SEC-131, SEC-065): what
 /// changes, and its value before and after. Two are equal only when all three are.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StatedChange {
     what: String,
     before: Value,
@@ -58,6 +59,23 @@ impl StatedChange {
         }
     }
 
+    /// Replacing a connection's credential (CON-101): every fact the question shows, as
+    /// `connections.check_credential` gives them. That is how the connection signs in now, the
+    /// account and the label of its credential and of the new one, and how the two compare.
+    #[must_use]
+    pub fn credential(checked: &CheckCredentialOutput) -> Self {
+        let value = |shown| serde_json::to_value(shown).unwrap_or_default();
+        Self {
+            what: "credential".to_owned(),
+            before: serde_json::json!({
+                "method": checked.old_method, "principal": value(&checked.old),
+            }),
+            after: serde_json::json!({
+                "principal": value(&checked.new), "principals": checked.principals,
+            }),
+        }
+    }
+
     /// Removing the web passphrase (SEC-130): the credentials that go with it, those of the
     /// connections `connections` by ID and `unnamed` more, as `vault.status` gives them.
     #[must_use]
@@ -67,6 +85,15 @@ impl StatedChange {
             before: serde_json::json!({ "connections": connections, "unnamed": unnamed }),
             after: Value::Null,
         }
+    }
+}
+
+/// The values can name an account (SEC-041): only what changes is shown.
+impl std::fmt::Debug for StatedChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatedChange")
+            .field("what", &self.what)
+            .finish_non_exhaustive()
     }
 }
 

@@ -12,6 +12,7 @@ use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::{ACCOUNT, OTHER_ACCOUNT, Rig, id_of, key_file, rig};
+use crate::commands::connections::CheckCredential;
 use crate::connections::view::Tag;
 use crate::settings::SettingChange;
 use crate::{CONFIRMATION_REQUIRED, Caller, Given, StatedChange, StoreNeed};
@@ -219,6 +220,66 @@ fn a_credential_replaced_meanwhile_by_another_accounts_is_not_replaced_unconfirm
         assert_eq!(rig.list()[0]["principal"]["details"], OTHER_ACCOUNT);
         assert_eq!(rig.stored("credentials"), 1);
     }
+}
+
+/// Every fact of the question is judged again, not only the account: the label the user typed for
+/// a pasted token, and how the connection signs in.
+#[test]
+fn a_credential_whose_label_changed_meanwhile_is_not_replaced_unconfirmed() {
+    covers!("CON-101", "SEC-131");
+    let rig = rig();
+    let connection = id_of(&rig.add_token(&json!({ "name": "Shop", "label": "first" })));
+    let replace = json!({ "connection": connection, "key": key_file(ACCOUNT, 13) });
+    let (first, second) = rig.in_turns(
+        &(
+            "connections.update",
+            json!({ "connection": connection, "principal_label": "second" }),
+            None,
+        ),
+        &("connections.set_credential", replace.clone(), Some("Shop")),
+    );
+    first.unwrap();
+    assert!(is_outdated(&unconfirmed(second)));
+    assert_eq!(rig.list()[0]["method"], "pasted_token");
+    assert_eq!(rig.stored("credentials"), 0);
+    // Asked again, with nothing changed since, the same text confirms.
+    rig.confirmed("connections.set_credential", &replace, "Shop")
+        .unwrap();
+    assert_eq!(rig.list()[0]["principal"]["details"], ACCOUNT);
+}
+
+#[test]
+fn a_confirmation_of_the_credential_shown_confirms_no_other() {
+    covers!("CON-101", "SEC-131");
+    let rig = rig();
+    let connection = id_of(&rig.add_token(&json!({ "name": "Shop", "label": "first" })));
+    let replace = json!({ "connection": connection, "key": key_file(ACCOUNT, 13) });
+    let shown = || {
+        let checked = rig
+            .engine
+            .by(Caller::Interface)
+            .call::<CheckCredential>(serde_json::from_value(replace.clone()).unwrap());
+        let mut checked = checked;
+        rig.spawner.run_until_stalled();
+        let checked = block_on(checked.outcome()).unwrap().unwrap();
+        assert!(checked.asks_confirmation);
+        let change = StatedChange::credential(&checked);
+        assert!(!format!("{change:?}").contains("first"));
+        Given::of(vec!["Shop".to_owned()], vec![change])
+    };
+    let seen = shown();
+    rig.run(
+        "connections.update",
+        &json!({ "connection": connection, "principal_label": "second" }),
+    )
+    .unwrap();
+    // The label was changed while the user read the question: nothing is replaced.
+    let refused = rig.given("connections.set_credential", &replace, seen);
+    assert!(is_outdated(&unconfirmed(refused)));
+    assert_eq!(rig.list()[0]["method"], "pasted_token");
+    rig.given("connections.set_credential", &replace, shown())
+        .unwrap();
+    assert_eq!(rig.list()[0]["principal"]["details"], ACCOUNT);
 }
 
 #[test]

@@ -848,6 +848,9 @@ All notable changes to FireCraft are recorded here. The format follows
   found to need no confirmation, before something else changed the same connection or setting is
   refused and asked again, for `connections.update`, `settings.set`, `settings.reset`, imports and
   the removal of the passphrase; nothing is saved then.
+- Replacing a saved credential asks again when anything its question showed is no longer so when it
+  is confirmed, the account and the kind of credential included. `connections.check_credential`
+  also answers the kind of credential saved now (`old_method`).
 - A question the interface asks closes, or is asked anew with the values as they are, when what it
   is about changes meanwhile; a press on a question that did not show a change yet confirms
   nothing. It names the data that lowering a limit deletes at once, and says that lowering the

@@ -104,6 +104,55 @@ impl Number {
             .ok()
             .filter(|value| value.is_finite())
     }
+
+    /// Whether the token names `value` itself, so that reading it as that double loses nothing:
+    /// its decimal number is the double's exact one, or that of the double's shortest text, by
+    /// which `0.1` names the double nearest to it. `9007199254740993` does not name the double
+    /// 9007199254740992.0 it is rounded to, nor `-0` the double 0.0.
+    #[must_use]
+    pub fn names(&self, value: f64) -> bool {
+        let token = Decimal::of(&self.text);
+        let same = |text: &str| token.is_some() && token == Decimal::of(text);
+        value.is_finite()
+            && self.text.starts_with('-') == value.is_sign_negative()
+            && (Self::from_f64(value).is_some_and(|shortest| same(&shortest.text))
+                || same(&format!("{value:.766e}")))
+    }
+}
+
+/// The magnitude a number token names: its digits from the first to the last that is not zero,
+/// and the power of ten of the first. Zero has no digits.
+#[derive(PartialEq, Eq)]
+struct Decimal {
+    digits: String,
+    exponent: i64,
+}
+
+impl Decimal {
+    /// `None` when the exponent does not fit 64 bits.
+    fn of(token: &str) -> Option<Self> {
+        let token = token.strip_prefix('-').unwrap_or(token);
+        let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let all = format!("{whole}{fraction}");
+        let digits = all.trim_start_matches('0');
+        if digits.is_empty() {
+            return Some(Self {
+                digits: String::new(),
+                exponent: 0,
+            });
+        }
+        let zeros = i64::try_from(all.len().checked_sub(digits.len())?).ok()?;
+        let first = i64::try_from(whole.len()).ok()?.checked_sub(1)?;
+        Some(Self {
+            digits: digits.trim_end_matches('0').to_owned(),
+            exponent: exponent
+                .parse::<i64>()
+                .ok()?
+                .checked_add(first)?
+                .checked_sub(zeros)?,
+        })
+    }
 }
 
 /// Whether `bytes` is exactly one number token of RFC 8259.

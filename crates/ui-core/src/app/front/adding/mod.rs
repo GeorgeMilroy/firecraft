@@ -24,7 +24,7 @@ use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, MethodName, ServiceName,
 };
 use firecraft_engine::{
-    CANCELLED, CONFIRMATION_REQUIRED, Invocation, Options, SecretText, StoreState,
+    CANCELLED, CONFIRMATION_REQUIRED, Given, Invocation, SecretText, StatedChange, StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
@@ -884,7 +884,7 @@ impl Adding {
         }
     }
 
-    fn send_credential(&mut self, front: &Front, options: Options) {
+    fn send_credential(&mut self, front: &Front, given: Given) {
         if let Some((connection, key, token)) = self.next_credential() {
             let params = SetCredentialParams {
                 connection,
@@ -893,7 +893,7 @@ impl Adding {
             };
             self.problem = None;
             self.pending = Some(Pending::Set(
-                front.engine.call_with::<SetCredential>(params, options),
+                front.engine.call_confirming::<SetCredential>(params, given),
             ));
             self.stage = Stage::Running;
         }
@@ -901,10 +901,19 @@ impl Adding {
 
     /// Replaces the credential after the question.
     pub fn replace(&mut self, front: &Front) {
-        let name = self.confirms().map(|(view, _)| view.name.clone());
+        let given = self.confirms().map(|(view, check)| {
+            let texts = vec![view.name.clone()];
+            // The engine is told what the user was shown, so that the name confirms the
+            // replacement of no other credential.
+            if check.asks_confirmation {
+                Given::of(texts, vec![StatedChange::credential(check)])
+            } else {
+                Given::from(texts)
+            }
+        });
         self.confirm = None;
-        if let Some(name) = name {
-            self.send_credential(front, Options::default().confirmed(name));
+        if let Some(given) = given {
+            self.send_credential(front, given);
         }
     }
 
@@ -974,7 +983,7 @@ impl Adding {
                 self.confirm = Some(Box::new(check));
                 self.stage = Stage::Supply;
             }
-            Ok(_) => self.send_credential(front, Options::default()),
+            Ok(_) => self.send_credential(front, Given::default()),
             Err(error) => {
                 self.kept = None;
                 self.stage = Stage::Supply;

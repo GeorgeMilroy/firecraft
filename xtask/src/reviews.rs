@@ -19,13 +19,17 @@
 //! ```
 //!
 //! The fields are read as those of an evidence record are (see `evidence.rs`), and a record is
-//! never changed once committed, which the same comparison with the history checks. Each of the
-//! three sections holds text.
+//! never changed once committed, which the same comparison with the history checks. The result is
+//! one of the three and no more, but for the text after `pass with findings:`, so that its words
+//! cannot say other than what the check reads. The method, the reviewer and each of the three
+//! sections hold text: a comment, a heading, a fenced block or a lone mark is none.
 //!
 //! [`check`] refuses a completed stage while a commit made before the stage was completed is
-//! covered by no record. A commit is covered when a record whose result is not `fail` names it,
-//! alone or in a range, which is read as git reads it: without its first commit. Two kinds of
-//! commit are treated apart, because no record could ever name them in time:
+//! covered by no record. A record names a commit alone or in a range, which is read as git reads
+//! it: without its first commit. The latest record that names a commit decides: the commit is
+//! covered unless that record's result is `fail`, so a later review that finds something wrong
+//! uncovers it until a review after that passes. Two kinds of commit are treated apart, because no
+//! record could ever name them in time:
 //!
 //! - A commit that does nothing but add review records needs none. Otherwise the record of the
 //!   last review would itself need a review, without end.
@@ -39,7 +43,7 @@ use std::path::Path;
 
 use crate::catalog::{Milestone, Problem, parse_completed};
 use crate::date::Date;
-use crate::evidence::{self, Checked, Folder};
+use crate::evidence::{self, Checked, Folder, Verdict};
 use crate::process;
 use crate::repo::MILESTONES;
 
@@ -77,6 +81,8 @@ enum Span {
 struct Record {
     path: String,
     date: Date,
+    /// Its number within the day, from 1.
+    number: u32,
     commits: Vec<Span>,
     /// Whether its result lets it cover the commits it names.
     passes: bool,
@@ -123,6 +129,130 @@ fn parse_commits(field: &str) -> Result<Vec<Span>, String> {
     Ok(spans)
 }
 
+/// The verdict of a field Result: one of the three alone or with a full stop, or `pass with
+/// findings:` and text. Anything else could say the opposite of its first word.
+fn result(field: &str) -> Option<Verdict> {
+    let said = field
+        .strip_prefix("pass with findings:")
+        .filter(|text| holds_words(text))
+        .map_or_else(
+            || field.strip_suffix('.').unwrap_or(field),
+            |_| "pass with findings",
+        );
+    match said {
+        "pass" => Some(Verdict::Pass),
+        "pass with findings" => Some(Verdict::PassWithFindings),
+        "fail" => Some(Verdict::Fail),
+        _ => None,
+    }
+}
+
+/// What a reader of the rendered Markdown sees as text: comments, headings and fenced code blocks
+/// taken out, line by line.
+#[derive(Default)]
+struct Reading {
+    in_comment: bool,
+    /// The mark of the open fence, and how many times it stands there.
+    fence: Option<(char, usize)>,
+}
+
+/// What a line of a record is to a reader.
+enum Shown {
+    /// A heading `## …`, which starts a section.
+    Section(String),
+    /// Text, or nothing.
+    Text(String),
+}
+
+impl Reading {
+    fn line(&mut self, line: &str) -> Shown {
+        let nothing = Shown::Text(String::new());
+        if !self.in_comment {
+            let indent = line
+                .len()
+                .saturating_sub(line.trim_start_matches(' ').len());
+            let trimmed = line.trim();
+            let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let run = mark.map_or(0, |mark| trimmed.chars().take_while(|c| *c == mark).count());
+            let after = trimmed.get(run..).unwrap_or_default();
+            if let Some((open, length)) = self.fence {
+                if mark == Some(open) && run >= length && after.is_empty() && indent < 4 {
+                    self.fence = None;
+                }
+                return nothing;
+            }
+            if let Some(mark) = mark
+                && run >= 3
+                && !(mark == '`' && after.contains('`'))
+            {
+                self.fence = Some((mark, run));
+                return nothing;
+            }
+        }
+        let shown = self.without_comments(line);
+        if let Some(title) = shown.strip_prefix("## ") {
+            return Shown::Section(title.trim().to_owned());
+        }
+        let hashes = shown.trim_start().trim_start_matches('#');
+        let is_heading =
+            shown.trim_start().starts_with('#') && (hashes.is_empty() || hashes.starts_with(' '));
+        if is_heading {
+            return nothing;
+        }
+        Shown::Text(shown)
+    }
+
+    /// `line` without its HTML comments. One inside a code span is text, and one that starts a
+    /// line goes on until it is closed.
+    fn without_comments(&mut self, line: &str) -> String {
+        let mut shown = String::new();
+        let mut rest = line;
+        loop {
+            if self.in_comment {
+                let Some((_, after)) = rest.split_once("-->") else {
+                    return shown;
+                };
+                self.in_comment = false;
+                rest = after;
+            }
+            let Some(at) = rest.find(['`', '<']) else {
+                shown.push_str(rest);
+                return shown;
+            };
+            let (before, from) = rest.split_at(at);
+            shown.push_str(before);
+            if let Some(comment) = from.strip_prefix("<!--")
+                && (comment.contains("-->") || shown.trim().is_empty())
+            {
+                self.in_comment = true;
+                rest = comment;
+                continue;
+            }
+            let ticks = from
+                .len()
+                .saturating_sub(from.trim_start_matches('`').len());
+            let (mark, after) = from.split_at(ticks.max(1));
+            // A code span ends at as many backquotes as it began with.
+            let end = (ticks > 0)
+                .then(|| after.find(mark))
+                .flatten()
+                .map_or(0, |end| end.saturating_add(ticks));
+            let (span, after) = after.split_at(end);
+            shown.push_str(mark);
+            shown.push_str(span);
+            rest = after;
+        }
+    }
+}
+
+/// Whether `text` says anything: a letter or a digit outside comments, headings and fences.
+fn holds_words(text: &str) -> bool {
+    let mut reading = Reading::default();
+    text.lines().any(|line| {
+        matches!(reading.line(line), Shown::Text(shown) if shown.chars().any(char::is_alphanumeric))
+    })
+}
+
 /// Reads one record.
 fn parse(path: &str, text: &str) -> Result<Record, Problem> {
     let fail = |line: usize, message: String| Problem::new(path, line, message);
@@ -141,28 +271,43 @@ fn parse(path: &str, text: &str) -> Result<Record, Problem> {
     }
     let mut rest = lines.get(1..).unwrap_or_default().iter();
     let values = evidence::read_fields(path, &mut rest, &FIELDS)?;
-    let [commits, _, result, _] = values.as_slice() else {
+    let [commits, method, outcome, by] = values.as_slice() else {
         return Err(fail(0, String::from("incomplete record")));
     };
     let commits = parse_commits(commits).map_err(|message| fail(0, message))?;
-    let verdict = result
-        .lines()
-        .next()
-        .and_then(evidence::verdict)
-        .ok_or_else(|| fail(0, String::from("no result")))?;
+    for (field, value) in [("Method", method), ("By", by)] {
+        if !holds_words(value) {
+            return Err(fail(0, format!("the field {field} says nothing")));
+        }
+    }
+    let verdict = result(outcome).ok_or_else(|| {
+        fail(
+            0,
+            String::from(
+                "the field Result is `pass`, `pass with findings` or `fail` and nothing more, \
+                 except text after `pass with findings:`; what else there is to say goes under \
+                 Findings",
+            ),
+        )
+    })?;
 
     // The sections, each with whether it holds any text.
-    let mut sections: BTreeMap<&str, bool> = BTreeMap::new();
-    let mut current = None;
+    let mut sections: BTreeMap<String, bool> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut reading = Reading::default();
     for (number, line) in rest {
-        if let Some(title) = line.strip_prefix("## ") {
-            let title = title.trim();
-            if sections.insert(title, false).is_some() {
-                return Err(fail(*number, format!("a second section `## {title}`")));
+        match reading.line(line) {
+            Shown::Section(title) => {
+                if sections.insert(title.clone(), false).is_some() {
+                    return Err(fail(*number, format!("a second section `## {title}`")));
+                }
+                current = Some(title);
             }
-            current = Some(title);
-        } else if let Some(filled) = current.and_then(|title| sections.get_mut(title)) {
-            *filled |= !line.trim().is_empty();
+            Shown::Text(text) => {
+                if let Some(filled) = current.as_ref().and_then(|title| sections.get_mut(title)) {
+                    *filled |= text.chars().any(char::is_alphanumeric);
+                }
+            }
         }
     }
     for title in SECTIONS {
@@ -172,7 +317,8 @@ fn parse(path: &str, text: &str) -> Result<Record, Problem> {
                 return Err(fail(
                     0,
                     format!(
-                        "the section `## {title}` is empty; say that there is nothing, and why"
+                        "the section `## {title}` is empty (a comment, a heading or a fenced \
+                         block is no text); say that there is nothing, and why"
                     ),
                 ));
             }
@@ -182,6 +328,7 @@ fn parse(path: &str, text: &str) -> Result<Record, Problem> {
     Ok(Record {
         path: path.to_owned(),
         date,
+        number,
         commits,
         passes: verdict.passes(),
     })
@@ -313,7 +460,8 @@ fn commits_to_cover(
     Ok(reachable)
 }
 
-/// The commits of `all` that `records` cover, and the problems of the hashes they name.
+/// The commits of `all` that `records` cover, and the problems of the hashes they name. The records
+/// are taken in the order of their dates and numbers, and the last that names a commit decides.
 fn covered(
     dir: &Path,
     all: &BTreeSet<String>,
@@ -321,6 +469,8 @@ fn covered(
 ) -> Result<(BTreeSet<String>, Vec<Problem>), String> {
     let mut covered = BTreeSet::new();
     let mut problems = Vec::new();
+    let mut records: Vec<&Record> = records.iter().collect();
+    records.sort_by_key(|record| (record.date, record.number));
     for record in records {
         for span in &record.commits {
             let (ends, named) = match span {
@@ -356,6 +506,8 @@ fn covered(
             };
             if record.passes {
                 covered.extend(named);
+            } else {
+                covered.retain(|commit| !named.contains(commit));
             }
         }
     }
@@ -385,7 +537,8 @@ fn uncovered(missing: &[&str], completed: &[Milestone]) -> Option<Problem> {
         0,
         format!(
             "{} cannot be completed: {} commit(s) made before that are covered by no review \
-             record in {DIR} whose result passes: {} (QA-030, QA-101, ADR-0016)",
+             record in {DIR} whose result passes, or a later one failed them: {} (QA-030, QA-101, \
+             ADR-0016)",
             stages.join(", "),
             missing.len(),
             names.join(", ")
@@ -577,6 +730,123 @@ mod tests {
     }
 
     #[test]
+    fn a_result_says_one_of_the_three_and_nothing_against_it() {
+        covers!("QA-030");
+        let with = |result: &str| parse(PATH, &good().replace("** pass", &format!("** {result}")));
+        for (result, passes) in [
+            ("pass", true),
+            ("pass.", true),
+            ("pass with findings", true),
+            ("pass with findings.", true),
+            ("pass with findings: two low ones, both fixed", true),
+            ("pass with findings: two low ones,\n  both fixed", true),
+            ("fail", false),
+            ("fail.", false),
+        ] {
+            assert_eq!(with(result).unwrap().passes, passes, "{result}");
+        }
+        for result in [
+            "pass, no: fail, finding 1 is open and critical",
+            "pass: finding 1 is open",
+            "pass..",
+            "pass with findings:",
+            "pass with findings, one of them open",
+            "fail: finding 1 is open",
+            "pass\n  once finding 1 is fixed",
+        ] {
+            let problem = with(result).unwrap_err().to_string();
+            assert!(problem.contains("the field Result is"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_section_or_a_field_with_nothing_to_read_is_empty() {
+        covers!("QA-030");
+        for nothing in [
+            "<!-- to write -->",
+            "<!-- to\nwrite,\n## Findings\nlater -->",
+            "### Open",
+            "- ",
+            "---",
+            "```\nsome output\n```",
+            "~~~text\n```\n## Findings\n~~~",
+        ] {
+            let text = good().replace("No line applies.", nothing);
+            let problem = parse(PATH, &text).unwrap_err().to_string();
+            assert!(
+                problem.contains("the section `## Security checklist` is empty"),
+                "{nothing}: {problem}"
+            );
+        }
+        for something in [
+            "`<!-- a comment -->` was accepted.",
+            "<!-- short --> None.",
+            "### Open\n\n- 1",
+            "```\n## Findings\n```\n\nThe output above.",
+            "#1 is open.",
+            "A ``` in a line.",
+        ] {
+            let text = good().replace("No line applies.", something);
+            assert!(parse(PATH, &text).is_ok(), "{something}");
+        }
+        // Sections written inside a fence are none.
+        let fenced = good().replace("## Findings", "```\n## Findings") + "```\n";
+        let problem = parse(PATH, &fenced).unwrap_err().to_string();
+        assert!(problem.contains("is missing"), "{problem}");
+        for (field, from) in [("Method", "read the change"), ("By", "a reviewer")] {
+            for nothing in ["-", "<!-- who -->"] {
+                let problem = parse(PATH, &good().replace(from, nothing))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    problem.contains(&format!("the field {field} says nothing")),
+                    "{problem}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_review_that_failed_uncovers_what_it_names_until_one_passes() {
+        covers!("QA-030");
+        let repository = Repository::new("review-order");
+        repository.write(MILESTONES, "completed = []\n");
+        let first = repository.commit("first");
+        repository.write("a.txt", "a");
+        let second = repository.commit("second");
+        repository.write(MILESTONES, "completed = [\"M0\"]\n");
+        let both = format!("`{first}`, `{second}`");
+        // By number, not by name: the tenth of a day comes after the second.
+        for number in 1..=9 {
+            let name = match number {
+                1 => String::from("2026-12-20"),
+                number => format!("2026-12-20-{number}"),
+            };
+            add_record(&repository, &name, &both, "pass");
+        }
+        assert_eq!(problems(&repository, M0), Vec::<String>::new());
+        add_record(
+            &repository,
+            "2026-12-20-10",
+            &format!("`{first}..{second}`"),
+            "fail",
+        );
+        let found = problems(&repository, M0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains(&format!("failed them: {} (", evidence::short(&second))),
+            "{found:?}"
+        );
+        add_record(
+            &repository,
+            "2026-12-21",
+            &format!("`{second}`"),
+            "pass with findings",
+        );
+        assert_eq!(problems(&repository, M0), Vec::<String>::new());
+    }
+
+    #[test]
     fn only_a_commit_that_adds_nothing_but_records_needs_no_review() {
         covers!("QA-030");
         let log = "commit 1\n\nA\tdocs/reviews/2026-12-22.md\nA\tdocs/reviews/2026-12-22-2.md\n\
@@ -599,8 +869,8 @@ mod tests {
         assert!(
             message.starts_with(
                 "docs/specs/milestones.toml: M0 cannot be completed: 2 commit(s) made before \
-                 that are covered by no review record in docs/reviews/ whose result passes: \
-                 aaaaaaaaaa, bbbbbbbbbb ("
+                 that are covered by no review record in docs/reviews/ whose result passes, or a \
+                 later one failed them: aaaaaaaaaa, bbbbbbbbbb ("
             ),
             "{message}"
         );
@@ -664,18 +934,13 @@ mod tests {
             &format!("`{first}..{third}`"),
             "pass with findings",
         );
-        add_record(
-            &repository,
-            "2026-12-21-2",
-            &format!("`{first}`"),
-            "fail: finding 1 is open",
-        );
+        add_record(&repository, "2026-12-21-2", &format!("`{first}`"), "fail");
         let found = problems(&repository, M0);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].contains(&format!(
                 "1 commit(s) made before that are covered by no review record in docs/reviews/ \
-                 whose result passes: {} (",
+                 whose result passes, or a later one failed them: {} (",
                 evidence::short(&first)
             )),
             "{found:?}"
@@ -700,7 +965,7 @@ mod tests {
         assert!(
             found[0].contains(&format!(
                 "2 commit(s) made before that are covered by no review record in docs/reviews/ \
-                 whose result passes: {}, {} (",
+                 whose result passes, or a later one failed them: {}, {} (",
                 evidence::short(&closing),
                 evidence::short(&later)
             )),

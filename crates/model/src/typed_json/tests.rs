@@ -1238,3 +1238,82 @@ fn typed_json_lines_skip_empty_lines_after_the_header() {
         })))
     );
 }
+
+/// `text` read over the Typed JSON `before`, as Typed JSON.
+fn pasted_over(before: &str, text: &str) -> String {
+    let before = read(before).unwrap();
+    let json = json::read(text.as_bytes(), LIMITS).unwrap();
+    typed(&decode_over(&json, &before, &this()).unwrap())
+}
+
+#[test]
+fn a_part_whose_plain_json_did_not_change_stays_as_it_is() {
+    covers!("UX-206");
+    let at = r#"{"$timestamp":"2026-01-01T00:00:00.000000Z"}"#;
+    let plain_at = r#""2026-01-01T00:00:00.000000Z""#;
+    for (before, text, after) in [
+        // One field edited, one added: the others keep their types, at any depth.
+        (
+            format!(r#"{{"at":{at},"m":{{"d":{{"$double":1}},"n":1}}}}"#),
+            format!(r#"{{"m":{{"n":2,"d":1}},"new":1,"at":{plain_at}}}"#),
+            format!(r#"{{"at":{at},"m":{{"d":{{"$double":1}},"n":2}},"new":1}}"#),
+        ),
+        // An item removed at the start, added in the middle, moved, and edited inside.
+        (
+            format!(r#"["x",{at},{{"$double":2}}]"#),
+            format!("[{plain_at},2]"),
+            format!(r#"[{at},{{"$double":2}}]"#),
+        ),
+        (
+            format!(r#"[{at},{{"$double":2}}]"#),
+            format!("[{plain_at},true,2]"),
+            format!(r#"[{at},true,{{"$double":2}}]"#),
+        ),
+        (
+            format!(r#"[{at},"x",{{"$double":2}}]"#),
+            format!(r#"[2,"x",{plain_at}]"#),
+            format!(r#"[{{"$double":2}},"x",{at}]"#),
+        ),
+        (
+            format!(r#"[{{"at":{at},"n":1}},{at}]"#),
+            format!(r#"[{{"at":{plain_at},"n":2}},{plain_at}]"#),
+            format!(r#"[{{"at":{at},"n":2}},{at}]"#),
+        ),
+        // Of two items with the same plain JSON, the one at the end stays the one at the end.
+        (
+            format!(r#"[{at},"x",{plain_at}]"#),
+            format!(r#"["x",{plain_at}]"#),
+            format!(r#"["x",{plain_at}]"#),
+        ),
+        // Typed JSON is read as itself, its unchanged parts kept inside `$map` too.
+        (
+            format!(r#"{{"$map":{{"$x":{at},"n":1}}}}"#),
+            format!(r#"{{"$map":{{"$x":{plain_at},"n":{{"$double":1}}}}}}"#),
+            format!(r#"{{"$map":{{"$x":{at},"n":{{"$double":1}}}}}}"#),
+        ),
+        (
+            String::from(r#"{"a":1}"#),
+            format!(r#"{{"a":{at}}}"#),
+            format!(r#"{{"a":{at}}}"#),
+        ),
+    ] {
+        assert_eq!(pasted_over(&before, &text), after, "{text} over {before}");
+    }
+    // What is not Typed JSON is refused where it is, and so is a value too deep.
+    let before = read(r#"{"a":[1,2]}"#).unwrap();
+    let refused = |text: &str| {
+        let json = json::read(
+            text.as_bytes(),
+            Limits {
+                max_bytes: 1 << 20,
+                max_depth: 200,
+            },
+        );
+        decode_over(&json.unwrap(), &before, &this()).unwrap_err()
+    };
+    let error = refused(r#"{"a":[1,{"$int":1}]}"#);
+    assert_eq!(error.rule(), DecodeRule::IntInvalid);
+    assert_eq!(format_json_path(&error.path()), r#"$.a[1]["$int"]"#);
+    let deep = format!(r#"{{"a":[1,{}{}]}}"#, "[".repeat(63), "]".repeat(63));
+    assert_eq!(refused(&deep).rule(), DecodeRule::TooDeep);
+}

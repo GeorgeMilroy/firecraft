@@ -373,6 +373,19 @@ impl Value {
             _ => false,
         }
     }
+
+    /// Whether this value is, or holds at any depth, a value FireCraft does not edit
+    /// ([`Value::is_read_only`], FS-094). This is the one place that decides it: an edit, a paste
+    /// or a change of type that would replace such a value, or write one, asks here first.
+    #[must_use]
+    pub fn holds_read_only(&self) -> bool {
+        self.is_read_only()
+            || match self {
+                Self::Map(map) => map.iter().any(|(_, value)| value.holds_read_only()),
+                Self::Array(items) => items.iter().any(Self::holds_read_only),
+                _ => false,
+            }
+    }
 }
 
 /// A document: its path in its database, its fields, and its create and update times, both

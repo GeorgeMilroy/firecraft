@@ -42,17 +42,21 @@ pub mod base64;
 mod canonical;
 mod decode;
 mod encode;
+mod exact;
 mod file;
+mod over;
 mod plain;
 pub mod text;
 
 pub use canonical::{HashRule, canonical_document, canonical_value};
 pub use decode::{DecodeError, DecodeRule, Step, decode, decode_document, format_json_path};
 pub use encode::{encode, encode_document, encode_fields};
+pub use exact::is_exact;
 pub use file::{
     FORMAT_VERSION, FileError, Header, MAX_JSON_DEPTH, Scope, TypedJsonFile, read_document,
     read_file, read_lines, read_value, write_document, write_file, write_lines, write_value,
 };
+pub use over::decode_over;
 pub use plain::{plain, plain_fields, plain_text};
 
 #[cfg(test)]

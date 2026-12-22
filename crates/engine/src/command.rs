@@ -1,6 +1,6 @@
 //! The typed command interface: what a command implements, and the context it runs in.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use firecraft_model::{Category, Error, FactValue, StaticText, error_code};
 use firecraft_ports::{BoxFuture, Clock, Logger, MaybeSend, MaybeSync, Spawner};
@@ -199,6 +199,8 @@ pub struct Context {
     given: Arc<Given>,
     /// The number of items the caller confirmed for a large read, when it had to (PRD-015).
     confirmed_items: Option<u64>,
+    /// The changes the confirmation was judged on before the body ran, when the command said them.
+    judged_on: Arc<OnceLock<Vec<StatedChange>>>,
 }
 
 impl Context {
@@ -217,6 +219,7 @@ impl Context {
             tab: None,
             given: Arc::default(),
             confirmed_items: None,
+            judged_on: Arc::default(),
         }
     }
 
@@ -260,6 +263,20 @@ impl Context {
     /// asked for.
     pub(crate) const fn confirmed_items(&self) -> Option<u64> {
         self.confirmed_items
+    }
+
+    /// Keeps `changes`, which the confirmation is being judged on, for
+    /// [`Context::judged_the_same`]. Called once, by the command's confirmation.
+    pub(crate) fn judged_on(&self, changes: Vec<StatedChange>) {
+        // A second call would be of the same invocation: the first reading stands.
+        let _ = self.judged_on.set(changes);
+    }
+
+    /// Whether the confirmation was judged on exactly `changes`. A caller that gives a text alone
+    /// does not say what the user was shown; this at least refuses a change other than the one
+    /// there was when the text was accepted.
+    pub(crate) fn judged_the_same(&self, changes: &[StatedChange]) -> bool {
+        self.judged_on.get().is_some_and(|judged| judged == changes)
     }
 
     /// The same context, for an invocation from `tab`.

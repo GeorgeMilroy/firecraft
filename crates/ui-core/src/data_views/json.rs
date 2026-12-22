@@ -14,12 +14,13 @@
 //! `\u` escape ([`inert_json`]), which reads back to the same value and is visible; a character
 //! of that kind typed or pasted into the editor is drawn as the mark of SEC-128.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{
-    DatabaseName, DocumentPath, Edition, FieldNameRule, GeoPoint, IdRule, Map, PathRule, Place,
-    RangeRule, Timestamp, Value, WriteRule, validate_write,
+    DatabaseName, DocumentPath, Edition, FieldNameRule, GeoPoint, IdRule, MAX_VIOLATIONS, Map,
+    PathRule, Place, RangeRule, Timestamp, Value, WriteRule, validate_write,
 };
 use firecraft_model::json::{self as model_json, Limits, ReadError, Style};
 use firecraft_model::must_escape;
@@ -27,7 +28,7 @@ use firecraft_model::typed_json::{
     self, DecodeError, DecodeRule, MAX_JSON_DEPTH, Step, encode, encode_fields, plain, plain_fields,
 };
 
-use super::diff::{self, DiffPath};
+use super::diff::{self, DiffPath, StepRef};
 use super::value::{self, ShowContext};
 use crate::tokens::data::{JSON_TEXT_PER_DOCUMENT_BYTE, UNICODE_ESCAPE_DIGITS};
 
@@ -327,17 +328,35 @@ impl Outline {
     /// The line and column, from 1, of byte `offset`; the column counts characters.
     #[must_use]
     pub fn place(&self, text: &str, offset: usize) -> TextPlace {
+        self.place_after(text, offset, None, &mut 0)
+    }
+
+    /// [`Outline::place`], counting on from `last`, an earlier place, when it is on the same line:
+    /// so the places of many offsets in their order read each line once, however long it is.
+    /// Adds the bytes read to `work`.
+    fn place_after(
+        &self,
+        text: &str,
+        offset: usize,
+        last: Option<TextPlace>,
+        work: &mut usize,
+    ) -> TextPlace {
         let line = self
             .starts
             .partition_point(|start| *start <= offset)
             .saturating_sub(1);
-        let start = self.starts.get(line).copied().unwrap_or(0);
-        let column = text
-            .get(start..offset.max(start))
-            .map_or(0, |before| before.chars().count());
+        let number = line.saturating_add(1);
+        let (start, column) = last
+            .filter(|last| last.line == number && last.offset <= offset)
+            .map_or_else(
+                || (self.starts.get(line).copied().unwrap_or(0), 1),
+                |last| (last.offset, last.column),
+            );
+        let before = text.get(start..offset.max(start)).unwrap_or_default();
+        *work = work.saturating_add(before.len());
         TextPlace {
-            line: line.saturating_add(1),
-            column: column.saturating_add(1),
+            line: number,
+            column: column.saturating_add(before.chars().count()),
             offset,
         }
     }
@@ -501,10 +520,19 @@ impl Checked {
 }
 
 /// Checks an edited text as the user types (UX-112, FS-086, FS-093, FS-094): read by the model,
-/// decoded as Typed JSON of a map, every value FireCraft does not edit as it was opened, and
-/// judged by `validate_write` with the edition's limits.
+/// decoded as Typed JSON of a map, every value FireCraft does not edit as it was opened, or its
+/// field removed, and judged by `validate_write` with the edition's limits.
+///
+/// The work is linear in the text and the fields opened, however many problems there are: at most
+/// [`MAX_VIOLATIONS`] of a kind are listed and the rest counted, and one walk of the text finds
+/// the places of all those listed.
 #[must_use]
 pub fn check(text: &str, cx: &EditContext<'_>) -> Checked {
+    check_counting(text, cx, &mut 0)
+}
+
+/// [`check`], adding to `work` the bytes read to find the places of the problems.
+fn check_counting(text: &str, cx: &EditContext<'_>, work: &mut usize) -> Checked {
     let outline = Outline::of(text, false);
     let max_bytes = usize::try_from(cx.edition.max_document_bytes())
         .unwrap_or(usize::MAX)
@@ -525,7 +553,17 @@ pub fn check(text: &str, cx: &EditContext<'_>) -> Checked {
     let value = match typed_json::decode(&json, cx.this) {
         Ok(value) => value,
         Err(error) => {
-            let at = locate(text, &error.path(), None).map(|offset| outline.place(text, offset));
+            let path = error.path();
+            let steps = path
+                .iter()
+                .map(|step| match step {
+                    Step::Member(name) => StepRef::Field(name),
+                    Step::Index(index) => StepRef::Index(*index),
+                })
+                .collect();
+            let at = locate_all(text, &[steps], None, work)
+                .first()
+                .map(|offset| outline.place(text, *offset));
             return Checked {
                 problems: vec![Problem {
                     message: decode_text(&error),
@@ -546,50 +584,59 @@ pub fn check(text: &str, cx: &EditContext<'_>) -> Checked {
             ..Checked::default()
         };
     };
-    let mut problems = Vec::new();
-    for change in diff::diff_fields(Some(cx.opened), Some(&fields)).changes {
-        let touches = [change.before.as_ref(), change.after.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(holds_read_only);
-        if touches {
-            problems.push(Problem {
-                message: tr!(
-                    "This value is one FireCraft does not edit (a vector, or a map with a name reserved by Firestore); it must stay as it was read."
-                ),
-                at: locate_field(text, &change.path, cx.this)
-                    .map(|offset| outline.place(text, offset)),
-                field: Some(change.path.text()),
-            });
+    let mut listed: Vec<Listed> = Vec::new();
+    let mut unlisted = 0_usize;
+    diff::each_change(cx.opened, &fields, &mut |change| {
+        // Removing the field that holds such a value writes no value: it is a removal as any
+        // other (FS-084, FS-094). A field given another name is a removal and an added value,
+        // and the added value is refused.
+        let removes_field = change.kind == diff::ChangeKind::Removed
+            && matches!(change.path.last(), Some(StepRef::Field(_)));
+        let touches = || {
+            [change.before, change.after]
+                .into_iter()
+                .flatten()
+                .any(Value::holds_read_only)
+        };
+        if removes_field || !touches() {
+            return;
         }
-    }
+        if listed.len() >= MAX_VIOLATIONS {
+            unlisted = unlisted.saturating_add(1);
+            return;
+        }
+        let path = DiffPath::of(change.path);
+        listed.push(Listed {
+            message: tr!(
+                "This value is one FireCraft does not edit (a vector, or a map with a name reserved by Firestore); it must stay as it was read, or its field be removed."
+            ),
+            field: Some(path.text()),
+            path: Some(path),
+        });
+    });
     let violations = validate_write(cx.edition, cx.this, cx.path, &fields);
-    let unlisted = violations.unlisted();
+    unlisted = unlisted.saturating_add(violations.unlisted());
     for violation in violations.listed() {
-        let (at, field) = match &violation.place {
+        let (path, field) = match &violation.place {
             Place::Document => (None, None),
-            Place::Field(path) => {
-                let steps = DiffPath(
+            Place::Field(path) => (
+                Some(DiffPath(
                     path.segments()
                         .iter()
                         .cloned()
                         .map(diff::Step::Field)
                         .collect(),
-                );
-                (
-                    locate_field(text, &steps, cx.this).map(|offset| outline.place(text, offset)),
-                    Some(path.format()),
-                )
-            }
+                )),
+                Some(path.format()),
+            ),
         };
-        problems.push(Problem {
+        listed.push(Listed {
             message: rule_text(violation.rule),
-            at,
             field,
+            path,
         });
     }
-    // The first problem in the text comes first: it is the one marked (UX-112).
-    problems.sort_by_key(|problem| problem.at.map_or(usize::MAX, |at| at.offset));
+    let problems = placed(text, &outline, listed, cx.this, work);
     let size = firecraft_model::firestore::document_size(cx.path, &fields);
     Checked {
         fields: Some(fields),
@@ -599,17 +646,63 @@ pub fn check(text: &str, cx: &EditContext<'_>) -> Checked {
     }
 }
 
-/// Whether `value` is, or holds at any depth, a value FireCraft does not edit (FS-094).
-#[must_use]
-pub fn holds_read_only(value: &Value) -> bool {
-    if value.is_read_only() {
-        return true;
+/// A problem listed, before its place in the text is known.
+struct Listed {
+    message: String,
+    field: Option<String>,
+    path: Option<DiffPath>,
+}
+
+/// The problems `listed`, each with its place in the text: the first in the text first, since it
+/// is the one marked (UX-112), and those without a place last.
+fn placed(
+    text: &str,
+    outline: &Outline,
+    listed: Vec<Listed>,
+    this: &DatabaseName,
+    work: &mut usize,
+) -> Vec<Problem> {
+    let paths = listed
+        .iter()
+        .filter_map(|problem| problem.path.as_ref())
+        .map(|path| {
+            path.0
+                .iter()
+                .map(|step| match step {
+                    diff::Step::Field(name) => StepRef::Field(name),
+                    diff::Step::Index(index) => StepRef::Index(*index),
+                })
+                .collect()
+        })
+        .collect::<Vec<Vec<_>>>();
+    let mut offsets = if paths.is_empty() {
+        Vec::new()
+    } else {
+        locate_all(text, &paths, Some(&map_marker(this)), work)
     }
-    match value {
-        Value::Map(map) => map.iter().any(|(_, value)| holds_read_only(value)),
-        Value::Array(items) => items.iter().any(holds_read_only),
-        _ => false,
-    }
+    .into_iter();
+    let mut found = listed
+        .into_iter()
+        .map(|problem| {
+            let offset = problem.path.as_ref().and_then(|_| offsets.next());
+            (offset, problem)
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_key(|(offset, _)| offset.unwrap_or(usize::MAX));
+    let mut last: Option<TextPlace> = None;
+    found
+        .into_iter()
+        .map(|(offset, problem)| {
+            if let Some(offset) = offset {
+                last = Some(outline.place_after(text, offset, last, work));
+            }
+            Problem {
+                message: problem.message,
+                at: offset.and(last),
+                field: problem.field,
+            }
+        })
+        .collect()
 }
 
 fn read_problem(error: ReadError, max_bytes: usize, text: &str, outline: &Outline) -> Problem {
@@ -758,68 +851,151 @@ pub fn format_text(text: &str) -> Result<String, Problem> {
         .map_err(|error| read_problem(error, text.len(), text, &outline))
 }
 
-/// The byte offset in `text`, which the model has read, of the place `steps` lead to: a
-/// member's name, or an item. With the name of the map marker, a map written as `{"$map": …}`
-/// is looked into, so that a field path finds its field.
-#[must_use]
-pub fn locate(text: &str, steps: &[Step], map_marker: Option<&str>) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut at = skip_space(bytes, 0);
-    let mut found = at;
-    for step in steps {
-        if let Some(marker) = map_marker {
-            at = through_map_marker(text, at, marker)?;
-        }
-        match (step, bytes.get(at)) {
-            (Step::Member(name), Some(b'{')) => {
-                let (key, value) = members(text, at)?
-                    .into_iter()
-                    .find(|(member, _, _)| member == name)
-                    .map(|(_, key, value)| (key, value))?;
-                found = key;
-                at = value;
-            }
-            (Step::Index(index), Some(b'[')) => {
-                at = items(text, at)?.get(*index).copied()?;
-                found = at;
-            }
-            _ => return None,
+/// Where each of `paths` leads in `text`, which the model has read: the byte offset of a member's
+/// name or of an item, or for a path that is not in the text (a field removed) that of the nearest
+/// place on its way that is. With the name of the map marker, a map written as `{"$map": …}` is
+/// looked into, so that a field path finds its field.
+///
+/// One walk of the text finds them all: no byte is read twice but a name's, which is decoded.
+/// Adds the bytes read to `work`.
+fn locate_all(
+    text: &str,
+    paths: &[Vec<StepRef<'_>>],
+    map_marker: Option<&str>,
+    work: &mut usize,
+) -> Vec<usize> {
+    let mut wanted = Wanted::default();
+    for path in paths {
+        let mut node = &mut wanted;
+        for step in path {
+            node = match step {
+                StepRef::Field(name) => node.members.entry(name).or_default(),
+                StepRef::Index(index) => node.items.entry(*index).or_default(),
+            };
         }
     }
-    Some(found)
-}
-
-/// [`locate`] for a record's path: its fields' names, and its items.
-#[must_use]
-pub fn locate_field(text: &str, path: &DiffPath, this: &DatabaseName) -> Option<usize> {
-    let marker = map_marker(this);
-    let steps = path
-        .0
+    let start = skip_space(text.as_bytes(), 0);
+    let mut walk = Locating {
+        text,
+        map_marker,
+        work,
+    };
+    // A text that ends early leaves what was not reached at the nearest place.
+    let _ = walk.value(start, &mut wanted);
+    paths
         .iter()
-        .map(|step| match step {
-            diff::Step::Field(name) => Step::Member(name.clone()),
-            diff::Step::Index(index) => Step::Index(*index),
+        .map(|path| {
+            let mut node = &wanted;
+            let mut found = start;
+            for step in path {
+                let next = match step {
+                    StepRef::Field(name) => node.members.get(name),
+                    StepRef::Index(index) => node.items.get(index),
+                };
+                let Some((next, at)) = next.and_then(|next| Some((next, next.found?))) else {
+                    break;
+                };
+                found = at;
+                node = next;
+            }
+            found
         })
-        .collect::<Vec<_>>();
-    // A field that is not in the text (one removed) is placed at the nearest place that is.
-    (0..=steps.len()).rev().find_map(|count| {
-        locate(
-            text,
-            steps.get(..count).unwrap_or_default(),
-            Some(marker.as_str()),
-        )
-    })
+        .collect()
 }
 
-/// When the object at `at` is `{"$map": …}`, the start of the object inside; else `at`.
-fn through_map_marker(text: &str, at: usize, marker: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if bytes.get(at) != Some(&b'{') {
-        return Some(at);
+/// The places looked for below one place, and where that one was found.
+#[derive(Default)]
+struct Wanted<'a> {
+    members: HashMap<&'a str, Self>,
+    items: HashMap<usize, Self>,
+    found: Option<usize>,
+}
+
+/// The one walk of a text that finds the places wanted.
+struct Locating<'t, 'w> {
+    text: &'t str,
+    map_marker: Option<&'t str>,
+    work: &'w mut usize,
+}
+
+impl Locating<'_, '_> {
+    /// Counts the bytes from `from` to `to` as read, and gives `to`.
+    fn read(&mut self, from: usize, to: usize) -> usize {
+        *self.work = self.work.saturating_add(to.saturating_sub(from));
+        to
     }
-    match members(text, at)?.as_slice() {
-        [(name, _, value)] if name == marker && bytes.get(*value) == Some(&b'{') => Some(*value),
-        _ => Some(at),
+
+    fn space(&mut self, at: usize) -> usize {
+        let end = skip_space(self.text.as_bytes(), at);
+        self.read(at, end)
+    }
+
+    fn skip(&mut self, at: usize) -> Option<usize> {
+        let end = skip_value(self.text.as_bytes(), at)?;
+        Some(self.read(at, end))
+    }
+
+    /// Reads the value at `at`, noting the places `wanted` below it, and gives its end. A value
+    /// nothing is wanted in is skipped. The recursion is as deep as the paths wanted.
+    fn value(&mut self, at: usize, wanted: &mut Wanted<'_>) -> Option<usize> {
+        match self.text.as_bytes().get(at) {
+            Some(b'{') if !wanted.members.is_empty() => self.object(at, wanted),
+            Some(b'[') if !wanted.items.is_empty() => self.array(at, wanted),
+            _ => self.skip(at),
+        }
+    }
+
+    fn object(&mut self, at: usize, wanted: &mut Wanted<'_>) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let mut index = self.space(at.saturating_add(1));
+        while bytes.get(index) == Some(&b'"') {
+            let key_end = string_end(bytes, index);
+            let raw = self.text.get(index..key_end)?;
+            let read = model_json::read(raw.as_bytes(), small_limits(raw.len())).ok()?;
+            let name = read.as_str()?;
+            self.read(index, key_end);
+            let colon = self.space(key_end);
+            let value = self.space(colon.saturating_add(1));
+            // Decoded text holds a marker alone in its object: what it wraps is the map itself.
+            let wraps = self.map_marker == Some(name) && bytes.get(value) == Some(&b'{');
+            let end = if wraps {
+                self.value(value, wanted)?
+            } else if let Some(member) = wanted.members.get_mut(name) {
+                member.found = Some(index);
+                self.value(value, member)?
+            } else {
+                self.skip(value)?
+            };
+            let after = self.space(end);
+            if bytes.get(after) != Some(&b',') {
+                return Some(after.saturating_add(1));
+            }
+            index = self.space(after.saturating_add(1));
+        }
+        Some(index.saturating_add(1))
+    }
+
+    fn array(&mut self, at: usize, wanted: &mut Wanted<'_>) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let mut index = self.space(at.saturating_add(1));
+        if bytes.get(index) == Some(&b']') {
+            return Some(index.saturating_add(1));
+        }
+        let mut item = 0_usize;
+        loop {
+            let end = if let Some(place) = wanted.items.get_mut(&item) {
+                place.found = Some(index);
+                self.value(index, place)?
+            } else {
+                self.skip(index)?
+            };
+            let after = self.space(end);
+            if bytes.get(after) != Some(&b',') {
+                return Some(after.saturating_add(1));
+            }
+            index = self.space(after.saturating_add(1));
+            item = item.saturating_add(1);
+        }
     }
 }
 
@@ -871,48 +1047,32 @@ fn skip_value(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// The members of the object at `at`: each name, read by the model, where the name starts and
-/// where its value starts.
-fn members(text: &str, at: usize) -> Option<Vec<(String, usize, usize)>> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut index = skip_space(bytes, at.saturating_add(1));
-    while bytes.get(index) == Some(&b'"') {
-        let key_end = string_end(bytes, index);
-        let raw = text.get(index..key_end)?;
-        let name = model_json::read(raw.as_bytes(), small_limits(raw.len()))
-            .ok()?
-            .as_str()?
-            .to_owned();
-        let colon = skip_space(bytes, key_end);
-        let value = skip_space(bytes, colon.saturating_add(1));
-        out.push((name, index, value));
-        let after = skip_space(bytes, skip_value(bytes, value)?);
-        if bytes.get(after) != Some(&b',') {
-            break;
+/// One past the end of the string or of the flat object that starts at `at`: an object that holds
+/// strings and numbers and no other object or array, as the value of a timestamp or a reference
+/// does. `None` for anything else, at the first byte that shows it, and for a string not closed on
+/// its line. So reading one value after another, in a text that need not be JSON, reads no byte
+/// more than twice. Adds the bytes read to `work`.
+fn flat_value_end(bytes: &[u8], at: usize, work: &mut usize) -> Option<usize> {
+    let object = match bytes.get(at)? {
+        b'"' => false,
+        b'{' => true,
+        _ => return None,
+    };
+    let mut in_string = !object;
+    let mut index = at.saturating_add(1);
+    while let Some(&byte) = bytes.get(index) {
+        *work = work.saturating_add(1);
+        index = index.saturating_add(1);
+        match (in_string, byte) {
+            (true, b'\\') => index = index.saturating_add(1),
+            (true, b'"') if !object => return Some(index),
+            (_, b'"') => in_string = !in_string,
+            (true, b'\n') | (false, b'{' | b'[' | b']') => return None,
+            (false, b'}') => return Some(index),
+            _ => {}
         }
-        index = skip_space(bytes, after.saturating_add(1));
     }
-    Some(out)
-}
-
-/// Where each item of the array at `at` starts.
-fn items(text: &str, at: usize) -> Option<Vec<usize>> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut index = skip_space(bytes, at.saturating_add(1));
-    if bytes.get(index) == Some(&b']') {
-        return Some(out);
-    }
-    loop {
-        out.push(index);
-        let after = skip_space(bytes, skip_value(bytes, index)?);
-        if bytes.get(after) != Some(&b',') {
-            break;
-        }
-        index = skip_space(bytes, after.saturating_add(1));
-    }
-    Some(out)
+    None
 }
 
 /// The string value around byte `offset` of `text`, when it is a link (SEC-032): what **Open
@@ -938,13 +1098,25 @@ pub fn link_at(text: &str, outline: &Outline, offset: usize) -> Option<String> {
 
 /// The inline hints of FS-220, computed from the text alone: for each line that holds a
 /// timestamp, the time in the display time zone; for each that holds a reference, its database
-/// and path. Each is `(line index, hint)`.
+/// and path. Each is `(line index, hint)`. The text need not be valid, so that the hints stay
+/// while the user types; the work is linear in it all the same.
 #[must_use]
 pub fn hints(
     text: &str,
     outline: &Outline,
     markers: &Markers,
     cx: &ShowContext<'_>,
+) -> Vec<(usize, String)> {
+    hints_counting(text, outline, markers, cx, &mut 0)
+}
+
+/// [`hints`], adding to `work` the bytes read to find the values of the markers.
+fn hints_counting(
+    text: &str,
+    outline: &Outline,
+    markers: &Markers,
+    cx: &ShowContext<'_>,
+    work: &mut usize,
 ) -> Vec<(usize, String)> {
     let timestamp = markers.of(|value| matches!(value, Value::Timestamp(_)), cx.this);
     let reference = markers.of(|value| matches!(value, Value::Reference(_)), cx.this);
@@ -974,7 +1146,7 @@ pub fn hints(
                 continue;
             };
             let value_start = start.saturating_add(value.range.start);
-            let Some(value_end) = skip_value(bytes, value_start) else {
+            let Some(value_end) = flat_value_end(bytes, value_start, work) else {
                 continue;
             };
             let Some(raw) = text.get(value_start..value_end) else {
@@ -1036,5 +1208,128 @@ impl std::fmt::Debug for Snippet {
             .field(&self.marker)
             .field(&self.text.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Value};
+    use firecraft_testkit::covers;
+
+    use super::{EditContext, Markers, Outline, check_counting, fields_text, hints_counting};
+    use crate::data_views::settings::DisplaySettings;
+    use crate::data_views::value::ShowContext;
+
+    /// How many bytes one check or one pass over the hints may read for each byte of its text.
+    const PASSES: usize = 4;
+
+    /// The larger text of each case is this many times the smaller.
+    const GROWTH: usize = 4;
+
+    fn this() -> DatabaseName {
+        DatabaseName::new("demo-project", "(default)").unwrap()
+    }
+
+    /// The bytes one check reads to place its problems, and how many it lists.
+    fn placing(text: &str, opened: &Map) -> (usize, usize) {
+        let path = DocumentPath::parse("orders/o1").unwrap();
+        let mut work = 0;
+        let checked = check_counting(
+            text,
+            &EditContext {
+                edition: Edition::Standard,
+                this: &this(),
+                path: &path,
+                opened,
+            },
+            &mut work,
+        );
+        (work, checked.problems.len())
+    }
+
+    /// The bytes one pass over the hints reads to find the values.
+    fn hinting(text: &str) -> usize {
+        let settings = DisplaySettings::default();
+        let mut work = 0;
+        hints_counting(
+            text,
+            &Outline::of(text, false),
+            &Markers::new(&this()),
+            &ShowContext {
+                settings: &settings,
+                this: &this(),
+                system: None,
+            },
+            &mut work,
+        );
+        work
+    }
+
+    /// An array of maps, each with a vector and some text beside it.
+    fn vectors(count: usize) -> Vec<Value> {
+        (0..count)
+            .map(|index| {
+                let number = f64::from(u32::try_from(index).unwrap_or(0));
+                Value::Map(
+                    [
+                        (String::from("name"), Value::String("x".repeat(PASSES))),
+                        (String::from("v"), Value::Vector(vec![number])),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn placing_the_problems_of_a_check_reads_the_text_a_few_times() {
+        covers!("FS-086", "FS-094");
+        const ITEMS: usize = 200;
+        for count in [ITEMS, ITEMS * GROWTH] {
+            let fields = |items: Vec<Value>| -> Map {
+                [(String::from("items"), Value::Array(items))]
+                    .into_iter()
+                    .collect()
+            };
+            let opened = fields(vectors(count));
+            // The first item taken out: every vector after it lies elsewhere than it was read.
+            let mut moved = vectors(count);
+            moved.remove(0);
+            let indented = fields_text(&fields(moved), &this());
+            let one_line = indented.lines().map(str::trim).collect::<String>();
+            for text in [indented, one_line] {
+                let (work, problems) = placing(&text, &opened);
+                assert!(problems > 1);
+                assert!(work > 0);
+                assert!(
+                    work <= PASSES.saturating_mul(text.len()),
+                    "{work} for {}",
+                    text.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_hints_of_a_text_that_is_not_closed_read_it_a_few_times() {
+        covers!("FS-086");
+        const LINES: usize = 1_000;
+        for count in [LINES, LINES * GROWTH] {
+            for text in [
+                "{\"$reference\":{\n".repeat(count),
+                "{\"$reference\":{".repeat(count),
+                "{\"$timestamp\":\"\n".repeat(count),
+                "\"$reference\":{\"a\":\n".repeat(count),
+            ] {
+                let work = hinting(&text);
+                assert!(work > 0);
+                assert!(
+                    work <= PASSES.saturating_mul(text.len()),
+                    "{work} for {}",
+                    text.len()
+                );
+            }
+        }
     }
 }

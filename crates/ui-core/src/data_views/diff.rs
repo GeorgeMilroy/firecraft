@@ -15,6 +15,9 @@
 //! [`update_mask`] turns the changes into the field paths FS-087 names in an update's mask: a
 //! changed field inside a map by its full path, any change inside an array by the array's field.
 
+use std::collections::HashSet;
+use std::hash::Hash;
+
 use firecraft_model::firestore::{FieldPath, Map, Value};
 
 use crate::tokens::data::TEXT_DIFF_CELLS;
@@ -136,16 +139,52 @@ impl RecordDiff {
     }
 }
 
+/// One step of the path to a change, borrowed from the versions compared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepRef<'a> {
+    Field(&'a str),
+    Index(usize),
+}
+
+impl DiffPath {
+    /// The path of borrowed `steps`.
+    pub(super) fn of(steps: &[StepRef<'_>]) -> Self {
+        Self(
+            steps
+                .iter()
+                .map(|step| match step {
+                    StepRef::Field(name) => Step::Field((*name).to_owned()),
+                    StepRef::Index(index) => Step::Index(*index),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// One difference, borrowed from the versions compared.
+pub(super) struct ChangeRef<'a, 'p> {
+    pub kind: ChangeKind,
+    pub path: &'p [StepRef<'a>],
+    pub before: Option<&'a Value>,
+    pub after: Option<&'a Value>,
+}
+
 /// Compares two versions of a record's fields; `None` is a version that does not exist.
 #[must_use]
 pub fn diff_fields(before: Option<&Map>, after: Option<&Map>) -> RecordDiff {
     let empty = Map::new();
     let mut changes = Vec::new();
-    diff_maps(
+    each_change(
         before.unwrap_or(&empty),
         after.unwrap_or(&empty),
-        &DiffPath::default(),
-        &mut changes,
+        &mut |change| {
+            changes.push(Change {
+                kind: change.kind,
+                path: DiffPath::of(change.path),
+                before: change.before.cloned(),
+                after: change.after.cloned(),
+            });
+        },
     );
     RecordDiff {
         before_exists: before.is_some(),
@@ -154,96 +193,101 @@ pub fn diff_fields(before: Option<&Map>, after: Option<&Map>) -> RecordDiff {
     }
 }
 
-fn diff_maps(before: &Map, after: &Map, at: &DiffPath, out: &mut Vec<Change>) {
-    // Both maps list their names in the same order, so one merge walks them.
-    let mut left = before.iter().peekable();
-    let mut right = after.iter().peekable();
-    loop {
-        match (left.peek(), right.peek()) {
-            (None, None) => break,
-            (Some((name, value)), None) => {
-                out.push(removed(at.with(Step::Field((*name).clone())), value));
-                left.next();
+/// Calls `found` with each difference between two versions of a record's fields, in the order of
+/// [`RecordDiff::changes`]. Each value of the two is walked once, and nothing is copied: a caller
+/// that keeps few of the changes pays for those alone.
+pub(super) fn each_change<'a>(
+    before: &'a Map,
+    after: &'a Map,
+    found: &mut dyn FnMut(ChangeRef<'a, '_>),
+) {
+    Walk {
+        path: Vec::new(),
+        found,
+    }
+    .maps(before, after);
+}
+
+/// The walk of two versions: the path of what is being compared, and who is told of a change.
+struct Walk<'a, 'f> {
+    path: Vec<StepRef<'a>>,
+    found: &'f mut dyn FnMut(ChangeRef<'a, '_>),
+}
+
+impl<'a> Walk<'a, '_> {
+    fn found_at(&mut self, step: StepRef<'a>, before: Option<&'a Value>, after: Option<&'a Value>) {
+        self.path.push(step);
+        self.found_here(before, after);
+        self.path.pop();
+    }
+
+    fn found_here(&mut self, before: Option<&'a Value>, after: Option<&'a Value>) {
+        let kind = match (before, after) {
+            (None, _) => ChangeKind::Added,
+            (_, None) => ChangeKind::Removed,
+            _ => ChangeKind::Changed,
+        };
+        (self.found)(ChangeRef {
+            kind,
+            path: &self.path,
+            before,
+            after,
+        });
+    }
+
+    fn maps(&mut self, before: &'a Map, after: &'a Map) {
+        // Both maps list their names in the same order, so one merge walks them.
+        let mut left = before.iter().peekable();
+        let mut right = after.iter().peekable();
+        loop {
+            let order = match (left.peek(), right.peek()) {
+                (None, None) => break,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some((left, _)), Some((right, _))) => left.as_str().cmp(right.as_str()),
+            };
+            let old = if order.is_le() { left.next() } else { None };
+            let new = if order.is_ge() { right.next() } else { None };
+            match (old, new) {
+                (Some((name, old)), Some((_, new))) => {
+                    self.path.push(StepRef::Field(name));
+                    self.values(old, new);
+                    self.path.pop();
+                }
+                (Some((name, old)), None) => {
+                    self.found_at(StepRef::Field(name), Some(old), None);
+                }
+                (None, Some((name, new))) => {
+                    self.found_at(StepRef::Field(name), None, Some(new));
+                }
+                (None, None) => break,
             }
-            (None, Some((name, value))) => {
-                out.push(added(at.with(Step::Field((*name).clone())), value));
-                right.next();
+        }
+    }
+
+    fn values(&mut self, before: &'a Value, after: &'a Value) {
+        match (before, after) {
+            (Value::Map(left), Value::Map(right))
+                if !before.is_read_only() && !after.is_read_only() =>
+            {
+                self.maps(left, right);
             }
-            (Some((left_name, left_value)), Some((right_name, right_value))) => {
-                match left_name.as_str().cmp(right_name.as_str()) {
-                    std::cmp::Ordering::Less => {
-                        out.push(removed(
-                            at.with(Step::Field((*left_name).clone())),
-                            left_value,
-                        ));
-                        left.next();
-                    }
-                    std::cmp::Ordering::Greater => {
-                        out.push(added(
-                            at.with(Step::Field((*right_name).clone())),
-                            right_value,
-                        ));
-                        right.next();
-                    }
-                    std::cmp::Ordering::Equal => {
-                        diff_values(
-                            left_value,
-                            right_value,
-                            &at.with(Step::Field((*left_name).clone())),
-                            out,
-                        );
-                        left.next();
-                        right.next();
-                    }
+            (Value::Array(left), Value::Array(right)) => {
+                for (index, (left, right)) in left.iter().zip(right).enumerate() {
+                    self.path.push(StepRef::Index(index));
+                    self.values(left, right);
+                    self.path.pop();
+                }
+                for (index, value) in left.iter().enumerate().skip(right.len()) {
+                    self.found_at(StepRef::Index(index), Some(value), None);
+                }
+                for (index, value) in right.iter().enumerate().skip(left.len()) {
+                    self.found_at(StepRef::Index(index), None, Some(value));
                 }
             }
+            _ if before == after => {}
+            _ => self.found_here(Some(before), Some(after)),
         }
-    }
-}
-
-fn diff_values(before: &Value, after: &Value, at: &DiffPath, out: &mut Vec<Change>) {
-    match (before, after) {
-        (Value::Map(left), Value::Map(right))
-            if !before.is_read_only() && !after.is_read_only() =>
-        {
-            diff_maps(left, right, at, out);
-        }
-        (Value::Array(left), Value::Array(right)) => {
-            for (index, (left, right)) in left.iter().zip(right).enumerate() {
-                diff_values(left, right, &at.with(Step::Index(index)), out);
-            }
-            for (index, value) in left.iter().enumerate().skip(right.len()) {
-                out.push(removed(at.with(Step::Index(index)), value));
-            }
-            for (index, value) in right.iter().enumerate().skip(left.len()) {
-                out.push(added(at.with(Step::Index(index)), value));
-            }
-        }
-        _ if before == after => {}
-        _ => out.push(Change {
-            kind: ChangeKind::Changed,
-            path: at.clone(),
-            before: Some(before.clone()),
-            after: Some(after.clone()),
-        }),
-    }
-}
-
-fn added(path: DiffPath, value: &Value) -> Change {
-    Change {
-        kind: ChangeKind::Added,
-        path,
-        before: None,
-        after: Some(value.clone()),
-    }
-}
-
-fn removed(path: DiffPath, value: &Value) -> Change {
-    Change {
-        kind: ChangeKind::Removed,
-        path,
-        before: Some(value.clone()),
-        after: None,
     }
 }
 
@@ -314,15 +358,17 @@ fn apply_in_value(value: &mut Value, path: &[Step], after: Option<&Value>) {
 /// the array's field, a removed field by its path.
 #[must_use]
 pub fn update_mask(changes: &[Change]) -> Vec<FieldPath> {
-    let mut mask: Vec<FieldPath> = Vec::new();
-    for change in changes {
-        if let Some(path) = change.path.mask_path()
-            && !mask.contains(&path)
-        {
-            mask.push(path);
-        }
-    }
-    mask
+    distinct(changes.iter().filter_map(|change| change.path.mask_path()))
+}
+
+/// Each of `items` once, in the order it first appears. Each is looked up in a set, never
+/// compared with all those before it.
+fn distinct<T: Clone + Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.clone()))
+        .collect()
 }
 
 /// What a line of a text comparison is.
@@ -582,5 +628,48 @@ impl std::fmt::Debug for Line {
             .field(&self.after)
             .field(&self.text.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+    use std::rc::Rc;
+
+    use firecraft_testkit::covers;
+
+    use super::distinct;
+
+    /// A value that counts how often it is compared.
+    #[derive(Clone)]
+    struct Counted(usize, Rc<Cell<usize>>);
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.set(self.1.get().saturating_add(1));
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    /// The mask of a save of many fields, made in every frame that draws the save row.
+    #[test]
+    fn the_paths_of_a_mask_are_told_apart_in_linear_work() {
+        covers!("FS-086");
+        const FIELDS: usize = 4_000;
+        let compared = Rc::new(Cell::new(0));
+        let items = (0..FIELDS).chain(0..FIELDS);
+        let kept = distinct(items.map(|item| Counted(item, Rc::clone(&compared))));
+        assert!(kept.iter().map(|item| item.0).eq(0..FIELDS));
+        // One comparison for each repeated item, and few for those that share a hash's place.
+        assert!(compared.get() <= 2 * 2 * FIELDS, "{}", compared.get());
     }
 }

@@ -24,8 +24,8 @@ use super::{open, real_project_tag, saved, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
 use crate::connections::view::{
-    ARRANGEMENT_INCOMPLETE, ConnectionView, QuotaProject, SETTING_INVALID, Shown, Tag, WRONG_KIND,
-    parse_id, setting_refused,
+    ARRANGEMENT_INCOMPLETE, ConnectionView, MethodName, QuotaProject, SETTING_INVALID, Shown, Tag,
+    WRONG_KIND, parse_id, setting_refused,
 };
 use crate::dispatch::outdated;
 use crate::given::StatedChange;
@@ -98,13 +98,37 @@ fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
 }
 
 /// The confirmation of a credential of `new` in place of the one `record` has: the connection's
-/// name, when the principals differ or one of them is not known (CON-101).
-fn replaces(record: &ConnectionRecord, new: &CredentialPrincipal) -> Option<Confirmation> {
+/// name, when the principals differ or one of them is not known (CON-101). With it, the change
+/// it is about, which holds every fact the question shows.
+fn replaces(
+    record: &ConnectionRecord,
+    new: &CredentialPrincipal,
+) -> (Option<Confirmation>, Vec<StatedChange>) {
     let asked = replacement_confirmation(&old_principal(record), new);
-    asked.asks().then(|| Confirmation {
+    if !asked.asks() {
+        return (None, Vec::new());
+    }
+    let wanted = Confirmation {
         text: ConfirmText::ConnectionName(record.name.clone()),
         facts: vec![(text!("principals"), principals_fact(&asked).into())],
-    })
+    };
+    (
+        Some(wanted),
+        vec![StatedChange::credential(&compared(record, new))],
+    )
+}
+
+/// The connection's credential beside a new one, as the user is shown them (CON-101).
+fn compared(record: &ConnectionRecord, new: &CredentialPrincipal) -> CheckCredentialOutput {
+    let old = old_principal(record);
+    let asked = replacement_confirmation(&old, new);
+    CheckCredentialOutput {
+        old_method: record.method.into(),
+        old: PrincipalShown::of(&old),
+        new: PrincipalShown::of(new),
+        principals: principals_of(&asked),
+        asks_confirmation: asked.asks(),
+    }
 }
 
 const fn principals_fact(asked: &ReplacementConfirmation) -> firecraft_model::StaticText {
@@ -163,7 +187,9 @@ impl Command for SetCredential {
                 (None, Some(_)) => CredentialPrincipal::Pasted { label: None },
                 _ => return Ok(None),
             };
-            Ok(replaces(&held.record, &new))
+            let (wanted, changes) = replaces(&held.record, &new);
+            context.judged_on(changes);
+            Ok(wanted)
         })
     }
 
@@ -207,15 +233,15 @@ impl Command for SetCredential {
             };
             // The store was let go while the key was imported: the connection as it is now is what
             // the confirmation is judged by and what is written over, so that a read-only state or
-            // a tag set meanwhile stays (SEC-131).
-            let judged_by = old_principal(&held.record);
+            // a tag set meanwhile stays (SEC-131). A text confirms only what it was judged on: when
+            // any fact of the question changed since, it is asked again.
             let mut slot = open(&context).await?;
             let judged = saved(&mut slot, &id).and_then(|held| {
-                let wanted = replaces(&held.record, &new);
-                if wanted.is_some() && old_principal(&held.record) != judged_by {
+                let (wanted, changes) = replaces(&held.record, &new);
+                if wanted.is_some() && !context.judged_the_same(&changes) {
                     return Err(outdated(wanted.into_iter().collect()));
                 }
-                context.still_confirmed(wanted.into_iter().collect(), &[])?;
+                context.still_confirmed(wanted.into_iter().collect(), &changes)?;
                 Ok(held)
             });
             let held = match judged {
@@ -367,6 +393,8 @@ pub enum Principals {
 /// What `connections.check_credential` found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CheckCredentialOutput {
+    /// How the connection signs in now.
+    pub old_method: MethodName,
     /// The principal of the connection's credential now.
     pub old: PrincipalShown,
     /// The principal of the credential given.
@@ -437,14 +465,7 @@ impl Command for CheckCredential {
                 }
                 _ => return Err(invalid()),
             };
-            let old = old_principal(&held.record);
-            let asked = replacement_confirmation(&old, &new);
-            Ok(CheckCredentialOutput {
-                old: PrincipalShown::of(&old),
-                new: PrincipalShown::of(&new),
-                principals: principals_of(&asked),
-                asks_confirmation: asked.asks(),
-            })
+            Ok(compared(&held.record, &new))
         })
     }
 }

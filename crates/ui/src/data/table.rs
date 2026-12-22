@@ -25,7 +25,7 @@ use super::copy::{self, Copied};
 use super::find::{self, FindState};
 use super::glyphs::{DataIcon, KINDS, type_name};
 use super::layout::{ColumnKey, ColumnLayout, Discovery, nested_names, value_at};
-use super::paste::{self, PasteError, PasteTarget, Refusal};
+use super::paste::{self, PasteError, PasteTarget, Refusal, Unparsed};
 use super::settings::{DataFace as _, DisplaySettings};
 use super::value::{self, ShowContext, Shown};
 use super::{
@@ -1456,13 +1456,12 @@ fn start_edit(
     let Some(path) = col.key.field().cloned() else {
         return;
     };
-    let value = input
-        .rows
-        .get(row)
-        .and_then(|data| value_at(&data.fields, &path));
-    let editable = value.is_none_or(|value| {
-        !value.is_read_only()
-            && !matches!(value, Value::Array(_) | Value::Map(_) | Value::Vector(_))
+    let editable = input.rows.get(row).is_none_or(|data| {
+        cell_place(&data.fields, &path) == CellPlace::Open
+            && !matches!(
+                value_at(&data.fields, &path),
+                Some(Value::Array(_) | Value::Map(_))
+            )
     });
     if editable {
         state.editing = Some((row, col.key.clone()));
@@ -1677,11 +1676,13 @@ fn block(state: &TableState, input: &TableInput<'_>, cols: &[Col]) -> Copied {
     }
 }
 
-/// A column's name in a copy: its field path as UX-200 writes it, or its header.
+/// A column's name in a copy: its field path as UX-200 writes it, or for a column that is not a
+/// field its reserved name, the same in every language.
 fn header_name(col: &Col) -> String {
     match &col.key {
+        ColumnKey::Id => copy::id_name(),
         ColumnKey::Field(path) => path.format(),
-        _ => col.title.clone(),
+        ColumnKey::Metadata(name) => copy::reserved_name(name),
     }
 }
 
@@ -1732,11 +1733,21 @@ fn copy_columns(
         ColumnsFormat::JsonLines { typed } => copy::columns_json_lines(&copied, input.this, typed),
     };
     ui.ctx().copy_text(text);
-    state.notice = Some(tr!(
-        one: "Copied {count} row of the columns",
-        other: "Copied {count} rows of the columns",
-        count = copied.rows.len()
-    ));
+    let count = copied.rows.len();
+    // The copy for a spreadsheet may change the data, which it says (SEC-062).
+    state.notice = Some(if format == ColumnsFormat::Csv {
+        tr!(
+            one: "Copied {count} row of the columns. A value a spreadsheet would run as a formula has a single quote before it.",
+            other: "Copied {count} rows of the columns. A value a spreadsheet would run as a formula has a single quote before it.",
+            count = count
+        )
+    } else {
+        tr!(
+            one: "Copied {count} row of the columns",
+            other: "Copied {count} rows of the columns",
+            count = count
+        )
+    });
 }
 
 /// A paste of tab-separated text at the focused cell (UX-206).
@@ -1755,60 +1766,24 @@ fn paste(
         ));
         return;
     }
-    let lines = paste::split_tab_separated(text);
-    if let Err(error) = paste::check_size(&lines) {
-        let PasteError::TooLarge(cells) = error else {
+    let columns: Vec<ColumnKey> = cols.iter().map(|col| col.key.clone()).collect();
+    let laid = match paste::lay_out(
+        paste::split_tab_separated(text),
+        state.selection.focus.unwrap_or((0, 0)),
+        &state.order,
+        &columns,
+        input.rows,
+    ) {
+        Ok(laid) => laid,
+        Err(error) => {
+            state.error = Some(refused_paste(&error));
             return;
-        };
-        state.error = Some((
-            tr!(
-                "The paste holds {cells} cells, more than the {limit} a paste may fill. Nothing was pasted.",
-                cells = cells.to_string(),
-                limit = limits::PASTE_CELLS.to_string()
-            ),
-            Vec::new(),
-        ));
-        return;
-    }
-    let (start_row, start_column) = state.selection.focus.unwrap_or((0, 0));
-    let mut cells = Vec::new();
-    let mut left_out = 0_usize;
-    for (line_at, line) in lines.into_iter().enumerate() {
-        for (cell_at, text) in line.into_iter().enumerate() {
-            let target = start_row
-                .checked_add(line_at)
-                .and_then(|position| state.order.get(position).copied())
-                .zip(
-                    start_column
-                        .checked_add(cell_at)
-                        .and_then(|column| cols.get(column)),
-                );
-            let Some((row, col)) = target else {
-                left_out = left_out.saturating_add(1);
-                continue;
-            };
-            let (Some(path), Some(data)) = (col.key.field(), input.rows.get(row)) else {
-                left_out = left_out.saturating_add(1);
-                continue;
-            };
-            // A value FireCraft does not edit stays a target: the paste lists it as refused
-            // (UX-206, FS-094) rather than leaving it out unsaid.
-            let before = value_at(&data.fields, path).cloned();
-            cells.push((
-                text,
-                PasteTarget {
-                    row,
-                    row_id: data.id.clone(),
-                    column: path.clone(),
-                    before,
-                },
-            ));
         }
-    }
-    if cells.iter().any(|(_, target)| target.before.is_none()) {
+    };
+    if laid.needs_type() {
         state.pending_paste = Some(PendingPaste {
-            cells,
-            left_out,
+            cells: laid.cells,
+            left_out: laid.left_out,
             kind: KINDS
                 .iter()
                 .position(|kind| *kind == Kind::String)
@@ -1816,7 +1791,14 @@ fn paste(
         });
         return;
     }
-    finish_paste(state, input, cells, left_out, Kind::String, actions);
+    finish_paste(
+        state,
+        input,
+        laid.cells,
+        laid.left_out,
+        Kind::String,
+        actions,
+    );
 }
 
 /// Parses the paste's cells, and hands the plan over or lists what did not parse (UX-206).
@@ -1833,31 +1815,32 @@ fn finish_paste(
             state.error = None;
             actions.push(TableAction::Paste(PastePlan { cells, left_out }));
         }
-        Err(PasteError::Unparsed(refused)) => {
-            let listed = refused
-                .iter()
-                .map(|cell| {
-                    let mut pasted = value::inert(&cell.text).0;
-                    if let Some((at, _)) = pasted.char_indices().nth(limits::SHOWN_CHARACTERS) {
-                        pasted.truncate(at);
-                        pasted.push(firecraft_model::outside::ELLIPSIS);
-                    }
-                    match cell.reason {
-                        Refusal::NotOfType => tr!(
-                            "Row {row}, field {field}: {value} is not of type {kind}",
-                            row = value::inert(&cell.target.row_id).0,
-                            field = value::inert(&cell.target.column.format()).0,
-                            value = pasted,
-                            kind = type_name(cell.kind)
-                        ),
-                        Refusal::NotEdited => tr!(
-                            "Row {row}, field {field}: holds a value FireCraft does not edit (a vector, or a map with a reserved name), which takes no pasted value",
-                            row = value::inert(&cell.target.row_id).0,
-                            field = value::inert(&cell.target.column.format()).0
-                        ),
-                    }
-                })
-                .collect();
+        Err(error) => state.error = Some(refused_paste(&error)),
+    }
+}
+
+/// The words of a refused paste, and the cells it lists (UX-206).
+fn refused_paste(error: &PasteError) -> (String, Vec<String>) {
+    match error {
+        PasteError::TooLarge(cells) => (
+            tr!(
+                "The paste holds {cells} cells, more than the {limit} a paste may fill. Nothing was pasted.",
+                cells = cells.to_string(),
+                limit = limits::PASTE_CELLS.to_string()
+            ),
+            Vec::new(),
+        ),
+        PasteError::DoesNotFit { block, room } => (
+            tr!(
+                "The pasted block is {rows} rows by {columns} columns, but from the focused cell there are {room_rows} rows and {room_columns} columns. Nothing was pasted.",
+                rows = block.rows.to_string(),
+                columns = block.columns.to_string(),
+                room_rows = room.rows.to_string(),
+                room_columns = room.columns.to_string()
+            ),
+            Vec::new(),
+        ),
+        PasteError::Unparsed(refused) => {
             let heading = if refused.iter().all(|cell| cell.reason == Refusal::NotOfType) {
                 tr!(
                     one: "{count} pasted value does not parse as the type of its cell. Nothing was pasted.",
@@ -1871,9 +1854,40 @@ fn finish_paste(
                     count = refused.len()
                 )
             };
-            state.error = Some((heading, listed));
+            (heading, refused.iter().map(refused_cell).collect())
         }
-        Err(PasteError::TooLarge(_)) => {}
+    }
+}
+
+/// One refused cell of a paste, with its reason.
+fn refused_cell(cell: &Unparsed) -> String {
+    let row = value::inert(&cell.target.row_id).0;
+    let field = value::inert(&cell.target.column.format()).0;
+    match cell.reason {
+        Refusal::NotOfType => {
+            let mut pasted = value::inert(&cell.text).0;
+            if let Some((at, _)) = pasted.char_indices().nth(limits::SHOWN_CHARACTERS) {
+                pasted.truncate(at);
+                pasted.push(firecraft_model::outside::ELLIPSIS);
+            }
+            tr!(
+                "Row {row}, field {field}: {value} is not of type {kind}",
+                row = row,
+                field = field,
+                value = pasted,
+                kind = type_name(cell.kind)
+            )
+        }
+        Refusal::NotEdited => tr!(
+            "Row {row}, field {field}: holds a value FireCraft does not edit (a vector, or a map with a reserved name), which takes no pasted value",
+            row = row,
+            field = field
+        ),
+        Refusal::NotAMap => tr!(
+            "Row {row}, field {field}: the row holds a value that is not a map around this field, and a paste does not replace it",
+            row = row,
+            field = field
+        ),
     }
 }
 
@@ -2048,18 +2062,24 @@ fn cell_items(
             cols.iter().position(|col| &col.key == column),
         )
     {
-        let value = data.and_then(|data| value_at(&data.fields, path));
-        let reason = value.and_then(|value| {
-            if value.is_read_only() {
-                Some(tr!(
+        let reason = data.and_then(|data| {
+            let value = value_at(&data.fields, path);
+            match cell_place(&data.fields, path) {
+                CellPlace::NotAMap => Some(tr!(
+                    "This row holds a value that is not a map around this field."
+                )),
+                // What such a map or array holds beside it is edited in the inspector.
+                _ if matches!(value, Some(Value::Array(_) | Value::Map(_)))
+                    && !value.is_some_and(Value::is_read_only) =>
+                {
+                    Some(tr!(
+                        "Maps and arrays are edited in the inspector, not in a cell."
+                    ))
+                }
+                CellPlace::NotEdited => Some(tr!(
                     "This value is read-only: FireCraft carries it unchanged."
-                ))
-            } else if matches!(value, Value::Array(_) | Value::Map(_)) {
-                Some(tr!(
-                    "Maps and arrays are edited in the inspector, not in a cell."
-                ))
-            } else {
-                None
+                )),
+                CellPlace::Open => None,
             }
         });
         let edit = MenuItem::new(tr!("Edit"))

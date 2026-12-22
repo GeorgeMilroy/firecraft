@@ -40,11 +40,17 @@ updating (QA-041).
   contain, so `<a>` itself is **not** in it. Name only commits whose changes the reviewer read. A
   change that was reviewed before it became a commit on `main` is recorded under the commit it
   became, only if that commit holds what was reviewed; the method says what was read.
-- **Result** is `fail` while a finding that has to be fixed is open. Such a record covers nothing:
-  the review that finds it fixed gets a record of its own, which names the commits again.
+- **Method** and **By** say something: a lone `-` or a comment is refused.
+- **Result** is exactly `pass`, `pass with findings` or `fail`. A full stop may follow it, and after
+  `pass with findings` a colon and text; anything else goes under Findings, so that the words after
+  the result cannot contradict it. It is `fail` while a finding that has to be fixed is open. Such a
+  record covers nothing, and it uncovers the commits it names that an earlier record covered: the
+  review that finds the finding fixed gets a record of its own, which names the commits again.
 - The four fields come in this order, each starting its line with its label. A field may go on
   over indented lines that follow it. A `|` in a field belongs inside a code span.
-- Each of the three sections holds text, even if only that there is nothing to say, and why.
+- Each of the three sections holds text, even if only that there is nothing to say, and why. A
+  comment, a heading or a fenced code block alone is not text, and a section inside a fenced code
+  block is no section.
 
 A further review on a day that already has a record gets `docs/reviews/<yyyy-mm-dd>-<n>.md`, `n`
 from 2 with no leading zero, and the heading `# Review · <yyyy-mm-dd> · <n>`; each number needs the
@@ -64,9 +70,10 @@ record before it.
 `cargo xtask trace`, which `cargo xtask ci` runs, reads every record and reports one that does not
 follow this form, is dated after the day of the check, names a commit that is not in the history,
 or was changed or removed after it was committed. It refuses to complete a stage in
-`docs/specs/milestones.toml` while a commit made before that is covered by no record whose result
-passes, and until then prints how many commits are not covered. Two kinds of commit are treated
-apart:
+`docs/specs/milestones.toml` while a commit made before that is not covered, and until then prints
+how many commits are not covered. The latest record that names a commit, by date and then by the
+number within the day, decides: the commit is covered unless that record's result is `fail`. Two
+kinds of commit are treated apart:
 
 - A commit that does nothing but add review records needs none.
 - The commit that completes a stage belongs to the next stage.

@@ -120,7 +120,11 @@ pub fn apply(
             *changing = None;
         }
         Op::Replace(at, draft) => {
-            if let Some(slot) = draft_at(entries, &at) {
+            // A change of type is offered for no value that holds one FireCraft does not edit; one
+            // asked for before the value came to hold it is not made (FS-094).
+            if let Some(slot) = draft_at(entries, &at)
+                && !holds_read_only(slot)
+            {
                 *slot = draft;
             }
             *changing = None;
@@ -189,7 +193,9 @@ pub fn named(label: &str, part: &str) -> String {
     tr!("{value}: {part}", value = label, part = part)
 }
 
-/// Whether a draft is, or holds, a value FireCraft does not edit (FS-094).
+/// Whether a draft is, or holds, a value FireCraft does not edit (FS-094): [`Draft::of`] carries
+/// each one whole as [`Draft::ReadOnly`], as the value itself says
+/// ([`firecraft_model::firestore::Value::is_read_only`]).
 pub fn holds_read_only(draft: &Draft) -> bool {
     match draft {
         Draft::ReadOnly(_) => true,

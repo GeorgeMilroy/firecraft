@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{compare_ids, compare_values};
-use firecraft_model::firestore::{DatabaseName, FieldPath, FieldPathRule, Map, Value};
+use firecraft_model::firestore::{
+    DatabaseName, FieldNameRule, FieldPath, FieldPathRule, Map, Value, check_field_name,
+};
 
 use super::layout::{ColumnKey, ColumnLayout, value_at};
 use super::paste::PastedCell;
@@ -142,9 +144,9 @@ pub enum FieldAction {
 pub struct PastePlan {
     /// Every cell, with the value it replaces and the new one.
     pub cells: Vec<PastedCell>,
-    /// How many pasted cells fell outside the loaded rows and columns or on cells that cannot
-    /// take a value (the identifier, a metadata column), and were left out. A cell that holds a
-    /// value FireCraft does not edit is never left out: it refuses the whole paste (UX-206).
+    /// How many pasted cells fell on the identifier or a metadata column, which take no value,
+    /// and were left out. A block that does not fit, and a cell that holds a value FireCraft does
+    /// not edit, are never left out: they refuse the whole paste (UX-206).
     pub left_out: usize,
 }
 
@@ -289,6 +291,52 @@ pub fn cell_of<'a>(
             }
         }
     }
+}
+
+/// What a cell of a field column is to an edit in place or a paste (UX-105, UX-206).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CellPlace {
+    /// A value may be written there: the row has an editable one, or lacks the field.
+    Open,
+    /// It holds a value FireCraft does not edit, at any depth, or lies inside one (FS-094).
+    NotEdited,
+    /// The column is of a nested field, and in this row what is around it is not a map: a value
+    /// written there would replace what the row holds instead.
+    NotAMap,
+}
+
+/// What the cell of the field `path` is in a row with `fields`. Whether a value is one FireCraft
+/// does not edit is the value's own to say ([`Value::holds_read_only`]); an edit in place and a
+/// paste both ask here.
+#[must_use]
+pub fn cell_place(fields: &Map, path: &FieldPath) -> CellPlace {
+    let reserved =
+        |segment: &String| matches!(check_field_name(segment), Err(FieldNameRule::Reserved));
+    if path.segments().iter().any(reserved) {
+        return CellPlace::NotEdited;
+    }
+    let mut around = fields;
+    let mut segments = path.segments().iter().peekable();
+    while let Some(segment) = segments.next() {
+        let Some(value) = around.get(segment) else {
+            return CellPlace::Open;
+        };
+        if segments.peek().is_none() {
+            return if value.holds_read_only() {
+                CellPlace::NotEdited
+            } else {
+                CellPlace::Open
+            };
+        }
+        if value.is_read_only() {
+            return CellPlace::NotEdited;
+        }
+        let Value::Map(inner) = value else {
+            return CellPlace::NotAMap;
+        };
+        around = inner;
+    }
+    CellPlace::Open
 }
 
 /// The value of `key` in `row`, owned, as a copy writes it: the identifier as a string.

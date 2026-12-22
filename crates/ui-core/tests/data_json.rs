@@ -164,10 +164,75 @@ fn a_change_to_a_value_firecraft_does_not_edit_is_refused() {
         problem.message
     );
     assert!(problem.at.is_some());
-    // Removed, too.
-    let mut removed = opened.clone();
-    removed.remove("embedding");
-    assert!(!check_against(&fields_text(&removed, &this()), &opened).is_valid());
+}
+
+#[test]
+fn a_field_whose_value_is_not_edited_is_removed_but_not_renamed_changed_or_added() {
+    covers!("FS-094", "FS-084", "FS-086");
+    let vector = Value::Vector(vec![0.5]);
+    let mut opened = with_vector();
+    opened.insert(
+        "reserved".to_owned(),
+        Value::Map(map(&[("__key__", text("k"))])),
+    );
+    // One that holds such a value inside: removing it removes the whole of it.
+    opened.insert(
+        "holder".to_owned(),
+        Value::Map(map(&[("list", Value::Array(vec![vector.clone()]))])),
+    );
+    for name in ["embedding", "reserved", "holder"] {
+        let kept = opened.get(name).cloned().unwrap();
+        // Removed: it writes no value.
+        let mut removed = opened.clone();
+        removed.remove(name);
+        let checked = check_against(&fields_text(&removed, &this()), &opened);
+        assert!(checked.is_valid(), "{name}: {:?}", checked.problems);
+        assert_eq!(checked.fields, Some(removed.clone()));
+        // Given another name: the value would be written again.
+        let mut renamed = removed.clone();
+        renamed.insert("renamed".to_owned(), kept.clone());
+        let checked = check_against(&fields_text(&renamed, &this()), &opened);
+        assert_eq!(checked.problems.len(), 1, "{name}");
+        assert_eq!(checked.problems[0].field.as_deref(), Some("renamed"));
+        // Replaced by an ordinary value.
+        let mut changed = opened.clone();
+        changed.insert(name.to_owned(), text("plain"));
+        assert!(!check_against(&fields_text(&changed, &this()), &opened).is_valid());
+        // Added to a document that did not hold it.
+        let added = check_against(&fields_text(&opened, &this()), &removed);
+        assert_eq!(added.problems.len(), 1, "{name}");
+        assert_eq!(added.problems[0].field.as_deref(), Some(name));
+    }
+    // An item of an array is not a field: taking it out moves the items after it.
+    let mut shorter = opened.clone();
+    shorter.insert(
+        "holder".to_owned(),
+        Value::Map(map(&[("list", Value::Array(Vec::new()))])),
+    );
+    assert!(!check_against(&fields_text(&shorter, &this()), &opened).is_valid());
+}
+
+#[test]
+fn problems_beyond_those_listed_are_counted_and_each_is_marked_at_its_place() {
+    covers!("FS-086", "FS-094");
+    let held = |weight: f64| {
+        let items = (0..150)
+            .map(|_| Value::Map(map(&[("v", Value::Vector(vec![weight]))])))
+            .collect();
+        map(&[("$items", Value::Array(items))])
+    };
+    let written = fields_text(&held(2.0), &this());
+    let checked = check_against(&written, &held(1.0));
+    assert_eq!(checked.problems.len(), 100);
+    assert_eq!(checked.unlisted, 50);
+    // Each at the name of its own vector, in the order of the text.
+    let names: Vec<usize> = written.match_indices("\"v\"").map(|(at, _)| at).collect();
+    let marked: Vec<usize> = checked
+        .problems
+        .iter()
+        .map(|problem| problem.at.unwrap().offset)
+        .collect();
+    assert_eq!(marked, names[..100]);
 }
 
 #[test]

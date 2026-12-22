@@ -142,6 +142,12 @@ fn a_value_carried_unchanged_is_marked_as_not_editable() {
     assert!(!Value::Map(map(vec![("__a", Value::Null)])).is_read_only());
     assert!(!Value::Map(map(vec![("a", Value::Vector(vec![]))])).is_read_only());
     assert!(!Value::Integer(1).is_read_only());
+    // What holds one at any depth says so; what holds none does not.
+    let vector = Value::Map(map(vec![("a", Value::Vector(vec![]))]));
+    assert!(vector.holds_read_only());
+    assert!(Value::Array(vec![Value::Null, vector]).holds_read_only());
+    assert!(Value::Vector(vec![]).holds_read_only());
+    assert!(!Value::Array(vec![Value::Map(map(vec![("a", Value::Null)]))]).holds_read_only());
 }
 
 /// No form of a value, a name, a path or a violation shows the data it holds (SEC-091).
@@ -1237,7 +1243,6 @@ fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
         ),
         // Double to integer when whole and within 64 bits.
         (Value::Double(42.0), Kind::Integer, Value::Integer(42)),
-        (Value::Double(-0.0), Kind::Integer, Value::Integer(0)),
         (
             Value::Double(9_007_199_254_740_992.0),
             Kind::Integer,
@@ -1299,6 +1304,26 @@ fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
         (text("-12"), Kind::Integer, Value::Integer(-12)),
         (text("42"), Kind::Double, Value::Double(42.0)),
         (text("NaN"), Kind::Double, Value::Double(f64::NAN)),
+        // Other texts of the same number.
+        (text("1.50"), Kind::Double, Value::Double(1.5)),
+        (text("0.15e+1"), Kind::Double, Value::Double(1.5)),
+        (text("-0"), Kind::Double, Value::Double(-0.0)),
+        (
+            text("9007199254740992"),
+            Kind::Double,
+            Value::Double(9_007_199_254_740_992.0),
+        ),
+        // 2⁷⁰, whose shortest text is another number, and that text.
+        (
+            text("1180591620717411303424"),
+            Kind::Double,
+            Value::Double(1_180_591_620_717_411_303_424.0),
+        ),
+        (
+            text("1.1805916207174113e21"),
+            Kind::Double,
+            Value::Double(1_180_591_620_717_411_303_424.0),
+        ),
         (
             text("2026-12-19T10:15:30Z"),
             Kind::Timestamp,
@@ -1351,6 +1376,39 @@ fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
             Value::Integer(i64::MAX),
             Kind::Double,
             Value::Double(9_223_372_036_854_775_808.0),
+        ),
+        // No integer is −0.
+        (Value::Double(-0.0), Kind::Integer, Value::Integer(0)),
+        (text("-0"), Kind::Integer, Value::Integer(0)),
+        // A string that names a number no double is.
+        (
+            text("9007199254740993"),
+            Kind::Double,
+            Value::Double(9_007_199_254_740_992.0),
+        ),
+        (
+            text("0.1000000000000000055"),
+            Kind::Double,
+            Value::Double(0.1),
+        ),
+        (text("1e-400"), Kind::Double, Value::Double(0.0)),
+        (
+            text("1.0000000000000000001, 2"),
+            Kind::GeoPoint,
+            point(1.0, 2.0),
+        ),
+        (
+            text(r#"{"a":[{"$double":9007199254740993}]}"#),
+            Kind::Map,
+            Value::Map(map(vec![(
+                "a",
+                Value::Array(vec![Value::Double(9_007_199_254_740_992.0)]),
+            )])),
+        ),
+        (
+            text(r#"[{"$timestamp":"2026-12-19T10:15:30.1234567Z"}]"#),
+            Kind::Array,
+            Value::Array(vec![Value::Timestamp(time("2026-12-19T10:15:30.123456Z"))]),
         ),
         // Truncated toward zero.
         (Value::Double(1.9), Kind::Integer, Value::Integer(1)),
@@ -1431,6 +1489,10 @@ fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains("255") && !shown.contains("e300"), "{shown}");
     }
+    let holding = Value::Map(map(vec![
+        ("n", Value::Integer(1)),
+        ("e", Value::Vector(vec![0.5])),
+    ]));
     // Not offered: a value to its own type, pairs the row does not list, and every conversion
     // of a value FireCraft does not edit.
     for (value, target) in [
@@ -1452,6 +1514,12 @@ fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
         (Value::Vector(vec![1.0]), Kind::Null),
         (Value::Map(map(vec![("__k__", Value::Null)])), Kind::String),
         (Value::Map(map(vec![("__k__", Value::Null)])), Kind::Null),
+        // Held at any depth, in the value or in what it would become.
+        (holding.clone(), Kind::String),
+        (holding.clone(), Kind::Null),
+        (Value::Array(vec![holding]), Kind::String),
+        (text(r#"{"e":{"$vector":[9]}}"#), Kind::Map),
+        (text(r#"[{"$map":{"__k__":1}}]"#), Kind::Array),
     ] {
         assert_eq!(
             converted(&value, target),
@@ -1480,7 +1548,6 @@ fn a_map_and_an_array_go_to_string_and_back_as_typed_json() {
                 "n",
                 Value::Array(vec![Value::Map(Map::new()), Value::Double(f64::NAN)]),
             ),
-            ("v", Value::Vector(vec![0.5])),
         ])),
         Value::Array(vec![
             Value::Integer(i64::MIN),

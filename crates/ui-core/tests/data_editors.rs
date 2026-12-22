@@ -21,6 +21,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_ui_core::data_views::diff::DiffPath;
+use firecraft_ui_core::data_views::editor_ops::{Op, apply};
 use firecraft_ui_core::data_views::editors::{
     Draft, Edited, Entry, Outcome, map_value, may_add, size_report, type_changes,
 };
@@ -290,6 +291,44 @@ fn a_value_firecraft_does_not_edit_is_carried_as_it_was_read() {
         assert!(matches!(draft, Draft::ReadOnly(_)));
         assert_eq!(read(&draft), Ok(value));
     }
+}
+
+#[test]
+fn a_draft_that_holds_a_value_not_edited_changes_no_type() {
+    covers!("FS-094", "FS-085");
+    let holder = Value::Map(map(&[
+        ("list", Value::Array(vec![Value::Vector(vec![0.5])])),
+        ("n", Value::Integer(1)),
+    ]));
+    let mut entries = vec![Entry {
+        name: String::from("m"),
+        draft: Draft::of(&holder, &this()),
+    }];
+    // The form offers no change of the holder's type.
+    assert!(type_changes(&holder, &KINDS, &this()).is_empty());
+    for at in [vec![0], vec![0, 0], vec![0, 0, 0]] {
+        apply(
+            &mut entries,
+            Op::Replace(at, Draft::Null),
+            &mut None,
+            &this(),
+        );
+        assert_eq!(read(&entries[0].draft), Ok(holder.clone()));
+    }
+    // What stands beside it is edited as ever.
+    apply(
+        &mut entries,
+        Op::Replace(vec![0, 1], Draft::Null),
+        &mut None,
+        &this(),
+    );
+    assert_ne!(read(&entries[0].draft), Ok(holder));
+    // And the field that holds it can go: that writes no value (FS-084).
+    apply(&mut entries, Op::Remove(vec![0, 0]), &mut None, &this());
+    assert_eq!(
+        read(&entries[0].draft),
+        Ok(Value::Map(map(&[("n", Value::Null)])))
+    );
 }
 
 #[test]

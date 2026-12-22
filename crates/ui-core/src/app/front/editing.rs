@@ -13,12 +13,14 @@ use firecraft_engine::connections::view::{
     ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Tag,
     WRONG_KIND,
 };
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, Options, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::home::Outcome;
 use crate::app::add::words;
+use crate::app::asked::asked;
+use crate::app::confirming;
 use crate::app::connections;
 use crate::app::following::ended;
 use crate::app::view::{self, Load};
@@ -579,10 +581,14 @@ impl CredentialRemoval {
 }
 
 /// A change that takes a protection away, in words, for the user to confirm (SEC-131).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Weakening {
     pub changes: Vec<String>,
-    texts: Vec<String>,
+    /// The connection as it was when the changes were told from it: a confirmation holds for
+    /// that alone.
+    before: Box<ConnectionView>,
+    /// The changes as the engine compares them with those it is about to save.
+    stated: Vec<StatedChange>,
 }
 
 /// The change of one thing, as "Read-only: on to off".
@@ -603,7 +609,7 @@ impl Weakening {
     /// What the engine asks to confirm of `params`, sent for `before`, or `None` when `error` is
     /// another refusal or asks for something this build cannot say.
     fn of(error: &Error, before: &ConnectionView, params: &UpdateParams) -> Option<Self> {
-        if facts(error, wire!("confirm_with"))? != [wire!("connection_name")] {
+        if asked(error, wire!("confirm_with"))? != [wire!("connection_name")] {
             return None;
         }
         let changes = facts(error, wire!("change"))?
@@ -611,25 +617,35 @@ impl Weakening {
             .map(|what| {
                 if what == wire!("environment") {
                     params.environment.map(|to| {
-                        change(
+                        let said = change(
                             &tr!("Environment"),
                             &words::environment(before.environment).name(),
                             &words::environment(to).name(),
-                        )
+                        );
+                        (said, StatedChange::environment(before.environment, to))
                     })
                 } else if what == wire!("read_only") {
-                    params
-                        .read_only
-                        .map(|to| change(&tr!("Read-only"), &on_off(before.read_only), &on_off(to)))
+                    params.read_only.map(|to| {
+                        let said =
+                            change(&tr!("Read-only"), &on_off(before.read_only), &on_off(to));
+                        (said, StatedChange::read_only(before.read_only, to))
+                    })
                 } else {
                     None
                 }
             })
             .collect::<Option<Vec<_>>>()?;
+        let (changes, stated): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
         (!changes.is_empty()).then(|| Self {
             changes,
-            texts: vec![before.name.clone()],
+            before: Box::new(before.clone()),
+            stated,
         })
+    }
+
+    /// What to send for a user who confirmed: the connection's name, for these changes alone.
+    fn into_given(self) -> Given {
+        Given::of(vec![self.before.name], self.stated)
     }
 }
 
@@ -725,11 +741,24 @@ impl SettingsFlow {
     /// Saves the change the user confirmed.
     pub fn confirm(&mut self, engine: &Invoker) {
         if let (Some(asks), Some(sent)) = (self.asks.take(), &self.sent) {
-            self.saving = Some(engine.call_confirming::<Update>(sent.params.clone(), asks.texts));
+            self.saving =
+                Some(engine.call_confirming::<Update>(sent.params.clone(), asks.into_given()));
         }
     }
 
     fn follow(&mut self, listed: &[ConnectionView]) -> Option<Outcome> {
+        // The connection is not what the question says any more: back to the form, nothing saved.
+        if let Some(asks) = &self.asks {
+            let now = listed.iter().find(|one| one.id == asks.before.id);
+            if !confirming::still_holds(&asks.before, now) {
+                self.asks = None;
+                self.refusal = Some(Refusal {
+                    field: None,
+                    sentence: confirming::no_longer_holds(),
+                    error: None,
+                });
+            }
+        }
         let result = ended(self.saving.as_mut()?)?;
         self.saving = None;
         let request = self.sent.clone()?;

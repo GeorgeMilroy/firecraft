@@ -29,6 +29,7 @@ use firecraft_ui_core::data_views::copy::{self, Copied};
 use firecraft_ui_core::data_views::glyphs::{DataIcon, KINDS, type_name};
 use firecraft_ui_core::data_views::layout::{ColumnKey, ColumnLayout, Discovery, nested_names};
 use firecraft_ui_core::data_views::paste::{self, PasteError, PasteTarget};
+use firecraft_ui_core::data_views::rows::CellPlace;
 use firecraft_ui_core::data_views::settings::{
     DataFont, DataTextSize, DisplaySettings, FractionDigits, GeopointFormat, TimestampFormat,
 };
@@ -527,6 +528,8 @@ fn cells_copy_as_tab_separated_text() {
     );
     assert_eq!(copy::cell_text(Some(&Value::Null), &this), "null");
     assert_eq!(copy::cell_text(None, &this), "");
+    // The empty string is not the absent field's nothing.
+    assert_eq!(copy::cell_text(Some(&string("")), &this), "\"\"");
 }
 
 #[test]
@@ -594,6 +597,7 @@ fn target(row: usize, field: &str, before: Option<Value>) -> PasteTarget {
         row_id: format!("row{row}"),
         column: path(field),
         before,
+        place: CellPlace::Open,
     }
 }
 

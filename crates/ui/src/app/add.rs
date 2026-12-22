@@ -50,7 +50,7 @@ use firecraft_engine::commands::connections::{
     CheckCredentialParams, NotSaved, Notice, SetCredential, SetCredentialParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, StatedChange, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::PlatformKind;
@@ -626,7 +626,7 @@ impl Add {
                     self.confirm = Some(Confirm { check, overlay });
                     self.stage = Stage::Supply;
                 }
-                Ok(_) => self.send_credential(screens, None),
+                Ok(_) => self.send_credential(screens, Given::default()),
                 Err(error) => {
                     self.kept = None;
                     self.stage = Stage::Supply;
@@ -856,8 +856,6 @@ impl Add {
         self.stage = Stage::Running;
     }
 
-    /// Sends the kept credential to the connection being given one, confirmed with `confirm`
-    /// when the engine asked for it (CON-101).
     /// Has the engine read the kept credential beside the connection's own before anything is
     /// replaced (CON-101); `ask_anyway` asks for the confirmation whatever the reading says.
     fn check_credential(&mut self, screens: &Screens, ask_anyway: bool) {
@@ -883,7 +881,9 @@ impl Add {
         self.stage = Stage::Running;
     }
 
-    fn send_credential(&mut self, screens: &Screens, confirm: Option<String>) {
+    /// Sends the kept credential to the connection being given one, with what the user confirmed
+    /// when the engine asked for it (CON-101).
+    fn send_credential(&mut self, screens: &Screens, given: Given) {
         let Flow::Credential(connection) = &self.flow else {
             return;
         };
@@ -901,13 +901,11 @@ impl Add {
             key,
             token,
         };
-        let mut options = Options::default();
-        if let Some(confirm) = confirm {
-            options = options.confirmed(confirm);
-        }
         self.problem = None;
         self.pending = Some(Pending::Set(
-            screens.engine.call_with::<SetCredential>(params, options),
+            screens
+                .engine
+                .call_confirming::<SetCredential>(params, given),
         ));
         self.stage = Stage::Running;
     }
@@ -1642,9 +1640,15 @@ impl Add {
         let (replace, cancelled) = answer.unwrap_or((false, false));
         if replace {
             confirm.overlay.close(ctx);
+            // The engine asked for the connection's name as the confirmation; it is told what the
+            // user was shown, so that it confirms the replacement of no other credential.
+            let given = if confirm.check.asks_confirmation {
+                Given::of(vec![name], vec![StatedChange::credential(&confirm.check)])
+            } else {
+                Given::from(vec![name])
+            };
             self.confirm = None;
-            // The engine asked for the connection's name as the confirmation.
-            self.send_credential(screens, Some(name));
+            self.send_credential(screens, given);
         } else if cancelled || closed {
             confirm.overlay.close(ctx);
             self.confirm = None;

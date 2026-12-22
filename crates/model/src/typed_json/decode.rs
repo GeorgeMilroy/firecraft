@@ -220,13 +220,13 @@ pub fn format_json_path(steps: &[Step]) -> String {
     out
 }
 
-type Decoded<T> = Result<T, DecodeError>;
+pub(super) type Decoded<T> = Result<T, DecodeError>;
 
-fn fail<T>(rule: DecodeRule) -> Decoded<T> {
+pub(super) fn fail<T>(rule: DecodeRule) -> Decoded<T> {
     Err(DecodeError::new(rule))
 }
 
-fn member(name: &str) -> Step {
+pub(super) fn member(name: &str) -> Step {
     Step::Member(name.to_owned())
 }
 
@@ -467,7 +467,7 @@ pub fn decode(json: &json::Value, this: &DatabaseName) -> Result<Value, DecodeEr
 }
 
 /// Decodes a value inside `outer` levels of arrays and maps.
-fn decode_at(json: &json::Value, this: &DatabaseName, outer: usize) -> Decoded<Value> {
+pub(super) fn decode_at(json: &json::Value, this: &DatabaseName, outer: usize) -> Decoded<Value> {
     let depth = outer.saturating_add(1);
     match json {
         json::Value::Null => Ok(Value::Null),

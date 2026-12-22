@@ -550,6 +550,17 @@ fn a_change_to_a_vector_is_refused_with_the_reason() {
 }
 
 #[test]
+fn removing_a_vectors_field_can_be_saved() {
+    covers!(UI: "FS-094", "FS-084");
+    let opened = with_vector();
+    let mut removed = opened.clone();
+    removed.remove("embedding");
+    let written = fields_text(&removed, &this());
+    let harness = editor_at(1280.0, opened, Some(&written));
+    assert!(!visible(&harness, "Save").accesskit_node().is_disabled());
+}
+
+#[test]
 fn format_indents_the_text_and_wrap_is_a_toggle() {
     covers!(UI: "UX-216");
     let mut harness = editor_at(1280.0, order(), Some("{\"status\":\"open\",\"count\":2}"));

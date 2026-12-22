@@ -1,10 +1,12 @@
 //! Home: what it lists, how it is searched, and what can be done with a connection and an
 //! account.
 
+use firecraft_engine::commands::connections::Update;
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::PlatformKind;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 
 use crate::pictures::furnished;
@@ -162,6 +164,7 @@ fn a_connection_is_renamed_duplicated_grouped_and_removed() {
 
 #[test]
 fn a_change_that_weakens_a_protection_is_asked_about() {
+    covers!(UI: "SEC-131");
     let rig = Rig::open();
     rig.add_token("Shop");
     let mut stage = rig.mount(window(1_280.0, 800.0));
@@ -173,10 +176,43 @@ fn a_change_that_weakens_a_protection_is_asked_about() {
         rig.connections()[0].read_only,
         "it was changed without asking"
     );
-    assert!(stage.tree().all("Dialog").next().is_some());
-    stage.press("escape");
-    rig.settle(&mut stage);
+    assert!(says(&mut stage, "Read-only: On to Off"));
+    // Declined, the form is still there and nothing changed.
+    rig.press(&mut stage, "escape");
+    assert!(!says(&mut stage, "Read-only: On to Off"));
     assert!(rig.connections()[0].read_only);
+    rig.click(&mut stage, "Button", "Save");
+    rig.confirm(&mut stage);
+    assert!(!rig.connections()[0].read_only);
+    assert!(says(&mut stage, "The settings of Shop were saved."));
+}
+
+/// The connection changed while the question was open: what it says no longer holds, so it
+/// closes and nothing is saved.
+#[test]
+fn a_question_about_a_connection_closes_when_the_connection_changes() {
+    covers!(UI: "SEC-131");
+    let rig = Rig::open();
+    rig.add_token("Shop");
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    offer(&rig, &mut stage, "Shop", "Settings");
+    let read_only = stage.tree().starting("CheckBox", "Read-only");
+    stage.click(&read_only);
+    rig.click(&mut stage, "Button", "Save");
+    assert!(says(&mut stage, "Read-only: On to Off"));
+    let change = serde_json::json!({
+        "connection": rig.connections()[0].id, "environment": "production",
+    });
+    rig.call_confirming::<Update>(serde_json::from_value(change).unwrap(), "Shop")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(!says(&mut stage, "Read-only: On to Off"));
+    assert!(says(
+        &mut stage,
+        "The connection changed while you were asked"
+    ));
+    let saved = rig.connections().remove(0);
+    assert!(saved.read_only && saved.environment == Tag::Production);
 }
 
 #[test]

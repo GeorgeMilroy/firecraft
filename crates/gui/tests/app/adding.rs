@@ -1,6 +1,8 @@
 //! Adding a connection with every method, giving one its next credential, and what each step says
 //! when something goes wrong.
 
+use firecraft_engine::SecretText;
+use firecraft_engine::commands::connections::{SetCredential, SetCredentialParams};
 use firecraft_engine::connections::view::{MethodName, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
@@ -470,6 +472,31 @@ fn a_key_of_another_account_replaces_only_after_a_question() {
     let saved = rig.connections().remove(0);
     assert_eq!(saved.id, id);
     assert_eq!(saved.principal.unwrap().shown, OTHER_ACCOUNT);
+}
+
+/// The connection was given a third credential while the question was open: the answer was about
+/// another one, so it replaces nothing.
+#[test]
+fn an_answer_about_a_credential_that_has_changed_since_replaces_nothing() {
+    covers!(UI: "CON-101");
+    const THIRD_ACCOUNT: &str = "fc-third@demo-project.iam.gserviceaccount.com";
+    let rig = Rig::open();
+    let connection = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(tall());
+    offer(&rig, &mut stage, "Shop", REPLACE);
+    let next = key_file(OTHER_ACCOUNT, 7);
+    pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
+    assert_says(&mut stage, "Replace the credential of Shop?");
+    let third = SetCredentialParams {
+        connection,
+        key: Some(SecretText::new(key_file(THIRD_ACCOUNT, 8))),
+        token: None,
+    };
+    rig.call_confirming::<SetCredential>(third, "Shop").unwrap();
+    press(&rig, &mut stage, "Replace the credential");
+    assert!(!says(&mut stage, "Shop uses the new credential."));
+    let saved = rig.connections().remove(0);
+    assert_eq!(saved.principal.unwrap().shown, THIRD_ACCOUNT);
 }
 
 #[test]

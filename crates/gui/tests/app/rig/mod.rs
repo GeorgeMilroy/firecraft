@@ -305,6 +305,18 @@ impl Rig {
         block_on(invocation.outcome()).expect("the command ended")
     }
 
+    /// Runs the command `C` as [`Rig::call`] does, confirmed with `text`.
+    pub fn call_confirming<C: Command>(
+        &self,
+        params: C::Params,
+        text: &str,
+    ) -> Result<C::Output, Error> {
+        let engine = self.engine.by(Caller::Interface);
+        let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the command ended")
+    }
+
     /// Changes the setting `key`.
     pub fn set(&self, key: &str, value: impl Into<serde_json::Value>) {
         self.call::<Set>(SetParams {

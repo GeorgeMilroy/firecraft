@@ -387,6 +387,18 @@ fn save(harness: &mut FormRig) -> Option<Edited> {
 }
 
 #[test]
+fn a_map_that_holds_a_value_not_edited_is_offered_no_other_type() {
+    covers!(UI: "FS-094");
+    let holder = Value::Map(map(&[("embedding", Value::Vector(vec![0.5]))]));
+    let mount = || Mount::new(1280.0).height(HEIGHT).still();
+    let held = mount_form(map(&[("holder", holder)]), Edition::Standard, mount());
+    assert!(held.query_by_label("Change type").is_none());
+    let plain = Value::Map(Map::default());
+    let free = mount_form(map(&[("holder", plain)]), Edition::Standard, mount());
+    assert!(free.query_by_label("Change type").is_some());
+}
+
+#[test]
 fn a_field_is_added_renamed_and_removed_and_the_save_names_them() {
     covers!(UI: "FS-084", "UX-113");
     let mut harness = form(1280.0);

@@ -19,6 +19,7 @@ use firecraft_model::typed_json::write_value;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::Mount;
 use firecraft_ui::data_views::paste::{self, PasteError, PasteTarget, Refusal};
+use firecraft_ui::data_views::table::CellPlace;
 use firecraft_ui::data_views::{
     DataRow, DisplaySettings, More, TableAction, TableInput, TableState, table,
 };
@@ -42,6 +43,7 @@ fn target(row: usize, before: Option<Value>) -> PasteTarget {
         row_id: format!("e{row}"),
         column: FieldPath::parse("embedding").unwrap(),
         before,
+        place: CellPlace::Open,
     }
 }
 
@@ -269,4 +271,25 @@ fn a_paste_over_a_map_with_a_reserved_name_is_listed_and_applies_nothing() {
         "{said}"
     );
     assert!(said.contains("Nothing was pasted."), "{said}");
+}
+
+#[test]
+fn a_block_that_does_not_fit_is_refused_with_both_sizes() {
+    covers!(UI: "UX-206");
+    let mut harness = mount(vec![
+        field_row("p1", "n", Value::Integer(1)),
+        field_row("p2", "n", Value::Integer(2)),
+    ]);
+    focus_grid_at(&mut harness, 1, 1);
+    harness.event(Event::Paste(String::from("5\t6\n7\t8\n9\t10")));
+    harness.run_ok();
+    assert!(pastes(&harness).is_empty(), "{:?}", pastes(&harness));
+    let said = everything(&harness);
+    assert!(
+        said.contains(
+            "The pasted block is 3 rows by 2 columns, but from the focused cell there are 1 rows \
+             and 1 columns. Nothing was pasted."
+        ),
+        "{said}"
+    );
 }

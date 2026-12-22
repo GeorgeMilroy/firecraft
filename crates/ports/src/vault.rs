@@ -16,7 +16,7 @@ use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 
 mod operations;
 
-pub use operations::{PendingVault, Vault, VaultState};
+pub use operations::{PendingVault, Unlocking, Vault, VaultState};
 
 /// The name of the `passphrase` record in the object store `keys` (SEC-078, ADR-0018 decision 2).
 pub const PASSPHRASE_RECORD: &str = "passphrase";

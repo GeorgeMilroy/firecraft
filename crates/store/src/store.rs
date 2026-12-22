@@ -47,6 +47,7 @@ pub use conditional::Witness;
 pub(crate) use format::Deleting;
 pub use linked::StoredSize;
 pub use several::Deletion;
+pub use vault::SavedCredentials;
 
 /// How many entries one scan asks for.
 const PAGE: usize = 256;

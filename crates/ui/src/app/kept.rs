@@ -9,12 +9,14 @@
 //!
 //! A change that the engine wants confirmed (SEC-131) goes back to what is saved too, and waits
 //! for the user's answer ([`EngineStore::asked`]): it is sent again, with the texts the engine
-//! asked for, only once the user confirmed it.
+//! asked for, only once the user confirmed it. The question is asked about what is saved: when that
+//! changes while it waits, it is asked anew, and dropped once it weakens nothing any more.
 
 use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams, SettingsOutput};
 use firecraft_engine::settings::{Settings, TABLE};
-use firecraft_engine::{Changes, Invocation, Invoker, StoreState};
+use firecraft_engine::{Changes, Given, Invocation, Invoker, StoreState};
 use firecraft_model::Error;
+use firecraft_ui_core::app::confirming::Question;
 use std::collections::BTreeMap;
 
 use super::confirming::Statement;
@@ -50,6 +52,8 @@ pub(crate) struct EngineStore {
     refusals: BTreeMap<&'static str, Error>,
     /// The changes the engine wants confirmed, which the user is asked about.
     asking: Vec<Asking>,
+    /// What the dialog that asks about them last drew.
+    question: Question,
     /// The stored settings could not be read (LOC-015): the defaults are shown.
     unreadable: bool,
 }
@@ -77,6 +81,7 @@ impl EngineStore {
             writing: Vec::new(),
             refusals: BTreeMap::new(),
             asking: Vec::new(),
+            question: Question::default(),
             unreadable: false,
         };
         if readable(&store.state) {
@@ -120,16 +125,38 @@ impl EngineStore {
         Statement::joined(asking.into_iter().map(|asking| asking.statement.clone()))
     }
 
-    /// The user confirmed what [`EngineStore::asked`] names: each change is sent again, with the
-    /// texts the engine asked for.
-    pub(crate) fn confirm_asked(&mut self) {
-        for asking in std::mem::take(&mut self.asking) {
-            self.send(asking.key, asking.params, asking.statement.into_texts());
+    /// The dialog drew `statement`, and `pressed` says whether its confirmation was pressed: each
+    /// change is then sent again, with the texts the engine asked for, unless the press was on
+    /// other changes than those now asked about.
+    pub(crate) fn asked_with(&mut self, statement: &Statement, pressed: bool) {
+        if !self.question.confirms(statement.stated(), pressed) {
+            return;
         }
+        self.question.close();
+        for asking in std::mem::take(&mut self.asking) {
+            self.send(asking.key, asking.params, asking.statement.into_given());
+        }
+    }
+
+    /// Asks about what is saved now: the old values of what waits for an answer are those, and
+    /// a change that would weaken nothing any more is not asked about.
+    fn ask_anew(&mut self) {
+        let Some(kept) = &self.kept else {
+            return;
+        };
+        self.asking.retain_mut(|asking| {
+            let mut after = kept.clone();
+            if after.set(&asking.params.key, &asking.params.value).is_err() {
+                return false;
+            }
+            asking.statement = Statement::of_settings(kept, &after);
+            !asking.statement.is_empty()
+        });
     }
 
     /// The user declined: nothing is sent, and the saved values stay.
     pub(crate) fn cancel_asked(&mut self) {
+        self.question.close();
         self.asking.clear();
     }
 
@@ -148,12 +175,12 @@ impl EngineStore {
         Statement::of_settings(kept, &after)
     }
 
-    /// Sends the change `params` of the setting `key`, confirmed with `texts`.
-    fn send(&mut self, key: &'static str, params: SetParams, texts: Vec<String>) {
+    /// Sends the change `params` of the setting `key`, confirmed with `given`.
+    fn send(&mut self, key: &'static str, params: SetParams, given: Given) {
         let _ = self.refusals.remove(key);
         // A newer change of the same setting takes the place of one that waits for an answer.
         self.asking.retain(|asking| asking.key != key);
-        let invocation = self.engine.call_confirming::<Set>(params.clone(), texts);
+        let invocation = self.engine.call_confirming::<Set>(params.clone(), given);
         self.writing.push(Write {
             key,
             params,
@@ -272,6 +299,7 @@ impl EngineStore {
         self.shown = Preferences::from_settings(&kept);
         self.sent = Some(kept.clone());
         self.kept = Some(kept);
+        self.ask_anew();
         Some(self.shown)
     }
 }
@@ -308,7 +336,7 @@ impl PreferenceStore for EngineStore {
         }
         self.sent = Some(wanted);
         for (key, params) in changed {
-            self.send(key, params, Vec::new());
+            self.send(key, params, Given::default());
         }
     }
 }
@@ -383,7 +411,7 @@ mod tests {
     };
     use firecraft_testkit::covers;
 
-    use super::{SetParams, Settings, TABLE};
+    use super::{Given, SetParams, Settings, TABLE};
     use crate::app::{App, Host, System};
 
     /// A device's store, on fakes.
@@ -493,7 +521,7 @@ mod tests {
             .state_mut()
             .screens
             .store
-            .send(key, params, Vec::new());
+            .send(key, params, Given::default());
     }
 
     fn kept(harness: &Shown, key: &str) -> Option<u64> {
@@ -554,6 +582,39 @@ mod tests {
         assert!(harness.query_by_role(Role::Dialog).is_none());
         assert_eq!(kept(&harness, KEY), Some(1));
         assert_eq!(kept(&harness, OTHER), Some(10));
+        // What is saved changes while the user is asked, here to 5 days: the dialog asks about
+        // that, and what it confirms is that. Were it saved as 1, nothing would be left to ask.
+        for (meanwhile, line) in [
+            (5_u32, Some("Days the activity log is kept: 5 to 2")),
+            (2, None),
+        ] {
+            change(&mut harness, KEY, 2);
+            settle(&spawner, &mut harness);
+            assert!(harness.query_by_role(Role::Dialog).is_some());
+            let elsewhere = SetParams {
+                key: KEY.to_owned(),
+                value: meanwhile.into(),
+            };
+            let mut elsewhere = harness
+                .state()
+                .screens
+                .store
+                .engine
+                .call_confirming::<super::Set>(elsewhere, vec![KEY.to_owned()]);
+            settle(&spawner, &mut harness);
+            assert!(super::ended(&mut elsewhere).unwrap().is_ok());
+            assert_eq!(kept(&harness, KEY), Some(meanwhile.into()));
+            assert_eq!(
+                harness.query_by_role(Role::Dialog).is_some(),
+                line.is_some()
+            );
+            if let Some(line) = line {
+                assert!(harness.query_by_label(line).is_some());
+                harness.key_press(egui::Key::Enter);
+                settle(&spawner, &mut harness);
+                assert_eq!(kept(&harness, KEY), Some(meanwhile.into()));
+            }
+        }
         // A change that weakens nothing asks nothing.
         change(&mut harness, OTHER, 20);
         settle(&spawner, &mut harness);

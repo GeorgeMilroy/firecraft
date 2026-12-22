@@ -28,19 +28,41 @@ pub enum VaultState {
     Unlocked,
 }
 
+/// What an unlock makes and hands over besides the keys it unwraps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unlocking {
+    /// The families the build knows: each that has no key yet gets one of generation 1 (ADR-0018,
+    /// decision 5).
+    pub families: Vec<KeyFamily>,
+    /// Whether the keys after the newest are made too, for a migration, a rewrite or a replaced
+    /// meta key.
+    pub renew: bool,
+    /// Whether the page is below the root of its origin, where the saved signing keys are left
+    /// alone: none is unwrapped or handed to the `Signer`, and the store does not tidy them
+    /// (SEC-079).
+    pub below_root: bool,
+}
+
 /// The operations of the passphrase (SEC-129, SEC-130). A passphrase is given as the UTF-8 bytes
 /// the user typed: the adapter normalizes it to NFC and checks its length (SEC-078).
 pub trait Vault: MaybeSend + MaybeSync {
-    /// The state, from the `passphrase` record alone, which is all it reads: nothing is locked,
-    /// opened or written (ADR-0018 decision 7).
+    /// The state, from the `passphrase` record: nothing is locked, opened or written (ADR-0018
+    /// decision 7).
+    ///
+    /// It is never answered from what this tab holds alone. A tab that was unlocked and finds no
+    /// record, because another tab removed the passphrase, has [`VaultState::NoPassphrase`] from
+    /// then on and uses the keys kept without one, which are those it held (SEC-129, SEC-130). A
+    /// record another tab changed leaves the tab unlocked, since its keys did not change.
     fn state(&self) -> BoxFuture<'_, Result<VaultState, Error>>;
 
     /// Derives the key from `passphrase`, unwraps every key kept in `keys` as one that script
-    /// cannot read, hands each saved signing key to the `Signer`, and makes in memory the key of
-    /// generation 1 of every one of `families` that has no key yet (ADR-0018 decision 5), which
-    /// [`Vault::keep_made`] stores once this tab holds the store.
+    /// cannot read, hands each saved signing key to the `Signer`, except below the root, and makes
+    /// in memory the key of generation 1 of every one of [`Unlocking::families`] that has no key
+    /// yet (ADR-0018 decision 5), which [`Vault::keep_made`] stores once this tab holds the
+    /// store. The record and the keys are read at once, so that a change by another tab is seen
+    /// whole or not at all.
     ///
-    /// With `renew` it also makes, in memory, the key after the newest of each family and of the
+    /// With [`Unlocking::renew`] it also makes, in memory, the key after the newest of each family and of the
     /// meta key, for a migration, a rewrite or a replaced meta key: `prepare` then stores the one
     /// it is asked for. An unlocked vault is unlocked again this way when the user gives the
     /// passphrase after [`REQUIRED`](crate::vault::REQUIRED).
@@ -53,9 +75,12 @@ pub trait Vault: MaybeSend + MaybeSync {
     fn unlock(
         &self,
         passphrase: SecretBytes,
-        families: Vec<KeyFamily>,
-        renew: bool,
+        unlocking: Unlocking,
     ) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Whether the saved signing keys are this page's to tidy: not after an unlock below the root
+    /// (SEC-079).
+    fn tidies_signing_keys(&self) -> bool;
 
     /// Stores the keys of generation 1 that [`Vault::unlock`] made, now that this tab holds the
     /// store (SEC-078), in one transaction fenced by `require` and by the `passphrase` record

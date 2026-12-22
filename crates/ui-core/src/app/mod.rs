@@ -5,6 +5,7 @@
 pub mod about;
 pub mod add;
 pub mod capability;
+pub mod confirming;
 pub mod connections;
 pub mod diagnostics;
 pub mod emulators;

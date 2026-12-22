@@ -8,7 +8,7 @@ use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::fakes::{FakeClock, FakeKvStore, FakeRandom, FakeSigner, FakeVault};
 use firecraft_ports::kv::BACKUP_UNFENCED;
 use firecraft_ports::vault::{self, VaultState};
-use firecraft_ports::{KvEntry, KvStore, Precondition, Signer, Vault, WriteBatch};
+use firecraft_ports::{KvEntry, KvStore, Precondition, Signer, Unlocking, Vault, WriteBatch};
 use firecraft_testkit::covers;
 
 use super::families::write_m2_families;
@@ -22,7 +22,7 @@ use crate::queries::{KnownNames, QueryHistory, SavedQueries};
 use crate::records::tests::{connection, id};
 use crate::records::{ConnectionRecord, Secret, ServiceAccountKeyRecord};
 use crate::records::{Connections, CredentialRecord, Credentials, RecordId};
-use crate::store::{Change, Fencing, Found, Ports, RecordKey, Store};
+use crate::store::{Change, Fencing, Found, Ports, RecordKey, SavedCredentials, Store};
 use crate::usage::UsageHistory;
 use crate::workspace::{SavedViews, Session};
 
@@ -117,7 +117,14 @@ impl Tab {
 
     fn unlock_as(&self, passphrase: &str, renew: bool) -> Result<(), Error> {
         let families = FAMILIES.iter().map(|spec| spec.key_family()).collect();
-        run(self.keys.unlock(secret(passphrase), families, renew))
+        run(self.keys.unlock(
+            secret(passphrase),
+            Unlocking {
+                families,
+                renew,
+                below_root: false,
+            },
+        ))
     }
 
     fn open(&self) -> Result<Store, Error> {
@@ -653,17 +660,19 @@ fn below_the_root_a_saved_credential_is_neither_read_nor_removed() {
     run(store.put::<Connections>(id(2).record_key(), connection_of(&id(2), None))).unwrap();
     assert_eq!(
         run(keeper.saved_on_device(&store, &[id(7), id(9)])).unwrap(),
-        [id(9)]
+        SavedCredentials {
+            named: vec![id(9)],
+            others: 0,
+        }
     );
     let below = Keeper::new(&store, CredentialHome::Passphrase)
         .unwrap()
         .below_root(true);
     assert!(run(below.credential(&store, &id(9))).unwrap().is_none());
     assert!(run(below.credentials(&store)).unwrap().is_empty());
-    assert!(
-        run(below.saved_on_device(&store, &[id(9)]))
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        run(below.saved_on_device(&store, &[id(9)])).unwrap(),
+        SavedCredentials::default()
     );
     let not_here = vault::NOT_AT_ROOT.as_str();
     let stored = browser.all();

@@ -1320,3 +1320,57 @@ fn each_colour_option_keeps_its_swatch_beside_its_name_and_the_options_apart() {
         }
     }
 }
+
+/// The question names Staging; the connection becomes Production, or goes on under another name,
+/// while it is asked. The question closes, the form says why, and nothing is saved until the user
+/// saves again and is asked about the connection as it is.
+#[test]
+fn a_question_about_a_connection_closes_when_the_connection_changes() {
+    covers!(UI: "SEC-131", "UX-162");
+    for renamed in [false, true] {
+        let home = HomeRig::new();
+        let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Staging);
+        let mut harness = home.mount(WIDE, HIGH);
+        open_settings(&home, &mut harness, "Alpha");
+        activate(&home, &mut harness, Role::RadioButton, "Development");
+        click(&mut harness, "Save");
+        run(&home, &mut harness);
+        assert!(shows(&harness, "Environment: Staging to Development"));
+        home.call::<Update>(
+            UpdateParams {
+                connection: alpha.clone(),
+                name: renamed.then(|| "Beta".to_owned()),
+                environment: (!renamed).then_some(Tag::Production),
+                read_only: None,
+                quota_project: None,
+                colour: None,
+                notes: None,
+                default_database: None,
+                request_concurrency: None,
+                principal_label: None,
+            },
+            Some("Alpha"),
+        )
+        .unwrap();
+        run(&home, &mut harness);
+        assert!(!shows(&harness, "Environment: Staging to Development"));
+        assert!(shows(
+            &harness,
+            "The connection changed while you were asked, so nothing was saved. Save again to \
+             see what your change does now."
+        ));
+        let (now, line) = if renamed {
+            (Tag::Staging, "Environment: Staging to Development")
+        } else {
+            (Tag::Production, "Environment: Production to Development")
+        };
+        assert_eq!(home.view(&alpha).environment, now);
+        click(&mut harness, "Save");
+        run(&home, &mut harness);
+        assert!(shows(&harness, line));
+        assert_eq!(home.view(&alpha).environment, now);
+        click(&mut harness, "Save settings");
+        run(&home, &mut harness);
+        assert_eq!(home.view(&alpha).environment, Tag::Development);
+    }
+}

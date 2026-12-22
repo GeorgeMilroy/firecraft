@@ -50,6 +50,8 @@ struct State {
     destroyed: usize,
     /// Changes another writer makes just before the next call of the named operation.
     interjected: Vec<Interjection>,
+    /// The failure to queue once the next batch over the whole store commits.
+    after_whole: Option<(&'static str, Error)>,
 }
 
 /// A change another writer makes: the operation it lands before, the table, the key and the
@@ -180,6 +182,12 @@ impl FakeKvStore {
     /// that point would.
     pub fn cut_after(&self, batches: usize) {
         lock(&self.state).writes_left = Some(batches);
+    }
+
+    /// Makes the next call of `operation` fail with `error` once the next batch over the whole
+    /// store has committed: what an operation that has done its work reads afterwards.
+    pub fn fail_after_whole(&self, operation: &'static str, error: Error) {
+        lock(&self.state).after_whole = Some((operation, error));
     }
 
     /// Lifts [`FakeKvStore::cut_after`]: the next process can write again.
@@ -405,6 +413,9 @@ impl WholeStoreWrite for FakeKvStore {
                 match state.writes_left {
                     Some(0) => Err(cut()),
                     left => apply_whole(&state, &batch).map(|(tables, copy)| {
+                        if let Some((operation, error)) = state.after_whole.take() {
+                            self.faults.fail_next(operation, error);
+                        }
                         state.tables = tables;
                         state.backup = copy;
                         state.writes_left = left.map(|left| left.saturating_sub(1));

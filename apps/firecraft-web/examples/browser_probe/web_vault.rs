@@ -11,7 +11,7 @@ use firecraft_platform_web::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS};
 use firecraft_platform_web::vault_web::wrap_vector;
 use firecraft_platform_web::{BrowserClock, BrowserRandom, IndexedDbStore, WebKeyProtector};
 use firecraft_ports::vault::{self, Cost, PASSPHRASE_RECORD, PassphraseRecord, SIGNER_PREFIX};
-use firecraft_ports::{KeyFamily, KvStore, Vault, VaultState, shared};
+use firecraft_ports::{KeyFamily, KvStore, Unlocking, Vault, VaultState, shared};
 use firecraft_store::records::{ConnectionRecord, Connections, Environment, Method, RecordId};
 use firecraft_store::{FAMILIES, Family, FamilySpec, Found, Lookup, Store, migrations};
 use js_sys::{Promise, Reflect, Uint8Array};
@@ -28,23 +28,23 @@ use super::vault::{bytes_of, everything, member, put_key, raw_open};
 
 /// The vector of the stored form (ADR-0018, decision 6).
 const VECTOR: &str = include_str!("../../../../crates/store/tests/vectors/vault-v1.json");
-const PASS: &str = "synthetic passphrase one";
-const OTHER: &str = "synthetic passphrase two";
+pub(super) const PASS: &str = "synthetic passphrase one";
+pub(super) const OTHER: &str = "synthetic passphrase two";
 const WRONG: &str = "synthetic passphrase zero";
 /// The connection of the probe's own databases.
 const CONNECTION: &str = "3c1d2e4f-0000-4000-8000-000000000001";
 
-fn secret(text: &str) -> SecretBytes {
+pub(super) fn secret(text: &str) -> SecretBytes {
     SecretBytes::new(text.as_bytes().to_vec())
 }
 
 /// `outcome` as a step's: its value, or a failure that names the step.
-fn step<T>(what: &str, outcome: Result<T, Error>) -> Result<T, String> {
+pub(super) fn step<T>(what: &str, outcome: Result<T, Error>) -> Result<T, String> {
     outcome.map_err(|error| format!("{what}: {}", describe(&error)))
 }
 
 /// Fails unless `outcome` is an error with the code `code`.
-fn refused<T>(what: &str, outcome: Result<T, Error>, code: &str) -> Result<(), String> {
+pub(super) fn refused<T>(what: &str, outcome: Result<T, Error>, code: &str) -> Result<(), String> {
     match outcome {
         Ok(_) => Err(format!("{what} succeeded, not {code}")),
         Err(error) if error.code().as_str() == code => Ok(()),
@@ -160,7 +160,10 @@ pub fn web_vault_nfc(_prefix: String) -> Promise {
 
 /// The names in the object store `keys` of the database `name`, each with what is kept: its
 /// bytes, or `None` for a key object that script cannot read.
-async fn kept_in(name: &str, store: &str) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+pub(super) async fn kept_in(
+    name: &str,
+    store: &str,
+) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
     let database = raw_open(name).await?;
     let read = everything(&database, store).await;
     database.close();
@@ -308,8 +311,10 @@ pub fn web_vault_set(_prefix: String) -> Promise {
         )?;
         wants(
             "saved_credentials",
-            field(&status, "saved_credentials"),
-            &json!([id]),
+            status
+                .pointer("/saved_credentials/0/connection")
+                .unwrap_or(&Value::Null),
+            &json!(id),
         )?;
         let read = theme(&engine).await?;
         wants("the theme after the set", &read, &json!("dark"))?;
@@ -481,11 +486,11 @@ const ADDED_IN_2: [&str; 6] = [
     "automaticCounts",
 ];
 
-fn id() -> Result<RecordId, String> {
+pub(super) fn id() -> Result<RecordId, String> {
     RecordId::parse(CONNECTION).ok_or_else(|| String::from("the connection's ID is refused"))
 }
 
-fn connection() -> Result<ConnectionRecord, String> {
+pub(super) fn connection() -> Result<ConnectionRecord, String> {
     Ok(ConnectionRecord::new(
         id()?,
         String::from("Probe"),
@@ -498,15 +503,15 @@ fn connection() -> Result<ConnectionRecord, String> {
 }
 
 /// The key protector of a page just loaded, on the database `name`.
-fn protector(name: &str) -> Arc<WebKeyProtector> {
+pub(super) fn protector(name: &str) -> Arc<WebKeyProtector> {
     shared(WebKeyProtector::named(name))
 }
 
-fn key_families() -> Vec<KeyFamily> {
+pub(super) fn key_families() -> Vec<KeyFamily> {
     FAMILIES.iter().map(|spec| spec.key_family()).collect()
 }
 
-async fn open(
+pub(super) async fn open(
     name: &str,
     keys: &Arc<WebKeyProtector>,
     families: &[FamilySpec],
@@ -526,7 +531,7 @@ async fn open(
 }
 
 /// A new database with one connection, and its store without a passphrase.
-async fn filled(name: &str) -> Result<Store, String> {
+pub(super) async fn filled(name: &str) -> Result<Store, String> {
     step("a database left", IndexedDbStore::delete_named(name).await)?;
     let mut store = open(name, &protector(name), &FAMILIES).await?;
     step(
@@ -539,7 +544,7 @@ async fn filled(name: &str) -> Result<Store, String> {
 }
 
 /// Whether the connection is read: `None` when it is set aside as unreadable.
-async fn reads(store: &Store) -> Result<Option<()>, String> {
+pub(super) async fn reads(store: &Store) -> Result<Option<()>, String> {
     let found = step(
         "reading the connection",
         store.get::<Connections>(&id()?.record_key()).await,
@@ -565,12 +570,20 @@ async fn put_bytes(name: &str, entries: &[(&str, &[u8])]) -> Result<(), String> 
     outcome
 }
 
-async fn unlock_keys(keys: &WebKeyProtector, passphrase: &str) -> Result<(), Error> {
-    keys.unlock(secret(passphrase), key_families(), false).await
+pub(super) fn unlocking(renew: bool) -> Unlocking {
+    Unlocking {
+        families: key_families(),
+        renew,
+        below_root: false,
+    }
+}
+
+pub(super) async fn unlock_keys(keys: &WebKeyProtector, passphrase: &str) -> Result<(), Error> {
+    keys.unlock(secret(passphrase), unlocking(false)).await
 }
 
 /// Runs `work` on the database `<prefix>-<name>` and deletes it.
-async fn on_its_own<F: Future<Output = Result<String, String>>>(
+pub(super) async fn on_its_own<F: Future<Output = Result<String, String>>>(
     prefix: &str,
     name: &str,
     work: impl FnOnce(String) -> F,
@@ -740,10 +753,12 @@ impl Drop for Breaks {
     }
 }
 
-type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+pub(super) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Everything a reload finds of the store: its records, and its keys by name.
-async fn all_of(name: &str) -> Result<(Entries, Vec<(String, Option<Vec<u8>>)>), String> {
+pub(super) async fn all_of(
+    name: &str,
+) -> Result<(Entries, Vec<(String, Option<Vec<u8>>)>), String> {
     let kv = step("the database", IndexedDbStore::open_named(name).await)?;
     let records = kv
         .scan(
@@ -756,7 +771,7 @@ async fn all_of(name: &str) -> Result<(Entries, Vec<(String, Option<Vec<u8>>)>),
     Ok((step("the records", records)?, kept_in(name, KEYS).await?))
 }
 
-/// A set or a change whose one batch does not commit leaves the store byte for byte as it was
+/// A set, a change or a removal whose one batch does not commit leaves the store byte for byte as it was
 /// (SEC-130, LOC-030): refused because another tab took the store, or cut short after requests
 /// were placed.
 #[wasm_bindgen]
@@ -806,10 +821,29 @@ pub fn web_vault_interrupted(prefix: String) -> Promise {
                 vault::WRONG.as_str(),
             )?;
             step("the passphrase as it was", unlock_keys(&keys, PASS).await)?;
-            let store = open(&name, &keys, &FAMILIES).await?;
+            let mut store = open(&name, &keys, &FAMILIES).await?;
             reads(&store).await?.ok_or("the connection is unreadable")?;
+
+            // A removal deletes the passphrase record, among others, before it is cut short.
+            let before = all_of(&name).await?;
+            let broken = Breaks::install("delete")?;
+            let cut = store.remove_passphrase(secret(PASS)).await;
+            drop(broken);
+            if cut.is_ok() {
+                return Err(String::from("a removal cut short succeeded"));
+            }
+            same("a removal cut short", &before).await?;
+            reads(&store)
+                .await?
+                .ok_or("after a removal cut short the tab reads no more")?;
+            step("the removal", store.remove_passphrase(secret(PASS)).await)?;
+            drop(store);
+            let store = open(&name, &protector(&name), &FAMILIES).await?;
+            reads(&store)
+                .await?
+                .ok_or("after the removal the connection is unreadable")?;
             Ok(format!(
-                "a set by a tab that lost the store ({}), a set cut short and a change cut \
+                "a set by a tab that lost the store ({}), and a set, a change and a removal cut \
                  short each left every record and key as it was",
                 describe(&lost)
             ))
@@ -850,7 +884,7 @@ pub fn web_vault_copy(prefix: String) -> Promise {
             let keys = protector(&name);
             step(
                 "the unlock for a migration",
-                keys.unlock(secret(PASS), key_families(), true).await,
+                keys.unlock(secret(PASS), unlocking(true)).await,
             )?;
             let mut store = open(&name, &keys, &FAMILIES).await?;
             step("the migration", migrations::migrate(&mut store).await)?;

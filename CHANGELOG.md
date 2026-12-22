@@ -632,6 +632,11 @@ All notable changes to FireCraft are recorded here. The format follows
   collection of the same name.
 - A database added by hand that no longer exists is listed once.
 - The documents of an answer that is refused count as read, as they are billed.
+- A change of the web passphrase that is done is always reported as done. When the saved
+  credentials cannot be listed afterwards, the answer says so in `warning`, beside the state.
+- After another tab removes the web passphrase, a tab that was unlocked says that no passphrase is
+  set, and can set one, without being loaded again; and an unlock while another tab changes the
+  passphrase no longer reports the saved data as unreadable.
 
 ### Security
 
@@ -822,3 +827,16 @@ All notable changes to FireCraft are recorded here. The format follows
   new value first. Cancel keeps what was edited and saves nothing.
 - The desktop app saves the names and usage counts still waiting when its window closes, and the
   usage history of the desktop and web apps counts its days in the system's time zone.
+- A confirmation holds only for what is saved when the change is written. A change confirmed, or
+  found to need no confirmation, before something else changed the same connection or setting is
+  refused and asked again, for `connections.update`, `settings.set`, `settings.reset`, imports and
+  the removal of the passphrase; nothing is saved then.
+- A question the interface asks closes, or is asked anew with the values as they are, when what it
+  is about changes meanwhile; a press on a question that did not show a change yet confirms
+  nothing. It names the data that lowering a limit deletes at once, and says that lowering the
+  size limit of the saved data costs undo snapshots first.
+- Removing the web passphrase counts every saved credential it deletes, those that cannot be read
+  or that no readable connection names included, and `vault.status` names the connections it can
+  read (`saved_credentials`, `unnamed_credentials`).
+- Below the root of its address the web app no longer reads the saved service account keys when it
+  is unlocked, nor cleans them up; and erasing all data drops them from the page's memory at once.

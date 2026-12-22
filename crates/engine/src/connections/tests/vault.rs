@@ -82,6 +82,7 @@ struct Tab {
     spawner: FakeSpawner,
     clock: FakeClock,
     logs: FakeLogSink,
+    signer: FakeSigner,
 }
 
 impl Browser {
@@ -124,7 +125,7 @@ impl Browser {
         };
         let network = NetworkPorts {
             http: Arc::new(self.google.clone()),
-            signer: Arc::new(signer),
+            signer: Arc::new(signer.clone()),
             policy: EgressPolicy::fixed(),
             google: None,
             gcloud: None,
@@ -140,6 +141,7 @@ impl Browser {
             spawner,
             clock,
             logs,
+            signer,
         }
     }
 
@@ -523,7 +525,9 @@ fn removing_a_passphrase_is_confirmed_and_deletes_the_saved_credentials() {
     let (tab, connection) = locked();
     tab.unlock(PASS).unwrap();
     tab.save(&connection, &json!({})).unwrap();
-    assert_eq!(tab.status()["saved_credentials"], json!([connection]));
+    let saved = tab.status()["saved_credentials"].clone();
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["connection"], connection);
     assert_eq!(tab.browser.stored("credentials"), 1);
     let params = json!({ "current_passphrase": PASS });
     let refused = tab.run("vault.passphrase.remove", &params).unwrap_err();
@@ -863,4 +867,243 @@ fn a_migration_that_needs_new_keys_waits_for_the_passphrase() {
     let status = tab.unlock(PASS).unwrap();
     assert_eq!(status["waits_for_passphrase"], json!([]));
     assert_eq!(tab.connection(id.as_str())["name"], "Earlier");
+}
+
+// ----- what a removal says, and what stands once it has committed ------------------------------
+
+fn unavailable() -> Error {
+    Error::new(
+        firecraft_model::Category::Internal,
+        firecraft_model::error_code!("test.read_failed"),
+    )
+}
+
+impl Tab {
+    /// Alters the first record of `family`, so that it no longer opens.
+    fn damage(&self, family: &str) {
+        let prefix = format!("{family}/");
+        let (key, mut value) = self
+            .browser
+            .records()
+            .into_iter()
+            .find(|(key, _)| key.starts_with(prefix.as_bytes()))
+            .unwrap();
+        *value.last_mut().unwrap() ^= 1;
+        self.browser.kv.tamper(RECORDS, key, value);
+    }
+
+    /// The names of the saved service account keys.
+    fn signers(&self) -> Vec<String> {
+        let mut names = self.adapters.keys.names(false);
+        names.retain(|name| name.starts_with("signer/"));
+        names
+    }
+
+    fn remove(&self) -> Result<Value, Error> {
+        let params = json!({ "current_passphrase": PASS });
+        self.confirmed("vault.passphrase.remove", &params, "remove")
+    }
+
+    /// How many credentials the refusal of an unconfirmed removal says go, and how many of them
+    /// no readable connection names.
+    fn told(&self) -> (u64, u64) {
+        let params = json!({ "current_passphrase": PASS });
+        let refused = self.run("vault.passphrase.remove", &params).unwrap_err();
+        assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+        let fact = |name| match refused.fact(name) {
+            Some(firecraft_model::FactValue::Unsigned(number)) => number,
+            other => panic!("{name} is {other:?}"),
+        };
+        (fact("saved_credentials"), fact("unnamed_credentials"))
+    }
+}
+
+/// A browser whose one connection has its credential saved, unlocked.
+fn with_saved() -> (Tab, String) {
+    let (tab, connection) = locked();
+    tab.unlock(PASS).unwrap();
+    tab.save(&connection, &json!({})).unwrap();
+    (tab, connection)
+}
+
+#[test]
+fn a_removal_counts_and_names_a_credential_that_cannot_be_read() {
+    covers!("SEC-130", "SEC-076");
+    let (tab, connection) = with_saved();
+    tab.damage("credentials");
+    let tab = tab.reloaded();
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["saved_credentials"][0]["connection"], connection);
+    let name = tab.connection(&connection)["name"].clone();
+    assert_eq!(status["saved_credentials"][0]["name"]["details"], name);
+    assert_eq!(status["unnamed_credentials"], 0);
+    assert_eq!(tab.told(), (1, 0));
+    tab.remove().unwrap();
+    assert_eq!(tab.browser.stored("credentials"), 0);
+    assert!(tab.signers().is_empty());
+}
+
+#[test]
+fn a_removal_counts_a_credential_no_readable_connection_names() {
+    covers!("SEC-130", "SEC-076");
+    let (tab, _) = with_saved();
+    tab.damage("connections");
+    let tab = tab.reloaded();
+    let status = tab.unlock(PASS).unwrap();
+    assert_eq!(status["saved_credentials"], json!([]));
+    assert_eq!(status["unnamed_credentials"], 1);
+    assert_eq!(tab.told(), (1, 1));
+    // A saved key whose record is gone is deleted too, and counted.
+    let saved = tab.signers().remove(0);
+    let orphan = "signer/3c1d2e4f-0000-4000-8000-000000000009";
+    tab.adapters
+        .keys
+        .tamper(orphan, tab.adapters.keys.value(&saved));
+    assert_eq!(tab.told(), (2, 2));
+    tab.remove().unwrap();
+    assert_eq!(tab.browser.stored("credentials"), 0);
+    assert!(tab.signers().is_empty());
+}
+
+#[test]
+fn a_removal_confirmed_for_fewer_credentials_deletes_none() {
+    covers!("SEC-130", "SEC-131");
+    let (tab, connection) = with_saved();
+    let remove = |shown: crate::StatedChange| {
+        let params = json!({ "current_passphrase": PASS });
+        let given = crate::Given::of(vec!["remove".to_owned()], vec![shown]);
+        let mut invocation = tab.engine.by(Caller::Interface).invoke_confirming(
+            "vault.passphrase.remove",
+            &params,
+            given,
+        );
+        for _ in 0..3 {
+            tab.spawner.run_until_stalled();
+            tab.clock.advance(Duration::from_millis(50));
+        }
+        block_on(invocation.outcome()).unwrap()
+    };
+    let refused = remove(crate::StatedChange::passphrase_removed(&[], 0)).unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(refused.fact("outdated"), Some(true.into()));
+    assert_eq!(tab.browser.stored("credentials"), 1);
+    assert_eq!(tab.status()["state"], "unlocked");
+    remove(crate::StatedChange::passphrase_removed(&[connection], 0)).unwrap();
+    assert_eq!(tab.browser.stored("credentials"), 0);
+}
+
+/// Every one of the four answers with the state it made when a read for its answer fails, and
+/// says separately that the read failed.
+#[test]
+fn a_change_that_has_committed_is_never_reported_as_failed() {
+    covers!("SEC-130", "SEC-129");
+    let warned = |status: &Value, state: &str| {
+        assert_eq!(status["state"], state);
+        assert_eq!(status["warning"], "test.read_failed");
+        assert_eq!(status["saved_credentials"], json!([]));
+    };
+    // The set, the change and the unlock read the saved keys' names after they have committed.
+    let tab = Browser::new().tab();
+    tab.add_key();
+    let names = tab.adapters.keys.faults().clone();
+    names.fail_next(FakeVault::SIGNING_KEYS, unavailable());
+    warned(&tab.set(PASS).unwrap(), "unlocked");
+    assert_eq!(tab.status()["warning"], json!(null));
+    let change = json!({ "current_passphrase": PASS, "new_passphrase": OTHER });
+    names.fail_next(FakeVault::SIGNING_KEYS, unavailable());
+    warned(
+        &tab.run("vault.passphrase.change", &change).unwrap(),
+        "unlocked",
+    );
+    let tab = tab.reloaded();
+    assert_eq!(code(tab.unlock(PASS)), "vault.passphrase.wrong");
+    tab.unlock(OTHER).unwrap();
+    // The passphrase given again to an unlocked tab.
+    let faults = tab.adapters.keys.faults().clone();
+    faults.fail_next(FakeVault::SIGNING_KEYS, unavailable());
+    warned(&tab.unlock(OTHER).unwrap(), "unlocked");
+
+    // The removal reads the connections again, whose credentials went.
+    let (tab, _) = with_saved();
+    tab.browser
+        .kv
+        .fail_after_whole(FakeKvStore::SCAN, unavailable());
+    warned(&tab.remove().unwrap(), "no_passphrase");
+    assert_eq!(tab.browser.stored("credentials"), 0);
+    assert_eq!(tab.engine.vault_state(), Some(VaultState::NoPassphrase));
+}
+
+// ----- another tab's change, below the root, and erasing ---------------------------------------
+
+#[test]
+fn a_tab_takes_up_the_removal_of_the_passphrase_by_another_without_a_reload() {
+    covers!("SEC-129", "SEC-130");
+    let (first, connection) = locked();
+    first.unlock(PASS).unwrap();
+    let second = first.browser.tab();
+    assert_eq!(second.unlock(PASS).unwrap()["store"], "held_elsewhere");
+    first.remove().unwrap();
+    drop(first);
+    second.run("store.open", &json!({})).unwrap();
+    assert_eq!(second.engine.vault_state(), Some(VaultState::NoPassphrase));
+    let status = second.status();
+    assert_eq!(status["state"], "no_passphrase");
+    assert_eq!(status["store"], "ready");
+    assert_eq!(status["can_save_credentials"], false);
+    // It keeps working, and a passphrase can be set again.
+    second.connection(&connection);
+    let change = json!({ "current_passphrase": PASS, "new_passphrase": OTHER });
+    assert_eq!(
+        code(second.run("vault.passphrase.change", &change)),
+        "vault.passphrase.not_set"
+    );
+    assert_eq!(second.set(OTHER).unwrap()["state"], "unlocked");
+    let second = second.reloaded();
+    assert_eq!(code(second.unlock(PASS)), "vault.passphrase.wrong");
+    second.unlock(OTHER).unwrap();
+    second.connection(&connection);
+}
+
+#[test]
+fn below_the_root_an_unlock_leaves_the_saved_keys_alone() {
+    // SEC-079 is not claimed: its test is a browser's, with the app served below the root.
+    covers!("SEC-076", "SEC-078", "LOC-067");
+    let (tab, _) = with_saved();
+    // A key whose record is gone, which the app at the root drops at its next start.
+    let saved = tab.signers().remove(0);
+    let orphan = "signer/3c1d2e4f-0000-4000-8000-000000000009";
+    tab.adapters
+        .keys
+        .tamper(orphan, tab.adapters.keys.value(&saved));
+    let browser = tab.browser.clone();
+    let kept = tab.signers();
+    drop(tab);
+    let below = browser.tab_at(Place::BelowRoot);
+    assert_eq!(below.unlock(PASS).unwrap()["store"], "ready");
+    assert_eq!(
+        below.adapters.keys.signing(),
+        0,
+        "the signer was given none"
+    );
+    assert_eq!(below.signers(), kept);
+    drop(below);
+    let root = browser.tab();
+    root.unlock(PASS).unwrap();
+    assert_eq!(root.adapters.keys.signing(), 1);
+    assert_eq!(root.signers(), [saved]);
+}
+
+#[test]
+fn erasing_everything_leaves_no_saved_key_with_the_signer() {
+    covers!("SEC-092", "SEC-078");
+    let (tab, _) = with_saved();
+    let tab = tab.reloaded();
+    tab.unlock(PASS).unwrap();
+    // The connection cannot be read, so no session credential would let go of the key.
+    let released = tab.signer.releases();
+    assert_eq!(tab.adapters.keys.signing(), 1);
+    tab.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(tab.signer.releases(), released + 1);
+    assert_eq!(tab.adapters.keys.signing(), 0);
 }

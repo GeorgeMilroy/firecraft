@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::command::{Command, Context, Ports};
 use crate::connections::{Net, NetworkPorts};
 use crate::dispatch::{self, Options};
+use crate::given::Given;
 use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
 use crate::local::{Changes, Local, StorePorts, StoreState};
 use crate::meter::Tab;
@@ -220,7 +221,7 @@ impl Engine {
         tab: Option<Tab>,
         id: &str,
         params: &Value,
-        given: Vec<String>,
+        given: Given,
     ) -> Invocation<Value> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let Some(entry) = self.inner.registry.get(id) else {
@@ -241,7 +242,7 @@ impl Engine {
         caller: Caller,
         tab: Option<Tab>,
         params: C::Params,
-        given: Vec<String>,
+        given: Given,
     ) -> Invocation<C::Output> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let Some(command) = self.inner.registry.typed::<C>() else {
@@ -394,21 +395,22 @@ impl Invoker {
     /// Invokes the command `id` as [`Invoker::invoke`] does, with the confirmation of `options`.
     #[must_use]
     pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
-        self.invoke_confirming(id, params, options.confirm.into_iter().collect())
+        self.invoke_confirming(id, params, Given::from(options))
     }
 
     /// Invokes the command `id` as [`Invoker::invoke`] does, with every confirmation of
     /// `given`, in any order: an invocation that changes several settings can need more than one
-    /// (SEC-131).
+    /// (SEC-131). A [`Given`] can also say which changes the user was shown; when they are no
+    /// longer the ones the command would make, it is refused as unconfirmed.
     #[must_use]
     pub fn invoke_confirming(
         &self,
         id: &str,
         params: &Value,
-        given: Vec<String>,
+        given: impl Into<Given>,
     ) -> Invocation<Value> {
         self.engine
-            .invoke_as(self.caller, self.tab.clone(), id, params, given)
+            .invoke_as(self.caller, self.tab.clone(), id, params, given.into())
     }
 
     /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
@@ -426,7 +428,7 @@ impl Invoker {
         params: C::Params,
         options: Options,
     ) -> Invocation<C::Output> {
-        self.call_confirming::<C>(params, options.confirm.into_iter().collect())
+        self.call_confirming::<C>(params, Given::from(options))
     }
 
     /// Invokes the command `C` as [`Invoker::call`] does, with every confirmation of `given`, as
@@ -435,9 +437,9 @@ impl Invoker {
     pub fn call_confirming<C: Command>(
         &self,
         params: C::Params,
-        given: Vec<String>,
+        given: impl Into<Given>,
     ) -> Invocation<C::Output> {
         self.engine
-            .call_as::<C>(self.caller, self.tab.clone(), params, given)
+            .call_as::<C>(self.caller, self.tab.clone(), params, given.into())
     }
 }

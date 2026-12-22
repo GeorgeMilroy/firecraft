@@ -10,12 +10,14 @@
 use firecraft_i18n::key;
 use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::{BoxFuture, VaultState, vault};
-use firecraft_store::records::RecordId;
+use firecraft_store::records::{ConnectionRecord, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::data::DataFamily;
+use crate::connections::view::Shown;
+use crate::given::StatedChange;
 use crate::local::{Slot, StoreState};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -37,39 +39,122 @@ pub struct VaultStatus {
     /// The families whose migration waits for the passphrase: `vault.unlock` with it, while the
     /// vault is unlocked, lets them go on (SEC-078).
     pub waits_for_passphrase: Vec<DataFamily>,
-    /// The connections, by ID, whose credential is saved on this device: those
+    /// The connections whose credential is saved on this device: those
     /// `vault.passphrase.remove` deletes the credential of, which its confirmation names
-    /// (SEC-130). `connections.list` gives their names.
-    pub saved_credentials: Vec<String>,
+    /// (SEC-130). A credential that cannot be read is among them, since it is deleted too.
+    pub saved_credentials: Vec<SavedCredential>,
+    /// How many more credentials are saved that no connection names which can be read; they are
+    /// deleted with the others.
+    pub unnamed_credentials: u64,
+    /// The code of the error that kept the saved credentials from being read after the command
+    /// had done its work, which stands: `saved_credentials` and `unnamed_credentials` then say
+    /// nothing. `None` otherwise.
+    pub warning: Option<&'static str>,
 }
 
-/// The connections whose credential is saved on the device.
-async fn with_saved_credential(slot: &mut Slot) -> Result<Vec<RecordId>, Error> {
-    let Ok((store, keeper, book)) = slot.connections() else {
-        return Ok(Vec::new());
+/// A connection whose credential is saved on this device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SavedCredential {
+    /// The connection's ID.
+    pub connection: String,
+    /// Its name, cleaned (SEC-128).
+    pub name: Shown,
+}
+
+/// What removing the passphrase deletes.
+#[derive(Clone, Debug, Default)]
+struct Saved {
+    connections: Vec<SavedCredential>,
+    unnamed: u64,
+    /// How many credentials in all: connections may share one.
+    total: u64,
+}
+
+impl Saved {
+    /// The change as a confirmation of the removal states it.
+    fn stated(&self) -> StatedChange {
+        let connections: Vec<String> = self
+            .connections
+            .iter()
+            .map(|saved| saved.connection.clone())
+            .collect();
+        StatedChange::passphrase_removed(&connections, self.unnamed)
+    }
+
+    /// The confirmation the removal needs (SEC-130).
+    fn confirmation(&self) -> Confirmation {
+        Confirmation {
+            text: ConfirmText::Fixed(text!("remove")),
+            facts: vec![
+                (text!("saved_credentials"), self.total.into()),
+                (text!("unnamed_credentials"), self.unnamed.into()),
+            ],
+        }
+    }
+}
+
+/// The credentials saved on the device, with the connections that name them.
+async fn saved_credentials(slot: &mut Slot) -> Result<Saved, Error> {
+    let (Some(store), Some(keeper)) = (&slot.store, &slot.keeper) else {
+        return Ok(Saved::default());
     };
-    let named: Vec<(RecordId, RecordId)> = book
-        .entries
-        .values()
-        .filter_map(|held| Some((held.record.id.clone(), held.record.credential.clone()?)))
+    let naming: Vec<(&ConnectionRecord, &RecordId)> = slot
+        .book
+        .iter()
+        .flat_map(|book| book.entries.values())
+        .filter_map(|held| Some((&held.record, held.record.credential.as_ref()?)))
         .collect();
-    let credentials: Vec<RecordId> = named.iter().map(|(_, id)| id.clone()).collect();
+    let credentials: Vec<RecordId> = naming.iter().map(|(_, id)| (*id).clone()).collect();
     let saved = keeper.saved_on_device(store, &credentials).await?;
-    Ok(named
-        .into_iter()
-        .filter(|(_, credential)| saved.contains(credential))
-        .map(|(connection, _)| connection)
-        .collect())
+    let named = u64::try_from(saved.named.len()).unwrap_or(u64::MAX);
+    Ok(Saved {
+        connections: naming
+            .into_iter()
+            .filter(|(_, credential)| saved.named.contains(credential))
+            .map(|(record, _)| SavedCredential {
+                connection: record.id.as_str().to_owned(),
+                name: Shown::of(&record.name),
+            })
+            .collect(),
+        unnamed: saved.others,
+        total: named.saturating_add(saved.others),
+    })
 }
 
+/// The status, for `vault.status`, which has only this to do and fails when it cannot.
 async fn status(context: &Context, slot: &mut Slot) -> Result<VaultStatus, Error> {
-    let local = context.local();
-    let state = local.vault_now(slot).await?;
-    let saved_credentials = if state == Some(VaultState::Unlocked) {
-        with_saved_credential(slot).await?
+    let state = context.local().vault_now(slot).await?;
+    let saved = if state == Some(VaultState::Unlocked) {
+        saved_credentials(slot).await?
     } else {
-        Vec::new()
+        Saved::default()
     };
+    Ok(described(context, slot, state, saved, None))
+}
+
+/// The status after a command changed the vault. The change has committed, so nothing that is
+/// read for the answer can make the command fail (SEC-130): `unread`, or the error of reading the
+/// saved credentials now, becomes the answer's warning.
+async fn status_after(context: &Context, slot: &mut Slot, unread: Option<Error>) -> VaultStatus {
+    let state = context.local().vault_shown();
+    let saved = match (&unread, state) {
+        (None, Some(VaultState::Unlocked)) => saved_credentials(slot).await,
+        _ => Ok(Saved::default()),
+    };
+    let (saved, warning) = match saved {
+        Ok(saved) => (saved, unread),
+        Err(error) => (Saved::default(), Some(error)),
+    };
+    described(context, slot, state, saved, warning)
+}
+
+fn described(
+    context: &Context,
+    slot: &Slot,
+    state: Option<VaultState>,
+    saved: Saved,
+    warning: Option<Error>,
+) -> VaultStatus {
     let waits_for_passphrase = match &slot.store {
         Some(store) => DataFamily::ALL
             .into_iter()
@@ -81,8 +166,8 @@ async fn status(context: &Context, slot: &mut Slot) -> Result<VaultStatus, Error
             .collect(),
         None => Vec::new(),
     };
-    let below_root = state.is_some() && local.below_root();
-    Ok(VaultStatus {
+    let below_root = state.is_some() && context.local().below_root();
+    VaultStatus {
         state: match state {
             None => "unsupported",
             Some(VaultState::NoPassphrase) => "no_passphrase",
@@ -95,11 +180,10 @@ async fn status(context: &Context, slot: &mut Slot) -> Result<VaultStatus, Error
             && !below_root,
         below_root,
         waits_for_passphrase,
-        saved_credentials: saved_credentials
-            .iter()
-            .map(|id| id.as_str().to_owned())
-            .collect(),
-    })
+        saved_credentials: saved.connections,
+        unnamed_credentials: saved.unnamed,
+        warning: warning.map(|error| error.code().as_str()),
+    }
 }
 
 // ----- vault.status --------------------------------------------------------------------------
@@ -189,8 +273,8 @@ impl Command for Unlock {
         Box::pin(async move {
             let mut params = params;
             let passphrase = params.passphrase.take();
-            let mut slot = context.local().unlock(&context, passphrase).await?;
-            status(&context, &mut slot).await
+            let (mut slot, unread) = context.local().unlock(&context, passphrase).await?;
+            Ok(status_after(&context, &mut slot, unread).await)
         })
     }
 }
@@ -241,7 +325,7 @@ impl Command for Set {
             let mut params = params;
             let passphrase = params.passphrase.take();
             let mut slot = context.local().set_passphrase(&context, passphrase).await?;
-            status(&context, &mut slot).await
+            Ok(status_after(&context, &mut slot, None).await)
         })
     }
 }
@@ -294,7 +378,7 @@ impl Command for Change {
             );
             let local = context.local();
             let mut slot = local.change_passphrase(&context, current, new).await?;
-            status(&context, &mut slot).await
+            Ok(status_after(&context, &mut slot, None).await)
         })
     }
 }
@@ -311,8 +395,9 @@ pub struct RemoveParams {
 
 /// `vault.passphrase.remove` (SEC-130): keeps the saved data without a passphrase, and deletes
 /// every saved credential, since none is kept without one (SEC-076). Its confirmation is the word
-/// `remove`; the refusal without it says how many connections lose their credential
-/// (`saved_credentials`), which `vault.status` lists.
+/// `remove`; the refusal without it says how many credentials are deleted (`saved_credentials`),
+/// unreadable ones included, and how many of them no readable connection names
+/// (`unnamed_credentials`). `vault.status` names the connections of the others.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Remove;
 
@@ -346,12 +431,7 @@ impl Command for Remove {
             context.local().needs_a_vault()?;
             let mut slot = super::connections::open(context).await?;
             context.local().removal_allowed(slot.store()?).await?;
-            let saved = with_saved_credential(&mut slot).await?;
-            let saved = u64::try_from(saved.len()).unwrap_or(u64::MAX);
-            Ok(Some(Confirmation {
-                text: ConfirmText::Fixed(text!("remove")),
-                facts: vec![(text!("saved_credentials"), saved.into())],
-            }))
+            Ok(Some(saved_credentials(&mut slot).await?.confirmation()))
         })
     }
 
@@ -364,8 +444,17 @@ impl Command for Remove {
             let mut params = params;
             let current = params.current_passphrase.take();
             let local = context.local();
-            let mut slot = local.remove_passphrase(&context, current).await?;
-            status(&context, &mut slot).await
+            // Before the store: a platform without a vault says so (ARC-022).
+            local.needs_a_vault()?;
+            let mut slot = super::connections::open(&context).await?;
+            // One hold judges and deletes: a caller that says which credentials the user was
+            // shown is refused when others would go (SEC-131).
+            let saved = saved_credentials(&mut slot).await?;
+            context.still_confirmed(vec![saved.confirmation()], &[saved.stated()])?;
+            let unread = local
+                .remove_passphrase(&context, &mut slot, current)
+                .await?;
+            Ok(status_after(&context, &mut slot, unread).await)
         })
     }
 }

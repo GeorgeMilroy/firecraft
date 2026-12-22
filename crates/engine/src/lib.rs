@@ -72,6 +72,7 @@ pub mod connections;
 mod dispatch;
 mod engine;
 pub mod firestore;
+mod given;
 mod invocation;
 mod local;
 pub mod meter;
@@ -96,6 +97,7 @@ pub use firecraft_ports::VaultState;
 pub use firecraft_store::Fencing;
 /// Where credentials are kept, for [`StorePorts`].
 pub use firecraft_store::keeping::CredentialHome;
+pub use given::{Given, StatedChange};
 pub use invocation::{
     CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
     PartialResult, Progress,

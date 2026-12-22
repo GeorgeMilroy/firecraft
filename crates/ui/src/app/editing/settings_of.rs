@@ -22,6 +22,7 @@ use firecraft_engine::connections::view::{
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_ui_core::app::confirming;
 
 use super::super::confirming::{Confirming, Statement};
 use super::super::kept::ended;
@@ -377,6 +378,8 @@ pub(crate) struct Flow {
     /// Where the save stands: sent, or waiting for the user to confirm it (SEC-131).
     save: Confirming<Request>,
     saving: Option<Invocation<UpdateOutput>>,
+    /// The connection as it was when the confirmation was made from it.
+    asked_of: Option<ConnectionView>,
     /// The confirmation, while it is asked for.
     confirmation: Overlay,
     /// The Save button, which gets the focus back from the confirmation.
@@ -420,8 +423,8 @@ impl Flow {
             params,
             fields,
         } = self.save.sent()?.clone();
+        let now = listed.iter().find(|one| one.id == view.id);
         let asks = result.as_ref().err().and_then(|error| {
-            let now = listed.iter().find(|one| one.id == view.id);
             Statement::of_refused_connection(error, now.unwrap_or(&view), &params)
         });
         // With the dialog closed there is no form to go back to: nothing is asked, and the
@@ -430,6 +433,7 @@ impl Flow {
         let asking = asks.is_some();
         self.save.answered(asks);
         if asking {
+            self.asked_of = Some(now.unwrap_or(&view).clone());
             self.confirmation.open_for(self.save_button);
             ctx.request_repaint();
             return None;
@@ -810,6 +814,21 @@ fn confirm(ctx: &egui::Context, screens: &mut Screens) -> bool {
     let Some((request, statement)) = flow.save.asked() else {
         return false;
     };
+    // The connection is not what the question says any more: back to the form, nothing saved.
+    let listed = screens.connections.listed();
+    if let Some(asked) = &flow.asked_of
+        && !confirming::still_holds(asked, listed.iter().find(|one| one.id == asked.id))
+    {
+        flow.save.cancel();
+        flow.confirmation.close(ctx);
+        flow.refusal = Some(Refusal {
+            field: None,
+            sentence: confirming::no_longer_holds(),
+            error: None,
+        });
+        ctx.request_repaint();
+        return false;
+    }
     let answer = overlay::confirmation(
         ctx,
         Id::unique(ident!("connection-settings-confirmation")),
@@ -820,11 +839,11 @@ fn confirm(ctx: &egui::Context, screens: &mut Screens) -> bool {
         Answer::Waiting => return true,
         Answer::Cancelled => flow.save.cancel(),
         Answer::Confirmed => {
-            if let Some((request, texts)) = flow.save.confirm() {
+            if let Some((request, given)) = flow.save.confirm() {
                 flow.saving = Some(
                     screens
                         .engine
-                        .call_confirming::<Update>(request.params, texts),
+                        .call_confirming::<Update>(request.params, given),
                 );
             }
         }

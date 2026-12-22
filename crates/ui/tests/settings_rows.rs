@@ -376,6 +376,57 @@ fn a_reset_confirms_nothing_the_user_was_not_asked_about() {
     assert!(shows(&harness, "Days the activity log is kept: 60 to 30"));
 }
 
+/// The press comes in the very frame that learns of the change: the button pressed belongs to the
+/// dialog drawn before, which did not name it.
+#[test]
+fn a_reset_confirms_nothing_that_was_not_drawn_before_the_press() {
+    covers!(UI: "SEC-131", "UX-162");
+    let home = HomeRig::new();
+    let mut harness = changed(&home);
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    assert!(!everything(&harness).contains("activity log is kept"));
+    save_setting(&home, "retention.activity_days", 60);
+    // One frame hears of the change and asks for the settings again; the engine answers.
+    harness.step();
+    home.rig.spawner.run_until_stalled();
+    assert!(!everything(&harness).contains("activity log is kept"));
+    // Pressed at once, in the next frame: a click of the pointer would take several.
+    harness
+        .query_all_by_role(Role::Button)
+        .rfind(|node| node.accesskit_node().label().as_deref() == Some("Reset settings"))
+        .expect("the button")
+        .click_accesskit();
+    settle(&home.rig, &mut harness);
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(60));
+    // The dialog is still there and names it now, with what the shorter period deletes.
+    assert!(shows(&harness, "Days the activity log is kept: 60 to 30"));
+    assert!(everything(&harness).contains("Every activity entry older than the new period"));
+    click_last(&mut harness, "Reset settings");
+    settle(&home.rig, &mut harness);
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(30));
+    assert!(shows(&harness, "The settings are back to their defaults."));
+}
+
+/// Lowering the size limit deletes what Undo needs first (LOC-033), which no other limit does.
+#[test]
+fn a_reset_of_the_size_limit_says_that_undo_is_lost() {
+    covers!(UI: "LOC-044", "LOC-033", "UX-162");
+    let home = HomeRig::new();
+    save_setting(&home, "store.size_limit_mib", 2048);
+    let mut harness = home.mount(WIDE, TALL);
+    click(&mut harness, "Settings");
+    settle(&home.rig, &mut harness);
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    let said = everything(&harness);
+    assert!(
+        said.contains("Size limit of the saved data, in MiB: 2048 to 1024"),
+        "{said}"
+    );
+    assert!(said.contains("so they can no longer be undone"), "{said}");
+}
+
 /// The usage history counts its days in the system's time zone: the engine is told how the
 /// system shows times when the setting changes. Five hours west of UTC, the epoch is the day
 /// before.

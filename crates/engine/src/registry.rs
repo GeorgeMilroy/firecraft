@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::command::{Command, Context};
 use crate::dispatch;
+use crate::given::Given;
 use crate::params;
 use crate::safety::Marks;
 use crate::spec::{CommandMeta, CommandSpec};
@@ -29,7 +30,7 @@ pub(crate) trait Registered: MaybeSend + MaybeSync {
         &self,
         params: &Value,
         context: Context,
-        given: Vec<String>,
+        given: Given,
         marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error>;
 
@@ -55,7 +56,7 @@ impl<C: Command> Registered for Entry<C> {
         &self,
         params: &Value,
         context: Context,
-        given: Vec<String>,
+        given: Given,
         marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error> {
         let params: C::Params = params::from_value(params)?;

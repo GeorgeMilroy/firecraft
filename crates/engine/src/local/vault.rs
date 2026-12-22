@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use firecraft_model::{Error, SecretBytes, text};
 use firecraft_ports::vault::{self, NotClean};
-use firecraft_ports::{BoxFuture, KeyFamily, KeyProtector, VaultState};
+use firecraft_ports::{BoxFuture, KeyFamily, KeyProtector, Unlocking, VaultState};
 use firecraft_store::keeping::families_for;
 use firecraft_store::retention::Place;
 use firecraft_store::{Store, migrations};
@@ -179,12 +179,14 @@ impl Local {
     }
 
     /// Unlocks the vault and opens the store (SEC-129). Given the passphrase again while it is
-    /// unlocked, it makes the keys a migration waits for and runs it (SEC-078).
+    /// unlocked, it makes the keys a migration waits for and runs it (SEC-078). With the slot it
+    /// returns the error of reading the connections afterwards, if there was one: the vault is
+    /// unlocked all the same.
     pub(crate) async fn unlock(
         &self,
         context: &Context,
         passphrase: SecretBytes,
-    ) -> Result<Held<Slot>, Error> {
+    ) -> Result<(Held<Slot>, Option<Error>), Error> {
         let ports = self.vault_ports()?;
         let mut slot = self.slot.lock().await;
         if self.ports().is_none() {
@@ -206,10 +208,18 @@ impl Local {
         let keys = Self::protector(&mut slot, &ports)?;
         keys.vault()
             .ok_or_else(vault::unsupported)?
-            .unlock(passphrase, families, state == VaultState::Unlocked)
+            .unlock(
+                passphrase,
+                Unlocking {
+                    families,
+                    renew: state == VaultState::Unlocked,
+                    below_root: self.below_root(),
+                },
+            )
             .await?;
         self.show_vault(VaultState::Unlocked);
         slot.was_locked = false;
+        let mut unread = None;
         match slot.store.as_mut() {
             None => {
                 self.open_held(&mut slot).await;
@@ -218,11 +228,11 @@ impl Local {
                 // A migration that stops again keeps its reason in the family's state.
                 let _ = migrations::migrate(store).await;
                 self.forget_connections(&mut slot);
-                let _ = self.read_connections(&mut slot).await;
+                unread = self.read_connections(&mut slot).await.err();
             }
             Some(_) => {}
         }
-        Ok(slot)
+        Ok((slot, unread))
     }
 
     /// Refuses, below the root, an operation that reads or deletes what is the app's at the root
@@ -282,23 +292,24 @@ impl Local {
         Ok(())
     }
 
-    /// Removes the passphrase, and every saved credential with it (SEC-130, SEC-076).
+    /// Removes the passphrase, and every saved credential with it (SEC-130, SEC-076), under the
+    /// caller's hold of the store. Once the removal has committed nothing fails any more: the
+    /// error of reading the connections afterwards, if there was one, is returned as a value.
     pub(crate) async fn remove_passphrase(
         &self,
         context: &Context,
+        slot: &mut Slot,
         current: SecretBytes,
-    ) -> Result<Held<Slot>, Error> {
+    ) -> Result<Option<Error>, Error> {
         self.vault_ports()?;
-        let mut slot = self.hold(StoreNeed::Open).await?;
         let store = slot.store()?;
         self.removal_allowed(store).await?;
         deriving(context).await;
         store.remove_passphrase(current).await?;
         self.show_vault(VaultState::NoPassphrase);
         // A connection whose credential went has none now, and its tokens are discarded.
-        self.forget_connections(&mut slot);
-        let _ = self.read_connections(&mut slot).await;
-        Ok(slot)
+        self.forget_connections(slot);
+        Ok(self.read_connections(slot).await.err())
     }
 }
 

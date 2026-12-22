@@ -1,0 +1,127 @@
+//! What an invocation confirms: the texts of SEC-124, and the changes the user was shown when they
+//! were asked (SEC-131).
+
+use serde_json::Value;
+
+use crate::connections::view::Tag;
+use crate::dispatch::Options;
+use crate::settings::SettingChange;
+
+/// One change that weakens a protection, as a confirmation states it (SEC-131, SEC-065): what
+/// changes, and its value before and after. Two are equal only when all three are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatedChange {
+    what: String,
+    before: Value,
+    after: Value,
+}
+
+impl StatedChange {
+    /// A connection's environment tag.
+    #[must_use]
+    pub fn environment(before: Tag, after: Tag) -> Self {
+        let value = |tag| serde_json::to_value(tag).unwrap_or_default();
+        Self {
+            what: "environment".to_owned(),
+            before: value(before),
+            after: value(after),
+        }
+    }
+
+    /// A connection's read-only state.
+    #[must_use]
+    pub fn read_only(before: bool, after: bool) -> Self {
+        Self {
+            what: "read_only".to_owned(),
+            before: before.into(),
+            after: after.into(),
+        }
+    }
+
+    /// A setting.
+    #[must_use]
+    pub fn setting(change: &SettingChange) -> Self {
+        Self {
+            what: change.key.to_owned(),
+            before: change.from.clone(),
+            after: change.to.clone(),
+        }
+    }
+
+    /// A change of a connection that an import confirms with `key` (SEC-065).
+    #[must_use]
+    pub fn imported(key: &str, before: &Value, after: &Value) -> Self {
+        Self {
+            what: key.to_owned(),
+            before: before.clone(),
+            after: after.clone(),
+        }
+    }
+
+    /// Removing the web passphrase (SEC-130): the credentials that go with it, those of the
+    /// connections `connections` by ID and `unnamed` more, as `vault.status` gives them.
+    #[must_use]
+    pub fn passphrase_removed(connections: &[String], unnamed: u64) -> Self {
+        Self {
+            what: "passphrase".to_owned(),
+            before: serde_json::json!({ "connections": connections, "unnamed": unnamed }),
+            after: Value::Null,
+        }
+    }
+}
+
+/// What an invocation confirms. The CLI and automation clients give the texts alone; the
+/// interface also says which changes the user was shown, so that a confirmation of one change
+/// never confirms another that took its place meanwhile (SEC-131).
+#[derive(Clone, Default, PartialEq)]
+pub struct Given {
+    texts: Vec<String>,
+    shown: Option<Vec<StatedChange>>,
+}
+
+impl Given {
+    /// The confirmation with `texts` of exactly the changes `shown`, in the order the engine
+    /// states them: a connection's environment tag before its read-only state, and settings in the
+    /// order of their keys.
+    #[must_use]
+    pub const fn of(texts: Vec<String>, shown: Vec<StatedChange>) -> Self {
+        Self {
+            texts,
+            shown: Some(shown),
+        }
+    }
+
+    /// The texts.
+    #[must_use]
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+
+    /// The changes the user was shown; `None` when the caller did not say.
+    #[must_use]
+    pub fn shown(&self) -> Option<&[StatedChange]> {
+        self.shown.as_deref()
+    }
+}
+
+impl From<Vec<String>> for Given {
+    fn from(texts: Vec<String>) -> Self {
+        Self { texts, shown: None }
+    }
+}
+
+impl From<Options> for Given {
+    fn from(options: Options) -> Self {
+        Self::from(options.confirm.into_iter().collect::<Vec<_>>())
+    }
+}
+
+/// The texts can be a connection's name, which is the user's (SEC-041).
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Given")
+            .field("texts", &self.texts.len())
+            .field("shown", &self.shown)
+            .finish()
+    }
+}

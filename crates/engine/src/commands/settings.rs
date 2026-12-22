@@ -25,6 +25,7 @@ use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, 
 use crate::connections::view::{MethodName, Shown, Tag};
 use crate::connections::{Held, Holding, emulators, removal};
 use crate::firestore::ListingsOf;
+use crate::given::StatedChange;
 use crate::local::retention::{self, RetentionReport};
 use crate::settings::{
     self, Plan, Section, SettingChange, Settings, SettingsFamily, SettingsRecord, TABLE,
@@ -179,36 +180,40 @@ fn deletion_facts(report: &RetentionReport) -> Vec<(StaticText, FactValue)> {
     facts
 }
 
-/// A confirmation for each change from `before` to `after` that weakens a protection, with the
-/// setting's key as its text, in the order of the keys (SEC-131). Those of the settings of saved
-/// data say everything the pass that follows deletes, undo snapshots included (LOC-044).
+/// Each change from `before` to `after` that weakens a protection, in the order of the keys, and a
+/// confirmation for each with the setting's key as its text (SEC-131). Those of the settings of
+/// saved data say everything the pass that follows deletes, undo snapshots included (LOC-044).
 async fn weakening(
     store: &Store,
     context: &Context,
     before: &Settings,
     after: &Settings,
-) -> Result<Vec<Confirmation>, Error> {
+) -> Result<(Vec<Confirmation>, Vec<StatedChange>), Error> {
+    let mut changes: Vec<SettingChange> = settings::changes_between(before, after, TABLE)
+        .into_iter()
+        .filter(|change| change.weakens)
+        .collect();
+    changes.sort_unstable_by_key(|change| change.key);
+    if changes.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let deletes = will_delete(store, context, before, after)
         .await?
         .map(|report| deletion_facts(&report))
         .unwrap_or_default();
-    let mut keys: Vec<&'static str> = settings::changes_between(before, after, TABLE)
+    let stated = changes.iter().map(StatedChange::setting).collect();
+    let wanted = changes
         .into_iter()
-        .filter(|change| change.weakens)
-        .map(|change| change.key)
-        .collect();
-    keys.sort_unstable();
-    Ok(keys
-        .into_iter()
-        .map(|key| Confirmation {
-            text: ConfirmText::Fixed(settings::key_text(key)),
-            facts: if settings::of_saved_data(key) {
+        .map(|change| Confirmation {
+            text: ConfirmText::Fixed(settings::key_text(change.key)),
+            facts: if settings::of_saved_data(change.key) {
                 deletes.clone()
             } else {
                 Vec::new()
             },
         })
-        .collect())
+        .collect();
+    Ok((wanted, stated))
 }
 
 // ----- settings.get --------------------------------------------------------------------------
@@ -312,7 +317,7 @@ impl Command for Set {
             if unreadable {
                 return Err(unreadable_settings());
             }
-            weakening(store, context, &before, &after).await
+            Ok(weakening(store, context, &before, &after).await?.0)
         })
     }
 
@@ -324,9 +329,15 @@ impl Command for Set {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
-            let (mut settings, _) = load(store).await?;
+            let (mut settings, unreadable) = load(store).await?;
+            if unreadable {
+                return Err(unreadable_settings());
+            }
             let before = settings.clone();
             settings.set(&params.key, &params.value)?;
+            // Another command may have changed the settings since the confirmation was judged.
+            let (wanted, changes) = weakening(store, &context, &before, &settings).await?;
+            context.still_confirmed(wanted, &changes)?;
             save(store, &settings).await?;
             drop(slot);
             context.local().changed(|changes| changes.settings = true);
@@ -387,7 +398,7 @@ impl Command for Reset {
             }
             let mut after = before.clone();
             after.reset(params.section);
-            weakening(store, context, &before, &after).await
+            Ok(weakening(store, context, &before, &after).await?.0)
         })
     }
 
@@ -399,9 +410,14 @@ impl Command for Reset {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
-            let (mut settings, _) = load(store).await?;
+            let (mut settings, unreadable) = load(store).await?;
+            if unreadable {
+                return Err(unreadable_settings());
+            }
             let before = settings.clone();
             settings.reset(params.section);
+            let (wanted, changes) = weakening(store, &context, &before, &settings).await?;
+            context.still_confirmed(wanted, &changes)?;
             save(store, &settings).await?;
             drop(slot);
             context.local().changed(|changes| changes.settings = true);
@@ -633,6 +649,36 @@ pub struct ImportOutput {
     /// How many connections of the chosen `connections` section are left out: skipped, or given
     /// no choice.
     pub left_out: usize,
+}
+
+impl ImportOutput {
+    /// The changes that `confirmed`, the keys an import confirms, stand for, each with its value
+    /// before and after: what the user is shown, given with the import so that it applies only
+    /// while these are still the changes it makes (SEC-131).
+    #[must_use]
+    pub fn stated(&self, confirmed: &[String]) -> Vec<StatedChange> {
+        let settings = self
+            .changes
+            .iter()
+            .filter(|change| change.weakens && confirmed.iter().any(|key| key == change.key))
+            .map(StatedChange::setting);
+        let connections = self
+            .connections
+            .iter()
+            .flat_map(|connection| &connection.differences)
+            .filter_map(|difference| {
+                let key = difference
+                    .confirm
+                    .as_ref()
+                    .filter(|key| confirmed.contains(key))?;
+                Some(StatedChange::imported(
+                    key,
+                    &difference.saved,
+                    &difference.file,
+                ))
+            });
+        settings.chain(connections).collect()
+    }
 }
 
 /// The code of a choice for a connection the file does not hold, or a second choice for one;
@@ -875,9 +921,18 @@ impl Command for Import {
             if !params.apply {
                 return Ok(output);
             }
-            if unconfirmed > 0 {
+            // This one hold of the store reads, judges and writes. A confirmation of changes that
+            // are no longer the ones the import makes confirms nothing (SEC-131).
+            let outdated = context
+                .given()
+                .shown()
+                .is_some_and(|shown| shown != output.stated(&params.confirmed));
+            if unconfirmed > 0 || outdated {
                 let mut refusal = Error::new(Category::InvalidInput, IMPORT_UNCONFIRMED)
                     .with_fact(text!("unconfirmed"), unconfirmed);
+                if outdated {
+                    refusal = refusal.with_fact(text!("outdated"), true);
+                }
                 for (name, value) in output.deletes.iter().flat_map(deletion_facts) {
                     refusal = refusal.with_fact(name, value);
                 }

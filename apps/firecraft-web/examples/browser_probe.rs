@@ -83,6 +83,19 @@
 //!   stored cost outside the bounds, a wrapped key under another name, a batch that does not
 //!   commit, and the copy kept before a migration.
 //!
+//! What it leaves behind and what stays whole (`browser_probe/vault_guards.rs`), for the same
+//! tests:
+//!
+//! - `web_vault_memory` and `web_vault_handles`: the module's memory after an unlock, and the key
+//!   objects a session holds;
+//! - `web_vault_large`: a set over a store of nearly 32 MiB;
+//! - `web_vault_left_set`, `web_vault_left_change`, `web_vault_left_removal` and
+//!   `web_vault_left_last`: four documents, the first three left while the batch of a set, a
+//!   change and a removal is in flight;
+//! - `web_vault_taken_over` and `web_vault_tabs`: a second tab that takes the store over, and one
+//!   that changes or removes the passphrase;
+//! - `web_vault_saved_keys`: the saved keys below the root, and after everything is erased.
+//!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
 //!
@@ -4305,6 +4318,12 @@ mod store;
 #[cfg(target_arch = "wasm32")]
 #[path = "browser_probe/web_vault.rs"]
 mod web_vault;
+
+/// What the vault leaves behind and what an interruption leaves whole (SEC-078, SEC-130), for the
+/// same tests.
+#[cfg(target_arch = "wasm32")]
+#[path = "browser_probe/vault_guards.rs"]
+mod vault_guards;
 
 #[cfg(target_arch = "wasm32")]
 mod app {

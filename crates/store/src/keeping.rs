@@ -33,7 +33,7 @@ use crate::family::{
     SAVED_QUERIES, SAVED_VIEWS, SETTINGS, UNDO_SNAPSHOTS, USAGE_HISTORY, WORKSPACE_SESSION,
 };
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
-use crate::store::{Change, Deletion, Found, Store, Witness};
+use crate::store::{Change, Deletion, Found, SavedCredentials, Store, Witness};
 
 /// Where credentials are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -240,8 +240,9 @@ impl Keeper {
         Ok(())
     }
 
-    /// The IDs of the credentials saved on the device that can be read, for the statement of what
-    /// removing the passphrase deletes (SEC-130). None below the root, and none in the session.
+    /// The credentials saved on the device, of which `named` are those the connections name: what
+    /// removing the passphrase deletes (SEC-130), whether it can be read or not. None below the
+    /// root, and none in the session.
     ///
     /// # Errors
     ///
@@ -250,22 +251,11 @@ impl Keeper {
         &self,
         store: &Store,
         named: &[RecordId],
-    ) -> Result<Vec<RecordId>, Error> {
-        let mut saved = Vec::new();
+    ) -> Result<SavedCredentials, Error> {
         if self.session_only() {
-            return Ok(saved);
+            return Ok(SavedCredentials::default());
         }
-        for id in named {
-            if !self.in_session(id)
-                && matches!(
-                    store.get::<Credentials>(&id.record_key()).await?,
-                    Found::Present(_)
-                )
-            {
-                saved.push(id.clone());
-            }
-        }
-        Ok(saved)
+        store.saved_credentials(named).await
     }
 
     /// The same keeper, which tells `signer` to let go of the key of every service account key

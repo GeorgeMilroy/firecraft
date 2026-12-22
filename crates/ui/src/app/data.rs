@@ -24,7 +24,7 @@ use firecraft_engine::commands::settings::{
 };
 use firecraft_engine::settings;
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Changes, Invocation, Options, RetentionReport, StoreState,
+    CONFIRMATION_REQUIRED, Changes, Given, Invocation, Options, RetentionReport, StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
@@ -494,6 +494,12 @@ fn file_refusal_sentence(error: &Error, name: &str) -> String {
             == Some(wire!("connections"))
     {
         connections_refusal(error, name)
+    } else if error.fact(wire!("outdated")).is_some() {
+        tr!(
+            "{name} was not imported: what is saved here changed after it was read. Nothing was \
+             changed; import it again.",
+            name = name
+        )
     } else if code == IMPORT_CHOICE_UNKNOWN || code == IMPORT_CHOICE_REFUSED {
         tr!(
             "{name} was not imported: the connections saved here changed after it was read. \
@@ -1575,9 +1581,11 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
         if with_connections {
             sections.push(ImportSection::Connections);
         }
+        // A change of a section that is left out confirms nothing.
         let mut confirmed: Vec<String> = import
             .turned_on
             .iter()
+            .filter(|_| import.settings_section)
             .map(|key| (*key).to_owned())
             .collect();
         let mut connections = Vec::new();
@@ -1585,13 +1593,19 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
             confirmed.extend(import.picks.confirmed(&review));
             connections = import.picks.choices(&review);
         }
-        import.applying = Some(screens.engine.call::<Import>(ImportParams {
-            contents: chosen.contents.clone().unwrap_or_default(),
-            sections,
-            apply: true,
-            confirmed,
-            connections,
-        }));
+        // Only the changes this dialog showed: the engine refuses when they are others by now
+        // (SEC-131).
+        let given = Given::of(Vec::new(), review.stated(&confirmed));
+        import.applying = Some(screens.engine.call_confirming::<Import>(
+            ImportParams {
+                contents: chosen.contents.clone().unwrap_or_default(),
+                sections,
+                apply: true,
+                confirmed,
+                connections,
+            },
+            given,
+        ));
     }
     if confirmed || cancelled {
         import.overlay.close(ctx);

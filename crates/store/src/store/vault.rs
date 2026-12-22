@@ -10,6 +10,7 @@
 //! On desktop the protector offers no vault and the store no such operation, and each call fails
 //! with [`vault::UNSUPPORTED`] (ARC-022).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use firecraft_model::{Category, Error, SecretBytes};
@@ -29,9 +30,18 @@ use crate::layout::{
     generation_prefix, hashed_key, meta_prefix,
 };
 use crate::queries::{KnownNames, QueryHistory, SavedQueries};
-use crate::records::{Connections, Credentials};
+use crate::records::{Connections, Credentials, RecordId};
 use crate::usage::UsageHistory;
 use crate::workspace::{SavedViews, Session};
+
+/// The credentials saved on this device (SEC-076, SEC-130).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedCredentials {
+    /// Those asked about that are saved, each once.
+    pub named: Vec<RecordId>,
+    /// How many more there are.
+    pub others: u64,
+}
 
 /// The records of one family, opened, to be sealed again under a new generation.
 struct Opening {
@@ -76,6 +86,10 @@ impl Store {
             .keep_made(self.copy_fence())
             .await
             .map_err(|error| self.fenced_copy_error(error))?;
+        // Below the root of the origin the saved keys are the root's (SEC-079).
+        if !Self::vault_of(&keys)?.tidies_signing_keys() {
+            return Ok(());
+        }
         self.sweep_signing_keys().await
     }
 
@@ -132,6 +146,46 @@ impl Store {
     pub async fn holds_any(&self, family: FamilySpec) -> Result<bool, Error> {
         let range = firecraft_ports::KeyRange::prefix(format!("{}/", family.id()).as_bytes());
         Ok(!self.ports.kv.scan(RECORDS, range, 1).await?.is_empty())
+    }
+
+    /// The credentials saved on this device, told by the store keys and the names of the saved
+    /// keys: everything that removing the passphrase deletes (SEC-130), records that cannot be
+    /// read and keys without a record included. `named` are those the connections name.
+    ///
+    /// # Errors
+    ///
+    /// An error of a port.
+    pub async fn saved_credentials(&self, named: &[RecordId]) -> Result<SavedCredentials, Error> {
+        // The keyed hash that ends a store key is the same in every generation, so a credential
+        // that a migration holds twice counts once.
+        let hash = |key: &str| key.rsplit('/').next().map(str::to_owned);
+        let mut saved: BTreeSet<String> = self
+            .keys_under(&format!("{}/", CREDENTIALS.id()))
+            .await?
+            .iter()
+            .filter_map(|key| hash(&String::from_utf8_lossy(key)))
+            .collect();
+        let of = async |id: &str| {
+            let key = RecordKey::Natural(id.as_bytes().to_vec());
+            let key = self.store_key(CREDENTIALS, 1, &key).await?;
+            Ok::<_, Error>(hash(&key).unwrap_or_default())
+        };
+        if let Some(vault) = self.ports.keys.vault() {
+            for id in vault.signing_keys().await? {
+                saved.insert(of(&id).await?);
+            }
+        }
+        let mut found = Vec::new();
+        for id in named {
+            if saved.contains(&of(id.as_str()).await?) && !found.contains(id) {
+                found.push(id.clone());
+            }
+        }
+        let others = saved.len().saturating_sub(found.len());
+        Ok(SavedCredentials {
+            named: found,
+            others: u64::try_from(others).unwrap_or(u64::MAX),
+        })
     }
 
     /// Fails with [`STORE_LOST`] when the store's own records are no longer those of the meta

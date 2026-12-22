@@ -1,0 +1,178 @@
+//! Asking before a change that weakens a protection (SEC-131), without a toolkit: whether an
+//! answer is an answer to what the user was shown, and what lowering a limit deletes (LOC-044).
+//!
+//! The engine judges a change by what is saved when it writes. An interface tells it which changes
+//! the user was shown ([`Given::of`](firecraft_engine::Given::of)), so that another change that
+//! took their place meanwhile is never saved. What is here keeps an interface from asking about,
+//! or taking an answer to, something that no longer holds.
+
+use firecraft_engine::StatedChange;
+use firecraft_engine::connections::view::ConnectionView;
+use firecraft_engine::settings::SettingChange;
+use firecraft_i18n::tr;
+
+use crate::wire;
+
+/// A confirmation that is drawn anew in every frame from what is saved then: it remembers what the
+/// last frame showed, since a press is on what was drawn before it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Question {
+    drawn: Option<Vec<StatedChange>>,
+}
+
+impl Question {
+    /// Says whether `pressed`, taken in by the frame that draws the changes `now`, confirms them:
+    /// only when the frame before drew the same ones. Otherwise the confirmation stays, showing
+    /// `now`, and asks again.
+    pub fn confirms(&mut self, now: Vec<StatedChange>, pressed: bool) -> bool {
+        let same = self.drawn.as_ref() == Some(&now);
+        self.drawn = Some(now);
+        pressed && same
+    }
+
+    /// The confirmation closed: the next one shows nothing yet.
+    pub fn close(&mut self) {
+        self.drawn = None;
+    }
+}
+
+/// Whether a confirmation made for the connection `asked` is still true of it as it is `now`,
+/// listed under the same ID: the same name, which confirms it, environment tag and read-only
+/// state. When it is not, or the connection is gone, the confirmation closes and nothing is saved.
+#[must_use]
+pub fn still_holds(asked: &ConnectionView, now: Option<&ConnectionView>) -> bool {
+    now.is_some_and(|now| {
+        now.id == asked.id
+            && now.name == asked.name
+            && now.environment == asked.environment
+            && now.read_only == asked.read_only
+    })
+}
+
+/// What a confirmation that closed because of [`still_holds`] says in its place.
+#[must_use]
+pub fn no_longer_holds() -> String {
+    tr!(
+        "The connection changed while you were asked, so nothing was saved. Save again to see \
+         what your change does now."
+    )
+}
+
+/// What the change deletes at once, naming the data (LOC-044); `None` when it lowers no limit on
+/// saved data. The limits of one capture for Undo hold for the captures to come (JOB-130), so
+/// lowering them deletes nothing.
+#[must_use]
+pub fn deletes(change: &SettingChange) -> Option<String> {
+    let lowered = matches!(
+        (change.from.as_u64(), change.to.as_u64()),
+        (Some(from), Some(to)) if to < from
+    );
+    if !lowered {
+        return None;
+    }
+    let key = change.key;
+    Some(if key == wire!("retention.query_history_days") {
+        tr!("Every query in the history that is older than the new period is deleted at once.")
+    } else if key == wire!("retention.query_history_items") {
+        tr!("The oldest queries in the history beyond the new number are deleted at once.")
+    } else if key == wire!("retention.known_names_days") {
+        tr!("Every name seen that is older than the new period is deleted at once.")
+    } else if key == wire!("retention.usage_history_days") {
+        tr!("The usage history of the days before the new period is deleted at once.")
+    } else if key == wire!("retention.activity_days") {
+        tr!(
+            "Every activity entry older than the new period is deleted at once, with what was \
+             kept to undo it."
+        )
+    } else if key == wire!("retention.activity_mib") {
+        tr!(
+            "The oldest activity entries beyond the new size are deleted at once, with what was \
+             kept to undo them."
+        )
+    } else if key == wire!("store.size_limit_mib") {
+        tr!(
+            "When the saved data is near the new limit, what was kept to undo the oldest changes \
+             is deleted at once, so they can no longer be undone, and then the oldest activity \
+             entries."
+        )
+    } else {
+        return None;
+    })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test reports a failed unwrap as its failure"
+)]
+mod tests {
+    use firecraft_engine::settings::{Section, Settings, TABLE, changes_between};
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    #[test]
+    fn a_press_confirms_only_what_the_frame_before_it_drew() {
+        covers!("SEC-131");
+        let days = |from: u32| {
+            vec![StatedChange::setting(&SettingChange {
+                key: "retention.activity_days",
+                from: from.into(),
+                to: 30.into(),
+                weakens: true,
+            })]
+        };
+        let mut question = Question::default();
+        assert!(!question.confirms(days(60), true), "nothing was drawn yet");
+        assert!(!question.confirms(days(60), false));
+        assert!(question.confirms(days(60), true));
+        // Another value, one change more, and none: each is drawn once before it is confirmed.
+        for now in [days(90), [days(90), days(60)].concat(), Vec::new()] {
+            assert!(!question.confirms(now.clone(), true));
+            assert!(question.confirms(now, true));
+        }
+        question.close();
+        assert!(!question.confirms(Vec::new(), true));
+    }
+
+    /// Every setting of saved data that can be lowered names what goes; the capture limits of
+    /// Undo delete nothing.
+    #[test]
+    fn a_lowered_limit_names_the_data_it_deletes() {
+        covers!("LOC-044");
+        let mut before = Settings::default();
+        let after = Settings::default();
+        let limits: Vec<_> = TABLE
+            .iter()
+            .filter(|row| row.section == Section::Data && row.weakens.is_some())
+            .filter_map(|row| Some((row.key, after.get(row.key).ok()?.as_u64()?)))
+            .collect();
+        for (key, value) in &limits {
+            before.set(key, &value.saturating_add(1).into()).unwrap();
+        }
+        let mut said = Vec::new();
+        for change in changes_between(&before, &after, TABLE) {
+            let sentence = deletes(&change);
+            assert_eq!(
+                sentence.is_none(),
+                change.key.starts_with("undo"),
+                "{}",
+                change.key
+            );
+            let raised = SettingChange {
+                from: change.to.clone(),
+                to: change.from.clone(),
+                ..change
+            };
+            assert_eq!(deletes(&raised), None);
+            said.extend(sentence);
+        }
+        assert_eq!(said.len(), 7);
+        said.sort_unstable();
+        said.dedup();
+        assert_eq!(said.len(), 7, "two settings say the same");
+        let size = said.iter().find(|said| said.contains("new limit")).unwrap();
+        let undo = size.find("can no longer be undone").unwrap();
+        assert!(undo < size.find("activity entries").unwrap());
+    }
+}

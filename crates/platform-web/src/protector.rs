@@ -417,6 +417,8 @@ impl WebKeyProtector {
         .await?;
         self.session.replace(None);
         self.held.hold(BTreeMap::new());
+        // No record names them any more, and nothing else would let go of them (SEC-092).
+        self.signer.drop_all_saved();
         Ok(())
     }
 

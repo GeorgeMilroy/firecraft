@@ -229,7 +229,7 @@ pub(crate) struct Slot {
     was_locked: bool,
     /// Saves and reads connections and credentials, once the store is open; in the session it
     /// holds the session's credentials (SEC-076).
-    keeper: Option<Keeper>,
+    pub(crate) keeper: Option<Keeper>,
     /// The saved connections, once read.
     pub(crate) book: Option<Book>,
 }

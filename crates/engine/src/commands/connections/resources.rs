@@ -24,11 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::{open, saved, shown};
+use crate::connections::Held;
 use crate::connections::resources::{
     ALREADY_ADDED, NOT_ADDED, check_bucket, check_database, check_name, instance_host,
     instance_name,
 };
 use crate::connections::view::{ConnectionView, ResourceKindName, parse_id};
+use crate::local::{Held as Guard, Slot};
 use crate::safety::resource_kind_text;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -42,24 +44,29 @@ pub struct ResourceOutput {
     pub changed: bool,
 }
 
-/// The saved record of the connection `id`.
+/// The saved record of the connection `id`, for a judgement before the body.
 async fn record_of(context: &Context, id: &RecordId) -> Result<ConnectionRecord, Error> {
     let mut slot = open(context).await?;
     Ok(saved(&mut slot, id)?.record)
 }
 
-/// Saves `record`, gives the safety policy its marks, and tells the interface.
-async fn keep(context: &Context, record: ConnectionRecord) -> Result<ConnectionView, Error> {
+/// Saves `record`, which was made from `held` under the hold `slot`, gives the safety policy its
+/// marks, and tells the interface. One hold reads, judges and writes, so that no change another
+/// command makes is written over (SEC-131).
+async fn keep(
+    context: &Context,
+    mut slot: Guard<Slot>,
+    held: Held,
+    record: ConnectionRecord,
+) -> Result<ConnectionView, Error> {
     let id = record.id.clone();
-    let mut slot = open(context).await?;
-    let held = saved(&mut slot, &id)?;
     let (store, keeper, book) = slot.connections()?;
     keeper
         .save_connections(store, vec![(id.clone(), record.clone())])
         .await?;
     // The safety policy reads the new marks from now on (SEC-110).
     context.local().net().mark(&record);
-    let now = crate::connections::Held { record, ..held };
+    let now = Held { record, ..held };
     let view = shown(context, &now);
     book.entries.insert(id.clone(), now);
     drop(slot);
@@ -90,6 +97,15 @@ fn by_name(kind: ResourceKind, name: &str) -> Confirmation {
         },
         facts: vec![(text!("resource_kind"), resource_kind_text(kind).into())],
     }
+}
+
+/// The confirmation that removing the read-only mark of `resource` from `record` needs, when it
+/// has one (SEC-110, SEC-131).
+fn mark_goes(record: &ConnectionRecord, resource: &Resource) -> Option<Confirmation> {
+    record
+        .read_only_resources
+        .contains(resource)
+        .then(|| by_name(resource.kind, &resource.name))
 }
 
 // ----- connections.resources.add ---------------------------------------------------------------
@@ -169,6 +185,32 @@ impl Addition {
         added && confirmed
     }
 
+    /// The confirmation an instance or a bucket needs (CON-042, SEC-027).
+    fn confirmation(&self) -> Option<Confirmation> {
+        let text = match self {
+            Self::Database(_) => return None,
+            Self::Instance { host } => ConfirmText::Typed {
+                kind: text!("instance_host"),
+                text: host.clone(),
+            },
+            Self::Bucket(name) => ConfirmText::Typed {
+                kind: text!("bucket_name"),
+                text: name.clone(),
+            },
+        };
+        Some(Confirmation {
+            text,
+            facts: vec![
+                (
+                    text!("resource_kind"),
+                    resource_kind_text(self.resource().kind).into(),
+                ),
+                // What the statement says (CON-042): it may belong to another project.
+                (text!("may_belong_to_another_project"), true.into()),
+            ],
+        })
+    }
+
     /// `record` with the resource added by hand and, for an instance or a bucket, in the resource
     /// set marked as confirmed by the user. An entry that was there already, found by discovery
     /// or from a file, takes that mark: the user confirmed it by name (LOC-070, SEC-065).
@@ -236,28 +278,7 @@ impl Command for AddResource {
             if addition.already_in(&record) {
                 return Err(Error::new(Category::Conflict, ALREADY_ADDED));
             }
-            let text = match &addition {
-                Addition::Database(_) => return Ok(None),
-                Addition::Instance { host } => ConfirmText::Typed {
-                    kind: text!("instance_host"),
-                    text: host.clone(),
-                },
-                Addition::Bucket(name) => ConfirmText::Typed {
-                    kind: text!("bucket_name"),
-                    text: name.clone(),
-                },
-            };
-            Ok(Some(Confirmation {
-                text,
-                facts: vec![
-                    (
-                        text!("resource_kind"),
-                        resource_kind_text(addition.resource().kind).into(),
-                    ),
-                    // What the statement says (CON-042): it may belong to another project.
-                    (text!("may_belong_to_another_project"), true.into()),
-                ],
-            }))
+            Ok(addition.confirmation())
         })
     }
 
@@ -268,12 +289,15 @@ impl Command for AddResource {
     ) -> BoxFuture<'a, Result<ResourceOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let record = record_of(&context, &id).await?;
+            let mut slot = open(&context).await?;
+            let held = saved(&mut slot, &id)?;
+            let record = held.record.clone();
             let addition = Addition::read(&record, &params)?;
             if addition.already_in(&record) {
                 return Err(Error::new(Category::Conflict, ALREADY_ADDED));
             }
-            let connection = keep(&context, addition.apply(record)).await?;
+            context.still_confirmed(addition.confirmation().into_iter().collect(), &[])?;
+            let connection = keep(&context, slot, held, addition.apply(record)).await?;
             Ok(ResourceOutput {
                 connection,
                 changed: true,
@@ -340,10 +364,7 @@ impl Command for RemoveResource {
                 kind: params.kind.into(),
                 name: params.name.clone(),
             };
-            Ok(record
-                .read_only_resources
-                .contains(&resource)
-                .then(|| by_name(resource.kind, &resource.name)))
+            Ok(mark_goes(&record, &resource))
         })
     }
 
@@ -354,7 +375,9 @@ impl Command for RemoveResource {
     ) -> BoxFuture<'a, Result<ResourceOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let mut record = record_of(&context, &id).await?;
+            let mut slot = open(&context).await?;
+            let held = saved(&mut slot, &id)?;
+            let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
             check_name(&record, kind, &params.name)?;
             let resource = Resource {
@@ -365,6 +388,7 @@ impl Command for RemoveResource {
                 return Err(Error::new(Category::NotFound, NOT_ADDED)
                     .with_fact(text!("resource_kind"), resource_kind_text(kind)));
             }
+            context.still_confirmed(mark_goes(&record, &resource).into_iter().collect(), &[])?;
             record.added_resources.retain(|added| *added != resource);
             record
                 .resource_set
@@ -372,7 +396,7 @@ impl Command for RemoveResource {
             record
                 .read_only_resources
                 .retain(|marked| *marked != resource);
-            let connection = keep(&context, record).await?;
+            let connection = keep(&context, slot, held, record).await?;
             Ok(ResourceOutput {
                 connection,
                 changed: true,
@@ -446,10 +470,7 @@ impl Command for SetReadOnlyMark {
                 kind: params.kind.into(),
                 name: params.name.clone(),
             };
-            Ok(record
-                .read_only_resources
-                .contains(&resource)
-                .then(|| by_name(resource.kind, &resource.name)))
+            Ok(mark_goes(&record, &resource))
         })
     }
 
@@ -460,7 +481,9 @@ impl Command for SetReadOnlyMark {
     ) -> BoxFuture<'a, Result<ResourceOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let mut record = record_of(&context, &id).await?;
+            let mut slot = open(&context).await?;
+            let held = saved(&mut slot, &id)?;
+            let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
             check_name(&record, kind, &params.name)?;
             let resource = Resource {
@@ -469,8 +492,6 @@ impl Command for SetReadOnlyMark {
             };
             let marked = record.read_only_resources.contains(&resource);
             if marked == params.read_only {
-                let mut slot = open(&context).await?;
-                let held = saved(&mut slot, &id)?;
                 return Ok(ResourceOutput {
                     connection: shown(&context, &held),
                     changed: false,
@@ -480,9 +501,11 @@ impl Command for SetReadOnlyMark {
                 record.read_only_resources.push(resource);
                 record.read_only_resources.sort();
             } else {
+                context
+                    .still_confirmed(mark_goes(&record, &resource).into_iter().collect(), &[])?;
                 record.read_only_resources.retain(|mark| *mark != resource);
             }
-            let connection = keep(&context, record).await?;
+            let connection = keep(&context, slot, held, record).await?;
             Ok(ResourceOutput {
                 connection,
                 changed: true,

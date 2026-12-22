@@ -411,7 +411,7 @@ fn a_weakening_change_of_a_setting_is_confirmed_with_its_key() {
     assert_eq!(invalid.code(), crate::settings::INVALID_VALUE);
 
     let missing = |given: &[&str]| {
-        let given = given.iter().map(|text| (*text).to_owned()).collect();
+        let given: Vec<String> = given.iter().map(|text| (*text).to_owned()).collect();
         let mut invocation =
             rig.engine
                 .by(Caller::Interface)

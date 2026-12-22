@@ -27,6 +27,8 @@ use crate::connections::view::{
     ARRANGEMENT_INCOMPLETE, ConnectionView, QuotaProject, SETTING_INVALID, Shown, Tag, WRONG_KIND,
     parse_id, setting_refused,
 };
+use crate::dispatch::outdated;
+use crate::given::StatedChange;
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -95,6 +97,16 @@ fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
     }
 }
 
+/// The confirmation of a credential of `new` in place of the one `record` has: the connection's
+/// name, when the principals differ or one of them is not known (CON-101).
+fn replaces(record: &ConnectionRecord, new: &CredentialPrincipal) -> Option<Confirmation> {
+    let asked = replacement_confirmation(&old_principal(record), new);
+    asked.asks().then(|| Confirmation {
+        text: ConfirmText::ConnectionName(record.name.clone()),
+        facts: vec![(text!("principals"), principals_fact(&asked).into())],
+    })
+}
+
 const fn principals_fact(asked: &ReplacementConfirmation) -> firecraft_model::StaticText {
     match asked {
         ReplacementConfirmation::NotNeeded => text!("same"),
@@ -151,14 +163,7 @@ impl Command for SetCredential {
                 (None, Some(_)) => CredentialPrincipal::Pasted { label: None },
                 _ => return Ok(None),
             };
-            let asked = replacement_confirmation(&old_principal(&held.record), &new);
-            if !asked.asks() {
-                return Ok(None);
-            }
-            Ok(Some(Confirmation {
-                text: ConfirmText::ConnectionName(held.record.name.clone()),
-                facts: vec![(text!("principals"), principals_fact(&asked).into())],
-            }))
+            Ok(replaces(&held.record, &new))
         })
     }
 
@@ -179,38 +184,66 @@ impl Command for SetCredential {
             if held.record.method == Method::Emulator {
                 return Err(wrong_kind());
             }
-            let mut record = held.record.clone();
-            let (credential, pasted) = match (params.key.as_mut(), params.token.as_mut()) {
+            let (new, credential, pasted) = match (params.key.as_mut(), params.token.as_mut()) {
                 (Some(key), None) => {
                     let key = import_key_file(key.take(), &*network.signer).await?;
                     let random = context.local().random()?;
                     let credential_id = RecordId::new(&*random)?;
-                    record.method = Method::ServiceAccountKey;
-                    // A new credential, not used yet (SEC-009).
-                    record.last_used = None;
-                    record.principal = Some(key.client_email().to_owned());
-                    record.principal_label = None;
-                    record.credential = Some(credential_id.clone());
-                    let credential =
-                        CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
-                    (Some((credential_id, credential)), None)
+                    let new = CredentialPrincipal::ServiceAccount(key.client_email().to_owned());
+                    let credential = ServiceAccountKeyRecord::of(&key);
+                    (new, Some((credential_id, credential)), None)
                 }
                 (None, Some(token)) => {
                     let token = token.take();
                     // Checked before anything is written; the copy is erased at once.
                     read_pasted_token(token.duplicate()).map_err(|refusal| refusal.to_error())?;
-                    if record.method != Method::PastedToken {
-                        record.method = Method::PastedToken;
-                        record.last_used = None;
-                        record.principal = None;
-                        record.credential = None;
-                        record.user_project = UserProject::ConnectionProject;
-                    }
-                    (None, Some(token))
+                    (
+                        CredentialPrincipal::Pasted { label: None },
+                        None,
+                        Some(token),
+                    )
                 }
                 _ => return Err(invalid()),
             };
+            // The store was let go while the key was imported: the connection as it is now is what
+            // the confirmation is judged by and what is written over, so that a read-only state or
+            // a tag set meanwhile stays (SEC-131).
+            let judged_by = old_principal(&held.record);
             let mut slot = open(&context).await?;
+            let judged = saved(&mut slot, &id).and_then(|held| {
+                let wanted = replaces(&held.record, &new);
+                if wanted.is_some() && old_principal(&held.record) != judged_by {
+                    return Err(outdated(wanted.into_iter().collect()));
+                }
+                context.still_confirmed(wanted.into_iter().collect(), &[])?;
+                Ok(held)
+            });
+            let held = match judged {
+                Ok(held) => held,
+                Err(refused) => {
+                    if let Some((_, key)) = &credential {
+                        network.signer.release(&key.signing_key());
+                    }
+                    return Err(refused);
+                }
+            };
+            let mut record = held.record.clone();
+            let credential = credential.map(|(credential_id, key)| {
+                record.method = Method::ServiceAccountKey;
+                // A new credential, not used yet (SEC-009).
+                record.last_used = None;
+                record.principal = Some(key.client_email.clone());
+                record.principal_label = None;
+                record.credential = Some(credential_id.clone());
+                (credential_id, CredentialRecord::ServiceAccountKey(key))
+            });
+            if pasted.is_some() && record.method != Method::PastedToken {
+                record.method = Method::PastedToken;
+                record.last_used = None;
+                record.principal = None;
+                record.credential = None;
+                record.user_project = UserProject::ConnectionProject;
+            }
             let (store, keeper, book) = slot.connections()?;
             // The next token of a pasted-token connection changes nothing stored (CON-028).
             let mut kept_for_unreadable = false;
@@ -539,6 +572,32 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
     Ok(record)
 }
 
+/// What the change from `before` to `after` needs confirmed, and each change it is about: the
+/// environment tag and the read-only state (SEC-131, SEC-065). The facts `change` name them.
+fn weakens(
+    before: &ConnectionRecord,
+    after: &ConnectionRecord,
+) -> (Option<Confirmation>, Vec<StatedChange>) {
+    let mut facts = Vec::new();
+    let mut changes = Vec::new();
+    if before.environment != after.environment {
+        facts.push((text!("change"), text!("environment").into()));
+        changes.push(StatedChange::environment(
+            before.environment.into(),
+            after.environment.into(),
+        ));
+    }
+    if before.read_only != after.read_only {
+        facts.push((text!("change"), text!("read_only").into()));
+        changes.push(StatedChange::read_only(before.read_only, after.read_only));
+    }
+    let wanted = (!facts.is_empty()).then(|| Confirmation {
+        text: ConfirmText::ConnectionName(before.name.clone()),
+        facts,
+    });
+    (wanted, changes)
+}
+
 /// `connections.update` (CON-060, CON-112, SEC-050, SEC-051, SEC-054).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Update;
@@ -578,23 +637,8 @@ impl Command for Update {
             let mut slot = open(context).await?;
             let before = saved(&mut slot, &id)?.record;
             drop(slot);
-            let name = before.name.clone();
             let after = updated(before.clone(), params.clone())?;
-            let facts: Vec<_> = [
-                (
-                    before.environment != after.environment,
-                    text!("environment"),
-                ),
-                (before.read_only != after.read_only, text!("read_only")),
-            ]
-            .into_iter()
-            .filter(|(changes, _)| *changes)
-            .map(|(_, what)| (text!("change"), what.into()))
-            .collect();
-            Ok((!facts.is_empty()).then_some(Confirmation {
-                text: ConfirmText::ConnectionName(name),
-                facts,
-            }))
+            Ok(weakens(&before, &after).0)
         })
     }
 
@@ -608,6 +652,9 @@ impl Command for Update {
             let mut slot = open(&context).await?;
             let held = saved(&mut slot, &id)?;
             let record = updated(held.record.clone(), params)?;
+            // Another command may have changed the connection since the confirmation was judged.
+            let (wanted, changes) = weakens(&held.record, &record);
+            context.still_confirmed(wanted.into_iter().collect(), &changes)?;
             let (store, keeper, book) = slot.connections()?;
             keeper
                 .save_connections(store, vec![(id.clone(), record.clone())])

@@ -1047,6 +1047,51 @@ fn an_exported_file_imported_shows_each_change_the_skipped_sections_and_the_unkn
     assert!(!again.contains("appearance.sparkle"), "{again}");
 }
 
+/// The dialog showed 30 to 1; by the time the user imports, 90 days are kept.
+#[test]
+fn an_import_confirmed_for_values_that_changed_meanwhile_imports_nothing() {
+    covers!(UI: "SEC-131");
+    const KEY: &str = "retention.activity_days";
+    let rig = Rig::with_saved(&device_with_settings());
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    let file = export(&rig, &mut harness).replace(
+        "\"retention.activity_days\": 30",
+        "\"retention.activity_days\": 1",
+    );
+    import(&rig, &mut harness, "laptop.json", &file);
+    assert!(shows(&harness, "Days the activity log is kept: 30 to 1"));
+    activate(
+        &mut harness,
+        Role::CheckBox,
+        "Apply this change to Days the activity log is kept",
+    );
+    let change = SetParams {
+        key: KEY.to_owned(),
+        value: 90.into(),
+    };
+    let elsewhere = harness
+        .state()
+        .0
+        .engine()
+        .by(Caller::Cli)
+        .call_confirming::<Set>(change, vec![KEY.to_owned()]);
+    settle(&rig, &mut harness);
+    drop(elsewhere);
+    click(&mut harness, "Import 1 change");
+    settle(&rig, &mut harness);
+    assert!(
+        shows(
+            &harness,
+            "laptop.json was not imported: what is saved here changed after it was read. Nothing \
+             was changed; import it again."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    assert!(export(&rig, &mut harness).contains("\"retention.activity_days\": 90"));
+}
+
 /// A name with a right-to-left override and 300 more characters, as a file can be called.
 fn hostile_file_name(extension: &str) -> String {
     format!("invoice\u{202E}nosj.{extension}{}", "x".repeat(300))

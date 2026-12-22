@@ -18,7 +18,7 @@
 //! into "supply the credential again" (CON-127).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::{BoxFuture, SealedSigningKey, Signer};
@@ -35,6 +35,8 @@ use crate::vault::{
 #[derive(Default)]
 pub struct WebSigner {
     keys: RefCell<BTreeMap<[u8; HANDLE_ID_BYTES], JsValue>>,
+    /// The entries of `keys` that are saved credentials' and not the session's own.
+    saved: RefCell<BTreeSet<[u8; HANDLE_ID_BYTES]>>,
 }
 
 impl std::fmt::Debug for WebSigner {
@@ -140,7 +142,17 @@ impl WebSigner {
             return Err(key_not_accepted());
         }
         self.keys.borrow_mut().insert(id, key);
+        self.saved.borrow_mut().insert(id);
         Ok(SealedSigningKey::from_bytes(handle_bytes(id)))
+    }
+
+    /// Drops every saved key, when everything is erased (SEC-092). A key the session holds is its
+    /// credential's to release.
+    pub(crate) fn drop_all_saved(&self) {
+        let mut keys = self.keys.borrow_mut();
+        for id in self.saved.take() {
+            keys.remove(&id);
+        }
     }
 
     /// Drops the saved key of the credential `credential_id`, when its saved form goes.

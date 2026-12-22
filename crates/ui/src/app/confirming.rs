@@ -12,12 +12,13 @@
 //! Nothing here draws or knows the toolkit: the screens show a [`Statement`] with the
 //! Confirmation component.
 
-use firecraft_engine::CONFIRMATION_REQUIRED;
 use firecraft_engine::commands::connections::UpdateParams;
 use firecraft_engine::connections::view::{ConnectionView, Tag};
-use firecraft_engine::settings::{self, SettingChange, Settings, TABLE, changes_between};
+use firecraft_engine::settings::{SettingChange, Settings, TABLE, changes_between};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_ui_core::app::confirming;
 
 use super::kept::setting_of;
 use super::preferences::Preferences;
@@ -55,21 +56,21 @@ impl Weakened {
         )
     }
 
-    /// Whether the change lowers a limit on saved data, so that what goes beyond the new one is
-    /// deleted at once (LOC-044). The limits of one capture for Undo hold for the captures to
-    /// come (JOB-130), so lowering them deletes nothing.
-    fn may_delete(&self) -> bool {
-        let Self::Setting(change) = self else {
-            return false;
-        };
-        if change.key.starts_with(wire!("undo")) {
-            return false;
+    /// What the change deletes at once, if it lowers a limit on saved data (LOC-044).
+    fn deletes(&self) -> Option<String> {
+        match self {
+            Self::Setting(change) => confirming::deletes(change),
+            Self::Environment { .. } | Self::ReadOnly { .. } => None,
         }
-        settings::find(change.key).is_some_and(|row| row.section == settings::Section::Data)
-            && matches!(
-                (change.from.as_u64(), change.to.as_u64()),
-                (Some(from), Some(to)) if to < from
-            )
+    }
+
+    /// The change as the engine compares it with the one it is about to save (SEC-131).
+    fn stated(&self) -> StatedChange {
+        match self {
+            Self::Environment { from, to } => StatedChange::environment(*from, *to),
+            Self::ReadOnly { from, to } => StatedChange::read_only(*from, *to),
+            Self::Setting(change) => StatedChange::setting(change),
+        }
     }
 }
 
@@ -100,14 +101,27 @@ impl Statement {
         self.changes.is_empty()
     }
 
-    /// Whether confirming can delete saved data (LOC-044).
-    pub(crate) fn may_delete(&self) -> bool {
-        self.changes.iter().any(Weakened::may_delete)
+    /// What confirming deletes at once, a sentence for each limit it lowers (LOC-044); `None`
+    /// when it deletes nothing.
+    pub(crate) fn deletes(&self) -> Option<String> {
+        let mut said: Vec<String> = self.changes.iter().filter_map(Weakened::deletes).collect();
+        if said.is_empty() {
+            return None;
+        }
+        said.push(tr!("That cannot be undone."));
+        Some(said.join(" "))
     }
 
-    /// The texts to send, for a user who confirmed this statement.
-    pub(crate) fn into_texts(self) -> Vec<String> {
-        self.texts
+    /// The changes as they are drawn, for the engine and for a
+    /// [`Question`](confirming::Question).
+    pub(crate) fn stated(&self) -> Vec<StatedChange> {
+        self.changes.iter().map(Weakened::stated).collect()
+    }
+
+    /// What to send for a user who confirmed this statement: its texts, for these changes alone.
+    pub(crate) fn into_given(self) -> Given {
+        let stated = self.stated();
+        Given::of(self.texts, stated)
     }
 
     /// The settings that weaken a protection between `before` and `after`, as the engine judges
@@ -245,13 +259,13 @@ impl<R: Clone> Confirming<R> {
         };
     }
 
-    /// The user confirmed what was asked: the request to send again, with its texts. `None`
+    /// The user confirmed what was asked: the request to send again, with its confirmation. `None`
     /// when nothing is asked.
-    pub(crate) fn confirm(&mut self) -> Option<(R, Vec<String>)> {
+    pub(crate) fn confirm(&mut self) -> Option<(R, Given)> {
         match std::mem::take(self) {
             Self::Asking(request, statement) => {
                 *self = Self::Sent(request.clone());
-                Some((request, statement.into_texts()))
+                Some((request, statement.into_given()))
             }
             other => {
                 *self = other;
@@ -338,6 +352,7 @@ pub(crate) fn change_words(change: &SettingChange) -> (String, String, String) {
 )]
 mod tests {
     use firecraft_engine::connections::view::{ConnectionState, MethodName, QuotaProject};
+    use firecraft_engine::settings;
     use firecraft_model::{Category, StaticText, error_code, text};
     use firecraft_testkit::covers;
 
@@ -430,9 +445,9 @@ mod tests {
                 "Read-only: On to Off"
             ]
         );
-        assert!(!asked.may_delete());
+        assert!(asked.deletes().is_none());
         // The text is the saved name as it is, not the new one and not a cleaned one.
-        assert_eq!(asked.into_texts(), [HOSTILE]);
+        assert_eq!(asked.into_given().texts(), [HOSTILE]);
     }
 
     #[test]
@@ -476,22 +491,22 @@ mod tests {
                 "Items one change keeps for Undo: 900 to 500"
             ]
         );
-        assert!(!asked.may_delete());
+        assert!(asked.deletes().is_none());
         assert_eq!(
-            asked.into_texts(),
+            asked.into_given().texts(),
             ["retention.activity_days", "undo.capture_items"]
         );
         // The other way, only what weakens there.
         let asked = Statement::of_settings(&Settings::default(), &before);
-        assert!(asked.may_delete());
+        assert!(asked.deletes().is_some());
         assert_eq!(
-            asked.into_texts(),
+            asked.into_given().texts(),
             ["retention.activity_days", "safety.large_read_items"]
         );
         // A longer period alone deletes nothing.
         let longer = with(Settings::default(), "retention.activity_days", 60);
         let asked = Statement::of_settings(&Settings::default(), &longer);
-        assert!(!asked.is_empty() && !asked.may_delete());
+        assert!(!asked.is_empty() && asked.deletes().is_none());
         assert!(Statement::of_settings(&before, &before).is_empty());
     }
 
@@ -509,14 +524,14 @@ mod tests {
         let items = (text!("confirm"), text!("undo.capture_items"));
         let empty = (text!("confirm_with"), text!(""));
         assert_eq!(
-            of(&refusal(&[days])).unwrap().into_texts(),
+            of(&refusal(&[days])).unwrap().into_given().texts(),
             ["retention.activity_days"]
         );
         // Several: the list that does not apply is empty (SEC-059).
         let both = of(&refusal(&[days, empty, items, empty])).unwrap();
         assert_eq!(both.changes.len(), 2);
         assert_eq!(
-            both.into_texts(),
+            both.into_given().texts(),
             ["retention.activity_days", "undo.capture_items"]
         );
         let other = (text!("confirm"), text!("store.size_limit_mib"));
@@ -574,9 +589,9 @@ mod tests {
         // Confirmed: sent with the texts. Refused again, as after a rename: asked again.
         save.send(2);
         save.answered(Some(statement("Alpha")));
-        assert_eq!(save.confirm(), Some((2, vec!["Alpha".to_owned()])));
+        assert_eq!(save.confirm(), Some((2, statement("Alpha").into_given())));
         save.answered(Some(statement("Beta")));
-        assert_eq!(save.confirm(), Some((2, vec!["Beta".to_owned()])));
+        assert_eq!(save.confirm(), Some((2, statement("Beta").into_given())));
         save.answered(None);
         assert_eq!(save, Confirming::Idle);
     }

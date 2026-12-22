@@ -4,8 +4,9 @@
 //!
 //! **The derived key** exists as bytes only between the end of the derivation and the `importKey`
 //! that makes it a key object script cannot read; both copies of the bytes are overwritten at
-//! once ([`derived`]). The key object lives as long as the call that derived it: no session keeps
-//! it, which is why a new generation and a saved credential ask for the passphrase again
+//! once ([`derived`]). It is imported once for each use the call has for it, never for `decrypt`.
+//! The key objects live as long as the call that derived them: no session keeps
+//! one, which is why a new generation and a saved credential ask for the passphrase again
 //! (`vault.passphrase.required`).
 //!
 //! **A key** is generated extractable, wrapped, and unwrapped again as one that script cannot
@@ -15,7 +16,9 @@
 //!
 //! **An unlocked tab** seals and opens with the keys it unwrapped, never with what `keys` holds
 //! at the moment ([`Session`]), so that a change or a removal of the passphrase by another tab
-//! does not disturb it, and a key another tab made is not taken for one it holds.
+//! does not disturb it, and a key another tab made is not taken for one it holds. Once it is asked
+//! for its state after a removal, it drops them and uses the key objects kept, which are the same
+//! keys: it is a tab without a passphrase from then on (SEC-129).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +34,7 @@ use firecraft_ports::vault::{
 };
 use firecraft_ports::{
     BoxFuture, CopyChange, KeyChange, KeyFamily, KeyId, PendingVault, Precondition, Random,
-    SealedSigningKey, Vault, VaultState,
+    SealedSigningKey, Unlocking, Vault, VaultState,
 };
 use js_sys::{Array, JsString, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -42,10 +45,12 @@ use crate::kv::{Condition, HeldKeys, finished, read_transaction, thrown, value_b
 use crate::passphrase::{checked, derive, needs_normalizing};
 use crate::protector::{WebKeyProtector, hash_with, seal_with};
 use crate::signer::{WebSigner, import_pkcs8};
-use crate::subtle::{aes_key, call, clear, gcm, hmac_key, rs256, run, settle, strings, take_bytes};
+use crate::subtle::{
+    aes_key, call, clear, gcm, hmac_key, is_key_of, rs256, run, settle, strings, take_bytes,
+};
 use crate::vault::{
-    Added, INDEX_KEY, Shape, crypto_failed, key_name, key_not_accepted, made_at_unlock,
-    pkcs8_from_pem,
+    Added, INDEX_KEY, Shape, algorithm_of, crypto_failed, key_name, key_not_accepted,
+    made_at_unlock, pkcs8_from_pem,
 };
 
 /// What an unlocked tab holds.
@@ -62,6 +67,8 @@ pub(crate) struct Session {
     made: BTreeMap<String, (JsValue, Vec<u8>)>,
     /// The names in `made` of the keys every family has from the unlock (ADR-0018, decision 5).
     first: Vec<String>,
+    /// Whether it was unlocked below the root of the origin (SEC-079).
+    below_root: bool,
 }
 
 impl Session {
@@ -72,6 +79,7 @@ impl Session {
             broken: BTreeSet::new(),
             made: BTreeMap::new(),
             first: Vec::new(),
+            below_root: false,
         }
     }
 }
@@ -79,8 +87,67 @@ impl Session {
 /// What the protector and its preparations share.
 pub(crate) type SharedSession = Rc<RefCell<Option<Session>>>;
 
-/// A key derived from the passphrase, as a key object script cannot read.
-struct Derived(JsValue);
+/// One use of a derived key, which has a key object of its own for it (SEC-078).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// Wrapping a key made or changed now.
+    Wrap,
+    /// Unwrapping what `keys` holds.
+    Unwrap,
+    /// Sealing the bytes of a service account key.
+    Encrypt,
+}
+
+impl Use {
+    /// WebCrypto's name for it.
+    const fn usage(self) -> &'static str {
+        match self {
+            Self::Wrap => "wrapKey",
+            Self::Unwrap => "unwrapKey",
+            Self::Encrypt => "encrypt",
+        }
+    }
+}
+
+/// A key derived from the passphrase, as key objects script cannot read, each for one use.
+struct Derived(Vec<(Use, JsValue)>);
+
+impl Derived {
+    /// The key object for `usage`, which the call that derived the key asked for.
+    fn key(&self, usage: Use) -> Result<JsValue, Error> {
+        self.0
+            .iter()
+            .find(|(other, _)| *other == usage)
+            .map(|(_, key)| key.clone())
+            .ok_or_else(crypto_failed)
+    }
+}
+
+/// What the object store `keys` or its copy held at one moment: names and values.
+type Kept = Vec<(String, JsValue)>;
+
+/// The value of `name` in `kept`.
+fn value_of<'a>(kept: &'a Kept, name: &str) -> Option<&'a JsValue> {
+    kept.iter()
+        .find_map(|(other, value)| (other == name).then_some(value))
+}
+
+/// The bytes of the `passphrase` record in `kept`, `None` when no passphrase is set. A value there
+/// that is not bytes is a record of another form.
+fn record_in(kept: &Kept) -> Result<Option<Vec<u8>>, Error> {
+    match value_of(kept, PASSPHRASE_RECORD) {
+        None => Ok(None),
+        Some(value) => value_bytes(value).map_err(|_| vault::record_unreadable()),
+    }
+}
+
+/// A passphrase that opened the vault: its key, and the one reading of `keys` it opened, so that
+/// a change by another tab is seen whole or not at all (SEC-130).
+struct Admitted {
+    under: Derived,
+    record: Vec<u8>,
+    kept: Kept,
+}
 
 /// `passphrase` in NFC, checked against the rule of SEC-078. Text outside ASCII is normalized by
 /// the browser, whose copies of it, strings of the page's script, cannot be overwritten; text in
@@ -97,33 +164,48 @@ fn normalized(passphrase: SecretBytes) -> Result<SecretBytes, Error> {
     Ok(passphrase)
 }
 
-/// Derives the key of `record` from `passphrase`, in NFC, and imports it. The derivation runs on
+/// Derives the key of `record` from `passphrase`, in NFC, and imports it once for each of `uses`,
+/// after the last of which its bytes are overwritten (SEC-078). The derivation runs on
 /// the page's own thread and holds it for its whole time (KC-410): the caller lets the page draw
 /// its progress first (ARC-042).
-async fn derived(passphrase: &SecretBytes, record: &PassphraseRecord) -> Result<Derived, Error> {
+async fn derived(
+    passphrase: &SecretBytes,
+    record: &PassphraseRecord,
+    uses: &[Use],
+) -> Result<Derived, Error> {
     let bytes = derive(passphrase.expose(), record)?;
     let array = Uint8Array::new_from_slice(bytes.expose());
     drop(bytes);
-    let promise = call(
-        "importKey",
-        &[
-            JsValue::from_str("raw"),
-            array.clone().into(),
-            JsValue::from_str("AES-GCM"),
-            JsValue::FALSE,
-            strings(&["encrypt", "wrapKey", "unwrapKey"]),
-        ],
-    );
-    // WebCrypto copied the bytes when it was called.
+    let imports: Vec<_> = uses
+        .iter()
+        .map(|usage| {
+            let promise = call(
+                "importKey",
+                &[
+                    JsValue::from_str("raw"),
+                    array.clone().into(),
+                    JsValue::from_str("AES-GCM"),
+                    JsValue::FALSE,
+                    strings(&[usage.usage()]),
+                ],
+            );
+            (*usage, promise)
+        })
+        .collect();
+    // WebCrypto copied the bytes at each call.
     clear(&array);
-    match promise {
-        Ok(promise) => settle(promise)
-            .await
-            .map(Derived)
-            .map_err(|_| vault::derivation_failed()),
-        Err(Ok(_)) => Err(vault::derivation_failed()),
-        Err(Err(error)) => Err(error),
+    let mut keys = Vec::with_capacity(imports.len());
+    for (usage, promise) in imports {
+        let key = match promise {
+            Ok(promise) => settle(promise)
+                .await
+                .map_err(|_| vault::derivation_failed())?,
+            Err(Ok(_)) => return Err(vault::derivation_failed()),
+            Err(Err(error)) => return Err(error),
+        };
+        keys.push((usage, key));
     }
+    Ok(Derived(keys))
 }
 
 /// The algorithm of a key of `shape`, for `generateKey` and `unwrapKey`.
@@ -152,7 +234,7 @@ async fn wrap(under: &Derived, name: &str, shape: Shape, key: &JsValue) -> Resul
         &[
             JsValue::from_str(shape.format()),
             key.clone(),
-            under.0.clone(),
+            under.key(Use::Wrap)?,
             bound_to(name, &iv),
         ],
     )
@@ -177,7 +259,7 @@ async fn unwrap(
         &[
             JsValue::from_str(shape.format()),
             Uint8Array::new_from_slice(wrapped).into(),
-            under.0.clone(),
+            under.key(Use::Unwrap)?,
             bound_to(name, iv),
             algorithm(shape),
             JsValue::from_bool(extractable),
@@ -222,8 +304,24 @@ pub(crate) fn is_wrapped(value: &JsValue) -> bool {
 }
 
 impl WebKeyProtector {
-    /// The bytes of the `passphrase` record, `None` when no passphrase is set. A value there that
-    /// is not bytes is a record of another form.
+    /// The key objects the session holds, those not stored yet included, with their names: for the
+    /// browser tests, which show that script can read none (SEC-078). Empty without a passphrase.
+    #[must_use]
+    pub fn held_objects(&self) -> Vec<(String, JsValue)> {
+        let session = self.session.borrow();
+        let Some(session) = session.as_ref() else {
+            return Vec::new();
+        };
+        let made = session.made.iter().map(|(name, (key, _))| (name, key));
+        session
+            .keys
+            .iter()
+            .chain(made)
+            .map(|(name, key)| (name.clone(), key.clone()))
+            .collect()
+    }
+
+    /// The bytes of the `passphrase` record, `None` when no passphrase is set.
     pub(crate) async fn passphrase_record(&self) -> Result<Option<Vec<u8>>, Error> {
         match self.read(PASSPHRASE_RECORD).await? {
             None => Ok(None),
@@ -233,7 +331,7 @@ impl WebKeyProtector {
 
     /// Every name and value of the object store `store`, `keys` or its copy, read in one
     /// transaction. A key that is no string is none this adapter wrote.
-    async fn all_kept(&self, store: &str) -> Result<Vec<(String, JsValue)>, Error> {
+    async fn all_kept(&self, store: &str) -> Result<Kept, Error> {
         let link = self.database().await?;
         let (_transaction, reading) = read_transaction(&link.database, store)?;
         let names = reading
@@ -263,38 +361,72 @@ impl WebKeyProtector {
         Ok(!finished(&request, false).await?.is_undefined())
     }
 
-    /// The key derived from `passphrase` under the stored record, once it unwraps the index key,
-    /// with the record's bytes (SEC-078). A wrong passphrase costs a whole derivation (SEC-129).
-    async fn admit(&self, passphrase: SecretBytes) -> Result<(Derived, Vec<u8>), Error> {
-        let stored = self.passphrase_record().await?.ok_or_else(vault::not_set)?;
+    /// The key derived from `passphrase` under the stored record for `uses`, unwrapping among
+    /// them, once it unwraps the index key (SEC-078). The record and every key are read in one
+    /// transaction, and nothing of `keys` is read again. A wrong passphrase costs a whole
+    /// derivation (SEC-129).
+    async fn admit(&self, passphrase: SecretBytes, uses: &[Use]) -> Result<Admitted, Error> {
+        let kept = self.all_kept(KEYS).await?;
+        let stored = record_in(&kept)?.ok_or_else(vault::not_set)?;
         let record = PassphraseRecord::read(&stored)?;
         let passphrase = normalized(passphrase)?;
-        let under = derived(&passphrase, &record).await?;
+        let under = derived(&passphrase, &record, uses).await?;
         drop(passphrase);
-        let index = match self.read(INDEX_KEY).await? {
-            Some(value) if is_wrapped(&value) => value_bytes(&value)?.unwrap_or_default(),
+        let index = match value_of(&kept, INDEX_KEY) {
+            Some(value) if is_wrapped(value) => value_bytes(value)?.unwrap_or_default(),
             _ => Vec::new(),
         };
         unwrap(&under, INDEX_KEY, Shape::Index, &index, false)
             .await?
             .ok_or_else(vault::wrong)?;
-        Ok((under, stored))
+        Ok(Admitted {
+            under,
+            record: stored,
+            kept,
+        })
     }
 
-    async fn open_vault(
-        &self,
-        passphrase: SecretBytes,
-        families: Vec<KeyFamily>,
-        renew: bool,
-    ) -> Result<(), Error> {
-        let (under, record) = self.admit(passphrase).await?;
+    /// The state, from one reading of `keys`. A tab that was unlocked, and whose passphrase
+    /// another tab removed, goes on with the key objects that tab kept (SEC-130). Where the record
+    /// alone is missing and the keys are wrapped still, the tab keeps those it holds, which nothing
+    /// else opens; it claims no passphrase either way.
+    async fn read_vault_state(&self) -> Result<VaultState, Error> {
+        if self.session.borrow().is_none() {
+            // A record of another form is still a passphrase that is set: the tab is locked, and
+            // unlocking says what is wrong.
+            return Ok(match self.read(PASSPHRASE_RECORD).await? {
+                Some(_) => VaultState::Locked,
+                None => VaultState::NoPassphrase,
+            });
+        }
+        let kept = self.all_kept(KEYS).await?;
+        if value_of(&kept, PASSPHRASE_RECORD).is_some() {
+            return Ok(VaultState::Unlocked);
+        }
+        if value_of(&kept, INDEX_KEY).is_some_and(|value| is_key_of(value, algorithm_of(None))) {
+            self.session.replace(None);
+        }
+        Ok(VaultState::NoPassphrase)
+    }
+
+    async fn open_vault(&self, passphrase: SecretBytes, unlocking: Unlocking) -> Result<(), Error> {
+        let Admitted {
+            under,
+            record,
+            kept,
+        } = self.admit(passphrase, &[Use::Unwrap, Use::Wrap]).await?;
         let mut session = Session::new(record);
+        session.below_root = unlocking.below_root;
         let mut names = Vec::new();
-        for (name, value) in self.all_kept(KEYS).await? {
+        for (name, value) in kept {
             // The record itself, and a name this adapter never writes, hold no key.
             let Some(shape) = Shape::of(&name) else {
                 continue;
             };
+            // Below the root the saved service account keys are left alone (SEC-079).
+            if unlocking.below_root && shape == Shape::Signing {
+                continue;
+            }
             let key = if is_wrapped(&value) {
                 let kept = value_bytes(&value)?.unwrap_or_default();
                 unwrap(&under, &name, shape, &kept, false).await?
@@ -317,7 +449,7 @@ impl WebKeyProtector {
             }
             names.push(name);
         }
-        let (first, next) = made_at_unlock(&names, &families, renew);
+        let (first, next) = made_at_unlock(&names, &unlocking.families, unlocking.renew);
         for name in first.iter().chain(&next) {
             let made = make_wrapped(&under, name).await?;
             session.made.insert(name.clone(), made);
@@ -410,7 +542,7 @@ impl WebKeyProtector {
         }
         let passphrase = normalized(passphrase)?;
         let record = new_record()?;
-        let under = derived(&passphrase, &record).await?;
+        let under = derived(&passphrase, &record, &[Use::Unwrap, Use::Wrap]).await?;
         drop(passphrase);
         let mut session = Session::new(record.text().into_bytes());
         // Everything there is goes: no old key opens a record that is left.
@@ -435,17 +567,16 @@ impl WebKeyProtector {
         Ok(self.pending(changes, Vec::new(), Some(session), Ends::Set))
     }
 
-    /// What `store` holds, wrapped again under `new`, with the record `record`. A value that does
-    /// not unwrap stays as it is: nothing opens it either way.
+    /// What was `kept`, wrapped again under `new`, with the record `record`. A value that does not
+    /// unwrap stays as it is: nothing opens it either way.
     async fn wrapped_again(
-        &self,
-        store: &str,
+        kept: Kept,
         old: &Derived,
         new: &Derived,
         record: &[u8],
     ) -> Result<Vec<KeyChange>, Error> {
         let mut changes = Vec::new();
-        for (name, value) in self.all_kept(store).await? {
+        for (name, value) in kept {
             if name == PASSPHRASE_RECORD {
                 changes.push(KeyChange::PutBytes {
                     name,
@@ -468,14 +599,17 @@ impl WebKeyProtector {
 
     async fn changing(&self, current: SecretBytes, new: SecretBytes) -> Result<Pending, Error> {
         let new = normalized(new)?;
-        let (old, _) = self.admit(current).await?;
+        let Admitted {
+            under: old, kept, ..
+        } = self.admit(current, &[Use::Unwrap]).await?;
         let record = new_record()?;
         let text = record.text().into_bytes();
-        let under = derived(&new, &record).await?;
+        let under = derived(&new, &record, &[Use::Wrap]).await?;
         drop(new);
-        let keys = self.wrapped_again(KEYS, &old, &under, &text).await?;
+        let keys = Self::wrapped_again(kept, &old, &under, &text).await?;
         let copy = if self.copy_is_whole().await? {
-            self.wrapped_again(COPY_KEYS, &old, &under, &text)
+            let kept = self.all_kept(COPY_KEYS).await?;
+            Self::wrapped_again(kept, &old, &under, &text)
                 .await?
                 .into_iter()
                 .map(CopyChange::Key)
@@ -495,11 +629,11 @@ impl WebKeyProtector {
     }
 
     async fn removing(&self, current: SecretBytes) -> Result<Pending, Error> {
-        let (under, _) = self.admit(current).await?;
+        let Admitted { under, kept, .. } = self.admit(current, &[Use::Unwrap]).await?;
         let mut held = BTreeMap::new();
         let mut saved = Vec::new();
         let mut changes = Vec::new();
-        for (name, value) in self.all_kept(KEYS).await? {
+        for (name, value) in kept {
             if let Some(credential) = signer_credential(&name) {
                 saved.push(credential.to_owned());
             }
@@ -535,13 +669,20 @@ impl WebKeyProtector {
         let name = signer_key_name(&credential_id).ok_or_else(key_not_accepted)?;
         let der = SecretBytes::new(pkcs8_from_pem(private_key_pem.expose())?);
         drop(private_key_pem);
-        let (under, record) = self.admit(passphrase).await?;
+        let Admitted { under, record, .. } =
+            self.admit(passphrase, &[Use::Unwrap, Use::Encrypt]).await?;
         // The key the signer holds; it refuses what is no RSA key of an accepted size before
         // anything is kept.
         let key = import_pkcs8(der.expose()).await?;
         let mut iv = [0_u8; IV_LEN];
         BrowserRandom.fill(&mut iv)?;
-        let sealed = seal_with(&under.0, &iv, der, &wrapped_key_associated_data(&name)).await?;
+        let sealed = seal_with(
+            &under.key(Use::Encrypt)?,
+            &iv,
+            der,
+            &wrapped_key_associated_data(&name),
+        )
+        .await?;
         let value: JsValue = Uint8Array::new_from_slice(&join_wrapped(&iv, &sealed)).into();
         let mut conditions = vec![Condition::on_key(PASSPHRASE_RECORD, Some(record))];
         conditions.extend(require.as_ref().map(Condition::of));
@@ -666,26 +807,23 @@ fn boxed(pending: Pending) -> Arc<dyn PendingVault> {
 
 impl Vault for WebKeyProtector {
     fn state(&self) -> BoxFuture<'_, Result<VaultState, Error>> {
-        Box::pin(async move {
-            if self.session.borrow().is_some() {
-                return Ok(VaultState::Unlocked);
-            }
-            // A record of another form is still a passphrase that is set: the tab is locked, and
-            // unlocking says what is wrong.
-            Ok(match self.read(PASSPHRASE_RECORD).await? {
-                Some(_) => VaultState::Locked,
-                None => VaultState::NoPassphrase,
-            })
-        })
+        Box::pin(self.read_vault_state())
     }
 
     fn unlock(
         &self,
         passphrase: SecretBytes,
-        families: Vec<KeyFamily>,
-        renew: bool,
+        unlocking: Unlocking,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.open_vault(passphrase, families, renew))
+        Box::pin(self.open_vault(passphrase, unlocking))
+    }
+
+    fn tidies_signing_keys(&self) -> bool {
+        !self
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.below_root)
     }
 
     fn keep_made(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
@@ -763,7 +901,7 @@ pub async fn wrap_vector(
 ) -> Result<(Vec<u8>, bool, bool), Error> {
     let record = PassphraseRecord::read(record)?;
     let passphrase = normalized(SecretBytes::new(passphrase.as_bytes().to_vec()))?;
-    let under = derived(&passphrase, &record).await?;
+    let under = derived(&passphrase, &record, &[Use::Unwrap, Use::Wrap]).await?;
     let imported = run(
         "importKey",
         &[
@@ -780,7 +918,7 @@ pub async fn wrap_vector(
         &[
             JsValue::from_str("raw"),
             imported,
-            under.0.clone(),
+            under.key(Use::Wrap)?,
             bound_to(name, &iv),
         ],
     )

@@ -16,6 +16,8 @@ use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
+use firecraft_ui_core::app::confirming::Question;
+
 use super::action::Action;
 use super::preferences::{MotionChoice, Preferences};
 use super::screens::Screens;
@@ -122,6 +124,8 @@ pub(crate) struct Resetting {
     overlay: Overlay,
     /// What the dialog asks about: every setting (`None`) or one section's.
     asked: Option<Option<Section>>,
+    /// What the dialog last drew (SEC-131).
+    question: Question,
     running: Option<Invocation<SettingsOutput>>,
     /// What the last reset came to, for the banner at the top of Settings.
     outcome: Option<(Status, String)>,
@@ -185,6 +189,10 @@ fn reset_scope(section: Option<Section>) -> Vec<Setting> {
 /// engine waits for one: Cancel keeps the saved value.
 fn change_dialog(ctx: &Context, screens: &mut Screens) {
     let Some(statement) = screens.store.asked() else {
+        // What was asked about weakens nothing any more: there is nothing to ask.
+        if screens.changing.is_open() {
+            screens.changing.close(ctx);
+        }
         return;
     };
     if !screens.changing.is_open() {
@@ -199,7 +207,7 @@ fn change_dialog(ctx: &Context, screens: &mut Screens) {
         ),
         message: tr!("This makes FireCraft less safe, or changes what it keeps on this device:"),
         changes: statement.lines(),
-        note: statement.may_delete().then(deletes_at_once),
+        note: statement.deletes(),
         target: None,
         environment: None,
         confirm: tr!(
@@ -211,18 +219,10 @@ fn change_dialog(ctx: &Context, screens: &mut Screens) {
     };
     let id = Id::unique(crate::ident!("settings-change-dialog"));
     match overlay::confirmation(ctx, id, &confirmation, &mut screens.changing) {
-        Answer::Waiting => {}
-        Answer::Confirmed => screens.store.confirm_asked(),
+        Answer::Waiting => screens.store.asked_with(&statement, false),
+        Answer::Confirmed => screens.store.asked_with(&statement, true),
         Answer::Cancelled => screens.store.cancel_asked(),
     }
-}
-
-/// What lowering a limit on saved data does (LOC-044).
-fn deletes_at_once() -> String {
-    tr!(
-        "Saved data that goes beyond a shorter period or a lower limit is deleted at once. That \
-         cannot be undone."
-    )
 }
 
 /// The confirmation of a reset (LOC-051), while it is asked for. It names each change that
@@ -236,9 +236,10 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
     let statement = screens
         .store
         .reset_statement(section.and_then(Section::kept_as));
+    let deletes = statement.deletes();
     let (title, body) = match section {
         // Lowering a limit deletes saved data, so the sentence does not say that all of it stays.
-        None if statement.may_delete() => (
+        None if deletes.is_some() => (
             tr!("Reset all settings?"),
             tr!(
                 "Every setting goes back to its default. Your connections and credentials stay as \
@@ -281,7 +282,7 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
                 ui,
                 &tr!("This makes FireCraft less safe, or changes what it keeps on this device:"),
                 &statement.lines(),
-                statement.may_delete().then(deletes_at_once).as_deref(),
+                deletes.as_deref(),
             );
         },
         |ui, first| {
@@ -296,11 +297,15 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
     if !screens.resetting.overlay.is_open() {
         // Closed by Escape or the backdrop: nothing changes.
         screens.resetting.asked = None;
+        screens.resetting.question.close();
         return;
     }
-    let Some((confirmed, cancelled)) = answer else {
-        return;
-    };
+    let (pressed, cancelled) = answer.unwrap_or_default();
+    // A press on a dialog that did not yet say what this one says confirms nothing: it asks again.
+    let confirmed = screens
+        .resetting
+        .question
+        .confirms(statement.stated(), pressed);
     if confirmed {
         let scope = reset_scope(section);
         screens.drafts.retain(|(draft, _)| !scope.contains(draft));
@@ -311,7 +316,7 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
                     section: section.and_then(Section::kept_as),
                 },
                 // What the dialog just named, and nothing else.
-                statement.into_texts(),
+                statement.into_given(),
             ));
         } else {
             // The settings last for this session: reset them here, as the engine would.
@@ -328,6 +333,7 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
     }
     if confirmed || cancelled {
         screens.resetting.overlay.close(ctx);
+        screens.resetting.question.close();
         screens.resetting.asked = None;
     }
 }

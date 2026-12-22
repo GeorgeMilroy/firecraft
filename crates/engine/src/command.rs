@@ -8,6 +8,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::dispatch;
+use crate::given::{Given, StatedChange};
 use crate::invocation::{Emitter, PartialResult, Progress};
 use crate::local::{Held, Local, Slot};
 use crate::safety::{Caller, NamedResource};
@@ -177,6 +179,8 @@ pub struct Context {
     caller: Caller,
     /// The tab the invocation came from, when the interface named one (PRD-050).
     tab: Option<crate::meter::Tab>,
+    /// What the invocation confirms (SEC-124, SEC-131).
+    given: Arc<Given>,
 }
 
 impl Context {
@@ -193,7 +197,38 @@ impl Context {
             local,
             caller,
             tab: None,
+            given: Arc::default(),
         }
+    }
+
+    /// The same context, for an invocation that confirms `given`.
+    pub(crate) fn confirmed_with(mut self, given: Given) -> Self {
+        self.given = Arc::new(given);
+        self
+    }
+
+    /// What the invocation confirms.
+    pub(crate) fn given(&self) -> &Given {
+        &self.given
+    }
+
+    /// Judges the invocation's confirmation again, against the records as they are now (SEC-131).
+    ///
+    /// The engine judges a command's confirmations before its body runs and lets the store go in
+    /// between, so another invocation may change a record meanwhile. A command that can weaken a
+    /// protection therefore calls this in its body, holding the store, with the confirmations the
+    /// change needs and the changes it weakens a protection by, both made from the records just
+    /// read, and writes before it lets the store go. An error means that nothing may be written.
+    ///
+    /// # Errors
+    ///
+    /// [`CONFIRMATION_REQUIRED`](crate::CONFIRMATION_REQUIRED), as before the body.
+    pub(crate) fn still_confirmed(
+        &self,
+        wanted: Vec<Confirmation>,
+        changes: &[StatedChange],
+    ) -> Result<(), Error> {
+        dispatch::judge_change(wanted, changes, &self.given)
     }
 
     /// The same context, for an invocation from `tab`.

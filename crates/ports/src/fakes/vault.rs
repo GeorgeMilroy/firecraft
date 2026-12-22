@@ -21,7 +21,7 @@ use crate::keys::{
 use crate::kv::{CopyChange, KeyChange, Precondition, precondition_failed};
 use crate::maybe_send::BoxFuture;
 use crate::vault::{
-    self, PASSPHRASE_RECORD, PassphraseRecord, PendingVault, SALT_LEN, Vault, VaultState,
+    self, PASSPHRASE_RECORD, PassphraseRecord, PendingVault, SALT_LEN, Unlocking, Vault, VaultState,
 };
 
 /// The name of the index key (LOC-067).
@@ -110,6 +110,8 @@ struct Session {
     made: BTreeMap<String, (u64, Vec<u8>)>,
     /// The names in `made` of the keys every family has from the unlock.
     first: BTreeSet<String>,
+    /// Whether it was unlocked below the root of the origin (SEC-079).
+    below_root: bool,
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +119,8 @@ struct State {
     session: Option<Session>,
     derivations: usize,
     seals: usize,
+    /// The handles of the saved signing keys the signer was given.
+    signing: Vec<SealedSigningKey>,
 }
 
 /// A [`KeyProtector`] with a [`Vault`], over the keys kept in a [`FakeKvStore`] (see the module's
@@ -136,6 +140,10 @@ impl FakeVault {
     pub const DERIVE: &'static str = "derive";
     /// The operation name of `prepare`.
     pub const PREPARE: &'static str = "prepare";
+    /// The operation name of the vault's `state`.
+    pub const STATE: &'static str = "vault_state";
+    /// The operation name of `signing_keys`.
+    pub const SIGNING_KEYS: &'static str = "signing_keys";
 
     /// A tab over the keys of `kv`, which hands saved signing keys to `signer`.
     #[must_use]
@@ -152,6 +160,12 @@ impl FakeVault {
     #[must_use]
     pub const fn faults(&self) -> &Faults {
         &self.faults
+    }
+
+    /// How many saved signing keys this tab has given the signer and not taken back.
+    #[must_use]
+    pub fn signing(&self) -> usize {
+        lock(&self.state).signing.len()
     }
 
     /// How many times this tab derived a key.
@@ -268,16 +282,18 @@ impl FakeVault {
         PassphraseRecord::new(salt)
     }
 
-    fn open_vault(
-        &self,
-        passphrase: &SecretBytes,
-        families: &[KeyFamily],
-        renew: bool,
-    ) -> Result<(), Error> {
+    fn open_vault(&self, passphrase: &SecretBytes, unlocking: &Unlocking) -> Result<(), Error> {
+        let Unlocking {
+            families,
+            renew,
+            below_root,
+        } = unlocking;
+        let (renew, below_root) = (*renew, *below_root);
         let (derived, record) = self.admit(passphrase)?;
         let kept = self.kept(false);
         let mut session = Session {
             record,
+            below_root,
             ..Session::default()
         };
         let mut newest: BTreeMap<String, u32> = BTreeMap::new();
@@ -289,10 +305,16 @@ impl FakeVault {
             if name == PASSPHRASE_RECORD {
                 continue;
             }
+            let saved = vault::signer_credential(name).is_some();
+            if saved && below_root {
+                continue;
+            }
             let opened = unwrap(derived, name, value);
-            if vault::signer_credential(name).is_some() {
-                if let Some(pem) = opened {
-                    let _ = block_on(self.signer.import(SecretBytes::new(pem)));
+            if saved {
+                if let Some(pem) = opened
+                    && let Some(Ok(handle)) = block_on(self.signer.import(SecretBytes::new(pem)))
+                {
+                    lock(&self.state).signing.push(handle);
                 }
                 continue;
             }
@@ -646,7 +668,13 @@ impl KeyProtector for FakeVault {
         for copy in [false, true] {
             self.kv.with_keys(copy, BTreeMap::clear);
         }
-        lock(&self.state).session = None;
+        let mut state = lock(&self.state);
+        state.session = None;
+        let signing = std::mem::take(&mut state.signing);
+        drop(state);
+        for handle in signing {
+            self.signer.release(&handle);
+        }
         ready(Ok(()))
     }
 
@@ -734,12 +762,24 @@ impl KeyProtector for FakeVault {
 
 impl Vault for FakeVault {
     fn state(&self) -> BoxFuture<'_, Result<VaultState, Error>> {
-        let unlocked = lock(&self.state).session.is_some();
-        ready(Ok(if unlocked {
-            VaultState::Unlocked
-        } else if self.value(PASSPHRASE_RECORD).is_some() {
-            VaultState::Locked
+        if let Some(error) = self.faults.take(Self::STATE) {
+            return ready(Err(error));
+        }
+        let kept = self.kept(false);
+        let mut state = lock(&self.state);
+        ready(Ok(if kept.contains_key(PASSPHRASE_RECORD) {
+            if state.session.is_some() {
+                VaultState::Unlocked
+            } else {
+                VaultState::Locked
+            }
         } else {
+            if kept
+                .get(INDEX)
+                .is_some_and(|kept| number_of(kept).is_some())
+            {
+                state.session = None;
+            }
             VaultState::NoPassphrase
         }))
     }
@@ -747,10 +787,16 @@ impl Vault for FakeVault {
     fn unlock(
         &self,
         passphrase: SecretBytes,
-        families: Vec<KeyFamily>,
-        renew: bool,
+        unlocking: Unlocking,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        ready(self.open_vault(&passphrase, &families, renew))
+        ready(self.open_vault(&passphrase, &unlocking))
+    }
+
+    fn tidies_signing_keys(&self) -> bool {
+        !lock(&self.state)
+            .session
+            .as_ref()
+            .is_some_and(|session| session.below_root)
     }
 
     fn keep_made(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
@@ -814,12 +860,16 @@ impl Vault for FakeVault {
             let sealed =
                 block_on(self.signer.import(private_key_pem)).ok_or_else(no_such_key)??;
             self.put(&name, kept);
+            lock(&self.state).signing.push(sealed.clone());
             Ok(sealed)
         });
         ready(result)
     }
 
     fn signing_keys(&self) -> BoxFuture<'_, Result<Vec<String>, Error>> {
+        if let Some(error) = self.faults.take(Self::SIGNING_KEYS) {
+            return ready(Err(error));
+        }
         ready(Ok(self
             .names(false)
             .iter()

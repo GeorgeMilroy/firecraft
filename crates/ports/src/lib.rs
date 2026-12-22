@@ -80,7 +80,7 @@ pub use system::{
 };
 pub use system::{ClockHours, LocalTimeFormat, UnknownTimeFormat, offset_of_timezone_offset};
 pub use url::Url;
-pub use vault::{PendingVault, Vault, VaultState};
+pub use vault::{PendingVault, Unlocking, Vault, VaultState};
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,7 @@ use crate::kv::{
     BACKUP_UNFENCED, CopyChange, KeyChange, KvStore, PRECONDITION_FAILED, Precondition, Table,
     WholeBatch, WholeStoreWrite, WriteBatch,
 };
-use crate::vault::{self, Vault, VaultState};
+use crate::vault::{self, Unlocking, Vault, VaultState};
 
 const T: Table = Table::new("records");
 const A: KeyFamily = KeyFamily::new("connections");
@@ -33,6 +33,14 @@ const fn b(generation: u32) -> KeyId {
 
 fn secret(text: &str) -> SecretBytes {
     SecretBytes::new(text.as_bytes().to_vec())
+}
+
+const fn unlocking(families: Vec<KeyFamily>, renew: bool) -> Unlocking {
+    Unlocking {
+        families,
+        renew,
+        below_root: false,
+    }
 }
 
 fn run<F: Future>(future: F) -> F::Output {
@@ -147,17 +155,17 @@ fn a_store_with_a_passphrase_is_locked_until_it_is_given() {
     assert_eq!(state(&tab), VaultState::Locked);
     // Each refusal before the derivation costs none; a wrong passphrase costs one.
     assert_eq!(
-        refused(run(tab.unlock(secret("short"), vec![], false))),
+        refused(run(tab.unlock(secret("short"), unlocking(vec![], false)))),
         vault::TOO_SHORT.as_str()
     );
     assert_eq!(tab.derivations(), 0);
     assert_eq!(
-        refused(run(tab.unlock(secret(OTHER), vec![], false))),
+        refused(run(tab.unlock(secret(OTHER), unlocking(vec![], false)))),
         vault::WRONG.as_str()
     );
     assert_eq!(tab.derivations(), 1);
     assert_eq!(state(&tab), VaultState::Locked);
-    run(tab.unlock(secret(PASS), vec![A, B], false)).unwrap();
+    run(tab.unlock(secret(PASS), unlocking(vec![A, B], false))).unwrap();
     assert_eq!(state(&tab), VaultState::Unlocked);
     assert_eq!(
         run(tab.open(a(1), [1; 12], &sealed, b"at"))
@@ -178,7 +186,7 @@ fn a_store_with_a_passphrase_is_locked_until_it_is_given() {
     );
     run(tab.prepare(b(1))).unwrap();
     assert_eq!(refused(run(tab.prepare(a(2)))), vault::REQUIRED.as_str());
-    run(tab.unlock(secret(PASS), vec![A, B], true)).unwrap();
+    run(tab.unlock(secret(PASS), unlocking(vec![A, B], true))).unwrap();
     run(tab.prepare(a(2))).unwrap();
     run(tab.prepare(KeyId::Meta { generation: 1 })).unwrap();
 }
@@ -237,11 +245,11 @@ fn changing_and_removing_keep_what_the_keys_open() {
     signer.forget_all();
     let tab = FakeVault::new(&kv, &signer);
     assert_eq!(
-        refused(run(tab.unlock(secret(PASS), vec![], false))),
+        refused(run(tab.unlock(secret(PASS), unlocking(vec![], false)))),
         vault::WRONG.as_str()
     );
     assert!(!signer.holds(&saved));
-    run(tab.unlock(secret(OTHER), vec![], false)).unwrap();
+    run(tab.unlock(secret(OTHER), unlocking(vec![], false))).unwrap();
     assert!(run(signer.sign(&saved, b"m")).is_ok());
     assert_eq!(run(tab.signing_keys()).unwrap(), [CREDENTIAL]);
 
@@ -274,9 +282,47 @@ fn a_wrapped_key_moved_to_another_name_opens_nothing() {
     set(&first, &kv, &fence, vec![a(1), b(1)]);
     first.tamper("family/connections/g1", first.value("family/activity/g1"));
     let tab = FakeVault::new(&kv, &FakeSigner::new());
-    run(tab.unlock(secret(PASS), vec![], false)).unwrap();
+    run(tab.unlock(secret(PASS), unlocking(vec![], false))).unwrap();
     assert_eq!(
         run(tab.open(a(1), [1; 12], &[0; 20], b"")).unwrap_err(),
         authentication_failed()
     );
+}
+
+/// A tab that was unlocked reads the record again: once another tab removed the passphrase it
+/// says so, and goes on with the keys kept without one (SEC-129, SEC-130).
+#[test]
+fn a_tab_unlocked_before_the_passphrase_went_no_longer_claims_one() {
+    covers!("SEC-129", "SEC-130");
+    let (kv, fence) = store();
+    let first = FakeVault::new(&kv, &FakeSigner::new());
+    run(first.create()).unwrap();
+    set(&first, &kv, &fence, vec![a(1)]);
+    let sealed = run(first.seal(a(1), [1; 12], b"record", b"at")).unwrap();
+    let second = FakeVault::new(&kv, &FakeSigner::new());
+    run(second.unlock(secret(PASS), unlocking(vec![A], false))).unwrap();
+    let finish = |pending: std::sync::Arc<dyn vault::PendingVault>| {
+        let (keys, copy) = pending.changes();
+        run(kv.write_whole(WholeBatch {
+            records: fenced(&fence),
+            keys,
+            copy,
+        }))
+        .unwrap();
+        pending.committed();
+    };
+    // A changed passphrase changes no key: the tab stays unlocked.
+    finish(run(first.begin_change(secret(PASS), secret(OTHER))).unwrap());
+    assert_eq!(state(&second), VaultState::Unlocked);
+    finish(run(first.begin_removal(secret(OTHER))).unwrap());
+    assert_eq!(state(&second), VaultState::NoPassphrase);
+    let opened = run(second.open(a(1), [1; 12], &sealed, b"at")).unwrap();
+    assert_eq!(opened.expose(), b"record");
+    // It can set one, as any tab without a passphrase can.
+    finish(run(second.begin_set(secret(PASS), vec![a(2)])).unwrap());
+    assert_eq!(state(&second), VaultState::Unlocked);
+    // A record that only went missing leaves wrapped keys: they stay in use, unclaimed.
+    second.tamper(vault::PASSPHRASE_RECORD, None);
+    assert_eq!(state(&second), VaultState::NoPassphrase);
+    assert!(run(second.seal(a(2), [1; 12], b"record", b"at")).is_ok());
 }

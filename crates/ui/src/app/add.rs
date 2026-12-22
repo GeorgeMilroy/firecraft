@@ -618,6 +618,10 @@ impl Add {
         {
             let ask_anyway = *ask_anyway;
             self.credential_check = None;
+            // The engine read the key, so the text that was pasted is a key (CON-010).
+            if self.pasted && result.is_ok() {
+                self.clipboard = Emptying::Offered;
+            }
             match result {
                 // The confirmation only where replacing would ask for it (CON-101).
                 Ok(check) if check.asks_confirmation || ask_anyway => {

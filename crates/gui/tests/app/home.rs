@@ -2,6 +2,9 @@
 //! account.
 
 use firecraft_engine::commands::connections::Update;
+use firecraft_engine::commands::google::{
+    AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
+};
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_model::{Category, Error, error_code};
@@ -259,6 +262,54 @@ fn signing_out_is_confirmed_and_says_when_google_did_not_confirm() {
     assert!(rig.accounts().is_empty());
     assert!(says(&mut stage, ADDRESS));
     assert!(says(&mut stage, "Google did not confirm"));
+}
+
+/// A second account is signed out while Google has not answered for the first, and it confirms
+/// neither: both are told, each with the page where the access is removed.
+#[test]
+fn two_sign_outs_at_once_are_both_told() {
+    covers!(UI: "CON-106");
+    const OTHER: &str = "next-longer@example.com";
+    let rig = Rig::open();
+    let first = rig.sign_in();
+    rig.network
+        .signs_in(OTHER, &["https://www.googleapis.com/auth/datastore"]);
+    let signed = rig
+        .call::<AddGoogle>(AddGoogleParams {
+            client: Some(first.client.id),
+            services: Vec::new(),
+            account: None,
+        })
+        .unwrap();
+    let SignInOutput::DecisionNeeded { decision, .. } = signed else {
+        panic!("the second account is new");
+    };
+    rig.call::<AnswerSignIn>(AnswerParams {
+        decision: decision.id,
+        answer: Keep::Keep,
+    })
+    .unwrap();
+    rig.network.refuses_to_revoke();
+    let mut stage = rig.mount(window(1_280.0, 3_000.0));
+    rig.network.gate.hold();
+    for at in [0, 1] {
+        let button = (stage.tree().all("Button"))
+            .filter(|node| node.name.starts_with("Sign out"))
+            .nth(at)
+            .unwrap()
+            .clone();
+        stage.click(&button);
+        rig.settle(&mut stage);
+        rig.confirm(&mut stage);
+    }
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    for address in [ADDRESS, OTHER] {
+        assert!(says(
+            &mut stage,
+            &format!("{address} is signed out of FireCraft, but Google did not confirm")
+        ));
+    }
 }
 
 #[test]

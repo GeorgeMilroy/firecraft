@@ -460,7 +460,7 @@ pub(crate) async fn reach(context: &Context, connection: &str) -> Result<Reach, 
             (
                 Destination::Google,
                 Box::new(Joined {
-                    driver: net.driver.clone(),
+                    driver: (*net.driver).clone(),
                     http: ports.http,
                     connection: id.clone(),
                     access: record_access(&record),

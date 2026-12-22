@@ -342,7 +342,7 @@ impl Command for List {
                 .is_some()
                 .then(|| crate::connections::uses::UseNote::of(net));
             let listed = list_with(
-                net.driver.clone(),
+                (*net.driver).clone(),
                 ports.http,
                 id.clone(),
                 target.access,

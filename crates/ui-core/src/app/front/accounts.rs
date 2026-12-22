@@ -8,7 +8,10 @@ use firecraft_engine::commands::connections::{
     AddOutput, AddProject, AddProjectParams, NotSaved, RemoveCredential, RemoveCredentialOutput,
     RemoveCredentialParams,
 };
-use firecraft_engine::commands::google::{ListAccounts, ListAccountsOutput, ListAccountsParams};
+use firecraft_engine::commands::google::{
+    Answer, AnswerOutput, AnswerParams, AnswerSignIn, DecisionKind, DecisionView, ListAccounts,
+    ListAccountsOutput, ListAccountsParams,
+};
 use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
 use firecraft_engine::connections::google::AccountView;
 use firecraft_engine::connections::view::Tag;
@@ -48,7 +51,8 @@ pub struct SignOut {
     pub target: Option<AccountView>,
     pub statement: Option<Load<Statement>>,
     asking: Option<Invocation<RemoveCredentialOutput>>,
-    running: Option<(String, Invocation<RemoveCredentialOutput>)>,
+    /// The accounts being signed out, each until its own answer.
+    running: Vec<(String, Invocation<RemoveCredentialOutput>)>,
 }
 
 /// What signing out ended in, shown above the accounts until the next action.
@@ -60,6 +64,10 @@ pub enum Outcome {
     /// The revocation could not be confirmed: the page where the access is removed by hand.
     Unconfirmed {
         address: String,
+        page: String,
+    },
+    /// A sign-in whose question was closed was not kept: the page where its access is removed.
+    Declined {
         page: String,
     },
 }
@@ -75,7 +83,10 @@ pub struct Accounts {
     list_soon: Vec<String>,
     pub adding: Adding,
     pub sign_out: SignOut,
-    pub outcome: Option<Outcome>,
+    /// How the last actions ended: more than one when they ended after each other's start.
+    pub outcomes: Vec<Outcome>,
+    /// The sign-ins being declined because their question was closed.
+    declining: Vec<Invocation<AnswerOutput>>,
     /// The connection a project added from an account became, to open once it is listed.
     pub added: Option<String>,
 }
@@ -182,43 +193,31 @@ impl Accounts {
                 )),
             });
         }
-        if let Some((address, running)) = &mut self.sign_out.running
-            && let Some(result) = ended(running)
-        {
-            let address = address.clone();
-            self.sign_out.running = None;
+        let mut ends = Vec::new();
+        self.sign_out.running.retain_mut(|(address, running)| {
+            let result = ended(running);
+            let runs = result.is_none();
+            ends.extend(result.map(|result| (address.clone(), result)));
+            runs
+        });
+        for (address, result) in ends {
             self.stale = true;
-            self.outcome = Some(match result {
-                Ok(output) => match output.revocation {
-                    Some(Revocation::Confirmed) => Outcome::Said(
-                        Status::Success,
-                        tr!(
-                            "{address} is signed out, and Google confirmed that its access ended.",
-                            address = address
-                        ),
-                    ),
-                    Some(Revocation::AlreadyEndedByGoogle) => Outcome::Said(
-                        Status::Success,
-                        tr!(
-                            "{address} is signed out. Google had already ended its access, so \
-                             nothing was sent.",
-                            address = address
-                        ),
-                    ),
-                    Some(Revocation::NotConfirmed) | None => Outcome::Unconfirmed {
-                        address,
-                        page: output.manual_page.unwrap_or_default().to_owned(),
-                    },
-                },
-                Err(error) => Outcome::Failed(view::stated(
-                    &error,
-                    tr!(
-                        "{address} was not signed out: {failure}.",
-                        address = address,
-                        failure = failure(&error)
-                    ),
-                )),
-            });
+            self.outcomes.push(signed_out(address, result));
+        }
+        let mut answers = Vec::new();
+        self.declining.retain_mut(|running| {
+            let result = ended(running);
+            let runs = result.is_none();
+            answers.extend(result);
+            runs
+        });
+        for answer in answers {
+            // Any other answer left what was held as it was: there is nothing to tell.
+            if let Ok(AnswerOutput::Declined { manual_page }) = answer {
+                self.outcomes.push(Outcome::Declined {
+                    page: manual_page.to_owned(),
+                });
+            }
         }
         if let Some(running) = &mut self.adding.running
             && let Some(result) = ended(running)
@@ -292,7 +291,7 @@ impl Accounts {
 
     /// Lists the projects of the account `id` (UX-363, CON-024), replacing an earlier listing.
     pub fn list(&mut self, engine: &Invoker, id: &str) {
-        self.outcome = None;
+        self.outcomes.clear();
         let running = engine.call::<List>(ListParams {
             connection: None,
             account: Some(id.to_owned()),
@@ -428,7 +427,7 @@ impl Accounts {
         }));
         self.sign_out.target = Some(account);
         self.sign_out.statement = Some(Load::Loading);
-        self.outcome = None;
+        self.outcomes.clear();
     }
 
     /// Signs the account of the open dialog out, once its statement was read.
@@ -444,9 +443,23 @@ impl Accounts {
                 },
                 options,
             );
-            self.sign_out.running = Some((address(target), running));
+            self.sign_out.running.push((address(target), running));
             self.cancel_sign_out();
         }
+    }
+
+    /// Declines the sign-in whose `decision` was left without an answer (CON-132): nothing of it
+    /// is kept.
+    pub fn decline(&mut self, engine: &Invoker, decision: &DecisionView) {
+        let answer = match decision.asks {
+            DecisionKind::KeepNewAccount => Answer::Decline,
+            DecisionKind::ReplaceOrKeep => Answer::KeepHeld,
+        };
+        self.declining
+            .push(engine.call::<AnswerSignIn>(AnswerParams {
+                decision: decision.id.clone(),
+                answer,
+            }));
     }
 
     /// Closes the question whether to sign out.
@@ -454,5 +467,40 @@ impl Accounts {
         self.sign_out.target = None;
         self.sign_out.statement = None;
         self.sign_out.asking = None;
+    }
+}
+
+/// How signing `address` out ended.
+fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) -> Outcome {
+    match result {
+        Ok(output) => match output.revocation {
+            Some(Revocation::Confirmed) => Outcome::Said(
+                Status::Success,
+                tr!(
+                    "{address} is signed out, and Google confirmed that its access ended.",
+                    address = address
+                ),
+            ),
+            Some(Revocation::AlreadyEndedByGoogle) => Outcome::Said(
+                Status::Success,
+                tr!(
+                    "{address} is signed out. Google had already ended its access, so \
+                             nothing was sent.",
+                    address = address
+                ),
+            ),
+            Some(Revocation::NotConfirmed) | None => Outcome::Unconfirmed {
+                address,
+                page: output.manual_page.unwrap_or_default().to_owned(),
+            },
+        },
+        Err(error) => Outcome::Failed(view::stated(
+            &error,
+            tr!(
+                "{address} was not signed out: {failure}.",
+                address = address,
+                failure = failure(&error)
+            ),
+        )),
     }
 }

@@ -671,6 +671,13 @@ struct Request {
     fields: Vec<Field>,
 }
 
+fn saved(output: &UpdateOutput) -> Outcome {
+    Outcome::Done(tr!(
+        "The settings of {name} were saved.",
+        name = output.connection.name.as_str()
+    ))
+}
+
 /// The settings of a connection being changed. The view holds the form.
 #[derive(Default)]
 pub struct SettingsFlow {
@@ -680,14 +687,14 @@ pub struct SettingsFlow {
     pub asks: Option<Weakening>,
     sent: Option<Request>,
     saving: Option<Invocation<UpdateOutput>>,
+    /// The changes of forms that were closed, still being saved.
+    left: Vec<(Request, Invocation<UpdateOutput>)>,
 }
 
 impl SettingsFlow {
     pub fn open(&mut self, view: &ConnectionView) {
-        *self = Self {
-            target: Some(view.clone()),
-            ..Self::default()
-        };
+        self.close();
+        self.target = Some(view.clone());
     }
 
     #[must_use]
@@ -700,6 +707,34 @@ impl SettingsFlow {
         self.target = None;
         self.refusal = None;
         self.asks = None;
+        if let (Some(request), Some(saving)) = (self.sent.take(), self.saving.take()) {
+            self.left.push((request, saving));
+        }
+    }
+
+    /// How the changes of closed forms ended.
+    fn follow_left(&mut self) -> Vec<Outcome> {
+        let mut said = Vec::new();
+        self.left.retain_mut(|(request, saving)| {
+            let result = ended(saving);
+            let runs = result.is_none();
+            said.extend(result.map(|result| match result {
+                Ok(output) => saved(&output),
+                Err(error) => {
+                    let refusal = Refusal::of(&error, &request.fields);
+                    Outcome::Failed(view::stated(
+                        &error,
+                        tr!(
+                            "The settings of {name} were not saved. {reason}",
+                            name = request.view.name.as_str(),
+                            reason = refusal.sentence
+                        ),
+                    ))
+                }
+            }));
+            runs
+        });
+        said
     }
 
     /// The other settings that are saved with the change that must be confirmed.
@@ -765,24 +800,10 @@ impl SettingsFlow {
         let error = match result {
             Ok(output) => {
                 self.close();
-                return Some(Outcome::Done(tr!(
-                    "The settings of {name} were saved.",
-                    name = output.connection.name.as_str()
-                )));
+                return Some(saved(&output));
             }
             Err(error) => error,
         };
-        if self.target.is_none() {
-            let refusal = Refusal::of(&error, &request.fields);
-            return Some(Outcome::Failed(view::stated(
-                &error,
-                tr!(
-                    "The settings of {name} were not saved. {reason}",
-                    name = request.view.name.as_str(),
-                    reason = refusal.sentence
-                ),
-            )));
-        }
         // What the change weakens is told against the connection as it is now.
         let now = listed.iter().find(|one| one.id == request.view.id);
         self.asks = Weakening::of(&error, now.unwrap_or(&request.view), &request.params);
@@ -1003,8 +1024,9 @@ pub struct Editing {
     pub settings: SettingsFlow,
     pub credential: CredentialFlow,
     pub arranging: Arranging,
-    /// How the last change ended, shown until the next one.
-    pub outcome: Option<Outcome>,
+    /// How the last changes ended, shown until the next one: more than one when they ended after
+    /// each other's start.
+    pub outcomes: Vec<Outcome>,
 }
 
 impl Editing {
@@ -1015,8 +1037,7 @@ impl Editing {
             self.credential.follow(listed),
             self.arranging.follow(),
         ];
-        if let Some(outcome) = ended.into_iter().flatten().next_back() {
-            self.outcome = Some(outcome);
-        }
+        self.outcomes.extend(self.settings.follow_left());
+        self.outcomes.extend(ended.into_iter().flatten());
     }
 }

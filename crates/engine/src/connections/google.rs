@@ -394,6 +394,8 @@ struct State {
     attached: BTreeSet<RecordId>,
     /// The one decision that waits, if any.
     pending: Option<Pending>,
+    /// The last decision whose time passed, so that a late answer is told why it is gone.
+    expired: Option<RecordId>,
 }
 
 /// The engine's Google sign-in state outside the store: the gate that lets one sign-in wait at
@@ -416,6 +418,22 @@ impl Google {
         drop(earlier);
     }
 
+    /// Drops the decision `id`, whose time has passed, if it still waits. One that is being
+    /// answered now is not put back afterwards.
+    pub(crate) fn expire(&self, id: &RecordId) {
+        let mut state = self.lock();
+        let gone = state.pending.take_if(|pending| pending.id == *id);
+        state.expired = Some(id.clone());
+        drop(state);
+        drop(gone);
+    }
+
+    /// Whether a decision waits.
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> bool {
+        self.lock().pending.is_some()
+    }
+
     /// Drops the decision that waits, if any.
     pub(crate) fn end_decision(&self) {
         let earlier = self.lock().pending.take();
@@ -430,6 +448,9 @@ impl Google {
     /// `until`, and it is dropped.
     pub(crate) fn take(&self, id: &RecordId, now: MonotonicTime) -> Result<Pending, Error> {
         let mut state = self.lock();
+        if state.expired.as_ref() == Some(id) {
+            return Err(Error::new(Category::InvalidInput, DECISION_EXPIRED));
+        }
         if state
             .pending
             .as_ref()
@@ -450,7 +471,7 @@ impl Google {
     /// Puts back a decision taken with an answer that does not fit it.
     pub(crate) fn put_back(&self, pending: Pending) {
         let mut state = self.lock();
-        if state.pending.is_none() {
+        if state.pending.is_none() && state.expired.as_ref() != Some(&pending.id) {
             state.pending = Some(pending);
         }
     }
@@ -474,6 +495,31 @@ impl Google {
 }
 
 impl Net {
+    /// Holds `pending` until it is answered, and no longer than [`DECISION_LIFETIME`]: then its
+    /// tokens are erased, answered or not (CON-132).
+    pub(crate) fn hold_google(&self, pending: Pending) {
+        let id = pending.id.clone();
+        self.google.hold(pending);
+        let google = Arc::downgrade(&self.google);
+        self.after_decision_time(move || {
+            if let Some(google) = google.upgrade() {
+                google.expire(&id);
+            }
+        });
+    }
+
+    /// Runs `end` once a decision that begins to wait now has waited its time. `end` must not keep
+    /// the engine's state alive until then.
+    pub(super) fn after_decision_time(&self, end: impl FnOnce() + Send + 'static) {
+        let sleep = self.clock.sleep(DECISION_LIFETIME);
+        let task = Box::pin(async move {
+            sleep.await;
+            end();
+        });
+        // Without the task, the time is still judged when the decision is answered.
+        let _ = self.spawner.spawn(task);
+    }
+
     /// The source of the Google sign-in `credential`, when the program can reach Google.
     pub(crate) fn google_source(&self, credential: &RecordId) -> Option<GoogleSource> {
         let network = self.network.as_ref()?;

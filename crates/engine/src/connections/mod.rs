@@ -232,16 +232,16 @@ impl Book {
 /// The engine's part of connections that lives outside the slot: the token driver, the safety
 /// policy's marks and the network ports.
 pub(crate) struct Net {
-    pub(crate) driver: TokenDriver<RecordId>,
+    pub(crate) driver: Arc<TokenDriver<RecordId>>,
     pub(crate) marks: Arc<Marks>,
     pub(crate) network: Option<NetworkPorts>,
     pub(crate) clock: Arc<dyn Clock>,
     /// The store's slot, which a Google sign-in's renewal reads and writes its credential in.
     pub(crate) slot: Option<Arc<AsyncLock<Slot>>>,
     /// Google sign-in's state outside the store.
-    pub(crate) google: google::Google,
+    pub(crate) google: Arc<google::Google>,
     /// The `gcloud` sign-in's state outside the store.
-    pub(crate) gcloud: gcloud::Gcloud,
+    pub(crate) gcloud: Arc<gcloud::Gcloud>,
     /// The identity the next pasted token gets.
     pasted: AtomicU64,
     /// The emulators found and seen in this run (CON-123).
@@ -281,13 +281,17 @@ impl Net {
             .as_ref()
             .map_or_else(EgressPolicy::fixed, |network| network.policy.clone());
         Self {
-            driver: TokenDriver::new(Arc::clone(&clock), Arc::clone(&spawner), policy),
+            driver: Arc::new(TokenDriver::new(
+                Arc::clone(&clock),
+                Arc::clone(&spawner),
+                policy,
+            )),
             marks: Arc::new(Marks::default()),
             network,
             clock,
             slot: None,
-            google: google::Google::default(),
-            gcloud: gcloud::Gcloud::default(),
+            google: Arc::default(),
+            gcloud: Arc::default(),
             pasted: AtomicU64::new(1),
             emulators: emulators::Emulators::default(),
             gates: limit::Gates::default(),

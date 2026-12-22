@@ -589,6 +589,10 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- Replacing a credential with a pasted key now says that the key is still in the clipboard, and
+  offers to empty it, as adding one does.
+- A Google sign-in that nobody answers is forgotten after ten minutes, its tokens with it, and not
+  only when a late answer comes.
 - The arrow keys move a focused splitter and no longer also move the focus to the next control.
 - A service account key that Google refuses says what to do: set the clock, replace the key
   (which also covers a deleted service account, as Google's answer is the same), enable the key

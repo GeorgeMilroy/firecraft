@@ -1225,6 +1225,35 @@ fn a_decision_ends_with_its_time_and_with_another_sign_in() {
     assert_eq!(rig.stored("credentials"), 1);
 }
 
+/// Nobody answers: what the sign-in brought is erased when its ten minutes are over, and not
+/// before; a late answer is told so. The end of an earlier decision's time does not touch the one
+/// that waits now (CON-132).
+#[test]
+fn a_decision_nobody_answers_is_erased_when_its_time_is_over() {
+    covers!("CON-132");
+    let rig = rig();
+    rig.set_client();
+    let waits = || rig.engine.local().net().google.waits();
+    let pass = |time| {
+        rig.clock.advance(time);
+        rig.spawner.run_until_stalled();
+    };
+    rig.run("connections.add_google", &json!({})).unwrap();
+    pass(super::DECISION_LIFETIME / 2);
+    let second = rig.run("connections.add_google", &json!({})).unwrap();
+    pass(super::DECISION_LIFETIME / 2);
+    assert!(waits(), "ended by the time of the one before");
+    pass(super::DECISION_LIFETIME / 2);
+    assert!(!waits());
+    assert_eq!(
+        code(rig.run(
+            "connections.answer_sign_in",
+            &json!({ "decision": second["decision"]["id"], "answer": "keep" }),
+        )),
+        super::DECISION_EXPIRED.as_str()
+    );
+}
+
 /// Cancelling a sign-in that waits for the browser closes its listener; a new sign-in ends the
 /// one that waited (CON-080, ARC-037).
 #[test]

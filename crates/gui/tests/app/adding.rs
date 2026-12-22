@@ -512,6 +512,89 @@ fn a_key_of_the_same_account_replaces_without_a_question() {
     assert_says(&mut stage, "FireCraft no longer needs the file next.json");
 }
 
+#[test]
+fn a_pasted_key_that_replaces_one_is_said_to_be_in_the_clipboard() {
+    covers!(UI: "CON-010");
+    let rig = Rig::open();
+    let _ = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(tall());
+    offer(&rig, &mut stage, "Shop", REPLACE);
+    let next = key_file(ACCOUNT, 9);
+    paste(&rig, &mut stage, "Key file text", &next);
+    press(&rig, &mut stage, "Use the pasted key");
+    assert_says(&mut stage, "Shop uses the new credential.");
+    assert_says(&mut stage, "still in the clipboard");
+    assert!(has(&mut stage, "Clear the clipboard"));
+}
+
+/// The user went back to the saved clients: the answer about the one left changes nothing.
+#[test]
+fn a_late_answer_does_not_bring_back_a_client_that_was_left() {
+    covers!(UI: "CON-129");
+    let rig = Rig::open();
+    rig.save_client();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    press(&rig, &mut stage, "Add another client");
+    paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+    paste(&rig, &mut stage, "Client secret", "synthetic-client-secret");
+    stage.click_on("Button", "Use this ID and secret");
+    stage.click_on("Button", "Back to the clients");
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Choose the OAuth client to sign in with.");
+}
+
+/// A client being saved is waited for, so that what was pasted is still said.
+#[test]
+fn a_client_being_saved_is_not_left() {
+    covers!(UI: "CON-129", "CON-010");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Sign in with a Google account");
+    paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+    paste(&rig, &mut stage, "Client secret", "synthetic-client-secret");
+    press(&rig, &mut stage, "Use this ID and secret");
+    paste(&rig, &mut stage, "Name of the client", "My client");
+    stage.click_on("Button", "Save the client");
+    assert!(!enabled(&mut stage, "Use another client"));
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "still in the clipboard");
+}
+
+/// The dialog closes on the question whether to keep the account: nothing is kept, and the page
+/// where the access is removed is named.
+#[test]
+fn closing_on_an_unanswered_sign_in_declines_it() {
+    covers!(UI: "CON-132");
+    let rig = Rig::open();
+    let mut stage = to_decision(&rig, tall());
+    rig.press(&mut stage, "escape");
+    assert_closed(&mut stage);
+    assert_says(&mut stage, "so nothing was kept");
+    assert!(rig.accounts().is_empty());
+}
+
+/// The account the Google Cloud CLI names now is taken after the question, which then closes.
+#[test]
+fn switching_the_account_closes_its_question_and_says_so() {
+    covers!(UI: "CON-021");
+    let rig = Rig::open();
+    let mut stage = to_account(&rig, tall());
+    paste(&rig, &mut stage, "Project ID", PROJECT);
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, "Keep and test");
+    press(&rig, &mut stage, "Done");
+    rig.network.signs_in(
+        "next@example.com",
+        &["https://www.googleapis.com/auth/cloud-platform"],
+    );
+    rig.with_gcloud(true);
+    rig.clock.advance(std::time::Duration::from_secs(7_200));
+    press(&rig, &mut stage, "Test again");
+    press(&rig, &mut stage, "Use this account");
+    rig.confirm(&mut stage);
+    assert_closed(&mut stage);
+    assert_says(&mut stage, "now uses the account next@example.com");
+}
+
 /// The Google sign-in up to the choice of the services, with the client typed.
 fn to_services(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = open(rig, setup, "Sign in with a Google account");

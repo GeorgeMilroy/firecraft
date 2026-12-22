@@ -904,6 +904,26 @@ fn a_key_of_another_service_account_asks_first_with_cancel_focused() {
     );
 }
 
+/// The key that replaces one was pasted: it is still in the clipboard, and emptying it is offered.
+#[test]
+fn a_pasted_key_that_replaces_one_is_said_to_be_in_the_clipboard() {
+    covers!(UI: "CON-010");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 5);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    let next = key_file(ACCOUNT, 9);
+    paste(&adding, &mut harness, "Key file text", &next);
+    press(&adding, &mut harness, "Use the pasted key");
+    assert!(says(&harness, "uses the new credential"));
+    assert!(says(&harness, "still in the clipboard"));
+    assert!(enabled(&harness, "Clear the clipboard"));
+}
+
 #[test]
 fn the_next_token_of_a_pasted_token_connection_whose_principal_is_not_known_asks_nothing() {
     covers!(UI: "CON-101", "CON-028");

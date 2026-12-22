@@ -2160,7 +2160,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
         let credential = CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
         net.attach(&record, Some(&credential));
         let joined = Joined {
-            driver: net.driver.clone(),
+            driver: (*net.driver).clone(),
             http: Arc::new(google.clone()),
             connection: id,
             access: super::access(&record),

@@ -67,8 +67,6 @@ pub enum SwitchStep {
     Confirm { principal: Shown, account: Shown },
     /// `connections.switch_principal` with both accounts: the switch itself.
     Saving(Invocation<SwitchPrincipalOutput>),
-    /// It ended: the dialog closes at its next frame.
-    Ended,
 }
 
 impl Overview {
@@ -245,24 +243,25 @@ impl Overview {
         });
     }
 
-    /// Takes in the answers of a switch.
+    /// Takes in the answers of a switch. The question closes with the last one, so that how it
+    /// ended is seen.
     fn follow_switch(&mut self) {
         let Some(switch) = &mut self.switch else {
             return;
         };
-        let result = match &mut switch.step {
-            SwitchStep::Reading(invocation) | SwitchStep::Saving(invocation) => ended(invocation),
-            SwitchStep::Confirm { .. } | SwitchStep::Ended => None,
+        let (SwitchStep::Reading(invocation) | SwitchStep::Saving(invocation)) = &mut switch.step
+        else {
+            return;
         };
-        let Some(result) = result else {
+        let Some(result) = ended(invocation) else {
             return;
         };
         let saving = matches!(switch.step, SwitchStep::Saving(_));
         let id = switch.connection.clone();
-        switch.step = SwitchStep::Ended;
         match result {
             Ok(SwitchPrincipalOutput::ConfirmNeeded { principal, account }) if !saving => {
                 switch.step = SwitchStep::Confirm { principal, account };
+                return;
             }
             Ok(SwitchPrincipalOutput::ConfirmNeeded { .. }) => {
                 self.principal_problem = Some((id, changed_meanwhile()));
@@ -294,6 +293,7 @@ impl Overview {
                 ));
             }
         }
+        self.switch = None;
     }
 }
 
@@ -303,7 +303,7 @@ impl Switch {
             SwitchStep::Reading(invocation) | SwitchStep::Saving(invocation) => {
                 invocation.cancel();
             }
-            SwitchStep::Confirm { .. } | SwitchStep::Ended => {}
+            SwitchStep::Confirm { .. } => {}
         }
     }
 }

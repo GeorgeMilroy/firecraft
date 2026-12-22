@@ -190,6 +190,8 @@ struct State {
     sources: BTreeMap<RecordId, Kept>,
     /// The one decision that waits, if any.
     pending: Option<Pending>,
+    /// The last decision whose time passed, so that a late answer is told why it is gone.
+    expired: Option<RecordId>,
 }
 
 /// The engine's `gcloud` state outside the store.
@@ -210,6 +212,9 @@ impl Gcloud {
     /// [`NO_DECISION`] or [`DECISION_EXPIRED`].
     pub(crate) fn peek(&self, id: &RecordId, now: MonotonicTime) -> Result<Pending, Error> {
         let state = self.lock();
+        if state.expired.as_ref() == Some(id) {
+            return Err(Error::new(Category::InvalidInput, DECISION_EXPIRED));
+        }
         let pending = state
             .pending
             .as_ref()
@@ -229,6 +234,9 @@ impl Gcloud {
     /// its time, and it is dropped.
     pub(crate) fn take(&self, id: &RecordId, now: MonotonicTime) -> Result<Pending, Error> {
         let mut state = self.lock();
+        if state.expired.as_ref() == Some(id) {
+            return Err(Error::new(Category::InvalidInput, DECISION_EXPIRED));
+        }
         if state
             .pending
             .as_ref()
@@ -254,12 +262,20 @@ impl Gcloud {
     /// Puts back a decision taken for an answer that did not end it.
     fn put_back(&self, pending: Pending) -> bool {
         let mut state = self.lock();
-        if state.pending.is_none() {
+        if state.pending.is_none() && state.expired.as_ref() != Some(&pending.id) {
             state.pending = Some(pending);
             true
         } else {
             false
         }
+    }
+
+    /// Drops the decision `id`, whose time has passed, and says whether it still waited. One
+    /// that is being answered now is not put back afterwards.
+    fn expire(&self, id: &RecordId) -> bool {
+        let mut state = self.lock();
+        state.expired = Some(id.clone());
+        state.pending.take_if(|pending| pending.id == *id).is_some()
     }
 
     fn take_any(&self) -> Option<Pending> {
@@ -336,11 +352,22 @@ impl Net {
         self.gcloud.kept(id).map(|kept| kept.source)
     }
 
-    /// Holds `pending`, ending the decision that waited before and its entry in the driver.
+    /// Holds `pending`, ending the decision that waited before and its entry in the driver. It
+    /// waits [`DECISION_LIFETIME`] at most.
     pub(crate) fn hold_gcloud(&self, pending: Pending) {
+        let id = pending.id.clone();
         if let Some(earlier) = self.gcloud.hold(pending) {
             self.driver.remove(&earlier.id);
         }
+        let gcloud = Arc::downgrade(&self.gcloud);
+        let driver = Arc::downgrade(&self.driver);
+        self.after_decision_time(move || {
+            if gcloud.upgrade().is_some_and(|gcloud| gcloud.expire(&id))
+                && let Some(driver) = driver.upgrade()
+            {
+                driver.remove(&id);
+            }
+        });
     }
 
     /// Takes the decision `id` for its answer.

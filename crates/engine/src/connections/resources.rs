@@ -213,7 +213,7 @@ pub(crate) async fn project_number(
     let network = crate::commands::connections::network(net)?;
     let project = ProjectId::parse(&record.project_id)?;
     let joined = Joined {
-        driver: net.driver.clone(),
+        driver: (*net.driver).clone(),
         http: network.http,
         connection: record.id.clone(),
         access: access(&record),

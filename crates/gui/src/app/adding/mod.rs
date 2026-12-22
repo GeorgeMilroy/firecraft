@@ -1214,16 +1214,17 @@ impl AppView {
                  in its history where your system keeps one."
             ),
         };
+        let offer = adding.offer();
         let clear = (adding.clipboard() == Clipboard::Offered).then(|| {
             Button::new("clear-clipboard", tr!("Clear the clipboard"))
                 .height(Height::Compact)
-                .on_click(cx.listener(|_, _, window, cx| {
+                .on_click(cx.listener(move |_, _, window, cx| {
                     let writing = clipboard::write(String::new(), cx);
                     cx.spawn_in(window, async move |this, cx| {
                         let done = writing.await.is_ok();
                         // The view may be gone by the time the browser answers.
                         let _ = this.update_in(cx, |this, window, cx| {
-                            this.on_adding(|adding, _| adding.emptied(done), window, cx);
+                            this.on_adding(|adding, _| adding.emptied(offer, done), window, cx);
                         });
                     })
                     .detach();

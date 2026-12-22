@@ -110,10 +110,17 @@ impl AppView {
                 Button::new("back", tr!("Back to the clients"))
                     .on_click(self.adds(|adding, _| adding.on_google(Flow::back_to_clients), cx)),
             ),
-            Step::Review(_) => Some(
-                Button::new("another", tr!("Use another client"))
-                    .on_click(self.adds(|adding, _| adding.on_google(Flow::another_client), cx)),
-            ),
+            Step::Review(_) => {
+                let waits = flow
+                    .is_saving()
+                    .then(|| tr!("Wait until the client is saved."));
+                Some(guarded(
+                    Button::new("another", tr!("Use another client")).on_click(
+                        self.adds(|adding, _| adding.on_google(Flow::another_client), cx),
+                    ),
+                    waits.as_deref(),
+                ))
+            }
             Step::Waiting => Some(
                 Button::new("stop", tr!("Stop waiting"))
                     .on_click(self.adds(|adding, _| adding.on_google(Flow::stop_waiting), cx)),

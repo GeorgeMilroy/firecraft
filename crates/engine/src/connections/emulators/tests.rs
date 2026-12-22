@@ -406,7 +406,7 @@ fn each_join_adapter_refuses_a_host_of_the_other_class_before_anything_is_sent()
         None,
     );
     let joined = crate::connections::join::Joined {
-        driver: net.driver.clone(),
+        driver: (*net.driver).clone(),
         http: Arc::new(recorder.clone()),
         connection: firecraft_store::records::RecordId::new(&FakeRandom::with_seed(1)).unwrap(),
         access: firecraft_auth::Access::ReadWrite,

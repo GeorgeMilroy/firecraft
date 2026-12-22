@@ -293,25 +293,40 @@ impl Flow {
         }
     }
 
-    /// Ends what runs, and forgets the client that was not saved.
-    pub(super) fn end(&mut self) {
+    /// Stops reading and checking a client that is not wanted any more.
+    fn stop_supply(&mut self) {
+        if let Some((_, _, checking)) = self.checking.take() {
+            checking.cancel();
+        }
+        self.reading = None;
+    }
+
+    /// Ends what runs, and forgets the client that was not saved. An account that waits to be
+    /// kept or declined is declined, so that its tokens do not outlast the dialog (CON-132).
+    pub(super) fn end(&mut self, front: &mut Front) {
+        if let Step::Decision(decision) = &self.step
+            && !self.is_answering()
+        {
+            front.accounts.decline(&front.engine, decision);
+        }
         if let Some(signing) = self.signing.take() {
             signing.cancel();
         }
         if let Some(saving) = self.saving.take() {
             saving.cancel();
         }
-        if let Some((_, _, checking)) = self.checking.take() {
-            checking.cancel();
-        }
-        self.reading = None;
+        self.stop_supply();
         if matches!(self.step, Step::Review(_)) {
             self.step = Step::Supply;
         }
     }
 
-    /// Goes to the step where another client is supplied.
+    /// Goes to the step where another client is supplied. A client being saved is waited for.
     pub fn another_client(&mut self) {
+        if self.is_saving() {
+            return;
+        }
+        self.stop_supply();
         self.problem = None;
         self.step = Step::Supply;
     }
@@ -324,6 +339,7 @@ impl Flow {
 
     pub fn back_to_clients(&mut self) {
         if self.has_clients() {
+            self.stop_supply();
             self.problem = None;
             self.step = Step::Clients;
         }

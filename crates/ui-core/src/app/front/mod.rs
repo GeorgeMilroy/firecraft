@@ -166,6 +166,8 @@ pub struct Front {
     reopening: Option<Invocation<OpenOutput>>,
     /// The open **Add connection** dialog.
     pub adding: Option<Box<Adding>>,
+    /// How many of these dialogs were opened.
+    dialogs: u64,
     /// Wakes the view once something it waits for outside the engine is there.
     wake: Arc<dyn Notify>,
 }
@@ -215,6 +217,7 @@ impl Front {
             saved: None,
             reopening: None,
             adding: None,
+            dialogs: 0,
             wake,
         }
     }
@@ -507,11 +510,11 @@ impl Front {
             Action::FindEmulators => self.emulators.discovery.start(&self.engine),
             Action::StopFindingEmulators => self.emulators.discovery.stop(),
             Action::RenameGroup(group) => {
-                self.editing.outcome = None;
+                self.editing.outcomes.clear();
                 self.editing.arranging.naming = Some(Naming::Rename(group));
             }
             Action::RemoveGroup(group) => {
-                self.editing.outcome = None;
+                self.editing.outcomes.clear();
                 self.editing
                     .arranging
                     .ungroup(&self.engine, self.connections.listed(), &group);
@@ -586,14 +589,14 @@ impl Front {
             Action::CancelTest(id) => self.overview.cancel_test(&id),
             Action::RefreshProjects(id) => self.overview.refresh(engine, &id),
             Action::Move(id, change) => {
-                self.editing.outcome = None;
+                self.editing.outcomes.clear();
                 self.editing
                     .arranging
                     .apply(engine, self.connections.listed(), &id, &change);
             }
             Action::ConnectionSettings(id) => {
                 if let Some(view) = self.connections.get(&id) {
-                    self.editing.outcome = None;
+                    self.editing.outcomes.clear();
                     self.editing.settings.open(view);
                 }
             }
@@ -609,7 +612,7 @@ impl Front {
             }
             Action::MoveToGroup(id) => {
                 if let Some(view) = self.connections.get(&id) {
-                    self.editing.outcome = None;
+                    self.editing.outcomes.clear();
                     self.editing.arranging.naming = Some(Naming::Into(Box::new(view.clone())));
                 }
             }
@@ -617,7 +620,7 @@ impl Front {
                 let Some(view) = self.connections.get(&id) else {
                     return;
                 };
-                self.editing.outcome = None;
+                self.editing.outcomes.clear();
                 match (CredentialRemoval::of(view), &view.credential) {
                     (Some(CredentialRemoval::SignOut), Some(account)) => {
                         self.accounts.ask_sign_out(engine, account);

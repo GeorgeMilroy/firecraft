@@ -113,6 +113,13 @@ pub enum Clipboard {
     Refused,
 }
 
+/// A dialog, by its number in this run, and how many secrets were given in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    dialog: u64,
+    secrets: u64,
+}
+
 /// What the dialog adds, or for what.
 enum Flow {
     Choose,
@@ -193,6 +200,7 @@ pub struct Adding {
     /// The secret of the open flow, from its check to the command that uses it.
     kept: Option<SecretBytes>,
     pasted: bool,
+    offer: Offer,
     file_name: Option<String>,
     reading: Option<Reading>,
     checking: Option<Invocation<AddOutput>>,
@@ -283,6 +291,7 @@ impl Adding {
             form: Form::default(),
             kept: None,
             pasted: false,
+            offer: Offer::default(),
             file_name: None,
             reading: None,
             checking: None,
@@ -374,7 +383,7 @@ impl Adding {
     }
 
     /// Ends what runs, and forgets the secrets.
-    fn end(&mut self) {
+    fn end(&mut self, front: &mut Front) {
         match self.pending.take() {
             Some(Pending::Add(running)) => running.cancel(),
             Some(Pending::Set(running)) => running.cancel(),
@@ -390,7 +399,7 @@ impl Adding {
         self.kept = None;
         self.confirm = None;
         match &mut self.flow {
-            Flow::Google(flow) => flow.end(),
+            Flow::Google(flow) => flow.end(front),
             Flow::Emulator(flow) => flow.end(),
             Flow::Gcloud(flow) => flow.end(),
             _ => {}
@@ -499,8 +508,19 @@ impl Adding {
         }
     }
 
-    /// The clipboard was emptied, or the browser refused.
-    pub const fn emptied(&mut self, done: bool) {
+    /// What an offer to empty the clipboard is made for: this dialog, and the last secret given
+    /// in it.
+    #[must_use]
+    pub const fn offer(&self) -> Offer {
+        self.offer
+    }
+
+    /// The clipboard was emptied, or the browser refused, after the offer made for `offer`. An
+    /// answer that comes when another secret was given meanwhile says nothing about that one.
+    pub fn emptied(&mut self, offer: Offer, done: bool) {
+        if offer != self.offer {
+            return;
+        }
         let clipboard = if done {
             Clipboard::Emptied
         } else {
@@ -718,6 +738,7 @@ impl Adding {
         if !ready(front) {
             return;
         }
+        self.offer.secrets = self.offer.secrets.saturating_add(1);
         match secret {
             Secret::Key => {
                 self.pasted = true;
@@ -978,6 +999,10 @@ impl Adding {
             return;
         };
         self.credential_check = None;
+        // The engine read the key, so the text that was pasted is a key (CON-010).
+        if self.pasted && result.is_ok() {
+            self.clipboard = Clipboard::Offered;
+        }
         match result {
             Ok(check) if check.asks_confirmation || ask_anyway => {
                 self.confirm = Some(Box::new(check));
@@ -1115,7 +1140,9 @@ impl Front {
     /// Opens the dialog that adds a connection, or gives one its credential.
     pub(super) fn begin_adding(&mut self, start: Start) {
         self.cancel_adding();
-        let adding = Adding::new(start, self);
+        let mut adding = Adding::new(start, self);
+        self.dialogs = self.dialogs.saturating_add(1);
+        adding.offer.dialog = self.dialogs;
         self.adding = Some(Box::new(adding));
     }
 
@@ -1131,7 +1158,7 @@ impl Front {
     /// Closes the dialog, ends what runs in it and forgets its secrets.
     pub fn cancel_adding(&mut self) {
         if let Some(mut adding) = self.adding.take() {
-            adding.end();
+            adding.end(self);
         }
     }
 

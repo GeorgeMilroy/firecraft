@@ -907,7 +907,7 @@ async fn run_sign_in(context: &Context, plan: Plan) -> Result<SignInOutput, Erro
         until: clock.monotonic().saturating_add(DECISION_LIFETIME),
     };
     let decision = decision_view(&pending);
-    net.google.hold(pending);
+    net.hold_google(pending);
     Ok(SignInOutput::DecisionNeeded {
         decision,
         unexpected_requests,

@@ -129,7 +129,7 @@ pub(crate) async fn run_test(
         }
     }
     let joined = Joined {
-        driver: net.driver.clone(),
+        driver: (*net.driver).clone(),
         http: network.http,
         connection: record.id.clone(),
         access: access(record),

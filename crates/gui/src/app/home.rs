@@ -191,50 +191,46 @@ impl AppView {
     /// How what the user asked for last ended.
     pub(super) fn outcomes(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut said = Vec::new();
-        for (id, outcome) in [
-            ("home-outcome", &self.front.home.outcome),
-            ("editing-outcome", &self.front.editing.outcome),
-        ] {
-            match outcome {
-                Some(front::home::Outcome::Done(text)) => {
-                    said.push(
-                        banner(id, Status::Success, text, Vec::new(), theme).into_any_element(),
-                    );
+        let ended = (self.front.home.outcome.iter()).chain(&self.front.editing.outcomes);
+        for (at, outcome) in ended.enumerate() {
+            let id = ("outcome", at);
+            said.push(match outcome {
+                front::home::Outcome::Done(text) => {
+                    banner(id, Status::Success, text, Vec::new(), theme).into_any_element()
                 }
-                Some(front::home::Outcome::Failed(report)) => {
-                    said.push(failure(id, report, Vec::new(), theme).into_any_element());
+                front::home::Outcome::Failed(report) => {
+                    failure(id, report, Vec::new(), theme).into_any_element()
                 }
-                None => {}
-            }
+            });
         }
-        match &self.front.accounts.outcome {
-            Some(front::accounts::Outcome::Said(status, text)) => {
-                said.push(
-                    banner("account-outcome", *status, text, Vec::new(), theme).into_any_element(),
-                );
-            }
-            Some(front::accounts::Outcome::Failed(report)) => {
-                said.push(failure("account-outcome", report, Vec::new(), theme).into_any_element());
-            }
-            Some(front::accounts::Outcome::Unconfirmed { address, page }) => {
-                let text = tr!(
-                    "{address} is signed out of FireCraft, but Google did not confirm that its \
-                     access ended. Remove FireCraft's access by hand on this page of your Google \
-                     Account:",
-                    address = address.as_str()
-                );
-                said.push(
-                    banner(
-                        "account-outcome",
-                        Status::Warning,
-                        &text,
-                        vec![self.page(page, theme, cx)],
-                        theme,
-                    )
-                    .into_any_element(),
-                );
-            }
-            None => {}
+        for (at, outcome) in self.front.accounts.outcomes.iter().enumerate() {
+            let id = ("account-outcome", at);
+            said.push(match outcome {
+                front::accounts::Outcome::Said(status, text) => {
+                    banner(id, *status, text, Vec::new(), theme).into_any_element()
+                }
+                front::accounts::Outcome::Failed(report) => {
+                    failure(id, report, Vec::new(), theme).into_any_element()
+                }
+                front::accounts::Outcome::Unconfirmed { address, page } => {
+                    let text = tr!(
+                        "{address} is signed out of FireCraft, but Google did not confirm that its \
+                         access ended. Remove FireCraft's access by hand on this page of your \
+                         Google Account:",
+                        address = address.as_str()
+                    );
+                    let page = vec![self.page(page, theme, cx)];
+                    banner(id, Status::Warning, &text, page, theme).into_any_element()
+                }
+                front::accounts::Outcome::Declined { page } => {
+                    let text = tr!(
+                        "The sign-in was closed without an answer, so nothing was kept. The access \
+                         you granted stays listed in your Google Account until you remove it there:"
+                    );
+                    let page = vec![self.page(page, theme, cx)];
+                    banner(id, Status::Info, &text, page, theme).into_any_element()
+                }
+            });
         }
         said
     }

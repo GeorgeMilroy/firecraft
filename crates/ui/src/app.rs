@@ -32,6 +32,7 @@ pub mod action;
 pub(crate) mod add;
 pub mod capability;
 pub(crate) mod clipboard;
+pub(crate) mod confirming;
 pub(crate) mod connections;
 pub(crate) mod data;
 pub mod diagnostics;
@@ -259,6 +260,7 @@ impl App {
                 about_opened: false,
                 workspace: workspace::Tabs::default(),
                 resetting: settings::Resetting::default(),
+                changing: crate::components::overlay::Overlay::default(),
                 diagnostics: diagnostics::Diagnostics::default(),
                 renderer: None,
                 origin: None,

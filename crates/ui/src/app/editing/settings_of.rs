@@ -4,28 +4,33 @@
 //! The project and the hosts are shown and cannot be changed (SEC-054). Only what the user
 //! changed is sent. A value the interface can judge is judged on Save, next to its field; a value
 //! the engine refuses is said with the field it belongs to, which the engine names (the fact
-//! `setting`), and that field takes the focus (CON-112). The engine asks no confirmation of a
-//! change of tag or of read-only, so none is asked here; the dialog says in words what such a
-//! change does before it is saved (SEC-050, SEC-051).
+//! `setting`), and that field takes the focus (CON-112).
+//!
+//! The dialog says in words what a change of tag or of read-only does before it is saved
+//! (SEC-050, SEC-051). Save sends the changes without a confirmation; when the engine wants one
+//! (SEC-131), the Confirmation component names each change it is about with its old and new
+//! value, in the form's place. Confirming sends the same changes with the text the engine asked
+//! for; Cancel sends nothing and goes back to the form as it was.
 
 use egui::accesskit::Role;
 use egui::{Id, Response, RichText, Ui, UiBuilder, WidgetInfo};
-use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Update, UpdateOutput, UpdateParams};
 use firecraft_engine::connections::view::{
-    ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Tag,
+    ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Shown, Tag,
     WRONG_KIND,
 };
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
+use super::super::confirming::{Confirming, Statement};
 use super::super::kept::ended;
 use super::super::screens::Screens;
 use super::super::view;
 use super::{Outcome, colour, credential};
 use crate::components::chip::{Environment, Status, environment_tag};
 use crate::components::choice::{checkbox, radio_group};
-use crate::components::overlay::{self, Overlay};
+use crate::components::overlay::{self, Answer, Confirmation, Overlay};
 use crate::components::{Button, TextArea, TextField, feedback};
 use crate::fonts::Type;
 use crate::icons::Icon;
@@ -298,6 +303,16 @@ impl Refusal {
         } else {
             None
         };
+        if code == CONFIRMATION_REQUIRED {
+            return Self {
+                field: None,
+                error: None,
+                sentence: tr!(
+                    "One of the changes must be confirmed first, so nothing was saved. Save \
+                     again to confirm it."
+                ),
+            };
+        }
         match field {
             Some(Field::Quota) => Self::at(
                 Field::Quota,
@@ -342,6 +357,16 @@ impl Refusal {
     }
 }
 
+/// The changes that Save sends.
+#[derive(Clone, Debug)]
+struct Request {
+    /// The connection as it was when they were made.
+    view: ConnectionView,
+    params: UpdateParams,
+    /// The fields they are.
+    fields: Vec<Field>,
+}
+
 /// The settings dialog, while it is open, and the save on its way.
 #[derive(Default)]
 pub(crate) struct Flow {
@@ -349,7 +374,13 @@ pub(crate) struct Flow {
     /// The connection, as it was when the dialog opened.
     target: Option<ConnectionView>,
     form: Option<Form>,
-    saving: Option<(String, Vec<Field>, Invocation<UpdateOutput>)>,
+    /// Where the save stands: sent, or waiting for the user to confirm it (SEC-131).
+    save: Confirming<Request>,
+    saving: Option<Invocation<UpdateOutput>>,
+    /// The confirmation, while it is asked for.
+    confirmation: Overlay,
+    /// The Save button, which gets the focus back from the confirmation.
+    save_button: Option<Id>,
     refusal: Option<Refusal>,
     /// The field the engine refused, which takes the focus at the next frame (CON-112).
     focus: Option<Field>,
@@ -366,18 +397,46 @@ impl Flow {
         self.overlay.open_for(opener);
     }
 
-    /// Takes in a save that ended: closes the dialog once saved, or says the refusal.
-    pub(crate) fn follow(&mut self, ctx: &egui::Context) -> Option<Outcome> {
-        let (name, fields, saving) = self.saving.as_mut()?;
-        let result = ended(saving)?;
-        let name = name.clone();
-        let fields = fields.clone();
+    /// Closes the dialog and forgets what its fields hold.
+    fn close(&mut self, ctx: &egui::Context) {
+        self.overlay.close(ctx);
+        self.target = None;
+        self.form = None;
+        self.refusal = None;
+    }
+
+    /// Takes in a save that ended: closes the dialog once saved, asks for the confirmation the
+    /// engine wants, or says the refusal. `listed` are the connections as Home lists them, whose
+    /// values are the ones a change starts from.
+    pub(crate) fn follow(
+        &mut self,
+        ctx: &egui::Context,
+        listed: &[ConnectionView],
+    ) -> Option<Outcome> {
+        let result = ended(self.saving.as_mut()?)?;
         self.saving = None;
+        let Request {
+            view,
+            params,
+            fields,
+        } = self.save.sent()?.clone();
+        let asks = result.as_ref().err().and_then(|error| {
+            let now = listed.iter().find(|one| one.id == view.id);
+            Statement::of_refused_connection(error, now.unwrap_or(&view), &params)
+        });
+        // With the dialog closed there is no form to go back to: nothing is asked, and the
+        // refusal is said.
+        let asks = asks.filter(|_| self.overlay.is_open());
+        let asking = asks.is_some();
+        self.save.answered(asks);
+        if asking {
+            self.confirmation.open_for(self.save_button);
+            ctx.request_repaint();
+            return None;
+        }
         match result {
             Ok(output) => {
-                self.overlay.close(ctx);
-                self.target = None;
-                self.form = None;
+                self.close(ctx);
                 Some(Outcome::Done(tr!(
                     "The settings of {name} were saved.",
                     name = output.connection.name.as_str()
@@ -394,7 +453,7 @@ impl Flow {
                         &error,
                         tr!(
                             "The settings of {name} were not saved. {reason}",
-                            name = name,
+                            name = view.name.as_str(),
                             reason = refusal.sentence
                         ),
                     )))
@@ -711,8 +770,74 @@ fn body(
         .clicked()
 }
 
+/// What the confirmation of `request` says: each change of `statement` with its values, what is
+/// saved with them, and that they can be changed back (SEC-131, UX-162).
+fn confirmation(request: &Request, statement: &Statement) -> Confirmation {
+    let name = Shown::of(&request.view.name).shown;
+    let others: Vec<String> = request
+        .fields
+        .iter()
+        .filter(|field| !matches!(field, Field::Environment | Field::ReadOnly))
+        .map(|field| field.label())
+        .collect();
+    let back = tr!("You can change this back in the connection's settings.");
+    Confirmation {
+        title: tr!("Change how {name} is protected?", name = name.as_str()),
+        message: tr!(
+            "Saving changes what warns you of this project, or what refuses changes to it:"
+        ),
+        changes: statement.lines(),
+        note: Some(if others.is_empty() {
+            back
+        } else {
+            tr!(
+                "{back} Saved with it: {settings}.",
+                back = back,
+                settings = others.join(", ")
+            )
+        }),
+        target: Some(name),
+        environment: Some(super::environment_of(request.view.environment)),
+        confirm: tr!("Save settings"),
+        icon: None,
+    }
+}
+
+/// The confirmation, while the engine wants one. Returns whether it is still asked: the form is
+/// not drawn then.
+fn confirm(ctx: &egui::Context, screens: &mut Screens) -> bool {
+    let flow = &mut screens.editing.settings;
+    let Some((request, statement)) = flow.save.asked() else {
+        return false;
+    };
+    let answer = overlay::confirmation(
+        ctx,
+        Id::unique(ident!("connection-settings-confirmation")),
+        &confirmation(request, statement),
+        &mut flow.confirmation,
+    );
+    match answer {
+        Answer::Waiting => return true,
+        Answer::Cancelled => flow.save.cancel(),
+        Answer::Confirmed => {
+            if let Some((request, texts)) = flow.save.confirm() {
+                flow.saving = Some(
+                    screens
+                        .engine
+                        .call_confirming::<Update>(request.params, texts),
+                );
+            }
+        }
+    }
+    ctx.request_repaint();
+    false
+}
+
 /// The settings dialog, drawn every frame while it is open.
 pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
+    if confirm(ctx, screens) {
+        return;
+    }
     let flow = &mut screens.editing.settings;
     let (Some(target), Some(mut form)) = (flow.target.clone(), flow.form.clone()) else {
         return;
@@ -721,6 +846,7 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
     let refusal = flow.refusal.clone();
     let mut focus = flow.focus;
     let mut remove = false;
+    let mut save_button = None;
     let answer = overlay::dialog(
         ctx,
         Id::unique(ident!("connection-settings")),
@@ -730,17 +856,19 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
         |ui| {
             let cancel = Button::new(tr!("Cancel")).show(ui);
             let save = Button::primary(tr!("Save")).busy(busy).show(ui);
+            save_button = Some(save.id);
             (save.clicked() && !busy, cancel.clicked())
         },
     );
     flow.form = Some(form.clone());
     flow.focus = focus;
+    if !busy {
+        // While it is busy it is drawn as another control.
+        flow.save_button = save_button;
+    }
     if remove {
         // The settings close; the confirmation of the removal takes their place.
-        flow.overlay.close(ctx);
-        flow.target = None;
-        flow.form = None;
-        flow.refusal = None;
+        flow.close(ctx);
         credential::start(ctx, screens, &target, None);
         return;
     }
@@ -754,10 +882,7 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
         return;
     };
     if cancelled {
-        flow.overlay.close(ctx);
-        flow.target = None;
-        flow.form = None;
-        flow.refusal = None;
+        flow.close(ctx);
         return;
     }
     if saved {
@@ -765,15 +890,16 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
             Err(refusal) => flow.refusal = Some(refusal),
             Ok((_, fields)) if fields.is_empty() => {
                 // Nothing changed: there is nothing to send.
-                flow.overlay.close(ctx);
-                flow.target = None;
-                flow.form = None;
-                flow.refusal = None;
+                flow.close(ctx);
             }
             Ok((params, fields)) => {
                 flow.refusal = None;
-                let running = screens.engine.call::<Update>(params);
-                screens.editing.settings.saving = Some((target.name.clone(), fields, running));
+                flow.save.send(Request {
+                    view: target.clone(),
+                    params: params.clone(),
+                    fields,
+                });
+                flow.saving = Some(screens.engine.call::<Update>(params));
             }
         }
         ctx.request_repaint();

@@ -26,7 +26,7 @@ use egui::{
 use crate::appearance::Look;
 use crate::components::chip::{Environment, environment_tag};
 use crate::components::{Button, IconButton};
-use crate::fonts::Type;
+use crate::fonts::{self, Type};
 use crate::icons::Icon;
 use crate::ident;
 use crate::tokens::color::{Palette, Token};
@@ -216,11 +216,18 @@ pub struct Confirmation {
     pub title: String,
     /// What will happen, and that it cannot be undone if so.
     pub message: String,
-    /// The connection the action affects.
-    pub target: String,
+    /// Each change the action makes, one line each, for an action that is asked about because
+    /// of them (SEC-131).
+    pub changes: Vec<String>,
+    /// What else there is to know about those changes, under them.
+    pub note: Option<String>,
+    /// The connection the action affects, when there is one.
+    pub target: Option<String>,
     pub environment: Option<Environment>,
     /// The confirm button's text, which names the action ("Delete 12 documents"), never "OK".
     pub confirm: String,
+    /// The confirm button's icon.
+    pub icon: Option<Icon>,
 }
 
 /// The user's answer to a confirmation.
@@ -244,16 +251,20 @@ pub fn confirmation_frame(ui: &mut Ui, confirmation: &Confirmation, focus_safe: 
 }
 
 fn confirmation_body(ui: &mut Ui, confirmation: &Confirmation, palette: &Palette) {
-    ui.label(
-        Type::Body
-            .wrapped(confirmation.message.as_str())
-            .color(BODY.color(palette)),
+    changes(
+        ui,
+        &confirmation.message,
+        &confirmation.changes,
+        confirmation.note.as_deref(),
     );
+    let Some(target) = &confirmation.target else {
+        return;
+    };
     ui.add_space(space::S);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(tr!("Connection")).color(SECONDARY.color(palette)));
         ui.label(
-            RichText::new(confirmation.target.as_str())
+            RichText::new(target.as_str())
                 .text_style(Type::Mono.style())
                 .color(BODY.color(palette)),
         );
@@ -263,14 +274,38 @@ fn confirmation_body(ui: &mut Ui, confirmation: &Confirmation, palette: &Palette
     });
 }
 
+/// What an action does in a confirmation: a `message`, the `changes` it makes, one line each,
+/// and a `note` under them.
+pub fn changes(ui: &mut Ui, message: &str, changes: &[String], note: Option<&str>) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    ui.label(Type::Body.wrapped(message).color(BODY.color(&palette)));
+    if !changes.is_empty() {
+        ui.add_space(space::S);
+    }
+    for change in changes {
+        ui.label(
+            Type::Body
+                .wrapped(change.as_str())
+                .family(fonts::bold())
+                .color(BODY.color(&palette)),
+        );
+    }
+    if let Some(note) = note {
+        ui.add_space(space::S);
+        ui.label(Type::Body.wrapped(note).color(BODY.color(&palette)));
+    }
+}
+
 fn confirmation_actions(ui: &mut Ui, confirmation: &Confirmation, focus_safe: bool) -> Answer {
     let cancel = Button::new(tr!("Cancel")).show(ui);
     if focus_safe {
         cancel.request_focus();
     }
-    let confirm = Button::danger(confirmation.confirm.as_str())
-        .icon(Icon::Trash)
-        .show(ui);
+    let mut confirm = Button::danger(confirmation.confirm.as_str());
+    if let Some(icon) = confirmation.icon {
+        confirm = confirm.icon(icon);
+    }
+    let confirm = confirm.show(ui);
     if confirm.clicked() {
         Answer::Confirmed
     } else if cancel.clicked() {
@@ -288,44 +323,27 @@ pub fn confirmation(
     confirmation: &Confirmation,
     overlay: &mut Overlay,
 ) -> Answer {
-    let shown = appearance(ctx, id, overlay.is_open());
-    if !overlay.is_open() {
-        return Answer::Waiting;
-    }
-    let first = overlay.take_initial_focus();
-    let palette = *Palette::of(ctx.global_style().visuals.dark_mode);
-    let viewport = ctx.content_rect();
-    let sheet = viewport.width() < breakpoint::MEDIUM;
-    let width = if sheet {
-        viewport.width() * shape::SHEET_WIDTH
-    } else {
-        shape::DIALOG_MAX_WIDTH.min(viewport.width() - space::XXL)
-    }
-    .max(0.0);
-    let area = Modal::default_area(id)
-        .role(Role::Dialog)
-        .accessible_name(confirmation.title.as_str())
-        .fade_in(false);
-    let response = Modal::new(id)
-        .area(area)
-        .backdrop_color(palette.backdrop.gamma_multiply(shown))
-        .frame(Frame::new())
-        .show(ctx, |ui| {
-            ui.multiply_opacity(shown);
-            ui.set_width(width);
-            ui.set_max_height((viewport.height() - space::XXL).max(0.0));
-            confirmation_frame(ui, confirmation, first)
-        });
-    let answer = if response.should_close() && response.inner == Answer::Waiting {
+    let answer = decision(
+        ctx,
+        id,
+        &confirmation.title,
+        overlay,
+        |ui| {
+            let palette = *Palette::of(ui.visuals().dark_mode);
+            confirmation_body(ui, confirmation, &palette);
+        },
+        |ui, first| confirmation_actions(ui, confirmation, first),
+    );
+    match answer {
+        None => Answer::Waiting,
         // Closed by Escape or the backdrop.
-        Answer::Cancelled
-    } else {
-        response.inner
-    };
-    if answer != Answer::Waiting {
-        overlay.close(ctx);
+        Some(Answer::Waiting) if !overlay.is_open() => Answer::Cancelled,
+        Some(Answer::Waiting) => Answer::Waiting,
+        Some(answer) => {
+            overlay.close(ctx);
+            answer
+        }
     }
-    answer
 }
 
 /// What the user did with a peek overlay this frame.

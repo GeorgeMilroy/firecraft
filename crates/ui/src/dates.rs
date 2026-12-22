@@ -50,6 +50,12 @@ impl SystemTime {
         }
     }
 
+    /// The host's port, which reads the system each time it is asked.
+    #[must_use]
+    pub(crate) fn port(&self) -> Arc<dyn LocalTimeFormat> {
+        Arc::clone(&self.port)
+    }
+
     /// Forgets the readings once they are a minute old at `now`, or `now` is before they were
     /// made (a clock set back): the next question reads the system again.
     pub fn follow(&self, now: UtcTime) {

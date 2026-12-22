@@ -17,6 +17,7 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::CredentialHome;
 use firecraft_engine::commands::connections::{AddProject, AddProjectParams, Update, UpdateParams};
+use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_ports::Table;
 use firecraft_testkit::covers;
@@ -33,6 +34,9 @@ const HIGH: f32 = 900.0;
 const WIDTHS: [f32; 4] = [360.0, 800.0, 1280.0, 1920.0];
 
 const RECORDS: Table = Table::new("records");
+
+/// The box of the read-only setting.
+const READ_ONLY: &str = "Read-only: refuse every change to this project's data";
 
 fn run(home: &HomeRig, harness: &mut Shell) {
     settle(&home.rig, harness);
@@ -151,7 +155,7 @@ fn three(home: &HomeRig) -> (String, String, String) {
 
 #[test]
 fn every_setting_is_edited_saved_and_shown_again() {
-    covers!(UI: "CON-060", "CON-112");
+    covers!(UI: "CON-060", "CON-112", "SEC-131");
     let home = HomeRig::new();
     let gamma = home.add_token("Gamma", false);
     let mut harness = home.mount(WIDE, HIGH);
@@ -171,6 +175,15 @@ fn every_setting_is_edited_saved_and_shown_again() {
     set_field(&mut harness, "Request concurrency", "4");
     set_field(&mut harness, "Notes", "Nightly exports");
     click(&mut harness, "Save");
+    run(&home, &mut harness);
+    // The tag and the read-only mark are confirmed first, and the other settings named.
+    assert!(shows(&harness, "Environment: Staging to Development"));
+    assert!(shows(&harness, "Read-only: Off to On"));
+    assert!(says(
+        &harness,
+        "Saved with it: Name, Colour, Default database, Quota project, Request concurrency, Notes."
+    ));
+    click(&mut harness, "Save settings");
     run(&home, &mut harness);
     assert!(!has(&harness, Role::Dialog, "Settings of Gamma"));
     assert!(shows(&harness, "The settings of Orders were saved."));
@@ -268,30 +281,186 @@ fn the_project_and_the_hosts_are_shown_and_cannot_be_changed() {
     );
 }
 
+/// Opens the settings of `name`, turns read-only off, chooses Staging and presses Save.
+fn save_weaker(home: &HomeRig, harness: &mut Shell, name: &str) {
+    open_settings(home, harness, name);
+    activate(home, harness, Role::CheckBox, READ_ONLY);
+    assert!(says(harness, "Saving turns read-only off"));
+    activate(home, harness, Role::RadioButton, "Staging");
+    assert!(says(harness, "Saving takes away the Production tag"));
+    click(harness, "Save");
+    run(home, harness);
+}
+
 #[test]
-fn turning_read_only_off_and_leaving_production_ask_no_confirmation_the_engine_does_not() {
-    covers!(UI: "CON-060", "SEC-050", "SEC-051");
+fn turning_read_only_off_and_leaving_production_are_confirmed_before_they_are_saved() {
+    covers!(UI: "SEC-131", "UX-162", "CON-060", "SEC-050", "SEC-051");
     let home = HomeRig::new();
     let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
     let twin = home.duplicate(&alpha, "Alpha twin", true);
     let mut harness = home.mount(WIDE, HIGH);
-    open_settings(&home, &mut harness, "Alpha twin");
-    activate(
-        &home,
-        &mut harness,
-        Role::CheckBox,
-        "Read-only: refuse every change to this project's data",
+    save_weaker(&home, &mut harness, "Alpha twin");
+    assert!(
+        has(
+            &harness,
+            Role::Dialog,
+            "Change how Alpha twin is protected?"
+        ),
+        "{:#?}",
+        labels(&harness)
     );
-    assert!(says(&harness, "Saving turns read-only off"));
-    activate(&home, &mut harness, Role::RadioButton, "Staging");
-    assert!(says(&harness, "Saving takes away the Production tag"));
-    click(&mut harness, "Save");
+    assert!(shows(&harness, "Environment: Production to Staging"));
+    assert!(shows(&harness, "Read-only: On to Off"));
+    assert!(shows(
+        &harness,
+        "You can change this back in the connection's settings."
+    ));
+    // Nothing is saved while it is asked, and the safe choice has the focus.
+    let unsaved = home.view(&twin);
+    assert!(unsaved.read_only);
+    assert_eq!(unsaved.environment, Tag::Production);
+    assert_eq!(focused_label(&harness).as_deref(), Some("Cancel"));
+    // By the keyboard: the next control confirms.
+    press(&mut harness, Key::Tab);
+    assert_eq!(focused_label(&harness).as_deref(), Some("Save settings"));
+    press(&mut harness, Key::Enter);
     run(&home, &mut harness);
-    // The engine asks nothing, so nothing is asked: the change is saved at once.
     assert_eq!(harness.query_all_by_role(Role::Dialog).count(), 0);
+    assert!(shows(&harness, "The settings of Alpha twin were saved."));
     let saved = home.view(&twin);
     assert!(!saved.read_only);
     assert_eq!(saved.environment, Tag::Staging);
+}
+
+#[test]
+fn declining_the_confirmation_saves_nothing_and_keeps_what_was_edited() {
+    covers!(UI: "SEC-131", "UX-162", "UX-121");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let twin = home.duplicate(&alpha, "Alpha twin", true);
+    let mut harness = home.mount(WIDE, HIGH);
+    save_weaker(&home, &mut harness, "Alpha twin");
+    // Enter on Cancel, then Escape: each goes back to the form.
+    for key in [Key::Enter, Key::Escape] {
+        assert!(has(
+            &harness,
+            Role::Dialog,
+            "Change how Alpha twin is protected?"
+        ));
+        press(&mut harness, key);
+        run(&home, &mut harness);
+        assert!(!has(
+            &harness,
+            Role::Dialog,
+            "Change how Alpha twin is protected?"
+        ));
+        assert!(has(&harness, Role::Dialog, "Settings of Alpha twin"));
+        assert!(!is_on(&harness, Role::CheckBox, READ_ONLY), "{key:?}");
+        assert!(is_on(&harness, Role::RadioButton, "Staging"), "{key:?}");
+        assert_eq!(
+            focused_label(&harness).as_deref(),
+            Some("Save"),
+            "{key:?}: the focus did not go back to what asked"
+        );
+        let unsaved = home.view(&twin);
+        assert!(unsaved.read_only, "{key:?}");
+        assert_eq!(unsaved.environment, Tag::Production, "{key:?}");
+        // Saving again asks again.
+        press(&mut harness, Key::Enter);
+        run(&home, &mut harness);
+    }
+}
+
+#[test]
+fn turning_read_only_on_is_confirmed_too_and_a_change_of_the_name_alone_is_not() {
+    covers!(UI: "SEC-131");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    open_settings(&home, &mut harness, "Alpha");
+    set_field(&mut harness, "Name", "Beta");
+    click(&mut harness, "Save");
+    run(&home, &mut harness);
+    assert_eq!(harness.query_all_by_role(Role::Dialog).count(), 0);
+    assert_eq!(home.view(&alpha).name, "Beta");
+    open_settings(&home, &mut harness, "Beta");
+    activate(&home, &mut harness, Role::CheckBox, READ_ONLY);
+    click(&mut harness, "Save");
+    run(&home, &mut harness);
+    assert!(shows(&harness, "Read-only: Off to On"));
+    assert!(!home.view(&alpha).read_only);
+    click(&mut harness, "Save settings");
+    run(&home, &mut harness);
+    assert!(home.view(&alpha).read_only);
+}
+
+#[test]
+fn a_hostile_name_is_shown_inert_in_the_confirmation_and_confirmed_as_it_is() {
+    covers!(UI: "SEC-131", "SEC-128");
+    // It turns the direction of what follows it, and breaks the line.
+    const NAME: &str = "Shop \u{202e}dorp\nRead-only: Off to On";
+    let home = HomeRig::new();
+    let id = home.add_key(NAME, ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    harness
+        .query_all_by_role(Role::Button)
+        .find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|label| label.starts_with("Actions for Shop"))
+        })
+        .unwrap()
+        .click();
+    harness.run_ok();
+    activate(&home, &mut harness, Role::MenuItem, "Settings");
+    activate(&home, &mut harness, Role::RadioButton, "Development");
+    click(&mut harness, "Save");
+    run(&home, &mut harness);
+    let dialog = harness.get_by_role(Role::Dialog);
+    let mut said: Vec<String> = dialog
+        .children_recursive()
+        .flat_map(|node| {
+            let node = node.accesskit_node();
+            [node.label(), node.value()]
+        })
+        .flatten()
+        .collect();
+    said.extend(dialog.accesskit_node().label());
+    assert!(
+        said.iter()
+            .any(|text| text == "Environment: Production to Development"),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter().all(|text| !text.contains(['\u{202e}', '\n'])),
+        "{said:#?}"
+    );
+    click(&mut harness, "Save settings");
+    run(&home, &mut harness);
+    let saved = home.view(&id);
+    assert_eq!(saved.environment, Tag::Development);
+    assert_eq!(saved.name, NAME);
+}
+
+#[test]
+fn settings_closed_while_they_are_sent_are_not_confirmed_and_say_they_were_not_saved() {
+    covers!(UI: "SEC-131", "UX-160");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    open_settings(&home, &mut harness, "Alpha");
+    activate(&home, &mut harness, Role::RadioButton, "Staging");
+    click(&mut harness, "Save");
+    // The engine has not answered yet.
+    press(&mut harness, Key::Escape);
+    run(&home, &mut harness);
+    assert_eq!(harness.query_all_by_role(Role::Dialog).count(), 0);
+    assert_eq!(home.view(&alpha).environment, Tag::Production);
+    assert!(
+        says(&harness, "The settings of Alpha were not saved."),
+        "{:#?}",
+        labels(&harness)
+    );
 }
 
 #[test]
@@ -1003,6 +1172,28 @@ fn views() -> Vec<View> {
                 .get_by_role_and_label(Role::RadioButton, "Teal")
                 .scroll_to_me();
             harness.run_ok();
+        }),
+        ("settings-confirmation", |home, harness| {
+            open_settings(home, harness, "Alpha");
+            activate(home, harness, Role::RadioButton, "Staging");
+            activate(home, harness, Role::CheckBox, READ_ONLY);
+            click(harness, "Save");
+            run(home, harness);
+        }),
+        ("settings-reset-weakening", |home, harness| {
+            let key = "retention.activity_days";
+            home.call::<Set>(
+                SetParams {
+                    key: key.to_owned(),
+                    value: 60_u32.into(),
+                },
+                Some(key),
+            )
+            .unwrap();
+            run(home, harness);
+            click(harness, "Settings");
+            click(harness, "Reset all settings");
+            run(home, harness);
         }),
         ("home-groups", |_, _| {}),
         ("switcher-by-credential", |home, harness| {

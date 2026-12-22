@@ -783,3 +783,8 @@ All notable changes to FireCraft are recorded here. The format follows
   (`deleteActivity`). The confirmation says how many changes can then no longer be undone.
 - Deleting saved data that cannot be read, or an OAuth client, also deletes the copy kept while
   saved data is updated.
+- The interface asks before a change that weakens a protection: saving another environment tag or
+  read-only state of a connection, and resetting settings, name each such change with its old and
+  new value first. Cancel keeps what was edited and saves nothing.
+- The desktop app saves the names and usage counts still waiting when its window closes, and the
+  usage history of the desktop and web apps counts its days in the system's time zone.

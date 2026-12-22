@@ -10,9 +10,9 @@
 //! change the engine refused goes back to what is saved, and its row says why.
 
 use egui::{Align, Context, Id, Ui};
-use firecraft_engine::Invocation;
 use firecraft_engine::commands::settings::{Reset, ResetParams, SettingsOutput};
 use firecraft_engine::settings::{ClockFormat, TimeZone};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
@@ -26,7 +26,7 @@ use crate::components::chip::Status;
 use crate::components::choice::{segmented, switch};
 use crate::components::feedback;
 use crate::components::layout::card;
-use crate::components::overlay::{self, Overlay};
+use crate::components::overlay::{self, Answer, Confirmation, Overlay};
 use crate::components::{Button, IconButton, TextField};
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
@@ -146,6 +146,16 @@ impl Resetting {
                     Status::Success,
                     tr!("The settings are back to their defaults."),
                 ),
+                // The settings changed between the question and the answer, so that the engine
+                // wants something confirmed that the user was not asked: nothing is confirmed
+                // for them.
+                Err(error) if error.code() == CONFIRMATION_REQUIRED => (
+                    Status::Warning,
+                    tr!(
+                        "The settings changed while you were asked, so they were not reset. \
+                         Reset them again to see what it changes now."
+                    ),
+                ),
                 Err(error) => {
                     let report = view::report(&error, &tr!("The settings were not reset."));
                     (
@@ -171,13 +181,70 @@ fn reset_scope(section: Option<Section>) -> Vec<Setting> {
     }
 }
 
-/// The confirmation of a reset (LOC-051), while it is asked for.
+/// The confirmation of a change of a setting that weakens a protection (SEC-131), while the
+/// engine waits for one: Cancel keeps the saved value.
+fn change_dialog(ctx: &Context, screens: &mut Screens) {
+    let Some(statement) = screens.store.asked() else {
+        return;
+    };
+    if !screens.changing.is_open() {
+        screens.changing.open_for(ctx.memory(egui::Memory::focused));
+    }
+    let count = statement.changes.len();
+    let confirmation = Confirmation {
+        title: tr!(
+            one: "Change this setting?",
+            other: "Change these {count} settings?",
+            count = count,
+        ),
+        message: tr!("This makes FireCraft less safe, or changes what it keeps on this device:"),
+        changes: statement.lines(),
+        note: statement.may_delete().then(deletes_at_once),
+        target: None,
+        environment: None,
+        confirm: tr!(
+            one: "Change setting",
+            other: "Change {count} settings",
+            count = count,
+        ),
+        icon: None,
+    };
+    let id = Id::unique(crate::ident!("settings-change-dialog"));
+    match overlay::confirmation(ctx, id, &confirmation, &mut screens.changing) {
+        Answer::Waiting => {}
+        Answer::Confirmed => screens.store.confirm_asked(),
+        Answer::Cancelled => screens.store.cancel_asked(),
+    }
+}
+
+/// What lowering a limit on saved data does (LOC-044).
+fn deletes_at_once() -> String {
+    tr!(
+        "Saved data that goes beyond a shorter period or a lower limit is deleted at once. That \
+         cannot be undone."
+    )
+}
+
+/// The confirmation of a reset (LOC-051), while it is asked for. It names each change that
+/// weakens a protection, as the engine judges them, with its old and new value (SEC-131).
 pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
+    change_dialog(ctx, screens);
     screens.resetting.follow();
     let Some(section) = screens.resetting.asked else {
         return;
     };
+    let statement = screens
+        .store
+        .reset_statement(section.and_then(Section::kept_as));
     let (title, body) = match section {
+        // Lowering a limit deletes saved data, so the sentence does not say that all of it stays.
+        None if statement.may_delete() => (
+            tr!("Reset all settings?"),
+            tr!(
+                "Every setting goes back to its default. Your connections and credentials stay as \
+                 they are."
+            ),
+        ),
         None => (
             tr!("Reset all settings?"),
             tr!(
@@ -206,6 +273,16 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
                     .wrapped(body.as_str())
                     .color(LABEL.color(&palette)),
             );
+            if statement.is_empty() {
+                return;
+            }
+            ui.add_space(space::S);
+            overlay::changes(
+                ui,
+                &tr!("This makes FireCraft less safe, or changes what it keeps on this device:"),
+                &statement.lines(),
+                statement.may_delete().then(deletes_at_once).as_deref(),
+            );
         },
         |ui, first| {
             let cancel = Button::new(tr!("Cancel")).show(ui);
@@ -229,9 +306,13 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
         screens.drafts.retain(|(draft, _)| !scope.contains(draft));
         screens.resetting.outcome = None;
         if screens.store.keeps() {
-            screens.resetting.running = Some(screens.engine.call::<Reset>(ResetParams {
-                section: section.and_then(Section::kept_as),
-            }));
+            screens.resetting.running = Some(screens.engine.call_confirming::<Reset>(
+                ResetParams {
+                    section: section.and_then(Section::kept_as),
+                },
+                // What the dialog just named, and nothing else.
+                statement.into_texts(),
+            ));
         } else {
             // The settings last for this session: reset them here, as the engine would.
             let mut preferences = screens.preferences;
@@ -530,7 +611,7 @@ fn clock_name(clock: ClockFormat) -> String {
     }
 }
 
-fn on_off(on: bool) -> String {
+pub(crate) fn on_off(on: bool) -> String {
     if on { tr!("On") } else { tr!("Off") }
 }
 

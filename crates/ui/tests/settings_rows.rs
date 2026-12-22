@@ -15,7 +15,12 @@ use common::home::{ACCOUNT, HomeRig};
 use common::{Rig, Saved, Shell, activate, click, copies, has, settle, shows};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams};
+use firecraft_engine::commands::usage_history::{
+    Get as HistoryGet, GetParams as HistoryGetParams, Period,
+};
 use firecraft_engine::connections::view::Tag;
+use firecraft_engine::settings::TimeZone;
 use firecraft_model::Level;
 use firecraft_ports::{PlatformKind, Table};
 use firecraft_testkit::covers;
@@ -261,6 +266,145 @@ fn reset_of_one_section_leaves_the_other_sections_settings() {
     assert_eq!(preferences.density, Density::Comfortable);
     assert_eq!(preferences.emulator_hub_port, 4410, "Behavior stays");
     assert_eq!(home.list().len(), 1);
+}
+
+/// Saves the setting `key` as another program that asks would, with its confirmation.
+fn save_setting(home: &HomeRig, key: &str, value: u32) {
+    home.call::<Set>(
+        SetParams {
+            key: key.to_owned(),
+            value: value.into(),
+        },
+        Some(key),
+    )
+    .unwrap();
+}
+
+fn saved_setting(home: &HomeRig, key: &str) -> Option<u64> {
+    home.call::<Get>(
+        GetParams {
+            key: Some(key.to_owned()),
+        },
+        None,
+    )
+    .unwrap()
+    .settings
+    .pop()
+    .and_then(|setting| setting.value.as_u64())
+}
+
+#[test]
+fn a_reset_names_each_change_that_weakens_a_protection_and_confirms_exactly_those() {
+    covers!(UI: "SEC-131", "LOC-051", "LOC-044");
+    let home = HomeRig::new();
+    save_setting(&home, "retention.activity_days", 60);
+    save_setting(&home, "undo.capture_items", 100);
+    save_setting(&home, "safety.large_read_items", 10);
+    let mut harness = home.mount(WIDE, TALL);
+    click(&mut harness, "Settings");
+    settle(&home.rig, &mut harness);
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    for line in [
+        "Days the activity log is kept: 60 to 30",
+        "Documents a read may reach before FireCraft asks: 10 to 1000",
+    ] {
+        assert!(shows(&harness, line), "{line}: {}", everything(&harness));
+    }
+    // A limit raised is not one: more is kept for Undo.
+    assert!(!everything(&harness).contains("Items one change keeps"));
+    // It says what is deleted, and does not say that all saved data stays.
+    assert!(everything(&harness).contains("is deleted at once"));
+    assert!(!everything(&harness).contains("other saved data stay"));
+    assert_eq!(focused_label(&harness).as_deref(), Some("Cancel"));
+    click(&mut harness, "Cancel");
+    settle(&home.rig, &mut harness);
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(60));
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    click_last(&mut harness, "Reset settings");
+    settle(&home.rig, &mut harness);
+    assert!(shows(&harness, "The settings are back to their defaults."));
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(30));
+    assert_eq!(saved_setting(&home, "undo.capture_items"), Some(500));
+    assert_eq!(saved_setting(&home, "safety.large_read_items"), Some(1000));
+}
+
+#[test]
+fn a_reset_of_a_section_names_only_that_sections_changes() {
+    covers!(UI: "SEC-131", "LOC-051");
+    let home = HomeRig::new();
+    save_setting(&home, "retention.activity_days", 60);
+    save_setting(&home, "safety.large_read_items", 10);
+    let mut harness = changed(&home);
+    click(&mut harness, "Reset Behavior settings");
+    settle(&home.rig, &mut harness);
+    assert!(shows(
+        &harness,
+        "Documents a read may reach before FireCraft asks: 10 to 1000"
+    ));
+    assert!(!everything(&harness).contains("activity log is kept"));
+    click_last(&mut harness, "Reset settings");
+    settle(&home.rig, &mut harness);
+    assert_eq!(saved_setting(&home, "safety.large_read_items"), Some(1000));
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(60));
+}
+
+/// A setting changed elsewhere between the question and the answer: the user was not asked about
+/// it, so nothing is confirmed for them and nothing is reset.
+#[test]
+fn a_reset_confirms_nothing_the_user_was_not_asked_about() {
+    covers!(UI: "SEC-131");
+    let home = HomeRig::new();
+    let mut harness = changed(&home);
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    assert!(!everything(&harness).contains("activity log is kept"));
+    save_setting(&home, "retention.activity_days", 60);
+    click_last(&mut harness, "Reset settings");
+    settle(&home.rig, &mut harness);
+    assert_eq!(saved_setting(&home, "retention.activity_days"), Some(60));
+    assert_eq!(harness.state().0.preferences().density, Density::Compact);
+    assert!(
+        everything(&harness).contains("so they were not reset"),
+        "{}",
+        everything(&harness)
+    );
+    // Asked again, it is named.
+    click(&mut harness, "Reset all settings");
+    settle(&home.rig, &mut harness);
+    assert!(shows(&harness, "Days the activity log is kept: 60 to 30"));
+}
+
+/// The usage history counts its days in the system's time zone: the engine is told how the
+/// system shows times when the setting changes. Five hours west of UTC, the epoch is the day
+/// before.
+#[test]
+fn a_change_of_the_time_zone_tells_the_engine_how_the_system_shows_times() {
+    covers!(UI: "ARC-072", "PRD-051");
+    let home = HomeRig::new();
+    home.rig.time_format.set(Some(-300), None);
+    let mut harness = home.mount(WIDE, TALL);
+    let today = |home: &HomeRig| {
+        let output = home
+            .call::<HistoryGet>(
+                HistoryGetParams {
+                    period: Period::Today,
+                    connection: None,
+                },
+                None,
+            )
+            .unwrap();
+        output.to
+    };
+    assert_eq!(today(&home), "1970-01-01", "nothing was told yet");
+    for time_zone in [TimeZone::Utc, TimeZone::System] {
+        let mut preferences = harness.state().0.preferences();
+        preferences.time_zone = time_zone;
+        harness.state_mut().0.set_preferences(preferences);
+        settle(&home.rig, &mut harness);
+    }
+    assert_eq!(today(&home), "1969-12-31");
 }
 
 #[test]

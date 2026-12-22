@@ -52,7 +52,7 @@ pub(crate) const fn environment_of(tag: Tag) -> Environment {
 pub(crate) fn dialogs(ctx: &egui::Context, screens: &mut Screens) {
     let editing = &mut screens.editing;
     let ended = [
-        editing.settings.follow(ctx),
+        editing.settings.follow(ctx, screens.connections.listed()),
         editing.credential.follow(screens.connections.listed()),
         editing.arrange.follow(),
     ];

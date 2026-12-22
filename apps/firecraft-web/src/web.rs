@@ -110,6 +110,9 @@ pub fn start() {
                     } else {
                         Place::BelowRoot
                     });
+                    // The days of the usage history follow the browser's time zone (ARC-072); told
+                    // before the store opens, since the history's writer starts with it.
+                    engine.set_time_format(shared(firecraft_platform_web::BrowserTimeFormat));
                     if opens_store {
                         // Opened on a task, as on desktop: the interface reads the state it ends
                         // in from the engine. The web never looks for emulators at start

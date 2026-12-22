@@ -22,7 +22,7 @@ use firecraft_engine::commands::settings::{
     Export, ExportParams, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, Import, ImportOutput,
     ImportParams, ImportSection,
 };
-use firecraft_engine::settings::{self, SettingChange, Settings};
+use firecraft_engine::settings;
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Changes, Invocation, Options, RetentionReport, StoreState,
 };
@@ -32,9 +32,9 @@ use firecraft_ports::{FileFilter, FilePicker, PlatformKind, Spawner};
 
 use super::action::Action;
 use super::add::Links;
+use super::confirming::change_words;
 use super::importing::{self, Picks};
 use super::kept::{ended, setting_of};
-use super::preferences::Preferences;
 use super::screens::Screens;
 use super::shell::Via;
 use super::stored;
@@ -1506,26 +1506,6 @@ fn erase_dialog(ctx: &Context, screens: &mut Screens) {
         erase.asking = None;
         erase.typed.clear();
     }
-}
-
-/// One change of an import, in words: the setting and its value before and after.
-fn change_words(change: &SettingChange) -> (String, String, String) {
-    let Some(setting) = setting_of(change.key) else {
-        return (
-            change.key.to_owned(),
-            change.from.to_string(),
-            change.to.to_string(),
-        );
-    };
-    let words = |value| {
-        let mut engine = Settings::default();
-        if engine.set(change.key, value).is_ok() {
-            setting.value_text(&Preferences::from_settings(&engine))
-        } else {
-            change.to.to_string()
-        }
-    };
-    (setting.label(), words(&change.from), words(&change.to))
 }
 
 fn import_dialog(ctx: &Context, screens: &mut Screens) {

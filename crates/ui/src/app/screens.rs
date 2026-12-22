@@ -99,6 +99,8 @@ pub(crate) struct Screens {
     pub workspace: super::workspace::Tabs,
     /// Resetting settings to their defaults (LOC-051).
     pub resetting: super::settings::Resetting,
+    /// The confirmation of a change of a setting that the engine wants confirmed (SEC-131).
+    pub changing: crate::components::overlay::Overlay,
     /// The diagnostics bundle of About (ARC-082).
     pub diagnostics: super::diagnostics::Diagnostics,
     /// What draws the window, as the host reports it (ARC-082).
@@ -133,16 +135,28 @@ impl Screens {
     /// Changes the settings and keeps them.
     pub fn set_preferences(&mut self, preferences: Preferences) {
         if self.preferences != preferences {
-            self.preferences = preferences;
+            self.show_preferences(preferences);
             self.store.save(&preferences);
         }
+    }
+
+    /// Takes `preferences` as the ones shown. When their time zone is another one, the engine is
+    /// told again how the system shows times, by which it counts the days of the usage history
+    /// (PRD-051, ARC-072).
+    fn show_preferences(&mut self, preferences: Preferences) {
+        if self.preferences.time_zone != preferences.time_zone {
+            self.engine
+                .engine()
+                .set_time_format(self.system_time.port());
+        }
+        self.preferences = preferences;
     }
 
     /// Takes in the store's `state` and what the engine says changed since the last frame.
     pub fn follow_store(&mut self, state: &StoreState, changes: &Changes) {
         let previous = self.store.state().clone();
         if let Some(preferences) = self.store.follow(state, changes) {
-            self.preferences = preferences;
+            self.show_preferences(preferences);
         }
         if self.data.follow(state, changes, &previous) {
             self.erased = true;

@@ -1245,9 +1245,12 @@ fn sample_confirmation() -> Confirmation {
     Confirmation {
         title: tr!("Delete this document?"),
         message: tr!("The document and its fields are deleted. This cannot be undone."),
-        target: String::from(data!("shop-prod / orders/A1b2C3")),
+        changes: Vec::new(),
+        note: None,
+        target: Some(String::from(data!("shop-prod / orders/A1b2C3"))),
         environment: Some(Environment::Production),
         confirm: tr!("Delete document"),
+        icon: Some(Icon::Trash),
     }
 }
 

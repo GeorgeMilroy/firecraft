@@ -576,6 +576,10 @@ pub fn measure_args() -> Vec<&'static str> {
     args
 }
 
+/// The counts come from the instrumented code and its own maps. Debug information adds nothing to
+/// them, and with it the build of the whole workspace fills the disk of a hosted runner.
+const NO_DEBUG_INFO: (&str, &str) = ("CARGO_PROFILE_DEV_DEBUG", "0");
+
 /// Why the command does not run where `cargo-llvm-cov` is missing.
 pub const NOT_INSTALLED: &str = "cargo-llvm-cov is not installed here, so coverage was not \
                                  measured and this row did not run; the `coverage` job of the \
@@ -595,7 +599,8 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
                     format!("cannot make the folder of the coverage report: {error}")
                 })?;
             }
-            process::cargo(&measure_args())?;
+            let (name, value) = NO_DEBUG_INFO;
+            process::cargo_with_env(&measure_args(), &[(name, value.as_ref())])?;
             report
         }
         ["--report", file] => std::path::PathBuf::from(file),

@@ -92,8 +92,10 @@ fn saved_query() -> SavedQuery {
     SavedQuery {
         id: id(2),
         name: String::from("Open orders"),
+        folder: String::from("Reports/Daily"),
         scope: QueryScope::Databases(vec![DatabaseRef {
             connection_id: id(1),
+            project_id: String::from("demo-sample"),
             database_id: String::from("(default)"),
         }]),
         target: QueryTarget::Pattern(String::from("users/{uid}/orders")),
@@ -620,6 +622,38 @@ fn the_same_run_again_updates_the_newest_entry() {
     );
 }
 
+/// A saved query keeps its folder, and an entry of its scope the project it was saved for; both
+/// are left out of a record that has none, which reads back as it was written.
+#[test]
+fn a_saved_query_keeps_its_folder_and_the_projects_of_its_scope() {
+    covers!("FS-056", "FS-212");
+    let mut bare = saved_query();
+    bare.folder.clear();
+    bare.scope = QueryScope::Databases(vec![DatabaseRef {
+        connection_id: id(1),
+        project_id: String::new(),
+        database_id: String::from("(default)"),
+    }]);
+    let written = serde_json::to_value(&bare).unwrap();
+    assert!(written.get("folder").is_none());
+    assert!(written["scope"]["databases"][0].get("projectId").is_none());
+    assert_eq!(round_trip::<SavedQueries>(&bare), bare);
+    let mut full = saved_query();
+    full.folder = String::from("Reports/Daily");
+    full.scope = QueryScope::Databases(vec![DatabaseRef {
+        connection_id: id(1),
+        project_id: String::from("demo-project"),
+        database_id: String::from("(default)"),
+    }]);
+    let written = serde_json::to_value(&full).unwrap();
+    assert_eq!(written["folder"], "Reports/Daily");
+    assert_eq!(
+        written["scope"]["databases"][0]["projectId"],
+        "demo-project"
+    );
+    assert_eq!(round_trip::<SavedQueries>(&full), full);
+}
+
 /// A saved query is replaced and deleted by its ID, and a saved view by its service, pattern and
 /// name.
 #[test]
@@ -795,6 +829,7 @@ proptest! {
         let saved = SavedQuery {
             id: name.connection_id.clone(),
             name: path.clone(),
+            folder: path.clone(),
             scope: QueryScope::Connection(name.connection_id.clone()),
             target: QueryTarget::CollectionGroup(path.clone()),
             query: query.to_string(),

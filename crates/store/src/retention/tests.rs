@@ -296,6 +296,7 @@ fn the_size_limit_removes_the_oldest_snapshots_first_marks_their_entries_and_nev
         queries::SavedQuery {
             id: id(9),
             name: String::from("q"),
+            folder: String::new(),
             scope: queries::QueryScope::All,
             target: queries::QueryTarget::CollectionGroup(String::from("c")),
             query: "y".repeat(5 * 1024 * 1024),

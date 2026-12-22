@@ -16,6 +16,8 @@ pub mod known_names;
 #[cfg(any(test, feature = "testkit"))]
 pub mod probe;
 pub mod projects;
+pub mod query_history;
+pub mod saved_queries;
 pub mod settings;
 pub mod store;
 pub mod usage;
@@ -110,6 +112,21 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(firestore_queries::RunQuery)?;
     registry.register(firestore_queries::Aggregate)?;
     registry.register(firestore_queries::RunMany)?;
+    // The saved queries and the query history (M2: FS-055, FS-056, FS-160).
+    registry.register(saved_queries::List)?;
+    registry.register(saved_queries::Get)?;
+    registry.register(saved_queries::Save)?;
+    registry.register(saved_queries::Duplicate)?;
+    registry.register(saved_queries::Delete)?;
+    registry.register(saved_queries::MoveFolder)?;
+    registry.register(saved_queries::DeleteFolder)?;
+    registry.register(saved_queries::Export)?;
+    registry.register(saved_queries::Import)?;
+    registry.register(saved_queries::Run)?;
+    registry.register(query_history::List)?;
+    registry.register(query_history::Get)?;
+    registry.register(query_history::Delete)?;
+    registry.register(query_history::Clear)?;
     registry.register(usage::GetSession)?;
     registry.register(usage::ResetSession)?;
     // What FireCraft keeps for itself, read and written only through these (M2: UX-359,

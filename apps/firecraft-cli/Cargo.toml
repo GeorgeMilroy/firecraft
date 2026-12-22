@@ -102,6 +102,11 @@ required-features = ["testkit"]
 name = "commands"
 required-features = ["testkit"]
 
+# The saved queries and the query history end to end (FS-055, FS-056, SEC-124).
+[[test]]
+name = "saved_queries"
+required-features = ["testkit"]
+
 # Every command of the registry has an end-to-end test through the CLI (QA-051, PRD-020).
 [[test]]
 name = "coverage"

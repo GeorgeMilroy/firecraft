@@ -483,6 +483,7 @@ fn the_summary_lists_the_families_of_m2_and_each_is_cleared_alone() {
         let query = SavedQuery {
             id: id(5),
             name: String::from("Open orders"),
+            folder: String::new(),
             scope: firecraft_store::queries::QueryScope::All,
             target: firecraft_store::queries::QueryTarget::Pattern(String::from("orders")),
             query: String::from("{}"),

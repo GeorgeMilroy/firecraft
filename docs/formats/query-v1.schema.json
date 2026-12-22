@@ -1,0 +1,479 @@
+{
+  "$defs": {
+    "cursor": {
+      "additionalProperties": false,
+      "description": "Where the result starts or ends, in the order of orderBy: never more values than it has entries.",
+      "properties": {
+        "before": {
+          "type": "boolean"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/operand"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "double": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "enum": [
+            "NaN",
+            "Infinity",
+            "-Infinity"
+          ]
+        }
+      ],
+      "description": "A number, or one that JSON has no number for."
+    },
+    "field": {
+      "additionalProperties": false,
+      "description": "A field, by its path.",
+      "properties": {
+        "fieldPath": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "fieldPath"
+      ],
+      "type": "object"
+    },
+    "filter": {
+      "additionalProperties": false,
+      "description": "A condition, or conditions joined by AND or OR.",
+      "maxProperties": 1,
+      "minProperties": 1,
+      "properties": {
+        "compositeFilter": {
+          "additionalProperties": false,
+          "description": "Conditions joined by AND or OR.",
+          "properties": {
+            "filters": {
+              "items": {
+                "$ref": "#/$defs/filter"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "op": {
+              "enum": [
+                "AND",
+                "OR"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "filters"
+          ],
+          "type": "object"
+        },
+        "fieldFilter": {
+          "additionalProperties": false,
+          "description": "A field compared with a value.",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/field"
+            },
+            "op": {
+              "enum": [
+                "LESS_THAN",
+                "LESS_THAN_OR_EQUAL",
+                "GREATER_THAN",
+                "GREATER_THAN_OR_EQUAL",
+                "EQUAL",
+                "NOT_EQUAL",
+                "ARRAY_CONTAINS",
+                "IN",
+                "ARRAY_CONTAINS_ANY",
+                "NOT_IN"
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/operand"
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        "unaryFilter": {
+          "additionalProperties": false,
+          "description": "A field that is null or not a number, or is not.",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/field"
+            },
+            "op": {
+              "enum": [
+                "IS_NAN",
+                "IS_NULL",
+                "IS_NOT_NAN",
+                "IS_NOT_NULL"
+              ]
+            }
+          },
+          "required": [
+            "field",
+            "op"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "operand": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/value"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A declared parameter, by its name.",
+          "properties": {
+            "$parameter": {
+              "$ref": "#/$defs/parameterName"
+            }
+          },
+          "required": [
+            "$parameter"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A value, or a parameter in its place."
+    },
+    "parameterName": {
+      "maxLength": 64,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
+    "value": {
+      "additionalProperties": false,
+      "description": "A value in the REST form of Cloud Firestore: one member, named by its type.",
+      "maxProperties": 1,
+      "minProperties": 1,
+      "properties": {
+        "arrayValue": {
+          "additionalProperties": false,
+          "description": "A list.",
+          "properties": {
+            "values": {
+              "items": {
+                "$ref": "#/$defs/value"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "booleanValue": {
+          "type": "boolean"
+        },
+        "bytesValue": {
+          "description": "Bytes in base64.",
+          "type": "string"
+        },
+        "doubleValue": {
+          "$ref": "#/$defs/double"
+        },
+        "geoPointValue": {
+          "additionalProperties": false,
+          "description": "A point; a member left out is zero.",
+          "properties": {
+            "latitude": {
+              "$ref": "#/$defs/double"
+            },
+            "longitude": {
+              "$ref": "#/$defs/double"
+            }
+          },
+          "type": "object"
+        },
+        "integerValue": {
+          "anyOf": [
+            {
+              "pattern": "^-?[0-9]+$",
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "description": "A signed 64-bit integer, as text or as a number. Text keeps every digit."
+        },
+        "mapValue": {
+          "additionalProperties": false,
+          "description": "A map.",
+          "properties": {
+            "fields": {
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "nullValue": {
+          "enum": [
+            null,
+            "NULL_VALUE"
+          ]
+        },
+        "referenceValue": {
+          "description": "A document's full name, projects/<project>/databases/<database>/documents/<path>.",
+          "type": "string"
+        },
+        "stringValue": {
+          "type": "string"
+        },
+        "timestampValue": {
+          "description": "A time in the form of RFC 3339, such as 2026-01-31T12:00:00Z.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Cloud Firestore query as FireCraft keeps it in a file, on the clipboard, in the query history and in saved queries (FS-303). At most 1048576 bytes, nested at most 64 deep. Generated from the code; a test fails when this file differs from what the code generates.",
+  "properties": {
+    "aggregations": {
+      "items": {
+        "additionalProperties": false,
+        "description": "One aggregation, with the name of its result.",
+        "oneOf": [
+          {
+            "required": [
+              "count"
+            ]
+          },
+          {
+            "required": [
+              "sum"
+            ]
+          },
+          {
+            "required": [
+              "avg"
+            ]
+          }
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "avg": {
+            "additionalProperties": false,
+            "description": "The average of a field.",
+            "properties": {
+              "field": {
+                "$ref": "#/$defs/field"
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "type": "object"
+          },
+          "count": {
+            "additionalProperties": false,
+            "description": "How many documents the query finds.",
+            "properties": {
+              "upTo": {
+                "anyOf": [
+                  {
+                    "pattern": "^\\+?0*[1-9][0-9]*$",
+                    "type": "string"
+                  },
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                ],
+                "description": "Where to stop counting: a whole number from 1, as text or as a number."
+              }
+            },
+            "type": "object"
+          },
+          "sum": {
+            "additionalProperties": false,
+            "description": "The sum of a field.",
+            "properties": {
+              "field": {
+                "$ref": "#/$defs/field"
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "maxItems": 5,
+      "minItems": 1,
+      "type": "array"
+    },
+    "database": {
+      "description": "The database ID; left out for the database the query is used in.",
+      "type": "string"
+    },
+    "firecraft": {
+      "const": "query"
+    },
+    "formatVersion": {
+      "const": 1
+    },
+    "parameters": {
+      "items": {
+        "additionalProperties": false,
+        "description": "A value asked for when the query runs. A name is declared once.",
+        "properties": {
+          "name": {
+            "$ref": "#/$defs/parameterName"
+          },
+          "type": {
+            "enum": [
+              "nullValue",
+              "booleanValue",
+              "integerValue",
+              "doubleValue",
+              "timestampValue",
+              "stringValue",
+              "bytesValue",
+              "referenceValue",
+              "geoPointValue",
+              "arrayValue",
+              "mapValue"
+            ]
+          },
+          "whenEmpty": {
+            "description": "What an empty answer does; error when it is left out.",
+            "enum": [
+              "error",
+              "dropCondition"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "parent": {
+      "description": "The path of the document under which the query runs, empty for the database's root. A segment in braces, {name}, stands for one document ID, asked for when the query runs; an ID that begins with { and ends with } is written with one more brace at each end.",
+      "type": "string"
+    },
+    "structuredQuery": {
+      "additionalProperties": false,
+      "description": "The query in the REST form of Cloud Firestore, as the user built it.",
+      "properties": {
+        "endAt": {
+          "$ref": "#/$defs/cursor"
+        },
+        "from": {
+          "items": {
+            "additionalProperties": false,
+            "description": "The collection, or with allDescendants every collection of that ID below the parent.",
+            "properties": {
+              "allDescendants": {
+                "type": "boolean"
+              },
+              "collectionId": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "collectionId"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "type": "array"
+        },
+        "limit": {
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "orderBy": {
+          "items": {
+            "additionalProperties": false,
+            "description": "A field to order by, ascending when it has no direction.",
+            "properties": {
+              "direction": {
+                "enum": [
+                  "ASCENDING",
+                  "DESCENDING"
+                ]
+              },
+              "field": {
+                "$ref": "#/$defs/field"
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "select": {
+          "additionalProperties": false,
+          "description": "The fields returned; every field when it names none.",
+          "properties": {
+            "fields": {
+              "items": {
+                "$ref": "#/$defs/field"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "startAt": {
+          "$ref": "#/$defs/cursor"
+        },
+        "where": {
+          "$ref": "#/$defs/filter"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "firecraft",
+    "formatVersion",
+    "parent",
+    "structuredQuery"
+  ],
+  "title": "FireCraft query",
+  "type": "object"
+}

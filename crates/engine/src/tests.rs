@@ -336,7 +336,21 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "firestore.documents.get",
             "firestore.documents.list",
             "firestore.documents.query",
+            "firestore.history.clear",
+            "firestore.history.delete",
+            "firestore.history.get",
+            "firestore.history.list",
+            "firestore.queries.delete",
+            "firestore.queries.duplicate",
+            "firestore.queries.export",
+            "firestore.queries.get",
+            "firestore.queries.import",
+            "firestore.queries.list",
+            "firestore.queries.run",
             "firestore.queries.run_many",
+            "firestore.queries.save",
+            "firestore.query_folders.delete",
+            "firestore.query_folders.move",
             "known_names.list",
             "projects.list",
             "settings.export",
@@ -384,7 +398,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 74);
+    assert_eq!(h.engine.registry().len(), 88);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -2006,9 +2020,17 @@ fn no_command_reaches_an_emulators_wiping_operations() {
             assert!(!meta.external, "{id}");
             // `usage.session.reset` clears the session's meter, which lives in memory only.
             assert!(
-                ["data.", "data_views.", "settings.", "usage."]
-                    .iter()
-                    .any(|local| id.starts_with(local)),
+                [
+                    "data.",
+                    "data_views.",
+                    "firestore.history.",
+                    "firestore.queries.",
+                    "firestore.query_folders.",
+                    "settings.",
+                    "usage."
+                ]
+                .iter()
+                .any(|local| id.starts_with(local)),
                 "{id} names a wiping operation outside the local store"
             );
         }

@@ -68,7 +68,7 @@ use crate::spec::{CommandMeta, StoreNeed};
 const QUERY_INVALID: ErrorCode = error_code!("firestore.query_invalid");
 
 /// The deepest answer value read, as a page of documents may be deep.
-const MAX_ANSWER_DEPTH: usize = 3 * firecraft_clients::firestore::MAX_VALUE_DEPTH + 8;
+pub(crate) const MAX_ANSWER_DEPTH: usize = 3 * firecraft_clients::firestore::MAX_VALUE_DEPTH + 8;
 
 /// The largest answer value read: a value of a query text, whose whole text is bounded so
 /// (FS-303).
@@ -81,7 +81,8 @@ const MAX_ANSWER_BYTES: usize = firecraft_model::firestore::query::MAX_QUERY_BYT
 #[serde(deny_unknown_fields)]
 pub struct AnswersParams {
     /// Each parameter's value by its name, in the REST JSON of a value (KC-483), such as
-    /// `{"integerValue": "3"}`. A parameter not given has an empty answer.
+    /// `{"integerValue": "3"}`, or as the text of it, as `firestore.history.get` gives it. A
+    /// parameter not given has an empty answer.
     #[serde(default)]
     pub values: BTreeMap<String, Value>,
     /// Each wildcard's document ID by its name.
@@ -146,10 +147,14 @@ fn place_of(place: &PlaceParams) -> Result<Option<Retarget>, Error> {
     }
 }
 
-/// The query of `text`, the query JSON of FS-303 as an object, read by the model's reader.
-fn read_query_param(text: &Value) -> Result<Query, Error> {
-    let bytes = serde_json::to_vec(text).unwrap_or_default();
-    read_query(&bytes).map_err(|error| error.to_error())
+/// The query of `text`, the query JSON of FS-303, read by the model's reader: as an object, or as
+/// its text, which keeps every number exactly as it is written.
+pub(crate) fn read_query_param(text: &Value) -> Result<Query, Error> {
+    let read = match text {
+        Value::String(text) => read_query(text.as_bytes()),
+        object => read_query(&serde_json::to_vec(object).unwrap_or_default()),
+    };
+    read.map_err(|error| error.to_error())
 }
 
 /// `answers` as the model takes them: each value read from its REST JSON (KC-483). A value that
@@ -158,8 +163,11 @@ fn read_query_param(text: &Value) -> Result<Query, Error> {
 fn answers_of(query: &Query, answers: &AnswersParams) -> Result<Answers, Error> {
     let mut values = BTreeMap::new();
     for (name, value) in &answers.values {
-        let read = serde_json::to_vec(value)
-            .ok()
+        let text = match value {
+            Value::String(text) => Some(text.clone().into_bytes()),
+            object => serde_json::to_vec(object).ok(),
+        };
+        let read = text
             .and_then(|bytes| {
                 json::read(
                     &bytes,
@@ -191,13 +199,13 @@ fn answers_of(query: &Query, answers: &AnswersParams) -> Result<Answers, Error> 
     })
 }
 
-/// The query to send: moved to `place` when one is given, then resolved by `answers`.
-fn runnable(query: &Query, place: Option<&Retarget>, answers: &Answers) -> Result<Query, Error> {
-    let moved = match place {
-        Some(place) => retarget(query, place)?,
-        None => query.clone(),
-    };
-    resolve(&moved, answers)
+/// The query as it is asked: moved to `place` when one is given, its parameters and wildcards
+/// still in it, as the history keeps it (FS-055).
+fn moved(query: Query, place: Option<&Retarget>) -> Result<Query, Error> {
+    match place {
+        Some(place) => retarget(&query, place),
+        None => Ok(query),
+    }
 }
 
 /// A query JSON that holds aggregations is run by `firestore.documents.aggregate`; one without,
@@ -763,7 +771,7 @@ pub struct QueryParams {
     /// given.
     #[serde(default)]
     pub database: Option<String>,
-    /// The query, in FireCraft's query JSON (FS-303), as a JSON object.
+    /// The query, in FireCraft's query JSON (FS-303), as a JSON object or as its text.
     pub query: Value,
     /// The answers to its parameters and wildcards (FS-057).
     #[serde(default)]
@@ -850,7 +858,8 @@ impl Command for RunQuery {
             let database =
                 reach.database(params.database.as_deref().or(query.database.as_deref()))?;
             let answers = answers_of(&query, &params.answers)?;
-            let query = runnable(&query, place.as_ref(), &answers)?;
+            let asked = moved(query, place.as_ref())?;
+            let query = resolve(&asked, &answers)?;
             let edition = context
                 .local()
                 .net()
@@ -867,10 +876,10 @@ impl Command for RunQuery {
             if first_read_time.is_some() && after.is_none() {
                 return Err(cursor_rule(text!("read_time_without_cursor")));
             }
-            let asked = u64::from(size.get());
+            let size = u64::from(size.get());
             let page = large_read_page(
                 params.loaded,
-                asked,
+                size,
                 u64::from(reach.settings().large_read_items),
             );
             // A page after the first is never a run (FS-055).
@@ -880,7 +889,7 @@ impl Command for RunQuery {
                     reach.connection(),
                     database.name().database(),
                     context.ports().clock.now_utc(),
-                    &query,
+                    &asked,
                     &answers,
                 );
             }
@@ -904,7 +913,7 @@ impl Command for RunQuery {
             }
             match read_page(&ask).await {
                 Ok(mut output) => {
-                    output.confirmed_items_reached = page < asked && output.more_may_follow;
+                    output.confirmed_items_reached = page < size && output.more_may_follow;
                     Ok(output)
                 }
                 Err(PageError::Stop(error)) => Err(error),
@@ -939,7 +948,7 @@ pub struct AggregateParams {
     /// given.
     #[serde(default)]
     pub database: Option<String>,
-    /// The query with its `aggregations`, in FireCraft's query JSON (FS-303), as a JSON object.
+    /// The query with its `aggregations`, in FireCraft's query JSON (FS-303), as a JSON object or as its text.
     pub query: Value,
     /// The answers to its parameters and wildcards (FS-057).
     #[serde(default)]
@@ -1068,7 +1077,8 @@ impl Command for Aggregate {
             let database =
                 reach.database(params.database.as_deref().or(query.database.as_deref()))?;
             let answers = answers_of(&query, &params.answers)?;
-            let query = runnable(&query, place.as_ref(), &answers)?;
+            let asked = moved(query, place.as_ref())?;
+            let query = resolve(&asked, &answers)?;
             let edition = context
                 .local()
                 .net()
@@ -1085,7 +1095,7 @@ impl Command for Aggregate {
                     reach.connection(),
                     database.name().database(),
                     now,
-                    &query,
+                    &asked,
                     &answers,
                 );
             }
@@ -1187,7 +1197,7 @@ impl std::fmt::Debug for TargetParams {
 #[derive(Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunManyParams {
-    /// The query, in FireCraft's query JSON (FS-303), as a JSON object.
+    /// The query, in FireCraft's query JSON (FS-303), as a JSON object or as its text.
     pub query: Value,
     /// The answers to its parameters and wildcards (FS-057), the same for every target.
     #[serde(default)]
@@ -1275,7 +1285,7 @@ async fn run_target(
         .map_err(PageError::failed)?;
     let size = page_size(params.page_size, reach.settings().firestore_page_size)
         .map_err(PageError::failed)?;
-    let moved = place_of(&PlaceParams {
+    let place_moved = place_of(&PlaceParams {
         collection: target.collection.clone(),
         collection_group: target.collection_group.clone(),
         parent: target.parent.clone(),
@@ -1286,7 +1296,8 @@ async fn run_target(
         .map_err(PageError::failed)?;
     place.database = Some(database.name().database().to_owned());
     let answers = answers_of(query, &params.answers).map_err(PageError::failed)?;
-    let resolved = runnable(query, moved.as_ref(), &answers).map_err(PageError::failed)?;
+    let asked = moved(query.clone(), place_moved.as_ref()).map_err(PageError::failed)?;
+    let resolved = resolve(&asked, &answers).map_err(PageError::failed)?;
     place.path = Some(query_path_key(&resolved.target));
     let edition = context
         .local()
@@ -1300,7 +1311,7 @@ async fn run_target(
             reach.connection(),
             database.name().database(),
             context.ports().clock.now_utc(),
-            &resolved,
+            &asked,
             &answers,
         );
     }

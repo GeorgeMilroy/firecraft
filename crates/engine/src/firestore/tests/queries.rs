@@ -14,8 +14,8 @@ const T: &str = "2025-12-19T00:00:01Z";
 const T_SHOWN: &str = "2025-12-19T00:00:01.000000Z";
 
 /// What an invocation delivered: its partial results and its end.
-struct Streamed {
-    partials: Vec<Value>,
+pub(super) struct Streamed {
+    pub(super) partials: Vec<Value>,
     outcome: Result<Value, Error>,
 }
 
@@ -26,7 +26,7 @@ impl Streamed {
             .unwrap_or_else(|error| panic!("{error:?}"))
     }
 
-    fn error(&self) -> &Error {
+    pub(super) fn error(&self) -> &Error {
         self.outcome.as_ref().unwrap_err()
     }
 
@@ -42,7 +42,7 @@ impl Streamed {
 
 impl Rig {
     /// Runs `id` and reads every event as it comes, as the interface does.
-    fn stream(&self, id: &str, params: &Value, options: Options) -> Streamed {
+    pub(super) fn stream(&self, id: &str, params: &Value, options: Options) -> Streamed {
         let mut invocation = self.invoker().invoke_with(id, params, options);
         let mut partials = Vec::new();
         for _ in 0..10_000 {
@@ -89,12 +89,12 @@ fn found_in(database: &str, path: &str, n: i64) -> String {
     )
 }
 
-fn found(path: &str, n: i64) -> String {
+pub(super) fn found(path: &str, n: i64) -> String {
     found_in("(default)", path, n)
 }
 
 /// A query's answer of `messages`, or of its read time alone when there are none.
-fn answer(messages: &[String]) -> String {
+pub(super) fn answer(messages: &[String]) -> String {
     if messages.is_empty() {
         format!(r#"[{{"readTime":"{T}"}}]"#)
     } else {
@@ -111,7 +111,7 @@ fn users(first: i64, count: i64) -> Vec<String> {
 
 /// `users` ordered by `n`, in the query JSON of FS-303, with `extra` members of its
 /// `structuredQuery`.
-fn users_query(extra: &Value) -> Value {
+pub(super) fn users_query(extra: &Value) -> Value {
     let mut structured = json!({
         "from": [{"collectionId": "users"}],
         "orderBy": [{"field": {"fieldPath": "n"}, "direction": "ASCENDING"}],
@@ -122,7 +122,7 @@ fn users_query(extra: &Value) -> Value {
     json!({"firecraft": "query", "formatVersion": 1, "parent": "", "structuredQuery": structured})
 }
 
-fn run_query_at(host: &str, database: &str, under: &str) -> String {
+pub(super) fn run_query_at(host: &str, database: &str, under: &str) -> String {
     place(
         "POST",
         host,

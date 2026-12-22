@@ -70,13 +70,14 @@ async fn removal_allowed(context: &Context, slot: &mut Slot) -> Result<(), Error
 
 /// Forgets what the engine held for connections that are removed: their tokens at once
 /// (CON-054), so that writes to them are refused as unknown, and what was not written yet of
-/// their usage and views (CON-136).
+/// their usage, views and runs of queries (CON-136).
 fn forget(context: &Context, book: &mut Book, removed: &[RecordId]) {
     for id in removed {
         context.local().net().detach(id);
         book.entries.remove(id);
         context.local().background.forget_usage(id);
         context.local().views.forget(id);
+        context.local().queries.forget(id);
     }
 }
 

@@ -322,6 +322,10 @@ fn command() -> Command {
                              connections.confirm_gcloud_location; the client's name for \
                              connections.google_client.remove; usage_history for \
                              usage.history.clear; the view's name for data_views.delete; the \
+                             saved query's name for firestore.queries.delete; the folder for \
+                             firestore.query_folders.delete; the entry's number for \
+                             firestore.history.delete; the connection's name, or query_history \
+                             without one, for firestore.history.clear; the \
                              connection's name for connections.update when it changes the \
                              environment tag or read-only; the setting's key for settings.set \
                              and settings.reset, for each change that weakens a protection. \

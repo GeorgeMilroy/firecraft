@@ -607,6 +607,12 @@ impl Command for Clear {
             if params.family == DataFamily::SavedViews {
                 context.local().views.clear();
             }
+            if params.family == DataFamily::SavedQueries {
+                context.local().queries.clear_saved();
+            }
+            if params.family == DataFamily::QueryHistory {
+                _ = context.local().queries.clear_history();
+            }
             drop(slot);
             context
                 .local()
@@ -715,6 +721,10 @@ impl Command for EraseAll {
                     .log(Record::new(Level::Info, text!("all data erased")));
             }
             context.local().after_erasure(&mut slot, result.is_ok());
+            // What was kept for the session only goes too (SEC-092).
+            context.local().views.clear();
+            context.local().queries.clear_saved();
+            _ = context.local().queries.clear_history();
             drop(slot);
             context.local().changed(|changes| {
                 changes.erased = result.is_ok();

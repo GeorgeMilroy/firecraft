@@ -79,3 +79,17 @@ vault.passphrase.set
 vault.passphrase.change
 vault.passphrase.remove
 connections.save_credential
+firestore.queries.list
+firestore.queries.get
+firestore.queries.save
+firestore.queries.duplicate
+firestore.queries.delete
+firestore.query_folders.move
+firestore.query_folders.delete
+firestore.queries.export
+firestore.queries.import
+firestore.queries.run
+firestore.history.list
+firestore.history.get
+firestore.history.delete
+firestore.history.clear

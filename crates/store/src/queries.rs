@@ -36,6 +36,11 @@ pub(crate) fn framed(parts: &[&[u8]]) -> Result<RecordKey, Error> {
 pub struct DatabaseRef {
     /// The connection's ID.
     pub connection_id: RecordId,
+    /// The project the connection had when the entry was saved, so that a database of another
+    /// project is never taken for this one, and an entry whose connection is gone still says
+    /// which project it was for (FS-212); left out of the record when it is not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_id: String,
     /// The database ID.
     pub database_id: String,
 }
@@ -71,6 +76,11 @@ pub struct SavedQuery {
     pub id: RecordId,
     /// Its name, unique among the saved queries of its scope.
     pub name: String,
+    /// The folder the user keeps it in, the names of the folders joined by `/`; left out of the
+    /// record when it is in none. A folder is only this name: one that holds no query is no
+    /// more.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     /// Its scope.
     pub scope: QueryScope,
     /// Its target.

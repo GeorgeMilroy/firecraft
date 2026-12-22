@@ -12,6 +12,7 @@
 
 pub(crate) mod background;
 mod lock;
+pub(crate) mod queries;
 pub(crate) mod retention;
 pub(crate) mod vault;
 pub(crate) mod views;
@@ -294,6 +295,8 @@ pub(crate) struct Local {
     pub(crate) background: background::Background,
     /// The saved views kept for the session only, below the root of the origin (SEC-079).
     pub(crate) views: views::SessionViews,
+    /// The saved queries and the query history kept for the session only, there too.
+    pub(crate) queries: queries::SessionQueries,
     /// The vault's state, as last read (SEC-129).
     vault: Mutex<Option<VaultState>>,
     /// Whether the user went on without saved data from the unlock screen (SEC-129).
@@ -352,6 +355,7 @@ impl Local {
             runner,
             background,
             views: views::SessionViews::default(),
+            queries: queries::SessionQueries::default(),
             vault: Mutex::new(None),
             without_saved_data: AtomicBool::new(false),
         }

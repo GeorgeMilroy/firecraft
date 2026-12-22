@@ -18,12 +18,13 @@
 //! - **The query commands' rules** ([`queries`], [`index`]): the read time of a later page, the
 //!   large read, the meter's path of a query, the checks' refusal, the cursor of the next page,
 //!   and the index a refused query may need (FS-011, PRD-015, PRD-052, FS-048, FS-044, FS-051).
-//! - **`query_history`** ([`record_query_run`]): where a run of a query will be recorded, once
-//!   that record family exists (FS-055).
+//! - **`query_history`** ([`record_query_run`]): where a run of a query is recorded, on a task
+//!   that no request waits for (FS-055).
 
 pub mod databases;
 pub mod index;
 pub mod queries;
+pub mod query_schema;
 
 #[cfg(test)]
 mod tests;
@@ -37,13 +38,16 @@ use firecraft_clients::firestore::{
 use firecraft_clients::{
     Cancellation, EmulatorService, ProjectId, Retrier, RetryAttempts, RetryProgress, RetryWait,
 };
-use firecraft_model::firestore::query::{Answers, Query};
+use firecraft_model::firestore::query::{Answers, Query, write_query};
 use firecraft_model::firestore::{
-    CollectionPath, DocumentPath, Edition, IdRule, PathError, PathRule,
+    CollectionPath, DocumentPath, Edition, IdRule, PathError, PathRule, rest,
 };
-use firecraft_model::{Category, Error, ErrorCode, UtcTime, error_code, text};
+use firecraft_model::json::{self, Style};
+use firecraft_model::{Category, Error, ErrorCode, Level, Record, UtcTime, error_code, text};
 use firecraft_ports::{Clock, HttpClient, Random};
+use firecraft_store::queries::HistoryEntry;
 use firecraft_store::records::{ConnectionRecord, Method, RecordId, ResourceKind};
+use firecraft_store::retention::Place;
 
 use crate::command::Context;
 use crate::commands::connections::{network, open, saved, usable};
@@ -186,24 +190,74 @@ pub(crate) fn remember_known_names(
         .remember_names(reach.listings(), seen);
 }
 
+/// The most bytes the texts of one history entry hold together: a query text of the largest size
+/// FS-303 allows, and as much again of values given. A larger run is not recorded.
+pub(crate) const MAX_RUN_BYTES: usize = 2 * firecraft_model::firestore::query::MAX_QUERY_BYTES;
+
 /// Records a run of `query` on `database` of `connection` at `at`, with the parameter values and
 /// the wildcard IDs given (`answers`), in the record family `query_history` (FS-055): its
 /// connection, database and time, its query JSON (FS-303), the values given, and never a result
 /// (SEC-091). A run whose query JSON and answers equal those of the newest entry of its connection
-/// and database updates that entry's time instead (`firecraft_model::firestore::query::same_run`).
+/// and database updates that entry's time instead.
 ///
-/// That family is added by another package; until it is, this records nothing. It is called once
-/// for each run as FS-055 defines it, when the call's parameters hold `recordHistory: true`, after
-/// the query is resolved and checked and before its request is sent; a run on several targets
-/// calls it once per target (FS-211).
+/// `query` is the query as it was asked, where it runs, with its parameters and wildcards still in
+/// it: the entry keeps the values beside them, so that running it again asks for them (FS-208). A
+/// value for a name the query does not have is not kept.
+///
+/// It is called once for each run as FS-055 defines it, when the call's parameters hold
+/// `recordHistory: true`, after the query is resolved and checked and before its request is sent;
+/// a run on several targets calls it once per target (FS-211). The entry is written on a task that
+/// no request waits for, and one that cannot be written fails nothing.
 pub(crate) fn record_query_run(
-    _context: &Context,
-    _connection: &RecordId,
-    _database: &str,
-    _at: UtcTime,
-    _query: &Query,
-    _answers: &Answers,
+    context: &Context,
+    connection: &RecordId,
+    database: &str,
+    at: UtcTime,
+    query: &Query,
+    answers: &Answers,
 ) {
+    let parameters: BTreeMap<String, String> = answers
+        .values
+        .iter()
+        .filter(|(name, _)| query.parameter(name).is_some())
+        .map(|(name, value)| {
+            let text = json::write(&rest::write_value(value), Style::Compact);
+            (name.clone(), text)
+        })
+        .collect();
+    let used = query.target.wildcards();
+    let wildcards: BTreeMap<String, String> = answers
+        .wildcards
+        .iter()
+        .filter(|(name, _)| used.contains(&name.as_str()))
+        .map(|(name, id)| (name.clone(), id.clone()))
+        .collect();
+    let query = write_query(query, Style::Compact);
+    let bytes = parameters
+        .values()
+        .chain(wildcards.values())
+        .fold(query.len(), |sum, text| sum.saturating_add(text.len()));
+    if bytes > MAX_RUN_BYTES {
+        context.ports().logger.log(
+            Record::new(Level::Warn, text!("query run not recorded: too large"))
+                .with_fact(text!("bytes"), bytes),
+        );
+        return;
+    }
+    let local = context.local();
+    let session =
+        (local.runner.retention.place() == Place::BelowRoot).then(|| local.queries.clone());
+    local.background.record_run(
+        session,
+        HistoryEntry {
+            connection_id: connection.clone(),
+            database_id: database.to_owned(),
+            time: at.millis_since_epoch(),
+            query,
+            parameters,
+            wildcards,
+        },
+    );
 }
 
 // ----- the session's listings ------------------------------------------------------------------

@@ -1,8 +1,11 @@
 //! What the engine writes to the store on tasks of its own, which no request waits for: the
-//! names a listing saw (UX-026, FS-001, FS-005) and the usage history (PRD-051, PRD-052).
+//! names a listing saw (UX-026, FS-001, FS-005), the runs of queries (FS-055) and the usage
+//! history (PRD-051, PRD-052).
 //!
 //! - **Known names.** Each listing hands its names over, and one task writes them in one batch.
 //!   A write that fails is logged, without the names, and fails nothing.
+//! - **The query history.** Each run of a query is recorded by a task ([`Background::record_run`],
+//!   FS-055). A write that fails is logged, without the query, and fails nothing.
 //! - **The usage history.** Once the store is open for writing, a task takes the session meter's
 //!   counts ([`Meter::take`]) at most once a minute, and at the end of each day in the time zone
 //!   of `appearance.time_zone`, adds them to the day's record of each connection, service and
@@ -25,11 +28,12 @@ use firecraft_model::{Error, Level, Record, UtcTime, text};
 use firecraft_ports::{BoxFuture, Clock, LocalTimeFormat, Logger, Spawner, shared};
 use firecraft_store::Found;
 use firecraft_store::Store;
-use firecraft_store::queries::{self, KnownName};
+use firecraft_store::queries::{self, HistoryEntry, KnownName};
 use firecraft_store::records::{Connections, RecordId};
 use firecraft_store::usage::{self, Source as StoredSource, UsageCount, UsageDay};
 use firecraft_store::workspace::Service as StoredService;
 
+use super::queries::SessionQueries;
 use super::{AsyncLock, Slot, StoreState};
 use crate::firestore::ListingsOf;
 use crate::meter::{self, Meter, PathKey, Taken};
@@ -216,6 +220,34 @@ impl Background {
         });
         if let Err(error) = self.inner.spawner.spawn(task) {
             self.log(text!("known names not saved"), &error);
+        }
+    }
+
+    // ----- the query history ---------------------------------------------------------------
+
+    /// Records `run` in the query history (FS-055) on a task of its own, or, given `session`,
+    /// for the session only (SEC-079). A run of a connection removed meanwhile leaves nothing
+    /// (CON-136), and nothing is written while the store is not open for writing; a write that
+    /// fails is logged without the query and fails nothing.
+    pub(crate) fn record_run(&self, session: Option<SessionQueries>, run: HistoryEntry) {
+        let background = self.clone();
+        let on_its_way = OnItsWay::new(&self.inner.pending);
+        let task: BoxFuture<'static, ()> = Box::pin(async move {
+            let _on_its_way = on_its_way;
+            let Some(slot) = background.inner.slot.upgrade() else {
+                return;
+            };
+            let mut held = slot.lock().await;
+            if session.is_none() && !matches!(held.state, StoreState::Ready { .. }) {
+                return;
+            }
+            let Ok(store) = held.store() else { return };
+            if let Err(error) = record(store, session.as_ref(), run).await {
+                background.log(text!("query run not recorded"), &error);
+            }
+        });
+        if let Err(error) = self.inner.spawner.spawn(task) {
+            self.log(text!("query run not recorded"), &error);
         }
     }
 
@@ -421,6 +453,27 @@ async fn missing<'a>(
         }
     }
     Ok(gone)
+}
+
+/// Records `run` in `store`, or in `session`, unless its connection is gone.
+async fn record(
+    store: &mut Store,
+    session: Option<&SessionQueries>,
+    run: HistoryEntry,
+) -> Result<(), Error> {
+    if !missing(store, std::iter::once(&run.connection_id))
+        .await?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let Some(session) = session else {
+        return queries::record_run(store, run).await.map(|_| ());
+    };
+    let (settings, _) = crate::commands::settings::load(store).await?;
+    let kept = settings.data.policy(settings.time_zone).query_history_items;
+    session.record(run, usize::try_from(kept).unwrap_or(usize::MAX));
+    Ok(())
 }
 
 /// The date `YYYY-MM-DD` of `millis` in a time zone `offset_minutes` east of UTC.

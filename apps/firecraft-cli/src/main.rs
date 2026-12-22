@@ -345,10 +345,12 @@ async fn run_command(
 
 /// The commands whose partial results are printed as they arrive, one JSON line each, before
 /// the line of their result (see the module documentation).
-const STREAMED: [&str; 3] = [
+const STREAMED: [&str; 5] = [
     "firestore.documents.query",
     "firestore.queries.run_many",
     "firestore.documents.aggregate",
+    "firestore.queries.run",
+    "firestore.queries.import",
 ];
 
 /// `value` as one line of JSON.

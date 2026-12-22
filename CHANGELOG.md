@@ -509,6 +509,18 @@ All notable changes to FireCraft are recorded here. The format follows
   cannot be recovered when it is forgotten. Under a passphrase, and only then,
   `connections.save_credential` keeps a connection's service account key in the browser. The
   screens for it are not made yet.
+- Saved queries, from the command line until their screens are made: `firestore.queries.save`
+  keeps a query under a name, in a folder, for one connection, a chosen set of databases or every
+  connection, from its query JSON or from an entry of the history; `firestore.queries.list` pages
+  and searches them, and others rename, move, duplicate, delete, export and import them.
+  `firestore.queries.run` runs one where its scope says, with the values it asks for, and passes
+  over a database whose connection is gone or now another project's, saying so.
+- The query history: a query run with `recordHistory` is kept with the values it was given and
+  never its results, and is listed, searched, shown, deleted and cleared with
+  `firestore.history.*`. A run is written after the query has been sent on its way, so that the
+  history neither delays nor fails it, and goes with its connection when that is removed.
+- The format of a query file, FireCraft's query JSON, has a JSON Schema in
+  `docs/formats/query-v1.schema.json`.
 
 ### Changed
 

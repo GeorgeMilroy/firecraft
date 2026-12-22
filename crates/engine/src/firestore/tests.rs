@@ -1374,3 +1374,4 @@ fn the_documents_of_a_page_that_is_refused_are_counted() {
 
 // The query commands (FS-009 to FS-057, FS-211), on the same rig.
 mod queries;
+mod saved_queries;

@@ -364,3 +364,130 @@ fn hostile_cells_are_drawn_inert_and_stay_in_their_cell() {
     // Nothing is drawn beside the cells: a pixel right of them is the ground.
     assert_eq!(picture.get_pixel(350, 84), picture.get_pixel(350, 90));
 }
+
+fn show_rows(stage: &mut Stage<Page>, count: usize) {
+    stage.change(|page, _, cx| {
+        page.table.update(cx, |table, cx| {
+            let asked = Rc::default();
+            table.set_rows(Rc::new(Numbers { count, asked }), cx);
+        });
+    });
+}
+
+/// A table without rows opens and selects none: its keys are those of its headers until the
+/// first rows come.
+#[test]
+fn a_table_without_rows_opens_and_selects_none() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(0, 3, &Rc::default());
+    assert_eq!(active(&mut stage).row, None);
+    stage.press("tab enter space shift-space f2 secondary-a");
+    assert_eq!(
+        events(&mut stage),
+        ["0", "0", "0"].map(|id| Event::Sort(id.into()))
+    );
+    assert_eq!(selected(&mut stage), Vec::<usize>::new());
+    show_rows(&mut stage, 5);
+    assert_eq!(active(&mut stage).row, Some(0));
+    stage.press("enter");
+    assert_eq!(
+        events(&mut stage),
+        [Event::Opened {
+            row: 0,
+            column: "0".into()
+        }]
+    );
+    // A header the user went to keeps the place while the rows are read again.
+    stage.press("up");
+    show_rows(&mut stage, 0);
+    show_rows(&mut stage, 5);
+    assert_eq!(active(&mut stage).row, None);
+}
+
+/// When rows go, the selection, the active row and the start of a range stay among those that
+/// are left, and the view is told.
+#[test]
+fn a_range_never_reaches_rows_that_are_gone() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(100, 3, &Rc::default());
+    stage.press("tab secondary-end space");
+    assert_eq!(selected(&mut stage), [99]);
+    events(&mut stage);
+    show_rows(&mut stage, 5);
+    assert_eq!(selected(&mut stage), Vec::<usize>::new());
+    assert_eq!(events(&mut stage), [Event::Selected]);
+    stage.press("shift-up");
+    assert_eq!(selected(&mut stage), [3, 4]);
+    events(&mut stage);
+    show_rows(&mut stage, 7);
+    assert_eq!(events(&mut stage), [], "nothing that was selected is gone");
+
+    // A range does not start from a row that went, not even when as many rows are back.
+    stage.press("secondary-end space");
+    show_rows(&mut stage, 5);
+    show_rows(&mut stage, 100);
+    stage.press("shift-up");
+    assert_eq!(selected(&mut stage), [3, 4]);
+}
+
+/// The edge of a column that is dragged stays that column's when others come before it.
+#[test]
+fn a_dragged_edge_stays_with_its_column() {
+    covers!(UI: "UX-101");
+    let mut stage = stage(10, 4, &Rc::default());
+    let none = Modifiers::default();
+    stage.push((197.0, 18.0), MouseButton::Left, none, 1);
+    stage.change(|page, _, cx| {
+        page.table.update(cx, |table, cx| {
+            let mut columns = columns(4);
+            columns.insert(1, Column::new("new", "New", 100.0));
+            table.set_columns(columns, cx);
+        });
+    });
+    stage.point_at((227.0, 18.0));
+    stage.release((227.0, 18.0), MouseButton::Left, none);
+    let resized = events(&mut stage);
+    assert!(!resized.is_empty());
+    assert!(
+        resized
+            .iter()
+            .all(|event| matches!(event, Event::Resized(id, _) if id == "1")),
+        "{resized:?}"
+    );
+    assert!((stage.node("ColumnHeader", "New").width() - 100.0).abs() < 0.5);
+    assert!((stage.node("ColumnHeader", "Field 1").width() - 130.0).abs() < 0.5);
+}
+
+struct Told;
+
+impl Rows for Told {
+    fn count(&self) -> usize {
+        1
+    }
+
+    fn cell(&self, _: usize, _: &str) -> Cell {
+        Cell::new("x").spoken("s\u{202e}t")
+    }
+}
+
+/// What a cell is read as, the description and the name of a table are marked as text that is
+/// drawn.
+#[test]
+fn what_is_read_of_a_table_is_marked() {
+    covers!("SEC-128");
+    let mut stage = stage(1, 1, &Rc::default());
+    stage.change(|page, _, cx| {
+        page.table.update(cx, |table, cx| {
+            table.set_rows(Rc::new(Told), cx);
+            table.set_description("d\u{202e}e", cx);
+        });
+    });
+    let tree = stage.tree();
+    assert_eq!(tree.get("Grid", "Documents").description, "d□e");
+    assert!(tree.find("GridCell", "s□t").is_some());
+    assert!(
+        tree.nodes
+            .iter()
+            .all(|node| !format!("{node:?}").contains("202e"))
+    );
+}

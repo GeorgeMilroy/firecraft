@@ -1,14 +1,16 @@
 //! Dialogs: a card over the view, which waits behind it.
 //!
 //! While a dialog is open Tab goes round inside it, Escape asks to close it, and nothing behind
-//! it takes the pointer. When it closes, the focus goes back to what had it before (UX-121). It
+//! it takes the pointer. After each frame the focus is looked for, and brought back when it is
+//! anywhere but in the topmost dialog of the window, whatever moved it; so what a dialog opens, a
+//! menu or a list, is drawn as part of its content. When it closes, the focus goes back to what had it before (UX-121). It
 //! never closes by itself (UX-130), nor by a press beside it, which could lose what was entered.
 
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, KeyDownEvent, Role, ScrollHandle, SharedString,
-    Subscription, Window, anchored, deferred, div, px,
+    FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Role, ScrollHandle, SharedString,
+    Subscription, WeakFocusHandle, Window, WindowId, anchored, deferred, div, px,
 };
 
 use super::popup::{self, Opener};
@@ -26,6 +28,43 @@ const MOST_STOPS: usize = 10_000;
 /// [`Dialog::close`] and drops the dialog, or keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dismissed;
+
+/// The dialogs that are open, in the order they were opened.
+#[derive(Default)]
+struct Opened(Vec<(WindowId, WeakFocusHandle)>);
+
+impl Global for Opened {}
+
+impl Opened {
+    /// Forgets the dialog with this focus, and those that are gone.
+    fn forget(&mut self, gone: &FocusHandle) {
+        self.0
+            .retain(|(_, focus)| focus.upgrade().is_some_and(|focus| focus != *gone));
+    }
+}
+
+/// Brings the focus back into the topmost dialog of the window when it is on something else that
+/// is drawn, or on nothing. The focus of what is not drawn yet is looked at after the next frame.
+fn hold_focus(window: &mut Window, cx: &mut App) {
+    let here = window.window_handle().window_id();
+    let top = cx
+        .default_global::<Opened>()
+        .0
+        .iter()
+        .rev()
+        .find_map(|(at, focus)| {
+            focus
+                .upgrade()
+                .filter(|focus| *at == here && focus.is_rendered(window))
+        });
+    let Some(top) = top else { return };
+    let outside = window
+        .focused(cx)
+        .is_none_or(|now| now.is_rendered(window) && !top.contains(&now, window));
+    if outside {
+        window.focus(&top, cx);
+    }
+}
 
 /// An open dialog. The view that opens it keeps it and draws [`layer`] with its content.
 pub struct Dialog {
@@ -52,6 +91,8 @@ impl Dialog {
         let opener = Opener::remember(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let opened = (window.window_handle().window_id(), focus.downgrade());
+        cx.default_global::<Opened>().0.push(opened);
         // When the control that has the focus goes away, the focus stays in the dialog.
         let lost = cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.focus, cx);
@@ -94,6 +135,7 @@ impl Dialog {
 
     /// Gives the focus back to what had it before the dialog opened. The view drops the dialog.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
+        cx.default_global::<Opened>().forget(&self.focus);
         self.opener.give_back(window, cx);
     }
 
@@ -163,6 +205,9 @@ impl Layer {
 
 impl RenderOnce for Layer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.in_place {
+            window.defer(cx, hold_focus);
+        }
         let theme = Theme::of(cx);
         let c = theme.colors;
         let state = self.dialog.read(cx);
@@ -191,7 +236,7 @@ impl RenderOnce for Layer {
                 },
             )
             .when(!state.text.is_empty(), |el| {
-                el.aria_description(spoken(&state.text))
+                el.described(state.text.clone())
             })
             .track_focus(&state.focus)
             .when(!self.in_place, |el| {

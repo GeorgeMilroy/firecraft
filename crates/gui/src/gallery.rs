@@ -192,7 +192,7 @@ fn places() -> Vec<select::Choice> {
 impl Gallery {
     pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = Self::sample_fields(window, cx);
-        let selects = Self::sample_selects(cx);
+        let selects = Self::sample_selects(window, cx);
         let menus = vec![
             cx.new(|_| MenuButton::new("Actions", None, actions())),
             cx.new(|_| MenuButton::new("More", Some(Icon::Ellipsis), actions())),
@@ -320,7 +320,7 @@ impl Gallery {
         fields
     }
 
-    fn sample_selects(cx: &mut Context<Self>) -> Vec<Entity<Select>> {
+    fn sample_selects(window: &mut Window, cx: &mut Context<Self>) -> Vec<Entity<Select>> {
         let selects = vec![
             cx.new(|cx| {
                 Select::new("Location", places(), Some(1), cx).hint("Where the data is kept.")
@@ -333,14 +333,15 @@ impl Gallery {
             cx.new(|cx| Select::new("Disabled", places(), Some(0), cx)),
             cx.new(|cx| Select::new("Busy", places(), Some(0), cx)),
         ];
-        let set = |at: usize, usable: Use, error: Option<&'static str>, cx: &mut Context<Self>| {
-            if let Some(select) = selects.get(at) {
-                select.update(cx, |select, cx| {
-                    select.set_usable(usable, cx);
-                    select.set_error(error.map(SharedString::from), cx);
-                });
-            }
-        };
+        let mut set =
+            |at: usize, usable: Use, error: Option<&'static str>, cx: &mut Context<Self>| {
+                if let Some(select) = selects.get(at) {
+                    select.update(cx, |select, cx| {
+                        select.set_usable(usable, window, cx);
+                        select.set_error(error.map(SharedString::from), cx);
+                    });
+                }
+            };
         set(3, Use::Ready, Some("This location has no database."), cx);
         set(
             4,

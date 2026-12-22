@@ -4,6 +4,10 @@
 //! A toast goes by itself after a while unless it says that something went wrong or offers an
 //! action: those stay until the user dismisses them (UX-130). None goes while the pointer is
 //! over them or the focus is in them.
+//!
+//! The pointer uses a toast without moving the focus, which stays on what the user works with: a
+//! toast lies above an open dialog, and a press on it must not take the focus out of the dialog
+//! (UX-121). Tab reaches its buttons when no dialog is open.
 
 use gpui::accesskit::Live;
 use gpui::prelude::*;
@@ -20,7 +24,8 @@ use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines, spoken};
 use crate::theme::Theme;
 
-/// The most toasts shown at once; older ones that would have gone by themselves make room.
+/// The most toasts shown at once; older ones that would have gone by themselves make room. While
+/// none of the older ones would, there are more.
 const MOST: usize = 4;
 
 /// What a toast says.
@@ -101,7 +106,10 @@ impl Toasts {
         let stays = toast.stays();
         self.shown.push((id, toast));
         if self.shown.len() > MOST
-            && let Some(oldest) = self.shown.iter().position(|(_, toast)| !toast.stays())
+            && let Some(oldest) = self
+                .shown
+                .iter()
+                .position(|(shown, toast)| *shown != id && !toast.stays())
         {
             self.shown.remove(oldest);
         }
@@ -162,6 +170,7 @@ impl Toasts {
                 },
             )
             .occlude()
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_hover(cx.listener(move |this, over: &bool, _, _| {
                 if *over {
                     this.hovered = Some(id);

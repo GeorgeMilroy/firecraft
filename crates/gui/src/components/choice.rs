@@ -207,9 +207,7 @@ impl Group {
                 Shape::Tabs => el.aria_selected(chosen),
                 Shape::Radios | Shape::Segments => el.aria_toggled(chosen.into()),
             })
-            .when_some(item.usable.reason(), |el, reason| {
-                el.aria_description(reason)
-            })
+            .when_some(item.usable.reason(), |el, reason| el.described(reason))
             .track_focus(focus)
             .relative()
             .flex()
@@ -423,7 +421,7 @@ impl Group {
                     .active(move |style| style.bg(c.pressed))
             })
             .when_some(self.on_close.clone(), |el, close| {
-                el.aria_keyshortcuts("Delete")
+                el.with_shortcut("Delete")
                     .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                         close(at, window, cx)
                     })
@@ -525,7 +523,7 @@ impl RenderOnce for Choice {
         let element = div()
             .id(self.id.clone())
             .semantics(role, spoken(&self.name), states)
-            .when_some(self.invalid.clone(), |el, error| el.aria_description(error))
+            .when_some(self.invalid.clone(), |el, error| el.described(error))
             .flex()
             .max_w_full();
         match self.shape {

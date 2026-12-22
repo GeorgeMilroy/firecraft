@@ -351,9 +351,10 @@ fn near(number: f64) -> Pixels {
 }
 
 /// A column whose edge is dragged: where the pointer took it, and its width then.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Resizing {
-    column: usize,
+    /// Its id: the columns may change while it is dragged.
+    column: SharedString,
     from: f32,
     width: f32,
 }
@@ -372,6 +373,8 @@ pub struct Table {
     /// Across and down.
     offset: (f64, f64),
     active: Place,
+    /// The active cell is a header only because there were no rows.
+    rowless: bool,
     selected: BTreeSet<usize>,
     /// Where a range selected with Shift begins.
     anchor: usize,
@@ -393,7 +396,7 @@ impl Table {
         rows: Rc<dyn Rows>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let mut table = Self {
             name: name.into(),
             description: SharedString::default(),
             empty: SharedString::default(),
@@ -408,12 +411,15 @@ impl Table {
                 row: Some(0),
                 column: 0,
             },
+            rowless: false,
             selected: BTreeSet::new(),
             anchor: 0,
             resizing: None,
             frame: Frame::default(),
             bounds: Bounds::default(),
-        }
+        };
+        table.keep_active();
+        table
     }
 
     /// Whether more rows may exist, and how many there are (UX-128).
@@ -437,19 +443,23 @@ impl Table {
         self
     }
 
-    /// Selects `rows` from the start.
+    /// Selects those of `rows` that exist from the start.
     #[must_use]
     pub fn selected_rows(mut self, rows: impl IntoIterator<Item = usize>) -> Self {
-        self.selected = rows.into_iter().collect();
+        let count = self.rows.count();
+        self.selected = rows.into_iter().filter(|row| *row < count).collect();
         self
     }
 
-    /// Other rows, such as more of them. The selection and the place stay where they still fit.
+    /// Other rows, such as more of them. The selection and the place stay where they still fit;
+    /// [`Event::Selected`] tells that selected rows are gone.
     pub fn set_rows(&mut self, rows: Rc<dyn Rows>, cx: &mut Context<Self>) {
         self.rows = rows;
         let count = self.rows.count();
-        self.selected.split_off(&count);
         self.keep_active();
+        if !self.selected.split_off(&count).is_empty() {
+            cx.emit(Event::Selected);
+        }
         cx.notify();
     }
 
@@ -497,12 +507,20 @@ impl Table {
         cx.notify();
     }
 
+    /// Keeps the active cell and the start of a range among the rows and columns there are.
     fn keep_active(&mut self) {
         let last = self.rows.count().checked_sub(1);
+        self.anchor = self.anchor.min(last.unwrap_or(0));
         self.active.row = match (self.active.row, last) {
             (Some(row), Some(last)) => Some(row.min(last)),
-            _ => None,
+            // The first rows to come take the place back from the header it had to go to.
+            (None, Some(_)) if self.rowless => Some(0),
+            (row, _) => {
+                self.rowless |= row.is_some();
+                None
+            }
         };
+        self.rowless &= last.is_none();
         self.active.column = self.active.column.min(self.columns.len().saturating_sub(1));
     }
 
@@ -554,11 +572,18 @@ impl Table {
     }
 
     fn select_range(&mut self, row: usize, cx: &mut Context<Self>) {
-        let range: RangeInclusive<usize> = self.anchor.min(row)..=self.anchor.max(row);
+        let Some(last) = self.rows.count().checked_sub(1) else {
+            return;
+        };
+        let (from, to) = (self.anchor.min(last), row.min(last));
+        let range: RangeInclusive<usize> = from.min(to)..=from.max(to);
         self.set_selected(range.collect(), cx);
     }
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
+        if row >= self.rows.count() {
+            return;
+        }
         self.anchor = row;
         let mut selected = self.selected.clone();
         if !selected.remove(&row) {
@@ -575,9 +600,9 @@ impl Table {
         }
     }
 
-    fn resize(&mut self, column: usize, width: f32, cx: &mut Context<Self>) {
+    fn resize(&mut self, column: &str, width: f32, cx: &mut Context<Self>) {
         let [narrow, wide] = Theme::of(cx).widths.column;
-        if let Some(column) = self.columns.get_mut(column) {
+        if let Some(column) = self.columns.iter_mut().find(|found| found.is(column)) {
             let width = width.clamp(narrow, wide);
             if (column.width - width).abs() > f32::EPSILON {
                 column.width = width;
@@ -602,6 +627,7 @@ impl Table {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        self.keep_active();
         let held = event.keystroke.modifiers;
         let secondary = held.secondary(cx);
         let count = self.rows.count();
@@ -618,7 +644,7 @@ impl Table {
             } else {
                 width * WIDTH_STEP
             };
-            self.resize(column, to, cx);
+            self.resize(&self.column_id(column), to, cx);
             self.reveal();
             return;
         }
@@ -676,6 +702,7 @@ impl Table {
         };
         cx.stop_propagation();
         self.active = to;
+        self.rowless = false;
         if held.shift
             && let Some(row) = to.row
         {
@@ -880,6 +907,7 @@ impl Draw<'_> {
                         row: None,
                         column: at,
                     };
+                    table.rowless = false;
                     cx.emit(Event::Menu {
                         row: None,
                         column: table.column_id(at),
@@ -895,6 +923,7 @@ impl Draw<'_> {
                         row: None,
                         column: at,
                     };
+                    table.rowless = false;
                     cx.emit(Event::Sort(id.clone()));
                     cx.notify();
                 });
@@ -906,20 +935,22 @@ impl Draw<'_> {
             )
             .child(div().min_w_0().truncate().child(inert(&column.label)))
             .children(sorted.map(|(icon, _)| icon.draw(theme.icon_xs, c.accent)))
-            .child(self.grip(at, column.width));
+            .child(self.grip(column));
         Some(self.mark(cell, self.is_active(None, at)).into_any_element())
     }
 
     /// The edge of a column, which the pointer drags. With the keyboard, Shift with Left and
     /// Right on the header does the same.
-    fn grip(&self, at: usize, width: f32) -> impl IntoElement {
+    fn grip(&self, column: &Column) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let c = theme.colors;
         let entity = self.entity.clone();
         let dragged = self
             .table
             .resizing
-            .is_some_and(|resizing| resizing.column == at);
+            .as_ref()
+            .is_some_and(|resizing| column.is(&resizing.column));
+        let (id, width) = (column.id.clone(), column.width);
         div()
             .id("grip")
             .group("grip")
@@ -944,7 +975,7 @@ impl Draw<'_> {
                 cx.stop_propagation();
                 entity.update(cx, |table, cx| {
                     table.resizing = Some(Resizing {
-                        column: at,
+                        column: id.clone(),
                         from: f32::from(event.position.x),
                         width,
                     });
@@ -1189,9 +1220,9 @@ fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
         if phase.bubble() {
             moved.update(cx, |table, cx| {
-                if let Some(resizing) = table.resizing {
+                if let Some(resizing) = table.resizing.clone() {
                     let by = f32::from(event.position.x) - resizing.from;
-                    table.resize(resizing.column, resizing.width + by, cx);
+                    table.resize(&resizing.column, resizing.width + by, cx);
                 }
             });
         }
@@ -1230,7 +1261,7 @@ impl Render for Table {
                 },
             )
             .when(!self.description.is_empty(), |el| {
-                el.aria_description(self.description.clone())
+                el.described(self.description.clone())
             })
             .aria_row_count(self.rows.count().saturating_add(1))
             .aria_column_count(self.columns.len())

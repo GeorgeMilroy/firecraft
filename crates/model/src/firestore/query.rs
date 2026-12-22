@@ -38,9 +38,9 @@ pub use checks::{
     check_query, disjunction_count, disjunctive_normal_form, dnf_condition_count, query_violations,
 };
 pub use json::{
-    MAX_LIMIT, MAX_QUERY_BYTES, MAX_QUERY_DEPTH, Part, PartRule, QUERY_FORMAT_VERSION,
-    QUERY_LIMITS, QueryTextError, query_json, read_pasted, read_query, structured_query_json,
-    write_query,
+    MAX_LIMIT, MAX_PLACE_CHARACTERS, MAX_QUERY_BYTES, MAX_QUERY_DEPTH, MAX_REFUSED_PARTS, Part,
+    PartRule, QUERY_FORMAT_VERSION, QUERY_LIMITS, QueryTextError, query_json, read_pasted,
+    read_query, structured_query_json, write_query,
 };
 pub use local::{
     SortColumn, SortKey, compare_documents, compare_ids, compare_values, condition_matches,

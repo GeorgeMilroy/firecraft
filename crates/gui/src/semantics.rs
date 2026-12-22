@@ -4,12 +4,19 @@
 //! *disabled*, *invalid*, *busy*, *modal* and live regions; [`Describe::semantics`] writes those
 //! on the element's node itself. Every element with a role goes through it.
 //!
+//! Every text a component gives assistive technology goes through [`Describe`] too, which marks
+//! the characters that would misrepresent it as they are drawn (SEC-128): a component gives the
+//! text as it is. The toolkit's own builders for texts are used in this file alone, which a test
+//! of the sources holds.
+//!
 //! The toolkit's report of its tree, which tests read, leaves the same states out, and the
 //! bounds. With the test-only `probe` feature they are added to it, in a property the interface
 //! never uses ([`PROBE`]).
 
 use gpui::accesskit::{HasPopup, Invalid, Live, Node, SortDirection};
 use gpui::{Role, SharedString, StatefulInteractiveElement};
+
+use crate::text::spoken;
 
 /// The states of a node that the toolkit has no builder for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,19 +75,43 @@ impl States {
     }
 }
 
-/// Gives an element its role, name and states.
+/// Gives an element its role, name, states and texts.
 pub trait Describe: StatefulInteractiveElement + Sized {
     /// The role, the name and the states of the element, which must have an id.
     #[must_use]
     fn semantics(self, role: Role, name: impl Into<SharedString>, states: States) -> Self {
         self.role(role)
-            .aria_label(name)
+            .aria_label(spoken(&name.into()))
             .a11y_synthetic_children(move |tree| {
                 let node = tree.parent_node();
                 states.write(node);
                 #[cfg(feature = "probe")]
                 probe(node);
             })
+    }
+
+    /// What is read after the name: a hint, an error, or why the control cannot be used.
+    #[must_use]
+    fn described(self, text: impl Into<SharedString>) -> Self {
+        self.aria_description(spoken(&text.into()))
+    }
+
+    /// What an empty field shows.
+    #[must_use]
+    fn with_placeholder(self, text: impl Into<SharedString>) -> Self {
+        self.aria_placeholder(spoken(&text.into()))
+    }
+
+    /// The text a field holds or a select shows.
+    #[must_use]
+    fn valued(self, text: impl Into<SharedString>) -> Self {
+        self.aria_value(spoken(&text.into()))
+    }
+
+    /// The keys that do the same.
+    #[must_use]
+    fn with_shortcut(self, keys: impl Into<SharedString>) -> Self {
+        self.aria_keyshortcuts(spoken(&keys.into()))
     }
 }
 

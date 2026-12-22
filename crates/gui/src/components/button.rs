@@ -335,8 +335,8 @@ impl RenderOnce for Button {
             .children(leading)
             .when(self.label, |el| el.child(inert(&self.name)))
             .children(self.trailing.map(|icon| icon.draw(icon_size, paint.ink)))
-            .when_some(description, |el, text| el.aria_description(text))
-            .when_some(self.shortcut, |el, keys| el.aria_keyshortcuts(keys))
+            .when_some(description, |el, text| el.described(text))
+            .when_some(self.shortcut, |el, keys| el.with_shortcut(keys))
             .when_some(
                 self.expanded,
                 gpui::StatefulInteractiveElement::aria_expanded,

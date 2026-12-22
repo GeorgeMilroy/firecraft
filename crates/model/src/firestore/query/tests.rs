@@ -280,7 +280,7 @@ fn a_newer_version_is_refused_as_unsupported_and_every_older_one_read() {
     let refused = read_query(zero.as_bytes()).unwrap_err();
     assert!(matches!(
         &refused,
-        QueryTextError::Parts(parts) if parts[0].rule == PartRule::VersionInvalid
+        QueryTextError::Parts { parts, .. } if parts[0].rule == PartRule::VersionInvalid
     ));
     let shown = refused.to_error();
     assert_eq!(
@@ -358,7 +358,7 @@ fn every_part_that_cannot_be_represented_is_reported() {
         "structuredQuery":{"from":[{"collectionId":"c"}],"findNearest":{},
         "where":{"fieldFilter":{"field":{"fieldPath":"a"},"op":"LIKE","value":{"$parameter":"p"}}},
         "limit":0}}"#;
-    let Err(QueryTextError::Parts(parts)) = read_query(text.as_bytes()) else {
+    let Err(QueryTextError::Parts { parts, .. }) = read_query(text.as_bytes()) else {
         panic!("not refused by its parts");
     };
     let rules: Vec<PartRule> = parts.iter().map(|part| part.rule).collect();
@@ -381,8 +381,66 @@ fn every_part_that_cannot_be_represented_is_reported() {
             Step::Member("limit".to_owned())
         ]
     );
-    let error = QueryTextError::Parts(parts).to_error();
+    let error = QueryTextError::Parts { parts, more: 0 }.to_error();
     assert_eq!(fact(&error, "count"), Some(FactValue::Unsigned(6)));
+}
+
+/// A text of 1 MiB that is wrong in as many places as fit in it, each far inside: the first
+/// parts are listed, the rest only counted, and a name as long as the text is cut in the place
+/// that holds it (SEC-061).
+#[test]
+fn a_refusal_holds_a_bounded_number_of_parts_with_bounded_places() {
+    covers!("SEC-061", "FS-210");
+    let held = |parts: &[Part]| -> usize {
+        parts
+            .iter()
+            .flat_map(|part| &part.place)
+            .map(|step| match step {
+                Step::Member(name) => name.len(),
+                Step::Index(_) => 0,
+            })
+            .sum()
+    };
+    let open = r#"{"compositeFilter":{"op":"AND","filters":["#.repeat(19);
+    let head = format!(
+        r#"{{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{{"from":[{{"collectionId":"u"}}],"where":{open}"#
+    );
+    let tail = "]}}".repeat(19) + "}}";
+    let zeros = (MAX_QUERY_BYTES - head.len() - tail.len() - 1) / 2;
+    let text = format!("{head}{}0{tail}", "0,".repeat(zeros));
+    let Err(error) = read_query(text.as_bytes()) else {
+        panic!("read");
+    };
+    assert_eq!(
+        fact(&error.to_error(), "count"),
+        Some(FactValue::Unsigned(u64::try_from(zeros + 1).unwrap()))
+    );
+    let QueryTextError::Parts { parts, more } = error else {
+        panic!("not refused by its parts");
+    };
+    assert_eq!(
+        (parts.len(), more),
+        (MAX_REFUSED_PARTS, zeros + 1 - MAX_REFUSED_PARTS)
+    );
+    assert!(held(&parts) < 100_000, "{}", held(&parts));
+
+    // Two hundred conditions, each refused below the same kind of long name.
+    let name = "é".repeat(2_000);
+    let wrong = format!(
+        r#"{{"fieldFilter":{{"field":{{"fieldPath":"a"}},"op":"EQUAL","value":{{"mapValue":{{"fields":{{"{name}":{{"x":1}}}}}}}}}}}}"#
+    );
+    let text = format!(
+        r#"{{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{{"from":[{{"collectionId":"u"}}],"where":{{"compositeFilter":{{"op":"AND","filters":[{}]}}}}}}}}"#,
+        vec![wrong; 200].join(",")
+    );
+    let Err(QueryTextError::Parts { parts, more }) = read_query(text.as_bytes()) else {
+        panic!("not refused by its parts");
+    };
+    assert_eq!((parts.len(), more), (100, 100));
+    for part in &parts {
+        assert!(held(std::slice::from_ref(part)) <= MAX_PLACE_CHARACTERS * 4 + '…'.len_utf8());
+        assert!(matches!(part.place.last(), Some(Step::Member(name)) if name.ends_with('…')));
+    }
 }
 
 #[test]
@@ -403,7 +461,7 @@ fn a_cursor_with_more_values_than_orders_is_refused() {
         "orderBy":[{"field":{"fieldPath":"a"}}],"startAt":{"values":[{"integerValue":"1"},{"integerValue":"2"}]}}}"#;
     assert!(matches!(
         read_query(text.as_bytes()),
-        Err(QueryTextError::Parts(parts)) if parts[0].rule == PartRule::CursorTooLong
+        Err(QueryTextError::Parts { parts, .. }) if parts[0].rule == PartRule::CursorTooLong
     ));
 }
 
@@ -415,7 +473,7 @@ fn a_parameter_inside_a_list_is_refused() {
         "value":{"arrayValue":{"values":[{"$parameter":"p"}]}}}}}}"#;
     assert!(matches!(
         read_query(text.as_bytes()),
-        Err(QueryTextError::Parts(parts)) if parts[0].rule == PartRule::ParameterNested
+        Err(QueryTextError::Parts { parts, .. }) if parts[0].rule == PartRule::ParameterNested
     ));
 }
 
@@ -573,7 +631,7 @@ fn a_console_address_is_refused_saying_so() {
 fn other_members_of_a_request_body_are_reported() {
     covers!("FS-210");
     let body = r#"{"structuredQuery":{"from":[{"collectionId":"c"}]},"readTime":"2026-12-01T00:00:00Z","transaction":"YQ=="}"#;
-    let Err(QueryTextError::Parts(parts)) = read_pasted(body.as_bytes(), &this()) else {
+    let Err(QueryTextError::Parts { parts, .. }) = read_pasted(body.as_bytes(), &this()) else {
         panic!("not refused");
     };
     assert_eq!(parts.len(), 2);
@@ -1729,7 +1787,7 @@ fn a_refused_value_inside_a_query_text_names_its_place_down_to_the_value() {
         "where":{"fieldFilter":{"field":{"fieldPath":"a"},"op":"EQUAL","value":
             {"mapValue":{"fields":{"secretName":{"arrayValue":{"values":[
                 {"nullValue":null},{"integerValue":"+1"}]}}}}}}}}}"#;
-    let Err(QueryTextError::Parts(parts)) = read_query(text.as_bytes()) else {
+    let Err(QueryTextError::Parts { parts, .. }) = read_query(text.as_bytes()) else {
         panic!("not refused by its parts");
     };
     assert_eq!(parts.len(), 1);
@@ -1754,7 +1812,11 @@ fn a_refused_value_inside_a_query_text_names_its_place_down_to_the_value() {
     let shown = format!(
         "{:?} {:?}",
         parts[0],
-        QueryTextError::Parts(parts.clone()).to_error()
+        QueryTextError::Parts {
+            parts: parts.clone(),
+            more: 0
+        }
+        .to_error()
     );
     assert!(!shown.contains("secretName"), "{shown}");
 }
@@ -1793,7 +1855,7 @@ fn a_pasted_rest_parent_names_documents_by_their_ids_and_never_holds_a_wildcard(
 fn a_pasted_parent_whose_database_is_not_an_id_is_refused_at_the_parent() {
     covers!("FS-210", "FS-303");
     let body = pasted_parent("projects/demo-project/databases/Not A Database!/documents");
-    let Err(QueryTextError::Parts(parts)) = read_pasted(body.as_bytes(), &this()) else {
+    let Err(QueryTextError::Parts { parts, .. }) = read_pasted(body.as_bytes(), &this()) else {
         panic!("a database ID KC-522 refuses was read");
     };
     assert_eq!(parts[0].rule, PartRule::DatabaseInvalid);
@@ -1822,7 +1884,8 @@ fn an_id_kc_517_refuses_is_refused_in_a_parent_a_wildcard_answer_and_a_collectio
         "../a",
         &format!("users/{long}"),
     ] {
-        let Err(QueryTextError::Parts(parts)) = read_query(text(parent, "orders").as_bytes())
+        let Err(QueryTextError::Parts { parts, .. }) =
+            read_query(text(parent, "orders").as_bytes())
         else {
             panic!("{parent} was read");
         };
@@ -1831,7 +1894,8 @@ fn an_id_kc_517_refuses_is_refused_in_a_parent_a_wildcard_answer_and_a_collectio
     // In a doubled-brace ID, the ID within is judged.
     assert!(read_query(text("users/{{x}}", "orders").as_bytes()).is_ok());
     for collection in ["..", ".", "__x__"] {
-        let Err(QueryTextError::Parts(parts)) = read_query(text("", collection).as_bytes()) else {
+        let Err(QueryTextError::Parts { parts, .. }) = read_query(text("", collection).as_bytes())
+        else {
             panic!("{collection} was read");
         };
         assert_eq!(parts[0].rule, PartRule::FromInvalid, "{collection}");
@@ -2034,7 +2098,7 @@ fn a_vector_parameter_is_refused_and_never_written_as_a_map() {
     }
     let text = write_query(&query, Style::Compact);
     assert!(!text.contains("mapValue"), "{text}");
-    let Err(QueryTextError::Parts(parts)) = read_query(text.as_bytes()) else {
+    let Err(QueryTextError::Parts { parts, .. }) = read_query(text.as_bytes()) else {
         panic!("a vector parameter was read");
     };
     assert_eq!(parts[0].rule, PartRule::ParameterInvalid);

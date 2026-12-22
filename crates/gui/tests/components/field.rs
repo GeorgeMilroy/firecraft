@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{
     Context, Entity, EntityInputHandler as _, Modifiers, MouseButton, Subscription, Window, div,
 };
+use std::ops::Range;
 
 pub struct Form {
     field: Entity<TextField>,
@@ -243,4 +244,88 @@ fn a_disabled_field_takes_nothing_and_an_invalid_one_says_why() {
     assert!(node.invalid && !node.disabled);
     assert_eq!(node.description, "There is no such path.");
     assert_eq!(stage.tree().problems(), Vec::<String>::new());
+}
+
+/// Text from outside in the hint, the error, the reason and the placeholder is read with the
+/// marks it is drawn with.
+#[test]
+fn what_is_read_beside_a_field_is_marked_as_it_is_drawn() {
+    covers!("SEC-128");
+    let mut stage = form(|field| field.placeholder("p\u{202e}q").hint("h\u{200b}i"));
+    let node = stage.node("TextInput", "Path");
+    assert_eq!(
+        (node.placeholder.as_str(), node.description.as_str()),
+        ("p□q", "h□i")
+    );
+    stage.change(|form, _, cx| {
+        form.field.update(cx, |field, cx| {
+            field.set_error(Some("no field a\u{202e}b\u{0}".into()), cx);
+        });
+    });
+    assert_eq!(stage.node("TextInput", "Path").description, "no field a□b□");
+    stage.change(|form, _, cx| {
+        form.field.update(cx, |field, cx| {
+            field.set_usable(Use::Disabled("of \u{2066}x".into()), cx);
+        });
+    });
+    assert_eq!(stage.node("TextInput", "Path").description, "of □x");
+}
+
+/// A cut, or a place the platform names in a text that has changed since, while an input method
+/// composes: what it commits then goes where the text is now.
+#[test]
+fn an_input_method_goes_on_after_the_text_it_composed_was_cut() {
+    covers!(UI: "UX-121");
+    let mut stage = form(|field| field.text("a"));
+    stage.press("end");
+    stage.change(|form, window, cx| {
+        form.field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "bcd", None, window, cx);
+            assert_eq!(field.marked_text_range(window, cx), Some(1..4));
+        });
+    });
+    stage.press("secondary-a secondary-x");
+    assert_eq!(value(&mut stage), "");
+    stage.change(|form, window, cx| {
+        form.field.update(cx, |field, cx| {
+            assert_eq!(field.marked_text_range(window, cx), None);
+            field.replace_text_in_range(None, "xé", window, cx);
+            field.replace_text_in_range(Some(7..9), "y", window, cx);
+            field.replace_and_mark_text_in_range(
+                Some(Range { start: 8, end: 5 }),
+                "z",
+                None,
+                window,
+                cx,
+            );
+            // One that ends before it starts, inside the text.
+            field.replace_text_in_range(Some(Range { start: 2, end: 1 }), "-", window, cx);
+        });
+    });
+    assert_eq!(value(&mut stage), "xé-yz");
+}
+
+/// A secret that was shown does not leave the field open for the next one.
+#[test]
+fn a_masked_field_hides_the_next_secret() {
+    covers!(UI: "UX-121");
+    let mut stage = form(|field| field.masked(Some(("Show".into(), "Hide".into()))));
+    let hidden = |stage: &mut Stage<Form>| stage.tree().find("Button", "Show").is_some();
+    stage.enter("first");
+    let masked = stage.picture();
+    stage.click_on("Button", "Show");
+    assert!(!hidden(&mut stage));
+    let taken = stage.change(|form, _, cx| form.field.update(cx, |field, cx| field.take(cx)));
+    assert_eq!(taken, "first");
+    assert!(hidden(&mut stage));
+    stage.click_on("Button", "Show");
+    stage.change(|form, window, cx| {
+        form.field.update(cx, |field, cx| {
+            field.set("other", cx);
+            field.focus(window, cx);
+        });
+    });
+    assert!(hidden(&mut stage));
+    stage.press("end");
+    assert_eq!(stage.picture(), masked, "as many dots, and nothing else");
 }

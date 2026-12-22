@@ -16,7 +16,8 @@
 //! [`crate::firestore::rest`], a parameter in place of a value as `{"$parameter": "<name>"}`. The members
 //! are written in the order above; `database`, `parameters` and `aggregations` only when they
 //! have a value. Reading refuses text above 1 MiB or nested deeper than 64 (SEC-061), a newer
-//! `formatVersion`, and every member it cannot represent, all of which it lists.
+//! `formatVersion`, and every member it cannot represent, of which it lists the first
+//! [`MAX_REFUSED_PARTS`] and counts the rest.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -51,6 +52,13 @@ pub const QUERY_LIMITS: Limits = Limits {
 
 /// The largest limit (FS-043).
 pub const MAX_LIMIT: u32 = 1_000_000;
+
+/// The most parts of a refused text that are listed; the rest are counted (FS-210, SEC-061).
+pub const MAX_REFUSED_PARTS: usize = 100;
+
+/// The most characters of the member names in the place of such a part. A longer place ends with
+/// the name that passes it, cut there with an ellipsis.
+pub const MAX_PLACE_CHARACTERS: usize = 1_000;
 
 /// The code of a query text refused (FS-210, UX-343).
 const PASTE_INVALID: ErrorCode = crate::error_code!("queries.paste_invalid");
@@ -138,7 +146,7 @@ impl PartRule {
 /// screen; the `Debug` form keeps its depth only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Part {
-    /// Where, outermost step first.
+    /// Where, outermost step first; cut at [`MAX_PLACE_CHARACTERS`].
     pub place: Vec<Step>,
     /// Which rule.
     pub rule: PartRule,
@@ -163,8 +171,15 @@ pub enum QueryTextError {
         /// The version the text names.
         found: u64,
     },
-    /// Parts that cannot be represented, every one of them (FS-210, UX-343).
-    Parts(Vec<Part>),
+    /// Parts that cannot be represented (FS-210, UX-343): the first [`MAX_REFUSED_PARTS`], and
+    /// how many more there are, so that a refusal never takes much more memory than its text
+    /// (SEC-061).
+    Parts {
+        /// The first ones.
+        parts: Vec<Part>,
+        /// How many more there are.
+        more: usize,
+    },
     /// A `parent` naming another project than the connection's (FS-210). The project is for
     /// the screen, which names it; it is in no fact and no `Debug` form.
     OtherProject {
@@ -183,7 +198,11 @@ impl fmt::Debug for QueryTextError {
                 .debug_struct("NewerVersion")
                 .field("found", found)
                 .finish(),
-            Self::Parts(parts) => f.debug_tuple("Parts").field(parts).finish(),
+            Self::Parts { parts, more } => f
+                .debug_struct("Parts")
+                .field("parts", parts)
+                .field("more", more)
+                .finish(),
             Self::OtherProject { .. } => f.write_str("OtherProject"),
             Self::ConsoleAddress => f.write_str("ConsoleAddress"),
         }
@@ -225,10 +244,10 @@ impl QueryTextError {
             Self::NewerVersion { found } => Error::new(Category::Unsupported, VERSION_NEWER)
                 .with_fact(crate::text!("found"), *found)
                 .with_fact(crate::text!("supported"), QUERY_FORMAT_VERSION),
-            Self::Parts(parts) => {
+            Self::Parts { parts, more } => {
                 let error = error
                     .with_fact(crate::text!("rule"), crate::text!("parts"))
-                    .with_fact(crate::text!("count"), parts.len());
+                    .with_fact(crate::text!("count"), parts.len().saturating_add(*more));
                 match parts.first() {
                     Some(part) => error.with_fact(crate::text!("first"), part.rule.name()),
                     None => error,
@@ -450,11 +469,38 @@ pub fn write_query(query: &Query, style: Style) -> String {
 // ---------------------------------------------------------------------------------------------
 // Reading.
 
-/// Reads a query text, gathering every part it cannot represent instead of stopping at the
-/// first.
+/// `place`, cut at [`MAX_PLACE_CHARACTERS`]: the text gives the names, and one may be as long as
+/// the text itself.
+fn bounded(place: &[Step]) -> Vec<Step> {
+    let mut left = MAX_PLACE_CHARACTERS;
+    let mut kept = Vec::with_capacity(place.len());
+    for step in place {
+        match step {
+            Step::Index(index) => kept.push(Step::Index(*index)),
+            Step::Member(name) => match name.char_indices().nth(left) {
+                None => {
+                    left = left.saturating_sub(name.chars().count());
+                    kept.push(Step::Member(name.clone()));
+                }
+                Some((end, _)) => {
+                    let mut cut = name.get(..end).unwrap_or_default().to_owned();
+                    cut.push('…');
+                    kept.push(Step::Member(cut));
+                    break;
+                }
+            },
+        }
+    }
+    kept
+}
+
+/// Reads a query text, gathering the parts it cannot represent instead of stopping at the first.
 struct Reader {
     place: Vec<Step>,
+    /// The first [`MAX_REFUSED_PARTS`] of them.
     parts: Vec<Part>,
+    /// How many more there are.
+    more: usize,
     /// The parameters declared, once read.
     declared: BTreeSet<String>,
 }
@@ -464,15 +510,20 @@ impl Reader {
         Self {
             place: Vec::new(),
             parts: Vec::new(),
+            more: 0,
             declared: BTreeSet::new(),
         }
     }
 
     fn fail<T>(&mut self, rule: PartRule) -> Option<T> {
-        self.parts.push(Part {
-            place: self.place.clone(),
-            rule,
-        });
+        if self.parts.len() < MAX_REFUSED_PARTS {
+            self.parts.push(Part {
+                place: bounded(&self.place),
+                rule,
+            });
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
         None
     }
 
@@ -488,6 +539,24 @@ impl Reader {
         let result = read(self);
         self.place.pop();
         result
+    }
+
+    /// Reads every item of a list, so that each refused one is reported; what was read is
+    /// dropped at the first refusal.
+    fn each<T>(
+        &mut self,
+        items: &[json::Value],
+        mut read: impl FnMut(&mut Self, &json::Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let mut kept = Some(Vec::new());
+        for (index, item) in items.iter().enumerate() {
+            let item = self.within(Step::Index(index), |reader| read(reader, item));
+            match (item, &mut kept) {
+                (Some(item), Some(list)) => list.push(item),
+                _ => kept = None,
+            }
+        }
+        kept
     }
 
     /// The members of an object, refusing each one not in `known`.
@@ -608,12 +677,7 @@ impl Reader {
             if items.is_empty() {
                 return reader.fail(PartRule::GroupEmpty);
             }
-            let read: Vec<Option<Filter>> = items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| reader.within(Step::Index(index), |r| r.filter(item)))
-                .collect();
-            read.into_iter().collect::<Option<Vec<_>>>()
+            reader.each(items, Self::filter)
         });
         Some(Filter::Group {
             op: op?,
@@ -652,32 +716,25 @@ impl Reader {
         let Some(items) = json.as_array() else {
             return self.fail(PartRule::WrongType);
         };
-        let read: Vec<Option<Order>> = items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                self.within(Step::Index(index), |reader| {
-                    reader.object(item, &["field", "direction"])?;
-                    let field = reader.member_field(item, "field");
-                    // An absent direction is ascending, as the REST API reads it.
-                    let direction = match item.get("direction") {
-                        None => Some(Direction::Ascending),
-                        Some(name) => reader.within(Step::Member("direction".to_owned()), |r| {
-                            let name = r.text(name)?;
-                            match Direction::from_rest_name(name) {
-                                Some(direction) => Some(direction),
-                                None => r.fail(PartRule::OperatorInvalid),
-                            }
-                        }),
-                    };
-                    Some(Order {
-                        field: field?,
-                        direction: direction?,
-                    })
-                })
+        self.each(items, |reader, item| {
+            reader.object(item, &["field", "direction"])?;
+            let field = reader.member_field(item, "field");
+            // An absent direction is ascending, as the REST API reads it.
+            let direction = match item.get("direction") {
+                None => Some(Direction::Ascending),
+                Some(name) => reader.within(Step::Member("direction".to_owned()), |r| {
+                    let name = r.text(name)?;
+                    match Direction::from_rest_name(name) {
+                        Some(direction) => Some(direction),
+                        None => r.fail(PartRule::OperatorInvalid),
+                    }
+                }),
+            };
+            Some(Order {
+                field: field?,
+                direction: direction?,
             })
-            .collect();
-        read.into_iter().collect()
+        })
     }
 
     fn cursor(&mut self, json: &json::Value) -> Option<Cursor> {
@@ -697,12 +754,7 @@ impl Reader {
                 let Some(items) = values.as_array() else {
                     return reader.fail(PartRule::WrongType);
                 };
-                let read: Vec<Option<Operand>> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| reader.within(Step::Index(index), |r| r.operand(item)))
-                    .collect();
-                read.into_iter().collect()
+                reader.each(items, Self::operand)
             }),
         };
         Some(Cursor {
@@ -773,15 +825,7 @@ impl Reader {
                     let Some(items) = fields.as_array() else {
                         return r.fail(PartRule::WrongType);
                     };
-                    let read: Vec<Option<FieldPath>> = items
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| {
-                            r.within(Step::Index(index), |r| r.field_reference(item))
-                        })
-                        .collect();
-                    read.into_iter()
-                        .collect::<Option<Vec<_>>>()
+                    r.each(items, Self::field_reference)
                         .map(|fields| (!fields.is_empty()).then_some(fields))
                 })
             }),
@@ -857,39 +901,32 @@ impl Reader {
         let Some(items) = json.as_array() else {
             return self.fail(PartRule::WrongType);
         };
-        let mut parameters = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            let parameter = self.within(Step::Index(index), |reader| {
-                reader.object(item, &["name", "type", "whenEmpty"])?;
-                let name = reader
-                    .required(item, "name")
-                    .and_then(|name| name.as_str())
-                    .filter(|name| is_parameter_name(name));
-                let kind = reader
-                    .required(item, "type")
-                    .and_then(|kind| kind.as_str())
-                    .and_then(kind_from_rest_name);
-                let when_empty = match item.get("whenEmpty") {
-                    None => Some(WhenEmpty::Error),
-                    Some(word) => word.as_str().and_then(WhenEmpty::from_json_name),
-                };
-                match (name, kind, when_empty) {
-                    (Some(name), Some(kind), Some(when_empty))
-                        if !reader.declared.contains(name) =>
-                    {
-                        reader.declared.insert(name.to_owned());
-                        Some(Parameter {
-                            name: name.to_owned(),
-                            kind,
-                            when_empty,
-                        })
-                    }
-                    _ => reader.fail(PartRule::ParameterInvalid),
+        self.each(items, |reader, item| {
+            reader.object(item, &["name", "type", "whenEmpty"])?;
+            let name = reader
+                .required(item, "name")
+                .and_then(|name| name.as_str())
+                .filter(|name| is_parameter_name(name));
+            let kind = reader
+                .required(item, "type")
+                .and_then(|kind| kind.as_str())
+                .and_then(kind_from_rest_name);
+            let when_empty = match item.get("whenEmpty") {
+                None => Some(WhenEmpty::Error),
+                Some(word) => word.as_str().and_then(WhenEmpty::from_json_name),
+            };
+            match (name, kind, when_empty) {
+                (Some(name), Some(kind), Some(when_empty)) if !reader.declared.contains(name) => {
+                    reader.declared.insert(name.to_owned());
+                    Some(Parameter {
+                        name: name.to_owned(),
+                        kind,
+                        when_empty,
+                    })
                 }
-            });
-            parameters.push(parameter);
-        }
-        parameters.into_iter().collect()
+                _ => reader.fail(PartRule::ParameterInvalid),
+            }
+        })
     }
 
     fn aggregations(&mut self, json: &json::Value) -> Option<Vec<Aggregation>> {
@@ -899,12 +936,7 @@ impl Reader {
         if items.is_empty() {
             return self.fail(PartRule::AggregationInvalid);
         }
-        let read: Vec<Option<Aggregation>> = items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| self.within(Step::Index(index), |r| r.aggregation(item)))
-            .collect();
-        read.into_iter().collect()
+        self.each(items, Self::aggregation)
     }
 
     fn aggregation(&mut self, json: &json::Value) -> Option<Aggregation> {
@@ -960,7 +992,10 @@ impl Reader {
     fn finish<T>(self, result: Option<T>) -> Result<T, QueryTextError> {
         match result {
             Some(value) if self.parts.is_empty() => Ok(value),
-            _ => Err(QueryTextError::Parts(self.parts)),
+            _ => Err(QueryTextError::Parts {
+                parts: self.parts,
+                more: self.more,
+            }),
         }
     }
 }

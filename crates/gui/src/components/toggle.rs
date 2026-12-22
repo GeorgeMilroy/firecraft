@@ -264,7 +264,7 @@ impl RenderOnce for Toggle {
                 On::Yes => Toggled::True,
                 On::Partly => Toggled::Mixed,
             })
-            .when_some(description, |el, text| el.aria_description(text))
+            .when_some(description, |el, text| el.described(text))
             .track_focus(&focus)
             .group(group)
             .relative()

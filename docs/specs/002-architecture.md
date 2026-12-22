@@ -55,7 +55,7 @@ the exact versions.
 | ARC-002 | `unsafe` code MUST be forbidden workspace-wide by lint. An exception requires a decision record naming the single module allowed to contain it. | M0 | U |
 | ARC-003 | The workspace MUST build with the latest stable Rust toolchain, declared as `rust-version`. Raising it is a pull request of its own. | M0 | U |
 | ARC-004 | Non-test code MUST NOT panic on any input from a file, the network, the clipboard or the local store. Lints MUST deny `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked arithmetic on such paths outside tests. | M0 | U, P |
-| ARC-005 | Every dependency MUST come from crates.io at a released version, carry a license on the allow list, and be justified by the change that adds it: in its pull request, or, while there is one maintainer, in the comment above its entry in `Cargo.toml` (SEC-082, ADR-0016). A license outside the allow list is admitted only by an exception for one crate in `deny.toml`, which states the reason and the builds the crate is part of. Git dependencies and vendored forks require a decision record. | M0 | U, R |
+| ARC-005 | Every dependency MUST come from crates.io at a released version, carry a license on the allow list, and be justified by the change that adds it: in its pull request, or, while there is one maintainer, in the comment above its entry in `Cargo.toml` (SEC-082, ADR-0016). A license outside the allow list is admitted only by an exception for one crate in `deny.toml`, which states the reason and the builds the crate is part of. Git dependencies and vendored forks require a decision record. `cargo xtask rules` holds the license exceptions to an accepted list. | M0 | U, R |
 
 ## 4. Workspace and layering
 

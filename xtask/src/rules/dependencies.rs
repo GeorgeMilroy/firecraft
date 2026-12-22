@@ -11,7 +11,9 @@
 //! - `deny.toml` keeps `cargo deny` enforcing the same: `unknown-registry` and `unknown-git` at
 //!   `deny`, no registry but crates.io, no allowed Git source or organization, `wildcards` at
 //!   `deny`, and the license policy an allow list (a non-empty `allow` and none of the old keys
-//!   that widened it).
+//!   that widened it). Its `exceptions` are those of [`ACCEPTED_LICENSE_EXCEPTIONS`], each for its
+//!   crate and its licenses alone, and nothing beside them admits a license: no `clarify`, and no
+//!   file of [`EXCEPTION_FILES`].
 //!
 //! What it cannot show: that a license is the one the crate really carries, and that the pull
 //! request that added a dependency justified it. `cargo deny` reads the licenses; the review
@@ -69,6 +71,101 @@ const WIDENING_LICENSE_KEYS: &[&str] = &[
     "default",
     "unlicensed",
 ];
+
+/// The crates that may carry a license outside the allow list, each with those licenses. The
+/// reasons and the builds each is part of are above its entry in `deny.toml` (ARC-005). Another
+/// one is another decision of the project's owner, and changes this table in the same review.
+const ACCEPTED_LICENSE_EXCEPTIONS: &[(&str, &[&str])] = &[
+    ("webpki-root-certs", &["CDLA-Permissive-2.0"]),
+    ("libfuzzer-sys", &["NCSA"]),
+    ("clipboard-win", &["BSL-1.0"]),
+    ("error-code", &["BSL-1.0"]),
+    ("cbindgen", &["MPL-2.0"]),
+    ("option-ext", &["MPL-2.0"]),
+    ("dwrote", &["MPL-2.0"]),
+];
+
+/// The files beside `deny.toml` from which `cargo deny` takes license exceptions too.
+const EXCEPTION_FILES: &[&str] = &[
+    "deny.exceptions.toml",
+    ".deny.exceptions.toml",
+    ".cargo/deny.exceptions.toml",
+];
+
+/// Whether `entry` of `[licenses] exceptions` is one of [`ACCEPTED_LICENSE_EXCEPTIONS`], or
+/// admits fewer licenses than it. An entry written in another way is not.
+fn is_accepted_exception(entry: &toml::Value) -> bool {
+    let Some(entry) = entry.as_table() else {
+        return false;
+    };
+    let name = entry.get("crate").and_then(toml::Value::as_str);
+    let allow = entry.get("allow").and_then(toml::Value::as_array);
+    let (Some(name), Some(allow), 2) = (name, allow, entry.len()) else {
+        return false;
+    };
+    ACCEPTED_LICENSE_EXCEPTIONS
+        .iter()
+        .any(|(accepted, licenses)| {
+            *accepted == name
+                && allow.iter().all(|license| {
+                    license
+                        .as_str()
+                        .is_some_and(|text| licenses.contains(&text))
+                })
+        })
+}
+
+/// The findings for the files of [`EXCEPTION_FILES`] among `files`.
+fn check_exception_files(files: &[String]) -> Vec<Finding> {
+    files
+        .iter()
+        .filter(|file| EXCEPTION_FILES.contains(&file.as_str()))
+        .map(|file| {
+            finding(
+                file,
+                1,
+                ID,
+                "a license exception belongs in `deny.toml`, where this check reads it",
+            )
+        })
+        .collect()
+}
+
+/// The findings of the license exceptions in `licenses`, the `[licenses]` table of `text`.
+fn check_exceptions(text: &str, licenses: Option<&toml::Value>) -> Vec<Finding> {
+    let get = |key: &str| licenses.and_then(|licenses| licenses.get(key));
+    let mut out = Vec::new();
+    let entries = match get("exceptions") {
+        None => [].as_slice(),
+        Some(toml::Value::Array(entries)) => entries.as_slice(),
+        Some(other) => std::slice::from_ref(other),
+    };
+    for entry in entries.iter().filter(|entry| !is_accepted_exception(entry)) {
+        let name = ["crate", "name"]
+            .iter()
+            .find_map(|key| entry.get(*key))
+            .and_then(toml::Value::as_str)
+            .unwrap_or("?");
+        out.push(finding(
+            DENY,
+            line_of(text, &format!("\"{name}\"")),
+            ID,
+            format!(
+                "the license exception for `{name}` is not one that was accepted; add it to \
+                 ACCEPTED_LICENSE_EXCEPTIONS in xtask/src/rules/dependencies.rs once it is"
+            ),
+        ));
+    }
+    if get("clarify").is_some() {
+        out.push(finding(
+            DENY,
+            line_of(text, "clarify"),
+            ID,
+            "`[licenses] clarify` states a crate's license in place of the crate, which admits any",
+        ));
+    }
+    out
+}
 
 fn parse(path: &str, text: &str, out: &mut Vec<Finding>) -> Option<toml::Table> {
     match text.parse::<toml::Table>() {
@@ -492,6 +589,7 @@ pub fn check_deny(text: &str) -> Vec<Finding> {
             ));
         }
     }
+    out.extend(check_exceptions(text, licenses));
     out
 }
 
@@ -521,6 +619,7 @@ pub fn run() -> Result<Vec<Finding>, String> {
         out.extend(check_manifest(manifest));
     }
     out.extend(check_deny(&repo::read(DENY)?));
+    out.extend(check_exception_files(&repo::files()?));
     Ok(out)
 }
 
@@ -532,6 +631,8 @@ mod tests {
     };
     use firecraft_testkit::covers;
     use std::collections::BTreeSet;
+
+    use crate::repo;
 
     const LOCK: &str = "version = 4\n\n\
         [[package]]\nname = \"a\"\nversion = \"0.0.1\"\ndependencies = [\"serde\"]\n\n\
@@ -774,6 +875,56 @@ mod tests {
                 "{expected}: {found:?}"
             );
         }
+    }
+
+    /// The license exceptions are the accepted ones: one more, one with another license, one for
+    /// a release or written in another way fails, whatever crate it is for.
+    #[test]
+    fn deny_toml_admits_no_license_exception_beyond_the_accepted_ones() {
+        covers!("ARC-005");
+        let real = repo::read(super::DENY).unwrap();
+        assert_eq!(strings(&check_deny(&real)), Vec::<String>::new());
+        // The table and the file name the same crates, so that neither keeps a dead entry.
+        for (name, _) in super::ACCEPTED_LICENSE_EXCEPTIONS {
+            assert!(real.contains(&format!("crate = \"{name}\" }}")), "{name}");
+        }
+        let last = "  { allow = [\"MPL-2.0\"], crate = \"dwrote\" },\n";
+        for (with, expected) in [
+            (
+                "{ allow = [\"MPL-2.0\"], crate = \"new\" },",
+                "exception for `new`",
+            ),
+            (
+                "{ allow = [\"MPL-2.0\", \"GPL-3.0\"], crate = \"dwrote\" },",
+                "exception for `dwrote`",
+            ),
+            (
+                "{ allow = [\"MPL-2.0\"], crate = \"dwrote@0.11\" },",
+                "exception for `dwrote@0.11`",
+            ),
+            (
+                "{ allow = [\"MPL-2.0\"], name = \"old-form\" },",
+                "exception for `old-form`",
+            ),
+            ("\"dwrote\",", "exception for `?`"),
+        ] {
+            let text = real.replacen(last, &format!("{last}  {with}\n"), 1);
+            assert_ne!(text, real);
+            let found = strings(&check_deny(&text));
+            assert_eq!(found.len(), 1, "{with}: {found:?}");
+            assert!(found[0].contains(expected), "{found:?}");
+        }
+        let clarified = format!("{real}\n[[licenses.clarify]]\ncrate = \"x\"\n");
+        assert_eq!(check_deny(&clarified).len(), 1);
+        let files = [
+            super::DENY,
+            "crates/deny.exceptions.toml",
+            "deny.exceptions.toml",
+        ];
+        assert_eq!(
+            super::check_exception_files(&files.map(str::to_owned)).len(),
+            1
+        );
     }
 
     const FACTS: &str = "[workspace.dependencies]\n\

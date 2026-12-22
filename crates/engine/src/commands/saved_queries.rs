@@ -7,6 +7,11 @@
 //! reader and kept as the model writes it. A folder is a name on a saved query and nothing of its
 //! own: names joined by `/`, gone with its last query.
 //!
+//! **The database.** A query's own `database` (FS-303) and its scope may name two databases. Every
+//! answer that shows, saves or runs a saved query says where it runs ([`DatabaseUse`]) and which
+//! database its text names in vain. Where the scope is one database and the text names another,
+//! a save, an import and a run are refused ([`DATABASE_DIFFERS`]) until the caller chooses.
+//!
 //! **Where they are** (SEC-079): in the store, and on the web below the root of the origin in the
 //! session only ([`crate::local::queries`]), which every answer says.
 //!
@@ -27,6 +32,7 @@ use firecraft_model::firestore::query::{
 };
 use firecraft_model::firestore::{DatabaseName, check_database_id, rest};
 use firecraft_model::json::{self, ReadError, Style};
+use firecraft_model::literal::must_escape;
 use firecraft_model::typed_json::Step;
 use firecraft_model::{
     Category, Confirm, Effect, Error, ErrorCode, RunsAs, Scope, StaticText, Undo, error_code, text,
@@ -58,8 +64,9 @@ use crate::spec::{CommandMeta, StoreNeed};
 
 /// The code of a save whose parameters do not make a saved query: the fact `rule` says why.
 pub const SAVE_INVALID: ErrorCode = error_code!("queries.save_invalid");
-/// The code of a name that is empty, or longer than [`MAX_NAME_CHARACTERS`]; the fact `limit` is
-/// that bound.
+/// The code of a name that is empty, or longer than [`MAX_NAME_CHARACTERS`], or holds a character
+/// that is not seen or changes how the rest reads (SEC-128): the fact `rule` is then
+/// `hidden_character`. The fact `limit` is that bound.
 pub const NAME_INVALID: ErrorCode = error_code!("queries.name_invalid");
 /// The code of a folder that cannot be one: the fact `rule` says why.
 pub const FOLDER_INVALID: ErrorCode = error_code!("queries.folder_invalid");
@@ -79,6 +86,11 @@ pub const TARGET_MISSING: ErrorCode = error_code!("queries.target_missing");
 /// scope's kind.
 pub const OUT_OF_SCOPE: ErrorCode = error_code!("firestore.query_out_of_scope");
 
+/// The code of a save, an import or a run of a query whose scope is one database while its own
+/// `database` is another (FS-303): neither is taken for the other. The two are named for the
+/// screen in a partial result. A save or an import is given `keep_database`, a run the `database`.
+pub const DATABASE_DIFFERS: ErrorCode = error_code!("queries.database_differs");
+
 /// The most saved queries kept.
 pub const MAX_QUERIES: usize = 1_000;
 /// The most characters of a saved query's name, and of one folder's.
@@ -94,8 +106,6 @@ pub const MAX_LIMIT: usize = 200;
 /// About how many bytes a page holds at most: it ends before the item that would pass it, and
 /// always holds one.
 pub const MAX_PAGE_BYTES: usize = 1 << 20;
-/// The most parts of a refused text that are listed (FS-210).
-const MAX_PARTS: usize = 100;
 /// The most characters of the place of such a part.
 const MAX_PLACE_CHARACTERS: usize = 200;
 
@@ -204,6 +214,8 @@ pub struct ParameterView {
 /// What a kept query text says, or why this build cannot read it.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct QueryView {
+    /// The database its text names (FS-303); none when it is that of where it runs.
+    pub database: Option<String>,
     /// What it reads.
     pub target: Option<TargetView>,
     /// It is an aggregation (FS-047).
@@ -264,6 +276,7 @@ pub(crate) fn query_view(read: &Result<Query, Error>) -> QueryView {
         }
     };
     QueryView {
+        database: query.database.clone(),
         target: Some(target_view(query)),
         aggregation: !query.aggregations.is_empty(),
         parameters: query
@@ -383,11 +396,17 @@ fn save_invalid(rule: StaticText) -> Error {
     Error::new(Category::InvalidInput, SAVE_INVALID).with_fact(text!("rule"), rule)
 }
 
-/// `name` as a query is saved under it: trimmed, not empty.
+/// `name` as a query is saved under it: trimmed, not empty, and with nothing hidden in it, so
+/// that two names that look the same are the same (SEC-128).
 fn query_name(name: &str) -> Result<String, Error> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARACTERS {
         return Err(Error::new(Category::InvalidInput, NAME_INVALID)
+            .with_fact(text!("limit"), MAX_NAME_CHARACTERS));
+    }
+    if name.contains(must_escape) {
+        return Err(Error::new(Category::InvalidInput, NAME_INVALID)
+            .with_fact(text!("rule"), text!("hidden_character"))
             .with_fact(text!("limit"), MAX_NAME_CHARACTERS));
     }
     Ok(name.to_owned())
@@ -418,6 +437,17 @@ fn folder_name(folder: &str) -> Result<String, Error> {
         );
     }
     Ok(names.join("/"))
+}
+
+/// `folder` as a query is put in it: as [`folder_name`] has it, and with nothing hidden in it
+/// (SEC-128). A folder that is only looked for may be one another build kept, and is not held to
+/// that, so that it can still be renamed and deleted.
+fn new_folder(folder: &str) -> Result<String, Error> {
+    let folder = folder_name(folder)?;
+    if folder.contains(must_escape) {
+        return Err(folder_invalid(text!("hidden_character")));
+    }
+    Ok(folder)
 }
 
 /// A folder that must be one, not the place outside every folder.
@@ -608,6 +638,164 @@ fn same_scope(left: &QueryScope, right: &QueryScope) -> bool {
     }
 }
 
+// ----- the database ----------------------------------------------------------------------------
+
+/// Which database is kept when the scope is one database and the query names another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepDatabase {
+    /// The scope's: it is written into the query.
+    Scope,
+    /// The query's: the scope becomes that database of its connection.
+    Query,
+}
+
+/// A place a saved query runs on.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RunsOn {
+    /// The connection's ID; none for the one the run gives.
+    pub connection: Option<String>,
+    /// The database ID; none for the one the run gives, or its connection's default database.
+    pub database: Option<String>,
+}
+
+/// Which databases a saved query runs on when a run gives none, and the one it names in vain.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DatabaseUse {
+    /// Where it runs. A database of the scope that is unresolved is not here.
+    pub runs_on: Vec<RunsOn>,
+    /// The database its text names, or that the entry of the history ran on, when it does not run
+    /// there or runs elsewhere too.
+    pub overridden: Option<String>,
+    /// Its scope is one database and its text names another: a run is refused with
+    /// `queries.database_differs` until it gives the database.
+    pub needs_choice: bool,
+}
+
+/// The databases are not in a `Debug` form (SEC-091).
+impl fmt::Debug for DatabaseUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseUse")
+            .field("runs_on", &self.runs_on.len())
+            .field("overridden", &self.overridden.is_some())
+            .field("needs_choice", &self.needs_choice)
+            .finish()
+    }
+}
+
+/// `named` when a database in `used` is another, or not known.
+fn overridden<'a>(
+    named: Option<&str>,
+    mut used: impl Iterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    named
+        .filter(|named| used.any(|used| used != Some(*named)))
+        .map(str::to_owned)
+}
+
+/// Where a query of `scope` runs whose text names the database `own`. `ran_on` is the database it
+/// ran on, when it is saved from the history.
+fn database_use(
+    book: &Book,
+    scope: &QueryScope,
+    own: Option<&str>,
+    ran_on: Option<&str>,
+) -> DatabaseUse {
+    let runs_on = match scope {
+        QueryScope::All => vec![RunsOn {
+            connection: None,
+            database: own.map(str::to_owned),
+        }],
+        QueryScope::Connection(id) => vec![RunsOn {
+            connection: Some(id.as_str().to_owned()),
+            database: own.map(str::to_owned).or_else(|| default_of(book, id)),
+        }],
+        QueryScope::Databases(databases) => databases
+            .iter()
+            .filter(|entry| database_view(book, entry).unresolved.is_none())
+            .map(|entry| RunsOn {
+                connection: Some(entry.connection_id.as_str().to_owned()),
+                database: Some(entry.database_id.clone()),
+            })
+            .collect(),
+    };
+    let named = ran_on.or(own);
+    DatabaseUse {
+        overridden: match scope {
+            QueryScope::Databases(databases) => overridden(
+                named,
+                databases.iter().map(|entry| Some(&*entry.database_id)),
+            ),
+            _ => overridden(named, runs_on.iter().map(|place| place.database.as_deref())),
+        },
+        needs_choice: differing(scope, own).is_some(),
+        runs_on,
+    }
+}
+
+/// The default database of the connection `id`, when it is saved.
+fn default_of(book: &Book, id: &RecordId) -> Option<String> {
+    book.get(id)
+        .map(|held| held.record.default_database.clone())
+}
+
+/// Two databases that disagree, by their IDs.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Differing {
+    scope: String,
+    query: String,
+}
+
+/// The one database of `scope` and the one the query names, `own`, when they are not the same.
+fn differing(scope: &QueryScope, own: Option<&str>) -> Option<Differing> {
+    let QueryScope::Databases(databases) = scope else {
+        return None;
+    };
+    let ([only], Some(own)) = (databases.as_slice(), own) else {
+        return None;
+    };
+    (only.database_id != own).then(|| Differing {
+        scope: only.database_id.clone(),
+        query: own.to_owned(),
+    })
+}
+
+/// Makes the one database of `scope` and that of `query` the same, as `keep` says, or gives the
+/// two when it does not say.
+fn settle(
+    scope: &mut QueryScope,
+    query: &mut Query,
+    keep: Option<KeepDatabase>,
+) -> Option<Differing> {
+    let differing = differing(scope, query.database.as_deref())?;
+    match (keep, scope) {
+        (Some(KeepDatabase::Scope), _) => query.database = Some(differing.scope),
+        (Some(KeepDatabase::Query), QueryScope::Databases(databases)) => {
+            for entry in databases {
+                entry.database_id.clone_from(&differing.query);
+            }
+        }
+        _ => return Some(differing),
+    }
+    None
+}
+
+/// The refusal of two databases that disagree, which names them for the screen first: an error
+/// holds no name.
+async fn database_differs(context: &Context, databases: Differing) -> Error {
+    let refusal = TextRefusal {
+        databases: Some(databases),
+        ..TextRefusal::default()
+    };
+    match context
+        .partial_result(&TextRefused { refusal: &refusal })
+        .await
+    {
+        Ok(()) => Error::new(Category::InvalidInput, DATABASE_DIFFERS),
+        Err(error) => error,
+    }
+}
+
 /// The target a saved query is found by, from its query.
 fn stored_target(query: &Query) -> QueryTarget {
     let view = target_view(query);
@@ -622,10 +810,13 @@ fn stored_target(query: &Query) -> QueryTarget {
 /// aggregations than it allows (FS-303).
 fn kept_text(query: &Query) -> Result<String, Error> {
     if query.aggregations.len() > MAX_AGGREGATIONS {
-        return Err(QueryTextError::Parts(vec![Part {
-            place: vec![Step::Member(String::from("aggregations"))],
-            rule: PartRule::AggregationInvalid,
-        }])
+        return Err(QueryTextError::Parts {
+            parts: vec![Part {
+                place: vec![Step::Member(String::from("aggregations"))],
+                rule: PartRule::AggregationInvalid,
+            }],
+            more: 0,
+        }
         .to_error());
     }
     let text = write_query(query, Style::Compact);
@@ -691,7 +882,8 @@ pub struct ListParams {
     /// of its own, or of every connection.
     #[serde(default)]
     pub connection: Option<String>,
-    /// With `connection`, only those that run on this database of it.
+    /// With `connection`, only those that run on this database of it: a query that names a
+    /// database itself runs on no other, unless its scope is a set of databases.
     #[serde(default)]
     pub database: Option<String>,
     /// Only those in this folder, or in one within it.
@@ -727,8 +919,10 @@ pub struct SavedQueryView {
     pub name: String,
     /// Its folder, the names joined by `/`; empty when it is in none.
     pub folder: String,
-    /// Where it runs.
+    /// Where it may run.
     pub scope: ScopeView,
+    /// The databases it runs on.
+    pub databases: DatabaseUse,
     /// What it reads and asks for.
     pub query: QueryView,
 }
@@ -762,6 +956,7 @@ fn saved_view(book: &Book, saved: &SavedQuery, read: &Result<Query, Error>) -> S
         name: saved.name.clone(),
         folder: saved.folder.clone(),
         scope: scope_view(book, &saved.scope),
+        databases: database_use(book, &saved.scope, query.database.as_deref(), None),
         query,
     }
 }
@@ -805,14 +1000,23 @@ pub struct ListOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct List;
 
-/// Whether a query of `scope` runs on `connection`, and on its `database` when one is given.
-fn runs_on(scope: &QueryScope, connection: Option<&RecordId>, database: Option<&str>) -> bool {
+/// Whether `query` runs on `connection`, and on its `database` when one is given.
+fn runs_on(query: &SavedQuery, connection: Option<&RecordId>, database: Option<&str>) -> bool {
     let Some(connection) = connection else {
         return true;
     };
-    match scope {
-        QueryScope::All => true,
-        QueryScope::Connection(id) => id == connection,
+    // The database its text names is the one it runs on, whatever the tab's is (FS-303).
+    let named = || {
+        database.is_none_or(|database| {
+            read_kept(&query.query)
+                .ok()
+                .and_then(|query| query.database)
+                .is_none_or(|own| own == database)
+        })
+    };
+    match &query.scope {
+        QueryScope::All => named(),
+        QueryScope::Connection(id) => id == connection && named(),
         QueryScope::Databases(databases) => databases.iter().any(|entry| {
             entry.connection_id == *connection
                 && database.is_none_or(|database| entry.database_id == database)
@@ -850,13 +1054,7 @@ impl Command for List {
                 mut queries,
                 unreadable,
             } = saved(&context, &mut slot).await?;
-            queries.retain(|query| {
-                runs_on(
-                    &query.scope,
-                    connection.as_ref(),
-                    params.database.as_deref(),
-                )
-            });
+            queries.retain(|query| runs_on(query, connection.as_ref(), params.database.as_deref()));
             let mut folders: BTreeMap<String, usize> = BTreeMap::new();
             for query in queries.iter().filter(|query| !query.folder.is_empty()) {
                 let count = folders.entry(query.folder.clone()).or_default();
@@ -985,15 +1183,20 @@ pub struct SaveParams {
     /// The folder it is kept in, the names of at most 8 folders joined by `/`; empty for none.
     #[serde(default)]
     pub folder: Option<String>,
-    /// Where it runs. A query saved from the history runs on its entry's connection when this is
-    /// not given.
+    /// Where it runs. A new query saved from the history runs on its entry's connection and
+    /// database when this is not given.
     #[serde(default)]
     pub scope: Option<ScopeParams>,
+    /// Which database is kept when the scope is one database and the query names another:
+    /// `scope` or `query`. Such a save is refused when this is not given.
+    #[serde(default)]
+    pub keep_database: Option<KeepDatabase>,
     /// The query, in FireCraft's query JSON (FS-303), as a JSON object or as its text.
     #[serde(default)]
     pub query: Option<Value>,
     /// The number of an entry of the query history, whose query is saved, without the values given
-    /// when it ran.
+    /// when it ran. It keeps the database it ran on, except for a scope of every connection, where
+    /// it runs on the database of the call.
     #[serde(default)]
     pub history: Option<u64>,
     /// A new query replaces the one of its scope that has the name already, which keeps its ID.
@@ -1022,6 +1225,8 @@ pub struct SaveOutput {
     pub name: String,
     /// Its folder; empty when it is in none.
     pub folder: String,
+    /// The databases it runs on.
+    pub databases: DatabaseUse,
     /// It took the place of the saved query that had its name.
     pub replaced: bool,
     /// It is kept for this session only (SEC-079).
@@ -1032,6 +1237,7 @@ impl fmt::Debug for SaveOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SaveOutput")
             .field("id", &self.id)
+            .field("databases", &self.databases)
             .field("replaced", &self.replaced)
             .field("session_only", &self.session_only)
             .finish_non_exhaustive()
@@ -1050,6 +1256,7 @@ struct New {
     scope: QueryScope,
     target: QueryTarget,
     text: String,
+    databases: DatabaseUse,
     replace: bool,
 }
 
@@ -1096,11 +1303,35 @@ async fn save_new(
         id: query.id.as_str().to_owned(),
         name: query.name.clone(),
         folder: query.folder.clone(),
+        databases: new.databases,
         replaced: old.is_some(),
         session_only: session_only(context),
     };
     put(context, slot, vec![query]).await?;
     Ok(output)
+}
+
+/// The scope of a query saved from an entry of the history when none is given: the connection and
+/// the database it ran on. An entry does not say the project, which is then the connection's now.
+fn entry_scope(book: &Book, connection: &RecordId, database: &str) -> QueryScope {
+    QueryScope::Databases(vec![DatabaseRef {
+        connection_id: connection.clone(),
+        project_id: book
+            .get(connection)
+            .map(|held| held.record.project_id.clone())
+            .unwrap_or_default(),
+        database_id: database.to_owned(),
+    }])
+}
+
+/// Writes the database an entry of the history ran on into its query, so that no later scope
+/// loses it. A query of every connection runs on the database of the tab instead (FS-056).
+fn keep_ran_on(scope: &QueryScope, query: &mut Query, ran_on: Option<&str>) {
+    if let Some(database) = ran_on
+        && *scope != QueryScope::All
+    {
+        query.database = Some(database.to_owned());
+    }
 }
 
 /// `firestore.queries.save` (FS-055, FS-056, FS-303).
@@ -1127,7 +1358,7 @@ impl Command for Save {
     ) -> BoxFuture<'a, Result<SaveOutput, Error>> {
         Box::pin(async move {
             let name = params.name.as_deref().map(query_name).transpose()?;
-            let folder = params.folder.as_deref().map(folder_name).transpose()?;
+            let folder = params.folder.as_deref().map(new_folder).transpose()?;
             if params.query.is_some() && params.history.is_some() {
                 return Err(save_invalid(text!("query_and_history")));
             }
@@ -1136,7 +1367,7 @@ impl Command for Save {
             }
             let mut query = params.query.as_ref().map(read_query_param).transpose()?;
             let mut slot = open(&context).await?;
-            // The connection an entry of the history ran on.
+            // The connection and the database an entry of the history ran on.
             let mut ran_on = None;
             if let Some(number) = params.history {
                 let store = kept_in(&context, &mut slot)?.map(|store| &*store);
@@ -1149,12 +1380,8 @@ impl Command for Save {
                         Error::new(Category::NotFound, super::query_history::NOT_FOUND)
                     })?;
                 query = Some(read_kept(&entry.query)?);
-                ran_on = Some(entry.connection_id);
+                ran_on = Some((entry.connection_id, entry.database_id));
             }
-            let query = match query {
-                Some(query) => Some((stored_target(&query), kept_text(&query)?)),
-                None => None,
-            };
             let saved = saved(&context, &mut slot).await?;
             let (_, _, book) = slot.connections()?;
             let scope = params
@@ -1163,15 +1390,33 @@ impl Command for Save {
                 .map(|scope| stored_scope(book, scope))
                 .transpose()?;
             let Some(id) = &params.id else {
-                let (target, text) = query.ok_or_else(|| save_invalid(text!("query_missing")))?;
+                let mut query = query.ok_or_else(|| save_invalid(text!("query_missing")))?;
+                let name = name.ok_or_else(|| save_invalid(text!("name_missing")))?;
+                let mut scope = scope
+                    .or_else(|| {
+                        ran_on
+                            .as_ref()
+                            .map(|(id, database)| entry_scope(book, id, database))
+                    })
+                    .ok_or_else(|| save_invalid(text!("scope_missing")))?;
+                let ran_on = ran_on.map(|(_, database)| database);
+                keep_ran_on(&scope, &mut query, ran_on.as_deref());
+                if let Some(databases) = settle(&mut scope, &mut query, params.keep_database) {
+                    drop(slot);
+                    return Err(database_differs(&context, databases).await);
+                }
                 let new = New {
-                    name: name.ok_or_else(|| save_invalid(text!("name_missing")))?,
+                    name,
                     folder,
-                    scope: scope
-                        .or_else(|| ran_on.map(QueryScope::Connection))
-                        .ok_or_else(|| save_invalid(text!("scope_missing")))?,
-                    target,
-                    text,
+                    target: stored_target(&query),
+                    text: kept_text(&query)?,
+                    databases: database_use(
+                        book,
+                        &scope,
+                        query.database.as_deref(),
+                        ran_on.as_deref(),
+                    ),
+                    scope,
                     replace: params.replace,
                 };
                 return save_new(&context, &mut slot, &saved, new).await;
@@ -1182,10 +1427,24 @@ impl Command for Save {
             }
             changed.name = name.unwrap_or(changed.name);
             changed.folder = folder.unwrap_or(changed.folder);
+            let judged = scope.is_some() || query.is_some();
             changed.scope = scope.unwrap_or(changed.scope);
-            if let Some((target, text)) = query {
-                changed.target = target;
-                changed.query = text;
+            let ran_on = ran_on.map(|(_, database)| database);
+            let mut own = None;
+            // A text this build cannot read is left as it is.
+            if let Some(mut query) = query.or_else(|| read_kept(&changed.query).ok()) {
+                if judged {
+                    keep_ran_on(&changed.scope, &mut query, ran_on.as_deref());
+                    if let Some(databases) =
+                        settle(&mut changed.scope, &mut query, params.keep_database)
+                    {
+                        drop(slot);
+                        return Err(database_differs(&context, databases).await);
+                    }
+                    changed.target = stored_target(&query);
+                    changed.query = kept_text(&query)?;
+                }
+                own = query.database;
             }
             if saved.queries.iter().any(|other| {
                 other.id != changed.id
@@ -1198,6 +1457,7 @@ impl Command for Save {
                 id: changed.id.as_str().to_owned(),
                 name: changed.name.clone(),
                 folder: changed.folder.clone(),
+                databases: database_use(book, &changed.scope, own.as_deref(), ran_on.as_deref()),
                 replaced: false,
                 session_only: session_only(&context),
             };
@@ -1252,7 +1512,12 @@ impl Command for Duplicate {
             let mut slot = open(&context).await?;
             let saved = saved(&context, &mut slot).await?;
             let query = find(&saved, &params.id)?;
+            let own = read_kept(&query.query)
+                .ok()
+                .and_then(|query| query.database);
+            let (_, _, book) = slot.connections()?;
             let new = New {
+                databases: database_use(book, &query.scope, own.as_deref(), None),
                 name,
                 folder: Some(query.folder),
                 scope: query.scope,
@@ -1386,7 +1651,7 @@ impl Command for MoveFolder {
     ) -> BoxFuture<'a, Result<MoveFolderOutput, Error>> {
         Box::pin(async move {
             let folder = some_folder(&params.folder)?;
-            let to = folder_name(&params.to)?;
+            let to = new_folder(&params.to)?;
             if to != folder && is_within(&to, &folder) {
                 return Err(folder_invalid(text!("into_itself")));
             }
@@ -1548,6 +1813,10 @@ pub struct ImportParams {
     pub folder: Option<String>,
     /// Where it runs.
     pub scope: ScopeParams,
+    /// Which database is kept when the scope is one database and the text names another: `scope`
+    /// or `query`. Such an import is refused when this is not given.
+    #[serde(default)]
+    pub keep_database: Option<KeepDatabase>,
     /// Replaces the saved query of the scope that has the name already.
     #[serde(default)]
     pub replace: bool,
@@ -1570,15 +1839,17 @@ struct PartView {
     rule: &'static str,
 }
 
-/// What a refused text is refused for, for the screen: delivered as one partial result before the
-/// command fails, because an error holds no name.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+/// What a refused text or query is refused for, for the screen: delivered as one partial result
+/// before the command fails, because an error holds no name.
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 struct TextRefusal {
     parts: Vec<PartView>,
     /// How many more parts there are.
     parts_more: usize,
     /// The other project a `parent` names.
     project: Option<Shown>,
+    /// The database of the scope and the other one the query names.
+    databases: Option<Differing>,
 }
 
 #[derive(Serialize)]
@@ -1608,22 +1879,20 @@ fn place_text(place: &[Step]) -> String {
 /// The names a refusal has for the screen, if it has any.
 fn text_refusal(error: &QueryTextError) -> Option<TextRefusal> {
     match error {
-        QueryTextError::Parts(parts) => Some(TextRefusal {
+        QueryTextError::Parts { parts, more } => Some(TextRefusal {
             parts: parts
                 .iter()
-                .take(MAX_PARTS)
                 .map(|part| PartView {
                     place: place_text(&part.place),
                     rule: part.rule.name().as_str(),
                 })
                 .collect(),
-            parts_more: parts.len().saturating_sub(MAX_PARTS),
-            project: None,
+            parts_more: *more,
+            ..TextRefusal::default()
         }),
         QueryTextError::OtherProject { project } => Some(TextRefusal {
-            parts: Vec::new(),
-            parts_more: 0,
             project: Some(Shown::of(project)),
+            ..TextRefusal::default()
         }),
         QueryTextError::Read(_)
         | QueryTextError::NewerVersion { .. }
@@ -1670,16 +1939,16 @@ impl Command for Import {
     ) -> BoxFuture<'a, Result<SaveOutput, Error>> {
         Box::pin(async move {
             let name = query_name(&params.name)?;
-            let folder = params.folder.as_deref().map(folder_name).transpose()?;
+            let folder = params.folder.as_deref().map(new_folder).transpose()?;
             let mut slot = open(&context).await?;
             let (_, _, book) = slot.connections()?;
-            let scope = stored_scope(book, &params.scope)?;
+            let mut scope = stored_scope(book, &params.scope)?;
             let bytes = params.contents.as_bytes();
             let read = match only_database(book, &scope) {
                 Some(database) => read_pasted(bytes, &database),
                 None => read_query(bytes),
             };
-            let query = match read {
+            let mut query = match read {
                 Ok(query) => query,
                 Err(error) => {
                     drop(slot);
@@ -1691,12 +1960,17 @@ impl Command for Import {
                     return Err(error.to_error());
                 }
             };
+            if let Some(databases) = settle(&mut scope, &mut query, params.keep_database) {
+                drop(slot);
+                return Err(database_differs(&context, databases).await);
+            }
             let new = New {
                 name,
                 folder,
-                scope,
                 target: stored_target(&query),
                 text: kept_text(&query)?,
+                databases: database_use(book, &scope, query.database.as_deref(), None),
+                scope,
                 replace: params.replace,
             };
             let saved = saved(&context, &mut slot).await?;
@@ -1718,7 +1992,7 @@ pub struct RunParams {
     #[serde(default)]
     pub connection: Option<String>,
     /// The database ID on `connection`; the query's own, or the connection's default database,
-    /// when not given.
+    /// when not given. Needed when the scope is one database and the query names another.
     #[serde(default)]
     pub database: Option<String>,
     /// The answers to its parameters and wildcards (FS-057).
@@ -1758,9 +2032,11 @@ impl fmt::Debug for RunParams {
 pub struct RunOutput {
     /// The connection it ran on, when it ran on one: give it back for the next page.
     pub connection: Option<String>,
-    /// The database given or named by the scope; none for the query's own or the connection's
-    /// default.
+    /// The database it ran on, when it ran on one: the one given, the scope's, the query's own or
+    /// the connection's default.
     pub database: Option<String>,
+    /// The database the query names, when it did not run there or ran elsewhere too.
+    pub overridden: Option<String>,
     /// The page a query of documents read, as `firestore.documents.query` gives it.
     pub page: Option<PageOutput>,
     /// The results of an aggregation, as `firestore.documents.aggregate` gives them.
@@ -1784,6 +2060,8 @@ enum Call {
 
 struct Plan {
     call: Call,
+    /// The database the query names, when it does not run there or runs elsewhere too.
+    overridden: Option<String>,
     skipped: Vec<DatabaseView>,
 }
 
@@ -1818,9 +2096,18 @@ fn targets(
         return Err(target_missing(text!("connection_missing")));
     }
     let given = database.map(str::to_owned);
+    // Without a database: the query's own, or the connection's default one.
+    let used = |id: &RecordId, given: Option<String>| {
+        given
+            .or_else(|| query.database.clone())
+            .or_else(|| default_of(book, id))
+    };
     match (scope, connection) {
         (QueryScope::All, None) => Err(target_missing(text!("connection_missing"))),
-        (QueryScope::All, Some(id)) => Ok((vec![(id, given)], Vec::new())),
+        (QueryScope::All, Some(id)) => {
+            let database = used(&id, given);
+            Ok((vec![(id, database)], Vec::new()))
+        }
         (QueryScope::Connection(own), given_id) => {
             if given_id.is_some_and(|id| id != *own) {
                 return Err(out_of_scope(text!("connection"), None));
@@ -1828,7 +2115,7 @@ fn targets(
             if book.get(own).is_none() {
                 return Err(target_missing(text!("connection_unknown")));
             }
-            Ok((vec![(own.clone(), given)], Vec::new()))
+            Ok((vec![(own.clone(), used(own, given))], Vec::new()))
         }
         (QueryScope::Databases(databases), Some(id)) => {
             let refused = || out_of_scope(text!("databases"), Some(databases.len()));
@@ -1891,6 +2178,17 @@ async fn plan(context: &Context, params: &RunParams) -> Result<Plan, Error> {
         params.connection.as_deref(),
         params.database.as_deref(),
     )?;
+    // The scope and the query name two databases, and the caller chose neither.
+    if params.database.is_none()
+        && let Some(databases) = differing(&saved.scope, query.database.as_deref())
+    {
+        drop(slot);
+        return Err(database_differs(context, databases).await);
+    }
+    let overridden = overridden(
+        query.database.as_deref(),
+        targets.iter().map(|(_, database)| database.as_deref()),
+    );
     let text = Value::String(saved.query);
     let cursor = |rule| {
         Err(Error::new(Category::InvalidInput, CURSOR_INVALID).with_fact(text!("rule"), rule))
@@ -1952,7 +2250,11 @@ async fn plan(context: &Context, params: &RunParams) -> Result<Plan, Error> {
             })
         }
     };
-    Ok(Plan { call, skipped })
+    Ok(Plan {
+        call,
+        overridden,
+        skipped,
+    })
 }
 
 impl Command for Run {
@@ -1990,10 +2292,15 @@ impl Command for Run {
         context: Context,
     ) -> BoxFuture<'a, Result<RunOutput, Error>> {
         Box::pin(async move {
-            let Plan { call, skipped } = plan(&context, &params).await?;
+            let Plan {
+                call,
+                overridden,
+                skipped,
+            } = plan(&context, &params).await?;
             let mut output = RunOutput {
                 connection: None,
                 database: None,
+                overridden,
                 page: None,
                 aggregate: None,
                 targets: None,

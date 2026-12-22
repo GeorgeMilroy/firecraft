@@ -320,12 +320,13 @@ impl TextField {
         &self.text
     }
 
-    /// Replaces the text and forgets the history. Emits nothing.
+    /// Replaces the text and forgets the history. A masked text is hidden again. Emits nothing.
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.text = text.into();
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
+        self.revealed = false;
         self.history = History::default();
         cx.notify();
     }
@@ -499,7 +500,22 @@ impl TextField {
         }
     }
 
-    /// Replaces `range` with `new`. Returns whether it did.
+    /// `range` as far as the text goes, at the edges of characters: an input method and the
+    /// platform may name a place in a text that has changed since.
+    fn within(&self, range: &Range<usize>) -> Range<usize> {
+        let edge = |at: usize| {
+            let mut at = at.min(self.text.len());
+            while !self.text.is_char_boundary(at) {
+                at = at.saturating_sub(1);
+            }
+            at
+        };
+        let start = edge(range.start);
+        start..edge(range.end).max(start)
+    }
+
+    /// Replaces `range` with `new`, which ends what an input method composes. Returns whether it
+    /// did.
     fn edit(
         &mut self,
         range: Range<usize>,
@@ -508,6 +524,7 @@ impl TextField {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let range = self.within(&range);
         if !self.usable.is_ready() || (range.is_empty() && new.is_empty()) {
             return false;
         }
@@ -534,6 +551,8 @@ impl TextField {
             self.history.future.clear();
         }
         self.text.replace_range(range.clone(), new);
+        // Its place is in the text that was.
+        self.marked = None;
         let at = range.start.saturating_add(new.len());
         self.selected = at..at;
         self.reversed = false;
@@ -826,6 +845,7 @@ impl EntityInputHandler for TextField {
             .map(|range| self.range_of_utf16(&range))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selected.clone());
+        let range = self.within(&range);
         let line = one_line(new);
         let start = range.start;
         if !self.edit(range, &line, Edit::Whole, window, cx) {
@@ -1211,11 +1231,11 @@ impl Render for TextField {
                     ..self.usable.states()
                 },
             )
-            .when(!self.masked, |el| el.aria_value(spoken(&self.text)))
+            .when(!self.masked, |el| el.valued(self.text.clone()))
             .when(!self.placeholder.is_empty(), |el| {
-                el.aria_placeholder(self.placeholder.clone())
+                el.with_placeholder(self.placeholder.clone())
             })
-            .when_some(description, |el, text| el.aria_description(text))
+            .when_some(description, |el, text| el.described(text))
             .key_context("TextField")
             .track_focus(&self.focus)
             .relative()

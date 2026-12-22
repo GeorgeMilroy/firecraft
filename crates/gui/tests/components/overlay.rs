@@ -8,9 +8,10 @@ use firecraft_gui::components::field::TextField;
 use firecraft_gui::components::tag::Tone;
 use firecraft_gui::components::toast::{Acted, Toast, Toasts};
 use firecraft_gui::keys;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
-use gpui::{Context, Entity, Subscription, Window, div};
+use gpui::{Context, Entity, FocusHandle, Modifiers, MouseButton, Subscription, Window, div};
 
 pub struct Page {
     dialog: Option<(Entity<Dialog>, Subscription)>,
@@ -18,6 +19,8 @@ pub struct Page {
     toasts: Entity<Toasts>,
     behind: usize,
     acted: usize,
+    /// The focus of something behind the dialog.
+    elsewhere: FocusHandle,
     /// Whether the dialog has a button that goes away when it is used.
     extra: bool,
     _acted: Subscription,
@@ -73,6 +76,7 @@ impl Render for Page {
                         page.behind = page.behind.saturating_add(1);
                     })),
                 )
+                .child(div().track_focus(&self.elsewhere))
                 .children(layer)
                 .child(self.toasts.clone()),
         )
@@ -91,6 +95,7 @@ fn stage(setup: Setup) -> Stage<Page> {
             toasts,
             behind: 0,
             acted: 0,
+            elsewhere: cx.focus_handle(),
             extra: true,
             _acted: acted,
         }
@@ -210,4 +215,100 @@ fn a_dialog_and_a_toast_fade_in_unless_motion_is_reduced() {
     assert_eq!(first, last);
     let (first, last) = first_frame(Setup::new(400.0, 300.0).moving());
     assert_ne!(first, last);
+}
+
+fn show(stage: &mut Stage<Page>, toast: Toast) {
+    stage.change(|page, window, cx| {
+        page.toasts
+            .update(cx, |toasts, cx| toasts.show(toast, window, cx));
+    });
+}
+
+/// While a dialog is open the focus is never outside it: not after a press on a toast above it,
+/// finished or not, with any button, and not when something else moves it.
+#[test]
+fn the_focus_never_leaves_an_open_dialog() {
+    covers!(UI: "UX-121");
+    let none = Modifiers::default();
+    for way in ["undo", "press", "right press", "dismiss", "card", "moved"] {
+        let mut stage = stage(Setup::new(640.0, 480.0));
+        stage.press("tab enter tab");
+        assert_eq!(now(&mut stage), "Name");
+        for text in ["Deleted.", "Moved."] {
+            show(&mut stage, Toast::new(Tone::Info, text).action("Undo"));
+        }
+        let tree = stage.tree();
+        let last = |name: &str| {
+            let named = tree.all("Button").filter(|node| node.name == name);
+            named.last().unwrap().middle()
+        };
+        match way {
+            "undo" => {
+                stage.click_at(last("Undo"));
+                assert_eq!(stage.read(|page| page.acted), 1);
+            }
+            "press" => {
+                stage.push(last("Undo"), MouseButton::Left, none, 1);
+                assert_eq!(now(&mut stage), "Name");
+                stage.release((5.0, 200.0), MouseButton::Left, none);
+            }
+            "right press" => stage.click_with(last("Undo"), MouseButton::Right, none),
+            "dismiss" => stage.click_at(last("Dismiss")),
+            "card" => {
+                let [left, top, ..] = tree.get("Status", "Moved.").bounds.unwrap();
+                stage.click_at((left + 3.0, top + 3.0));
+            }
+            _ => stage.change(|page, window, cx| window.focus(&page.elsewhere, cx)),
+        }
+        let expected = if way == "moved" {
+            "Rename the view"
+        } else {
+            "Name"
+        };
+        assert_eq!(now(&mut stage), expected, "{way}");
+        for _ in 0..6 {
+            stage.press("tab");
+            let now = now(&mut stage);
+            assert!(["Name", "Cancel", "Extra"].contains(&&*now), "{way}: {now}");
+        }
+        stage.press("escape");
+        assert!(stage.tree().find("Dialog", "Rename the view").is_none());
+        assert_eq!(now(&mut stage), "Rename", "{way}");
+        assert_eq!(stage.read(|page| page.behind), 0);
+    }
+}
+
+/// Without a dialog Tab reaches a toast's buttons, and a press on one leaves the focus where the
+/// user works.
+#[test]
+fn a_toast_is_reached_by_tab_and_takes_no_focus_from_the_pointer() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    show(
+        &mut stage,
+        Toast::new(Tone::Info, "Deleted.").action("Undo"),
+    );
+    let names: Vec<String> = stage.walk(true).into_iter().map(|node| node.name).collect();
+    assert_eq!(names, ["Rename", "Behind", "Undo", "Dismiss"]);
+    stage.press("tab");
+    assert_eq!(now(&mut stage), "Behind");
+    stage.click_on("Button", "Undo");
+    assert_eq!(stage.read(|page| page.acted), 1);
+    assert_eq!(now(&mut stage), "Behind");
+}
+
+/// The newest toast is always shown, however many stay.
+#[test]
+fn a_new_toast_is_shown_beside_those_that_stay() {
+    covers!(UI: "UX-127");
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    for text in ["1", "2", "3", "4"] {
+        show(&mut stage, Toast::new(Tone::Danger, text));
+    }
+    show(&mut stage, Toast::new(Tone::Success, "Saved."));
+    show(&mut stage, Toast::new(Tone::Success, "Copied."));
+    let tree = stage.tree();
+    assert_eq!(tree.all("Alert").count(), 4);
+    let saved: Vec<&str> = tree.all("Status").map(|node| node.name.as_str()).collect();
+    assert_eq!(saved, ["Copied."], "the older one made room");
 }

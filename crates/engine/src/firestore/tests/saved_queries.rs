@@ -352,7 +352,7 @@ fn the_history_is_paged_searched_and_cleared() {
     assert_eq!(numbers(&rig.history(&json!({}))), [5]);
 }
 
-/// An entry of the history is saved as a query on its connection, without the values given when
+/// An entry of the history is saved as a query on its connection and database, without the values given when
 /// it ran, and stays when the history goes (FS-055, FS-056).
 #[test]
 fn an_entry_of_the_history_becomes_a_saved_query() {
@@ -380,7 +380,7 @@ fn an_entry_of_the_history_becomes_a_saved_query() {
     rig.confirmed("firestore.history.clear", &json!({}), "query_history")
         .unwrap();
     let got = rig.ok("firestore.queries.get", &json!({"id": kept["id"]}));
-    assert_eq!(got["saved"]["scope"]["connection"]["id"], id);
+    assert_eq!(got["saved"]["scope"]["databases"][0]["connection"], id);
     assert_eq!(got["saved"]["query"]["parameters"][0]["name"], "least");
     assert!(!got.to_string().contains("alice"));
 }
@@ -1468,4 +1468,413 @@ fn no_debug_form_shows_the_user_s_text() {
     for shown in shown {
         assert!(!shown.contains(SECRET), "{shown}");
     }
+}
+
+// ----- the database of a saved query -----------------------------------------------------------
+
+/// The database of the only request sent since the last look.
+fn asked_database(rig: &Rig) -> String {
+    let sent = rig.firestore.data_sent();
+    assert_eq!(sent.len(), 1);
+    rig.firestore.forget_sent();
+    let (_, rest) = sent[0].place.split_once("/databases/").unwrap();
+    rest.split_once('/').unwrap().0.to_owned()
+}
+
+fn users_of(database: &str) -> Value {
+    let mut query = users_query(&json!({}));
+    query["database"] = json!(database);
+    query
+}
+
+fn one_database(connection: &str, database: &str) -> Value {
+    json!({"databases": [{"connection": connection, "database": database}]})
+}
+
+impl Rig {
+    fn answer_users(&self, databases: &[&str]) {
+        for database in databases {
+            self.firestore
+                .answer(&run_query_at(GOOGLE, database, ""), 200, &answer(&[]));
+        }
+    }
+}
+
+/// A run on a database given beside the query is saved with that database: as the scope when none
+/// is given, in the query for any other scope, and said not to be kept for every connection
+/// (FS-055, FS-056).
+#[test]
+fn a_query_saved_from_the_history_keeps_the_database_it_ran_on() {
+    covers!("FS-055", "FS-056", "FS-303");
+    let rig = rig();
+    let id = rig.real();
+    rig.answer_users(&["(default)", "analytics"]);
+    // The query's own database gives way to the one it was run on.
+    for query in [users_query(&json!({})), users_of("other")] {
+        rig.ok(
+            "firestore.documents.query",
+            &json!({"connection": id, "database": "analytics", "query": query,
+                    "recordHistory": true}),
+        );
+    }
+    let place = json!([{"connection": id, "database": "analytics"}]);
+    for entry in [1, 2] {
+        rig.firestore.forget_sent();
+        let kept = rig.ok(
+            "firestore.queries.save",
+            &json!({"name": format!("Q{entry}"), "history": entry}),
+        );
+        assert_eq!(
+            kept["databases"],
+            json!({"runs_on": place, "overridden": null, "needs_choice": false})
+        );
+        let got = rig.ok("firestore.queries.get", &json!({"id": kept["id"]}))["saved"].clone();
+        let scope = &got["scope"]["databases"][0];
+        assert_eq!(
+            (&scope["connection"], &scope["database"], &scope["project"]),
+            (&json!(id), &json!("analytics"), &json!("demo-project"))
+        );
+        assert_eq!(got["query"]["database"], "analytics");
+        let ran = rig.ok("firestore.queries.run", &json!({"id": kept["id"]}));
+        assert_eq!(
+            (&ran["database"], &ran["overridden"]),
+            (&json!("analytics"), &Value::Null)
+        );
+        assert_eq!(asked_database(&rig), "analytics");
+    }
+
+    let here = rig.ok(
+        "firestore.queries.save",
+        &json!({"name": "Here", "history": 1, "scope": {"connection": id}}),
+    );
+    assert_eq!(here["databases"]["runs_on"], place);
+    rig.ok("firestore.queries.run", &json!({"id": here["id"]}));
+    assert_eq!(asked_database(&rig), "analytics");
+
+    let everywhere = rig.ok(
+        "firestore.queries.save",
+        &json!({"name": "All", "history": 1, "scope": "all"}),
+    );
+    assert_eq!(
+        everywhere["databases"],
+        json!({"runs_on": [{"connection": null, "database": null}],
+               "overridden": "analytics", "needs_choice": false})
+    );
+    // The query of a saved one is replaced by an entry's, which brings its database too.
+    let changed = rig.ok(
+        "firestore.queries.save",
+        &json!({"id": here["id"], "name": "There", "history": 2}),
+    );
+    assert_eq!(changed["databases"]["runs_on"], place);
+}
+
+/// The database a file or a paste names is said by the import, the listing, the query shown and
+/// its run, and a listing for another database does not hold it (FS-210, FS-303).
+#[test]
+fn the_database_an_imported_query_names_is_always_said() {
+    covers!("FS-210", "FS-056", "FS-303");
+    let rig = rig();
+    let id = rig.real();
+    rig.answer_users(&["(default)", "other"]);
+    let import = |name: &str, scope: Value| {
+        rig.ok(
+            "firestore.queries.import",
+            &json!({"contents": users_of("other").to_string(), "name": name, "scope": scope}),
+        )
+    };
+    let mine = import("mine", json!({"connection": id}));
+    let place = json!([{"connection": id, "database": "other"}]);
+    assert_eq!(mine["databases"]["runs_on"], place);
+    let shown = rig.ok("firestore.queries.get", &json!({"id": mine["id"]}));
+    let listed = rig.ok("firestore.queries.list", &json!({}));
+    for view in [&shown["saved"], &listed["queries"][0]] {
+        assert_eq!(view["databases"]["runs_on"], place);
+        assert_eq!(view["query"]["database"], "other");
+    }
+    import("all", json!("all"));
+    let of = |database: &str| rig.listed(&json!({"connection": id, "database": database}));
+    assert_eq!(of("other"), ["all", "mine"]);
+    assert_eq!(of("(default)"), Vec::<String>::new());
+
+    let ran = rig.ok("firestore.queries.run", &json!({"id": mine["id"]}));
+    assert_eq!(
+        (&ran["database"], &ran["overridden"]),
+        (&json!("other"), &Value::Null)
+    );
+    assert_eq!(asked_database(&rig), "other");
+    // The caller gives another: it is taken, and said to be another.
+    let ran = rig.ok(
+        "firestore.queries.run",
+        &json!({"id": mine["id"], "connection": id, "database": "(default)"}),
+    );
+    assert_eq!(
+        (&ran["database"], &ran["overridden"]),
+        (&json!("(default)"), &json!("other"))
+    );
+    assert_eq!(asked_database(&rig), "(default)");
+
+    // A set of several databases is run on each of them, whichever the text names.
+    let set = import(
+        "set",
+        json!({"databases": [{"connection": id, "database": "(default)"},
+                             {"connection": id, "database": "other"}]}),
+    );
+    assert_eq!(set["databases"]["overridden"], "other");
+    assert_eq!(set["databases"]["runs_on"].as_array().unwrap().len(), 2);
+    let ran = rig.ok("firestore.queries.run", &json!({"id": set["id"]}));
+    assert_eq!(ran["targets"]["read"], 2);
+    assert_eq!(ran["overridden"], "other");
+
+    // Without a database of its own, the connection's default one is named.
+    let plain = rig.save(
+        "plain",
+        "",
+        &json!({"connection": id}),
+        &users_query(&json!({})),
+    );
+    let ran = rig.ok("firestore.queries.run", &json!({"id": plain}));
+    assert_eq!(ran["database"], "(default)");
+}
+
+/// A scope of one database and a query that names another are refused together, both named for
+/// the screen, until the caller says which is kept (FS-056, FS-210, FS-303).
+#[test]
+fn a_scope_and_a_query_of_two_databases_are_refused_until_one_is_chosen() {
+    covers!("FS-056", "FS-210", "FS-303");
+    let rig = rig();
+    let id = rig.real();
+    rig.answer_users(&["(default)", "other"]);
+    let scope = one_database(&id, "(default)");
+    let both = json!({"scope": "(default)", "query": "other"});
+    let importing =
+        json!({"contents": users_of("other").to_string(), "name": "imported", "scope": scope});
+    let saving = json!({"query": users_of("other"), "name": "saved", "scope": scope});
+    for (command, params) in [
+        ("firestore.queries.import", importing),
+        ("firestore.queries.save", saving),
+    ] {
+        let refused = rig.stream(command, &params, Options::default());
+        assert_eq!(refused.error().code(), saved::DATABASE_DIFFERS);
+        assert_eq!(refused.partials[0]["refusal"]["databases"], both);
+        assert_eq!(rig.listed(&json!({})), Vec::<String>::new());
+        for (keep, database) in [("scope", "(default)"), ("query", "other")] {
+            let mut params = params.clone();
+            params["keep_database"] = json!(keep);
+            let kept = rig.ok(command, &params);
+            assert_eq!(
+                kept["databases"],
+                json!({"runs_on": [{"connection": id, "database": database}],
+                       "overridden": null, "needs_choice": false})
+            );
+            rig.firestore.forget_sent();
+            let ran = rig.ok("firestore.queries.run", &json!({"id": kept["id"]}));
+            assert_eq!(ran["database"], database);
+            assert_eq!(asked_database(&rig), database);
+            let one = json!({"id": kept["id"]});
+            let name = kept["name"].as_str().unwrap();
+            rig.confirmed("firestore.queries.delete", &one, name)
+                .unwrap();
+        }
+    }
+
+    // A new scope is held against the query that stays; a new name is not.
+    let mine = rig.save("mine", "", &json!({"connection": id}), &users_of("other"));
+    let refused = rig.refused(
+        "firestore.queries.save",
+        &json!({"id": mine, "scope": scope}),
+    );
+    assert_eq!(refused.code(), saved::DATABASE_DIFFERS);
+    rig.keep_differing(&mine, &id);
+    rig.ok(
+        "firestore.queries.save",
+        &json!({"id": mine, "name": "renamed"}),
+    );
+
+    // One kept so by another build says it, and runs once the database is given.
+    let view = rig.ok("firestore.queries.get", &json!({"id": mine}))["saved"]["databases"].clone();
+    assert_eq!(view["needs_choice"], true);
+    assert_eq!(view["overridden"], "other");
+    rig.firestore.forget_sent();
+    let refused = rig.stream(
+        "firestore.queries.run",
+        &json!({"id": mine}),
+        Options::default(),
+    );
+    assert_eq!(refused.error().code(), saved::DATABASE_DIFFERS);
+    assert_eq!(refused.partials.len(), 1);
+    assert_eq!(refused.partials[0]["refusal"]["databases"], both);
+    assert!(rig.firestore.data_sent().is_empty());
+    let ran = rig.ok(
+        "firestore.queries.run",
+        &json!({"id": mine, "connection": id, "database": "(default)"}),
+    );
+    assert_eq!(ran["overridden"], "other");
+    assert_eq!(asked_database(&rig), "(default)");
+}
+
+impl Rig {
+    /// Makes the scope of the saved query `id` the default database alone, whatever its text
+    /// names, as no command does.
+    fn keep_differing(&self, id: &str, connection: &str) {
+        use firecraft_store::queries::{DatabaseRef, QueryScope};
+        let local = self.engine.local();
+        block_on(async {
+            let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+            let mut queries = local
+                .queries
+                .saved(Some(slot.store().unwrap()))
+                .await
+                .unwrap()
+                .queries;
+            queries.retain(|query| query.id.as_str() == id);
+            queries[0].scope = QueryScope::Databases(vec![DatabaseRef {
+                connection_id: RecordId::parse(connection).unwrap(),
+                project_id: "demo-project".to_owned(),
+                database_id: "(default)".to_owned(),
+            }]);
+            local
+                .queries
+                .save(Some(slot.store().unwrap()), queries)
+                .await
+                .unwrap();
+        });
+    }
+}
+
+/// The parts a refused import lists are bounded, and the rest counted (FS-210, SEC-061).
+#[test]
+fn a_refused_import_lists_a_bounded_number_of_parts() {
+    covers!("SEC-061", "FS-210");
+    let rig = rig();
+    let mut query = users_query(&json!({}));
+    query["structuredQuery"]["where"] =
+        json!({"compositeFilter": {"op": "AND", "filters": vec![0; 5_000]}});
+    let refused = rig.stream(
+        "firestore.queries.import",
+        &json!({"contents": query.to_string(), "name": "x", "scope": "all"}),
+        Options::default(),
+    );
+    assert_eq!(refused.error().fact("count"), Some(5_000_u64.into()));
+    let refusal = &refused.partials[0]["refusal"];
+    assert_eq!(refusal["parts"].as_array().unwrap().len(), 100);
+    assert_eq!(refusal["parts_more"], 4_900);
+}
+
+/// A name that hides a character, or changes how the rest of it reads, is refused for a query and
+/// for a folder; a folder another build kept with one can still be renamed (SEC-128, FS-056).
+#[test]
+fn a_name_with_a_hidden_character_is_refused() {
+    covers!("SEC-128", "FS-056");
+    let rig = rig();
+    let query = users_query(&json!({}));
+    let kept = rig.save("Kept", "In", &json!("all"), &query);
+    let hidden = Some(text!("hidden_character").into());
+    for name in [
+        "Active\u{200b}",
+        "Act\u{202e}evi",
+        "Active\nline",
+        "\u{200b}",
+        "A\u{2028}b",
+        "A\u{0}b",
+    ] {
+        for (command, params) in [
+            (
+                "firestore.queries.save",
+                json!({"name": name, "scope": "all", "query": query}),
+            ),
+            ("firestore.queries.save", json!({"id": kept, "name": name})),
+            (
+                "firestore.queries.duplicate",
+                json!({"id": kept, "name": name}),
+            ),
+            (
+                "firestore.queries.import",
+                json!({"contents": query.to_string(), "name": name, "scope": "all"}),
+            ),
+        ] {
+            let refused = rig.refused(command, &params);
+            assert_eq!(refused.code(), saved::NAME_INVALID, "{name:?}");
+            assert_eq!(rule(&refused), hidden, "{name:?}");
+        }
+        let folder = format!("Reports/{name}");
+        for (command, params) in [
+            (
+                "firestore.queries.save",
+                json!({"id": kept, "folder": folder}),
+            ),
+            (
+                "firestore.queries.import",
+                json!({"contents": query.to_string(), "name": "x", "folder": folder, "scope": "all"}),
+            ),
+            (
+                "firestore.query_folders.move",
+                json!({"folder": "In", "to": folder}),
+            ),
+        ] {
+            let refused = rig.refused(command, &params);
+            assert_eq!(refused.code(), saved::FOLDER_INVALID, "{name:?}");
+            assert_eq!(rule(&refused), hidden, "{name:?}");
+        }
+    }
+    assert_eq!(rig.listed(&json!({})), ["Kept"]);
+
+    let local = rig.engine.local();
+    block_on(async {
+        let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+        let store = slot.store().unwrap();
+        let mut queries = local.queries.saved(Some(store)).await.unwrap().queries;
+        queries[0].folder = "In\u{200b}".to_owned();
+        local.queries.save(Some(store), queries).await.unwrap();
+    });
+    rig.ok(
+        "firestore.query_folders.move",
+        &json!({"folder": "In\u{200b}", "to": "Out"}),
+    );
+    assert_eq!(rig.listed(&json!({"folder": "Out"})), ["Kept"]);
+}
+
+/// A run whose query and values take 2 MiB together is recorded, and one a byte longer is not,
+/// which is logged without them; it answers all the same (FS-055).
+#[test]
+fn a_run_above_two_mebibytes_is_not_recorded() {
+    covers!("FS-055");
+    let rig = rig();
+    let id = rig.real();
+    rig.answer_users(&["(default)"]);
+    // The values of parameters no condition uses are not part of the query that is sent, whose own
+    // limit is lower. One value takes 1 MiB at most.
+    let mut query = users_query(&json!({}));
+    query["parameters"] =
+        json!(["a", "b", "c"].map(|name| json!({"name": name, "type": "stringValue"})));
+    let run = |length: usize| {
+        let third = length / 3;
+        let rest = length.saturating_sub(third).saturating_sub(third);
+        let text = |length: usize| json!({"stringValue": "x".repeat(length)});
+        rig.ok(
+            "firestore.documents.query",
+            &json!({"connection": id, "query": query, "recordHistory": true,
+                    "answers": {"values":
+                        {"a": text(third), "b": text(third), "c": text(rest)}}}),
+        )
+    };
+    run(0);
+    let first = rig.ok("firestore.history.get", &json!({"entry": 1}));
+    let values = first["answers"]["values"].as_object().unwrap().values();
+    let around: usize = std::iter::once(&first["text"])
+        .chain(values)
+        .map(|text| text.as_str().unwrap().len())
+        .sum();
+    let left = crate::firestore::MAX_RUN_BYTES.checked_sub(around).unwrap();
+    run(left);
+    assert_eq!(numbers(&rig.history(&json!({}))), [2, 1]);
+    assert!(!rig.logged().contains("too large"));
+    let output = run(left.saturating_add(1));
+    assert_eq!(output["received"], 0);
+    assert_eq!(numbers(&rig.history(&json!({}))), [2, 1]);
+    let logged = rig.logged();
+    assert!(
+        logged.contains("query run not recorded: too large"),
+        "{logged}"
+    );
+    assert!(!logged.contains("xxxx"));
 }

@@ -142,11 +142,17 @@ impl Select {
         self.chosen
     }
 
-    /// Replaces the options. Emits nothing.
-    pub fn set(&mut self, options: Vec<Choice>, chosen: Option<usize>, cx: &mut Context<Self>) {
+    /// Replaces the options. An open list closes, because it shows the old ones. Emits nothing.
+    pub fn set(
+        &mut self,
+        options: Vec<Choice>,
+        chosen: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close(window, cx);
         self.options = options;
         self.chosen = chosen;
-        self.open = None;
         cx.notify();
     }
 
@@ -155,8 +161,12 @@ impl Select {
         cx.notify();
     }
 
-    pub fn set_usable(&mut self, usable: Use, cx: &mut Context<Self>) {
+    /// An open list closes when nothing can be chosen any more.
+    pub fn set_usable(&mut self, usable: Use, window: &mut Window, cx: &mut Context<Self>) {
         self.usable = usable;
+        if !self.usable.is_ready() {
+            self.close(window, cx);
+        }
         cx.notify();
     }
 
@@ -196,11 +206,8 @@ impl Select {
     }
 
     fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
-            .options
-            .get(at)
-            .is_some_and(|option| option.usable.is_ready())
-        {
+        let ready = |option: &Choice| option.usable.is_ready();
+        if !self.usable.is_ready() || !self.options.get(at).is_some_and(ready) {
             return;
         }
         self.close(window, cx);
@@ -314,7 +321,7 @@ impl Select {
                 .aria_selected(chosen)
                 .aria_position_in_set(at.saturating_add(1))
                 .aria_size_of_set(count)
-                .when_some(second.clone(), |el, text| el.aria_description(text))
+                .when_some(second.clone(), |el, text| el.described(text))
                 .when(current, |el| el.aria_active_descendant())
                 .flex()
                 .items_center()
@@ -450,11 +457,11 @@ impl Render for Select {
                 },
             )
             .aria_expanded(is_open)
-            .when_some(chosen, |el, option| el.aria_value(spoken(&option.label)))
+            .when_some(chosen, |el, option| el.valued(option.label.clone()))
             .when(!self.placeholder.is_empty(), |el| {
-                el.aria_placeholder(self.placeholder.clone())
+                el.with_placeholder(self.placeholder.clone())
             })
-            .when_some(description, |el, text| el.aria_description(text))
+            .when_some(description, |el, text| el.described(text))
             .track_focus(&self.focus)
             .gap(theme.space.s)
             .px(theme.space.m)

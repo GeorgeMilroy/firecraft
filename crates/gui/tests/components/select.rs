@@ -1,6 +1,7 @@
 use firecraft_gui::components::Use;
 use firecraft_gui::components::select::{Choice, Chosen, Select};
 use firecraft_gui::keys;
+use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Subscription, Window, div};
@@ -90,13 +91,67 @@ fn the_pointer_opens_it_and_the_list_scrolls() {
     stage.click_on("ComboBox", "Location");
     stage.click_at((350.0, 390.0));
     assert!(stage.tree().all("ListBox").next().is_none());
-    stage.change(|form, _, cx| {
+    stage.change(|form, window, cx| {
         form.select.update(cx, |select, cx| {
-            select.set_usable(Use::Disabled("No.".into()), cx)
+            select.set_usable(Use::Disabled("No.".into()), window, cx)
         });
     });
     stage.click_on("ComboBox", "Location");
     stage.press("enter down f");
     assert!(stage.tree().all("ListBox").next().is_none());
     assert_eq!(stage.node("ComboBox", "Location").description, "No.");
+}
+
+/// A list that is open closes when the select can no longer be used or gets other options: Enter
+/// chooses nothing from it, and the focus is back on the select.
+#[test]
+fn an_open_list_closes_when_its_select_changes() {
+    covers!(UI: "UX-121");
+    let mut stage = stage();
+    stage.press("tab enter down");
+    stage.change(|form, window, cx| {
+        form.select.update(cx, |select, cx| {
+            select.set_usable(Use::Disabled("Read-only.".into()), window, cx);
+        });
+    });
+    assert!(stage.tree().all("ListBox").next().is_none());
+    assert_eq!(now(&mut stage), "Location");
+    stage.press("enter");
+    assert_eq!(chosen(&mut stage), Vec::<usize>::new());
+
+    stage.change(|form, window, cx| {
+        form.select.update(cx, |select, cx| {
+            select.set_usable(Use::Ready, window, cx);
+        });
+    });
+    stage.press("enter down");
+    stage.change(|form, window, cx| {
+        form.select.update(cx, |select, cx| {
+            select.set(vec![Choice::new("Only")], None, window, cx);
+        });
+    });
+    assert!(stage.tree().all("ListBox").next().is_none());
+    assert_eq!(now(&mut stage), "Location");
+    stage.press("enter enter");
+    assert_eq!(chosen(&mut stage), [0]);
+}
+
+/// The second line of an option and why it cannot be chosen are read as they are drawn.
+#[test]
+fn what_is_read_with_an_option_is_marked_as_it_is_drawn() {
+    covers!("SEC-128");
+    let mut stage = stage();
+    stage.change(|form, window, cx| {
+        form.select.update(cx, |select, cx| {
+            let options = vec![
+                Choice::new("One").detail("d\u{202e}e"),
+                Choice::new("Two").disabled("r\u{200b}s"),
+            ];
+            select.set(options, None, window, cx);
+        });
+    });
+    stage.press("tab enter");
+    for (name, description) in [("One", "d□e"), ("Two", "r□s")] {
+        assert_eq!(stage.node("ListBoxOption", name).description, description);
+    }
 }

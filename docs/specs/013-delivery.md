@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-21 |
+| Last updated | 2026-12-22 |
 
 ## 1. Purpose
 
@@ -169,12 +169,12 @@ The project site (REL-038) waits for the owner's answer to OA-9 and is not an ex
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | REL-001 | Versions MUST follow Semantic Versioning. Before 1.0, minor versions MAY break compatibility of commands and file formats, with a changelog entry; store data is always migrated (LOC-021). | M0 | R |
-| REL-002 | `main` MUST always be releasable. Work happens on short-lived branches and reaches `main` only by pull request (SEC-087). | M0 | R |
+| REL-002 | `main` MUST always be releasable. Work happens on short-lived branches and reaches `main` only by pull request (SEC-087). While there is one maintainer (ADR-0016), a change may instead be pushed directly once the gate has passed on the exact commit, and a failing run on `main` is repaired before any other change is pushed (QA-024). | M0 | R |
 | REL-003 | A release MUST be a signed, annotated tag `vX.Y.Z` on `main`, created by the owner only after the release gates pass. The release workflow refuses a tag that is not annotated, that the hosting service does not verify as signed (KC-217), that does not point at a commit on `main`, or whose version differs from the workspace version. A repository rule lets only the owner create version tags and lets nobody move or delete them. | M0 | R |
 | REL-004 | After 1.0, the latest minor release MUST receive security fixes; a fix is released as a patch version from a release branch when `main` has moved on. | M13 | R |
 | REL-005 | Compatibility that users rely on (command IDs, Typed JSON `formatVersion`, the settings export format) MUST change only with a deprecation announced one minor release ahead, from 1.0. | M13 | R |
 | REL-006 | Before work on a stage starts, its requirements MUST be refined to the level of detail of the stages before it, and pass an implementation-readiness review by a reviewer who did not write them (QA-101). Every knowledge check they depend on MUST be resolved, as QA-013 says: settled into a Verified or Observed register entry before the requirements that depend on it are implemented. A check that is only assigned to someone is not resolved. For M7 to M12, whose requirements are outlines, this refinement is the first task of the stage. | M0 | R |
-| REL-007 | A stage MUST be closed by a pull request that records its gates: the trace matrix for the stage, the integration review (QA-026), the security review (QA-044), the end-to-end run, and the exploratory session (QA-035), each with its evidence record (QA-038). The next stage MAY start as soon as that pull request is merged. A failed gate keeps the stage open. | M0 | R |
+| REL-007 | A stage MUST be closed by a change that records its gates: the trace matrix for the stage, the integration review (QA-026), the security review (QA-044), the end-to-end run, and the exploratory session (QA-035), each with its evidence record (QA-038). That change is a pull request, or, while there is one maintainer, commits pushed directly, and the stage is then completed only when every commit made since the previous stage is covered by a review record (QA-030, QA-101, ADR-0016). The next stage MAY start as soon as that change is on `main`. A failed gate keeps the stage open. | M0 | R |
 | REL-008 | Release 1.0 MUST NOT be published while any row of the parity matrix lacks a verified requirement or a recorded owner decision that sets it aside (QA-039). | M13 | R |
 | REL-009 | Parity is measured against the matrix as compiled on 2026-12-19. The matrix MUST be refreshed from the tools' public pages once, when M12 closes. What the tools added in the meantime is listed for the owner, who decides what joins 1.0 and what goes to the backlog. | M12 | R |
 
@@ -244,7 +244,8 @@ The project site is ordinary static HTML. The Rust-only rule of
 ## 7. The release process
 
 1. Confirm the milestone's exit criteria and the release gates (QA-110).
-2. Update `CHANGELOG.md` and the version; merge by pull request.
+2. Update `CHANGELOG.md` and the version; merge by pull request, or, while there is one maintainer,
+   push as QA-024 says.
 3. Tag. The `release` workflow builds, tests, signs, attests, packages and publishes a draft
    release, with the web archive among its artifacts.
 4. Run the manual checklist (REL-042) on each tier-1 platform against the draft's artifacts.
@@ -261,7 +262,7 @@ The project site is ordinary static HTML. The Rust-only rule of
 
 | # | Action | Needed for | By |
 | --- | --- | --- | --- |
-| OA-1 | Protect `main`: changes by pull request only, the required check `Required checks` from GitHub Actions, branches up to date before merging, squash merging only, no force-push and no deletion. Required approvals stay at zero until there is a second maintainer, because an author cannot approve their own pull request (QA-101) | SEC-087, QA-024, QA-102 | M0 |
+| OA-1 | While there is one maintainer (ADR-0016): add a rule for `main` that refuses force-pushes and deletion. When a second maintainer joins, or earlier if the owner asks, protect `main` in full: changes by pull request only, the required check `Required checks` from GitHub Actions, branches up to date before merging, squash merging only, no force-push and no deletion. Required approvals stay at zero until there is a second maintainer, because an author cannot approve their own pull request (QA-101) | SEC-087, QA-024, QA-102 | M0 |
 | OA-2 | Turn on secret scanning with push protection, private vulnerability reporting, and dependency alerts | SEC-086, SECURITY.md | Now |
 | OA-3 | Create the Firebase project and the Hosting site for the web build on a Google account the owner controls, and give the release workflow an identity that can deploy to it (OD-4, REL-035) | REL-030 | M1 |
 | OA-4 | Confirm the license (OD-1) and the name (OD-7) | ADR-0008, PRD-040 | Before outside contributions |

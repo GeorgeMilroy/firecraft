@@ -1,5 +1,5 @@
 # Supply-chain policy (SEC-080), checked by `cargo deny check`, which `cargo xtask ci` runs. A
-# new dependency must pass it, and its pull request states why it is needed (SEC-082).
+# new dependency must pass it, and the change that adds it states why it is needed (SEC-082).
 
 [graph]
 # The platforms FireCraft ships on. Dependencies that only other platforms use are not checked.

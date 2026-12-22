@@ -23,7 +23,9 @@
 //! `pass with findings: #12, #13`.
 //!
 //! A record is never changed once committed (QA-038): [`check_history`] compares each record
-//! with the content the commit that added its path gave it, through git.
+//! with the content the commit that added its path gave it, through git. The review records of
+//! `docs/reviews/` (see `reviews.rs`) are read and kept in the same way, so the reader of the
+//! fields and the comparison with the history serve both; a [`Folder`] says which is meant.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -34,6 +36,28 @@ use crate::date::Date;
 use crate::process;
 
 pub const DIR: &str = "docs/evidence/";
+
+/// A folder of records that are never changed once committed, and the words its problems use.
+#[derive(Clone, Copy, Debug)]
+pub struct Folder {
+    pub dir: &'static str,
+    /// What a record there is called, after "a" or "an".
+    pub record: &'static str,
+    /// What a new record there reports: a check, or a review.
+    pub again: &'static str,
+    pub rule: &'static str,
+    /// Whether a path is a record's, by its form.
+    pub is_record: fn(&str) -> bool,
+}
+
+/// The evidence records.
+pub const FOLDER: Folder = Folder {
+    dir: DIR,
+    record: "an evidence record",
+    again: "check",
+    rule: "QA-038",
+    is_record: has_record_form,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -221,65 +245,8 @@ pub fn parse(
         Some((_, line)) if *line == heading => {}
         _ => return Err(fail(1, format!("the first line must be `{heading}`"))),
     }
-    let mut rest = lines.get(1..).unwrap_or_default().iter().peekable();
-    let mut values: Vec<String> = Vec::new();
-    for field in FIELDS {
-        // Blank lines, and the indented lines that continue the field before, come first.
-        let (number, line) = loop {
-            let &(number, line) = rest
-                .next()
-                .ok_or_else(|| fail(0, format!("the field {field} is missing")))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if !is_continuation(line) {
-                break (number, line);
-            }
-            let previous = values.last_mut().ok_or_else(|| {
-                fail(
-                    number,
-                    String::from(
-                        "an indented line before the first field; the record starts with \
-                         `- **Examined:** …` at the start of its line",
-                    ),
-                )
-            })?;
-            continue_field(previous, line).map_err(|message| fail(number, message))?;
-        };
-        let prefix = format!("- **{field}:** ");
-        let value = line
-            .strip_prefix(prefix.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                fail(
-                    number,
-                    format!("expected `{prefix}…` with a value; the fields are Examined, Method, Result and By, in that order"),
-                )
-            })?;
-        bare_pipe(value).map_err(|message| fail(number, message))?;
-        // The result is judged from the first line of its field alone.
-        if field == "Result" && verdict(value).is_none() {
-            return Err(fail(
-                number,
-                String::from("the result must start with `pass`, `pass with findings` or `fail`"),
-            ));
-        }
-        values.push(value.to_owned());
-    }
-    // The last field may continue too; blank lines end it only when no indented line follows,
-    // and whatever comes next is a note.
-    loop {
-        let mut ahead = rest.clone();
-        let next = ahead.find(|(_, line)| !line.trim().is_empty());
-        match (next, values.last_mut()) {
-            (Some(&(number, line)), Some(by)) if is_continuation(line) => {
-                continue_field(by, line).map_err(|message| fail(number, message))?;
-                rest = ahead;
-            }
-            _ => break,
-        }
-    }
+    let mut rest = lines.get(1..).unwrap_or_default().iter();
+    let values = read_fields(path, &mut rest, &FIELDS)?;
     let [examined, method, result, by] = values.as_slice() else {
         return Err(fail(0, String::from("incomplete record")));
     };
@@ -297,6 +264,79 @@ pub fn parse(
             .and_then(verdict)
             .ok_or_else(|| fail(0, String::from("no result")))?,
     })
+}
+
+/// Reads the fields of a record from the lines after its heading, each a line that starts with
+/// its label and the indented lines that continue it, and leaves `rest` at the notes that follow.
+/// A field called `Result` must start with a verdict (see [`verdict`]).
+pub fn read_fields<'a>(
+    path: &str,
+    rest: &mut std::slice::Iter<'a, (usize, &'a str)>,
+    fields: &[&str],
+) -> Result<Vec<String>, Problem> {
+    let fail = |line: usize, message: String| Problem::new(path, line, message);
+    let mut values: Vec<String> = Vec::new();
+    for field in fields {
+        // Blank lines, and the indented lines that continue the field before, come first.
+        let (number, line) = loop {
+            let &(number, line) = rest
+                .next()
+                .ok_or_else(|| fail(0, format!("the field {field} is missing")))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if !is_continuation(line) {
+                break (number, line);
+            }
+            let previous = values.last_mut().ok_or_else(|| {
+                fail(
+                    number,
+                    format!(
+                        "an indented line before the first field; the record starts with \
+                         `- **{field}:** …` at the start of its line"
+                    ),
+                )
+            })?;
+            continue_field(previous, line).map_err(|message| fail(number, message))?;
+        };
+        let prefix = format!("- **{field}:** ");
+        let value = line
+            .strip_prefix(prefix.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                fail(
+                    number,
+                    format!(
+                        "expected `{prefix}…` with a value; the fields are {}, in that order",
+                        fields.join(", ")
+                    ),
+                )
+            })?;
+        bare_pipe(value).map_err(|message| fail(number, message))?;
+        // The result is judged from the first line of its field alone.
+        if *field == "Result" && verdict(value).is_none() {
+            return Err(fail(
+                number,
+                String::from("the result must start with `pass`, `pass with findings` or `fail`"),
+            ));
+        }
+        values.push(value.to_owned());
+    }
+    // The last field may continue too; blank lines end it only when no indented line follows,
+    // and whatever comes next is a note.
+    loop {
+        let mut ahead = rest.clone();
+        let next = ahead.find(|(_, line)| !line.trim().is_empty());
+        match (next, values.last_mut()) {
+            (Some(&(number, line)), Some(by)) if is_continuation(line) => {
+                continue_field(by, line).map_err(|message| fail(number, message))?;
+                *rest = ahead;
+            }
+            _ => break,
+        }
+    }
+    Ok(values)
 }
 
 /// Whether a line continues the field before it: indented, as a list inside a Markdown list item
@@ -329,7 +369,8 @@ fn bare_pipe(text: &str) -> Result<(), String> {
     }
 }
 
-fn verdict(value: &str) -> Option<Verdict> {
+/// The verdict a result starts with.
+pub fn verdict(value: &str) -> Option<Verdict> {
     let ends_word = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric());
     if let Some(rest) = value.strip_prefix("pass with findings") {
         return ends_word(rest).then_some(Verdict::PassWithFindings);
@@ -353,12 +394,12 @@ pub struct History {
     pub last_blob: String,
 }
 
-/// The arguments of `git log` whose output [`parse_log`] reads: every commit reachable from
+/// The arguments of `git log`, before the folder, whose output [`parse_log`] reads: every commit reachable from
 /// HEAD that touched the folder, oldest first and parents before children, with the raw form of
 /// its changes and full blob ids. A merge is read against its first parent, so that a change
 /// made while resolving it is seen too. Renames are read as a removal and an addition, which is
 /// what they are to a record.
-const LOG_ARGS: &[&str] = &[
+const LOG_ARGS: [&str; 13] = [
     "-c",
     "core.quotePath=false",
     "log",
@@ -372,12 +413,11 @@ const LOG_ARGS: &[&str] = &[
     "--format=commit %H",
     "HEAD",
     "--",
-    DIR,
 ];
 
-/// Reads the output of `git log` with [`LOG_ARGS`] into the history of each path of a record's
-/// form. Other paths, such as the folder's README, are not records and are left out.
-pub fn parse_log(log: &str) -> BTreeMap<String, History> {
+/// Reads the output of `git log` with [`LOG_ARGS`] into the history of each path of the form
+/// of a record of `folder`. Other paths, such as the folder's README, are not records and are left out.
+pub fn parse_log(folder: &Folder, log: &str) -> BTreeMap<String, History> {
     let mut paths: BTreeMap<String, History> = BTreeMap::new();
     let mut commit = "";
     for line in log.lines() {
@@ -392,7 +432,7 @@ pub fn parse_log(log: &str) -> BTreeMap<String, History> {
         else {
             continue;
         };
-        if !has_record_form(path) {
+        if !(folder.is_record)(path) {
             continue;
         }
         let fields: Vec<&str> = fields.split(' ').collect();
@@ -428,7 +468,7 @@ pub fn parse_log(log: &str) -> BTreeMap<String, History> {
 }
 
 /// A commit id as the problems show it.
-fn short(commit: &str) -> &str {
+pub fn short(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }
 
@@ -436,9 +476,16 @@ fn short(commit: &str) -> &str {
 /// them, and for those that were added and are no longer there. `present` holds the blob id of
 /// each record in the working tree; a record that no commit added is new and is not judged.
 pub fn judge(
+    folder: &Folder,
     history: &BTreeMap<String, History>,
     present: &BTreeMap<String, String>,
 ) -> Vec<Problem> {
+    let Folder {
+        record,
+        again,
+        rule,
+        ..
+    } = folder;
     let mut problems = Vec::new();
     for (path, history) in history {
         let added = short(&history.added);
@@ -456,11 +503,11 @@ pub fn judge(
                     path,
                     0,
                     format!(
-                        "an evidence record was changed after it was committed: its content is \
-                         not the content {added} added ({when}); a record is never edited, so \
-                         put back its bytes (`git show {added}:{path}`) and file the new check \
-                         as a record of its own, <date>-<n>.md for a further one of the same \
-                         day (QA-038)"
+                        "{record} was changed after it was committed: its content is not the \
+                         content {added} added ({when}); a record is never edited, so put back \
+                         its bytes (`git show {added}:{path}`) and file the new {again} as a \
+                         record of its own, <date>-<n>.md for a further one of the same day \
+                         ({rule})"
                     ),
                 ));
             }
@@ -474,8 +521,8 @@ pub fn judge(
                     path,
                     0,
                     format!(
-                        "an evidence record was removed: {added} added it and {when}; a record \
-                         is never removed, so restore it (`git show {added}:{path}`) (QA-038)"
+                        "{record} was removed: {added} added it and {when}; a record is never \
+                         removed, so restore it (`git show {added}:{path}`) ({rule})"
                     ),
                 ));
             }
@@ -496,30 +543,37 @@ pub enum Checked {
     NotRun(String),
 }
 
-/// Compares the records among `files` (the repository's files, tracked or new, with `/`) in
-/// the repository at `dir` with the commits that added them (QA-038). Two kinds of git call:
-/// one `git log` for the whole folder, and `git hash-object` for the records present, which
-/// gives each file's blob id after the repository's line-ending settings, so that a checkout
-/// with CR LF line ends still matches the blob that was committed.
-pub fn check_history(dir: &Path, files: &[String]) -> Result<Checked, String> {
+/// Why the whole history cannot be read at `dir`, if it cannot: no git, no repository, or a
+/// shallow clone, from which commits are missing.
+pub fn history_missing(dir: &Path) -> Result<Option<String>, String> {
     let shallow = match process::git_capture_in(dir, &["rev-parse", "--is-shallow-repository"]) {
         Ok(captured) => captured,
-        Err(error) => return Ok(Checked::NotRun(format!("git cannot be started ({error})"))),
+        Err(error) => return Ok(Some(format!("git cannot be started ({error})"))),
     };
     if !shallow.success {
-        return Ok(Checked::NotRun(format!(
+        return Ok(Some(format!(
             "this is not a Git repository ({})",
             shallow.stderr
         )));
     }
-    if shallow.stdout.trim() == "true" {
-        return Ok(Checked::NotRun(String::from(
-            "the clone is shallow, so the commits that added the evidence records may be missing",
-        )));
+    Ok((shallow.stdout.trim() == "true")
+        .then(|| String::from("the clone is shallow, so commits it is judged by may be missing")))
+}
+
+/// Compares the records of `folder` among `files` (the repository's files, tracked or new, with `/`) in
+/// the repository at `dir` with the commits that added them. Two kinds of git call:
+/// one `git log` for the whole folder, and `git hash-object` for the records present, which
+/// gives each file's blob id after the repository's line-ending settings, so that a checkout
+/// with CR LF line ends still matches the blob that was committed.
+pub fn check_history(folder: &Folder, dir: &Path, files: &[String]) -> Result<Checked, String> {
+    if let Some(reason) = history_missing(dir)? {
+        return Ok(Checked::NotRun(reason));
     }
     let head = process::git_capture_in(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let history = if head.success {
-        parse_log(&process::git_in(dir, LOG_ARGS)?)
+        let mut args = LOG_ARGS.to_vec();
+        args.push(folder.dir);
+        parse_log(folder, &process::git_in(dir, &args)?)
     } else {
         // No commit yet: every record is new.
         BTreeMap::new()
@@ -527,7 +581,7 @@ pub fn check_history(dir: &Path, files: &[String]) -> Result<Checked, String> {
     let records: Vec<&str> = files
         .iter()
         .map(String::as_str)
-        .filter(|path| has_record_form(path))
+        .filter(|path| (folder.is_record)(path))
         .collect();
     let mut present = BTreeMap::new();
     // In groups, so that the command line stays short on every system however many records
@@ -550,20 +604,19 @@ pub fn check_history(dir: &Path, files: &[String]) -> Result<Checked, String> {
     }
     Ok(Checked::Ran {
         records: records.len(),
-        problems: judge(&history, &present),
+        problems: judge(folder, &history, &present),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Checked, History, Verdict, check_history, day_and_number, heading, judge, missing_earlier,
-        parse, parse_log, path_of, record_path,
+        Checked, FOLDER, History, Verdict, check_history, day_and_number, heading, judge,
+        missing_earlier, parse, parse_log, path_of, record_path,
     };
-    use crate::process;
+    use crate::scratch_repository::Repository;
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     const GOOD: &str = "# QA-040 · 2026-12-19\n\n- **Examined:** commit 1a2b3c4\n\
                         - **Method:** read the template\n- **Result:** pass with findings: #12\n\
@@ -820,7 +873,7 @@ mod tests {
             ":100644 100644 b1 b2 M\tdocs/evidence/QA-040/2026-12-19.md",
             ":100644 000000 c1 0000 D\tdocs/evidence/QA-040/2026-12-19-2.md",
         ]);
-        let history = parse_log(&text);
+        let history = parse_log(&FOLDER, &text);
         assert_eq!(
             history.keys().collect::<Vec<_>>(),
             [
@@ -846,18 +899,21 @@ mod tests {
                 last_blob: String::new(),
             }
         );
-        assert_eq!(parse_log(ADD).len(), 1);
+        assert_eq!(parse_log(&FOLDER, ADD).len(), 1);
     }
 
     #[test]
     fn a_record_must_keep_the_content_its_adding_commit_gave_it() {
         covers!("QA-038");
         let path = "docs/evidence/QA-040/2026-12-19.md";
-        let history = parse_log(&log(&[
-            ADD,
-            "commit 2222222222bbbb",
-            ":100644 100644 b1 b2 M\tdocs/evidence/QA-040/2026-12-19.md",
-        ]));
+        let history = parse_log(
+            &FOLDER,
+            &log(&[
+                ADD,
+                "commit 2222222222bbbb",
+                ":100644 100644 b1 b2 M\tdocs/evidence/QA-040/2026-12-19.md",
+            ]),
+        );
         let present = |blob: Option<&str>| -> Vec<String> {
             let present: BTreeMap<String, String> = blob
                 .map(|blob| (path.to_owned(), blob.to_owned()))
@@ -867,7 +923,7 @@ mod tests {
                     String::from("new"),
                 )])
                 .collect();
-            judge(&history, &present)
+            judge(&FOLDER, &history, &present)
                 .iter()
                 .map(ToString::to_string)
                 .collect()
@@ -895,8 +951,9 @@ mod tests {
             "{removed:?}"
         );
         // The same, when the history itself holds the change or the removal.
-        let only_added = parse_log(ADD);
+        let only_added = parse_log(&FOLDER, ADD);
         let changed = judge(
+            &FOLDER,
             &only_added,
             &BTreeMap::from([(path.to_owned(), String::from("b9"))]),
         );
@@ -906,12 +963,15 @@ mod tests {
                 .contains("1111111111 added (the change is not committed)"),
             "{changed:?}"
         );
-        let removed_in_a_commit = parse_log(&log(&[
-            ADD,
-            "commit 2222222222bbbb",
-            ":100644 000000 b1 0000 D\tdocs/evidence/QA-040/2026-12-19.md",
-        ]));
-        let removed = judge(&removed_in_a_commit, &BTreeMap::new());
+        let removed_in_a_commit = parse_log(
+            &FOLDER,
+            &log(&[
+                ADD,
+                "commit 2222222222bbbb",
+                ":100644 000000 b1 0000 D\tdocs/evidence/QA-040/2026-12-19.md",
+            ]),
+        );
+        let removed = judge(&FOLDER, &removed_in_a_commit, &BTreeMap::new());
         assert!(
             removed[0]
                 .message
@@ -920,72 +980,8 @@ mod tests {
         );
     }
 
-    /// A Git repository of its own under the system's temporary directory, removed when dropped.
-    struct Repository(PathBuf);
-
-    impl Repository {
-        fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("xtask-evidence-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let repository = Self(dir);
-            repository.git(&["init", "--quiet", "--initial-branch=main"]);
-            repository
-        }
-
-        /// Runs git with an identity and settings of its own, whatever the user's configuration.
-        fn git(&self, args: &[&str]) -> String {
-            let mut all = vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=.no-hooks",
-            ];
-            all.extend_from_slice(args);
-            process::git_in(&self.0, &all).unwrap()
-        }
-
-        fn write(&self, path: &str, text: &str) {
-            let file = self.0.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, text).unwrap();
-        }
-
-        fn commit(&self, message: &str) {
-            self.git(&["add", "--all"]);
-            self.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
-        }
-
-        /// The files of the working tree, as the trace lists them.
-        fn files(&self) -> Vec<String> {
-            let listed = self.git(&[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ]);
-            listed
-                .split('\0')
-                .filter(|name| !name.is_empty() && self.0.join(name).is_file())
-                .map(String::from)
-                .collect()
-        }
-
-        fn check(&self) -> Checked {
-            check_history(&self.0, &self.files()).unwrap()
-        }
-    }
-
-    impl Drop for Repository {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn check(repository: &Repository) -> Checked {
+        check_history(&FOLDER, repository.path(), &repository.files()).unwrap()
     }
 
     const FIRST: &str = "docs/evidence/QA-040/2026-12-19.md";
@@ -1015,7 +1011,7 @@ mod tests {
         // A record added and untouched passes; so does one that is new and not committed.
         repository.write(SECOND, &GOOD.replace("2026-12-19", "2026-12-19 · 2"));
         assert_eq!(
-            repository.check(),
+            check(&repository),
             Checked::Ran {
                 records: 2,
                 problems: Vec::new()
@@ -1029,7 +1025,7 @@ mod tests {
         repository.commit("change the record");
         let added = repository.git(&["rev-list", "--max-parents=0", "HEAD"]);
         let changed = repository.git(&["rev-parse", "HEAD"]);
-        let Checked::Ran { problems, .. } = repository.check() else {
+        let Checked::Ran { problems, .. } = check(&repository) else {
             panic!("the check did not run");
         };
         assert_eq!(problems.len(), 1, "{problems:?}");
@@ -1045,12 +1041,12 @@ mod tests {
         // Put back to its first bytes, it passes again.
         repository.write(FIRST, GOOD);
         repository.commit("put the record back");
-        assert_eq!(outcome(repository.check()), Ok(Vec::new()));
+        assert_eq!(outcome(check(&repository)), Ok(Vec::new()));
         // A record removed, committed or not, is a problem.
-        std::fs::remove_file(repository.0.join(FIRST)).unwrap();
-        assert_eq!(outcome(repository.check()), Ok(vec![FIRST.to_owned()]));
+        std::fs::remove_file(repository.path().join(FIRST)).unwrap();
+        assert_eq!(outcome(check(&repository)), Ok(vec![FIRST.to_owned()]));
         repository.commit("remove the record");
-        assert_eq!(outcome(repository.check()), Ok(vec![FIRST.to_owned()]));
+        assert_eq!(outcome(check(&repository)), Ok(vec![FIRST.to_owned()]));
     }
 
     #[test]
@@ -1061,27 +1057,14 @@ mod tests {
         repository.commit("add a record");
         repository.write(FIRST, &GOOD.replace("pass with findings", "pass"));
         repository.commit("change the record");
-        let clone = Repository(
-            repository
-                .0
-                .with_file_name(format!("xtask-evidence-shallow-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&clone.0);
-        let source = format!("file://{}", repository.0.display()).replace('\\', "/");
-        repository.git(&[
-            "clone",
-            "--quiet",
-            "--depth=1",
-            &source,
-            &clone.0.to_string_lossy(),
-        ]);
-        let reason = outcome(clone.check()).unwrap_err();
+        let clone = repository.shallow_clone();
+        let reason = outcome(check(&clone)).unwrap_err();
         assert!(reason.contains("the clone is shallow"), "{reason}");
         // Outside any repository it does not run either.
         let outside =
             std::env::temp_dir().join(format!("xtask-evidence-outside-{}", std::process::id()));
         std::fs::create_dir_all(&outside).unwrap();
-        let checked = check_history(&outside, &[FIRST.to_owned()]).unwrap();
+        let checked = check_history(&FOLDER, &outside, &[FIRST.to_owned()]).unwrap();
         let _ = std::fs::remove_dir_all(&outside);
         let reason = outcome(checked).unwrap_err();
         assert!(reason.contains("not a Git repository"), "{reason}");

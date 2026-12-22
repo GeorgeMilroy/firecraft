@@ -54,10 +54,13 @@ mod pe;
 mod process;
 mod registries;
 mod repo;
+mod reviews;
 mod rules;
 // QA-033: a check that runs as a unit test only, over the specifications and the sources.
 #[cfg(test)]
 mod scenarios;
+#[cfg(test)]
+mod scratch_repository;
 mod secrets;
 mod sources;
 mod specs;
@@ -134,8 +137,10 @@ Commands:
                 proof on Linux until M11) is not applicable: not held against the requirement,
                 and never counted as verified. Each committed evidence record is compared,
                 through git, with the content the commit that added it gave it; one that differs
-                or was removed fails. Without the whole history (a shallow clone, no git) that
-                comparison does not run (exit code 3)
+                or was removed fails. The review records in docs/reviews are held to the same,
+                and a completed stage fails while a commit made before it was completed is
+                covered by none of them (ADR-0016). Without the whole history (a shallow clone,
+                no git) these comparisons do not run (exit code 3)
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012), then build the browser
                 app into apps/firecraft-web/dist with Trunk (release, offline, locked, build

@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-21 |
+| Last updated | 2026-12-22 |
 
 ## 1. Purpose
 
@@ -17,7 +17,7 @@ means.
 
 1. **Specs are the oracle.** A test proves a numbered requirement. A change with no requirement
    behind it is either a spec change first or not needed.
-2. **Evidence, not assertion.** Every gate leaves a record in the pull request: what was checked,
+2. **Evidence, not assertion.** Every gate leaves a record with the change: what was checked,
    how, and the result. "Looks fine" is not a result.
 3. **Real behavior over mocks.** Remote behavior is tested against the Firebase Local Emulator
    Suite, and the differences between emulator and production are tracked.
@@ -26,8 +26,17 @@ means.
 5. **Honest reporting.** A check that did not run is reported as not run. A test is never weakened
    to make a check pass.
 6. **The same gates for everyone.** Gates may be carried out by people or by automated tools. Either
-   way the evidence is recorded, and the change is merged only after a review that is independent
-   of its author (QA-101).
+   way the evidence is recorded, and every change gets a review that is independent of its author,
+   at the time QA-101 sets.
+
+**While there is one maintainer**, that maintainer's changes are pushed directly to `main` instead
+of arriving by pull request
+([ADR-0016](../decisions/0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md)).
+A change is then the commits pushed together. Its commit messages hold what its author would write
+in a pull request, and a [review record](../reviews/README.md) holds its review. The requirements
+below that differ in that case say so; the table of section 3 describes a pull request. Changes
+from anyone else still arrive by pull request, and the arrangement ends when a second maintainer
+joins, or earlier if the owner asks.
 
 ## 3. The gates at a glance
 
@@ -48,12 +57,12 @@ knowledge check makes assumptions explicit and verified. Its record is the
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-010 | Every fact about an external system that a specification or change relies on (an endpoint, a limit, an error, a platform behavior, a library guarantee) MUST have an entry in the knowledge register with its status, a primary source where one exists, and the date checked. Code MUST rely only on entries whose status is Verified or Observed. A specification MAY cite an entry that is Inferred or Open; the entry then names the milestone by which it must be settled (QA-013). The pull request lists the entries it relies on. | M0 | R, U |
+| QA-010 | Every fact about an external system that a specification or change relies on (an endpoint, a limit, an error, a platform behavior, a library guarantee) MUST have an entry in the knowledge register with its status, a primary source where one exists, and the date checked. Code MUST rely only on entries whose status is Verified or Observed. A specification MAY cite an entry that is Inferred or Open; the entry then names the milestone by which it must be settled (QA-013). The change lists the entries it relies on: in its pull request, or, while there is one maintainer, in its commit messages (ADR-0016). | M0 | R, U |
 | QA-011 | An entry with status Observed (true by experiment, not by documentation) MUST be guarded by an automated test that fails if the behavior changes, where a test can observe it. Where none can, as for a fact about a library's ecosystem or another project, the entry MUST be checked again at the start of each milestone that depends on it. | M0 | R, U |
 | QA-012 | `cargo xtask kc` MUST report entries that are Inferred, Open or older than 180 days, with the requirements that cite them. Continuous integration fails when a requirement due in a completed milestone (QA-037) cites an entry that is not Verified or Observed, or when an entry carries a status other than the five the register defines. | M0 | U |
 | QA-013 | At the start of each milestone, every open question marked "Knowledge check needed" in the specifications due in that milestone, and every Inferred or Open register entry that the milestone's requirements cite, MUST be resolved into a Verified or Observed entry before the requirements that depend on it are implemented. | M0 | R |
-| QA-014 | When implementation shows that a register entry is wrong, the entry MUST be corrected first and marked Contradicted with the date, and every specification citing it MUST be reviewed in the same pull request. | M0 | R |
-| QA-015 | Before starting a change, its author MUST record in the pull request: the specification sections read, the requirement IDs addressed, and the result of searching issues, pull requests and recent commits for the same work. | M0 | R |
+| QA-014 | When implementation shows that a register entry is wrong, the entry MUST be corrected first and marked Contradicted with the date, and every specification citing it MUST be reviewed in the same change: one pull request, or, while there is one maintainer, commits pushed together (ADR-0016). | M0 | R |
+| QA-015 | Before starting a change, its author MUST record the specification sections read, the requirement IDs addressed, and the result of searching issues, pull requests and recent commits for the same work: in the pull request, or, while there is one maintainer, in the commit messages of the change (ADR-0016). | M0 | R |
 | QA-016 | A knowledge check by experiment MUST use synthetic data and no real credentials wherever the fact can be established without them, and MUST record the method so that it can be repeated. | M0 | R |
 
 ## 5. Gate 2: cross-PR analysis
@@ -62,11 +71,11 @@ Changes are reviewed one at a time but they land together. This gate looks sidew
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-020 | Before review and again before merge, each pull request MUST be compared with every open pull request and every commit merged to `main` since its branch point, for: the same files or symbols; the same requirement IDs; the same commands, store schemas, tokens or translation keys; dependency changes; and behavior the other change relies on. The findings go in the pull request. | M0 | R |
+| QA-020 | Before review and again before merge, each pull request MUST be compared with every open pull request and every commit merged to `main` since its branch point. While there is one maintainer (ADR-0016), a change pushed directly is compared before it is pushed, and again at its review, with every open pull request, every other change not yet pushed, and every commit that reached `main` since it began. Either comparison is for: the same files or symbols; the same requirement IDs; the same commands, store schemas, tokens or translation keys; dependency changes; and behavior the other change relies on. The findings go in the pull request, or in the review record of a change pushed directly (QA-101). | M0 | R |
 | QA-021 | `cargo xtask cross-pr` MUST do the mechanical part: list the open pull requests to `main` that touch the same crates and files as the current branch, read through the host's API with the workflow's own token or from a file; detect collisions in the registries (QA-022), failing when another open pull request appends an identifier that this one appends; and print a report for the pull request, which the `pr` workflow repeats as a notice. An error or a rate limit of the API is reported as not run, never as an empty report. | M1 | U |
 | QA-022 | Identifiers that two changes could claim at once MUST be allocated where a collision shows up in Git instead of in production. Command IDs and store schema versions live in append-only registry files, `registries/commands.txt` and `registries/store-schemas.txt`, one identifier per line, checked against the merge base. Requirement IDs, register IDs and decision-record numbers are allocated in the documents themselves, where `cargo xtask specs` rejects duplicates (QA-036). | M0 | U |
-| QA-023 | When two open changes alter the same behavior, their order MUST be decided explicitly. The later one is rebased and its functional validation repeated. | M0 | R |
-| QA-024 | A pull request MUST be merged only when its checks have passed on the result of merging it with the current `main`. | M0 | R |
+| QA-023 | When two open changes alter the same behavior, their order MUST be decided explicitly. An open change is an open pull request, or, while there is one maintainer, work not yet pushed to `main` (ADR-0016). The later one is rebased and its functional validation repeated. | M0 | R |
+| QA-024 | A pull request MUST be merged only when its checks have passed on the result of merging it with the current `main`. While there is one maintainer (ADR-0016), a change MUST be pushed directly only when the full local gate, `cargo xtask ci`, has passed on the exact commit that is pushed. The same checks then run on `main` in continuous integration, and a failing run there MUST be repaired before any other change is pushed. | M0 | R |
 | QA-025 | A change that departs from a decision record MUST come with a new decision record that supersedes it. | M0 | R |
 | QA-026 | At the end of each milestone an integration review MUST read the milestone's merged changes together, looking for what no single review could see: duplicated helpers, diverging patterns, dead code, inconsistent wording. Findings become issues. | M1 | R |
 
@@ -74,14 +83,14 @@ Changes are reviewed one at a time but they land together. This gate looks sidew
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-030 | Every test MUST name the requirement IDs it proves, using the `covers` marker that the `testkit` crate provides. `cargo xtask trace` reads the markers, joins them with the test results and builds the matrix from requirement to tests to result. It fails when a requirement due in a completed milestone (QA-037) lacks a passing test of each kind its Verify column names. Requirements verified by review (R) or manual script (M) need an evidence record instead (QA-038). | M0 | U |
-| QA-031 | For each requirement a pull request implements, its author MUST show the behavior on the real application or CLI against the emulators: a command transcript, or for interface changes the snapshot images of the change in both themes. | M1 | R |
+| QA-030 | Every test MUST name the requirement IDs it proves, using the `covers` marker that the `testkit` crate provides. `cargo xtask trace` reads the markers, joins them with the test results and builds the matrix from requirement to tests to result. It fails when a requirement due in a completed milestone (QA-037) lacks a passing test of each kind its Verify column names. While there is one maintainer, it also refuses to complete a milestone while a commit made since the previous one is covered by no review record (QA-101, ADR-0016). Requirements verified by review (R) or manual script (M) need an evidence record instead (QA-038). | M0 | U |
+| QA-031 | For each requirement a change implements (a pull request, or, while there is one maintainer, commits pushed together, ADR-0016), its author MUST show the behavior on the real application or CLI against the emulators: a command transcript, or for interface changes the snapshot images of the change in both themes. | M1 | R |
 | QA-032 | Functional validation MUST cover the failure paths the requirement implies: permission denied, offline, conflict, invalid input, cancellation, and a read-only or Production connection where the safety policy applies. | M1 | R, E |
 | QA-033 | Each acceptance scenario in a specification MUST exist as an end-to-end test that carries the scenario's name. A check lists each scenario that is not due yet, or that a test of another kind plays (a browser test for a scenario of the web app), with the reason, and fails when such a scenario gains a test of its name, so that the list cannot outlive its reasons. | M1 | U |
 | QA-034 | Validation MUST run on a built artifact for at least one tier-1 platform per pull request, and on every tier-1 platform at each milestone's exit. | M1 | M |
 | QA-035 | Each milestone MUST end with an exploratory session against a written charter, on every tier-1 platform. Findings become issues before the milestone closes. | M1 | M |
 | QA-036 | `cargo xtask specs` MUST check the specifications themselves: unique and well-formed requirement IDs, a milestone and a Verify code on every requirement, working links between documents, that every cited requirement, register entry and decision record exists, and that every line written as a table row stands in a table that GitHub draws: under a header row and a separator line with as many cells as the header. | M0 | U |
-| QA-037 | Which milestones are completed MUST be recorded in `docs/specs/milestones.toml`, changed only by the pull request that closes a milestone. The tools take "due" and "completed" from that file and from nowhere else. | M0 | U |
+| QA-037 | Which milestones are completed MUST be recorded in `docs/specs/milestones.toml`, changed only by the pull request that closes a milestone, or, while there is one maintainer, by the commit that closes it (REL-007, ADR-0016). The tools take "due" and "completed" from that file and from nowhere else. | M0 | U |
 | QA-038 | A requirement verified by review (R) or by manual script (M) MUST have a dated evidence record at `docs/evidence/<requirement ID>/<date>.md`, or `docs/evidence/<requirement ID>/<date>-<n>.md` (n from 2) for a further check on the same day, stating the version or commit examined, the method, the result and who carried it out. `cargo xtask trace` takes the newest record as the requirement's result, and refuses a record whose content differs from the commit that added it. | M0 | U |
 | QA-039 | `cargo xtask parity` MUST check the [parity matrix](../research/parity-matrix.md): every row cites requirements that exist or carries a recorded owner decision, and no cited requirement is left at `Later`. It reports, for each stage, how many rows are verified. Continuous integration runs it with the specification checks (QA-036). | M0 | U |
 
@@ -92,7 +101,7 @@ are kept.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-040 | Every pull request MUST answer the security checklist in the pull request template. | M0 | R |
+| QA-040 | Every change MUST answer the security checklist in the pull request template: in its pull request, or, while there is one maintainer, in its review record (QA-101, ADR-0016). | M0 | R |
 | QA-041 | A change that meets a trigger in SEC-101 MUST receive a deep security review that is independent of its author in the sense of QA-101, recording the threats considered, the tests added, and whether the threat model needs updating. Changes that received this review without a second person are listed for the outside review of SEC-102. | M0 | R |
 | QA-042 | Continuous integration MUST run on every pull request: dependency advisories, licenses and sources (SEC-080); secret scanning (SEC-086); static analysis (SEC-088); and the tests that prove the egress allow list (SEC-020) and log redaction (SEC-040). | M0 | U |
 | QA-043 | Every fixed vulnerability MUST gain a regression test that fails without the fix. | M0 | R |
@@ -151,7 +160,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | QA-069 | Line and branch coverage MUST be measured on every commit of `main` with cargo-llvm-cov (ADR-0015) and reported as a notice for each area of the table in `cargo xtask coverage`. Layers L0 to L4 hold at least 85% of lines; the safety policy, the codecs (the modules that turn outside bytes into values and back, which that table names), `auth` and the encryption envelope hold at least 95% of branches. A drop of more than one point against the recorded baseline needs a reason stated in the baseline, which also records which floors fail the run. Branch figures are reported as not measured while the report holds no branch counts (KC-413). Coverage is a floor, never the goal. | M1 | U |
 | QA-070 | A test that fails and then passes without a change is a defect. It MUST be quarantined within one working day in the list of quarantined tests of the [test ledger](../quality/test-ledger.md), with an issue, and fixed or removed within 14 days. Checks MUST NOT be retried automatically to hide it. | M0 | R, U |
 | QA-071 | Test data MUST be synthetic: generated names, `example.com` addresses, keys created when the test runs (SEC-086). Real data and real credentials never enter the repository or continuous integration logs. | M0 | R, U |
-| QA-072 | A test MUST NOT be deleted, skipped, ignored or weakened to make a check pass. Removing a test is its own pull request that names the test and the reason, and the test is added, with the commit and the reason, to the list of removed tests of the [test ledger](../quality/test-ledger.md); a rename or a rewrite that still proves the same thing is not a removal. | M0 | R |
+| QA-072 | A test MUST NOT be deleted, skipped, ignored or weakened to make a check pass. Removing a test is its own pull request, or, while there is one maintainer, a commit of its own with nothing else in it (ADR-0016), that names the test and the reason, and the test is added, with the commit and the reason, to the list of removed tests of the [test ledger](../quality/test-ledger.md); a rename or a rewrite that still proves the same thing is not a removal. | M0 | R |
 | QA-073 | Commands and code samples in the documentation MUST be executed by tests, and links checked. | M13 | U |
 | QA-074 | Property tests MUST take their configuration from the test kit alone (`firecraft_testkit::property::config`), which fixes the seed, stores no failure files and bounds shrinking in steps and in time, well inside the time after which the test runner ends a test, so that the same commit runs the same cases and a failure prints its minimal input in time. `cargo xtask rules` MUST refuse a `proptest!` block without that configuration, a test runner or a configuration built outside the test kit, and a tracked failure file. The kit's `config` is named by its full path, or through `property` or `config` imported from the kit and bound to nothing else in the file; proptest's macros and runner items are not renamed on import, and outside the kit nothing that serves a runner (`new_tree`, `run_one`, `ValueTree`) is used. `cargo xtask ci` checks after the tests that they left no `proptest-regressions` file. Each generator has a plain test showing that it reaches every outcome it is meant to reach. A defect that a property finds MUST be pinned by a named unit test of that input (QA-043). | M0 | U, R |
 
@@ -166,19 +175,20 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-090 | The workflows above MUST exist and their `pr` checks MUST be required for merging. A check whose subject does not exist yet is left out of the workflows and named in a comment where it will stand; it is not added as a step that passes without checking. A check that is in the gate and could not run reports "not run", which fails the gate in continuous integration and does not fail it on a developer's machine. | M0 | R, U |
+| QA-090 | The workflows above MUST exist and their `pr` checks MUST be required for merging. While there is one maintainer (ADR-0016), a direct push takes the gate of QA-024 instead: the checks run locally before the push, and in the `main` workflow after it. A check whose subject does not exist yet is left out of the workflows and named in a comment where it will stand; it is not added as a step that passes without checking. A check that is in the gate and could not run reports "not run", which fails the gate in continuous integration and does not fail it on a developer's machine. | M0 | R, U |
 | QA-091 | Pull-request checks MUST run on Windows and macOS and build for WebAssembly. Linux x64 MUST also be built and tested in continuous integration from M0, as section 7 of spec 001 commits. | M0 | U |
 | QA-092 | Required pull-request checks SHOULD finish within 20 minutes at the median. A sustained overrun is treated as a defect in the pipeline. The `main` workflow reports each run's duration of the checks against this target as a notice (`cargo xtask durations`). Recorded reason for the present overrun: the required checks build and test the whole workspace for three systems, with the release and browser builds, the emulator suite and the desktop self-test, in one job per system and with no cache, which SEC-083 forbids until a decision record admits one; the Windows job holds the check, and the median over the five `main` runs up to 2026-12-21 was about 45 minutes. | M1 | U, R |
 | QA-093 | `cargo xtask ci` MUST run the same required checks locally, so that a contributor can know the outcome before pushing. Every automated proof (the ordinary tests, the emulator tests, the web smoke tests and the desktop self-test) runs as a row of it, before the row that builds the trace from their reports. A row ends as passed; as failed; as not run, when a tool or a report is missing, which is never counted as passed and fails under `--strict`; or as not applicable, for a proof that cannot be made on this platform yet, which is listed in one table with its reason and the milestone that ends it, is never counted as passed, never fails, and is not held against the requirement on that platform; a test that did run is judged even where its proof is not applicable, and an entry whose ending milestone is completed is an error. A row runs its tools without the `NEXTEST_*`, `PROPTEST_*` and `CARGO_ALIAS_*` variables of the caller's environment, which could change what it proves. A test binary that the row of ordinary tests leaves out is run by a row of its own, and every test in it is marked ignored. Continuous integration runs the gate as exactly `cargo xtask ci --strict`, unconditionally, in a workflow whose scripts and environment variables are each on a list that `cargo xtask workflows` checks, and uploads every report after it whatever the outcome. | M0 | U |
-| QA-094 | Workflows MUST follow SEC-083. A change to a workflow MUST be its own pull request and receive a deep security review (SEC-101). The pull requests that first create the workflows are merged before any check can be required; that exception is used once and recorded in them. `cargo xtask workflows` pins every script outside `checks.yml` by its text or its SHA-256 (`--print-digests` prints the table), so that a changed script changes that table in the same pull request, and a test changes every value of the real workflow files in turn and moves every step to every other place of its job: only display text (the name of a workflow or a job, or a description) may be changed without a table changing with it. | M0 | R, U |
+| QA-094 | Workflows MUST follow SEC-083. A change to a workflow MUST be its own pull request, or, while there is one maintainer, a commit of its own with nothing else in it (ADR-0016), and receive a deep security review (SEC-101). The pull requests that first create the workflows are merged before any check can be required; that exception is used once and recorded in them. `cargo xtask workflows` pins every script outside `checks.yml` by its text or its SHA-256 (`--print-digests` prints the table), so that a changed script changes that table in the same change, and a test changes every value of the real workflow files in turn and moves every step to every other place of its job: only display text (the name of a workflow or a job, or a description) may be changed without a table changing with it. | M0 | R, U |
 
 ## 11. Pull requests and the definition of done
 
 A change is **done** when all of these are true:
 
 - it implements named requirements, and nothing else;
-- the five gates are recorded in the pull request as passed, or as not applicable with the reason
-  where a gate's tooling is not yet due;
+- the five gates are recorded as passed, or as not applicable with the reason where a gate's
+  tooling is not yet due: in the pull request, or, while there is one maintainer, in the commit
+  messages and the review record (ADR-0016);
 - the tests its requirements name exist, pass on every tier-1 platform, and appear in the trace matrix;
 - new user-visible actions are registered commands with a headless-parity row (ARC-034);
 - sizes, colors and text come from tokens and the translation layer (UX-062, ARC-070);
@@ -187,8 +197,8 @@ A change is **done** when all of these are true:
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| QA-100 | A pull request MUST meet the definition of done above before it is merged. | M0 | R |
-| QA-101 | Every pull request MUST be reviewed before it is merged by a reviewer independent of its author: a person, or an automated reviewer, that took no part in writing the change. The findings, and how each was resolved, are recorded in the pull request. A change to a specification or decision record MUST also be approved by the project owner, with one delegation while OD-8 and OD-10 stand: the refinement of a stage's own requirements (REL-006) is approved by the independent review and reported to the owner with the stage's result (REL-007). A change that weakens a principle of spec 001 or a control of spec 003, that takes an open owner decision, or that changes a decision record always waits for the owner. While the project has one maintainer, that maintainer's own changes are reviewed by an independent automated review, and this limit is stated among the remaining risks of [spec 003](003-security-privacy.md#13-risks-that-remain). | M0 | R |
+| QA-100 | A pull request MUST meet the definition of done above before it is merged. While there is one maintainer (ADR-0016), a change MUST meet it before it is pushed, except for what only the run on `main` can show (QA-024) and for its independent review where QA-101 lets that follow the push. | M0 | R |
+| QA-101 | Every pull request MUST be reviewed before it is merged by a reviewer independent of its author: a person, or an automated reviewer, that took no part in writing the change. The findings, and how each was resolved, are recorded in the pull request. While there is one maintainer (ADR-0016), a change pushed directly MUST be reviewed in the same sense: before it is pushed when it meets a trigger of SEC-101, and otherwise before the stage that contains it is completed. The findings, and how each was resolved, are then recorded in a review record under `docs/reviews/`, one file per review, which names the commits it examined and is never edited afterwards. A change to a specification or decision record MUST also be approved by the project owner, with one delegation while OD-8 and OD-10 stand: the refinement of a stage's own requirements (REL-006) is approved by the independent review and reported to the owner with the stage's result (REL-007). A change that weakens a principle of spec 001 or a control of spec 003, that takes an open owner decision, or that changes a decision record always waits for the owner. While the project has one maintainer, that maintainer's own changes are reviewed by an independent automated review, and this limit is stated among the remaining risks of [spec 003](003-security-privacy.md#13-risks-that-remain). | M0 | R |
 | QA-102 | Pull requests MUST be squash-merged. The title follows Conventional Commits and becomes the commit message. | M0 | U |
 | QA-103 | A change the user can notice MUST add an entry to `CHANGELOG.md`. | M0 | R |
 | QA-104 | Commits and pull requests MUST NOT contain generated attribution trailers. Authorship is the committer's. | M0 | R |

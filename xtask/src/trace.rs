@@ -25,6 +25,8 @@
 //!   removed ([`evidence::check_history`], through git). Where the history cannot be read (no
 //!   git, not a repository, a shallow clone) that check does not run, and the trace reports "not
 //!   run" (exit code 3) unless something failed.
+//! - The review records of `docs/reviews/` are held to the same, and a completed milestone fails
+//!   while a commit made before it was completed is covered by none of them (see `reviews.rs`).
 //!
 //! The matrix is written to `target/trace/trace.md` and `target/trace/trace.json`. The check
 //! fails when a requirement due in a completed milestone (`docs/specs/milestones.toml`) lacks a
@@ -70,7 +72,7 @@ use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
 use crate::markers::{self, Marker, SystemBinary, Target};
-use crate::{process, repo};
+use crate::{process, repo, reviews};
 
 pub const OUTPUT_DIR: &str = "target/trace";
 
@@ -1172,7 +1174,8 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
     );
     let files = repo::files()?;
     let (evidence, mut problems) = evidence_records(&catalog, &files)?;
-    let history = evidence::check_history(&process::workspace_root()?, &files)?;
+    let root = process::workspace_root()?;
+    let history = evidence::check_history(&evidence::FOLDER, &root, &files)?;
     let history_not_run = match history {
         evidence::Checked::Ran {
             records,
@@ -1192,6 +1195,18 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
                 "the evidence records were not compared with the commits that added them: \
                  {reason}"
             ))
+        }
+    };
+    let reviews_not_run = match reviews::check(&root, &files, &repo::read, &completed, today)? {
+        evidence::Checked::Ran {
+            problems: found, ..
+        } => {
+            problems.extend(found);
+            None
+        }
+        evidence::Checked::NotRun(reason) => {
+            println!("trace: review records not checked: {reason}");
+            Some(format!("the review records were not checked: {reason}"))
         }
     };
     problems.extend(scan.problems.iter().cloned());
@@ -1306,6 +1321,7 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         .then(|| not_judged_reason(&matrix))
         .into_iter()
         .chain(history_not_run)
+        .chain(reviews_not_run)
         .collect();
     if !not_run.is_empty() {
         return Ok(Ran::NotRun(not_run.join("; ")));

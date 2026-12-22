@@ -18,6 +18,26 @@ through the same gates. This page is the short version; the full rules are in
 5. **Open a pull request** and fill in every section of the template. Pull requests are
    squash-merged, so the title becomes the commit message.
 
+## Direct pushes while there is one maintainer
+
+The steps above are for contributors, whose changes arrive by pull request. While FireCraft has one
+maintainer, the maintainer's own changes are pushed directly to `main`
+([ADR-0016](docs/decisions/0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md)).
+The gates are the same; what a pull request would hold is recorded in the repository:
+
+- The commit message states the reason and names the requirement IDs, the specification sections
+  read, the register entries relied on and what the search for the same work found.
+- The facts of a new dependency stand above its entry in `Cargo.toml`.
+- `cargo xtask ci` passes on the exact commit before it is pushed. A failing run on `main` is
+  repaired before any other change is pushed.
+- A review independent of the author is recorded under [docs/reviews](docs/reviews/README.md):
+  before the push for a change that meets a trigger of SEC-101, and otherwise before the stage that
+  contains the change is completed. `cargo xtask trace` refuses to complete a stage while a commit
+  is covered by no review record.
+- A change to a workflow, and the removal of a test, are each a commit with nothing else in it.
+
+This ends when a second maintainer joins, or earlier if the project owner asks.
+
 ## Commit and pull request titles
 
 [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, in the

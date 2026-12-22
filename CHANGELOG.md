@@ -332,6 +332,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - The desktop app's `--self-test` also checks that no test-only code is built in and a request
   over loopback, and on the release runners a store of its own and a keychain round trip on an
   item of its own; it exits with code 16 when one of them fails.
+- Review records under `docs/reviews/`: while the project has one maintainer, `cargo xtask trace`
+  refuses to complete a stage while a commit made before that is covered by no recorded review.
 - `cargo xtask cross-pr` reports the other open pull requests that touch the same crates, files
   or registries, and `cargo xtask coverage` reports line and branch coverage against the floors
   of the quality specification.

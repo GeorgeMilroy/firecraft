@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-21 |
+| Last updated | 2026-12-22 |
 
 ## 1. Purpose
 
@@ -147,7 +147,7 @@ the user's own databases, which other people and programs wrote.
 The project's own pipeline is a second boundary. A pull request is untrusted input to continuous
 integration: it brings its own copy of the workflows, of the check tools and of their
 configuration, so its checks run what its author chose (KC-214). What the pipeline may trust is
-fixed outside any pull request, in the repository's settings: who may merge to `main`, who may
+fixed outside any pull request, in the repository's settings: who may merge or push to `main`, who may
 create a release tag, and who approves a release (SEC-087, REL-003, REL-041). The build of the
 desktop app also trusts the machine it runs on: the environment variables that steer how the TLS
 library is built, and the toolchain and tools installed there, which is why release artifacts are
@@ -339,13 +339,13 @@ designed so that a careful user or organization can host it themselves and check
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-080 | Continuous integration MUST run `cargo deny check` (advisories, licenses, bans, sources) on every pull request, and its advisory check daily on `main` against a freshly fetched advisory database. `deny.toml` is the one place where an advisory is accepted, each with its reason. A known vulnerability with a fix available blocks merging. | M0 | U |
-| SEC-081 | `Cargo.lock` MUST be committed and every build MUST use it unchanged. Dependency updates arrive as reviewed pull requests and are never merged automatically. Build tools that the lockfile does not cover (Trunk, the `wasm-bindgen` command and `wasm-opt`) MUST be installed at pinned versions with verified checksums before the build, which MUST NOT let a tool download another (KC-203). | M0 | U, R |
-| SEC-082 | A pull request that adds a dependency MUST state why it is needed, its license, its maintenance state, and whether it runs code at build time. Default features are disabled unless needed. | M0 | R |
+| SEC-081 | `Cargo.lock` MUST be committed and every build MUST use it unchanged. Dependency updates arrive as reviewed pull requests and are never merged automatically. While there is one maintainer, an update may instead be pushed directly by the maintainer, never by automation, once it has been reviewed and its review recorded (QA-101, ADR-0016). Build tools that the lockfile does not cover (Trunk, the `wasm-bindgen` command and `wasm-opt`) MUST be installed at pinned versions with verified checksums before the build, which MUST NOT let a tool download another (KC-203). | M0 | U, R |
+| SEC-082 | A change that adds a dependency MUST state why it is needed, its license, its maintenance state, and whether it runs code at build time: in its pull request, or, while there is one maintainer, in the comment above the dependency's entry in `Cargo.toml` (ADR-0016). Default features are disabled unless needed. | M0 | R |
 | SEC-083 | Workflow actions MUST be pinned by commit hash. Each job declares the minimum `permissions`. No secret is available to code from a fork, and the repository holds no repository-level secret: a secret lives only in a protected environment. `pull_request_target` MUST NOT be combined with checking out the pull request's code. No text from an event or an input is written into a script. A workflow MUST NOT restore a cache that another run saved unless a decision record answers how a poisoned cache is ruled out. `cargo xtask workflows` checks what the files can show. It also holds every workflow and composite action to tables of what is there today: the jobs and their keys, the keys of every step, every `if:` with its place, the steps of every job and action by name and in the order they run, every action with its commit and the value of each of its inputs, the environment variables with their values, each job's image, time limit, needs, environment, permissions and outputs, the triggers, concurrency and inputs of each workflow, the matrix of the checks, and every script by its text or its SHA-256; a test changes each value of the real files in turn, and moves each step to every other place of its job, and requires every change to be refused, the names of workflows and jobs and descriptions aside; and it holds `.config/nextest.toml` to no setup script, no experimental feature and no other store. These tables catch a weakening made by mistake and make every change visible in review; the control for a deliberate change is the owner's review (SEC-101). | M0 | U, R |
 | SEC-084 | Release artifacts MUST be built only by continuous integration from a tagged commit on `main`, and published with SHA-256 checksums, build provenance attestations and a software bill of materials. Each packaging job records the SHA-256 of every file it uploads as an output of the job, which no other job can write (KC-252); the release run downloads each artifact by its exact name and compares exactly the expected set of files with those outputs, before `SHA256SUMS` is written and again, with plain tools, before the draft release is created. The job that creates the draft refuses a release folder that holds anything but regular files, and gives the draft exactly the files it compared, by name. Every commit of `main` rehearses both comparisons on the dry run's artifacts and outputs, with the same script text; a carriage return in a job's output is removed before comparing, and a public notice says which line ends each output arrived with. | M1 | U, M |
 | SEC-085 | From 1.0, Windows artifacts MUST be Authenticode-signed and macOS artifacts MUST be signed with a Developer ID and notarized. Signing keys are held outside the repository. | M13 | M |
 | SEC-086 | Secret scanning with push protection MUST be enabled on the repository, and `cargo xtask secrets` MUST check every commit. Test keys are generated when tests run and are never committed. | M0 | U |
-| SEC-087 | `main` MUST be protected: changes arrive by pull request, required checks pass, force-pushes are refused. | M0 | R |
+| SEC-087 | `main` MUST be protected: changes arrive by pull request, required checks pass, force-pushes are refused. While there is one maintainer (ADR-0016), that maintainer's changes may be pushed directly once the gate of QA-024 has passed, and `main` is protected in that the hosting service refuses force-pushes and deletion; a change from anyone else still arrives by pull request. | M0 | R |
 | SEC-088 | Static analysis MUST run on every pull request: Clippy with warnings denied, and a code-scanning analyzer for Rust. | M0 | U |
 | SEC-089 | A release artifact MUST NOT contain a path of the machine that built it. Builds remap the source, registry and toolchain paths, debug-symbol files are not shipped because they keep such paths, and a check MUST fail the build if a path of the home directory, the Cargo home, the toolchain or the workspace is found in the binary of any program a release ships (the desktop app and the CLI) or in any file of the web build (KC-204). C code compiled into those programs has the same prefixes trimmed from the source file names it embeds: by `-ffile-prefix-map` where the C compiler is GCC or Clang, and by `/d1trimfile` where it is MSVC, there for each prefix in its long form and in its 8.3 short form (KC-401, KC-402). The check MUST find a path however its prefix and separators are written (with or without the drive, as `/mnt/d` or `/d`, in the verbatim form that begins `\\?\`, also for a network share, with either separator or a run of them, with backslashes doubled, percent-encoded once or twice, or with single components percent-encoded as a `file:` URL has them), in UTF-8 and in UTF-16 little-endian, and MUST print what it does not search for; with nothing to search for, it reports that it did not run instead of passing, and so does the verification of an artifact that had nothing to search for. Error text that becomes a public annotation has this machine's paths replaced in every form the check finds. The files Inno Setup writes at install time (`unins000.dat`, `unins000.msg`) are not build artifacts and are not searched; the uninstaller program is. | M0 | U |
 
@@ -363,7 +363,7 @@ designed so that a careful user or organization can host it themselves and check
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-100 | This threat model MUST be reviewed whenever a trust boundary, a credential type or an allow-listed host changes, and before every minor release. | M1 | R |
-| SEC-101 | A **deep security review** MUST be carried out for any change that touches `auth`, the vault, the store's encryption, the `HttpClient` and `LocalListener` adapters, a parser of external input, the update check, the script interpreter and the script API's boundary with the engine, the automation interface, the handling of links and FireCraft files, settings sync, the assistant's requests to model endpoints, the browser companion and its native messaging host, or a workflow that builds or releases. Its outcome is recorded in the pull request. | M0 | R |
+| SEC-101 | A **deep security review** MUST be carried out for any change that touches `auth`, the vault, the store's encryption, the `HttpClient` and `LocalListener` adapters, a parser of external input, the update check, the script interpreter and the script API's boundary with the engine, the automation interface, the handling of links and FireCraft files, settings sync, the assistant's requests to model endpoints, the browser companion and its native messaging host, or a workflow that builds or releases. Its outcome is recorded in the pull request, or, while there is one maintainer, in a review record under `docs/reviews/` that is written before the change is pushed (QA-101, ADR-0016). | M0 | R |
 | SEC-102 | Before 1.0 the project SHOULD obtain a review of the credential and storage design by someone who did not write it. | M13 | R |
 | SEC-103 | Vulnerabilities MUST be handled as described in [SECURITY.md](../../SECURITY.md): private report, fix, advisory, patched release. | M0 | R |
 
@@ -492,8 +492,11 @@ Stated so that nobody assumes more protection than exists.
   nobody move them, and a protected environment that holds every release secret and waits for
   the owner's approval (REL-003, REL-041). No release tag is pushed before those settings exist.
 - **A tool with one maintainer has no second person to review it.** Until there is one, reviews
-  are carried out by independent automated review and recorded (QA-101). The outside review of
-  SEC-102 is the answer to this, and it has not happened yet.
+  are carried out by independent automated review and recorded (QA-101). The maintainer's changes
+  are pushed directly to `main` meanwhile (ADR-0016), so the checks of continuous integration run
+  after the push, not before it: a mistake reaches `main` first and is found by the run that
+  follows, and nothing on the server enforces that the local gate or a review came before the push.
+  The outside review of SEC-102 is the answer to this, and it has not happened yet.
 - **Service account keys are long-lived and powerful by nature.** FireCraft protects the stored
   copy; it cannot limit what the key is allowed to do. Least-privilege roles and key rotation are
   the user's controls.

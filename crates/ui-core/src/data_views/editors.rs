@@ -471,6 +471,56 @@ pub fn type_changes(value: &Value, kinds: &[Kind], this: &DatabaseName) -> Vec<T
         .collect()
 }
 
+/// An empty editor for a new value of `kind`: as [`Draft::new`], but without a number or a time
+/// that nobody typed.
+#[must_use]
+pub fn blank(kind: Kind, this: &DatabaseName) -> Option<Draft> {
+    Some(match kind {
+        Kind::Integer => Draft::Integer(String::new()),
+        Kind::Double => Draft::Double(String::new()),
+        Kind::Timestamp => Draft::Timestamp(String::new()),
+        Kind::GeoPoint => Draft::GeoPoint {
+            latitude: String::new(),
+            longitude: String::new(),
+        },
+        other => return Draft::new(other, this),
+    })
+}
+
+/// `draft` as a value of `kind`, for a value that is being written: the same value when it has
+/// one of that type, else the text that was typed, which is then what is to be mended, else an
+/// empty editor.
+#[must_use]
+pub fn retyped(draft: &Draft, kind: Kind, this: &DatabaseName, edition: Edition) -> Option<Draft> {
+    let typed = match draft {
+        Draft::Integer(text)
+        | Draft::Double(text)
+        | Draft::Timestamp(text)
+        | Draft::String(text)
+        | Draft::Bytes { text, .. }
+        | Draft::Reference { path: text, .. } => text.as_str(),
+        _ => "",
+    };
+    if !typed.is_empty()
+        && let Ok(value) = draft.value(this, edition)
+        && let Some(change) = type_changes(&value, &[kind], this).into_iter().next()
+        && let Outcome::Exact(value) = change.outcome
+    {
+        return Some(Draft::of(&value, this));
+    }
+    let mut empty = blank(kind, this)?;
+    if let Draft::Integer(text)
+    | Draft::Double(text)
+    | Draft::Timestamp(text)
+    | Draft::String(text)
+    | Draft::Bytes { text, .. }
+    | Draft::Reference { path: text, .. } = &mut empty
+    {
+        typed.clone_into(text);
+    }
+    Some(empty)
+}
+
 /// Why a conversion is refused, in words (FS-085).
 fn conversion_refusal(error: &firecraft_model::Error, kind: Kind) -> String {
     let code = error.code().as_str();

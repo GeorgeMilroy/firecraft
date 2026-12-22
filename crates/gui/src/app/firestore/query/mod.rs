@@ -1,0 +1,988 @@
+//! The builder over the documents of a collection (spec 007, section 5): folded away until it is
+//! asked for, then the conditions, the order and what is returned, each part with what is wrong
+//! with it. Writing sends nothing; **Run** does.
+
+mod filter;
+mod inputs;
+mod totals;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::query::{Direction, GroupOperator};
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::query::check::{At, Checked, Problem, Severity};
+use firecraft_ui_core::app::front::firestore::query::form::{
+    Compared, ConditionForm, Form, Group, Node, OrderForm, PartId,
+};
+use firecraft_ui_core::app::front::firestore::query::text::Unread;
+use firecraft_ui_core::app::front::firestore::query::{Mode, in_short};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Role, Window, div, px, relative};
+
+pub(super) use self::inputs::Inputs;
+use self::inputs::{Text, Which};
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{banner, say};
+use super::copy::copy_text;
+use super::tab::{read, strip};
+use crate::clipboard;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::choice::{Choice, Item};
+use crate::components::scroll::ScrollArea;
+use crate::components::toggle::Toggle;
+use crate::icons::Icon;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// What the parts of one frame are drawn from.
+struct Drawn<'a> {
+    tab: TabId,
+    which: Which,
+    form: &'a Form,
+    checked: &'a Checked,
+    inputs: &'a Inputs,
+    theme: &'a Theme,
+}
+
+impl Drawn<'_> {
+    /// What is wrong at `at`, or still missing there, beside what a control says itself.
+    fn said(&self, at: At, but: impl Fn(&Problem) -> bool) -> Vec<AnyElement> {
+        let c = self.theme.colors;
+        self.checked
+            .at(at)
+            .filter(|problem| !but(problem))
+            .map(|problem| {
+                let ink = match problem.severity {
+                    Severity::Missing => c.text_muted,
+                    Severity::Wrong => c.danger,
+                    Severity::Warning => c.warning,
+                };
+                say(&problem.message, Type::Caption, ink, self.theme).into_any_element()
+            })
+            .collect()
+    }
+}
+
+impl AppView {
+    /// The button that unfolds the builder.
+    pub(super) fn query_button(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = collection.builder.open;
+        Button::new("query", tr!("Query"))
+            .tip(tr!(
+                "Conditions, order and fields for the documents to read"
+            ))
+            .height(Height::Compact)
+            .trailing(if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            })
+            .expanded(open)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.unfold_query(tab, !open, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn unfold_query(
+        &mut self,
+        tab: TabId,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.builder.open = open;
+        }
+        self.settle(window, cx);
+    }
+
+    /// The builder, or while it is folded what the documents below were asked for.
+    pub(super) fn query_panel(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !collection.builder.open {
+            return self.query_line(tab, collection, theme, cx);
+        }
+        let edition = self.front.firestore.edition_in(tab);
+        let pane = self.pane(tab)?;
+        let inputs = pane.query.as_ref()?;
+        let checked = collection.builder.checked(edition);
+        let drawn = Drawn {
+            tab,
+            which: Which::Query(tab),
+            form: collection.builder.form(),
+            checked: &checked,
+            inputs,
+            theme,
+        };
+        let parts = if collection.builder.mode() == Mode::Json {
+            // The field says what cannot be read.
+            inputs
+                .json()
+                .map(IntoElement::into_any_element)
+                .into_iter()
+                .collect()
+        } else {
+            vec![
+                self.source_row(&drawn, collection, cx),
+                self.row(
+                    &tr!("Where"),
+                    self.conditions_of(&drawn, drawn.form.root(), true, cx),
+                    theme,
+                ),
+                self.orders_row(&drawn, cx),
+                self.limits_row(&drawn),
+                self.fields_row(&drawn, cx),
+                self.totals_row(&drawn, collection, cx),
+            ]
+        };
+        let notes = checked.notes(edition);
+        let notes = notes
+            .iter()
+            .map(|note| say(note, Type::Caption, theme.colors.text_secondary, theme));
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.s)
+            .px(theme.space.m)
+            .py(theme.space.s)
+            .children(parts)
+            .children(drawn.said(At::Whole, |_| false))
+            .children(notes);
+        let refused = collection.builder.refused();
+        let refused = (!refused.is_empty()).then(|| {
+            let mut said = vec![tr!("What was pasted is not a query that can be read here.")];
+            said.extend(refused.iter().map(Unread::said));
+            let dismiss = Button::new("dismiss", tr!("Dismiss"))
+                .height(Height::Compact)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                        collection.builder.dismiss_refused();
+                    }
+                    this.settle(window, cx);
+                }))
+                .into_any_element();
+            let said = said.join("\n");
+            div().flex_none().w_full().p(theme.space.s).child(banner(
+                "not-pasted",
+                Status::Danger,
+                &said,
+                vec![dismiss],
+                theme,
+            ))
+        });
+        let panel = div()
+            .id("query-builder")
+            .semantics(Role::Form, tr!("Query"), States::default())
+            .flex_none()
+            .w_full()
+            .max_h(relative(theme.widths.query.share))
+            .flex()
+            .flex_col()
+            .bg(theme.colors.surface)
+            .border_b(theme.hairline)
+            .border_color(theme.colors.border)
+            .child(
+                self.query_bar(tab, collection, &checked, theme, cx)
+                    .track_focus(&pane.written),
+            )
+            .children(refused)
+            .child(
+                ScrollArea::new(
+                    "query-parts",
+                    [tr!("Query").into(), tr!("Query, across").into()],
+                    body,
+                )
+                .down_only(),
+            );
+        Some(panel.into_any_element())
+    }
+
+    /// What was asked for, in one line over the documents.
+    fn query_line(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let c = theme.colors;
+        let shown = in_short(collection.query()?)?;
+        let said = tr!("Query: {summary}", summary = shown);
+        Some(
+            strip("query-line", theme)
+                .border_b(theme.hairline)
+                .child(say(&said, Type::Caption, c.text, theme).flex_1().min_w_0())
+                .children(self.changed_note(tab, collection, theme))
+                .child(
+                    Button::new("edit-query", tr!("Edit the query"))
+                        .shown(tr!("Edit"))
+                        .kind(Kind::Quiet)
+                        .height(Height::Compact)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.unfold_query(tab, true, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn changed_note(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+    ) -> Option<AnyElement> {
+        let edition = self.front.firestore.edition_in(tab);
+        (collection.is_read() && !collection.is_loading() && collection.is_changed(edition)).then(
+            || {
+                let said = if self.class == LayoutClass::Compact {
+                    tr!("Changed")
+                } else {
+                    tr!("Changed since the last run")
+                };
+                say(&said, Type::Caption, theme.colors.warning, theme).into_any_element()
+            },
+        )
+    }
+
+    /// The line of the builder with what is done with the query as a whole.
+    fn query_bar(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        checked: &Checked,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mode = collection.builder.mode();
+        let compact = self.class == LayoutClass::Compact;
+        let clear = Button::new("clear-query", tr!("Clear"))
+            .kind(Kind::Quiet)
+            .height(Height::Compact);
+        let clear = match nothing_to_clear(collection) {
+            Some(reason) => clear.disabled(reason),
+            None => clear.on_click(cx.listener(move |this, _, window, cx| {
+                this.clear_query(tab, window, cx);
+            })),
+        };
+        let there = checked.elsewhere.is_some().then(|| {
+            Button::new("run-there", tr!("Run in its own tab"))
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::RunThere(tab)), cx))
+        });
+        let run = if collection.is_loading() {
+            Button::new("stop-query", tr!("Stop"))
+                .icon(Icon::X)
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::Stop(tab)), cx))
+        } else {
+            let run = Button::new("run", tr!("Run"))
+                .kind(Kind::Primary)
+                .height(Height::Compact);
+            match checked.refusal() {
+                Some(problem) => run.disabled(problem.message.clone()),
+                None => run.on_click(self.on(read(Reading::Run(tab)), cx)),
+            }
+        };
+        let edition = self.front.firestore.edition_in(tab);
+        let held = collection.builder.held_in(edition);
+        let way = |of: Mode, id: &'static str, name: String| {
+            let item = Item::new(id, name);
+            match &held {
+                Some(reason) if of != mode => item.disabled(reason.clone()),
+                _ => item,
+            }
+        };
+        let ways = vec![
+            way(Mode::Parts, "parts", tr!("Builder")),
+            way(Mode::Json, "json", tr!("JSON")),
+        ];
+        let chosen = usize::from(mode == Mode::Json);
+        let ways = Choice::segments("written-as", tr!("Write the query as"), ways, chosen)
+            .compact()
+            .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+                let mode = if at == 0 { Mode::Parts } else { Mode::Json };
+                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                    collection.builder.set_mode(mode, edition);
+                }
+                this.settle(window, cx);
+            }));
+        strip("query-bar", theme)
+            .semantics(Role::Toolbar, tr!("Query actions"), States::default())
+            .border_b(theme.hairline)
+            .child(ways)
+            .child(div().flex_1())
+            .children(self.changed_note(tab, collection, theme))
+            .child(self.menu_button(
+                "query-menu",
+                tr!("Copy or paste the query"),
+                move |this| this.query_offers(tab),
+                cx,
+            ))
+            // In a narrow window it is in the menu.
+            .children((!compact).then_some(clear))
+            .children(there)
+            .child(run)
+    }
+
+    /// What can be done with the query as a text.
+    fn query_offers(&self, tab: TabId) -> Vec<Offer> {
+        let edition = self.front.firestore.edition_in(tab);
+        let collection = self.front.firestore.collection(tab);
+        let copied = collection.and_then(|collection| collection.builder.copied(edition));
+        let copy = match copied {
+            Some(text) => copy_text(tr!("Copy the query as JSON"), text),
+            None => Deed::new(tr!("Copy the query as JSON"), Some(Icon::Copy), Vec::new())
+                .unless(Some(tr!("Finish the parts that are marked first.")))
+                .into(),
+        };
+        let paste = Deed::does(tr!("Paste a query"), None, move |this, window, cx| {
+            let text = clipboard::read(cx).unwrap_or_default();
+            if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                collection.builder.paste(&text);
+            }
+            this.settle(window, cx);
+        })
+        // A page reads the clipboard only when the user pastes with the keys.
+        .unless(self.is_web().then(|| tr!("Choose JSON and paste it there with the keys.")));
+        let mut offers = vec![copy, paste.into()];
+        if self.class == LayoutClass::Compact {
+            let clear = Deed::does(tr!("Clear the query"), None, move |this, window, cx| {
+                this.clear_query(tab, window, cx);
+            });
+            offers.push(clear.unless(collection.and_then(nothing_to_clear)).into());
+        }
+        offers
+    }
+
+    fn clear_query(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.builder.clear();
+        }
+        self.settle(window, cx);
+        // What had the focus may be gone.
+        if let Some(bar) = self.pane(tab).map(|pane| pane.written.clone()) {
+            window.focus(&bar, cx);
+        }
+    }
+
+    /// A part of the query with its name, beside it or in a narrow window above it.
+    fn row(&self, name: &str, content: impl IntoElement, theme: &Theme) -> AnyElement {
+        let stacked = self.class == LayoutClass::Compact;
+        div()
+            .w_full()
+            .flex()
+            .map(|el| {
+                if stacked {
+                    el.flex_col().gap(theme.space.xxs)
+                } else {
+                    el.items_start().gap(theme.space.s)
+                }
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(theme.widths.query.label))
+                    .when(!stacked, |el| el.h(theme.control_compact))
+                    .flex()
+                    .items_center()
+                    .child(say(name, Type::Caption, theme.colors.text_secondary, theme)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .map(|el| if stacked { el.w_full() } else { el.flex_1() })
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn source_row(
+        &self,
+        drawn: &Drawn<'_>,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (theme, tab) = (drawn.theme, drawn.tab);
+        let all = drawn.form.all_named;
+        let id = inert(collection.spot().id()).0;
+        let toggle = Toggle::checkbox(
+            "all-named",
+            tr!("Every collection named {id}", id = id),
+            all,
+        )
+        .on_change(cx.processor(move |this: &mut Self, on: bool, window, cx| {
+            this.change_query(tab, |form| form.all_named = on, window, cx);
+        }));
+        let below = drawn
+            .inputs
+            .text(Text::Parent)
+            .filter(|_| all)
+            .map(|field| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(theme.space.s)
+                    .child(
+                        div()
+                            .h(theme.control_compact)
+                            .flex()
+                            .items_center()
+                            .child(say(
+                                &tr!("below"),
+                                Type::Caption,
+                                theme.colors.text_secondary,
+                                theme,
+                            )),
+                    )
+                    .child(div().w(px(theme.widths.query.path[1])).child(field))
+            });
+        let content = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .min_h(theme.control_compact)
+            .gap(theme.space.m)
+            .child(toggle)
+            .children(below)
+            .children(drawn.said(At::Source, |_| false));
+        self.row(&tr!("From"), content, theme)
+    }
+
+    fn one_more(
+        id: &'static str,
+        label: String,
+        theme: &Theme,
+        add: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .h(theme.control_compact)
+            .child(
+                Button::new(id, label)
+                    .icon(Icon::Plus)
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(cx.listener(move |this, _, window, cx| add(this, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn conditions_of(
+        &self,
+        drawn: &Drawn<'_>,
+        group: &Group,
+        outermost: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (theme, which, id) = (drawn.theme, drawn.which, group.id);
+        let c = theme.colors;
+        let items = vec![
+            Item::new("and", tr!("All of these")),
+            Item::new("or", tr!("Any of these")),
+        ];
+        let joined = (!outermost || group.nodes.len() > 1).then(|| {
+            let choice = Choice::segments(
+                ("joined", id),
+                tr!("The conditions match when"),
+                items,
+                usize::from(group.op == GroupOperator::Or),
+            )
+            .compact()
+            .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+                let op = if at == 0 {
+                    GroupOperator::And
+                } else {
+                    GroupOperator::Or
+                };
+                this.change_query(which, |form| form.set_group(id, op), window, cx);
+            }));
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(theme.space.xs)
+                .child(choice)
+                .child(div().flex_1())
+                .when(!outermost, |el| el.children(self.ends(drawn, id, true, cx)))
+        });
+        let nodes = group.nodes.iter().map(|node| match node {
+            Node::Condition(condition) => self.condition_row(drawn, condition, cx),
+            Node::Group(inner) => self.conditions_of(drawn, inner, false, cx),
+        });
+        let nodes: Vec<AnyElement> = nodes.collect();
+        let adds = div()
+            .flex()
+            .gap(theme.space.xs)
+            .child(Self::one_more(
+                "add-condition",
+                tr!("Add condition"),
+                theme,
+                move |this, window, cx| {
+                    this.change_parts(which, |form| form.add_condition(id), window, cx);
+                },
+                cx,
+            ))
+            .child(Self::one_more(
+                "add-group",
+                tr!("Add group"),
+                theme,
+                move |this, window, cx| {
+                    this.change_parts(which, |form| form.add_group(id), window, cx);
+                },
+                cx,
+            ));
+        div()
+            .id(("group", id))
+            .semantics(
+                Role::Group,
+                if outermost {
+                    tr!("Conditions")
+                } else {
+                    tr!("Group of conditions")
+                },
+                States::default(),
+            )
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .when(!outermost, |el| {
+                el.pl(theme.space.s)
+                    .border_l(theme.mark)
+                    .border_color(c.border_strong)
+            })
+            .children(joined)
+            .children(nodes)
+            .children(drawn.said(At::Group(id), |_| false))
+            .child(adds)
+            .into_any_element()
+    }
+
+    /// The buttons at the end of a condition or a group: moving it, and taking it out.
+    fn ends(
+        &self,
+        drawn: &Drawn<'_>,
+        id: PartId,
+        group: bool,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
+        let which = drawn.which;
+        let (menu, remove) = if group {
+            (tr!("Move the group"), tr!("Remove the group"))
+        } else {
+            (tr!("Move the condition"), tr!("Remove the condition"))
+        };
+        [
+            self.menu_button(
+                ("move", id),
+                menu,
+                move |this| this.move_offers(which, id, group),
+                cx,
+            )
+            .into_any_element(),
+            Button::icon_only(("remove", id), Icon::X, remove)
+                .height(Height::Compact)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_parts(which, |form| form.remove(id), window, cx);
+                }))
+                .into_any_element(),
+        ]
+    }
+
+    fn move_offers(&self, which: Which, id: PartId, group: bool) -> Vec<Offer> {
+        let builder = self.written(which);
+        let place = builder.and_then(|builder| builder.form().place_of(id));
+        let Some(place) = place else {
+            return Vec::new();
+        };
+        let deed = |label: String, icon, there: bool, how: fn(&mut Form, PartId)| {
+            Deed::does(label, icon, move |this, window, cx| {
+                this.change_parts(
+                    which,
+                    |form| {
+                        how(form, id);
+                        (!group).then_some(id)
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unless((!there).then(|| tr!("There is no such place.")))
+        };
+        let mut offers: Vec<Offer> = vec![
+            deed(
+                tr!("Move up"),
+                Some(Icon::ArrowUp),
+                place.at > 0,
+                |form, id| {
+                    form.shift(id, true);
+                },
+            )
+            .into(),
+            deed(
+                tr!("Move down"),
+                Some(Icon::ArrowDown),
+                place.at.saturating_add(1) < place.of,
+                |form, id| form.shift(id, false),
+            )
+            .into(),
+            Offer::Line,
+            deed(tr!("Put in a group"), None, true, |form, id| {
+                form.wrap(id);
+            })
+            .into(),
+            deed(
+                tr!("Move into the group above"),
+                None,
+                place.after_group,
+                Form::move_in,
+            )
+            .into(),
+            deed(
+                tr!("Move out of its group"),
+                None,
+                place.depth > 0,
+                Form::move_out,
+            )
+            .into(),
+        ];
+        if group {
+            offers.push(deed(tr!("Dissolve the group"), None, true, Form::unwrap_group).into());
+        }
+        offers
+    }
+
+    fn condition_row(
+        &self,
+        drawn: &Drawn<'_>,
+        condition: &ConditionForm,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (theme, id) = (drawn.theme, condition.id);
+        let sizes = theme.widths.query;
+        let number = drawn
+            .form
+            .conditions()
+            .iter()
+            .position(|it| it.id == id)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let controls = drawn.inputs.conditions.get(&id);
+        let list = condition.operator.takes_list();
+        let inner = controls.map(|controls| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(theme.space.xs)
+                .child(
+                    div()
+                        .flex_grow_1()
+                        .flex_basis(px(sizes.path[0]))
+                        .min_w_0()
+                        .max_w(px(sizes.path[1]))
+                        .child(controls.field.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(sizes.operator))
+                        .child(controls.operator.clone()),
+                )
+                .children(controls.value.clone().map(|value| {
+                    div()
+                        .flex_grow_1()
+                        .flex_basis(px(sizes.path[1]))
+                        .min_w_0()
+                        .when(!list, |el| el.max_w(px(sizes.value)))
+                        .child(value)
+                }))
+        });
+        let own = condition.compared.draft();
+        let builder = self.written(drawn.which);
+        let edition = self.front.firestore.edition_in(drawn.tab);
+        // The editor says at its place why a value cannot be read.
+        let said_there = !condition.is_on_id()
+            && builder.is_some_and(|it| own.value(it.this(), edition).is_err());
+        let said = drawn.said(At::Field(id), |_| false).into_iter().chain(
+            drawn.said(At::Value(id), |problem| {
+                said_there && problem.severity == Severity::Wrong
+            }),
+        );
+        let asked = match &condition.compared {
+            Compared::Asked { name, .. } => {
+                let name = inert(name).0;
+                let text = tr!("The query asks for this value as {name}.", name = name);
+                Some(say(&text, Type::Caption, theme.colors.text_muted, theme).into_any_element())
+            }
+            Compared::Value(_) => None,
+        };
+        let said: Vec<AnyElement> = asked.into_iter().chain(said).collect();
+        div()
+            .id(("condition", id))
+            .semantics(
+                Role::Group,
+                tr!("Condition {number}", number = number.to_string()),
+                States::default(),
+            )
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xxs)
+            .child(
+                div()
+                    .w_full()
+                    .when(!list, |el| {
+                        // The buttons stay beside the value.
+                        el.max_w(px(sizes.path[1] + sizes.operator + sizes.value))
+                    })
+                    .flex()
+                    .items_start()
+                    .gap(theme.space.xs)
+                    .children(inner)
+                    .children(self.ends(drawn, id, false, cx)),
+            )
+            .when(!said.is_empty(), |el| {
+                el.child(div().flex().flex_wrap().gap(theme.space.s).children(said))
+            })
+            .into_any_element()
+    }
+
+    fn orders_row(&self, drawn: &Drawn<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, tab) = (drawn.theme, drawn.tab);
+        let count = drawn.form.orders.len();
+        let rows = drawn
+            .form
+            .orders
+            .iter()
+            .enumerate()
+            .map(|(at, order)| self.order_row(drawn, order, at, count, cx));
+        let rows: Vec<AnyElement> = rows.collect();
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .children(rows)
+            .child(div().flex().child(Self::one_more(
+                "add-order",
+                tr!("Add order"),
+                theme,
+                move |this, window, cx| {
+                    this.change_parts(tab, |form| Some(form.add_order()), window, cx);
+                },
+                cx,
+            )));
+        self.row(&tr!("Order by"), content, theme)
+    }
+
+    fn order_row(
+        &self,
+        drawn: &Drawn<'_>,
+        order: &OrderForm,
+        at: usize,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (theme, tab, id) = (drawn.theme, drawn.tab, order.field.id);
+        let sizes = theme.widths.query;
+        let number = at.saturating_add(1).to_string();
+        let ways = Choice::segments(
+            ("direction", id),
+            tr!("Direction"),
+            vec![
+                Item::new("ascending", tr!("Ascending")),
+                Item::new("descending", tr!("Descending")),
+            ],
+            usize::from(order.direction == Direction::Descending),
+        )
+        .compact()
+        .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+            let direction = if at == 0 {
+                Direction::Ascending
+            } else {
+                Direction::Descending
+            };
+            this.change_query(tab, |form| form.set_direction(id, direction), window, cx);
+        }));
+        let shift = |name: &'static str, icon, label: String, there: bool, up: bool| {
+            let button = Button::icon_only((name, id), icon, label).height(Height::Compact);
+            if there {
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_query(tab, |form| form.shift_order(id, up), window, cx);
+                }))
+            } else {
+                button.disabled(tr!("There is no such place."))
+            }
+        };
+        let moves = (count > 1).then(|| {
+            [
+                shift("up", Icon::ArrowUp, tr!("Order earlier"), at > 0, true),
+                shift(
+                    "down",
+                    Icon::ArrowDown,
+                    tr!("Order later"),
+                    at.saturating_add(1) < count,
+                    false,
+                ),
+            ]
+        });
+        let field = drawn.inputs.paths.get(&id).map(|path| path.field.clone());
+        div()
+            .id(("order", id))
+            .semantics(
+                Role::Group,
+                tr!("Order {number}", number = number),
+                States::default(),
+            )
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.space.xs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(sizes.path[0]))
+                    .max_w(px(sizes.path[1]))
+                    .children(field),
+            )
+            .child(ways)
+            .children(moves.into_iter().flatten())
+            .child(
+                Button::icon_only(("remove", id), Icon::X, tr!("Remove the order"))
+                    .height(Height::Compact)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_parts(tab, |form| form.remove_field(id), window, cx);
+                    })),
+            )
+            .children(drawn.said(At::Field(id), |_| false))
+            .into_any_element()
+    }
+
+    fn limits_row(&self, drawn: &Drawn<'_>) -> AnyElement {
+        let theme = drawn.theme;
+        let number = |text| {
+            div()
+                .w(px(theme.widths.query.number))
+                .children(drawn.inputs.text(text))
+        };
+        let skip = div()
+            .h(theme.control_compact)
+            .flex()
+            .items_center()
+            .child(say(
+                &tr!("Skip"),
+                Type::Caption,
+                theme.colors.text_secondary,
+                theme,
+            ));
+        let content = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.space.s)
+            .child(number(Text::Limit))
+            .child(skip)
+            .child(number(Text::Offset))
+            .children(drawn.said(At::Limit, |_| false))
+            .children(drawn.said(At::Offset, |_| false))
+            .into_any_element();
+        self.row(&tr!("Limit"), content, theme)
+    }
+
+    fn fields_row(&self, drawn: &Drawn<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, tab) = (drawn.theme, drawn.tab);
+        let rows = drawn.form.fields.iter().map(|field| {
+            let id = field.id;
+            let input = drawn.inputs.paths.get(&id).map(|path| path.field.clone());
+            div()
+                .id(("returned", id))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(div().w(px(theme.widths.query.path[0])).children(input))
+                        .child(
+                            Button::icon_only(
+                                ("remove", id),
+                                Icon::X,
+                                tr!("Return this field no more"),
+                            )
+                            .height(Height::Compact)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.change_parts(
+                                        tab,
+                                        |form| form.remove_field(id),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                )
+                .children(drawn.said(At::Field(id), |_| false))
+        });
+        let rows: Vec<_> = rows.collect();
+        let none = rows.is_empty();
+        let content = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.space.xs)
+            .children(rows)
+            .child(Self::one_more(
+                "add-field",
+                tr!("Add field"),
+                theme,
+                move |this, window, cx| {
+                    this.change_parts(tab, |form| Some(form.add_field()), window, cx);
+                },
+                cx,
+            ))
+            .when(none, |el| {
+                el.child(
+                    div()
+                        .h(theme.control_compact)
+                        .flex()
+                        .items_center()
+                        .child(say(
+                            &tr!("All fields"),
+                            Type::Caption,
+                            theme.colors.text_muted,
+                            theme,
+                        )),
+                )
+            });
+        self.row(&tr!("Return"), content, theme)
+    }
+}
+
+fn nothing_to_clear(collection: &Collection) -> Option<String> {
+    let builder = &collection.builder;
+    (builder.mode() == Mode::Parts && builder.form().is_plain()).then(|| tr!("The query is empty."))
+}

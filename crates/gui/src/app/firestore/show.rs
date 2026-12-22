@@ -222,6 +222,17 @@ impl Nodes {
         nodes
     }
 
+    /// Without the documents that are not in `passes`, when it is given (FS-053).
+    pub(super) fn only(mut self, passes: Option<&BTreeSet<usize>>) -> Self {
+        if let Some(passes) = passes {
+            self.flats.retain(|flat| match flat.path.steps().first() {
+                Some(Step::Row(row)) => passes.contains(row),
+                _ => true,
+            });
+        }
+        self
+    }
+
     fn input(&self) -> TreeInput<'_> {
         TreeInput {
             label: "",

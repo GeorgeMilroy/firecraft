@@ -11,6 +11,8 @@
 //! Control and format characters are drawn as marks, one for each, so that they can be seen,
 //! selected and deleted; the text keeps them as they are (SEC-128).
 
+mod code;
+
 use std::ops::Range;
 
 use firecraft_model::SecretBytes;
@@ -28,6 +30,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use self::code::Code;
 use super::button::{Button, Height};
 use super::form::Label;
 use super::spinner::spinner;
@@ -76,6 +79,8 @@ const MOST_DOTS: usize = 400;
 const LIMIT: usize = 10_000;
 /// The most steps that can be undone.
 const STEPS: usize = 200;
+/// The most bytes of text that are held for it.
+const HELD: usize = 16 * 1_048_576;
 
 /// Binds the keys of text fields. Called once, by [`crate::install`].
 pub(crate) fn install(cx: &mut App) {
@@ -122,6 +127,7 @@ pub(crate) fn install(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, MAC),
         KeyBinding::new("cmd-shift-z", Redo, MAC),
     ]);
+    code::install(cx);
     // In a browser a paste arrives as an event of the page, through `EntityInputHandler::paste`.
     if cfg!(not(target_family = "wasm")) {
         cx.bind_keys([
@@ -168,6 +174,17 @@ struct History {
     last: Option<Edit>,
 }
 
+impl History {
+    /// Forgets what was first when it holds more steps, or more text, than it keeps.
+    fn shorten(&mut self) {
+        let size: usize = self.past.iter().map(|moment| moment.text.len()).sum();
+        let over = self.past.len() > STEPS || size > HELD;
+        if over && self.past.len() > 1 {
+            self.past.remove(0);
+        }
+    }
+}
+
 /// See the module documentation.
 pub struct TextField {
     focus: FocusHandle,
@@ -176,10 +193,15 @@ pub struct TextField {
     placeholder: SharedString,
     hint: SharedString,
     error: Option<SharedString>,
+    /// The view draws the error, where there is more room for it.
+    error_apart: bool,
     usable: Use,
     icon: Option<Icon>,
     mono: bool,
+    compact: bool,
     search: bool,
+    /// Several lines of a text with a syntax.
+    code: Option<Code>,
     look: Look,
     /// Masked, with the names of the button that reveals the text and hides it again.
     masked: bool,
@@ -215,7 +237,7 @@ impl TextField {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
             cx.on_focus(&focus, window, |this, window, cx| {
-                if window.last_input_was_keyboard() && !this.dragging {
+                if window.last_input_was_keyboard() && !this.dragging && this.code.is_none() {
                     this.selected = 0..this.text.len();
                     this.reversed = false;
                     cx.notify();
@@ -234,10 +256,13 @@ impl TextField {
             placeholder: SharedString::default(),
             hint: SharedString::default(),
             error: None,
+            error_apart: false,
             usable: Use::default(),
             icon: None,
             mono: false,
+            compact: false,
             search: false,
+            code: None,
             look: Look::default(),
             masked: false,
             reveal: None,
@@ -296,6 +321,13 @@ impl TextField {
     #[must_use]
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+
+    /// As low as a compact button, for a row of many controls.
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -385,6 +417,14 @@ impl TextField {
         wipe(&mut self.text);
     }
 
+    /// Leaves drawing the error to the view, which has more room for it. The field is marked and
+    /// described with it all the same.
+    #[must_use]
+    pub fn error_apart(mut self) -> Self {
+        self.error_apart = true;
+        self
+    }
+
     /// Marks the text as one that cannot be accepted, and says why below (UX-129).
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         self.error = error;
@@ -394,6 +434,14 @@ impl TextField {
     pub fn set_usable(&mut self, usable: Use, cx: &mut Context<Self>) {
         if self.usable != usable {
             self.usable = usable;
+            cx.notify();
+        }
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.placeholder != text {
+            self.placeholder = text;
             cx.notify();
         }
     }
@@ -551,6 +599,7 @@ impl TextField {
     }
 
     fn moved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.leave_column();
         self.history.last = None;
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
@@ -615,12 +664,11 @@ impl TextField {
             if !(composing || continues) {
                 let moment = self.moment();
                 self.history.past.push(moment);
-                if self.history.past.len() > STEPS {
-                    self.history.past.remove(0);
-                }
+                self.history.shorten();
             }
             self.history.future.clear();
         }
+        self.leave_column();
         self.text.replace_range(range.clone(), new);
         // Its place is in the text that was.
         self.marked = None;
@@ -682,7 +730,7 @@ impl TextField {
             let text = text.trim_end_matches(['\r', '\n']);
             self.edit(range, text, Edit::Whole, window, cx);
         } else {
-            self.edit(range, &one_line(text), Edit::Whole, window, cx);
+            self.edit(range, &self.taken(text), Edit::Whole, window, cx);
         }
     }
 
@@ -705,7 +753,19 @@ impl TextField {
         true
     }
 
+    /// `text` as this field takes it.
+    fn taken(&self, text: &str) -> String {
+        if self.code.is_some() {
+            code::taken(text)
+        } else {
+            one_line(text)
+        }
+    }
+
     fn index_at(&self, position: Point<Pixels>) -> usize {
+        if self.code.is_some() {
+            return self.place_in_lines(position);
+        }
         let (Some(bounds), Some(line)) = (&self.bounds, &self.line) else {
             return 0;
         };
@@ -734,6 +794,9 @@ impl TextField {
                     .map(|(index, word)| index..index.saturating_add(word.len()))
                     .find(|word| word.contains(&at) || word.end == self.text.len());
                 self.select(word.unwrap_or(at..at), window, cx);
+            }
+            3 if self.code.is_some() => {
+                self.select(self.line_start(at)..self.line_end(at), window, cx);
             }
             count if count >= 2 => self.select(0..self.text.len(), window, cx),
             _ if event.modifiers.shift => self.select_to(at, window, cx),
@@ -917,7 +980,7 @@ impl EntityInputHandler for TextField {
             Edit::Whole
         };
         let mut line = if new.contains(['\r', '\n']) {
-            one_line(new)
+            self.taken(new)
         } else {
             new.to_owned()
         };
@@ -942,7 +1005,7 @@ impl EntityInputHandler for TextField {
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selected.clone());
         let range = self.within(&range);
-        let line = one_line(new);
+        let line = self.taken(new);
         let start = range.start;
         if !self.edit(range, &line, Edit::Whole, window, cx) {
             return;
@@ -964,8 +1027,17 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.line.as_ref()?;
         let range = self.range_of_utf16(&range);
+        if let Some(high) = self.code_line_height() {
+            let (down, along) = self.point_of(range.start)?;
+            let x = f32::from(bounds.left()) + along - self.scrolled;
+            let y = f32::from(bounds.top()) + down;
+            return Some(Bounds::new(
+                point(px(x), px(y)),
+                size(Pixels::ZERO, px(high)),
+            ));
+        }
+        let line = self.line.as_ref()?;
         let x = |at: usize| {
             let along = f32::from(line.x_for_index(self.to_shown(at)));
             px(f32::from(bounds.left()) + along - self.scrolled)
@@ -1202,6 +1274,16 @@ fn follow_pointer(field: &Entity<TextField>, window: &mut Window) {
 }
 
 impl TextField {
+    /// The start or the end of the line of the caret, which of one line is that of the text.
+    fn line_edge(&self, start: bool) -> usize {
+        match (self.code.is_some(), start) {
+            (true, true) => self.line_start(self.head()),
+            (true, false) => self.line_end(self.head()),
+            (false, true) => 0,
+            (false, false) => self.text.len(),
+        }
+    }
+
     fn with_actions(el: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         el.on_action(cx.listener(|this, _: &Left, window, cx| {
             let at = if this.selected.is_empty() {
@@ -1237,13 +1319,17 @@ impl TextField {
         .on_action(cx.listener(|this, _: &SelectWordRight, window, cx| {
             this.select_to(this.word_after(this.head()), window, cx);
         }))
-        .on_action(cx.listener(|this, _: &Home, window, cx| this.move_to(0, window, cx)))
-        .on_action(cx.listener(|this, _: &End, window, cx| {
-            this.move_to(this.text.len(), window, cx);
+        .on_action(cx.listener(|this, _: &Home, window, cx| {
+            this.move_to(this.line_edge(true), window, cx);
         }))
-        .on_action(cx.listener(|this, _: &SelectHome, window, cx| this.select_to(0, window, cx)))
+        .on_action(cx.listener(|this, _: &End, window, cx| {
+            this.move_to(this.line_edge(false), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SelectHome, window, cx| {
+            this.select_to(this.line_edge(true), window, cx);
+        }))
         .on_action(cx.listener(|this, _: &SelectEnd, window, cx| {
-            this.select_to(this.text.len(), window, cx);
+            this.select_to(this.line_edge(false), window, cx);
         }))
         .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
             this.select(0..this.text.len(), window, cx);
@@ -1312,6 +1398,8 @@ impl Render for TextField {
         let description = self.usable.reason().or_else(|| below.clone());
         let role = if self.masked {
             Role::PasswordInput
+        } else if self.code.is_some() {
+            Role::MultilineTextInput
         } else if self.search {
             Role::SearchInput
         } else {
@@ -1328,12 +1416,24 @@ impl Render for TextField {
                     ..self.usable.states()
                 },
             )
-            .when(!self.masked, |el| el.valued(self.text.clone()))
+            .when(!self.masked, |el| {
+                if self.code.is_some() {
+                    el.valued_lines(&self.text)
+                } else {
+                    el.valued(self.text.clone())
+                }
+            })
             .when(!self.placeholder.is_empty(), |el| {
                 el.with_placeholder(self.placeholder.clone())
             })
             .when_some(description, |el, text| el.described(text))
-            .key_context(keys::context("TextField"))
+            .key_context({
+                let mut context = keys::context("TextField");
+                if self.code.is_some() {
+                    context.add("CodeField");
+                }
+                context
+            })
             .track_focus(&self.focus)
             .relative()
             .flex_1()
@@ -1342,23 +1442,38 @@ impl Render for TextField {
             .flex()
             .items_center()
             .gap(theme.space.s)
-            .px(theme.space.m)
+            .px(if self.compact {
+                theme.space.s
+            } else {
+                theme.space.m
+            })
             .cursor(if disabled {
                 CursorStyle::Arrow
             } else {
                 CursorStyle::IBeam
             })
-            .typeset(if self.mono { Type::Mono } else { Type::Small }, &theme)
+            .typeset(
+                match (self.mono, self.compact) {
+                    (true, false) => Type::Mono,
+                    (true, true) => Type::MonoSmall,
+                    (false, _) => Type::Small,
+                },
+                &theme,
+            )
             .text_color(if disabled { c.text_muted } else { c.text })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter"
                     && super::is_plain(event)
                     && this.marked.is_none()
                     && this.usable.is_ready()
                 {
                     cx.stop_propagation();
-                    cx.emit(Event::Submitted);
+                    if this.code.is_some() {
+                        this.begin_line(window, cx);
+                    } else {
+                        cx.emit(Event::Submitted);
+                    }
                 }
             }))
             .children(self.icon.map(|icon| icon.draw(theme.icon_s, c.text_muted)))
@@ -1367,12 +1482,21 @@ impl Render for TextField {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(Line(cx.entity())),
+                    .child(if self.code.is_some() {
+                        code::Lines(cx.entity()).into_any_element()
+                    } else {
+                        Line(cx.entity()).into_any_element()
+                    }),
             )
             .when(self.usable == Use::Busy, |el| {
                 el.child(spinner("busy", theme.icon_s, c.text_muted.into(), &theme))
             });
         let input = Self::with_actions(input, cx);
+        let input = if self.code.is_some() {
+            Self::with_code_actions(input, cx).py(theme.space.xs)
+        } else {
+            input
+        };
         let tip = self.usable.reason().map(Tip::new);
         let tipped =
             ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
@@ -1381,17 +1505,26 @@ impl Render for TextField {
         // The edge in the accent color is the focus of a field, whether the pointer or the
         // keyboard brought it; the ring comes on top of it with the keyboard.
         let frame = frame(div(), &self.usable, invalid, focused, self.look, &theme)
+            .when(self.compact, |el| el.h(theme.control_compact))
+            .when(self.code.is_some(), gpui::Styled::h_auto)
             .child(input)
             .children(reveal.map(|button| div().pr(theme.space.xs).child(button)))
             .when(ringed, |el| {
-                el.child(super::ring(&theme, theme.radius_control))
+                el.child(if self.code.is_some() {
+                    // The caret is what is kept in view.
+                    super::still_ring(&theme, theme.radius_control)
+                } else {
+                    super::ring(&theme, theme.radius_control)
+                })
             });
         self.label_at.within(&theme, window).place(
             div().id(ElementId::from(("field", cx.entity_id()))),
             &self.label,
-            div()
-                .child(frame)
-                .children(below.map(|text| message(&text, invalid, &theme))),
+            div().child(frame).children(
+                below
+                    .filter(|_| !(invalid && self.error_apart))
+                    .map(|text| message(&text, invalid, &theme)),
+            ),
             &theme,
         )
     }

@@ -22,6 +22,7 @@ use super::tab::{middle, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
+use crate::components::tag::{Tag, Tone};
 use crate::icons::Icon;
 use crate::text::Type;
 use crate::theme::Theme;
@@ -56,6 +57,8 @@ impl AppView {
         };
         let controls = self.collection_controls(tab, collection, cx);
         let mut parts = vec![self.tab_bar(tab, collection.spot(), controls, theme, cx)];
+        parts.extend(self.query_panel(tab, collection, theme, cx));
+        parts.extend(self.totals(tab, collection, theme, cx));
         if !collection.is_read() {
             let again = Reading::Again(tab);
             parts.push(match collection.halted() {
@@ -64,7 +67,12 @@ impl AppView {
                     middle("refused", content, theme)
                 }
                 None if collection.is_loading() => {
-                    self.reading(tab, &tr!("Reading the documents"), theme, cx)
+                    let text = if collection.is_run() {
+                        tr!("Running the query")
+                    } else {
+                        tr!("Reading the documents")
+                    };
+                    self.reading(tab, &text, theme, cx)
                 }
                 // The question before a large read is open.
                 None => middle(
@@ -93,17 +101,18 @@ impl AppView {
             let Some(halted) = halted else {
                 continue;
             };
-            parts.push(
-                div()
-                    .id(id)
-                    .flex_none()
-                    .p(theme.space.s)
-                    .child(self.halted(halted, collection.spot(), again, theme, cx))
-                    .into_any_element(),
-            );
+            parts.push(self.halted_over((id, None), halted, collection.spot(), again, theme, cx));
         }
+        parts.extend(self.filter_panel(tab, collection, theme, cx));
         if collection.rows().is_empty() {
             parts.push(self.no_documents(tab, collection, theme, cx));
+        } else if collection.order().is_empty() {
+            let text = tr!("None of the loaded rows passes the filter.");
+            parts.push(middle(
+                "none-passes",
+                empty(Icon::Inbox, &tr!("No rows"), &text, None, theme),
+                theme,
+            ));
         } else {
             parts.push(self.data(tab, collection, theme, cx));
         }
@@ -137,7 +146,12 @@ impl AppView {
                 this.settle(window, cx);
             }),
         );
-        let mut controls = vec![ways.into_any_element()];
+        let query = self.query_button(tab, collection, cx);
+        let mut controls = if compact {
+            vec![ways.into_any_element(), query]
+        } else {
+            vec![query, ways.into_any_element()]
+        };
         if collection.looks.view != DataView::Table {
             return controls;
         }
@@ -178,7 +192,9 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (text, action) = if collection.shows_missing() {
+        let (text, action) = if collection.query().is_some() {
+            (tr!("No document matches the query."), None)
+        } else if collection.shows_missing() {
             (tr!("Nothing is stored at this path, nor below it."), None)
         } else {
             let show = Button::new("show-missing", tr!("Show paths without documents"))
@@ -334,6 +350,18 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The time of a read as the server gives it, in the user's form.
+    pub(super) fn read_at(&self, text: &str) -> String {
+        Timestamp::parse_rfc3339(text).map_or_else(
+            |_| text.to_owned(),
+            |at| {
+                let millis = at.micros().div_euclid(MICROS_PER_MILLI);
+                let at = UtcTime::from_millis_since_epoch(millis);
+                dates::date_time(at, self.front.formatting())
+            },
+        )
+    }
+
     /// What is loaded, how current it is, and the next page.
     fn foot(
         &self,
@@ -360,16 +388,7 @@ impl AppView {
             });
             said.extend(collection.sort_notes().iter().cloned());
         }
-        let time = |text: &str| {
-            Timestamp::parse_rfc3339(text).map_or_else(
-                |_| text.to_owned(),
-                |at| {
-                    let millis = at.micros().div_euclid(MICROS_PER_MILLI);
-                    let at = UtcTime::from_millis_since_epoch(millis);
-                    dates::date_time(at, self.front.formatting())
-                },
-            )
-        };
+        let time = |text: &str| self.read_at(text);
         match collection.read_times() {
             Some((last, Some(first))) => said.push(tr!(
                 "The rows are of two times: {first} and {last}",
@@ -411,14 +430,25 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::Stop(tab)), cx))
         });
+        let partial = collection.is_partial().then(|| {
+            Tag::new(
+                "partial",
+                tr!("Partial documents: only chosen fields were read"),
+            )
+            .tone(Tone::Info)
+            .icon(Icon::Info)
+        });
         strip("collection-foot", theme)
             .border_t(theme.hairline)
             .min_h(theme.control)
+            .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {
                 let ink = if at == 0 { c.text } else { c.text_secondary };
                 say(&said, Type::Caption, ink, theme)
             }))
             .child(div().flex_1())
+            // It is about what is loaded, unlike the query over the documents.
+            .child(Self::filter_button(tab, collection, cx))
             .children(stop)
             .children(more)
             .into_any_element()
@@ -441,6 +471,16 @@ impl AppView {
                 )
                 .into(),
             );
+            if !collection.is_group() {
+                offers.push(
+                    Deed::new(
+                        tr!("Query the collection group with this ID"),
+                        Some(Icon::Search),
+                        vec![read(Reading::OpenGroup(collection.spot().clone()))],
+                    )
+                    .into(),
+                );
+            }
             offers.push(Offer::Line);
         }
         offers.extend(self.whole_document_offers(tab));

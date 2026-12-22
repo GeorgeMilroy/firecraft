@@ -14,5 +14,6 @@ mod meter;
 pub(super) mod navigator;
 pub(super) mod panes;
 pub(super) mod picker;
+mod query;
 mod show;
 mod tab;

@@ -2,8 +2,9 @@
 //! was there before it stays, and this says what is missing and what to do.
 
 use firecraft_i18n::tr;
-use firecraft_model::Error;
+use firecraft_model::{Category, Error};
 
+use super::query::index::Index;
 use super::words::refusal;
 use crate::app::view::{ErrorReport, said};
 
@@ -23,6 +24,8 @@ pub struct Halted {
     pub report: ErrorReport,
     /// What the server said to a refusal, cleaned: shown as inert text.
     pub said: Option<String>,
+    /// The index that a refused query may need.
+    pub index: Option<Index>,
 }
 
 impl Halted {
@@ -49,6 +52,7 @@ impl Halted {
                 ..said(what)
             },
             said: None,
+            index: None,
         }
     }
 
@@ -58,6 +62,20 @@ impl Halted {
             why: Why::Refused,
             report: refusal(error, what, permission),
             said: None,
+            index: None,
         }
+    }
+
+    /// `error` refused a query, whose text the user can change.
+    pub(super) fn refused_query(error: &Error, what: &str, permission: &str) -> Self {
+        let mut refused = Self::refused(error, what, permission);
+        if matches!(
+            error.category(),
+            Category::InvalidInput | Category::Conflict
+        ) {
+            refused.report.next_step =
+                tr!("The details hold what the server said. Change the query, then run it again.");
+        }
+        refused
     }
 }

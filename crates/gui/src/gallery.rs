@@ -10,12 +10,14 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
 use crate::components::details::{self, Details};
 use crate::components::dialog::{self, Dialog, Dismissed};
+use crate::components::editor::{Allowed, ValueEditor};
 use crate::components::field::TextField;
 use crate::components::menu::{self, Entry, MenuButton};
 use crate::components::palette::{self, Palette};
 use crate::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
 use crate::components::select::{self, Select};
 use crate::components::spinner::spinner;
+use crate::components::suggest::{Source, SuggestField, Suggestion};
 use crate::components::table::{Cell, Column, Event, Manner, Order, Rows, Table};
 use crate::components::tag::{Tag, Tone};
 use crate::components::toast::{Toast, Toasts};
@@ -29,7 +31,11 @@ use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::text::{Type, Typeset as _};
 use crate::theme::Theme;
+use firecraft_model::firestore::{DatabaseName, Edition};
+use firecraft_ui_core::app::front::firestore::query::check::KINDS;
 use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::data_views::editors::{self as draft, BytesForm, Draft};
+use firecraft_ui_core::data_views::json::Markers;
 
 /// The pages of the gallery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +163,9 @@ pub struct Gallery {
     page: Page,
     fields: Vec<Entity<TextField>>,
     selects: Vec<Entity<Select>>,
+    editors: Vec<(&'static str, Entity<ValueEditor>)>,
+    path: Entity<SuggestField>,
+    code: Entity<TextField>,
     menus: Vec<Entity<MenuButton>>,
     table: Entity<Table>,
     empty: Entity<Table>,
@@ -405,6 +414,9 @@ impl Gallery {
             page,
             fields,
             selects,
+            editors: Self::sample_editors(window, cx),
+            path: Self::sample_path(window, cx),
+            code: Self::sample_code(window, cx),
             menus,
             table,
             empty,
@@ -516,6 +528,122 @@ impl Gallery {
         );
         set(5, Use::Busy, None, cx);
         selects
+    }
+
+    /// An editor of every type, and what they say of a text that is no value.
+    fn sample_editors(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, Entity<ValueEditor>)> {
+        let text = |text: &str| Draft::String(text.to_owned());
+        let samples = [
+            ("String", text("Ada Example")),
+            ("Integer", Draft::Integer("36".into())),
+            ("Double", Draft::Double("9.25".into())),
+            ("Boolean", Draft::Boolean(true)),
+            ("Timestamp", Draft::Timestamp("2026-12-22T10:15:30Z".into())),
+            ("Null", Draft::Null),
+            (
+                "Bytes",
+                Draft::Bytes {
+                    text: "RmlyZUNyYWZ0".into(),
+                    form: BytesForm::Base64,
+                },
+            ),
+            (
+                "Reference",
+                Draft::Reference {
+                    path: "teams/blue".into(),
+                    other_database: true,
+                    database: "reports".into(),
+                    project: None,
+                },
+            ),
+            (
+                "Geopoint, one part wrong",
+                Draft::GeoPoint {
+                    latitude: "38.72".into(),
+                    longitude: "west".into(),
+                },
+            ),
+            ("Not of its type", Draft::Integer("thirty".into())),
+            (
+                "Array",
+                Draft::Array(vec![text("early"), Draft::Integer("7".into())]),
+            ),
+            (
+                "Map",
+                Draft::Map(vec![
+                    draft::Entry {
+                        name: "city".into(),
+                        draft: text("Lisbon"),
+                    },
+                    draft::Entry {
+                        name: "open".into(),
+                        draft: Draft::Boolean(false),
+                    },
+                ]),
+            ),
+        ];
+        let Some(this) = DatabaseName::new("sample-project", "(default)") else {
+            return Vec::new();
+        };
+        let allowed = Allowed {
+            this,
+            edition: Edition::Standard,
+            kinds: KINDS.to_vec(),
+            items: None,
+            level: 0,
+        };
+        samples
+            .into_iter()
+            .map(|(name, draft)| {
+                let allowed = allowed.clone();
+                (
+                    name,
+                    cx.new(|cx| ValueEditor::new(draft, allowed, window, cx)),
+                )
+            })
+            .collect()
+    }
+
+    fn sample_path(window: &mut Window, cx: &mut Context<Self>) -> Entity<SuggestField> {
+        let field = cx.new(|cx| {
+            TextField::new("Field path", window, cx)
+                .hint("Down opens what completes it.")
+                .mono()
+                .compact()
+        });
+        let source: Source = Rc::new(|typed: &str| {
+            let known = [
+                ("address.city", "String"),
+                ("age", "Integer"),
+                ("tags", "Array"),
+            ];
+            let known = known.into_iter().filter(|(path, _)| path.contains(typed));
+            known
+                .map(|(path, kind)| Suggestion {
+                    text: path.into(),
+                    detail: kind.into(),
+                })
+                .collect()
+        });
+        cx.new(|cx| SuggestField::new(field, "Fields", source, cx))
+    }
+
+    fn sample_code(window: &mut Window, cx: &mut Context<Self>) -> Entity<TextField> {
+        let text = "{\n  \"age\": 36,\n  \"active\": true,\n  \"name\": \"Ada\",,\n}";
+        let field = cx.new(|cx| {
+            let markers = DatabaseName::new("sample-project", "(default)");
+            TextField::new("Several lines", window, cx)
+                .code(markers.as_ref().map(Markers::new))
+                .text(text)
+        });
+        field.update(cx, |field, cx| {
+            field.set_wrong(text.find(",,").map(|at| at.saturating_add(1)), cx);
+            field.set_error(Some("Line 4, column 17: a name was expected.".into()), cx);
+        });
+        field
     }
 
     fn sort(&mut self, table: Entity<Table>, event: &Event, cx: &mut Context<Self>) {
@@ -659,6 +787,35 @@ impl Gallery {
                 [columns(theme)
                     .id("fields")
                     .children(self.fields.iter().map(|field| column(theme, field.clone())))],
+            ),
+            section(
+                theme,
+                "Paths and texts of several lines",
+                [columns(theme)
+                    .id("writing")
+                    .child(column(theme, self.path.clone()))
+                    .child(column(theme, self.code.clone()))],
+            ),
+            section(
+                theme,
+                "Typed values",
+                [columns(theme)
+                    .id("editors")
+                    .children(self.editors.iter().map(|(name, editor)| {
+                        div()
+                            .w(px(theme.widths.query.value))
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(theme.space.xs)
+                            .child(
+                                div()
+                                    .typeset(Type::Caption, theme)
+                                    .text_color(theme.colors.text_secondary)
+                                    .child(*name),
+                            )
+                            .child(editor.clone())
+                    }))],
             ),
             section(
                 theme,

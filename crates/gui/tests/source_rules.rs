@@ -36,13 +36,16 @@ const SAMPLES: [&str; 1] = ["gallery.rs"];
 
 /// The family names of the embedded fonts, the key contexts of the toolkit and the name of a key
 /// as the accessibility tree writes it.
-const NAMES: [&str; 7] = [
+const NAMES: [&str; 10] = [
     "Inter",
     "Space Grotesk",
     "DM Mono",
     "TextField",
     "TextField && os == macos",
     "TextField && os != macos",
+    "CodeField",
+    "CodeField && os == macos",
+    "CodeField && os != macos",
     "Delete",
 ];
 

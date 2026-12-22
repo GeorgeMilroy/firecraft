@@ -14,6 +14,7 @@ pub mod cards;
 pub mod choice;
 pub mod details;
 pub mod dialog;
+pub mod editor;
 pub mod field;
 pub mod form;
 mod inview;
@@ -24,6 +25,7 @@ mod reveal;
 pub mod scroll;
 pub mod select;
 pub mod spinner;
+pub mod suggest;
 pub mod table;
 pub mod tag;
 pub mod toast;
@@ -110,13 +112,22 @@ pub(crate) fn is_ringed(handle: &FocusHandle, look: Look, window: &Window) -> bo
 
 /// The focus ring: around the element it is a child of, which must be `relative`, with a gap.
 pub(crate) fn ring(theme: &Theme, radius: Pixels) -> Div {
+    outer_ring(theme, radius).child(reveal::mark())
+}
+
+fn outer_ring(theme: &Theme, radius: Pixels) -> Div {
     let out = f32::from(theme.ring) + f32::from(theme.ring_offset);
     inset_ring(theme, -out, f32::from(radius) + out)
 }
 
+/// A ring that is brought into view by what it is around.
+pub(crate) fn still_ring(theme: &Theme, radius: Pixels) -> Div {
+    outer_ring(theme, radius)
+}
+
 /// A ring drawn on the inside of the edge, where something outside would cut it off.
 pub(crate) fn inner_ring(theme: &Theme, radius: Pixels) -> Div {
-    inset_ring(theme, 0.0, f32::from(radius))
+    inset_ring(theme, 0.0, f32::from(radius)).child(reveal::mark())
 }
 
 fn inset_ring(theme: &Theme, inset: f32, radius: f32) -> Div {
@@ -130,7 +141,6 @@ fn inset_ring(theme: &Theme, inset: f32, radius: f32) -> Div {
         .rounded(gpui::px(radius))
         .border(theme.ring)
         .border_color(theme.colors.accent)
-        .child(reveal::mark())
 }
 
 /// Whether a key press has no modifier that would make it a shortcut.

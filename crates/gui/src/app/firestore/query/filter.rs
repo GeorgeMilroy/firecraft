@@ -1,0 +1,212 @@
+//! The local filter over the documents that are loaded (FS-053): it stands beside them, sends
+//! nothing, and says what it searches. A query is written above it and run.
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::query::check::At;
+use firecraft_ui_core::app::workspace::model::TabId;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Focusable as _, Role, Window, div, px, relative};
+
+use super::super::super::AppView;
+use super::super::super::parts::say;
+use super::super::tab::{read, strip};
+use super::Drawn;
+use super::inputs::{Text, Which};
+use crate::components::button::{Button, Height, Kind};
+use crate::components::scroll::ScrollArea;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+impl AppView {
+    /// The button that unfolds the filter.
+    pub(in crate::app::firestore) fn filter_button(
+        tab: TabId,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = collection.filter().open;
+        Button::new("filter", tr!("Filter loaded rows"))
+            .shown(tr!("Filter loaded"))
+            .tip(tr!("Shows some of the loaded rows only. Nothing is sent."))
+            .kind(Kind::Quiet)
+            .height(Height::Compact)
+            .expanded(open)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.unfold_filter(tab, !open, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn unfold_filter(
+        &mut self,
+        tab: TabId,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_filter(tab, |filter| filter.open = open, window, cx);
+        if open
+            && let Some(pane) = self.pane(tab)
+            && let Some(search) = pane.filter.as_ref().and_then(|it| it.text(Text::Search))
+        {
+            let focus = search.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+
+    pub(in crate::app::firestore) fn clear_filter(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_filter(tab, |filter| filter.clear(), window, cx);
+        // What had the focus may be gone.
+        if let Some(bar) = self.pane(tab).map(|pane| pane.filtered.clone()) {
+            window.focus(&bar, cx);
+        }
+    }
+
+    pub(in crate::app::firestore) fn clear_filter_button(
+        tab: TabId,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let clear = Button::new("clear-filter", tr!("Clear the filter"))
+            .shown(tr!("Clear"))
+            .kind(Kind::Quiet)
+            .height(Height::Compact);
+        if collection.filter().is_empty() {
+            clear.disabled(tr!("Nothing is filtered."))
+        } else {
+            clear.on_click(cx.listener(move |this, _, window, cx| {
+                this.clear_filter(tab, window, cx);
+            }))
+        }
+    }
+
+    /// The filter over the rows, or while it is folded that they are filtered.
+    pub(in crate::app::firestore) fn filter_panel(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let c = theme.colors;
+        let filter = collection.filter();
+        let count = collection.filtered();
+        let clear = Self::clear_filter_button(tab, collection, cx);
+        if !filter.open {
+            let said = tr!("Loaded rows only: {shown}", shown = count?);
+            return Some(
+                strip("filter-line", theme)
+                    .border_b(theme.hairline)
+                    .child(say(&said, Type::Caption, c.text, theme).flex_1().min_w_0())
+                    .child(
+                        Button::new("edit-filter", tr!("Edit the filter"))
+                            .shown(tr!("Edit"))
+                            .kind(Kind::Quiet)
+                            .height(Height::Compact)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.unfold_filter(tab, true, window, cx);
+                            })),
+                    )
+                    .child(clear)
+                    .into_any_element(),
+            );
+        }
+        let edition = self.front.firestore.edition_in(tab);
+        let pane = self.pane(tab)?;
+        let inputs = pane.filter.as_ref()?;
+        let checked = filter.conditions().checked(edition);
+        let drawn = Drawn {
+            tab,
+            which: Which::Filter(tab),
+            form: filter.conditions().form(),
+            checked: &checked,
+            inputs,
+            theme,
+        };
+        let on_server = Button::new("run-filter", tr!("Run on server"))
+            .tip(tr!("Adds the conditions to the query and runs it"))
+            .height(Height::Compact);
+        let on_server = match collection.with_filter(edition) {
+            Ok(_) => on_server.on_click(self.on(read(Reading::RunFilter(tab)), cx)),
+            Err(reason) => on_server.disabled(reason),
+        };
+        let count = count.unwrap_or_else(|| tr!("All loaded rows"));
+        // Under a query that is unfolded too, some rows stay in view.
+        let share = if collection.builder.open {
+            theme.widths.query.refusal
+        } else {
+            theme.widths.query.share
+        };
+        let about = if filter.is_unfinished() {
+            tr!("Loaded rows only. The conditions apply once each of them is complete.")
+        } else {
+            tr!("Loaded rows only. Nothing is sent, and the server's result may differ.")
+        };
+        let search = inputs.text(Text::Search).map(|field| {
+            div()
+                .flex_1()
+                .min_w(px(theme.widths.query.path[0]))
+                .max_w(px(theme.widths.query.value))
+                .child(field)
+        });
+        let bar = strip("filter-bar", theme)
+            .track_focus(&pane.filtered)
+            .children(search)
+            .child(say(&count, Type::Caption, c.text, theme))
+            .child(div().flex_1())
+            .child(clear)
+            .child(on_server);
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .px(theme.space.m)
+            .py(theme.space.xs)
+            .child(self.conditions_of(&drawn, drawn.form.root(), true, cx))
+            .children(drawn.said(At::Whole, |_| false));
+        let about = say(&about, Type::Caption, c.text_secondary, theme);
+        Some(
+            div()
+                .id("local-filter")
+                .semantics(
+                    Role::Form,
+                    tr!("Filter of the loaded rows"),
+                    States::default(),
+                )
+                .flex_none()
+                .w_full()
+                .max_h(relative(share))
+                .flex()
+                .flex_col()
+                .bg(c.surface)
+                .border_b(theme.hairline)
+                .border_color(c.border)
+                .child(bar)
+                .child(
+                    div()
+                        .flex_none()
+                        .px(theme.space.m)
+                        .pb(theme.space.xs)
+                        .child(about),
+                )
+                .child(
+                    ScrollArea::new(
+                        "filter-parts",
+                        [tr!("Filter").into(), tr!("Filter, across").into()],
+                        body,
+                    )
+                    .down_only(),
+                )
+                .into_any_element(),
+        )
+    }
+}

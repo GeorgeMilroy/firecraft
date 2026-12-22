@@ -95,8 +95,9 @@ standins = [
 ]
 
 # A small Cloud Firestore in memory (`src/documents.rs`) for the interface's tests, which read
-# through a fake of the `HttpClient` port. `serde_json` reads its requests and writes its answers.
-documents = ["dep:serde_json"]
+# through a fake of the `HttpClient` port. `serde_json` reads its requests and writes its answers;
+# `firecraft-model` reads the queries and says what matches them.
+documents = ["dep:serde_json", "dep:firecraft-model"]
 
 # A `Signer` that signs nothing: it records what it was asked to import and to sign and returns
 # a recognisable, deterministic "signature", so that a test of the sign-in logic in `auth` can

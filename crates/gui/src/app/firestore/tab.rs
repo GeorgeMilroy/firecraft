@@ -4,6 +4,7 @@
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::halted::{Halted, Why};
+use firecraft_ui_core::app::front::firestore::query::index::Index;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -12,10 +13,11 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, KeyDownEvent, Role, Stateful, Window, div};
+use gpui::{AnyElement, Context, Div, KeyDownEvent, Role, Stateful, Window, div, relative};
 
 use super::super::AppView;
-use super::super::parts::{banner, empty, failure, id_of, loading, say, words};
+use super::super::parts::{banner, empty, failure, heading, id_of, loading, say, words};
+use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
 use crate::icons::Icon;
@@ -189,7 +191,121 @@ impl AppView {
             };
             report.detail = format!("{} {said}", report.detail).trim_start().to_owned();
         }
-        self.refused_with(&report, again, theme, cx)
+        let refused = self.refused_with(&report, again, theme, cx);
+        match &halted.index {
+            None => refused,
+            Some(index) => div()
+                .id("refused-query")
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.s)
+                .child(refused)
+                .child(Self::index_needed(index, theme, cx)),
+        }
+    }
+
+    /// The index that a refused query may need, as it follows from the query (FS-051).
+    fn index_needed(index: &Index, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme.colors;
+        let text = index.text();
+        let fields = index.fields.iter().enumerate().map(|(at, (field, mode))| {
+            div()
+                .id(("index-field", at))
+                .flex()
+                .items_center()
+                .gap(theme.space.xs)
+                .child(say(field, Type::Mono, c.text, theme))
+                .child(say(mode, Type::Caption, c.text_secondary, theme))
+        });
+        let about = tr!(
+            "FireCraft derived this list from the query. On a Standard database, a query that \
+             lacks a composite index is refused with a message that holds a link to create it."
+        );
+        let name = tr!("Index this query may need");
+        let copy = Button::new("copy-index", tr!("Copy the list"))
+            .icon(Icon::Copy)
+            .height(Height::Compact)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                clipboard::write(text.clone(), cx).detach();
+            }));
+        div()
+            .id("index-needed")
+            .semantics(Role::Group, name.clone(), States::default())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .px(theme.space.m)
+            .py(theme.space.s)
+            .rounded(theme.radius_control)
+            .border(theme.hairline)
+            .border_color(c.border)
+            .bg(c.surface)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.space.s)
+                    .child(heading(&name, Type::Button, theme))
+                    .child(copy),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.space.m)
+                    .child(say(&index.place, Type::Small, c.text, theme))
+                    .children(fields),
+            )
+            .child(say(&about, Type::Caption, c.text_secondary, theme))
+            .into_any_element()
+    }
+
+    /// A read that brought nothing, over what was there before, of which enough stays in view.
+    /// `hide` takes it away, when it can be.
+    pub(super) fn halted_over(
+        &self,
+        (id, hide): (&'static str, Option<AnyElement>),
+        halted: &Halted,
+        spot: &Spot,
+        again: Reading,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let said = div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(theme.space.s)
+            .p(theme.space.s)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.halted(halted, spot, again, theme, cx)),
+            )
+            .children(hide);
+        let place = div().id(id).flex_none().w_full();
+        if halted.index.is_none() {
+            return place.child(said).into_any_element();
+        }
+        place
+            .max_h(relative(theme.widths.query.refusal))
+            .flex()
+            .flex_col()
+            .child(
+                ScrollArea::new(
+                    id,
+                    [tr!("Refusal").into(), tr!("Refusal, across").into()],
+                    said,
+                )
+                .down_only(),
+            )
+            .into_any_element()
     }
 
     fn again(&self, again: Reading, cx: &mut Context<Self>) -> AnyElement {

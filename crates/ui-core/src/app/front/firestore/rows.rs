@@ -19,11 +19,16 @@ pub(super) fn document(text: &str, this: &DatabaseName) -> Option<Document> {
     read_document(text.as_bytes(), limits, this).ok()
 }
 
-/// The row of `document`: its ID, its fields, and when it was created and last changed.
-pub(super) fn row(document: Document) -> DataRow {
+/// The row of `document`: its ID, or its whole path when its collection does not say where it is
+/// (FS-046), its fields, and when it was created and last changed.
+pub(super) fn row(document: Document, whole_path: bool) -> DataRow {
     let time = |at: Option<_>| at.map(|at| MetaValue::Value(Value::Timestamp(at)));
     DataRow {
-        id: document.path.id().to_owned(),
+        id: if whole_path {
+            document.path.format()
+        } else {
+            document.path.id().to_owned()
+        },
         fields: document.fields,
         metadata: vec![time(document.create_time), time(document.update_time)],
     }
@@ -46,7 +51,7 @@ pub fn metadata() -> Vec<MetadataColumn> {
 /// A page of a listing: its rows, and which of them are paths without a document.
 pub(super) fn listed(entry: &ListedEntry, this: &DatabaseName) -> Option<(DataRow, bool)> {
     match entry {
-        ListedEntry::Found(json) => Some((row(document(&json.to_string(), this)?), false)),
+        ListedEntry::Found(json) => Some((row(document(&json.to_string(), this)?, false), false)),
         ListedEntry::Missing(path) => Some((
             DataRow {
                 id: path.rsplit('/').next().unwrap_or(path).to_owned(),

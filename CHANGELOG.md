@@ -553,6 +553,15 @@ All notable changes to FireCraft are recorded here. The format follows
 - The command palette in the new interface, from its shortcut or the top bar: commands, open tabs,
   connections, the databases and collections seen before, and settings, in groups that a typed
   first character chooses. It sends no request.
+- A query builder over the documents of a collection: conditions with every operator and typed
+  values, groups of them, order, limit, the fields to return, and all collections with the same ID.
+  Field names are completed from the loaded documents, and each part that cannot be sent says why.
+- A query as JSON, in step with the builder, with a mistake marked at its place; a query can be
+  copied, and pasted as JSON or as the body of a REST request.
+- Counts, sums and averages of a query, calculated when asked for.
+- A query that the server refuses shows the index it may need, as a list to copy.
+- A filter of the loaded rows by conditions and by text, which sends nothing and can be added to
+  the query to run on the server.
 
 ### Changed
 

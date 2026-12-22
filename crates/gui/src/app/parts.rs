@@ -128,7 +128,7 @@ pub(super) fn banner(
     notice(
         id.into(),
         status,
-        text,
+        &text.replace('\n', " "),
         words(text, Type::Small, theme.colors.text, theme),
         actions,
         theme,

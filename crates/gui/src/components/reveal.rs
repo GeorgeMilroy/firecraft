@@ -29,6 +29,11 @@ pub(crate) fn mark() -> impl IntoElement {
     .inset_0()
 }
 
+/// Says that `bounds` is what is to be kept in view, as a caret is.
+pub(crate) fn at(bounds: Bounds<Pixels>, cx: &mut App) {
+    swap(Some(bounds), cx);
+}
+
 /// What an area keeps while its content is laid out: the ring drawn before it.
 pub(crate) fn begin(cx: &mut App) -> Option<Bounds<Pixels>> {
     swap(None, cx)

@@ -175,7 +175,7 @@ impl Document {
                 self.open.clear();
             }
             Some(json) => match rows::document(&json.to_string(), &self.this) {
-                Some(document) => self.found = Some(Found::Document(rows::row(document))),
+                Some(document) => self.found = Some(Found::Document(rows::row(document, false))),
                 None => {
                     self.halted = Some(Halted {
                         why: Why::Refused,
@@ -183,6 +183,7 @@ impl Document {
                             "The document arrived in a form this version cannot read."
                         )),
                         said: None,
+                        index: None,
                     });
                 }
             },

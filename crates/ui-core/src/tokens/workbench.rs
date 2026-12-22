@@ -80,6 +80,26 @@ pub mod home {
     pub const MARK: f32 = 56.0;
 }
 
+/// The query over the results of a collection's tab, and the editors of typed values.
+pub mod query {
+    /// The column with the names of the query's parts.
+    pub const LABEL: f32 = 60.0;
+    /// The list of a condition's operators.
+    pub const OPERATOR: f32 = 176.0;
+    /// The list of a value's types.
+    pub const KIND: f32 = 116.0;
+    /// The narrowest and the widest the field of a path grows.
+    pub const PATH: [f32; 2] = [120.0, 220.0];
+    /// The widest the editor of a value grows.
+    pub const VALUE: f32 = 420.0;
+    /// A field for a number of documents.
+    pub const NUMBER: f32 = 104.0;
+    /// The most of the tab's height that the builder takes: the results keep the rest.
+    pub const SHARE: f32 = 0.45;
+    /// The most that a refusal with its index takes over the documents that were there before.
+    pub const REFUSAL: f32 = 0.28;
+}
+
 /// The command palette.
 pub mod palette {
     pub const WIDTH: f32 = 620.0;

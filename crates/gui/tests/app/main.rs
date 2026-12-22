@@ -17,6 +17,7 @@ mod overview;
 mod palette;
 mod pictures;
 mod privacy;
+mod querying;
 mod rig;
 mod say;
 mod settings;

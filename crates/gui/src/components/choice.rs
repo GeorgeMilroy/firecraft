@@ -119,6 +119,7 @@ pub struct Choice {
     items: Vec<Item>,
     chosen: Option<usize>,
     invalid: Option<SharedString>,
+    compact: bool,
     on_choose: Option<Chosen>,
     on_close: Option<Chosen>,
     on_menu: Option<Asked>,
@@ -139,6 +140,7 @@ impl Choice {
             items,
             chosen,
             invalid: None,
+            compact: false,
             on_choose: None,
             on_close: None,
             on_menu: None,
@@ -165,6 +167,15 @@ impl Choice {
         chosen: usize,
     ) -> Self {
         Self::new(id, name, Shape::Segments, items, Some(chosen))
+    }
+
+    /// Draws segments as high as a compact field, for the rows of a dense form.
+    #[must_use]
+    pub fn compact(self) -> Self {
+        Self {
+            compact: true,
+            ..self
+        }
     }
 
     /// Tabs. When they do not fit they scroll sideways, and the chosen one is brought into view.
@@ -613,10 +624,15 @@ impl RenderOnce for Choice {
                         .map(|error| super::field::message(&error, true, &theme)),
                 ),
             Shape::Segments => element
-                .h(px(
-                    f32::from(theme.control) + 2.0 * f32::from(theme.space.xxs)
-                ))
-                .p(theme.space.xxs)
+                .map(|el| {
+                    if self.compact {
+                        el.h(theme.control_compact)
+                    } else {
+                        let edge = theme.space.xxs;
+                        el.h(px(f32::from(theme.control) + 2.0 * f32::from(edge)))
+                            .p(edge)
+                    }
+                })
                 .gap(theme.space.xxs)
                 .rounded(theme.radius_control)
                 .bg(theme.colors.hover)

@@ -1,0 +1,883 @@
+//! The query of a collection's tab: written, checked, run, stopped and read on.
+
+#[cfg(test)]
+mod written {
+    use firecraft_model::firestore::query::{
+        Direction, FieldOperator, GroupOperator, Query, UnaryOperator, read_query, write_query,
+    };
+    use firecraft_model::firestore::{
+        DatabaseName, Document, DocumentPath, Edition, Kind, Map, Value,
+    };
+    use firecraft_model::json::Style;
+    use firecraft_model::typed_json::write_document;
+    use firecraft_testkit::covers;
+    use firecraft_testkit::documents::Mood;
+    use serde_json::json;
+
+    use super::super::{Reading, Rig, SECRET, Why};
+    use crate::app::front::firestore::collection::Collection;
+    use crate::app::front::firestore::query::check::{At, Checked, Severity, collection_at};
+    use crate::app::front::firestore::query::fields::completions;
+    use crate::app::front::firestore::query::form::{
+        Compared, Form, Function, Node, Operator, PartId,
+    };
+    use crate::app::front::firestore::query::index::{part_of, refusal_in};
+    use crate::app::front::firestore::query::local::LocalFilter;
+    use crate::app::front::firestore::query::{Builder, Mode, in_short};
+    use crate::app::front::firestore::spot::Spot;
+    use crate::app::workspace::model::TabId;
+    use crate::data_views::editors::Draft;
+    use crate::data_views::rows::More;
+    use crate::dates::SystemTime;
+
+    const EQUAL: Operator = Operator::Compares(FieldOperator::Equal);
+    const IN: Operator = Operator::Compares(FieldOperator::In);
+
+    fn text(text: &str) -> Draft {
+        Draft::String(text.to_owned())
+    }
+
+    fn whole(number: i64) -> Draft {
+        Draft::Integer(number.to_string())
+    }
+
+    fn this() -> DatabaseName {
+        DatabaseName::new("demo-project", "(default)").unwrap()
+    }
+
+    fn builder() -> Builder {
+        Builder::new(Spot::database("c", "(default)").at("orders"), this())
+    }
+
+    fn condition(form: &mut Form, to: PartId, field: &str, op: Operator, draft: Draft) -> PartId {
+        let id = form.add_condition(to).unwrap();
+        form.set_field(id, field);
+        form.set_operator(id, op);
+        form.set_draft(id, draft);
+        id
+    }
+
+    fn checked(builder: &Builder) -> std::rc::Rc<Checked> {
+        builder.checked(Edition::Standard)
+    }
+
+    fn query(builder: &Builder) -> Query {
+        let checked = checked(builder);
+        checked
+            .runnable()
+            .cloned()
+            .unwrap_or_else(|| panic!("{:?}", checked.problems))
+    }
+
+    fn json_of(query: &Query) -> serde_json::Value {
+        serde_json::from_str(&write_query(query, Style::Compact)).unwrap()
+    }
+
+    impl Rig {
+        fn collection(&mut self, tab: TabId) -> &mut Collection {
+            self.front.firestore.collection_mut(tab).unwrap()
+        }
+
+        fn change<T>(&mut self, tab: TabId, how: impl FnOnce(&mut Form) -> T) -> T {
+            self.collection(tab).builder.change(how)
+        }
+
+        /// Writes one condition in the tab.
+        fn only(&mut self, tab: TabId, field: &str, op: Operator, draft: Draft) {
+            self.change(tab, |form| {
+                let root = form.root().id;
+                condition(form, root, field, op, draft)
+            });
+        }
+
+        /// Twenty orders with a status and a total.
+        fn with_orders() -> Self {
+            let rig = Self::new();
+            for at in 0..20 {
+                let status = if at % 2 == 0 { "paid" } else { "open" };
+                rig.put(
+                    &format!("orders/o{at:02}"),
+                    json!({"status": {"stringValue": status},
+                    "total": {"integerValue": (at * 10).to_string()},
+                    "to": {"mapValue": {"fields": {"city": {"stringValue": "Oslo"}}}}}),
+                );
+            }
+            rig
+        }
+    }
+
+    #[test]
+    fn every_operator_makes_a_condition() {
+        covers!("FS-040");
+        for operator in Operator::ALL {
+            let mut builder = builder();
+            builder.change(|form| {
+                let root = form.root().id;
+                let id = condition(form, root, "tags", operator, Draft::Null);
+                if operator.takes_list() {
+                    form.set_draft(id, Draft::Array(vec![text("vip"), whole(3)]));
+                } else {
+                    form.set_draft(id, text("vip"));
+                }
+            });
+            let written = json_of(&query(&builder));
+            let filter = &written["structuredQuery"]["where"];
+            let is_unary = filter.get("unaryFilter").is_some();
+            assert_eq!(is_unary, !operator.takes_value(), "{written}");
+        }
+    }
+
+    #[test]
+    fn an_operator_that_takes_a_list_keeps_what_was_typed() {
+        covers!("FS-040");
+        let mut form = Form::default();
+        let root = form.root().id;
+        let id = condition(&mut form, root, "status", EQUAL, text("paid"));
+        let draft = |form: &Form| form.conditions()[0].compared.draft().clone();
+        form.set_operator(id, IN);
+        assert_eq!(draft(&form), Draft::Array(vec![text("paid")]));
+        form.set_operator(id, EQUAL);
+        assert_eq!(draft(&form), text("paid"));
+        // A type that the documents suggest never takes the place of what was typed.
+        form.suggest_kind(id, Kind::Integer, &this());
+        assert_eq!(draft(&form), text("paid"));
+        form.set_draft(id, text(""));
+        form.suggest_kind(id, Kind::Integer, &this());
+        assert_eq!(draft(&form).kind(), Kind::Integer);
+    }
+
+    #[test]
+    fn groups_nest_and_come_apart_and_keep_every_condition() {
+        covers!("FS-042");
+        let mut builder = builder();
+        let innermost = builder.change(|form| {
+            let (mut group, mut last) = (form.root().id, 0);
+            for depth in 0..6 {
+                let id = condition(form, group, "total", EQUAL, whole(depth));
+                let _ = condition(form, group, "status", EQUAL, text("paid"));
+                group = form.wrap(id).unwrap();
+                last = id;
+            }
+            last
+        });
+        let filter = query(&builder).filter.unwrap();
+        assert_eq!((filter.depth(), filter.conditions().len()), (7, 12));
+        assert!(filter.has_or());
+
+        let depth = |builder: &Builder| builder.form().place_of(innermost).unwrap().depth;
+        assert_eq!(depth(&builder), 6);
+        builder.change(|form| form.move_out(innermost));
+        assert_eq!(depth(&builder), 5);
+        assert_eq!(builder.form().conditions().len(), 12);
+        let inner = match &builder.form().root().nodes[0] {
+            Node::Group(group) => group.id,
+            Node::Condition(_) => panic!("a group is first"),
+        };
+        builder.change(|form| form.unwrap_group(inner));
+        assert_eq!(depth(&builder), 4);
+        assert_eq!(builder.form().conditions().len(), 12);
+    }
+
+    #[test]
+    fn a_part_moves_and_goes_and_leaves_no_empty_group() {
+        covers!("FS-042");
+        let mut form = Form::default();
+        let root = form.root().id;
+        let first = form.add_condition(root).unwrap();
+        let inner = form.add_group(root).unwrap();
+        let last = form.add_condition(root).unwrap();
+        form.move_in(last);
+        let ids = |form: &Form| form.conditions().iter().map(|it| it.id).collect::<Vec<_>>();
+        assert_eq!(form.place_of(last).unwrap().depth, 1);
+        form.shift(last, true);
+        assert_eq!(ids(&form), [first, last, inner]);
+        // What takes its place is where the focus goes.
+        assert_eq!(form.remove(last), Some(inner));
+        assert_eq!(form.remove(inner), Some(first));
+        assert_eq!(form.root().nodes.len(), 1);
+        assert_eq!(form.remove(first), None);
+        assert!(form.is_plain());
+    }
+
+    #[test]
+    fn a_part_that_is_missing_or_wrong_is_named_at_its_place() {
+        covers!("FS-048");
+        let mut builder = builder();
+        let id = builder.change(|form| {
+            let root = form.root().id;
+            form.limit = String::from("0");
+            form.add_condition(root).unwrap()
+        });
+        let seen = |builder: &Builder| {
+            let checked = checked(builder);
+            assert!(checked.runnable().is_none());
+            let at = checked.problems.iter().map(|it| (it.at, it.severity));
+            at.collect::<Vec<_>>()
+        };
+        let limit = (At::Limit, Severity::Wrong);
+        assert_eq!(
+            seen(&builder),
+            [(At::Field(id), Severity::Missing), limit],
+            "an empty text is a value"
+        );
+        builder.change(|form| {
+            form.set_field(id, "a b");
+            form.set_draft(id, Draft::Integer(String::from("x")));
+        });
+        let wrong = [
+            (At::Field(id), Severity::Wrong),
+            (At::Value(id), Severity::Wrong),
+        ];
+        assert_eq!(seen(&builder), [wrong[0], wrong[1], limit]);
+        builder.change(|form| {
+            form.limit.clear();
+            form.set_field(id, "total");
+            form.set_operator(id, IN);
+            form.set_draft(id, Draft::Array((0..31).map(whole).collect()));
+        });
+        let problems = &checked(&builder).problems;
+        assert!(problems[0].message.contains("31 values") && problems[0].at == At::Value(id));
+        // An Enterprise database is warned of, and may be asked.
+        let enterprise = builder.checked(Edition::Enterprise);
+        assert_eq!(enterprise.problems[0].severity, Severity::Warning);
+        assert!(enterprise.runnable().is_some());
+    }
+
+    #[test]
+    fn the_id_of_a_document_is_typed_as_an_id_and_sent_as_its_name() {
+        covers!("FS-305");
+        let mut builder = builder();
+        let id = builder.change(|form| {
+            let root = form.root().id;
+            condition(form, root, "__name__", EQUAL, text("o1"))
+        });
+        let name = "projects/demo-project/databases/(default)/documents/orders/o1";
+        let value = |builder: &Builder| {
+            let written = json_of(&query(builder));
+            written["structuredQuery"]["where"]["fieldFilter"]["value"]["referenceValue"].clone()
+        };
+        assert_eq!(value(&builder), name);
+        // Read back, it is the ID again.
+        let form = Form::of(&query(&builder), &this(), 0);
+        assert!(form.conditions()[0].compared == Compared::Value(text("o1")));
+        builder.change(|form| form.all_named = true);
+        assert_eq!(checked(&builder).problems[0].at, At::Value(id));
+        builder.change(|form| form.set_draft(id, text("users/ada/orders/o1")));
+        assert!(
+            value(&builder)
+                .as_str()
+                .unwrap()
+                .ends_with("users/ada/orders/o1")
+        );
+    }
+
+    #[test]
+    fn the_json_and_the_parts_show_the_same_query() {
+        covers!("FS-050");
+        let mut builder = builder();
+        builder.change(|form| {
+            let root = form.root().id;
+            let _ = condition(form, root, "status", EQUAL, text("paid"));
+            let inner = form.add_group(root).unwrap();
+            form.set_field(inner, "tags");
+            form.set_operator(inner, IN);
+            form.set_draft(inner, Draft::Array(vec![text("vip")]));
+            let order = form.add_order();
+            form.set_text(order, "total");
+            form.set_direction(order, Direction::Descending);
+            let field = form.add_field();
+            form.set_text(field, "to.city");
+            form.limit = String::from("50");
+        });
+        let written = query(&builder);
+        builder.set_mode(Mode::Json, Edition::Standard);
+        assert_eq!(builder.mode(), Mode::Json);
+        assert_eq!(read_query(builder.text().as_bytes()).unwrap(), written);
+        let changed = builder.text().replace("50", "20");
+        builder.set_text(&changed);
+        builder.set_mode(Mode::Parts, Edition::Standard);
+        assert_eq!(builder.form().limit, "20");
+        let again = query(&builder);
+        assert_eq!((again.filter, again.limit), (written.filter, Some(20)));
+
+        // A text that is no query stays, and says where.
+        builder.set_mode(Mode::Json, Edition::Standard);
+        builder.set_text("{\n  nothing");
+        builder.set_mode(Mode::Parts, Edition::Standard);
+        assert_eq!(builder.mode(), Mode::Json);
+        let problem = &checked(&builder).problems[0];
+        assert_eq!(problem.at, At::Text(Some(4)));
+        assert!(problem.message.starts_with("Line 2, column 3"));
+        assert!(builder.held_in(Edition::Standard).is_some());
+    }
+
+    #[test]
+    fn a_pasted_query_takes_the_place_of_the_other_only_when_it_can_be_read() {
+        covers!("FS-210");
+        let mut builder = builder();
+        builder.paste("{\"from\": [{\"collectionId\": \"orders\"}], \"limit\": 5}");
+        assert_eq!(builder.form().limit, "5");
+        builder.paste("{\"from\": [{\"collectionId\": \"orders\"}], \"limit\": 5, \"later\": 1}");
+        assert_eq!(builder.form().limit, "5");
+        assert_eq!(builder.refused().len(), 1);
+        // One of another collection is shown as text, and is run there.
+        builder.paste("{\"from\": [{\"collectionId\": \"users\"}]}");
+        assert_eq!(builder.mode(), Mode::Json);
+        let checked = checked(&builder);
+        assert!(checked.runnable().is_none());
+        assert_eq!(checked.elsewhere.as_ref().unwrap().path(), Some("users"));
+    }
+
+    #[test]
+    fn fields_are_completed_from_what_is_loaded_and_nothing_is_sent() {
+        covers!("FS-305");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.forget();
+        let known = rig.collection(tab).known_fields();
+        let paths = |typed: &str| {
+            let found = completions(&known, typed);
+            found.into_iter().map(|it| it.path).collect::<Vec<_>>()
+        };
+        assert_eq!(paths("to"), Vec::<String>::new(), "it is typed whole");
+        assert_eq!(paths("t"), ["to", "to.city", "total", "status"]);
+        assert_eq!(paths("CIT"), ["to.city"]);
+        assert_eq!(paths("name"), ["__name__"]);
+        let total = known.iter().find(|it| it.path == "total").unwrap();
+        assert_eq!(total.kind, Some(Kind::Integer));
+        rig.settle();
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn a_query_runs_when_asked_and_its_pages_are_read_on() {
+        covers!("FS-044", "FS-052");
+        let mut rig = Rig::with_orders();
+        rig.set("behavior.firestore_page_size", 10);
+        let tab = rig.open("orders");
+        rig.forget();
+        rig.only(
+            tab,
+            "total",
+            Operator::Compares(FieldOperator::GreaterThanOrEqual),
+            whole(50),
+        );
+        rig.settle();
+        assert_eq!(rig.sent(), 0, "writing sends nothing");
+        assert!(rig.collection(tab).is_changed(Edition::Standard));
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.sent(), 1);
+        assert_eq!((rig.ids(tab).len(), rig.ids(tab)[0].as_str()), (10, "o05"));
+        assert!(!rig.collection(tab).is_changed(Edition::Standard));
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.ids(tab).len(), 15);
+        // A refresh reads the query again, not the collection, and not what was written since.
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.ids(tab).len(), 15);
+        rig.read(Reading::Run(tab));
+        assert_eq!(
+            rig.ids(tab),
+            ["o06", "o08", "o10", "o12", "o14", "o16", "o18"]
+        );
+        assert_eq!(rig.collection(tab).more_rows(), More::None);
+    }
+
+    #[test]
+    fn a_query_that_is_not_whole_is_not_sent() {
+        covers!("FS-048");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.forget();
+        rig.only(tab, "", EQUAL, text(""));
+        rig.read(Reading::Run(tab));
+        assert_eq!((rig.sent(), rig.ids(tab).len()), (0, 20));
+    }
+
+    #[test]
+    fn a_late_answer_reaches_no_other_query_and_no_other_tab() {
+        covers!("FS-052");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.ask(Reading::Run(tab));
+        // Another is run before the first has answered.
+        rig.collection(tab).builder.clear();
+        rig.only(tab, "status", EQUAL, text("open"));
+        rig.read(Reading::Run(tab));
+        assert_eq!((rig.ids(tab).len(), rig.ids(tab)[0].as_str()), (10, "o01"));
+
+        rig.collection(tab).builder.clear();
+        rig.ask(Reading::Run(tab));
+        rig.read(Reading::Open(rig.root().at("orders/o01")));
+        rig.read(Reading::Back(tab));
+        rig.settle();
+        if let Some(collection) = rig.front.firestore.collection(tab) {
+            assert!(!collection.is_run());
+        }
+    }
+
+    #[test]
+    fn a_stopped_or_refused_query_keeps_what_was_there_and_says_so() {
+        covers!("FS-052", "PRD-014");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        let says = |rig: &mut Rig| {
+            let halted = rig.collection(tab).halted().unwrap();
+            (halted.why, halted.report.message.contains("was not run"))
+        };
+        rig.ask(Reading::Run(tab));
+        rig.read(Reading::Stop(tab));
+        assert_eq!(
+            (rig.ids(tab).len(), says(&mut rig)),
+            (20, (Why::Stopped, true))
+        );
+        rig.mood(Mood::Invalid);
+        rig.read(Reading::Again(tab));
+        assert_eq!(
+            (rig.ids(tab).len(), says(&mut rig)),
+            (20, (Why::Refused, true))
+        );
+        assert!(rig.collection(tab).halted().unwrap().said.is_some());
+        rig.mood(Mood::Answers);
+        rig.read(Reading::Again(tab));
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (10, None));
+    }
+
+    #[test]
+    fn a_stream_that_breaks_off_keeps_what_came() {
+        covers!("FS-052");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.mood(Mood::Breaks(3));
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.ids(tab), ["o00", "o02", "o04"]);
+        assert_eq!(rig.why(tab), Some(Why::Refused));
+        assert_ne!(rig.collection(tab).more_rows(), More::None);
+    }
+
+    #[test]
+    fn documents_are_shown_as_they_arrive_and_stay_when_the_rest_is_stopped() {
+        covers!("FS-052");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.ask(Reading::Run(tab));
+        let collection = rig.collection(tab);
+        let part = |id: &str| {
+            let document = Document {
+                path: DocumentPath::parse(&format!("orders/{id}")).unwrap(),
+                fields: Map::new(),
+                create_time: None,
+                update_time: None,
+            };
+            let written = write_document(&document, &this(), Style::Compact);
+            format!("{{\"document\": {written}}}")
+        };
+        collection.take_part(&part("one"));
+        collection.show_arrived();
+        assert_eq!(
+            (collection.rows().len(), collection.is_loading()),
+            (1, true)
+        );
+        collection.take_part(&part("two"));
+        collection.show_arrived();
+        collection.stop();
+        let halted = collection.halted().unwrap();
+        assert!(halted.report.message.contains("What arrived is shown"));
+        assert_eq!(rig.ids(tab), ["one", "two"]);
+        rig.read(Reading::Again(tab));
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (20, None));
+    }
+
+    #[test]
+    fn a_projection_marks_the_documents_and_a_group_names_them_by_path() {
+        covers!("PRD-014");
+        let mut rig = Rig::with_orders();
+        rig.put(
+            "users/ada/orders/x1",
+            json!({"total": {"integerValue": "7"}}),
+        );
+        let tab = rig.open("orders");
+        rig.change(tab, |form| {
+            let id = form.add_field();
+            form.set_text(id, "total");
+            form.all_named = true;
+        });
+        rig.read(Reading::Run(tab));
+        let ids = rig.ids(tab);
+        assert!(ids.contains(&String::from("users/ada/orders/x1")) && ids.len() == 21);
+        let collection = rig.collection(tab);
+        assert!(collection.is_partial() && collection.is_group());
+        let last = collection.rows().len() - 1;
+        let there = collection.spot_of(last).unwrap();
+        assert_eq!(there.path(), Some("users/ada/orders/x1"));
+        assert!(collection.rows().iter().all(|row| row.fields.len() == 1));
+        rig.change(tab, |form| form.parent = String::from("users/ada"));
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.ids(tab), ["users/ada/orders/x1"]);
+
+        // From a menu it runs in a tab of its own, and reads nothing else.
+        rig.forget();
+        rig.read(Reading::OpenGroup(rig.root().at("users/ada/orders")));
+        let group = rig.front.firestore_tab().unwrap().0;
+        assert_ne!(group, tab);
+        assert_eq!((rig.ids(group).len(), rig.sent()), (21, 1));
+    }
+
+    #[test]
+    fn a_query_of_another_place_runs_in_a_tab_of_its_own() {
+        covers!("FS-303");
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("orders");
+        let builder = &mut rig.collection(tab).builder;
+        builder.paste("{\"from\": [{\"collectionId\": \"users\"}], \"limit\": 2}");
+        rig.forget();
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.sent(), 0);
+        rig.read(Reading::RunThere(tab));
+        let (there, spot) = rig.front.firestore_tab().unwrap();
+        assert_eq!(spot.path(), Some("users"));
+        assert_eq!((rig.ids(there).len(), rig.sent()), (2, 1));
+        assert_eq!(rig.collection(there).builder.form().limit, "2");
+    }
+
+    #[test]
+    fn a_large_query_asks_first_and_reads_nothing_when_declined() {
+        covers!("PRD-015");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.set("safety.large_read_items", 1);
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.forget();
+        rig.read(Reading::Run(tab));
+        assert!(rig.front.firestore.question(Some(tab)).is_some());
+        rig.no(tab);
+        assert_eq!((rig.sent(), rig.ids(tab).len()), (0, 20));
+        assert_eq!(rig.why(tab), Some(Why::Declined));
+    }
+
+    #[test]
+    fn what_the_query_does_is_said_before_it_runs() {
+        covers!("FS-209");
+        let mut builder = builder();
+        builder.change(|form| {
+            let root = form.root().id;
+            let more = Operator::Compares(FieldOperator::GreaterThan);
+            let _ = condition(form, root, "total", more, whole(1));
+            let order = form.add_order();
+            form.set_text(order, "status");
+            form.offset = String::from("5");
+        });
+        let notes = checked(&builder).notes(Edition::Standard);
+        assert!(notes[0].contains("without the field status"));
+        assert!(notes[1].contains("total, __name__, ascending"));
+        assert!(notes[2].contains("billed"));
+        let short = in_short(&query(&builder)).unwrap();
+        assert_eq!(short, "1 condition · ordered by status · after skipping 5");
+    }
+
+    #[test]
+    fn an_asked_value_is_answered_where_it_stands() {
+        covers!("FS-057");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        let asks = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "parameters": [{"name": "s", "type": "stringValue", "whenEmpty": "error"}],
+        "structuredQuery": {"from": [{"collectionId": "orders"}], "where": {"fieldFilter": {
+            "field": {"fieldPath": "status"}, "op": "EQUAL", "value": {"$parameter": "s"}}}}});
+        rig.collection(tab).builder.paste(&asks.to_string());
+        rig.forget();
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.sent(), 0, "the value is missing");
+        let id = rig.collection(tab).builder.form().conditions()[0].id;
+        rig.change(tab, |form| form.set_draft(id, text("open")));
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.ids(tab).len(), 10);
+    }
+
+    #[test]
+    fn a_cursor_keeps_the_values_of_the_orders_before_a_change() {
+        covers!("FS-050");
+        let mut builder = builder();
+        let value = |number: &str| json!({"integerValue": number});
+        let order = |field: &str| json!({"field": {"fieldPath": field}});
+        builder.paste(
+            &json!({"from": [{"collectionId": "orders"}], "orderBy": [order("a"), order("b")],
+            "startAt": {"values": [value("1"), value("2")], "before": true}})
+            .to_string(),
+        );
+        let second = builder.form().orders[1].field.id;
+        let kept = |builder: &Builder| builder.form().start_at.as_ref().map(|it| it.values.len());
+        assert_eq!(kept(&builder), Some(2));
+        builder.change(|form| form.set_direction(second, Direction::Descending));
+        assert_eq!(kept(&builder), Some(1));
+        builder.change(|form| form.shift_order(second, true));
+        assert_eq!(kept(&builder), None);
+    }
+
+    #[test]
+    fn no_debug_form_shows_a_query() {
+        covers!("SEC-091");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, SECRET, EQUAL, text(SECRET));
+        let collection = rig.collection(tab);
+        let form = format!(
+            "{:?}{:?}{:?}{:?}",
+            collection,
+            collection.builder,
+            collection.builder.form(),
+            collection.builder.checked(Edition::Standard)
+        );
+        assert!(!form.contains(SECRET), "{form}");
+        let unary = Operator::Is(UnaryOperator::IsNull);
+        assert!(!unary.takes_value() && GroupOperator::And != GroupOperator::Or);
+    }
+
+    #[test]
+    fn totals_are_calculated_when_asked_and_apart_from_the_documents() {
+        covers!("FS-047");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.read(Reading::Run(tab));
+        for function in Function::ALL {
+            rig.change(tab, |form| {
+                let id = form.add_aggregation();
+                form.set_function(id, function);
+                form.set_text(id, "total");
+            });
+        }
+        // They change nothing that the documents were asked for.
+        assert!(!rig.collection(tab).is_changed(Edition::Standard));
+        assert!(rig.collection(tab).totals().shown().is_none());
+        rig.read(Reading::Calculate(tab));
+        let shown = rig.collection(tab).totals().shown().cloned().unwrap();
+        let results: Vec<_> = shown
+            .results
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("Count", "10"),
+                ("Sum of total", "900"),
+                ("Average of total", "90.0")
+            ]
+        );
+        assert_eq!(shown.of.as_deref(), Some("1 condition"));
+        assert_eq!(rig.ids(tab).len(), 10);
+        // The documents are still read when the query calculates something too.
+        rig.read(Reading::Run(tab));
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (10, None));
+        rig.read(Reading::HideTotals(tab));
+        assert!(rig.collection(tab).totals().shown().is_none());
+    }
+
+    #[test]
+    fn a_sixth_total_and_one_without_a_field_are_refused_before_sending() {
+        covers!("FS-047");
+        let mut builder = builder();
+        let id = builder.change(Form::add_aggregation);
+        builder.change(|form| form.set_function(id, Function::Sum));
+        let missing = checked(&builder);
+        assert!(missing.at(At::Field(id)).next().is_some());
+        assert!(missing.runnable().is_none());
+        builder.change(|form| form.set_function(id, Function::Count));
+        for _ in 0..4 {
+            builder.change(Form::add_aggregation);
+        }
+        assert_eq!(query(&builder).aggregations.len(), 5);
+        builder.change(Form::add_aggregation);
+        assert!(checked(&builder).runnable().is_none());
+        builder.change(|form| form.remove_field(id));
+        assert!(checked(&builder).runnable().is_some());
+    }
+
+    #[test]
+    fn a_total_that_is_stopped_or_refused_says_so_and_can_be_tried_again() {
+        covers!("FS-047");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.change(tab, Form::add_aggregation);
+        rig.ask(Reading::Calculate(tab));
+        assert!(rig.collection(tab).totals().is_running());
+        rig.read(Reading::StopCalculating(tab));
+        let why = |rig: &mut Rig| rig.collection(tab).totals().halted().map(|it| it.why);
+        assert_eq!(why(&mut rig), Some(Why::Stopped));
+        assert!(rig.collection(tab).totals().shown().is_none());
+        rig.mood(Mood::Invalid);
+        rig.read(Reading::CalculateAgain(tab));
+        assert_eq!(why(&mut rig), Some(Why::Refused));
+        let said = rig.collection(tab).totals().halted().unwrap().said.clone();
+        assert!(said.unwrap().contains("The request was refused."));
+        // The documents keep their own state.
+        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (20, None));
+        rig.mood(Mood::Answers);
+        rig.read(Reading::CalculateAgain(tab));
+        let shown = rig.collection(tab).totals().shown().cloned().unwrap();
+        assert_eq!(shown.results, [("Count".to_owned(), "20".to_owned())]);
+    }
+
+    #[test]
+    fn the_index_of_a_refusal_is_read_and_written_as_a_list() {
+        covers!("FS-051");
+        let part = json!({"refusal": {"message": {"shown": "Needs an index."}, "index": {
+        "collection_id": "orders", "scope": "collection_group", "fields": [
+            {"field": "status", "mode": "ascending"},
+            {"field": "tags", "mode": "array_contains"},
+            {"field": "total", "mode": "descending"}]}}});
+        let refusal = refusal_in(&part_of(&part.to_string()).unwrap()).unwrap();
+        assert_eq!(refusal.said.as_deref(), Some("Needs an index."));
+        let index = refusal.index.unwrap();
+        assert_eq!(
+            index.text(),
+            "Collection group orders\nstatus: ascending\ntags: array\ntotal: descending"
+        );
+        assert!(!format!("{index:?}").contains("status"));
+        assert!(refusal_in(&part_of("{\"document\": {}}").unwrap()).is_none());
+    }
+
+    impl Rig {
+        fn filter<T>(&mut self, tab: TabId, how: impl FnOnce(&mut LocalFilter) -> T) -> T {
+            let (settings, system) = self.front.display();
+            let display = (settings, SystemTime::new(system.port()));
+            let collection = self.collection(tab);
+            collection.change_filter(how, display, Edition::Standard)
+        }
+
+        /// The IDs of the rows as they are shown.
+        fn shown(&mut self, tab: TabId) -> Vec<String> {
+            let collection = self.collection(tab);
+            let rows = collection.rows();
+            let shown = collection.order().iter();
+            shown.map(|at| rows[*at].id.clone()).collect()
+        }
+    }
+
+    #[test]
+    fn the_local_filter_sends_nothing_and_shows_what_passes() {
+        covers!("FS-053");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.collection(tab).select([0, 1], Some(1));
+        let sent = rig.sent();
+        rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                condition(form, root, "status", EQUAL, text("paid"));
+                let above = Operator::Compares(FieldOperator::GreaterThan);
+                condition(
+                    form,
+                    root,
+                    "total",
+                    above,
+                    Draft::Double("139.5".to_owned()),
+                );
+            });
+        });
+        assert_eq!(rig.shown(tab), ["o14", "o16", "o18"]);
+        let collection = rig.collection(tab);
+        assert_eq!(
+            collection.filtered().as_deref(),
+            Some("3 of 20 loaded rows")
+        );
+        // What is not shown is not selected either, and the JSON leaves it out.
+        assert!(collection.selected().is_empty() && collection.current().is_none());
+        let Value::Map(shown) = collection.as_value() else {
+            panic!("documents by their IDs");
+        };
+        assert_eq!(shown.iter().count(), 3);
+        // The text of what a value is shown as, in any case.
+        rig.filter(tab, |filter| {
+            filter.clear();
+            filter.set_text("PAID");
+        });
+        assert_eq!(rig.shown(tab).len(), 10);
+        rig.filter(tab, |filter| filter.set_text("o07"));
+        assert_eq!(rig.shown(tab), ["o07"]);
+        // It stays over what is read anew.
+        let read = rig.sent();
+        assert_eq!(read, sent, "filtering sent something");
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.shown(tab), ["o07"]);
+        rig.filter(tab, LocalFilter::clear);
+        assert_eq!(
+            (rig.shown(tab).len(), rig.collection(tab).filtered()),
+            (20, None)
+        );
+    }
+
+    #[test]
+    fn a_filter_may_ask_what_a_query_cannot_and_says_why_it_cannot_be_run() {
+        covers!("FS-053");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        let refused = |rig: &mut Rig| rig.collection(tab).with_filter(Edition::Standard).err();
+        assert!(refused(&mut rig).unwrap().contains("Add a condition"));
+        // Two lists of alternatives with more than 30 together: only the server has a limit.
+        let many = |of: &str| Draft::Array((0..8).map(|at| text(&format!("{of}{at}"))).collect());
+        let ids = rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                [
+                    condition(form, root, "status", IN, many("a")),
+                    condition(form, root, "total", IN, many("b")),
+                ]
+            })
+        });
+        assert!(!rig.collection(tab).filter().is_unfinished());
+        assert_eq!(rig.shown(tab).len(), 0);
+        assert!(refused(&mut rig).is_some());
+        // A condition that is not whole applies to nothing.
+        rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                form.remove(ids[1]);
+                form.set_field(ids[0], "");
+            });
+        });
+        assert!(rig.collection(tab).filter().is_unfinished());
+        assert_eq!(rig.shown(tab).len(), 20);
+        assert!(refused(&mut rig).unwrap().contains("Finish the parts"));
+        rig.filter(tab, |filter| {
+            filter.clear();
+            filter.set_text("paid");
+        });
+        assert!(refused(&mut rig).unwrap().contains("cannot search"));
+    }
+
+    #[test]
+    fn a_filter_is_added_to_the_query_and_run_on_the_server() {
+        covers!("FS-053");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, text("paid"));
+        rig.read(Reading::Run(tab));
+        rig.filter(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let root = form.root().id;
+                let above = Operator::Compares(FieldOperator::GreaterThan);
+                condition(form, root, "total", above, whole(100));
+            });
+        });
+        rig.read(Reading::RunFilter(tab));
+        assert_eq!(rig.ids(tab), ["o12", "o14", "o16", "o18"]);
+        let collection = rig.collection(tab);
+        assert!(collection.filter().is_empty() && collection.filtered().is_none());
+        assert_eq!(collection.query().unwrap().conditions().len(), 2);
+        assert!(!collection.is_changed(Edition::Standard));
+    }
+
+    #[test]
+    fn an_id_in_braces_is_an_id_and_no_wildcard() {
+        covers!("FS-303");
+        let spot = Spot::database("c", "(default)").at("users/{uid}/orders");
+        let target = collection_at(&spot).unwrap();
+        assert!(target.wildcards().is_empty());
+        // Written so that it is read back as the ID.
+        assert_eq!(target.parent_text(), "users/{{uid}}");
+    }
+}

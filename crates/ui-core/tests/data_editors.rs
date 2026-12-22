@@ -23,7 +23,7 @@ use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_ui_core::data_views::diff::DiffPath;
 use firecraft_ui_core::data_views::editor_ops::{Op, apply};
 use firecraft_ui_core::data_views::editors::{
-    Draft, Edited, Entry, Outcome, map_value, may_add, size_report, type_changes,
+    Draft, Edited, Entry, Outcome, blank, map_value, may_add, retyped, size_report, type_changes,
 };
 use firecraft_ui_core::data_views::glyphs::KINDS;
 
@@ -369,4 +369,33 @@ proptest! {
         prop_assert_eq!(draft.kind(), value.kind());
         prop_assert_eq!(draft.value(&this, Edition::Enterprise).ok(), Some(value));
     }
+}
+
+#[test]
+fn a_new_value_starts_with_nothing_that_was_not_typed() {
+    covers!("FS-081");
+    for kind in [Kind::Integer, Kind::Double, Kind::Timestamp, Kind::GeoPoint] {
+        let draft = blank(kind, &this()).unwrap();
+        assert_eq!(draft.kind(), kind);
+        assert!(read(&draft).is_err(), "{kind:?}");
+    }
+    assert_eq!(read(&blank(Kind::String, &this()).unwrap()), Ok(text("")));
+}
+
+#[test]
+fn a_value_being_written_keeps_its_value_or_its_text_in_another_type() {
+    covers!("FS-081");
+    let to = |draft: &Draft, kind| retyped(draft, kind, &this(), Edition::Standard).unwrap();
+    let typed = |text: &str| Draft::String(text.to_owned());
+    assert!(to(&typed("30"), Kind::Integer) == Draft::Integer("30".into()));
+    assert_eq!(
+        read(&to(&Draft::Integer("30".into()), Kind::Double)),
+        Ok(Value::Double(30.0))
+    );
+    // What has no value there stays as it was typed, to be mended.
+    assert!(to(&typed("soon"), Kind::Timestamp) == Draft::Timestamp("soon".into()));
+    assert!(to(&Draft::Integer("12x".into()), Kind::String) == typed("12x"));
+    // Nothing typed stays nothing, and is no zero.
+    assert!(to(&typed(""), Kind::Integer) == Draft::Integer(String::new()));
+    assert!(to(&Draft::Boolean(true), Kind::Integer) == Draft::Integer(String::new()));
 }

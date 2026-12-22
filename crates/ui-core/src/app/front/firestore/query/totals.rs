@@ -1,0 +1,191 @@
+//! Counts, sums and averages of a query, calculated by the server when the user asks for them
+//! (FS-047), apart from the documents of the query.
+
+use std::sync::Arc;
+
+use firecraft_engine::commands::firestore_queries::{
+    Aggregate, AggregateOutput, AggregateParams, AggregateView, FunctionName,
+};
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+use firecraft_model::firestore::query::{Answers, Query, write_query};
+use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_model::json::Style;
+use firecraft_model::typed_json::decode;
+
+use super::index::{Refusal, part_of, refusal_in};
+use super::{given, in_short};
+use crate::app::front::firestore::halted::Halted;
+use crate::app::front::firestore::running::{Reader, Running, Step};
+use crate::app::front::firestore::spot::Spot;
+use crate::app::front::firestore::words::LIST_PERMISSION;
+use crate::data_views::value::inert;
+use crate::wire;
+
+/// The query whose totals were asked for, and its answers.
+type Asked = Arc<(Query, Answers)>;
+
+/// What the server calculated.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Calculated {
+    /// What of, in short; the whole collection when there is none.
+    pub of: Option<String>,
+    /// Each function with its field, and its value.
+    pub results: Vec<(String, String)>,
+    /// They cover only the documents that hold each of these fields.
+    pub covers: Vec<String>,
+    pub read_time: Option<String>,
+}
+
+/// See the module documentation.
+#[derive(Default)]
+pub struct Totals {
+    asked: Option<Asked>,
+    running: Option<Running<AggregateOutput>>,
+    refusal: Refusal,
+    shown: Option<Calculated>,
+    halted: Option<Halted>,
+}
+
+/// Whether there are any, and no value (SEC-091).
+impl std::fmt::Debug for Totals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(wire!("totals"))
+            .field(wire!("running"), &self.running.is_some())
+            .field(wire!("shown"), &self.shown.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Totals {
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    #[must_use]
+    pub const fn shown(&self) -> Option<&Calculated> {
+        self.shown.as_ref()
+    }
+
+    /// Why the last ones did not come.
+    #[must_use]
+    pub const fn halted(&self) -> Option<&Halted> {
+        self.halted.as_ref()
+    }
+
+    pub(in crate::app::front::firestore) fn ask(
+        &mut self,
+        engine: &Reader,
+        spot: &Spot,
+        query: Query,
+        answers: Answers,
+    ) {
+        self.asked = Some(Arc::new((query, answers)));
+        self.again(engine, spot);
+    }
+
+    pub(in crate::app::front::firestore) fn again(&mut self, engine: &Reader, spot: &Spot) {
+        let Some(asked) = &self.asked else {
+            return;
+        };
+        self.halted = None;
+        self.shown = None;
+        self.refusal = Refusal::default();
+        self.running = Some(engine.call::<Aggregate>(AggregateParams {
+            connection: spot.connection.clone(),
+            database: Some(spot.database.clone()),
+            query: write_query(&asked.0, Style::Compact).into(),
+            answers: given(&asked.1),
+            place: Default::default(),
+            read_time: None,
+            record_history: true,
+        }));
+    }
+
+    pub(in crate::app::front::firestore) fn stop(&mut self) {
+        if self.running.take().is_some() {
+            self.halted = Some(Halted::stopped(tr!("The totals were not calculated.")));
+        }
+    }
+
+    pub(in crate::app::front::firestore) fn hide(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes in what arrived. Whether they ended.
+    pub(in crate::app::front::firestore) fn follow(&mut self, this: &DatabaseName) -> bool {
+        while let Some(step) = self.running.as_mut().and_then(Running::step) {
+            match step {
+                Step::Part(part) => {
+                    if let Some(refusal) = part_of(&part).as_ref().and_then(refusal_in) {
+                        self.refusal = refusal;
+                    }
+                }
+                Step::Ended(result) => {
+                    self.running = None;
+                    self.take(result, this);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn take(&mut self, result: Result<AggregateOutput, Error>, this: &DatabaseName) {
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                let what = tr!("The totals were not calculated.");
+                let refusal = std::mem::take(&mut self.refusal);
+                self.halted = Some(Halted {
+                    said: refusal.said,
+                    index: refusal.index,
+                    ..Halted::refused_query(&error, &what, LIST_PERMISSION)
+                });
+                return;
+            }
+        };
+        let results = output.results.iter();
+        self.shown = Some(Calculated {
+            of: self.asked.as_ref().and_then(|asked| in_short(&asked.0)),
+            results: results
+                .map(|view| (label(view), value(view, this)))
+                .collect(),
+            covers: {
+                let fields = output.covers_documents_with.iter();
+                fields.map(|field| inert(field).0).collect()
+            },
+            read_time: output.read_time,
+        });
+    }
+}
+
+fn label(view: &AggregateView) -> String {
+    let field = inert(view.field.as_deref().unwrap_or_default()).0;
+    match view.function {
+        FunctionName::Count => tr!("Count"),
+        FunctionName::Sum => tr!("Sum of {field}", field = field),
+        FunctionName::Avg => tr!("Average of {field}", field = field),
+    }
+}
+
+/// The value as the server gave it: a double is told from an integer (KC-462).
+fn value(view: &AggregateView, this: &DatabaseName) -> String {
+    let json = part_of(&view.value.to_string());
+    let value = json.and_then(|json| decode(&json, this).ok());
+    match value {
+        Some(Value::Null) => tr!("none: no value is a number"),
+        Some(Value::Integer(number)) => number.to_string(),
+        Some(Value::Double(number)) => {
+            let text = firecraft_model::typed_json::text::format_double(number);
+            let whole = |byte: u8| byte.is_ascii_digit() || byte == b'-';
+            if text.bytes().all(whole) {
+                format!("{text}.0")
+            } else {
+                text
+            }
+        }
+        _ => String::new(),
+    }
+}

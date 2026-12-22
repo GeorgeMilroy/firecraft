@@ -96,6 +96,27 @@ pub struct Widths {
     /// The panel with the details of a row.
     pub details: f32,
     pub palette: f32,
+    pub query: Query,
+}
+
+/// The query of a collection's tab and the editors of typed values, in points at the scale in
+/// force.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Query {
+    /// The column with the names of the query's parts.
+    pub label: f32,
+    pub operator: f32,
+    /// The list of a value's types.
+    pub kind: f32,
+    /// The narrowest and the widest the field of a path grows.
+    pub path: [f32; 2],
+    /// The widest the editor of a value grows.
+    pub value: f32,
+    /// A field for a number of documents.
+    pub number: f32,
+    /// The most of the tab's height that the builder takes.
+    pub share: f32,
+    pub refusal: f32,
 }
 
 /// The shell's regions, in points at the scale in force (spec 006, section 3).
@@ -352,6 +373,16 @@ impl Theme {
                 start_mark: wide(home::MARK),
                 details: wide(workbench::shell::DETAILS),
                 palette: wide(palette::WIDTH),
+                query: Query {
+                    label: wide(workbench::query::LABEL),
+                    operator: wide(workbench::query::OPERATOR),
+                    kind: wide(workbench::query::KIND),
+                    path: workbench::query::PATH.map(wide),
+                    value: wide(workbench::query::VALUE),
+                    number: wide(workbench::query::NUMBER),
+                    share: workbench::query::SHARE,
+                    refusal: workbench::query::REFUSAL,
+                },
             },
             shell: Shell {
                 top_bar: wide(workbench::shell::TOP_BAR.max(least + space::S)),

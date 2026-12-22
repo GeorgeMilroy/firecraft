@@ -26,9 +26,10 @@ use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
-use gpui::{Context, Entity, SharedString, Subscription, Window};
+use gpui::{Context, Entity, FocusHandle, SharedString, Subscription, Window};
 
 use super::super::AppView;
+use super::query::Inputs;
 use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fields_of};
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
@@ -99,6 +100,13 @@ pub(in crate::app) struct Pane {
     /// Counts what the user folded and unfolded.
     folds: u64,
     prepared: Option<Rc<Prepared>>,
+    /// The controls of the query that is written, while it is unfolded.
+    pub(super) query: Option<Inputs>,
+    /// The line over the query, where the focus goes when a part is taken out.
+    pub(super) written: FocusHandle,
+    /// The same of the local filter.
+    pub(super) filter: Option<Inputs>,
+    pub(super) filtered: FocusHandle,
 }
 
 impl Pane {
@@ -147,7 +155,11 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
         .map(|column| {
             let name = column.name();
             let is_id = column.key == ColumnKey::Id;
-            let label = if is_id { tr!("ID") } else { name.clone() };
+            let label = match (is_id, collection.is_group()) {
+                (true, true) => tr!("Path"),
+                (true, false) => tr!("ID"),
+                (false, _) => name.clone(),
+            };
             let kind = column.kind.filter(|_| !is_id).map(type_name);
             let head = label.chars().count().saturating_add(
                 kind.as_ref()
@@ -255,6 +267,10 @@ impl AppView {
             beside: None,
             folds: 0,
             prepared: None,
+            query: None,
+            written: cx.focus_handle(),
+            filter: None,
+            filtered: cx.focus_handle(),
         });
         let there = if kind == SpotKind::Collection {
             self.sync_collection(tab, &mut pane, window, cx)
@@ -328,13 +344,16 @@ impl AppView {
                     }
                 }
                 Way::Tree => {
-                    let nodes = Rc::new(Nodes::new(
-                        collection.rows().clone(),
-                        collection.missing().clone(),
-                        &collection.looks.open,
-                        false,
-                        show,
-                    ));
+                    let nodes = Rc::new(
+                        Nodes::new(
+                            collection.rows().clone(),
+                            collection.missing().clone(),
+                            &collection.looks.open,
+                            false,
+                            show,
+                        )
+                        .only(collection.passes()),
+                    );
                     let widest = collection
                         .rows()
                         .iter()
@@ -376,6 +395,7 @@ impl AppView {
             table.update(cx, |table, cx| table.set_busy(busy, cx));
         }
         self.sync_details(tab, pane, window, cx);
+        self.sync_query(tab, pane, window, cx);
         Some(())
     }
 
@@ -596,7 +616,12 @@ impl AppView {
         }
         let show = self.showing(collection.this());
         let (fields, links) = fields_of(row, &show);
-        let title = row.id.clone();
+        // The fields that were not asked for are not said to be missing.
+        let title = if collection.is_partial() {
+            tr!("{id} (partial)", id = row.id.as_str())
+        } else {
+            row.id.clone()
+        };
         if let Some(beside) = &mut pane.beside {
             beside.of = of;
             beside.links = links;

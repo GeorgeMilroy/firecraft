@@ -79,6 +79,9 @@ pub struct Select {
     error: Option<SharedString>,
     usable: Use,
     look: Look,
+    compact: bool,
+    /// The options are data or symbols: drawn in the monospaced family.
+    mono: bool,
     options: Vec<Choice>,
     chosen: Option<usize>,
     open: Option<Open>,
@@ -104,6 +107,8 @@ impl Select {
             error: None,
             usable: Use::default(),
             look: Look::default(),
+            compact: false,
+            mono: false,
             options,
             chosen,
             open: None,
@@ -115,6 +120,20 @@ impl Select {
     #[must_use]
     pub fn label_hidden(mut self) -> Self {
         self.label_at = Label::Hidden;
+        self
+    }
+
+    /// As low as a compact button, for a row of many controls.
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    /// Draws the options in the monospaced family.
+    #[must_use]
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
         self
     }
 
@@ -338,7 +357,14 @@ impl Select {
                 .px(theme.space.s)
                 .py(theme.space.xs)
                 .rounded(theme.radius_row)
-                .typeset(Type::Small, theme)
+                .typeset(
+                    if self.mono {
+                        Type::MonoSmall
+                    } else {
+                        Type::Small
+                    },
+                    theme,
+                )
                 .text_color(if ready { c.text } else { c.text_muted })
                 .when(current, |el| el.bg(c.hover))
                 .when(ready, |el| el.cursor_pointer())
@@ -453,7 +479,13 @@ impl Render for Select {
             c.text
         };
         let measured = cx.entity();
+        let step = if self.mono {
+            Type::MonoSmall
+        } else {
+            Type::Small
+        };
         let control = frame(div(), &self.usable, invalid, focused, self.look, &theme)
+            .when(self.compact, |el| el.h(theme.control_compact))
             .id("select")
             .semantics(
                 Role::ComboBox,
@@ -472,8 +504,12 @@ impl Render for Select {
             .when_some(description, |el, text| el.described(text))
             .track_focus(&self.focus)
             .gap(theme.space.s)
-            .px(theme.space.m)
-            .typeset(Type::Small, &theme)
+            .px(if self.compact {
+                theme.space.s
+            } else {
+                theme.space.m
+            })
+            .typeset(step, &theme)
             .text_color(ink)
             .when(self.look == Look::Pressed, |el| el.bg(c.pressed))
             .when(self.usable.is_ready(), |el| {

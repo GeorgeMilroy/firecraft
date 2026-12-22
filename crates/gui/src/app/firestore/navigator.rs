@@ -623,6 +623,16 @@ impl AppView {
             )
             .into(),
         ];
+        if spot.kind() == SpotKind::Collection {
+            offers.push(
+                Deed::new(
+                    tr!("Query the collection group with this ID"),
+                    Some(Icon::Search),
+                    vec![read(Reading::OpenGroup(spot.clone()))],
+                )
+                .into(),
+            );
+        }
         let listed = self.front.firestore.listed(spot);
         if listed.is_some_and(Listed::is_loading) {
             offers.push(

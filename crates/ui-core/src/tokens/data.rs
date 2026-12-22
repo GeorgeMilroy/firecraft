@@ -223,3 +223,8 @@ pub const PERCENT: f64 = 100.0;
 /// The width of a typed editor's field for a long text (a timestamp, a path, bytes), in points,
 /// when there is room for it.
 pub const WIDE_FIELD_WIDTH: f32 = 360.0;
+
+/// How many field paths of the loaded documents are known for completing one (FS-054).
+pub const KNOWN_FIELDS: usize = 2_000;
+/// How many of them are offered at a time.
+pub const OFFERED_FIELDS: usize = 8;

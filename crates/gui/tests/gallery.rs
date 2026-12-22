@@ -18,11 +18,11 @@ fn gallery(page: Page, setup: Setup) -> Stage<Gallery> {
 fn pictures(page: Page) {
     for (mode, theme) in MODES {
         for (width, height) in SIZES {
-            // This page is longer than the others and is shown whole.
-            let height = if page == Page::Workbench {
-                height + 700.0
-            } else {
-                height
+            // These pages are longer than the others and are shown whole.
+            let height = match page {
+                Page::Workbench => height + 700.0,
+                Page::Fields => height + 1_100.0,
+                _ => height,
             };
             let mut stage = gallery(page, Setup::new(width, height).mode(mode));
             stage.matches(&format!("{}-{theme}-{width}", page.id()));
@@ -126,7 +126,7 @@ fn pictures_of_what_opens_over_the_view() {
             stage.matches(&format!("menu-{theme}-{width}"));
 
             let mut stage = gallery(Page::Fields, setup);
-            stage.scroll((width / 2.0, height / 2.0), (0.0, -1_000.0));
+            stage.scroll((width / 2.0, height / 2.0), (0.0, -5_000.0));
             stage.click_on("ComboBox", "Location");
             stage.matches(&format!("select-{theme}-{width}"));
         }

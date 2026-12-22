@@ -12,6 +12,7 @@ pub mod document;
 pub mod halted;
 pub mod listed;
 pub mod meter;
+pub mod query;
 pub mod rows;
 mod running;
 pub mod spot;
@@ -26,6 +27,7 @@ use firecraft_engine::connections::view::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
+use firecraft_model::firestore::query::{Query, Target};
 use firecraft_model::firestore::{DatabaseName, Edition};
 
 use self::collection::Collection;
@@ -77,6 +79,19 @@ pub enum Reading {
     Again(TabId),
     Stop(TabId),
     ShowMissing(TabId, bool),
+    /// Runs the query that is written in a tab, when nothing in it is missing or refused.
+    Run(TabId),
+    /// Adds the conditions of the local filter to the query, and runs it.
+    RunFilter(TabId),
+    /// Has the counts, sums and averages of the query calculated.
+    Calculate(TabId),
+    CalculateAgain(TabId),
+    StopCalculating(TabId),
+    HideTotals(TabId),
+    /// Runs the query that is written in a tab, which reads another place, in a tab of its own.
+    RunThere(TabId),
+    /// Reads every collection with the ID of this one, in a tab of its own (FS-046).
+    OpenGroup(Spot),
     Back(TabId),
     Forward(TabId),
     /// Reads on after the question before a large read, or does not.
@@ -245,6 +260,14 @@ impl Firestore {
             }
             _ => Edition::Standard,
         }
+    }
+
+    /// The edition of the database that `tab` shows.
+    #[must_use]
+    pub fn edition_in(&self, tab: TabId) -> Edition {
+        self.tabs
+            .get(&tab)
+            .map_or(Edition::Standard, |content| self.edition(content.spot()))
     }
 
     /// The question before a large read that waits for an answer: of the tab `focused` first.
@@ -465,6 +488,28 @@ impl Firestore {
         }
     }
 
+    /// Opens a tab of its own for `spot` that shows `query`.
+    fn open_with(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        spot: Spot,
+        query: &Query,
+        project: &str,
+    ) -> bool {
+        let Some(this) = DatabaseName::new(project, &spot.database) else {
+            return false;
+        };
+        let edition = self.edition(&spot);
+        let (tab, _) = workspace.open(Visit::at(spot.place()), true);
+        workspace.set_loaded(tab, true);
+        let engine = engine.in_tab(tab_name(tab));
+        let collection = Collection::open_with(&engine, spot, this, query, edition);
+        self.tabs
+            .insert(tab, Content::Collection(Box::new(collection)));
+        true
+    }
+
     /// Does what the user asked. Whether it leads to a tab.
     pub(super) fn perform(
         &mut self,
@@ -567,6 +612,63 @@ impl Firestore {
                     collection.set_show_missing(&of_tab(tab), show);
                 }
             }
+            Reading::Run(tab) => {
+                let edition = self.edition_in(tab);
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.run(&of_tab(tab), edition);
+                }
+            }
+            Reading::RunFilter(tab) => {
+                let edition = self.edition_in(tab);
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.run_filter(&of_tab(tab), edition);
+                }
+            }
+            Reading::Calculate(tab) => {
+                let edition = self.edition_in(tab);
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.calculate(&of_tab(tab), edition);
+                }
+            }
+            Reading::CalculateAgain(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.calculate_again(&of_tab(tab));
+                }
+            }
+            Reading::StopCalculating(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.totals_mut().stop();
+                }
+            }
+            Reading::HideTotals(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.totals_mut().hide();
+                }
+            }
+            Reading::RunThere(tab) => {
+                let edition = self.edition_in(tab);
+                let checked = self
+                    .collection(tab)
+                    .map(|collection| collection.builder.checked(edition));
+                if let Some(checked) = checked
+                    && let (Some(query), Some(there)) = (&checked.query, &checked.elsewhere)
+                    && let Some(project) = project(&there.connection)
+                {
+                    let mut query = query.clone();
+                    // The tab is of that database now.
+                    query.database = None;
+                    return self.open_with(engine, workspace, there.clone(), &query, &project);
+                }
+            }
+            Reading::OpenGroup(spot) => {
+                if let Some(project) = project(&spot.connection)
+                    && let Some(target) = Target::group(Vec::new(), spot.id())
+                {
+                    let there = spot.at(spot.id());
+                    let query = Query::new(target);
+                    return self.open_with(engine, workspace, there, &query, &project);
+                }
+            }
             Reading::Back(tab) => {
                 let _ = workspace.back(tab);
                 return true;
@@ -660,6 +762,8 @@ mod tests {
     use crate::data_views::json_state::JsonForm;
     use crate::data_views::layout::ColumnKey;
     use crate::data_views::rows::More;
+
+    mod queries;
 
     const SECRET: &str = "held-secret";
 

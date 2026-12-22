@@ -393,7 +393,7 @@ impl RenderOnce for Button {
                 if self.shrinks {
                     el.min_w_0().max_w_full()
                 } else {
-                    el.flex_none()
+                    el.flex_none().min_w(theme.target)
                 }
             })
             .flex()

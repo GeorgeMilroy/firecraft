@@ -108,6 +108,13 @@ pub trait Describe: StatefulInteractiveElement + Sized {
         self.aria_value(spoken(&text.into()))
     }
 
+    /// As [`Self::valued`], for a field of several lines, whose line breaks are no marks.
+    #[must_use]
+    fn valued_lines(self, text: &str) -> Self {
+        let lines: Vec<SharedString> = text.split('\n').map(spoken).collect();
+        self.aria_value(lines.join("\n"))
+    }
+
     /// The keys that do the same.
     #[must_use]
     fn with_shortcut(self, keys: impl Into<SharedString>) -> Self {

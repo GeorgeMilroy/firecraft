@@ -1,11 +1,19 @@
 //! A small Cloud Firestore in memory, for the tests of what reads one through a fake of the
 //! `HttpClient` port: it answers the reads of the client (the listings, the document by its
-//! name, and a query of a collection in the order of the names) from documents a test put there,
-//! and refuses as a real project does when it is told to. The emulator's own behaviour is the
+//! name, a query and its counts) from documents a test put there, compared as the local filter
+//! compares them (FS-053), and refuses as a real project does when it is told to. The emulator's own behaviour is the
 //! contract tests' matter, not this one's. Everything in it is made up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::cmp::Ordering;
+
+use firecraft_model::firestore::query::{
+    Cursor, Direction, Order, Query, compare_values, document_name_field, field_value,
+    filter_matches, read_pasted,
+};
+use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Value as Held, rest};
+use firecraft_model::json::{Limits, read};
 use serde_json::{Value, json};
 
 /// How the next requests are answered.
@@ -21,6 +29,8 @@ pub enum Mood {
     NoDatabase,
     /// 400 for a request the service cannot serve, whose message is shown (FS-051).
     Invalid,
+    /// 200, and the stream of a query ends in an error after this many documents (KC-468).
+    Breaks(usize),
 }
 
 /// See the module documentation.
@@ -42,7 +52,7 @@ const READ: &str = "2026-12-19T00:00:00Z";
 
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
     let (status, name, details) = match mood {
-        Mood::Answers => return None,
+        Mood::Answers | Mood::Breaks(_) => return None,
         Mood::Refuses => (
             403,
             "PERMISSION_DENIED",
@@ -129,7 +139,11 @@ impl Documents {
         let answer = match verb {
             "listCollectionIds" => place.collections(parent, &body),
             "batchGet" => place.get(&body),
-            "runQuery" => place.query(parent, &body),
+            "runQuery" | "runAggregationQuery" => match place.asked(parent, &body) {
+                Some(query) if verb == "runQuery" => place.query(&query),
+                Some(query) => place.aggregate(&query, &body),
+                None => return refusal(Mood::Invalid, permission).unwrap_or_default(),
+            },
             _ => place.list(parent, query.unwrap_or_default()),
         };
         (200, answer.to_string())
@@ -258,31 +272,200 @@ impl Place<'_> {
             .collect()
     }
 
-    fn query(&self, parent: &str, body: &Value) -> Value {
-        let query = body.get("structuredQuery").cloned().unwrap_or_default();
-        let id = query
-            .pointer("/from/0/collectionId")
-            .and_then(Value::as_str);
-        let collection = [parent, id.unwrap_or_default()].join("/");
-        let start = format!("{}/", collection.trim_start_matches('/'));
-        let after = query
-            .pointer("/startAt/values/0/referenceValue")
-            .and_then(Value::as_str)
-            .and_then(|name| name.rsplit("/documents/").next());
-        let found: Vec<Value> = self
-            .documents()
-            .filter(|(path, _)| {
-                path.strip_prefix(&start)
-                    .is_some_and(|rest| !rest.contains('/'))
-                    && after.is_none_or(|after| *path > after)
-            })
-            .take(count(query.get("limit")))
-            .map(|(path, fields)| json!({"document": self.written(path, fields), "readTime": READ}))
-            .collect();
-        if found.is_empty() {
-            json!([{"readTime": READ}])
-        } else {
-            found.into()
-        }
+    /// The query that `body` asks below `parent`.
+    fn asked(&self, parent: &str, body: &Value) -> Option<Query> {
+        let query = body
+            .get("structuredQuery")
+            .or_else(|| body.pointer("/structuredAggregationQuery/structuredQuery"))?;
+        let parent = [self.name, "documents", parent].join("/");
+        let text = json!({"structuredQuery": query, "parent": parent.trim_end_matches('/')});
+        read_pasted(text.to_string().as_bytes(), &self.this()?).ok()
     }
+
+    fn this(&self) -> Option<DatabaseName> {
+        let project = self.name.split('/').nth(1)?;
+        DatabaseName::new(project, self.database)
+    }
+
+    /// The documents that match `query`, in its order, all of them that its limit leaves.
+    fn found(&self, query: &Query) -> Vec<Document> {
+        let Some(this) = self.this() else {
+            return Vec::new();
+        };
+        let mut orders = query.orders.clone();
+        orders.extend(document_name_field().map(|name| Order::new(name, Direction::Ascending)));
+        let parent = query.target.parent_text();
+        let compare = |held: Option<&Held>, other: Option<&Held>, order: &Order| {
+            let (Some(held), Some(other)) = (held, other) else {
+                return Ordering::Equal;
+            };
+            match order.direction {
+                Direction::Ascending => compare_values(held, other),
+                Direction::Descending => compare_values(other, held),
+            }
+        };
+        let against = |document: &Document, cursor: &Cursor| {
+            let values = cursor.values.iter().zip(&orders);
+            values
+                .map(|(value, order)| {
+                    let held = field_value(document, &order.field, &this);
+                    compare(held.as_deref(), value.value(), order)
+                })
+                .find(|order| *order != Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
+        };
+        let mut found: Vec<Document> =
+            self.documents()
+                .filter_map(|(path, fields)| {
+                    let (above, _) = path.rsplit_once('/')?;
+                    let (above, id) = above.rsplit_once('/').unwrap_or(("", above));
+                    let below = if query.target.all_descendants {
+                        parent.is_empty() || format!("{above}/").starts_with(&format!("{parent}/"))
+                    } else {
+                        above == parent
+                    };
+                    (below && id == query.target.collection_id).then_some(())?;
+                    held(path, fields)
+                })
+                .filter(|document| {
+                    let matches = query.filter.as_ref();
+                    matches.is_none_or(|filter| filter_matches(filter, document, &this))
+                        && orders
+                            .iter()
+                            .all(|order| field_value(document, &order.field, &this).is_some())
+                        && query.start_at.as_ref().is_none_or(|cursor| {
+                            match against(document, cursor) {
+                                Ordering::Greater => true,
+                                Ordering::Equal => cursor.before,
+                                Ordering::Less => false,
+                            }
+                        })
+                        && query.end_at.as_ref().is_none_or(|cursor| {
+                            match against(document, cursor) {
+                                Ordering::Less => true,
+                                Ordering::Equal => !cursor.before,
+                                Ordering::Greater => false,
+                            }
+                        })
+                })
+                .collect();
+        found.sort_by(|left, right| {
+            let mut each = orders.iter().map(|order| {
+                let (left, right) = (
+                    field_value(left, &order.field, &this),
+                    field_value(right, &order.field, &this),
+                );
+                compare(left.as_deref(), right.as_deref(), order)
+            });
+            each.find(|order| *order != Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
+        });
+        let number = |number: Option<u32>| number.and_then(|it| usize::try_from(it).ok());
+        found
+            .into_iter()
+            .skip(number(query.offset).unwrap_or(0))
+            .take(number(query.limit).unwrap_or(usize::MAX))
+            .collect()
+    }
+
+    fn query(&self, query: &Query) -> Value {
+        let fields: BTreeMap<&str, &Value> = self.documents().collect();
+        let mut answers: Vec<Value> = self
+            .found(query)
+            .iter()
+            .filter_map(|document| {
+                let path = document.path.format();
+                let mut whole = Value::clone(fields.get(path.as_str())?);
+                if let (Some(kept), Some(members)) =
+                    (query.projected_fields(), whole.as_object_mut())
+                {
+                    // Of a path, the field at its top is kept whole: enough for these tests.
+                    members.retain(|name, _| {
+                        kept.iter()
+                            .any(|path| path.segments().first() == Some(name))
+                    });
+                }
+                Some(json!({"document": self.written(&path, &whole), "readTime": READ}))
+            })
+            .collect();
+        if let Mood::Breaks(after) = self.held.mood {
+            answers.truncate(after);
+            answers.push(json!({"error": {"code": 503, "status": "UNAVAILABLE",
+                "message": "The stream broke off."}}));
+        } else if answers.is_empty() {
+            answers.push(json!({"readTime": READ}));
+        }
+        answers.into()
+    }
+
+    fn aggregate(&self, query: &Query, body: &Value) -> Value {
+        let found = self.found(query);
+        let asked = body
+            .pointer("/structuredAggregationQuery/aggregations")
+            .and_then(Value::as_array);
+        let mut fields = serde_json::Map::new();
+        let mut unnamed: usize = 0;
+        for aggregation in asked.into_iter().flatten() {
+            let of = ["sum", "avg"].into_iter().find_map(|name| {
+                let field = aggregation.pointer(&format!("/{name}/field/fieldPath"))?;
+                Some((name, field.as_str()?))
+            });
+            let value = match of {
+                None => json!({"integerValue": found.len().to_string()}),
+                Some((name, field)) => {
+                    let numbers: Vec<f64> = found
+                        .iter()
+                        .filter_map(|document| match value_at(&document.fields, field)? {
+                            Held::Integer(number) => number.to_string().parse().ok(),
+                            Held::Double(number) => Some(*number),
+                            _ => None,
+                        })
+                        .collect();
+                    let sum: f64 = numbers.iter().sum();
+                    match (name, numbers.len().to_string().parse::<f64>()) {
+                        ("sum", _) => json!({"integerValue": sum.to_string()}),
+                        (_, Ok(count)) if count > 0.0 => json!({"doubleValue": sum / count}),
+                        _ => json!({"nullValue": null}),
+                    }
+                }
+            };
+            // Those without a name are numbered (KC-534).
+            let alias = match aggregation.get("alias").and_then(Value::as_str) {
+                Some(alias) => alias.to_owned(),
+                None => {
+                    unnamed = unnamed.saturating_add(1);
+                    format!("field_{unnamed}")
+                }
+            };
+            fields.insert(alias, value);
+        }
+        json!([{"result": {"aggregateFields": fields}, "readTime": READ}])
+    }
+}
+
+/// The value of the field `path`, whose names need no quotes.
+fn value_at<'a>(fields: &'a firecraft_model::firestore::Map, path: &str) -> Option<&'a Held> {
+    match path.split_once('.') {
+        None => fields.get(path),
+        Some((first, rest)) => match fields.get(first)? {
+            Held::Map(inner) => value_at(inner, rest),
+            _ => None,
+        },
+    }
+}
+
+/// The document at `path` as the model holds it.
+fn held(path: &str, fields: &Value) -> Option<Document> {
+    let limits = Limits {
+        max_bytes: usize::MAX,
+        max_depth: 64,
+    };
+    let fields = read(fields.to_string().as_bytes(), limits).ok()?;
+    Some(Document {
+        path: DocumentPath::from_text(path)?,
+        // A value of a kind that the model does not know matches nothing.
+        fields: rest::read_fields(&fields).unwrap_or_default(),
+        create_time: None,
+        update_time: None,
+    })
 }

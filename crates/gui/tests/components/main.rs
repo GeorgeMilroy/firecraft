@@ -4,6 +4,7 @@
 mod button;
 mod cards;
 mod choice;
+mod editor;
 mod field;
 mod menu;
 mod overlay;

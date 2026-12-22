@@ -24,6 +24,7 @@ built this way*.
 | [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Accepted |
 | [0017](0017-store-format-2-sequence-numbers-and-the-web-passphrase-in-one-transaction.md) | Store format 2: sequence numbers that are never reused, and the web passphrase in one transaction | Accepted |
 | [0018](0018-the-stored-form-of-the-web-vault-and-store-format-2-for-every-store.md) | The stored form of the web vault, and store format 2 for every store | Accepted |
+| [0019](0019-gpui-for-every-platform.md) | GPUI for the interface on every platform | Proposed |
 
 ## Rules
 

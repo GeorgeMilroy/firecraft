@@ -317,13 +317,13 @@ impl Rig {
         block_on(invocation.outcome()).expect("the command ended")
     }
 
-    /// Changes the setting `key`.
+    /// Changes the setting `key`, confirmed with its name, as raising a limit asks for.
     pub fn set(&self, key: &str, value: impl Into<serde_json::Value>) {
-        self.call::<Set>(SetParams {
+        let params = SetParams {
             key: key.to_owned(),
             value: value.into(),
-        })
-        .unwrap();
+        };
+        self.call_confirming::<Set>(params, key).unwrap();
     }
 
     /// The value of the setting `key`.

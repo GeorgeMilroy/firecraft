@@ -60,6 +60,8 @@ pub struct AppView {
     switcher: Option<switcher::Open>,
     /// The panel where a database is chosen.
     picker: Option<firestore::picker::Open>,
+    /// What the sidebar's tree shows.
+    side: side::Side,
     /// The tables and trees of the Firestore tabs.
     panes: HashMap<TabId, firestore::panes::Pane>,
     search: Entity<TextField>,
@@ -130,7 +132,10 @@ impl AppView {
                 .placeholder(tr!("Filter"))
                 .search()
         });
-        let filtered = cx.observe(&filter, |_, _, cx| cx.notify());
+        let filtered = cx.observe(&filter, |this, _, cx| {
+            this.sync_side(cx);
+            cx.notify();
+        });
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.handles.workspace, cx);
         });
@@ -163,6 +168,7 @@ impl AppView {
             dialog: None,
             switcher: None,
             picker: None,
+            side: side::Side::default(),
             panes: HashMap::new(),
             search,
             filter,
@@ -240,6 +246,8 @@ impl AppView {
     /// dialog, in line with the state.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dress(cx);
+        self.sync_picker(window, cx);
+        self.sync_side(cx);
         self.sync_panes(window, cx);
         self.sync_dialog(window, cx);
         cx.notify();

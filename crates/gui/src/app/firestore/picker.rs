@@ -16,7 +16,9 @@ use gpui::{
 };
 
 use super::super::AppView;
-use super::super::parts::{banner, caption, failure, id_of, line, loading, plus, words as text};
+use super::super::parts::{
+    banner, caption, failure, id_of, line, loading, plus, say, words as text,
+};
 use super::super::rows::{self, Rows};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{Event, TextField};
@@ -102,10 +104,9 @@ impl AppView {
                 .mono()
                 .placeholder(words::default_id())
         });
-        let events = cx.subscribe_in(&typed, window, |this, _, event, window, cx| {
-            if *event == Event::Submitted {
-                this.open_typed(window, cx);
-            }
+        let events = cx.subscribe_in(&typed, window, |this, _, event, window, cx| match event {
+            Event::Submitted => this.open_typed(window, cx),
+            _ => cx.notify(),
         });
         let opener = Opener::remember(window, cx);
         window.focus(&focus, cx);
@@ -137,6 +138,15 @@ impl AppView {
         if let Some(mut open) = self.picker.take() {
             open.opener.give_back(window, cx);
             cx.notify();
+        }
+    }
+
+    /// Closes the panel with the connection whose databases it shows.
+    pub(in crate::app) fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.front.shown().map(|view| view.id.as_str());
+        let gone = |open: &Open| shown != Some(&open.connection) || !self.has_databases();
+        if self.picker.as_ref().is_some_and(gone) {
+            self.close_picker(window, cx);
         }
     }
 
@@ -180,7 +190,16 @@ impl AppView {
             .flex_col()
             .px(theme.space.xs)
             .pb(theme.space.xs);
-        for database in databases.into_iter().flat_map(|databases| databases.all()) {
+        // What is typed is the ID of a database to open, and picks from the list too (CON-114).
+        let typed = open.typed.read(cx).value().trim().to_lowercase();
+        let all = databases.map_or(&[][..], |databases| databases.all());
+        let fits = |database: &&DatabaseView| database.id.to_lowercase().contains(&typed);
+        let none_fits = !all.is_empty() && !all.iter().any(|database| fits(&database));
+        list = list.when(none_fits, |el| {
+            let text = tr!("No database in the list matches. Open goes to the ID as typed.");
+            el.child(say(&text, Type::Caption, c.text_secondary, theme).px(theme.space.s))
+        });
+        for database in all.iter().filter(fits) {
             list = list.child(self.database_row(open, database, theme, window, cx));
         }
         let said = databases.map(|databases| {

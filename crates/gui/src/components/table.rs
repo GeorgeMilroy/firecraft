@@ -1289,7 +1289,7 @@ impl Draw<'_> {
         } else {
             Type::MonoSmall
         };
-        let name = cell.spoken.clone().unwrap_or_else(|| spoken(&cell.text));
+        let name = cell.spoken.clone().unwrap_or_else(|| inert(&cell.text));
         let drawn = self
             .slot(at)
             .id(column.id.clone())
@@ -1415,7 +1415,7 @@ impl Draw<'_> {
             .columns
             .first()
             .map(|column| self.table.rows.cell(row, &column.id))
-            .map(|cell| cell.spoken.clone().unwrap_or_else(|| spoken(&cell.text)))
+            .map(|cell| cell.spoken.clone().unwrap_or_else(|| inert(&cell.text)))
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| SharedString::from(row.saturating_add(1).to_string()));
         div()

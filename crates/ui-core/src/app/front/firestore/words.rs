@@ -30,9 +30,24 @@ pub(super) fn refusal(error: &Error, what: &str, permission: &str) -> ErrorRepor
     report
 }
 
+/// Whether `code` says that an answer holds what this version cannot read (SEC-061).
+pub(super) fn is_unreadable(code: &str) -> bool {
+    code == wire!("clients.answer_unexpected")
+}
+
+pub(super) fn after_unreadable() -> String {
+    tr!(
+        "The answer holds something that this version of FireCraft cannot read, such as a value \
+         of a kind it does not know. Choose Try again once that document has been changed, or \
+         after an update of FireCraft."
+    )
+}
+
 fn next_step(error: &Error, permission: &str) -> Option<String> {
     let code = error.code().as_str();
-    Some(if code == wire!("google.service_disabled") {
+    Some(if is_unreadable(code) {
+        after_unreadable()
+    } else if code == wire!("google.service_disabled") {
         tr!("Enable the Cloud Firestore API for this project, then try again.")
     } else if code == wire!("firestore.database_not_found") {
         tr!("No database with this ID. Check the ID, or choose another database.")

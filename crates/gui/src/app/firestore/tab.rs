@@ -3,17 +3,19 @@
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
-use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::halted::{Halted, Why};
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::ErrorReport;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
+use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, KeyDownEvent, Role, Stateful, Window, div};
 
 use super::super::AppView;
-use super::super::parts::{empty, failure, id_of, loading, words};
+use super::super::parts::{banner, empty, failure, id_of, loading, say, words};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
 use crate::icons::Icon;
@@ -163,6 +165,41 @@ impl AppView {
         )
     }
 
+    /// A read that brought nothing: what is missing, why, and trying again.
+    pub(super) fn halted(
+        &self,
+        halted: &Halted,
+        spot: &Spot,
+        again: Reading,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut report = halted.report.clone();
+        if halted.why != Why::Refused {
+            let said = format!("{} {}", report.message, report.next_step);
+            let again = self.again(again, cx);
+            return banner("not-read", Status::Info, said.trim(), vec![again], theme);
+        }
+        if let Some(answer) = &halted.said {
+            let view = self.front.connections.get(&spot.connection);
+            let said = if view.is_some_and(is_emulator) {
+                tr!("The emulator answered: {answer}", answer = answer)
+            } else {
+                tr!("Google answered: {answer}", answer = answer)
+            };
+            report.detail = format!("{} {said}", report.detail).trim_start().to_owned();
+        }
+        self.refused_with(&report, again, theme, cx)
+    }
+
+    fn again(&self, again: Reading, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("try-again", tr!("Try again"))
+            .icon(Icon::RefreshCw)
+            .height(Height::Compact)
+            .on_click(self.on(read(again), cx))
+            .into_any_element()
+    }
+
     pub(super) fn refused_with(
         &self,
         report: &ErrorReport,
@@ -170,11 +207,7 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let again = Button::new("try-again", tr!("Try again"))
-            .icon(Icon::RefreshCw)
-            .height(Height::Compact)
-            .on_click(self.on(read(again), cx))
-            .into_any_element();
+        let again = self.again(again, cx);
         failure("not-read", report, vec![again], theme)
     }
 
@@ -267,6 +300,14 @@ impl AppView {
                 }
             })
             .child(first)
+            // The path of a narrow window leaves out what is further up, the database among it.
+            .when(compact && spot.trail().len() > 2, |el| {
+                let text = tr!("In the database {database}", database = spot.database.as_str());
+                el.child(
+                    say(&text, Type::Caption, theme.colors.text_secondary, theme)
+                        .px(theme.space.s),
+                )
+            })
             .when(!controls.is_empty(), |el| {
                 el.child(
                     div()

@@ -15,7 +15,7 @@ use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
-const DEFAULT: &str = "(default)";
+pub const DEFAULT: &str = "(default)";
 
 fn person(name: &str, age: i64, born: &str) -> Value {
     json!({
@@ -90,7 +90,7 @@ fn shop(firestore: &mut Documents) {
 }
 
 /// The projects of [`furnished`] with a small shop in the first.
-fn stocked() -> Rig {
+pub fn stocked() -> Rig {
     let rig = furnished();
     rig.network.firestore(shop);
     rig.network.emulated(|firestore| {
@@ -103,25 +103,25 @@ fn stocked() -> Rig {
     rig
 }
 
-fn items(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn items(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     tree.all("TreeItem").map(|item| item.name.clone()).collect()
 }
 
 /// Opens the project and shows its databases.
-fn browse(rig: &Rig, stage: &mut Stage<AppView>, project: &str) {
+pub fn browse(rig: &Rig, stage: &mut Stage<AppView>, project: &str) {
     rig.open_project(stage, project);
     rig.click(stage, "Button", "Open Firestore");
 }
 
 /// The tab of the collection `id` of the default database.
-fn collection(rig: &Rig, stage: &mut Stage<AppView>, id: &str) {
+pub fn collection(rig: &Rig, stage: &mut Stage<AppView>, id: &str) {
     browse(rig, stage, "Shop, live");
     rig.click(stage, "TreeItem", DEFAULT);
     rig.click(stage, "TreeItem", id);
 }
 
-fn says(stage: &mut Stage<AppView>, part: &str) -> bool {
+pub fn says(stage: &mut Stage<AppView>, part: &str) -> bool {
     let tree = stage.tree();
     tree.nodes
         .iter()
@@ -129,7 +129,7 @@ fn says(stage: &mut Stage<AppView>, part: &str) -> bool {
 }
 
 /// Opens the menu of the row of the table that starts with `name`.
-fn menu_of(rig: &Rig, stage: &mut Stage<AppView>, role: &str, name: &str) {
+pub fn menu_of(rig: &Rig, stage: &mut Stage<AppView>, role: &str, name: &str) {
     let node = stage.tree().starting(role, name);
     stage.click_with(node.middle(), MouseButton::Right, Modifiers::none());
     rig.settle(stage);
@@ -280,13 +280,13 @@ fn pictures_of_the_questions_and_the_states() {
     pictures(&rig, &mut stage, "firestore-gone", true);
 }
 
-fn cells(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn cells(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     tree.all("GridCell").map(|cell| cell.name.clone()).collect()
 }
 
 /// The IDs of the documents in view, in the order of the rows.
-fn ids(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn ids(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     let first = tree
         .all("GridCell")
@@ -299,13 +299,13 @@ fn ids(stage: &mut Stage<AppView>) -> Vec<String> {
         .collect()
 }
 
-fn select(rig: &Rig, stage: &mut Stage<AppView>, id: &str, modifiers: Modifiers) {
+pub fn select(rig: &Rig, stage: &mut Stage<AppView>, id: &str, modifiers: Modifiers) {
     let cell = stage.tree().starting("GridCell", id);
     stage.click_with(cell.middle(), MouseButton::Left, modifiers);
     rig.settle(stage);
 }
 
-fn tabs(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn tabs(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     tree.all("Tab").map(|tab| tab.name.clone()).collect()
 }
@@ -367,27 +367,36 @@ fn documents_and_their_subcollections_unfold_in_the_navigator() {
 
 #[test]
 fn a_long_collection_loads_page_by_page_in_the_navigator() {
-    covers!(UI: "FS-006");
+    covers!(UI: "FS-006", "UX-121");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "orders");
     rig.press(&mut stage, "right");
-    let count = |stage: &mut Stage<AppView>| {
-        let names = items(stage);
-        names.iter().filter(|name| name.starts_with("0")).count()
+    let of_all = |stage: &mut Stage<AppView>| {
+        let here = stage.tree().focused().cloned().unwrap();
+        (here.name, here.set_size.unwrap())
     };
-    assert_eq!(count(&mut stage), 50);
-    let more = stage.tree().starting("TreeItem", "Load more");
-    let before = rig.network.sent().len();
-    for _ in 0..60 {
-        if stage.tree().focused().unwrap().id == more.id {
-            break;
-        }
+    let (_, before) = of_all(&mut stage);
+    let sent = rig.network.sent().len();
+    // To the last of the 50 documents, and to what is below it.
+    for _ in 0..50 {
         rig.press(&mut stage, "down");
     }
+    assert_eq!(of_all(&mut stage).0, "0049");
+    rig.press(&mut stage, "down");
+    assert_eq!(of_all(&mut stage).0, "Load more");
+    // While the page is on its way the focus stays where it was, and then it is on the first of
+    // the new documents (UX-121).
+    rig.network.gate.hold();
     rig.press(&mut stage, "enter");
-    assert_eq!(rig.network.sent().len(), before.saturating_add(1));
-    assert_eq!(count(&mut stage), 100);
+    assert_eq!(of_all(&mut stage).0, "Loading");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.sent().len(), sent.saturating_add(1));
+    let after = before.saturating_add(50);
+    assert_eq!(of_all(&mut stage), (String::from("0050"), after));
+    rig.press(&mut stage, "up");
+    assert_eq!(of_all(&mut stage).0, "0049");
 }
 
 #[test]
@@ -794,7 +803,7 @@ fn a_document_that_was_deleted_is_said_to_be_gone() {
     assert!(says(&mut stage, "No document"));
     select(&rig, &mut stage, "ada", Modifiers::none());
     rig.press(&mut stage, "enter");
-    assert!(says(&mut stage, "No document here"));
+    assert!(says(&mut stage, "No document at this path"));
 }
 
 #[test]

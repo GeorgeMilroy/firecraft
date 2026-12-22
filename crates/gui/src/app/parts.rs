@@ -3,7 +3,7 @@
 
 use gpui::accesskit::Live;
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, ElementId, Pixels, Rgba, Role, Stateful, div, px};
+use gpui::{AnyElement, Div, ElementId, Pixels, Rgba, Role, SharedString, Stateful, div, px};
 
 use firecraft_ui_core::app::shell::Region;
 use firecraft_ui_core::app::view::ErrorReport;
@@ -29,9 +29,10 @@ pub(super) fn region(id: &'static str, region: Region, role: Role) -> Stateful<D
         .semantics(role, region.name(), States::default())
 }
 
-/// The identity of something that stands for `text`, such as an ID, among others of its `kind`.
+/// The identity of something that stands for `text`, such as an ID, among others of its `kind`:
+/// the text as it is, since two that are drawn alike may differ.
 pub(super) fn id_of(kind: &'static str, text: &str) -> ElementId {
-    ElementId::from((ElementId::from(kind), spoken(text)))
+    ElementId::from((ElementId::from(kind), SharedString::from(text.to_owned())))
 }
 
 pub(super) const fn tone(status: Status) -> Tone {

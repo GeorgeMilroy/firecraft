@@ -1,6 +1,9 @@
 //! Firestore in the sidebar's tree (FS-001, FS-005, UX-366): the databases of the connection,
 //! below them the collections and documents the user unfolded, and beside them what is loading,
 //! what was refused and what else there is.
+//!
+//! The items are gathered when the state or the filter changes, and never while drawing: a
+//! collection may have thousands.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,10 +15,9 @@ use firecraft_ui_core::app::connections::{self, Lock};
 use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
-use firecraft_ui_core::app::front::firestore::{self, Reading, listed::Listed, words};
+use firecraft_ui_core::app::front::firestore::{self, Reading, halted::Why, listed::Listed, words};
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::shell::Destination;
-use firecraft_ui_core::app::view::ErrorReport;
 use gpui::{Context, SharedString, Window};
 
 use super::super::AppView;
@@ -29,86 +31,134 @@ use crate::components::tag::Tone;
 use crate::components::tree::Node;
 use crate::icons::Icon;
 
-/// What pressing an item does.
-#[derive(Clone)]
-pub(in crate::app) enum Press {
-    Do(Action),
-    /// Opens the panel where a database is chosen or its ID typed.
-    Choose,
-}
-
 /// What an item of the tree stands for.
-#[derive(Clone, Default)]
-pub(in crate::app) struct Stands {
-    press: Option<Press>,
-    beside: Option<Action>,
-    fold: Option<Action>,
-    /// The place whose menu it has; the service itself has none.
-    spot: Option<Spot>,
-    service: bool,
+#[derive(Clone)]
+pub(in crate::app) enum Stands {
+    Spot(Spot),
+    Service,
+    /// Pressing it does this.
+    Does(Action),
+    /// Pressing it opens the panel where a database is chosen or its ID typed.
+    Chooses,
 }
 
 /// What the items stand for, by their IDs.
 pub(in crate::app) type Meaning = Rc<HashMap<SharedString, Stands>>;
+
+/// The item of the service, and what is said of it.
+const SERVICE: &str = "firestore";
+
+/// What a line says of the item that holds it, or offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Say {
+    Busy,
+    Nothing,
+    Failed,
+    FailedAt,
+    Again,
+    More,
+    Note,
+    Type,
+    Unsaved,
+    Save,
+}
+
+impl Say {
+    /// The ID of this line about `holder`. The ID of an item that stands for a place begins with
+    /// `at:`, and none of these does, so that nothing the user stores can be named like one.
+    fn id(self, holder: &str) -> String {
+        let kind = match self {
+            Self::Busy => "busy",
+            Self::Nothing => "nothing",
+            Self::Failed => "failed",
+            Self::FailedAt => "failed-at",
+            Self::Again => "again",
+            Self::More => "more",
+            Self::Note => "note",
+            Self::Type => "type",
+            Self::Unsaved => "unsaved",
+            Self::Save => "save",
+        };
+        format!("{kind}:{holder}")
+    }
+
+    /// Whether it says that its holder has more than is shown, so that a filter leaves it.
+    const fn tells_of_more(self) -> bool {
+        matches!(self, Self::Busy | Self::Failed | Self::Again | Self::More)
+    }
+}
+
+/// The ID of the item of `spot`. No ID of a database holds a slash.
+fn item_id(spot: &Spot) -> String {
+    format!("at:{}/{}", spot.database, spot.path().unwrap_or_default())
+}
 
 /// The items with what they stand for, as they are gathered.
 #[derive(Default)]
 struct Items {
     nodes: Vec<Node>,
     levels: Vec<usize>,
-    /// Whether an item says something of another, and goes when the tree is filtered.
-    notes: Vec<bool>,
+    /// What an item says of another, when it stands for nothing itself.
+    says: Vec<Option<Say>>,
     meaning: HashMap<SharedString, Stands>,
 }
 
+/// The items that fit what was typed.
+pub(in crate::app) struct Fitting {
+    pub nodes: Vec<Node>,
+    pub meaning: Meaning,
+    /// More could be loaded, or was refused, below an item that is left out.
+    pub more_elsewhere: bool,
+}
+
 impl Items {
-    fn push(&mut self, id: String, level: usize, note: bool, node: Node, stands: Stands) {
+    fn push(&mut self, level: usize, says: Option<Say>, node: Node, stands: Option<Stands>) {
+        if let Some(stands) = stands {
+            self.meaning.insert(node.id().clone(), stands);
+        }
         self.nodes.push(node.level(level));
         self.levels.push(level);
-        self.notes.push(note);
-        self.meaning.insert(id.into(), stands);
+        self.says.push(says);
     }
 
-    fn say(&mut self, id: String, level: usize, text: &str, icon: Icon, tone: Tone) {
-        let node = Node::note(id.clone(), text.to_owned(), icon).tone(tone);
-        self.push(id, level, true, node, Stands::default());
+    fn say(&mut self, say: Say, holder: &str, level: usize, text: &str, icon: Icon, tone: Tone) {
+        let node = Node::note(say.id(holder), text.to_owned(), icon).tone(tone);
+        self.push(level, Some(say), node, None);
     }
 
-    fn offer(&mut self, id: String, level: usize, text: String, icon: Icon, press: Press) {
-        let node = Node::note(id.clone(), text, icon).leads();
-        let stands = Stands {
-            press: Some(press),
-            ..Stands::default()
-        };
-        self.push(id, level, true, node, stands);
+    fn offer(
+        &mut self,
+        say: Say,
+        holder: &str,
+        level: usize,
+        text: String,
+        icon: Icon,
+        stands: Stands,
+    ) {
+        let node = Node::note(say.id(holder), text, icon).leads();
+        self.push(level, Some(say), node, Some(stands));
     }
 
-    fn busy(&mut self, id: String, level: usize, text: String) {
-        let node = Node::busy(id.clone(), text);
-        self.push(id, level, true, node, Stands::default());
+    fn busy(&mut self, holder: &str, level: usize, text: String) {
+        let node = Node::busy(Say::Busy.id(holder), text);
+        self.push(level, Some(Say::Busy), node, None);
     }
 
     /// Why something was not read, and trying again.
-    fn failed(&mut self, id: &str, level: usize, report: &ErrorReport, again: Action) {
-        let said = [&report.message, &report.next_step]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.say(
-            format!("{id}/!"),
-            level,
-            &said,
-            Icon::CircleAlert,
-            Tone::Danger,
-        );
+    fn failed(&mut self, holder: &str, level: usize, why: Why, said: &[&str], again: Reading) {
+        let said: Vec<&str> = said.iter().copied().filter(|it| !it.is_empty()).collect();
+        let (icon, tone) = match why {
+            Why::Refused => (Icon::CircleAlert, Tone::Danger),
+            Why::Declined | Why::Stopped => (Icon::Info, Tone::Neutral),
+        };
+        self.say(Say::Failed, holder, level, &said.join(" "), icon, tone);
         self.offer(
-            format!("{id}/!again"),
+            Say::Again,
+            holder,
             level,
             tr!("Try again"),
             Icon::RefreshCw,
-            Press::Do(again),
+            Stands::Does(read(again)),
         );
     }
 
@@ -122,39 +172,71 @@ impl Items {
         }
     }
 
-    /// Leaves the items that fit `typed`, and those that hold one.
-    fn filter(self, typed: &str) -> (Vec<Node>, HashMap<SharedString, Stands>) {
+    /// Leaves the items that fit `typed`, those that hold one, and what says that such an item
+    /// has more.
+    fn filter(self, typed: &str) -> Fitting {
+        let meaning = Rc::new(self.meaning);
         if typed.is_empty() {
-            return (self.nodes, self.meaning);
+            return Fitting {
+                nodes: self.nodes,
+                meaning,
+                more_elsewhere: false,
+            };
         }
-        let mut kept = Vec::new();
         // The level that the item before the next one, seen from the end, must be below.
         let mut holds: Option<usize> = None;
-        for ((node, level), note) in self
+        let mut stays: Vec<bool> = self
+            .nodes
+            .iter()
+            .zip(&self.levels)
+            .zip(&self.says)
+            .rev()
+            .map(|((node, level), says)| {
+                let holding = holds.is_some_and(|inner| *level < inner);
+                let stays =
+                    says.is_none() && (holding || node.label().to_lowercase().contains(typed));
+                if stays {
+                    holds = Some(*level);
+                }
+                stays
+            })
+            .collect();
+        stays.reverse();
+        let mut more_elsewhere = false;
+        // Whether each of the items that hold the one looked at stays.
+        let mut above: Vec<bool> = Vec::new();
+        let mut nodes = Vec::new();
+        for (((node, level), says), stays) in self
             .nodes
             .into_iter()
             .zip(self.levels)
-            .zip(self.notes)
-            .rev()
+            .zip(self.says)
+            .zip(stays)
         {
-            let holding = holds.is_some_and(|inner| level < inner);
-            if !note && (holding || node.label().to_lowercase().contains(typed)) {
-                holds = Some(level);
-                kept.push(node);
+            above.truncate(level);
+            let stays = match says {
+                Some(says) if says.tells_of_more() => {
+                    let held = above.last().copied().unwrap_or(false);
+                    more_elsewhere |= !held;
+                    held
+                }
+                _ => stays,
+            };
+            above.push(stays);
+            if stays {
+                nodes.push(node);
             }
         }
-        kept.reverse();
-        (kept, self.meaning)
+        Fitting {
+            nodes,
+            meaning,
+            more_elsewhere,
+        }
     }
 }
 
 fn read(reading: Reading) -> Action {
     Action::Firestore(reading)
-}
-
-/// The ID of the item of `spot`. No database's ID holds a slash, and no other item's has a colon.
-fn item_id(spot: &Spot) -> String {
-    format!("at:{}/{}", spot.database, spot.path().unwrap_or_default())
 }
 
 pub(in crate::app) const fn icon_of(kind: SpotKind) -> Icon {
@@ -168,11 +250,7 @@ pub(in crate::app) const fn icon_of(kind: SpotKind) -> Icon {
 impl AppView {
     /// The items of Firestore in the tree of `view`, those that fit `typed`, and what they
     /// stand for.
-    pub(in crate::app) fn firestore_nodes(
-        &self,
-        view: &ConnectionView,
-        typed: &str,
-    ) -> (Vec<Node>, Meaning) {
+    pub(in crate::app) fn firestore_nodes(&self, view: &ConnectionView, typed: &str) -> Fitting {
         let here = self
             .front
             .firestore_tab()
@@ -187,28 +265,17 @@ impl AppView {
         if let Some(here) = here {
             items.mark(&here);
         }
-        let (nodes, meaning) = items.filter(typed);
-        (nodes, Rc::new(meaning))
+        items.filter(typed)
     }
 
     fn service_node(&self, view: &ConnectionView, items: &mut Items) {
         let state = &self.front.firestore;
-        let mut node = Node::new("firestore", tr!("Firestore"), Icon::Database);
-        let mut stands = Stands {
-            service: true,
-            ..Stands::default()
-        };
+        let mut node = Node::new(SERVICE, tr!("Firestore"), Icon::Database);
         if !firestore::is_offered(view) {
             let why = words::no_emulator();
             node = node.detail(tr!("Unavailable")).hint(why.clone());
-            items.push(String::from("firestore"), 0, false, node, stands);
-            items.say(
-                String::from("firestore/!"),
-                1,
-                &why,
-                Icon::Info,
-                Tone::Neutral,
-            );
+            items.push(0, None, node, Some(Stands::Service));
+            items.say(Say::Note, SERVICE, 1, &why, Icon::Info, Tone::Neutral);
             return;
         }
         if firestore::is_emulator(view) {
@@ -234,13 +301,12 @@ impl AppView {
         }
         if connections::usable(view) {
             node = node.open(state.is_service_open(&view.id));
-            stands.fold = Some(read(Reading::ToggleService(view.id.clone())));
         }
-        items.push(String::from("firestore"), 0, false, node, stands);
+        items.push(0, None, node, Some(Stands::Service));
     }
 
     fn database_nodes(&self, view: &ConnectionView, items: &mut Items) {
-        let list = || read(Reading::ListDatabases(view.id.clone()));
+        let list = || Reading::ListDatabases(view.id.clone());
         let databases = self.front.firestore.databases(&view.id);
         let Some(databases) = databases.filter(|databases| databases.is_asked()) else {
             // The last test did not reach it, so nothing was sent yet (UX-366).
@@ -257,78 +323,80 @@ impl AppView {
                         when = tested_at(last, self.front.formatting())
                     ));
                 }
-                items.say(
-                    String::from("firestore/!"),
-                    1,
-                    &said.join(" "),
-                    Icon::CloudOff,
-                    Tone::Warning,
-                );
+                let said = said.join(" ");
+                let icon = Icon::CloudOff;
+                items.say(Say::Failed, SERVICE, 1, &said, icon, Tone::Warning);
             }
             items.offer(
-                String::from("firestore/!again"),
+                Say::Again,
+                SERVICE,
                 1,
                 tr!("Try again"),
                 Icon::RefreshCw,
-                Press::Do(list()),
+                Stands::Does(read(list())),
             );
             return;
         };
         if let Some((report, at)) = databases.failed() {
-            items.failed("firestore", 1, report, list());
-            items.say(
-                String::from("firestore/!at"),
-                1,
-                &firecraft_ui_core::dates::date_time(*at, self.front.formatting()),
-                Icon::History,
-                Tone::Neutral,
-            );
+            let said = [report.message.as_str(), &report.next_step];
+            items.failed(SERVICE, 1, Why::Refused, &said, list());
+            let at = firecraft_ui_core::dates::date_time(*at, self.front.formatting());
+            items.say(Say::FailedAt, SERVICE, 1, &at, Icon::History, Tone::Neutral);
         }
         for database in databases.all() {
             self.database_node(view, database, items);
         }
         if databases.is_loading() {
-            items.busy(
-                String::from("firestore/busy"),
-                1,
-                tr!("Listing the databases"),
-            );
+            items.busy(SERVICE, 1, tr!("Listing the databases"));
         } else if let Some(note) = databases.note() {
             let (icon, tone) = if databases.is_refused() {
                 (Icon::Lock, Tone::Warning)
             } else {
                 (Icon::Info, Tone::Neutral)
             };
-            items.say(String::from("firestore/note"), 1, &note, icon, tone);
+            items.say(Say::Note, SERVICE, 1, &note, icon, tone);
+        }
+        for spot in self.front.firestore.unsaved_in(&view.id) {
+            let Some(report) = self.front.firestore.unsaved(spot) else {
+                continue;
+            };
+            let said = format!("{}: {} {}", spot.database, report.message, report.next_step);
+            let id = item_id(spot);
+            let icon = Icon::CircleAlert;
+            items.say(Say::Unsaved, &id, 1, said.trim_end(), icon, Tone::Danger);
+            items.offer(
+                Say::Save,
+                &id,
+                1,
+                tr!("Save {database} again", database = spot.database.as_str()),
+                Icon::RefreshCw,
+                Stands::Does(read(Reading::SaveTyped(spot.clone()))),
+            );
         }
         items.offer(
-            String::from("firestore/type"),
+            Say::Type,
+            SERVICE,
             1,
             tr!("Open a database by its ID"),
             Icon::Plus,
-            Press::Choose,
+            Stands::Chooses,
         );
     }
 
     fn database_node(&self, view: &ConnectionView, database: &DatabaseView, items: &mut Items) {
         let spot = Spot::database(&view.id, &database.id);
         if let Some(why) = words::shut(database) {
-            let id = item_id(&spot);
             let word = if database.gone {
                 tr!("Gone")
             } else {
                 tr!("Not supported")
             };
-            let node = Node::new(id.clone(), database.id.clone(), Icon::Database)
+            let node = Node::new(item_id(&spot), database.id.clone(), Icon::Database)
                 .data()
                 .detail(word)
                 .hint(why);
             // The panel of the databases says why, with its attributes.
-            let stands = Stands {
-                press: Some(Press::Choose),
-                ..Stands::default()
-            };
-            items.push(id, 1, false, node.leads(), stands);
+            items.push(1, None, node.leads(), Some(Stands::Chooses));
             return;
         }
         // What is refused everywhere is said once, in the bars; here only what differs.
@@ -350,14 +418,7 @@ impl AppView {
         if let Some(detail) = detail {
             node = node.detail(detail);
         }
-        let stands = Stands {
-            press: Some(Press::Do(read(Reading::Open(spot.clone())))),
-            beside: Some(read(Reading::OpenInNewTab(spot.clone()))),
-            fold: Some(read(Reading::Toggle(spot.clone()))),
-            spot: Some(spot.clone()),
-            service: false,
-        };
-        items.push(id.clone(), level, false, node, stands);
+        items.push(level, None, node, Some(Stands::Spot(spot.clone())));
         if !open {
             return;
         }
@@ -374,21 +435,23 @@ impl AppView {
     /// What is below the last item that `spot` holds.
     fn rest(spot: &Spot, id: &str, level: usize, listed: &Listed, items: &mut Items) {
         if listed.is_loading() {
-            items.busy(format!("{id}/busy"), level, tr!("Loading"));
-        } else if let Some(report) = listed.failed() {
-            let again = if listed.is_read() && listed.more_exist() {
-                Reading::More(spot.clone())
-            } else {
-                Reading::List(spot.clone())
-            };
-            items.failed(id, level, report, read(again));
-        } else if listed.more_exist() {
+            items.busy(id, level, tr!("Loading"));
+            return;
+        }
+        if let Some(halted) = listed.halted() {
+            let report = &halted.report;
+            let said = [report.message.as_str(), &report.next_step];
+            let again = Reading::ListAgain(spot.clone(), None);
+            items.failed(id, level, halted.why, &said, again);
+        }
+        if listed.offers_more() {
             items.offer(
-                format!("{id}/more"),
+                Say::More,
+                id,
                 level,
                 tr!("Load more"),
                 Icon::Ellipsis,
-                Press::Do(read(Reading::More(spot.clone()))),
+                Stands::Does(read(Reading::More(spot.clone(), None))),
             );
         } else if listed.is_read() && listed.entries().is_empty() {
             let text = match spot.kind() {
@@ -396,13 +459,7 @@ impl AppView {
                 SpotKind::Collection => tr!("No documents"),
                 SpotKind::Document => tr!("No subcollections"),
             };
-            items.say(
-                format!("{id}/none"),
-                level,
-                &text,
-                Icon::Inbox,
-                Tone::Neutral,
-            );
+            items.say(Say::Nothing, id, level, &text, Icon::Inbox, Tone::Neutral);
         }
     }
 
@@ -414,22 +471,18 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(stands) = meaning.get(id) else {
-            return;
-        };
-        match stands.press.clone() {
-            Some(Press::Do(action)) => {
-                // A database shows its collections in the tree and in its tab: one listing.
-                if let Some(spot) = &stands.spot
-                    && spot.kind() == SpotKind::Database
-                    && !self.front.firestore.is_open(spot)
-                {
-                    self.perform(read(Reading::Toggle(spot.clone())), window, cx);
+        match meaning.get(id).cloned() {
+            Some(Stands::Spot(spot)) => {
+                self.perform(read(Reading::Open(spot.clone())), window, cx);
+                // A database shows its collections in the tree and in its tab: one listing, which
+                // the tab has asked for by now.
+                if spot.kind() == SpotKind::Database && !self.front.firestore.is_open(&spot) {
+                    self.perform(read(Reading::Toggle(spot)), window, cx);
                 }
-                self.perform(action, window, cx);
             }
-            Some(Press::Choose) => self.open_picker(window, cx),
-            None => {}
+            Some(Stands::Does(action)) => self.perform(action, window, cx),
+            Some(Stands::Chooses) => self.open_picker(window, cx),
+            Some(Stands::Service) | None => {}
         }
     }
 
@@ -440,9 +493,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match meaning.get(id).and_then(|stands| stands.beside.clone()) {
-            Some(action) => self.perform(action, window, cx),
-            None => self.press_item(meaning, id, window, cx),
+        match meaning.get(id) {
+            Some(Stands::Spot(spot)) => {
+                self.perform(read(Reading::OpenInNewTab(spot.clone())), window, cx);
+            }
+            _ => self.press_item(meaning, id, window, cx),
         }
     }
 
@@ -453,9 +508,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(action) = meaning.get(id).and_then(|stands| stands.fold.clone()) {
-            self.perform(action, window, cx);
-        }
+        let reading = match meaning.get(id) {
+            Some(Stands::Spot(spot)) => Reading::Toggle(spot.clone()),
+            Some(Stands::Service) => match self.front.shown() {
+                Some(view) => Reading::ToggleService(view.id.clone()),
+                None => return,
+            },
+            _ => return,
+        };
+        self.perform(read(reading), window, cx);
     }
 
     pub(in crate::app) fn item_menu(
@@ -466,18 +527,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(stands) = meaning.get(id) else {
-            return;
-        };
-        let (name, offers) = match &stands.spot {
-            Some(spot) => (spot.id().to_owned(), self.spot_offers(spot)),
-            None if stands.service => {
+        let (name, offers) = match meaning.get(id) {
+            Some(Stands::Spot(spot)) => (spot.id().to_owned(), self.spot_offers(spot)),
+            Some(Stands::Service) => {
                 let Some(view) = self.front.shown() else {
                     return;
                 };
                 (tr!("Firestore"), Self::service_offers(view))
             }
-            None => return,
+            _ => return,
         };
         if !offers.is_empty() {
             self.open_menu(
@@ -541,7 +599,7 @@ impl AppView {
                 Deed::new(
                     tr!("Refresh"),
                     Some(Icon::RefreshCw),
-                    vec![read(Reading::List(spot.clone()))],
+                    vec![read(Reading::List(spot.clone(), None))],
                 )
                 .into(),
             );
@@ -575,5 +633,98 @@ impl AppView {
         } else {
             button.disabled(words::no_emulator())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Items, Say, Stands, item_id, read};
+    use crate::components::tag::Tone;
+    use crate::components::tree::Node;
+    use crate::icons::Icon;
+    use firecraft_testkit::covers;
+    use firecraft_ui_core::app::front::firestore::Reading;
+    use firecraft_ui_core::app::front::firestore::spot::Spot;
+    use std::collections::HashSet;
+
+    const SAYS: [Say; 10] = [
+        Say::Busy,
+        Say::Nothing,
+        Say::Failed,
+        Say::FailedAt,
+        Say::Again,
+        Say::More,
+        Say::Note,
+        Say::Type,
+        Say::Unsaved,
+        Say::Save,
+    ];
+
+    #[test]
+    fn no_line_of_the_navigators_own_shares_an_id_with_a_place() {
+        covers!("FS-005");
+        let root = Spot::database("c", "(default)");
+        let mut names: Vec<String> = SAYS.iter().map(|say| say.id("")).collect();
+        names.extend(SAYS.iter().map(|say| say.id("").replace(':', "")));
+        names.extend(
+            [
+                "!",
+                "!again",
+                "!at",
+                "none",
+                "at:",
+                "firestore",
+                "at:(default)",
+            ]
+            .map(String::from),
+        );
+        let mut places = vec![root.clone()];
+        for name in &names {
+            places.push(root.at(name));
+            places.push(root.at(format!("things/{name}")));
+            places.push(root.at(format!("things/{name}/{name}")));
+        }
+        let mut ids: HashSet<String> = HashSet::from([String::from(super::SERVICE)]);
+        for place in &places {
+            let id = item_id(place);
+            for say in SAYS {
+                assert!(ids.insert(say.id(&id)), "{say:?} {id}");
+            }
+            assert!(ids.insert(id.clone()), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_filter_leaves_what_says_that_there_is_more() {
+        covers!(UI: "UX-161");
+        let root = Spot::database("c", "(default)");
+        let gather = || {
+            let mut items = Items::default();
+            for (name, inner) in [("users", "ada"), ("orders", "first")] {
+                let spot = root.at(name);
+                let id = item_id(&spot);
+                for (level, spot) in [(0, spot.clone()), (1, spot.below(inner))] {
+                    let node = Node::new(item_id(&spot), spot.id().to_owned(), Icon::Folder);
+                    items.push(level, None, node, Some(Stands::Spot(spot)));
+                }
+                items.say(Say::Note, &id, 1, "a note", Icon::Info, Tone::Neutral);
+                let more = Stands::Does(read(Reading::More(spot, None)));
+                items.offer(Say::More, &id, 1, "Load more".into(), Icon::Ellipsis, more);
+            }
+            items
+        };
+        let names = |typed: &str| {
+            let fitting = gather().filter(typed);
+            let names: Vec<String> = fitting
+                .nodes
+                .iter()
+                .map(|it| it.label().to_owned())
+                .collect();
+            (names, fitting.more_elsewhere)
+        };
+        assert_eq!(names("").0.len(), 8);
+        let users = ["users", "ada", "Load more"].map(String::from).to_vec();
+        assert_eq!(names("ada"), (users, true));
+        assert_eq!(names("nobody"), (Vec::new(), true));
     }
 }

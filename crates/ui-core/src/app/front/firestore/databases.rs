@@ -1,6 +1,5 @@
 //! The databases of a connection as last listed in this session (FS-001, FS-004, FS-173).
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::firestore::{
     DatabasesOutput, DatabasesParams, ListDatabases, Listing,
 };
@@ -8,7 +7,7 @@ use firecraft_engine::firestore::databases::DatabaseView;
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 
-use super::running::Running;
+use super::running::{Reader, Running};
 use super::words::{LIST_DATABASES_PERMISSION, refusal};
 use crate::app::view::ErrorReport;
 use crate::wire;
@@ -32,13 +31,11 @@ impl std::fmt::Debug for Databases {
 }
 
 impl Databases {
-    pub(super) fn list(&mut self, engine: &Invoker, connection: &str) {
+    pub(super) fn list(&mut self, engine: &Reader, connection: &str) {
         self.failed = None;
-        self.running = Some(Running::new(engine.call::<ListDatabases>(
-            DatabasesParams {
-                connection: connection.to_owned(),
-            },
-        )));
+        self.running = Some(engine.call::<ListDatabases>(DatabasesParams {
+            connection: connection.to_owned(),
+        }));
     }
 
     pub(super) fn follow(&mut self, now: UtcTime) -> Option<bool> {

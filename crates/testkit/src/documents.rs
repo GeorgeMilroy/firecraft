@@ -19,6 +19,8 @@ pub enum Mood {
     Disabled,
     /// 404, as for a database that does not exist.
     NoDatabase,
+    /// 400 for a request the service cannot serve, whose message is shown (FS-051).
+    Invalid,
 }
 
 /// See the module documentation.
@@ -56,6 +58,7 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
                 "metadata": {"service": "firestore.googleapis.com"}}]),
         ),
         Mood::NoDatabase => (404, "NOT_FOUND", json!([])),
+        Mood::Invalid => (400, "INVALID_ARGUMENT", json!([])),
     };
     let error = json!({"error": {"code": status, "status": name,
         "message": "The request was refused.", "details": details}});

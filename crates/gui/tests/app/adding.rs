@@ -828,6 +828,7 @@ fn to_account(rig: &Rig, setup: Setup) -> Stage<AppView> {
     stage
 }
 
+/// Of CON-024, that the projects are listed and one is added; searching and paging are not here.
 #[test]
 fn the_google_cloud_cli_runs_only_once_confirmed_and_its_account_is_kept_with_a_project() {
     covers!(UI: "CON-020", "CON-024", "CON-125", "SEC-126");
@@ -935,6 +936,8 @@ fn an_address_is_judged_as_it_is_typed_and_another_computer_is_warned_of() {
     assert_eq!(rig.connections().len(), 1);
 }
 
+/// What is asked and trusted while looking for emulators is proven in the engine; here, that what
+/// was found is offered.
 #[test]
 fn a_found_emulator_on_home_opens_the_method_prefilled() {
     covers!(UI: "CON-123", "CON-030");
@@ -953,6 +956,7 @@ fn a_found_emulator_on_home_opens_the_method_prefilled() {
     );
 }
 
+/// Of the row, that emulators are looked for when the user asks and never continuously.
 #[test]
 fn drawing_a_step_sends_nothing() {
     covers!(UI: "CON-030");

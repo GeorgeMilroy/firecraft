@@ -16,6 +16,7 @@ pub mod details;
 pub mod dialog;
 pub mod field;
 pub mod form;
+mod inview;
 pub mod menu;
 pub mod palette;
 pub(crate) mod popup;

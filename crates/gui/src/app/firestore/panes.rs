@@ -357,6 +357,19 @@ impl AppView {
                 }
             }
         }
+        // The text of documents that were read anew went from the state: none of it stays here.
+        let written = self
+            .front
+            .firestore
+            .collection(tab)?
+            .looks
+            .json
+            .prepared
+            .key;
+        if way != Way::Json && written.is_none() {
+            pane.kept.remove(&Way::Json);
+            pane.prepared = None;
+        }
         if let Some(Surface::Grid(table)) = pane.surface(way) {
             table.update(cx, |table, cx| table.set_busy(busy, cx));
         }

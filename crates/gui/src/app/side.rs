@@ -2,6 +2,8 @@
 //! workspace shows. From the Expanded class up it stands beside the workspace. In Medium it is a
 //! drawer over it, and in Compact a page of its own.
 
+use std::rc::Rc;
+
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::emulators::{running_word, service_name as emulator_name};
@@ -12,10 +14,12 @@ use firecraft_ui_core::tokens::shape::{HALF, SPLITTER_STEP, SPLITTER_STEP_LARGE}
 use firecraft_ui_core::tokens::shell::SIDE_MAX_SHARE;
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, DragMoveEvent, Empty, KeyDownEvent, Orientation, Role, Stateful, Window, div, px,
+    Context, Div, DragMoveEvent, Empty, KeyDownEvent, Orientation, Role, ScrollHandle, Stateful,
+    Window, div, px,
 };
 
 use super::AppView;
+use super::firestore::navigator::Meaning;
 use super::overview::{outcome_word, service_icon, service_name};
 use super::parts::{region, say, tone};
 use crate::components::button::{Button, Kind};
@@ -78,7 +82,65 @@ fn services(view: &ConnectionView) -> Vec<Node> {
         .collect()
 }
 
+/// What the tree of the sidebar shows. It is gathered when the state or the filter changes, and
+/// kept while the view is drawn.
+#[derive(Default)]
+pub(super) struct Side {
+    sections: Rc<[Section]>,
+    meaning: Meaning,
+    /// Something is typed in the filter.
+    filtered: bool,
+    /// See [`Fitting::more_elsewhere`](super::firestore::navigator::Fitting::more_elsewhere).
+    more_elsewhere: bool,
+    scroll: ScrollHandle,
+}
+
 impl AppView {
+    /// Gathers what the sidebar shows of the connection the workspace shows.
+    pub(super) fn sync_side(&mut self, cx: &mut Context<Self>) {
+        let typed = self.filter.read(cx).value().trim().to_lowercase();
+        let scroll = self.side.scroll.clone();
+        self.side = match self.front.shown() {
+            Some(view) => self.side_of(view, &typed, scroll),
+            None => Side {
+                scroll,
+                ..Side::default()
+            },
+        };
+    }
+
+    fn side_of(&self, view: &ConnectionView, typed: &str, scroll: ScrollHandle) -> Side {
+        let fits = |label: &str| typed.is_empty() || label.to_lowercase().contains(typed);
+        let overview = tr!("Overview");
+        let mut sections = Vec::new();
+        if fits(&overview) {
+            sections.push(Section {
+                label: view.project_id.clone().into(),
+                nodes: vec![
+                    Node::new("overview", overview, Icon::Info)
+                        .here(self.front.firestore_tab().is_none())
+                        .leads(),
+                ],
+            });
+        }
+        let fitting = self.firestore_nodes(view, typed);
+        let mut nodes = fitting.nodes;
+        nodes.extend(services(view).into_iter().filter(|node| fits(node.label())));
+        if !nodes.is_empty() {
+            sections.push(Section {
+                label: tr!("Services").into(),
+                nodes,
+            });
+        }
+        Side {
+            sections: sections.into(),
+            meaning: fitting.meaning,
+            filtered: !typed.is_empty(),
+            more_elsewhere: fitting.more_elsewhere,
+            scroll,
+        }
+    }
+
     /// Opens or closes the sidebar, and moves the focus to where the user goes on. Home has none.
     pub(super) fn toggle_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.front.shown().is_none() {
@@ -225,35 +287,14 @@ impl AppView {
                     [tr!("Navigator").into(), tr!("Navigator, across").into()],
                     self.side_tree(view, theme, cx),
                 )
+                .handle(self.side.scroll.clone())
                 .down_only(),
             )
     }
 
     fn side_tree(&self, view: &ConnectionView, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let c = theme.colors;
-        let typed = self.filter.read(cx).value().trim().to_lowercase();
-        let fits = |label: &str| typed.is_empty() || label.to_lowercase().contains(&typed);
-        let overview = tr!("Overview");
-        let mut sections = Vec::new();
-        if fits(&overview) {
-            sections.push(Section {
-                label: view.project_id.clone().into(),
-                nodes: vec![
-                    Node::new("overview", overview, Icon::Info)
-                        .here(self.front.firestore_tab().is_none())
-                        .leads(),
-                ],
-            });
-        }
-        let (mut nodes, meaning) = self.firestore_nodes(view, &typed);
-        nodes.extend(services(view).into_iter().filter(|node| fits(node.label())));
-        let services = nodes;
-        if !services.is_empty() {
-            sections.push(Section {
-                label: tr!("Services").into(),
-                nodes: services,
-            });
-        }
+        let side = &self.side;
         let note = |text: &str| say(text, Type::Caption, c.text_muted, theme).px(theme.space.s);
         let part = div()
             .w_full()
@@ -263,40 +304,58 @@ impl AppView {
             .px(theme.space.s)
             .pt(theme.space.xs)
             .pb(theme.space.l);
-        if sections.is_empty() {
-            return part.child(note(&tr!("Nothing here matches.")));
+        let elsewhere = side.more_elsewhere.then(|| {
+            note(&tr!(
+                "Only what is loaded is searched. There is more below items that do not match."
+            ))
+        });
+        if side.sections.is_empty() {
+            return part
+                .child(note(&tr!("Nothing matches among what is loaded.")))
+                .children(elsewhere);
         }
         let id = view.id.clone();
-        let (go, beside, fold, menu) = (meaning.clone(), meaning.clone(), meaning.clone(), meaning);
+        let (go, beside, fold, menu) = (
+            side.meaning.clone(),
+            side.meaning.clone(),
+            side.meaning.clone(),
+            side.meaning.clone(),
+        );
         let asked = cx.entity().downgrade();
         part.child(
-            Tree::new("side-tree", tr!("What the connection holds"), sections)
-                .on_go(
-                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
-                        if item == "overview" {
-                            this.perform(Action::OpenConnection(id.clone()), window, cx);
-                        } else {
-                            this.press_item(&go, item, window, cx);
-                        }
-                    }),
-                )
-                .on_go_beside(
-                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
-                        this.press_item_beside(&beside, item, window, cx);
-                    }),
-                )
-                .on_fold(
-                    cx.listener(move |this, item: &gpui::SharedString, window, cx| {
-                        this.fold_item(&fold, item, window, cx);
-                    }),
-                )
-                .on_menu(move |item, at, window, cx| {
-                    let _ = asked.update(cx, |this, cx| {
-                        this.item_menu(&menu, item, at, window, cx);
-                    });
+            Tree::new(
+                "side-tree",
+                tr!("What the connection holds"),
+                side.sections.clone(),
+            )
+            .scrolled_by(side.scroll.clone())
+            .on_go(
+                cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                    if item == "overview" {
+                        this.perform(Action::OpenConnection(id.clone()), window, cx);
+                    } else {
+                        this.press_item(&go, item, window, cx);
+                    }
                 }),
+            )
+            .on_go_beside(
+                cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                    this.press_item_beside(&beside, item, window, cx);
+                }),
+            )
+            .on_fold(
+                cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                    this.fold_item(&fold, item, window, cx);
+                }),
+            )
+            .on_menu(move |item, at, window, cx| {
+                let _ = asked.update(cx, |this, cx| {
+                    this.item_menu(&menu, item, at, window, cx);
+                });
+            }),
         )
-        .when(typed.is_empty(), |el| {
+        .children(elsewhere)
+        .when(!side.filtered, |el| {
             el.child(note(&tr!(
                 "Browsing users, files and the Realtime Database comes in a later version of \
                  FireCraft."

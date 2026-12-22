@@ -1,0 +1,63 @@
+//! A read that was asked for and brought nothing: it was refused, stopped, or not agreed to. What
+//! was there before it stays, and this says what is missing and what to do.
+
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+
+use super::words::refusal;
+use crate::app::view::{ErrorReport, said};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The user said no to the question before a large read (PRD-015).
+    Declined,
+    Stopped,
+    Refused,
+}
+
+/// See the module documentation.
+#[derive(Clone, Debug)]
+pub struct Halted {
+    pub why: Why,
+    /// What was not read, and what to do about it.
+    pub report: ErrorReport,
+    /// What the server said to a refusal, cleaned: shown as inert text.
+    pub said: Option<String>,
+}
+
+impl Halted {
+    pub(super) fn declined(what: String) -> Self {
+        let next = tr!("You chose not to read that much. Choose Try again to be asked once more.");
+        Self::of(Why::Declined, what, next)
+    }
+
+    pub(super) fn stopped(what: String) -> Self {
+        let next = tr!("Reading was stopped. Choose Try again to read it.");
+        Self::of(Why::Stopped, what, next)
+    }
+
+    /// The server ended its answer early.
+    pub(super) fn stopped_by_server(what: String, next_step: String) -> Self {
+        Self::of(Why::Refused, what, next_step)
+    }
+
+    fn of(why: Why, what: String, next_step: String) -> Self {
+        Self {
+            why,
+            report: ErrorReport {
+                next_step,
+                ..said(what)
+            },
+            said: None,
+        }
+    }
+
+    /// `error` refused what needed `permission`.
+    pub(super) fn refused(error: &Error, what: &str, permission: &str) -> Self {
+        Self {
+            why: Why::Refused,
+            report: refusal(error, what, permission),
+            said: None,
+        }
+    }
+}

@@ -1,15 +1,20 @@
 //! The panel beside a table with the fields of one row: each with its type and its whole value,
 //! and a filter over both. The view draws it beside the table, never over it, and drops it when
 //! it is [`Dismissed`].
+//!
+//! Only the fields in view are built, and beside them those whose button Tab goes to next.
+
+use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Role,
-    SharedString, Stateful, Subscription, Window, div,
+    ScrollHandle, SharedString, Stateful, Subscription, Window, div,
 };
 
 use super::button::{Button, Height};
 use super::field::{self, TextField};
+use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
 use super::value::{Value, json};
 use crate::icons::Icon;
@@ -90,10 +95,17 @@ impl Field {
             .any(|text| text.to_lowercase().contains(wanted))
     }
 
-    fn draw(&self, at: usize, theme: &Theme, cx: &Context<Details>) -> Stateful<Div> {
+    fn draw(
+        &self,
+        at: usize,
+        link: Option<FocusHandle>,
+        theme: &Theme,
+        cx: &Context<Details>,
+    ) -> Stateful<Div> {
         let c = theme.colors;
         div()
             .id(("field", at))
+            .relative()
             .semantics(Role::Label, self.name.clone(), States::default())
             .described(self.kind.clone())
             .valued(self.text.clone())
@@ -138,12 +150,13 @@ impl Field {
                         None => el.child(json(&self.text, theme)),
                     }),
             )
-            .children(self.link.clone().map(|link| {
+            .children(self.link.clone().zip(link).map(|(link, focus)| {
                 div().flex().child(
                     Button::new("open-field", link)
                         .shown(tr!("Open"))
                         .icon(Icon::ExternalLink)
                         .height(Height::Compact)
+                        .focus(focus)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Opened::Field(at)))),
                 )
             }))
@@ -157,6 +170,12 @@ pub struct Details {
     /// The name of the button that opens the row itself.
     open: Option<SharedString>,
     filter: Entity<TextField>,
+    /// The fields that fit the filter, in their order.
+    fits: Vec<usize>,
+    /// The focus of the buttons that were built last.
+    links: HashMap<usize, FocusHandle>,
+    column: Entity<Column<usize>>,
+    scroll: ScrollHandle,
     _filtered: Subscription,
 }
 
@@ -178,18 +197,128 @@ impl Details {
                 .label_hidden()
                 .placeholder(name)
         });
-        let filtered = cx.subscribe(&filter, |_, _, event, cx| {
+        let filtered = cx.subscribe(&filter, |this, _, event, cx| {
             if *event == field::Event::Changed {
+                this.sift(cx);
                 cx.notify();
             }
         });
         Self {
             title: title.into(),
+            fits: (0..fields.len()).collect(),
             fields,
             open: None,
             filter,
+            links: HashMap::new(),
+            column: cx.new(|_| Column::default()),
+            scroll: ScrollHandle::new(),
             _filtered: filtered,
         }
+    }
+
+    fn sift(&mut self, cx: &App) {
+        let wanted = self.filter.read(cx).value().trim().to_lowercase();
+        let fields = self.fields.iter().enumerate();
+        self.fits = fields
+            .filter(|(_, field)| wanted.is_empty() || field.holds(&wanted))
+            .map(|(at, _)| at)
+            .collect();
+    }
+
+    /// The places among the fitting fields that are built though they are not in `view`: the
+    /// field whose button has the focus, and those whose buttons Tab goes to from there, from
+    /// what is in view and from outside.
+    fn reached(&self, seen: &[usize], window: &Window) -> Vec<usize> {
+        let is_link = |place: &usize| {
+            let field = self.fits.get(*place).and_then(|at| self.fields.get(*at));
+            field.is_some_and(|field| field.link.is_some())
+        };
+        let before = |place: usize| (0..place).rev().find(is_link);
+        let after = |place: usize| (place.saturating_add(1)..self.fits.len()).find(is_link);
+        let held = self
+            .links
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window));
+        let held = held.and_then(|(at, _)| self.fits.iter().position(|it| it == at));
+        let ends = [
+            (0..self.fits.len()).find(is_link),
+            (0..self.fits.len()).rev().find(is_link),
+            held,
+        ];
+        let next = [seen.first(), held.as_ref()].map(|place| before(*place?));
+        let previous = [seen.last(), held.as_ref()].map(|place| after(*place?));
+        ends.into_iter()
+            .chain(next)
+            .chain(previous)
+            .flatten()
+            .collect()
+    }
+
+    /// The fields in view, with room for the others.
+    fn drawn(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let column = self.column.read(cx);
+        // Its name, one line of value and the room around them.
+        let line = |step: Type| f32::from(step.size(theme)) * theme.line_height;
+        let assumed = line(Type::Button)
+            + line(Type::MonoSmall)
+            + f32::from(theme.space.xs)
+            + 2.0 * f32::from(theme.space.s)
+            + f32::from(theme.hairline);
+        let high = |place: usize| {
+            let at = self.fits.get(place);
+            at.and_then(|at| column.height(at)).unwrap_or(assumed)
+        };
+        let view = column.view(&self.scroll, window);
+        let count = self.fits.len();
+        let seen: Vec<usize> = inview::pieces(count, high, view, &[])
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Item(place) => Some(place),
+                Piece::Room(_) => None,
+            })
+            .collect();
+        let always = self.reached(&seen, window);
+        let pieces: Vec<(Piece, f32)> = inview::pieces(count, high, view, &always)
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Item(place) => (piece, high(place)),
+                Piece::Room(room) => (piece, room),
+            })
+            .collect();
+        let mut links = HashMap::new();
+        let drawn = pieces
+            .into_iter()
+            .filter_map(|(piece, high)| {
+                let place = match piece {
+                    Piece::Room(room) => return Some(inview::room(room).into_any_element()),
+                    Piece::Item(place) => place,
+                };
+                let at = *self.fits.get(place)?;
+                let field = self.fields.get(at)?;
+                let link = field.link.is_some().then(|| {
+                    let kept = self.links.get(&at).cloned();
+                    kept.unwrap_or_else(|| cx.focus_handle()).tab_stop(true)
+                });
+                if let Some(link) = &link {
+                    links.insert(at, link.clone());
+                }
+                Some(
+                    field
+                        .draw(at, link, theme, cx)
+                        .aria_position_in_set(place.saturating_add(1))
+                        .aria_size_of_set(count)
+                        .child(inview::gauge(&self.column, &self.scroll, at, high))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        self.links = links;
+        drawn
     }
 
     /// Offers to open the row itself, with a button of this name.
@@ -210,6 +339,10 @@ impl Details {
     ) {
         self.title = title.into();
         self.fields = fields;
+        self.sift(cx);
+        self.links.clear();
+        self.column.update(cx, |column, _| column.forget());
+        self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
 }
@@ -221,18 +354,11 @@ impl Focusable for Details {
 }
 
 impl Render for Details {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let c = theme.colors;
-        let wanted = self.filter.read(cx).value().trim().to_lowercase();
-        let fields: Vec<_> = self
-            .fields
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| field.holds(&wanted))
-            .map(|(at, field)| field.draw(at, &theme, cx))
-            .collect();
-        let none = fields.is_empty();
+        let fields = self.drawn(&theme, window, cx);
+        let none = self.fits.is_empty();
         div()
             .id("details")
             .semantics(Role::Complementary, self.title.clone(), States::default())
@@ -284,9 +410,11 @@ impl Render for Details {
                         "fields",
                         [tr!("Details").into(), tr!("Details, across").into()],
                         div()
+                            .relative()
                             .w_full()
                             .flex()
                             .flex_col()
+                            .child(inview::start(&self.column, &self.scroll))
                             .children(fields)
                             .when(none, |el| {
                                 el.child(
@@ -298,6 +426,7 @@ impl Render for Details {
                                 )
                             }),
                     )
+                    .handle(self.scroll.clone())
                     .down_only(),
                 ),
             )

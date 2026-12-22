@@ -173,10 +173,12 @@ impl AppView {
                     .map(|row| match nodes.value(*row) {
                         Some(value) if typed => value_text(value, &this),
                         Some(value) if several => {
-                            format!("{}\t{}", nodes.name(*row), copied(Some(value), &show))
+                            let name = Value::String(nodes.raw_name(*row));
+                            let name = copied(Some(&name), &show);
+                            format!("{name}\t{}", copied(Some(value), &show))
                         }
                         Some(value) if column != NAME => copied(Some(value), &show),
-                        _ => nodes.name(*row),
+                        _ => nodes.raw_name(*row),
                     })
                     .collect();
                 clipboard::write(lines.join("\n"), cx).detach();
@@ -447,7 +449,7 @@ impl AppView {
                     value_text(value, &this),
                 ));
             }
-            offers.push(copy_text(tr!("Copy the name"), nodes.name(row)));
+            offers.push(copy_text(tr!("Copy the name"), nodes.raw_name(row)));
         } else if let Some(spot) = self.document_at(tab, Way::Tree, row) {
             offers.push(
                 Deed::new(

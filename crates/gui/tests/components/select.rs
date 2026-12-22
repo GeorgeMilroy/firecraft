@@ -49,7 +49,7 @@ fn now(stage: &mut Stage<Form>) -> String {
 
 #[test]
 fn the_keys_open_it_and_choose() {
-    covers!(UI: "UX-081", "UX-121");
+    covers!(UI: "UX-081", "UX-086", "UX-121");
     let mut stage = stage();
     stage.press("tab");
     let node = stage.node("ComboBox", "Location");

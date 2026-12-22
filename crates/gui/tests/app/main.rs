@@ -9,6 +9,7 @@
 
 mod adding;
 mod firestore;
+mod firestore_states;
 mod home;
 mod overview;
 mod pictures;

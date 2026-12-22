@@ -2,7 +2,6 @@
 //! a time (FS-005, FS-006): what the navigator, the tab of a database and the subcollections of
 //! a document show. Only paths are kept.
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::firestore::{
     CollectionsOutput, CollectionsParams, DocumentsListOutput, DocumentsListParams,
     ListCollections, ListDocuments, ListedEntry,
@@ -10,10 +9,11 @@ use firecraft_engine::commands::firestore::{
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
-use super::running::{LargeRead, Running};
+use super::halted::Halted;
+use super::running::{LargeRead, Reader, Running};
 use super::spot::{Spot, SpotKind};
-use super::words::{LIST_PERMISSION, refusal};
-use crate::app::view::ErrorReport;
+use super::words::LIST_PERMISSION;
+use crate::app::workspace::model::TabId;
 use crate::wire;
 
 /// One thing a listing named.
@@ -29,75 +29,107 @@ enum Reading {
     Documents(Running<DocumentsListOutput>),
 }
 
-/// See the module documentation.
-pub struct Listed {
-    parent: Spot,
+/// What was listed together, from a first page on.
+#[derive(Default)]
+struct Pages {
     entries: Vec<Entry>,
+    count: usize,
     next: Option<String>,
-    running: Option<Reading>,
-    /// The page on its way starts the list anew.
-    anew: bool,
-    read: bool,
-    failed: Option<ErrorReport>,
-    asks: Option<LargeRead>,
     confirmed: Option<LargeRead>,
 }
 
+impl Pages {
+    fn loaded(&self) -> u64 {
+        u64::try_from(self.entries.len()).unwrap_or(u64::MAX)
+    }
+}
+
+/// See the module documentation.
+pub struct Listed {
+    parent: Spot,
+    shown: Pages,
+    read: bool,
+    /// A listing from a new first page, until as many pages are there as are shown.
+    coming: Option<Pages>,
+    running: Option<Reading>,
+    /// The tab that asked last; none for the navigator, whose requests are no tab's (PRD-050).
+    pub(super) asked_by: Option<TabId>,
+    halted: Option<Halted>,
+    asks: Option<LargeRead>,
+    /// The last request was for the next page.
+    wants_more: bool,
+}
+
 impl Listed {
-    /// The first page below `parent`, asked for.
-    pub(super) fn start(engine: &Invoker, parent: Spot) -> Self {
-        let mut listed = Self {
+    pub(super) fn new(parent: Spot) -> Self {
+        Self {
             parent,
-            entries: Vec::new(),
-            next: None,
-            running: None,
-            anew: true,
+            shown: Pages::default(),
             read: false,
-            failed: None,
+            coming: None,
+            running: None,
+            asked_by: None,
+            halted: None,
             asks: None,
-            confirmed: None,
-        };
-        listed.send(engine);
-        listed
+            wants_more: false,
+        }
     }
 
-    /// Reads again from the first page; what is shown stays until it is there.
-    pub(super) fn refresh(&mut self, engine: &Invoker) {
-        self.anew = true;
-        self.confirmed = None;
+    /// Lists from a new first page, as many pages as are there. What is shown stays until they
+    /// have come (FS-012).
+    pub(super) fn refresh(&mut self, engine: &Reader) {
+        self.wants_more = false;
+        self.coming = Some(Pages::default());
         self.send(engine);
     }
 
-    /// Reads the next page, or the one that failed.
-    pub(super) fn more(&mut self, engine: &Invoker) {
-        if self.running.is_none() && (self.anew || self.next.is_some()) {
+    /// Reads the next page.
+    pub(super) fn more(&mut self, engine: &Reader) {
+        if self.running.is_none() && self.shown.next.is_some() {
+            self.wants_more = true;
+            self.coming = None;
             self.send(engine);
         }
     }
 
-    pub(super) fn answer(&mut self, engine: &Invoker, go_on: bool) {
-        if let Some(asks) = self.asks.take()
-            && go_on
-        {
-            self.confirmed = Some(asks);
-            self.send(engine);
+    /// Asks once more for what a listing that was refused, stopped or not agreed to was for.
+    pub(super) fn again(&mut self, engine: &Reader) {
+        if self.running.is_some() {
+            return;
         }
-    }
-
-    fn loaded(&self) -> u64 {
-        if self.anew {
-            0
+        if self.wants_more {
+            self.more(engine);
         } else {
-            u64::try_from(self.entries.len()).unwrap_or(u64::MAX)
+            self.refresh(engine);
         }
     }
 
-    fn send(&mut self, engine: &Invoker) {
-        self.failed = None;
+    pub(super) fn answer(&mut self, engine: &Reader, go_on: bool) {
+        let Some(asks) = self.asks.take() else {
+            return;
+        };
+        if go_on {
+            self.reading_mut().confirmed = Some(asks);
+            self.send(engine);
+        } else {
+            self.halt(Halted::declined);
+        }
+    }
+
+    fn reading(&self) -> &Pages {
+        self.coming.as_ref().unwrap_or(&self.shown)
+    }
+
+    fn reading_mut(&mut self) -> &mut Pages {
+        self.coming.as_mut().unwrap_or(&mut self.shown)
+    }
+
+    fn send(&mut self, engine: &Reader) {
+        self.halted = None;
         self.asks = None;
         let connection = self.parent.connection.clone();
         let database = Some(self.parent.database.clone());
-        let page_token = self.next.clone().filter(|_| !self.anew);
+        let page_token = self.reading().next.clone();
         let path = self.parent.path().map(str::to_owned);
         self.running = Some(if self.parent.kind() == SpotKind::Collection {
             let params = DocumentsListParams {
@@ -107,26 +139,22 @@ impl Listed {
                 page_size: None,
                 page_token,
                 show_missing: false,
-                loaded: self.loaded(),
+                loaded: self.reading().loaded(),
             };
-            let given: Vec<String> = self.confirmed.iter().map(|read| read.text()).collect();
-            Reading::Documents(Running::new(
-                engine.call_confirming::<ListDocuments>(params, given),
-            ))
+            let confirmed = self.reading().confirmed;
+            Reading::Documents(engine.call_confirming::<ListDocuments>(params, confirmed))
         } else {
-            Reading::Collections(Running::new(engine.call::<ListCollections>(
-                CollectionsParams {
-                    connection,
-                    database,
-                    parent: path,
-                    page_token,
-                },
-            )))
+            Reading::Collections(engine.call::<ListCollections>(CollectionsParams {
+                connection,
+                database,
+                parent: path,
+                page_token,
+            }))
         });
     }
 
     /// Takes in a page that has ended. Whether it was read, once.
-    pub(super) fn follow(&mut self) -> Option<bool> {
+    pub(super) fn follow(&mut self, engine: &Reader) -> Option<bool> {
         let result = match self.running.as_mut()? {
             Reading::Collections(running) => running.ended()?.map(|output| {
                 let found = output.collections.iter();
@@ -145,7 +173,7 @@ impl Listed {
             }),
         };
         self.running = None;
-        Some(self.take(result))
+        Some(self.take(engine, result))
     }
 
     fn entry(&self, path: &str, missing: bool) -> Entry {
@@ -155,42 +183,66 @@ impl Listed {
         }
     }
 
-    fn take(&mut self, result: Result<(Vec<Entry>, Option<String>), Error>) -> bool {
-        match result {
-            Ok((entries, next)) => {
-                if self.anew {
-                    self.entries.clear();
-                }
-                self.entries.extend(entries);
-                self.next = next;
-                self.anew = false;
-                self.read = true;
-                true
-            }
+    fn take(
+        &mut self,
+        engine: &Reader,
+        result: Result<(Vec<Entry>, Option<String>), Error>,
+    ) -> bool {
+        let (entries, next) = match result {
+            Ok(page) => page,
             Err(error) => {
-                self.asks = LargeRead::of(&error, self.loaded(), 0);
+                // Agreeing to a refresh agrees to as many as are there.
+                let aim = match &self.coming {
+                    Some(_) if self.shown.count > 1 => self.shown.loaded(),
+                    _ => 0,
+                };
+                self.asks = LargeRead::of(&error, self.reading().loaded(), aim);
                 if self.asks.is_none() {
-                    let what = if self.parent.kind() == SpotKind::Collection {
-                        tr!("The documents were not listed.")
-                    } else {
-                        tr!("The collections were not listed.")
-                    };
-                    self.failed = Some(refusal(&error, &what, LIST_PERMISSION));
+                    self.halt(|what| Halted::refused(&error, &what, LIST_PERMISSION));
                 }
-                false
+                return false;
             }
+        };
+        let wanted = self.shown.count;
+        let reading = self.reading_mut();
+        reading.entries.extend(entries);
+        reading.next = next;
+        reading.count = reading.count.saturating_add(1);
+        let whole = reading.count >= wanted || reading.next.is_none();
+        if self.coming.is_some() && !whole {
+            self.send(engine);
+        } else {
+            if let Some(whole) = self.coming.take() {
+                self.shown = whole;
+            }
+            self.read = true;
         }
+        true
     }
 
     /// Stops the page on its way.
     pub(super) fn stop(&mut self) {
-        self.running = None;
+        if self.running.take().is_some() {
+            self.halt(Halted::stopped);
+        }
+    }
+
+    /// Ends a reading that brought nothing: what is shown stays.
+    fn halt(&mut self, how: impl FnOnce(String) -> Halted) {
+        let documents = self.parent.kind() == SpotKind::Collection;
+        let what = match (self.read, self.coming.take().is_some()) {
+            (false, _) if documents => tr!("The documents were not listed."),
+            (false, _) => tr!("The collections were not listed."),
+            (true, true) => tr!("The list was not refreshed: what is shown is from before."),
+            (true, false) => tr!("The next page was not listed."),
+        };
+        self.halted = Some(how(what));
     }
 
     /// In the order the server gave them.
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
-        &self.entries
+        &self.shown.entries
     }
 
     #[must_use]
@@ -205,14 +257,20 @@ impl Listed {
     }
 
     #[must_use]
-    pub const fn failed(&self) -> Option<&ErrorReport> {
-        self.failed.as_ref()
+    pub const fn halted(&self) -> Option<&Halted> {
+        self.halted.as_ref()
     }
 
     /// Whether the server has more: exactly while it gave a token (FS-009).
     #[must_use]
     pub const fn more_exist(&self) -> bool {
-        self.next.is_some()
+        self.shown.next.is_some()
+    }
+
+    /// Whether the next page is offered apart from trying again, which may be for the same page.
+    #[must_use]
+    pub const fn offers_more(&self) -> bool {
+        self.more_exist() && !(self.halted.is_some() && self.wants_more)
     }
 
     pub(super) const fn asks(&self) -> Option<LargeRead> {
@@ -224,8 +282,8 @@ impl Listed {
 impl std::fmt::Debug for Listed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("listed"))
-            .field(wire!("entries"), &self.entries.len())
-            .field(wire!("more"), &self.next.is_some())
+            .field(wire!("entries"), &self.shown.entries.len())
+            .field(wire!("more"), &self.shown.next.is_some())
             .field(wire!("loading"), &self.running.is_some())
             .finish_non_exhaustive()
     }

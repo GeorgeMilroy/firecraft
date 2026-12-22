@@ -57,40 +57,37 @@ impl AppView {
         let controls = self.collection_controls(tab, collection, cx);
         let mut parts = vec![self.tab_bar(tab, collection.spot(), controls, theme, cx)];
         if !collection.is_read() {
-            parts.push(match collection.failed() {
-                Some(report) => {
-                    let said = collection.server_said().map(|said| {
-                        say(
-                            &tr!("Google answered: {answer}", answer = said),
-                            Type::MonoSmall,
-                            theme.colors.text_secondary,
-                            theme,
-                        )
-                    });
-                    let content = div()
-                        .flex()
-                        .flex_col()
-                        .gap(theme.space.m)
-                        .child(self.refused_with(report, Reading::Refresh(tab), theme, cx))
-                        .children(said);
+            let again = Reading::Again(tab);
+            parts.push(match collection.halted() {
+                Some(halted) => {
+                    let content = self.halted(halted, collection.spot(), again, theme, cx);
                     middle("refused", content, theme)
                 }
-                None => self.reading(tab, &tr!("Reading the documents"), theme, cx),
+                None if collection.is_loading() => {
+                    self.reading(tab, &tr!("Reading the documents"), theme, cx)
+                }
+                // The question before a large read is open.
+                None => middle(
+                    "waiting",
+                    say(
+                        &tr!("Nothing is read before you answer."),
+                        Type::Small,
+                        theme.colors.text_secondary,
+                        theme,
+                    ),
+                    theme,
+                ),
             });
             return parts;
         }
-        if let Some(report) = collection.failed() {
+        if let Some(halted) = collection.halted() {
             // What was read before stays under it.
-            let again = if collection.has_next() {
-                Reading::MoreInTab(tab)
-            } else {
-                Reading::Refresh(tab)
-            };
+            let again = Reading::Again(tab);
             parts.push(
                 div()
                     .flex_none()
                     .p(theme.space.s)
-                    .child(self.refused_with(report, again, theme, cx))
+                    .child(self.halted(halted, collection.spot(), again, theme, cx))
                     .into_any_element(),
             );
         }

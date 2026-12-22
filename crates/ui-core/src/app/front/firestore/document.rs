@@ -3,17 +3,16 @@
 
 use std::collections::HashSet;
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, document_size};
 
+use super::halted::{Halted, Why};
 use super::rows;
-use super::running::Running;
+use super::running::{Reader, Running};
 use super::spot::Spot;
-use super::words::{GET_PERMISSION, refusal};
-use crate::app::view::ErrorReport;
+use super::words::GET_PERMISSION;
 use crate::data_views::json_state::JsonViewState;
 use crate::data_views::rows::DataRow;
 use crate::data_views::tree_nodes::NodePath;
@@ -60,7 +59,7 @@ pub struct Document {
     pub open: HashSet<NodePath>,
     pub json: JsonViewState,
     found: Option<Found>,
-    failed: Option<ErrorReport>,
+    halted: Option<Halted>,
     running: Option<Running<GetOutput>>,
     revision: u64,
 }
@@ -102,7 +101,7 @@ pub fn size_of(spot: &Spot, row: &DataRow, edition: Edition) -> Option<Size> {
 }
 
 impl Document {
-    pub(super) fn open(engine: &Invoker, spot: Spot, this: DatabaseName) -> Self {
+    pub(super) fn open(engine: &Reader, spot: Spot, this: DatabaseName) -> Self {
         let mut document = Self {
             spot,
             this,
@@ -110,7 +109,7 @@ impl Document {
             open: HashSet::new(),
             json: JsonViewState::default(),
             found: None,
-            failed: None,
+            halted: None,
             running: None,
             revision: 0,
         };
@@ -119,18 +118,27 @@ impl Document {
     }
 
     /// Reads it, or reads it again: one read.
-    pub(super) fn read(&mut self, engine: &Invoker) {
-        self.failed = None;
-        self.running = Some(Running::new(engine.call::<GetDocument>(GetParams {
+    pub(super) fn read(&mut self, engine: &Reader) {
+        self.halted = None;
+        self.running = Some(engine.call::<GetDocument>(GetParams {
             connection: self.spot.connection.clone(),
             database: Some(self.spot.database.clone()),
             path: self.spot.path().unwrap_or_default().to_owned(),
-        })));
+        }));
     }
 
     pub(super) fn stop(&mut self) {
-        if self.running.take().is_some() && self.found.is_none() {
-            self.failed = Some(crate::app::view::said(tr!("Reading was stopped.")));
+        if self.running.take().is_some() {
+            self.halted = Some(Halted::stopped(self.not_read()));
+        }
+    }
+
+    /// What a read that brought nothing leaves.
+    fn not_read(&self) -> String {
+        if self.found.is_none() {
+            tr!("The document was not read.")
+        } else {
+            tr!("The document was not refreshed: what is shown is from before.")
         }
     }
 
@@ -146,8 +154,8 @@ impl Document {
         let output = match result {
             Ok(output) => output,
             Err(error) => {
-                let what = tr!("The document was not read.");
-                self.failed = Some(refusal(&error, &what, GET_PERMISSION));
+                let what = self.not_read();
+                self.halted = Some(Halted::refused(&error, &what, GET_PERMISSION));
                 return;
             }
         };
@@ -159,13 +167,23 @@ impl Document {
                     Some(Found::Document(_) | Found::Missing { gone: true })
                 );
                 self.found = Some(Found::Missing { gone });
+                // Nothing of what it held stays.
+                self.json = JsonViewState {
+                    form: self.json.form,
+                    ..JsonViewState::default()
+                };
+                self.open.clear();
             }
             Some(json) => match rows::document(&json.to_string(), &self.this) {
                 Some(document) => self.found = Some(Found::Document(rows::row(document))),
                 None => {
-                    self.failed = Some(crate::app::view::said(tr!(
-                        "The document arrived in a form this version cannot read."
-                    )));
+                    self.halted = Some(Halted {
+                        why: Why::Refused,
+                        report: crate::app::view::said(tr!(
+                            "The document arrived in a form this version cannot read."
+                        )),
+                        said: None,
+                    });
                 }
             },
         }
@@ -196,8 +214,8 @@ impl Document {
     }
 
     #[must_use]
-    pub const fn failed(&self) -> Option<&ErrorReport> {
-        self.failed.as_ref()
+    pub const fn halted(&self) -> Option<&Halted> {
+        self.halted.as_ref()
     }
 
     #[must_use]

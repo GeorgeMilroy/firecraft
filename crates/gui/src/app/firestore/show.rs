@@ -19,7 +19,7 @@ use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
-    self, Flat, LoadedChildren, Node, NodePath, TreeInput,
+    self, Flat, LoadedChildren, Node, NodePath, Step, TreeInput,
 };
 use firecraft_ui_core::data_views::value::{self, ShowContext, Shown, show, show_id};
 use firecraft_ui_core::dates::SystemTime;
@@ -263,13 +263,17 @@ impl Nodes {
         }
     }
 
-    pub(super) fn name(&self, row: usize) -> String {
-        let Some(flat) = self.flats.get(row) else {
-            return String::new();
-        };
-        let input = self.input();
-        let node = tree_nodes::resolve(&input, flat.path.steps());
-        tree_nodes::name_of(flat, node.as_ref(), &input)
+    /// The name at `row` as it is stored, for copying; what is drawn is marked and cut.
+    pub(super) fn raw_name(&self, row: usize) -> String {
+        match self.path(row).and_then(|path| path.steps().last()) {
+            Some(Step::Row(at)) => self
+                .rows
+                .get(*at)
+                .map_or_else(String::new, |row| row.id.clone()),
+            Some(Step::Field(name) | Step::Group(name)) => name.clone(),
+            Some(Step::Index(at)) => format!("[{at}]"),
+            Some(Step::Status) | None => String::new(),
+        }
     }
 }
 

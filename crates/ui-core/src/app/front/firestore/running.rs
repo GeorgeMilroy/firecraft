@@ -1,40 +1,117 @@
 //! A command whose result belongs to the place that asked for it: dropping it cancels it, so
 //! that a late answer has nowhere to land.
 
-use firecraft_engine::{CANCELLED, CONFIRMATION_REQUIRED, Event, Invocation};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use firecraft_engine::{CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Invocation, Invoker};
 use firecraft_model::{Category, Error, FactValue};
 
 use crate::app::following::ended;
 use crate::tokens::data::AGREED_GROWTH;
 use crate::wire;
 
-pub(super) struct Running<T>(Invocation<T>);
+/// Says whether a cancelled command has ended.
+type HasEnded = Box<dyn FnMut() -> bool>;
 
-impl<T> Drop for Running<T> {
-    fn drop(&mut self) {
-        self.0.cancel();
+/// The commands that were cancelled and have not ended yet. What one of them read until then is
+/// billed all the same (FS-140), and known once it has ended.
+#[derive(Clone, Default)]
+pub(super) struct Endings(Rc<RefCell<Vec<HasEnded>>>);
+
+impl Endings {
+    /// Whether any has ended since the last call.
+    pub(super) fn ended(&self) -> bool {
+        let mut any = false;
+        self.0.borrow_mut().retain_mut(|has_ended| {
+            let over = has_ended();
+            any |= over;
+            !over
+        });
+        any
     }
 }
 
-impl<T> Running<T> {
-    pub(super) const fn new(invocation: Invocation<T>) -> Self {
-        Self(invocation)
+/// The engine, as Firestore asks it: every command it starts is followed to its end.
+#[derive(Clone)]
+pub(super) struct Reader {
+    engine: Invoker,
+    endings: Endings,
+}
+
+impl Reader {
+    pub(super) fn new(engine: &Invoker, endings: &Endings) -> Self {
+        Self {
+            engine: engine.clone(),
+            endings: endings.clone(),
+        }
     }
 
+    /// The same for the requests of `tab` (PRD-050).
+    pub(super) fn in_tab(&self, tab: String) -> Self {
+        Self {
+            engine: self.engine.in_tab(tab),
+            endings: self.endings.clone(),
+        }
+    }
+
+    pub(super) fn call<C: Command>(&self, params: C::Params) -> Running<C::Output> {
+        self.follows(self.engine.call::<C>(params))
+    }
+
+    /// Asks with what the user confirmed, if anything.
+    pub(super) fn call_confirming<C: Command>(
+        &self,
+        params: C::Params,
+        confirmed: Option<LargeRead>,
+    ) -> Running<C::Output> {
+        let given: Vec<String> = confirmed.iter().map(|read| read.text()).collect();
+        self.follows(self.engine.call_confirming::<C>(params, given))
+    }
+
+    fn follows<T>(&self, invocation: Invocation<T>) -> Running<T> {
+        Running {
+            invocation: Some(invocation),
+            endings: self.endings.clone(),
+        }
+    }
+}
+
+pub(super) struct Running<T: 'static> {
+    /// None once it has ended.
+    invocation: Option<Invocation<T>>,
+    endings: Endings,
+}
+
+impl<T: 'static> Drop for Running<T> {
+    fn drop(&mut self) {
+        if let Some(mut invocation) = self.invocation.take() {
+            invocation.cancel();
+            let ending = Box::new(move || ended(&mut invocation).is_some());
+            self.endings.0.borrow_mut().push(ending);
+        }
+    }
+}
+
+impl<T: 'static> Running<T> {
     pub(super) fn ended(&mut self) -> Option<Result<T, Error>> {
-        ended(&mut self.0)
+        let result = ended(self.invocation.as_mut()?)?;
+        self.invocation = None;
+        Some(result)
     }
 
     /// The next event, for a command that gives its result in parts.
     pub(super) fn step(&mut self) -> Option<Step<T>> {
         loop {
-            return Some(match self.0.try_next()? {
+            let result = match self.invocation.as_mut()?.try_next()? {
                 Event::Started | Event::Progress(_) => continue,
-                Event::PartialResult(part) => Step::Part(part.to_string()),
-                Event::Finished(value) => Step::Ended(Ok(value)),
-                Event::Failed(error) => Step::Ended(Err(error)),
-                Event::Cancelled => Step::Ended(Err(Error::new(Category::Cancelled, CANCELLED))),
-            });
+                Event::PartialResult(part) => return Some(Step::Part(part.to_string())),
+                Event::Finished(value) => Ok(value),
+                Event::Failed(error) => Err(error),
+                Event::Cancelled => Err(Error::new(Category::Cancelled, CANCELLED)),
+            };
+            self.invocation = None;
+            return Some(Step::Ended(result));
         }
     }
 }
@@ -48,6 +125,8 @@ pub(super) enum Step<T> {
 /// The question before a read above the limit (PRD-015).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LargeRead {
+    /// How many items are read already.
+    pub loaded: u64,
     /// How many items are read in all once the next page is.
     pub items: u64,
     /// How many may be read before FireCraft asks again.
@@ -66,6 +145,7 @@ impl LargeRead {
         };
         // Twice what is there: asking again at every page would teach to agree unread.
         Some(Self {
+            loaded,
             items,
             up_to: items.max(aim).max(loaded.saturating_mul(AGREED_GROWTH)),
         })

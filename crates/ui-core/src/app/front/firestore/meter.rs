@@ -1,12 +1,11 @@
 //! What this session cost, as the status bar shows it (PRD-016, PRD-050, FS-144). It is read
 //! again when a request has ended, never on a timer.
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::usage::{GetParams, GetSession, ResetParams, ResetSession};
 use firecraft_engine::meter::{Figures, SessionUsage, Tally};
 use firecraft_i18n::tr;
 
-use super::running::Running;
+use super::running::{Reader, Running};
 use super::spot::Spot;
 
 /// The meter as last read.
@@ -30,7 +29,7 @@ impl Meter {
         self.due = true;
     }
 
-    pub(super) fn follow(&mut self, engine: &Invoker) {
+    pub(super) fn follow(&mut self, engine: &Reader) {
         if let Some(result) = self.running.as_mut().and_then(Running::ended) {
             self.running = None;
             if let Ok(usage) = result {
@@ -39,14 +38,14 @@ impl Meter {
         }
         if self.due && self.running.is_none() {
             self.due = false;
-            self.running = Some(Running::new(engine.call::<GetSession>(GetParams {})));
+            self.running = Some(engine.call::<GetSession>(GetParams {}));
         }
     }
 
-    pub(super) fn reset(&mut self, engine: &Invoker, connection: &str) {
-        self.running = Some(Running::new(engine.call::<ResetSession>(ResetParams {
+    pub(super) fn reset(&mut self, engine: &Reader, connection: &str) {
+        self.running = Some(engine.call::<ResetSession>(ResetParams {
             connection: Some(connection.to_owned()),
-        })));
+        }));
     }
 
     /// The figures of the database of `spot`, an emulator's or a real project's.

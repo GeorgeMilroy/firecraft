@@ -82,6 +82,16 @@ fn a_page_is_copied_or_opened_and_the_credential_is_never_shown() {
     covers!(UI: "SEC-009");
     let rig = furnished();
     let mut stage = open(&rig, "Shop, live");
+    // What it is, whose, since when, and when it was last used.
+    let tree = stage.tree();
+    let fact = |name: &str| tree.starting("Label", name).name;
+    assert_eq!(
+        fact("Kind: "),
+        "Kind: Service account key, kept by FireCraft"
+    );
+    assert!(fact("Account: ").contains('@'));
+    assert!(fact("Added: ").contains("UTC"));
+    assert!(fact("Last used: ").contains("UTC"));
     rig.click(&mut stage, "Button", "Copy the address");
     let page = "https://console.cloud.google.com/iam-admin/serviceaccounts";
     assert_eq!(stage.clipboard().as_deref(), Some(page));

@@ -55,8 +55,8 @@ impl AppView {
             Vec::new()
         };
         let mut parts = vec![self.tab_bar(tab, spot, controls, theme, cx)];
-        if let Some(report) = document.failed() {
-            let refused = self.refused_with(report, Reading::Refresh(tab), theme, cx);
+        if let Some(halted) = document.halted() {
+            let refused = self.halted(halted, spot, Reading::Again(tab), theme, cx);
             if document.found().is_none() {
                 parts.push(middle("refused", refused, theme));
                 return parts;
@@ -73,7 +73,7 @@ impl AppView {
             None => parts.push(self.reading(tab, &tr!("Reading the document"), theme, cx)),
             Some(Found::Missing { gone }) => {
                 parts.push(Self::missing(*gone, theme));
-                parts.push(self.below(spot, theme, cx));
+                parts.push(self.below(tab, spot, theme, cx));
             }
             Some(Found::Document(_)) => {
                 parts.extend(self.near_limit(spot, document, theme));
@@ -81,7 +81,7 @@ impl AppView {
                     Section::Metadata => self.document_facts(spot, document, theme),
                     Section::Fields | Section::Json => self.document_data(tab, document, theme, cx),
                 });
-                parts.push(self.below(spot, theme, cx));
+                parts.push(self.below(tab, spot, theme, cx));
             }
         }
         parts
@@ -118,10 +118,9 @@ impl AppView {
             )
         } else {
             (
-                tr!("No document here"),
+                tr!("No document at this path"),
                 tr!(
-                    "No document is stored at this path. Collections may still lie below it: list \
-                     them to see."
+                    "Nothing is stored here. Collections may still lie below it: list them to see."
                 ),
             )
         };
@@ -238,7 +237,7 @@ impl AppView {
     }
 
     /// The collections below a document, read when the user asks (FS-028).
-    fn below(&self, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn below(&self, tab: TabId, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors;
         let listed = self.front.firestore.listed(spot);
         let line = strip("subcollections", theme)
@@ -250,7 +249,7 @@ impl AppView {
                 .child(
                     Button::new("list-below", tr!("List subcollections"))
                         .height(Height::Compact)
-                        .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                        .on_click(self.on(read(Reading::List(spot.clone(), Some(tab))), cx)),
                 )
                 .into_any_element();
         };
@@ -267,25 +266,42 @@ impl AppView {
             .on_click(self.on(read(Reading::Open(entry.spot.clone())), cx))
         });
         line.children(entries)
-            .when(listed.is_loading(), |el| el.child(quiet(&tr!("Listing"))))
+            .when(listed.is_loading(), |el| {
+                el.child(quiet(&tr!("Listing"))).child(
+                    Button::new("stop-below", tr!("Stop"))
+                        .kind(Kind::Quiet)
+                        .height(Height::Compact)
+                        .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),
+                )
+            })
             .children(
                 listed
-                    .failed()
+                    .halted()
+                    .map(|halted| &halted.report)
                     .map(|report| quiet(&format!("{} {}", report.message, report.next_step))),
             )
             .when(
                 listed.is_read() && listed.entries().is_empty() && !listed.is_loading(),
                 |el| el.child(quiet(&tr!("None"))),
             )
-            .when(listed.more_exist() && !listed.is_loading(), |el| {
+            .when(listed.offers_more() && !listed.is_loading(), |el| {
                 el.child(
                     Button::new("more-below", tr!("Load more"))
                         .kind(Kind::Quiet)
                         .height(Height::Compact)
-                        .on_click(self.on(read(Reading::More(spot.clone())), cx)),
+                        .on_click(self.on(read(Reading::More(spot.clone(), Some(tab))), cx)),
                 )
             })
-            .when(!listed.is_loading(), |el| {
+            .when(listed.halted().is_some(), |el| {
+                let again = Reading::ListAgain(spot.clone(), Some(tab));
+                el.child(
+                    Button::new("again-below", tr!("Try again"))
+                        .icon(Icon::RefreshCw)
+                        .height(Height::Compact)
+                        .on_click(self.on(read(again), cx)),
+                )
+            })
+            .when(!listed.is_loading() && listed.halted().is_none(), |el| {
                 el.child(
                     Button::icon_only(
                         "list-below-again",
@@ -294,7 +310,7 @@ impl AppView {
                     )
                     .kind(Kind::Quiet)
                     .height(Height::Compact)
-                    .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                    .on_click(self.on(read(Reading::List(spot.clone(), Some(tab))), cx)),
                 )
             })
             .into_any_element()

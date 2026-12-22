@@ -5,7 +5,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::firestore::{
     DocumentsListOutput, DocumentsListParams, ListDocuments,
 };
@@ -16,12 +15,13 @@ use firecraft_model::firestore::query::{Query, Target, write_query};
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Map, Value};
 use firecraft_model::json::Style;
 
+use super::halted::{Halted, Why};
 use super::rows;
-use super::running::{LargeRead, Running, Step};
+use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
-use super::words::{LIST_PERMISSION, refusal};
-use crate::app::view::ErrorReport;
-use crate::data_views::json_state::JsonViewState;
+use super::words::{LIST_PERMISSION, after_unreadable, is_unreadable};
+use crate::app::view::said;
+use crate::data_views::json_state::{JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, Discovery};
 use crate::data_views::rows::{DataRow, More, SortKey, sorted};
 use crate::data_views::tree_nodes::NodePath;
@@ -54,7 +54,7 @@ impl DataView {
 }
 
 /// How the user looks at the documents. Changing it reads nothing again.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Looks {
     pub view: DataView,
     /// The table in place of cards in the Compact class (UX-043).
@@ -66,6 +66,20 @@ pub struct Looks {
     /// The open nodes of the tree.
     pub open: HashSet<NodePath>,
     pub json: JsonViewState,
+}
+
+/// The widths are kept by the names of fields, which are the project's data (SEC-091).
+impl std::fmt::Debug for Looks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(wire!("looks"))
+            .field(wire!("view"), &self.view)
+            .field(wire!("as_table"), &self.as_table)
+            .field(wire!("details"), &self.details)
+            .field(wire!("widths"), &self.widths.len())
+            .field(wire!("open"), &self.open.len())
+            .field(wire!("json"), &self.json)
+            .finish()
+    }
 }
 
 /// A column of the table: the ID, or a field at the top of the documents (FS-022).
@@ -97,14 +111,65 @@ enum Reading {
     Listing(Running<DocumentsListOutput>),
 }
 
+/// What a read is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aim {
+    /// To take the place of what is shown, from a new first page on, `pages` pages far.
+    Anew {
+        /// Paths without documents are listed too (FS-008).
+        missing: bool,
+        pages: usize,
+    },
+    /// To add the next page to it.
+    More,
+}
+
+/// Documents that were read together, from a first page on.
+#[derive(Default)]
+struct Loaded {
+    rows: Arc<Vec<DataRow>>,
+    missing: Arc<BTreeSet<usize>>,
+    /// The rows were read by a listing, not by a query (FS-011).
+    by_listing: bool,
+    /// How many rows the first page had.
+    first: usize,
+    pages: usize,
+    loaded: u64,
+    next: Option<String>,
+    more: More,
+    first_read_time: Option<String>,
+    read_time: Option<String>,
+    spans_two_times: bool,
+    /// How many documents arrived that this version cannot read.
+    unread: u64,
+    confirmed: Option<LargeRead>,
+}
+
+impl Loaded {
+    fn append(&mut self, arrived: Vec<(DataRow, bool)>, by_listing: bool) {
+        self.by_listing = by_listing;
+        if self.pages == 0 {
+            self.first = arrived.len();
+        }
+        self.pages = self.pages.saturating_add(1);
+        let rows = Arc::make_mut(&mut self.rows);
+        let missing = Arc::make_mut(&mut self.missing);
+        for (row, gone) in arrived {
+            if gone {
+                missing.insert(rows.len());
+            }
+            rows.push(row);
+        }
+    }
+}
+
 /// See the module documentation.
 pub struct Collection {
     spot: Spot,
     this: DatabaseName,
     pub looks: Looks,
 
-    rows: Arc<Vec<DataRow>>,
-    missing: Arc<BTreeSet<usize>>,
+    shown: Loaded,
     discovery: Discovery,
     columns: Arc<Vec<Column>>,
     order: Arc<Vec<usize>>,
@@ -112,44 +177,30 @@ pub struct Collection {
     sort_notes: Vec<String>,
     /// Counts the changes of the rows and their order.
     revision: u64,
-
-    /// Paths without documents are listed too (FS-008).
-    show_missing: bool,
-    /// The rows were read by a listing, not by a query (FS-011).
-    by_listing: bool,
-
     selected: BTreeSet<usize>,
     current: Option<usize>,
+    /// A page was answered.
+    read: bool,
 
+    aim: Aim,
+    /// What a read anew has so far: it takes the place of what is shown once it is whole
+    /// (FS-012).
+    coming: Option<Loaded>,
     running: Option<Reading>,
     /// The documents of the page on its way.
     arriving: Vec<DataRow>,
-    unread: usize,
-    /// The page on its way starts the rows anew.
-    anew: bool,
-    /// How many pages the user asked for, and how many of them are there.
-    wanted: usize,
-    pages: usize,
-    loaded: u64,
-    next: Option<String>,
-    more: More,
-    read: bool,
-    first_read_time: Option<String>,
-    read_time: Option<String>,
-    spans_two_times: bool,
-    failed: Option<ErrorReport>,
-    /// What the server said to a refusal, cleaned.
+    arriving_unread: u64,
     said: Option<String>,
+    halted: Option<Halted>,
     asks: Option<LargeRead>,
-    confirmed: Option<LargeRead>,
 }
 
 /// Counts only (SEC-091).
 impl std::fmt::Debug for Collection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("collection"))
-            .field(wire!("rows"), &self.rows.len())
-            .field(wire!("more"), &self.more)
+            .field(wire!("rows"), &self.shown.rows.len())
+            .field(wire!("more"), &self.shown.more)
             .field(wire!("loading"), &self.running.is_some())
             .field(wire!("selected"), &self.selected.len())
             .finish_non_exhaustive()
@@ -158,115 +209,137 @@ impl std::fmt::Debug for Collection {
 
 impl Collection {
     /// The first page of the collection at `spot`, asked for.
-    pub(super) fn open(engine: &Invoker, spot: Spot, this: DatabaseName) -> Self {
+    pub(super) fn open(engine: &Reader, spot: Spot, this: DatabaseName) -> Self {
         let mut collection = Self {
             spot,
             this,
             looks: Looks::default(),
-            rows: Arc::default(),
-            missing: Arc::default(),
+            shown: Loaded::default(),
             discovery: Discovery::default(),
             columns: Arc::default(),
             order: Arc::default(),
             sort: Vec::new(),
             sort_notes: Vec::new(),
             revision: 0,
-            show_missing: false,
-            by_listing: false,
             selected: BTreeSet::new(),
             current: None,
+            read: false,
+            aim: Aim::More,
+            coming: None,
             running: None,
             arriving: Vec::new(),
-            unread: 0,
-            anew: true,
-            wanted: 1,
-            pages: 0,
-            loaded: 0,
-            next: None,
-            more: More::None,
-            read: false,
-            first_read_time: None,
-            read_time: None,
-            spans_two_times: false,
-            failed: None,
+            arriving_unread: 0,
             said: None,
+            halted: None,
             asks: None,
-            confirmed: None,
         };
-        collection.send(engine);
+        collection.read_anew(engine, false, 1);
         collection
     }
 
     // ----- reading ------------------------------------------------------------------------------
 
     /// Reads as many pages again as are there, from a new first one (FS-012). What is shown
-    /// stays until it is there.
-    pub(super) fn refresh(&mut self, engine: &Invoker) {
-        self.wanted = self.pages.max(1);
-        self.start_anew(engine);
+    /// stays until they have come.
+    pub(super) fn refresh(&mut self, engine: &Reader) {
+        self.read_anew(engine, self.shown.by_listing, self.shown.pages.max(1));
     }
 
-    fn start_anew(&mut self, engine: &Invoker) {
-        self.anew = true;
-        self.pages = 0;
-        self.confirmed = None;
+    fn read_anew(&mut self, engine: &Reader, missing: bool, pages: usize) {
+        self.aim = Aim::Anew { missing, pages };
+        self.coming = Some(Loaded::default());
         self.send(engine);
     }
 
-    /// Reads the next page, or the one that failed.
-    pub(super) fn more(&mut self, engine: &Invoker) {
-        if self.running.is_some() || !(self.anew || self.next.is_some()) {
-            return;
+    /// Reads the next page.
+    pub(super) fn more(&mut self, engine: &Reader) {
+        if self.running.is_none() && self.shown.next.is_some() {
+            self.aim = Aim::More;
+            self.coming = None;
+            self.send(engine);
         }
-        self.wanted = self.wanted.max(self.pages.saturating_add(1));
-        self.send(engine);
+    }
+
+    /// Asks once more for what a read that was refused, stopped or not agreed to was for.
+    pub(super) fn again(&mut self, engine: &Reader) {
+        match self.aim {
+            _ if self.running.is_some() => {}
+            Aim::Anew { missing, pages } => self.read_anew(engine, missing, pages),
+            Aim::More => self.more(engine),
+        }
     }
 
     pub(super) fn stop(&mut self) {
-        self.running = None;
-        self.arriving.clear();
-        self.wanted = self.pages.max(1);
-        if !self.read {
-            self.failed = Some(crate::app::view::said(tr!("Reading was stopped.")));
+        if self.running.take().is_some() {
+            self.halt(Halted::stopped);
         }
     }
 
-    pub(super) fn set_show_missing(&mut self, engine: &Invoker, show: bool) {
-        if self.show_missing != show {
-            self.show_missing = show;
-            self.wanted = 1;
-            self.start_anew(engine);
+    pub(super) fn set_show_missing(&mut self, engine: &Reader, show: bool) {
+        if self.shown.by_listing != show {
+            self.read_anew(engine, show, 1);
         }
     }
 
-    pub(super) fn answer(&mut self, engine: &Invoker, go_on: bool) {
+    pub(super) fn answer(&mut self, engine: &Reader, go_on: bool) {
         let Some(asks) = self.asks.take() else {
             return;
         };
         if go_on {
-            self.confirmed = Some(asks);
+            self.reading_mut().confirmed = Some(asks);
             self.send(engine);
         } else {
-            self.wanted = self.pages.max(1);
+            self.halt(Halted::declined);
         }
     }
 
-    fn send(&mut self, engine: &Invoker) {
-        self.failed = None;
+    /// Ends a read that brought nothing: what is shown stays, and `how` says so.
+    fn halt(&mut self, how: impl FnOnce(String) -> Halted) {
+        self.coming = None;
+        self.arriving.clear();
+        let what = match self.aim {
+            _ if !self.read => tr!("The documents were not read."),
+            Aim::Anew { missing, .. } if missing != self.shown.by_listing => {
+                if missing {
+                    tr!("The paths without documents were not read: what is shown is from before.")
+                } else {
+                    tr!("The collection was not read without them: what is shown is from before.")
+                }
+            }
+            Aim::Anew { .. } => {
+                tr!("The documents were not refreshed: what is shown is from before.")
+            }
+            Aim::More => tr!("The next page was not read."),
+        };
+        let said = self.said.take();
+        self.halted = Some(Halted { said, ..how(what) });
+    }
+
+    /// Where the page on its way goes.
+    fn reading(&self) -> &Loaded {
+        self.coming.as_ref().unwrap_or(&self.shown)
+    }
+
+    fn reading_mut(&mut self) -> &mut Loaded {
+        self.coming.as_mut().unwrap_or(&mut self.shown)
+    }
+
+    fn send(&mut self, engine: &Reader) {
+        self.halted = None;
         self.said = None;
         self.asks = None;
         self.arriving.clear();
-        self.unread = 0;
+        self.arriving_unread = 0;
+        let missing = match self.aim {
+            Aim::Anew { missing, .. } => missing,
+            Aim::More => self.shown.by_listing,
+        };
         let connection = self.spot.connection.clone();
         let database = Some(self.spot.database.clone());
         let path = self.spot.path().unwrap_or_default();
-        let (loaded, next) = if self.anew {
-            (0, None)
-        } else {
-            (self.loaded, self.next.clone())
-        };
-        let given: Vec<String> = self.confirmed.iter().map(|read| read.text()).collect();
-        self.running = if self.show_missing {
+        let into = self.reading();
+        let (loaded, next, confirmed) = (into.loaded, into.next.clone(), into.confirmed);
+        self.running = if missing {
             let params = DocumentsListParams {
                 connection,
                 database,
@@ -276,9 +349,8 @@ impl Collection {
                 show_missing: true,
                 loaded,
             };
-            Some(Reading::Listing(Running::new(
-                engine.call_confirming::<ListDocuments>(params, given),
-            )))
+            let running = engine.call_confirming::<ListDocuments>(params, confirmed);
+            Some(Reading::Listing(running))
         } else {
             Target::collection(path).map(|target| {
                 let query = write_query(&Query::new(target), Style::Compact);
@@ -290,19 +362,17 @@ impl Collection {
                     place: Default::default(),
                     page_size: None,
                     loaded,
-                    read_time: self.first_read_time.clone().filter(|_| next.is_some()),
+                    read_time: into.first_read_time.clone().filter(|_| next.is_some()),
                     after: next,
                     record_history: false,
                 };
-                Reading::Query(Running::new(
-                    engine.call_confirming::<RunQuery>(params, given),
-                ))
+                Reading::Query(engine.call_confirming::<RunQuery>(params, confirmed))
             })
         };
     }
 
     /// Takes in what arrived. Whether a page was read, once, when one ended.
-    pub(super) fn follow(&mut self, engine: &Invoker) -> Option<bool> {
+    pub(super) fn follow(&mut self, engine: &Reader) -> Option<bool> {
         let read = match self.running.as_mut()? {
             Reading::Query(_) => self.follow_query()?,
             Reading::Listing(running) => {
@@ -311,12 +381,39 @@ impl Collection {
                 self.take_listing(result)
             }
         };
-        if read && self.pages < self.wanted && self.next.is_some() {
-            self.send(engine);
-        } else if read {
-            self.wanted = self.pages;
+        if read {
+            self.install(engine);
         }
         Some(read)
+    }
+
+    /// After a page: reads on to as many as are wanted, or shows what has come.
+    fn install(&mut self, engine: &Reader) {
+        let wanted = match self.aim {
+            Aim::Anew { pages, .. } => pages,
+            Aim::More => 0,
+        };
+        let Some(coming) = self.coming.take() else {
+            self.show(false);
+            return;
+        };
+        if coming.pages < wanted && coming.next.is_some() && self.halted.is_none() {
+            self.coming = Some(coming);
+            self.send(engine);
+            return;
+        }
+        if coming.by_listing != self.shown.by_listing {
+            self.sort.clear();
+        }
+        self.shown = coming;
+        self.discovery = Discovery::default();
+        self.selected.clear();
+        self.current = None;
+        self.looks.open.clear();
+        // The text of documents that are gone goes with them; the view writes it again.
+        self.looks.json.prepared = Prepared::default();
+        self.looks.json.matches.clear();
+        self.show(true);
     }
 
     fn follow_query(&mut self) -> Option<bool> {
@@ -335,7 +432,7 @@ impl Collection {
     }
 
     /// A part of a page: `{"document": …}`, or what the server said to a refusal.
-    fn take_part(&mut self, part: &str) {
+    pub(super) fn take_part(&mut self, part: &str) {
         use firecraft_model::json::{Limits, Value as Json, read, write};
         let limits = Limits {
             max_bytes: usize::MAX,
@@ -349,7 +446,7 @@ impl Collection {
             _ => None,
         };
         let Ok(json) = read(part.as_bytes(), limits) else {
-            self.unread = self.unread.saturating_add(1);
+            self.arriving_unread = self.arriving_unread.saturating_add(1);
             return;
         };
         if let Some(refusal) = member(&json, wire!("refusal")) {
@@ -363,7 +460,7 @@ impl Collection {
             .and_then(|json| rows::document(&write(&json, Style::Compact), &self.this));
         match document {
             Some(document) => self.arriving.push(rows::row(document)),
-            None => self.unread = self.unread.saturating_add(1),
+            None => self.arriving_unread = self.arriving_unread.saturating_add(1),
         }
     }
 
@@ -372,30 +469,58 @@ impl Collection {
             Ok(output) => output,
             Err(error) => return self.fail(&error),
         };
-        let arrived = std::mem::take(&mut self.arriving);
-        if self.anew {
-            self.first_read_time = output.first_read_time.clone();
-            self.spans_two_times = false;
+        if let Some(error) = output.error {
+            self.said = error.message.map(|message| message.shown);
+            if self.read && self.coming.is_some() {
+                // A part of the answer does not take the place of what is there.
+                let next = if is_unreadable(error.code) {
+                    after_unreadable()
+                } else {
+                    tr!(
+                        "The server stopped before the end (code {code}). Choose Try again.",
+                        code = error.code
+                    )
+                };
+                self.halt(|what| Halted::stopped_by_server(what, next));
+                return false;
+            }
+            let mut report = if is_unreadable(error.code) {
+                said(tr!(
+                    "This page was read only in part. What arrived is shown."
+                ))
+            } else {
+                said(tr!(
+                    "The server stopped before the end of this page (code {code}). What arrived \
+                     is shown.",
+                    code = error.code
+                ))
+            };
+            if is_unreadable(error.code) {
+                report.next_step = after_unreadable();
+            }
+            self.halted = Some(Halted {
+                why: Why::Refused,
+                report,
+                said: self.said.take(),
+            });
         }
-        self.append(arrived.into_iter().map(|row| (row, false)).collect(), false);
-        self.loaded = output.loaded;
-        self.next = output.next;
-        self.more = if output.more_may_follow {
+        let arrived = std::mem::take(&mut self.arriving);
+        let unread = self.arriving_unread;
+        let into = self.reading_mut();
+        if into.pages == 0 {
+            into.first_read_time = output.first_read_time;
+        }
+        into.append(arrived.into_iter().map(|row| (row, false)).collect(), false);
+        into.unread = into.unread.saturating_add(unread);
+        into.loaded = output.loaded;
+        into.next = output.next;
+        into.more = if output.more_may_follow {
             More::MayExist
         } else {
             More::None
         };
-        self.read_time = output.read_time;
-        self.spans_two_times |= output.spans_two_times;
-        if let Some(error) = output.error {
-            self.failed = Some(crate::app::view::said(tr!(
-                "The server stopped before the end of this page (code {code}). What arrived is \
-                 shown.",
-                code = error.code
-            )));
-            self.said = error.message.map(|message| message.shown);
-            self.wanted = self.pages;
-        }
+        into.read_time = output.read_time;
+        into.spans_two_times |= output.spans_two_times;
         true
     }
 
@@ -409,73 +534,47 @@ impl Collection {
             .iter()
             .filter_map(|entry| rows::listed(entry, &self.this))
             .collect();
-        self.unread = output.entries.len().saturating_sub(found.len());
-        self.append(found, true);
-        self.loaded = output.loaded;
-        self.more = if output.next_page_token.is_some() {
+        let lost = output.entries.len().saturating_sub(found.len());
+        let lost = u64::try_from(lost).unwrap_or(u64::MAX);
+        let into = self.reading_mut();
+        into.append(found, true);
+        into.unread = into.unread.saturating_add(lost);
+        into.loaded = output.loaded;
+        into.more = if output.next_page_token.is_some() {
             More::Exist
         } else {
             More::None
         };
-        self.next = output.next_page_token;
-        self.first_read_time = None;
-        self.read_time = None;
-        self.spans_two_times = false;
+        into.next = output.next_page_token;
         true
     }
 
     fn fail(&mut self, error: &Error) -> bool {
-        self.arriving.clear();
-        let loaded = if self.anew { 0 } else { self.loaded };
-        let aim = if self.wanted > self.pages.saturating_add(1) {
-            self.loaded
-        } else {
-            0
+        // Agreeing to a refresh agrees to as many as are there.
+        let aim = match self.aim {
+            Aim::Anew { pages, .. } if pages > 1 => self.shown.loaded,
+            _ => 0,
         };
-        self.asks = LargeRead::of(error, loaded, aim);
+        self.asks = LargeRead::of(error, self.reading().loaded, aim);
         if self.asks.is_none() {
-            let what = tr!("The documents were not read.");
-            self.failed = Some(refusal(error, &what, LIST_PERMISSION));
-            self.wanted = self.pages.max(1);
+            self.halt(|what| Halted::refused(error, &what, LIST_PERMISSION));
         }
         false
     }
 
-    fn append(&mut self, arrived: Vec<(DataRow, bool)>, by_listing: bool) {
-        if self.anew {
-            self.anew = false;
-            self.rows = Arc::default();
-            self.missing = Arc::default();
-            self.discovery = Discovery::default();
-            self.selected.clear();
-            self.current = None;
-            self.looks.open.clear();
-            if by_listing || self.by_listing {
-                self.sort.clear();
-            }
-        }
-        self.by_listing = by_listing;
+    /// Shows the rows as they are now, all of them `anew` or with a page more.
+    fn show(&mut self, anew: bool) {
         self.read = true;
-        self.pages = self.pages.saturating_add(1);
-        let rows = Arc::make_mut(&mut self.rows);
-        let missing = Arc::make_mut(&mut self.missing);
-        for (row, gone) in arrived {
-            if gone {
-                missing.insert(rows.len());
-            }
-            rows.push(row);
-        }
-        let first = self.columns.is_empty() || self.pages == 1;
-        let fields: Vec<&Map> = self.rows.iter().map(|row| &row.fields).collect();
+        let fields: Vec<&Map> = self.shown.rows.iter().map(|row| &row.fields).collect();
         self.discovery.scan(fields.into_iter());
-        self.name_columns(first);
+        self.name_columns(anew);
         self.reorder();
     }
 
-    /// The columns the loaded rows have. The widths follow the `first` page (UX-201).
-    fn name_columns(&mut self, first: bool) {
+    /// The columns the loaded rows have. The widths follow the first page (UX-201).
+    fn name_columns(&mut self, anew: bool) {
         let shown = |row: &DataRow, name: &str| {
-            row.fields.get(name).map_or(0, |value| match value {
+            row.fields.get(name).map(|value| match value {
                 Value::String(text) => text.chars().take(MEASURED_CHARACTERS).count(),
                 Value::Timestamp(_) => TIMESTAMP_CHARACTERS,
                 Value::Reference(_) | Value::Map(_) | Value::Array(_) | Value::Bytes(_) => {
@@ -485,13 +584,16 @@ impl Collection {
                 _ => NUMBER_CHARACTERS,
             })
         };
-        let known = |key: &ColumnKey| self.columns.iter().find(|column| column.key == *key);
+        let rows = &self.shown.rows;
+        let first = rows.get(..self.shown.first).unwrap_or(rows);
+        let known = |key: &ColumnKey| {
+            let mut columns = self.columns.iter().filter(|_| !anew);
+            columns.find(|column| column.key == *key)
+        };
         let mut columns = Vec::with_capacity(self.discovery.names().len().saturating_add(1));
-        let ids = self.rows.iter().map(|row| row.id.chars().count()).max();
+        let ids = first.iter().map(|row| row.id.chars().count()).max();
         columns.push(Column {
-            characters: known(&ColumnKey::Id)
-                .filter(|_| !first)
-                .map_or(ids.unwrap_or(0), |column| column.characters),
+            characters: known(&ColumnKey::Id).map_or(ids.unwrap_or(0), |column| column.characters),
             key: ColumnKey::Id,
             kind: None,
         });
@@ -500,8 +602,7 @@ impl Collection {
                 continue;
             };
             let key = ColumnKey::Field(path);
-            let mut kinds = self
-                .rows
+            let mut kinds = rows
                 .iter()
                 .filter_map(|row| row.fields.get(name))
                 .map(Value::kind)
@@ -510,10 +611,11 @@ impl Collection {
                 Some(kind) => Some(kind).filter(|kind| kinds.all(|other| other == *kind)),
                 None => Some(Kind::Null),
             };
-            let characters = known(&key).filter(|_| !first).map_or_else(
+            let characters = known(&key).map_or_else(
                 || {
-                    let measured = self.rows.iter().map(|row| shown(row, name)).max();
-                    measured.unwrap_or(0)
+                    let widest =
+                        |rows: &[DataRow]| rows.iter().filter_map(|row| shown(row, name)).max();
+                    widest(first).or_else(|| widest(rows)).unwrap_or(0)
                 },
                 |column| column.characters,
             );
@@ -528,9 +630,9 @@ impl Collection {
 
     fn reorder(&mut self) {
         let (order, notes) = if self.sort.is_empty() {
-            ((0..self.rows.len()).collect(), Vec::new())
+            ((0..self.shown.rows.len()).collect(), Vec::new())
         } else {
-            sorted(&self.rows, &self.sort, &rows::metadata())
+            sorted(&self.shown.rows, &self.sort, &rows::metadata())
         };
         self.order = Arc::new(order);
         self.sort_notes = notes;
@@ -576,7 +678,7 @@ impl Collection {
     /// The loaded documents, in the order they were read.
     #[must_use]
     pub const fn rows(&self) -> &Arc<Vec<DataRow>> {
-        &self.rows
+        &self.shown.rows
     }
 
     /// The rows in the order they are shown, as places in [`Collection::rows`].
@@ -599,12 +701,12 @@ impl Collection {
     /// The rows that are paths without a document.
     #[must_use]
     pub const fn missing(&self) -> &Arc<BTreeSet<usize>> {
-        &self.missing
+        &self.shown.missing
     }
 
     #[must_use]
     pub const fn shows_missing(&self) -> bool {
-        self.show_missing
+        self.shown.by_listing
     }
 
     #[must_use]
@@ -639,13 +741,13 @@ impl Collection {
     #[must_use]
     pub fn current(&self) -> Option<(usize, &DataRow)> {
         let at = self.current?;
-        Some((at, self.rows.get(at)?))
+        Some((at, self.shown.rows.get(at)?))
     }
 
     /// Where the document of `row` is.
     #[must_use]
     pub fn spot_of(&self, row: usize) -> Option<Spot> {
-        self.rows.get(row).map(|row| self.spot.below(&row.id))
+        self.shown.rows.get(row).map(|row| self.spot.below(&row.id))
     }
 
     #[must_use]
@@ -661,45 +763,40 @@ impl Collection {
 
     #[must_use]
     pub const fn more_rows(&self) -> More {
-        self.more
+        self.shown.more
     }
 
     /// Whether another page can be asked for.
     #[must_use]
     pub const fn has_next(&self) -> bool {
-        self.next.is_some()
+        self.shown.next.is_some()
     }
 
+    /// Why the last read brought nothing, or not all.
     #[must_use]
-    pub const fn failed(&self) -> Option<&ErrorReport> {
-        self.failed.as_ref()
-    }
-
-    /// What the server said to a refusal, cleaned: shown as inert text.
-    #[must_use]
-    pub fn server_said(&self) -> Option<&str> {
-        self.said.as_deref()
+    pub const fn halted(&self) -> Option<&Halted> {
+        self.halted.as_ref()
     }
 
     /// How many documents arrived that could not be read.
     #[must_use]
-    pub const fn unread(&self) -> usize {
-        self.unread
+    pub const fn unread(&self) -> u64 {
+        self.shown.unread
     }
 
     /// The time the rows are of, as the server wrote it, and the first page's when the rows span
     /// two (FS-011); none for a listing, which has none.
     #[must_use]
     pub fn read_times(&self) -> Option<(&str, Option<&str>)> {
-        let first = self.first_read_time.as_deref();
-        let last = self.read_time.as_deref().or(first)?;
-        Some((last, first.filter(|_| self.spans_two_times)))
+        let first = self.shown.first_read_time.as_deref();
+        let last = self.shown.read_time.as_deref().or(first)?;
+        Some((last, first.filter(|_| self.shown.spans_two_times)))
     }
 
     /// Whether the rows were read by a listing, page by page.
     #[must_use]
     pub const fn is_by_listing(&self) -> bool {
-        self.by_listing
+        self.shown.by_listing
     }
 
     pub(super) const fn asks(&self) -> Option<LargeRead> {
@@ -710,10 +807,11 @@ impl Collection {
     #[must_use]
     pub fn as_value(&self) -> Value {
         Value::Map(
-            self.rows
+            self.shown
+                .rows
                 .iter()
                 .enumerate()
-                .filter(|(at, _)| !self.missing.contains(at))
+                .filter(|(at, _)| !self.shown.missing.contains(at))
                 .map(|(_, row)| (row.id.clone(), Value::Map(row.fields.clone())))
                 .collect(),
         )
@@ -722,8 +820,8 @@ impl Collection {
     /// How many documents are loaded and whether there are more (UX-161).
     #[must_use]
     pub fn count(&self) -> String {
-        let count = u64::try_from(self.rows.len()).unwrap_or(u64::MAX);
-        match self.more {
+        let count = u64::try_from(self.shown.rows.len()).unwrap_or(u64::MAX);
+        match self.shown.more {
             More::None => tr!(
                 one: "{count} document, all loaded",
                 other: "{count} documents, all loaded",

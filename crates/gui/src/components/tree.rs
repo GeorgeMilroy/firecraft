@@ -5,19 +5,25 @@
 //! Left closes it or goes to the one that holds it, and Enter goes to its place. An item that both
 //! holds others and leads somewhere is opened by its chevron and followed by a press elsewhere;
 //! with Ctrl (Cmd on macOS) or the middle button, it is followed in a new place.
+//!
+//! Where it is told what scrolls it, only the items in view are built, and the one with the focus
+//! wherever it is. When that one goes, as "Load more" does, the focus goes to what took its place.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Role, SharedString, Stateful, Window, canvas, div, point, px,
+    App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window,
+    canvas, div, point, px,
 };
 
 use super::choice::asks_for_menu;
+use super::inview::{self, Column, Piece};
 use super::spinner::spinner;
 use super::tag::Tone;
-use super::{Look, inner_ring, is_plain, is_ringed, kept_focus, step};
+use super::{Look, inner_ring, is_plain, is_ringed, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines, spoken};
@@ -178,7 +184,8 @@ pub struct Section {
 pub struct Tree {
     id: ElementId,
     name: SharedString,
-    sections: Vec<Section>,
+    sections: Rc<[Section]>,
+    scroll: Option<ScrollHandle>,
     on_go: Option<Pressed>,
     on_go_beside: Option<Pressed>,
     on_fold: Option<Pressed>,
@@ -190,16 +197,26 @@ impl Tree {
     pub fn new(
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
-        sections: Vec<Section>,
+        sections: impl Into<Rc<[Section]>>,
     ) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
-            sections,
+            sections: sections.into(),
+            scroll: None,
             on_go: None,
             on_go_beside: None,
             on_fold: None,
             on_menu: None,
+        }
+    }
+
+    /// Builds only what is in view while `scroll` scrolls the tree.
+    #[must_use]
+    pub fn scrolled_by(self, scroll: ScrollHandle) -> Self {
+        Self {
+            scroll: Some(scroll),
+            ..self
         }
     }
 
@@ -244,12 +261,67 @@ impl Tree {
     }
 }
 
+/// The item at `at`, counted through the sections.
+fn item(sections: &[Section], mut at: usize) -> Option<&Node> {
+    for section in sections {
+        if let Some(node) = section.nodes.get(at) {
+            return Some(node);
+        }
+        at = at.saturating_sub(section.nodes.len());
+    }
+    None
+}
+
+/// What the tree keeps from frame to frame.
+#[derive(Default)]
+struct Kept {
+    /// The focus of each item built last, and of the one it is to go to.
+    handles: HashMap<SharedString, FocusHandle>,
+    /// The item that had the focus last, and its place.
+    held: Option<(SharedString, usize)>,
+}
+
+impl Kept {
+    fn handle(&mut self, id: &SharedString, cx: &mut App) -> FocusHandle {
+        let handle = self.handles.entry(id.clone());
+        handle.or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// The place of the item with the focus. When that item went, what stands in its place now
+    /// takes the focus.
+    fn hold(
+        &mut self,
+        sections: &[Section],
+        count: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<usize> {
+        let held = self
+            .handles
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window));
+        let id = held.map(|(id, _)| id.clone())?;
+        let mut nodes = sections.iter().flat_map(|section| &section.nodes);
+        let at = nodes.position(|node| node.id == id).or_else(|| {
+            let (_, before) = self.held.as_ref().filter(|(held, _)| *held == id)?;
+            let at = (*before).min(count.checked_sub(1)?);
+            let next = self.handle(&item(sections, at)?.id, cx);
+            window.focus(&next, cx);
+            Some(at)
+        })?;
+        self.held = item(sections, at).map(|node| (node.id.clone(), at));
+        Some(at)
+    }
+}
+
 /// What the rows share while they are drawn.
 struct Rows {
     theme: Theme,
-    handles: Rc<Vec<FocusHandle>>,
-    /// The level of each row.
-    levels: Rc<Vec<usize>>,
+    kept: Entity<Kept>,
+    sections: Rc<[Section]>,
+    count: usize,
+    /// The item that is the tab stop.
+    current: usize,
     /// Where the item with the focus is drawn.
     at: Rc<std::cell::Cell<Bounds<Pixels>>>,
     on_go: Option<Pressed>,
@@ -260,10 +332,18 @@ struct Rows {
 
 impl Rows {
     /// The row of `node`. With `folds`, room is kept for a chevron.
-    fn row(&self, at: usize, node: &Node, folds: bool, window: &Window) -> Option<Stateful<Div>> {
+    fn row(
+        &self,
+        at: usize,
+        node: &Node,
+        folds: bool,
+        window: &Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let theme = &self.theme;
         let c = theme.colors;
-        let focus = self.handles.get(at)?;
+        let focus = self.kept.update(cx, |kept, cx| kept.handle(&node.id, cx));
+        let focus = &focus.tab_stop(at == self.current);
         let ringed = is_ringed(focus, Look::Live, window);
         let ink = if node.said.is_some() {
             c.text_secondary
@@ -311,8 +391,7 @@ impl Rows {
                 .justify_center()
                 .child(div().w(theme.hairline).bg(c.border))
         });
-        Some(
-            div()
+        div()
                 .id(node.id.clone())
                 .semantics(Role::TreeItem, spoken(&node.label), States::default())
                 .when_some(node.hint.clone().or_else(|| node.detail.clone()), |el, detail| {
@@ -320,7 +399,7 @@ impl Rows {
                 })
                 .aria_level(node.level.saturating_add(1))
                 .aria_position_in_set(at.saturating_add(1))
-                .aria_size_of_set(self.handles.len())
+                .aria_size_of_set(self.count)
                 .aria_selected(node.here)
                 .when_some(node.open, gpui::StatefulInteractiveElement::aria_expanded)
                 .track_focus(focus)
@@ -428,8 +507,7 @@ impl Rows {
                             .size_full(),
                     )
                 })
-                .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row))),
-        )
+                .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row)))
     }
 
     /// The chevron of `node`, or its room when it holds nothing.
@@ -473,7 +551,7 @@ impl Rows {
         at: usize,
         node: &Node,
     ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
-        let (handles, levels) = (self.handles.clone(), self.levels.clone());
+        let (kept, sections, count) = (self.kept.clone(), self.sections.clone(), self.count);
         let (id, level, open) = (node.id.clone(), node.level, node.open);
         let fold = self.on_fold.clone();
         let (asked, place) = (self.on_menu.clone(), self.at.clone());
@@ -501,19 +579,23 @@ impl Rows {
                 }
                 ("right", Some(true)) => {
                     let inner = at.saturating_add(1);
-                    levels.get(inner).filter(|of| **of > level).map(|_| inner)
+                    item(&sections, inner)
+                        .filter(|inner| inner.level > level)
+                        .map(|_| inner)
                 }
                 ("left", _) => (0..at)
                     .rev()
-                    .find(|before| levels.get(*before).is_some_and(|of| *of < level)),
+                    .find(|before| item(&sections, *before).is_some_and(|of| of.level < level)),
                 // Up and Down stop at the ends, as in a list.
                 ("up", _) if at == 0 => None,
-                ("down", _) if at.saturating_add(1) == handles.len() => None,
-                _ => step(key, at, handles.len(), Some(false)),
+                ("down", _) if at.saturating_add(1) == count => None,
+                _ => step(key, at, count, Some(false)),
             };
-            if let Some(handle) = next.and_then(|next| handles.get(next)) {
+            if let Some(next) = next.and_then(|next| item(&sections, next)) {
                 cx.stop_propagation();
-                window.focus(handle, cx);
+                // It is built in the next frame, wherever it is, because it has the focus.
+                let handle = kept.update(cx, |kept, cx| kept.handle(&next.id, cx));
+                window.focus(&handle, cx);
             }
         }
     }
@@ -522,47 +604,88 @@ impl Rows {
 impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let nodes: Vec<&Node> = self
+        let key = |part: &'static str| (self.id.clone(), part);
+        let kept = window.use_keyed_state(key("focus"), cx, |_, _| Kept::default());
+        let count = self
             .sections
             .iter()
-            .flat_map(|section| &section.nodes)
-            .collect();
-        let handles: Vec<FocusHandle> = nodes
-            .iter()
-            .map(|node| {
-                let id = ElementId::from((self.id.clone(), node.id.clone()));
-                kept_focus(&id, false, window, cx)
+            .map(|section| section.nodes.len())
+            .sum();
+        let held = kept.update(cx, |kept, cx| kept.hold(&self.sections, count, window, cx));
+        let current = held
+            .or_else(|| {
+                let mut nodes = self.sections.iter().flat_map(|section| &section.nodes);
+                nodes.position(|node| node.here)
             })
-            .collect();
-        let current = handles
-            .iter()
-            .position(|handle| handle.is_focused(window))
-            .or_else(|| nodes.iter().position(|node| node.here))
             .unwrap_or(0);
-        let handles = handles
-            .into_iter()
-            .enumerate()
-            .map(|(at, handle)| handle.tab_stop(at == current))
-            .collect();
         let rows = Rows {
             theme,
-            handles: Rc::new(handles),
-            levels: Rc::new(nodes.iter().map(|node| node.level).collect()),
+            kept: kept.clone(),
+            sections: self.sections.clone(),
+            count,
+            current,
             at: Rc::default(),
             on_go: self.on_go.clone(),
             on_go_beside: self.on_go_beside.clone(),
             on_fold: self.on_fold.clone(),
             on_menu: self.on_menu.clone(),
         };
-        let mut at = 0_usize;
+        let mut first = 0_usize;
         let mut sections = Vec::new();
+        let mut built = HashMap::new();
         for (place, section) in self.sections.iter().enumerate() {
-            let mut drawn = Vec::new();
             let folds = section.nodes.iter().any(|node| node.open.is_some());
-            for node in &section.nodes {
-                drawn.extend(rows.row(at, node, folds, window));
-                at = at.saturating_add(1);
-            }
+            let key = (
+                self.id.clone(),
+                SharedString::from(format!("column-{place}")),
+            );
+            let column = window.use_keyed_state(key, cx, |_, _| Column::<SharedString>::default());
+            let side = f32::from(theme.row_side);
+            let high = |node: &Node| match node.said {
+                Some(_) => column.read(cx).height(&node.id).unwrap_or(side),
+                None => side,
+            };
+            let view = self.scroll.as_ref().map_or([f32::MIN, f32::MAX], |scroll| {
+                column.read(cx).view(scroll, window)
+            });
+            let always = current.checked_sub(first);
+            let pieces = inview::pieces(
+                section.nodes.len(),
+                |at| section.nodes.get(at).map_or(0.0, high),
+                view,
+                always.as_slice(),
+            );
+            let gauges: Vec<Option<f32>> = pieces
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Item(at) => section.nodes.get(*at).map(high),
+                    Piece::Room(_) => None,
+                })
+                .collect();
+            let drawn: Vec<_> = pieces
+                .into_iter()
+                .zip(gauges)
+                .filter_map(|(piece, assumed)| {
+                    let at = match piece {
+                        Piece::Room(high) => return Some(inview::room(high).into_any_element()),
+                        Piece::Item(at) => at,
+                    };
+                    let node = section.nodes.get(at)?;
+                    let row = rows.row(first.saturating_add(at), node, folds, window, cx);
+                    let focus = kept.read(cx).handles.get(&node.id)?.clone();
+                    built.insert(node.id.clone(), focus);
+                    let gauge = self
+                        .scroll
+                        .as_ref()
+                        .filter(|_| node.said.is_some())
+                        .zip(assumed)
+                        .map(|(scroll, assumed)| {
+                            inview::gauge(&column, scroll, node.id.clone(), assumed)
+                        });
+                    Some(row.children(gauge).into_any_element())
+                })
+                .collect();
+            first = first.saturating_add(section.nodes.len());
             sections.push(
                 div()
                     .id(("section", place))
@@ -579,9 +702,18 @@ impl RenderOnce for Tree {
                             .truncate()
                             .child(inert(&capitals(&section.label))),
                     )
-                    .children(drawn),
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .children(self.scroll.as_ref().map(|it| inview::start(&column, it)))
+                            .children(drawn),
+                    ),
             );
         }
+        kept.update(cx, |kept, _| kept.handles = built);
         div()
             .id(self.id)
             .semantics(Role::Tree, spoken(&self.name), States::default())

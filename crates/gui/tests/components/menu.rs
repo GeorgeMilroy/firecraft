@@ -73,7 +73,7 @@ fn chosen(stage: &mut Stage<Bar>) -> Vec<SharedString> {
 
 #[test]
 fn the_keys_go_through_a_menu_and_its_submenus() {
-    covers!(UI: "UX-081", "UX-121");
+    covers!(UI: "UX-081", "UX-086", "UX-121");
     let mut stage = stage(900.0);
     stage.press("tab enter");
     assert_eq!(now(&mut stage), "Open");
@@ -146,6 +146,7 @@ fn the_pointer_opens_submenus_chooses_and_closes() {
     assert!(chosen(&mut stage).is_empty());
 }
 
+/// Of the widths and scales that the row names, the narrowest at the usual scale, for a menu.
 #[test]
 fn a_submenu_stays_in_a_narrow_window() {
     covers!(UI: "PRD-009");

@@ -381,7 +381,11 @@ fn the_sidebar_shows_how_each_service_answered_and_is_filtered() {
     assert_eq!(items(&mut stage), ["Firestore"]);
     stage.enter("nothing like it");
     assert_eq!(items(&mut stage), Vec::<String>::new());
-    assert!(says(&mut stage, "Label", "Nothing here matches."));
+    assert!(says(
+        &mut stage,
+        "Label",
+        "Nothing matches among what is loaded."
+    ));
 }
 
 #[test]

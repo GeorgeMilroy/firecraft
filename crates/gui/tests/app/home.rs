@@ -284,6 +284,7 @@ fn a_question_about_a_connection_closes_when_the_connection_changes() {
     assert!(saved.read_only && saved.environment == Tag::Production);
 }
 
+/// Searching the list and the pages of a long one are proven where the listing is.
 #[test]
 fn an_account_lists_its_projects_and_one_is_added() {
     covers!(UI: "UX-363", "UX-360", "CON-024");

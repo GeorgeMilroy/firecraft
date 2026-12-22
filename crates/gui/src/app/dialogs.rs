@@ -11,7 +11,7 @@ use firecraft_ui_core::app::front::editing::{
     COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
     colour_place, groups, hosts, takes_quota,
 };
-use firecraft_ui_core::app::front::firestore::{Asker, LargeRead, Reading};
+use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::google::address;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -38,6 +38,29 @@ use crate::components::toggle::Toggle;
 use crate::icons::Icon;
 use crate::text::Type;
 use crate::theme::Theme;
+
+/// What a large read is of, and how much of it there would be.
+fn read_facts(question: &Question) -> Vec<(String, String, Type)> {
+    let (spot, read) = (&question.spot, &question.read);
+    vec![
+        (tr!("Database"), spot.database.clone(), Type::MonoSmall),
+        (
+            tr!("Collection"),
+            spot.path().unwrap_or_default().to_owned(),
+            Type::MonoSmall,
+        ),
+        (tr!("Read so far"), read.loaded.to_string(), Type::MonoSmall),
+        (
+            tr!("The next page"),
+            tr!(
+                one: "up to {count} document",
+                other: "up to {count} documents",
+                count = read.items.saturating_sub(read.loaded)
+            ),
+            Type::Small,
+        ),
+    ]
+}
 
 /// Which dialog is open, and for what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,10 +162,11 @@ impl AppView {
                 Naming::Rename(group) => group.clone(),
             }));
         }
-        self.large_read().map(|(asker, _)| Kind::LargeRead(asker))
+        self.large_read()
+            .map(|question| Kind::LargeRead(question.asker))
     }
 
-    fn large_read(&self) -> Option<(Asker, LargeRead)> {
+    fn large_read(&self) -> Option<Question> {
         let tab = self.front.firestore_tab().map(|(tab, _)| tab);
         self.front.firestore.question(tab)
     }
@@ -360,12 +384,25 @@ impl AppView {
             Kind::LargeRead(_) => (
                 tr!("Read more documents?"),
                 self.large_read()
-                    .map(|(_, asks)| {
-                        tr!(
-                            "The next page would bring this to {items} documents read, each \
-                             billed as one read. FireCraft asks before it reads that many.",
-                            items = asks.items
-                        )
+                    .map(|question| {
+                        let billed = !front
+                            .connections
+                            .get(&question.spot.connection)
+                            .is_some_and(is_emulator);
+                        let items = question.read.items;
+                        if billed {
+                            tr!(
+                                "The next page would bring this to {items} documents read, each \
+                                 billed as one read. FireCraft asks before it reads that many.",
+                                items = items
+                            )
+                        } else {
+                            tr!(
+                                "The next page would bring this to {items} documents read. \
+                                 FireCraft asks before it reads that many.",
+                                items = items
+                            )
+                        }
                     })
                     .unwrap_or_default(),
                 Tone::Warning,
@@ -663,12 +700,25 @@ impl AppView {
                 )
             }
             Kind::LargeRead(_) => (
-                body().children(self.large_read().map(|(_, asks)| {
-                    text(&tr!(
-                        "If you go on, FireCraft asks again at {items} documents.",
-                        items = asks.up_to
-                    ))
-                })),
+                body().map(|el| match self.large_read() {
+                    Some(question) => el
+                        .children(
+                            front
+                                .connections
+                                .get(&question.spot.connection)
+                                .map(|view| named(view, theme)),
+                        )
+                        .child(facts(
+                            &read_facts(&question),
+                            self.class == LayoutClass::Compact,
+                            theme,
+                        ))
+                        .child(text(&tr!(
+                            "If you go on, FireCraft asks again above {items} documents.",
+                            items = question.read.up_to
+                        ))),
+                    None => el,
+                }),
                 main(tr!("Read on")),
             ),
             Kind::Settings(_) => {

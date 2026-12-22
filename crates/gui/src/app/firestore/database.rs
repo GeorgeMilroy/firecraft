@@ -36,14 +36,14 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(theme.space.xl);
+        if let Some(report) = state.unsaved(spot) {
+            let again = Reading::SaveTyped(spot.clone());
+            content = content.child(self.refused_with(report, again, theme, cx));
+        }
         if let Some(listed) = state.listed(spot) {
-            if let Some(report) = listed.failed() {
-                let again = if listed.is_read() && listed.more_exist() {
-                    Reading::More(spot.clone())
-                } else {
-                    Reading::List(spot.clone())
-                };
-                content = content.child(self.refused_with(report, again, theme, cx));
+            if let Some(halted) = listed.halted() {
+                let again = Reading::ListAgain(spot.clone(), Some(tab));
+                content = content.child(self.halted(halted, spot, again, theme, cx));
             }
             let list = &self.rows;
             let entries: Vec<AnyElement> = listed
@@ -104,21 +104,21 @@ impl AppView {
                                 .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),
                         ),
                 );
-            } else if listed.more_exist() && listed.failed().is_none() {
+            } else if listed.offers_more() {
                 content = content.child(
                     div().flex().child(
                         Button::new("more-collections", tr!("Load more"))
-                            .on_click(self.on(read(Reading::More(spot.clone())), cx)),
+                            .on_click(self.on(read(Reading::More(spot.clone(), Some(tab))), cx)),
                     ),
                 );
             }
         } else {
-            // The listing was stopped before anything came.
+            // Nothing asked for the listing yet.
             content = content.child(
                 div().flex().child(
                     Button::new("list-collections", tr!("List the collections"))
                         .icon(Icon::RefreshCw)
-                        .on_click(self.on(read(Reading::List(spot.clone())), cx)),
+                        .on_click(self.on(read(Reading::List(spot.clone(), Some(tab))), cx)),
                 ),
             );
         }

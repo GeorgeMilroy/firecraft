@@ -536,6 +536,11 @@ All notable changes to FireCraft are recorded here. The format follows
   before a read above the limit in the settings.
 - Copying of cells, rows, paths and documents as text, Typed JSON, plain JSON or CSV; a text that a
   spreadsheet would run as a formula is made harmless in CSV.
+- A read of Firestore that was declined, stopped or refused says so in the tab and in the sidebar,
+  with a button to try again. A refresh replaces what is shown only when its answer has come; until
+  then, and after a refusal, the rows from before stay and are marked as not refreshed.
+- The question before a large read names the connection with its tag, the database and the
+  collection, and says how much was read and how much the next page can add.
 
 ### Changed
 

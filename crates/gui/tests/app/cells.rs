@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
+use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
 use serde_json::json;
 
-use crate::editing::{beside, has, held, is_unsaved, others_set, part, select};
+use crate::editing::{beside, has, held, is_unsaved, others_set, part, select, wait};
 use crate::firestore::{collection, menu_of, says, stocked};
-use crate::pictures::{ending, everywhere, first};
+use crate::pictures::{ending, everywhere, first, pictures};
 use crate::querying::last;
 use crate::rig::Rig;
 use crate::say::fill;
@@ -264,6 +265,77 @@ fn a_cell_that_is_edited_out_of_view_is_named_and_led_back_to() {
     assert_eq!(focused(&mut stage), "Value");
     assert!(!says(&mut stage, line));
     assert_eq!(rig.network.commits(), 0);
+}
+
+/// What becomes of a save that was sent while its cell was not in view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// Its answer was lost, and the document tells that it was made.
+    Made,
+    /// Its answer was lost, and it was not made.
+    NotMade,
+    /// Its answer was lost, and others changed the document since.
+    Changed,
+}
+
+#[test]
+fn a_cell_out_of_view_whose_save_has_no_answer_is_said_to_be_unsettled() {
+    covers!(UI: "UX-105", "FS-088", "FS-095");
+    for end in [End::Made, End::NotMade, End::Changed] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "orders");
+        let cell = stage.tree().starting("GridCell", "0000");
+        stage.click(&cell);
+        rig.press(&mut stage, "right enter");
+        types(&rig, &mut stage, "77");
+        finds(&rig, &mut stage, "0045");
+        let edited = "You are editing number of 0000";
+        assert!(says(&mut stage, edited), "{end:?}");
+        match end {
+            End::Made => rig.network.loses_the_next_commit(true),
+            End::NotMade => rig.network.loses_the_next_commit(false),
+            End::Changed => rig
+                .network
+                .loses_the_next_commit_to("orders/0000", json!({"number": {"integerValue": "99"}})),
+        }
+        rig.press(&mut stage, "secondary-s");
+        rig.click(&mut stage, "Button", "Save");
+        wait(&rig, &mut stage);
+        rig.network
+            .firestore(|firestore| firestore.mood = Mood::Answers);
+        if end == End::Changed {
+            assert!(says(&mut stage, "it is not known whether"));
+            rig.press(&mut stage, "escape");
+        }
+        // Nothing can be typed in it now, and nobody knows that nothing is saved.
+        assert!(!says(&mut stage, edited), "{end:?}");
+        assert!(!says(&mut stage, "changes that are not saved"), "{end:?}");
+        assert!(says(&mut stage, "changes that are not settled yet"));
+        assert!(is_unsaved(&mut stage, "orders"));
+        if end == End::NotMade {
+            pictures(&rig, &mut stage, "edit-cell-unsettled", true);
+            rig.adapt(&mut stage, first());
+        }
+        let commits = rig.network.commits();
+        // The cell itself leads to what there is to know, and takes nothing over it.
+        rig.click(&mut stage, "Button", "Go on editing 0000");
+        assert!(!has(&mut stage, "Group", "number of 0000"), "{end:?}");
+        if end == End::Changed {
+            assert!(says(&mut stage, "Waits for your choice"));
+            assert!(has(&mut stage, "Button", "Compare and decide"));
+        } else {
+            assert!(says(&mut stage, "Not known whether it is saved"));
+            rig.click(&mut stage, "Button", "Read it to find out");
+            assert_eq!(is_unsaved(&mut stage, "orders"), end == End::NotMade);
+        }
+        if end == End::NotMade {
+            assert_eq!(value(&mut stage, "number").value, "77");
+            assert!(!stage.node("Button", "Save…").disabled);
+        }
+        assert_eq!(rig.network.commits(), commits, "{end:?}");
+        assert!(!says(&mut stage, edited));
+    }
 }
 
 fn everywhere_out_of_view(rig: &Rig, stage: &mut Stage<AppView>) {

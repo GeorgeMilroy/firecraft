@@ -628,6 +628,8 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Changed
 
+- The line that says that edited documents are not in view no longer calls their changes "not saved"
+  while it is not known what became of a save.
 - The colour of a connection is chosen from options that each keep their swatch beside their
   name, set further apart, wrapping as whole options in a narrow window; the gallery shows the
   eight connection colours in both themes.

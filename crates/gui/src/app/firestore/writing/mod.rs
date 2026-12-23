@@ -707,7 +707,11 @@ impl AppView {
                 && edit.is_unsaved()
                 && !self.is_in_cell(edit.spot())
         });
+        let edits: Vec<&Edit> = edits.collect();
+        // Of a save without an answer it is not known that nothing is saved.
+        let unsaved = edits.iter().all(|edit| edit.was_saved() == Some(false));
         let buttons: Vec<AnyElement> = edits
+            .into_iter()
             .map(|edit| {
                 let number = edit.number;
                 Button::new(
@@ -728,11 +732,20 @@ impl AppView {
             })
             .collect();
         (!buttons.is_empty()).then(|| {
-            let said = tr!(
-                one: "A document with changes that are not saved is not shown now.",
-                other: "{count} documents with changes that are not saved are not shown now.",
-                count = buttons.len()
-            );
+            let said = if unsaved {
+                tr!(
+                    one: "A document with changes that are not saved is not shown now.",
+                    other: "{count} documents with changes that are not saved are not shown now.",
+                    count = buttons.len()
+                )
+            } else {
+                tr!(
+                    one: "A document with changes that are not settled yet is not shown now.",
+                    other: "{count} documents with changes that are not settled yet are not shown \
+                            now.",
+                    count = buttons.len()
+                )
+            };
             strip("unseen-edits", theme)
                 .border_t(theme.hairline)
                 .child(say(&said, Type::Caption, theme.colors.warning, theme))

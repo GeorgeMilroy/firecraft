@@ -1,0 +1,167 @@
+//! The frames of the table with Find open (UX-108): rows of thirty short strings and numbers,
+//! searched, and scrolled from top to bottom at 40 rows a frame and back.
+//!
+//! An optimized build loads 100,000 rows, scrolls the whole way, and holds that a frame takes no
+//! longer than over the first page alone. A debug build, many times slower, takes two pages, so
+//! that every run holds the rule that only what is in view is drawn. The figures are printed. A
+//! frame is the event and what it makes the app draw, with the accessibility tree and without
+//! what the graphics device does: they are no proof of the budget of ARC-061. Loading takes half
+//! an hour; run it as the benchmarks run:
+//!
+//! ```text
+//! cargo nextest run -p firecraft-gui --all-features --profile bench --cargo-profile release \
+//!     --test app -E 'test(frame_time)' --no-capture
+//! ```
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    clippy::indexing_slicing,
+    clippy::print_stdout,
+    reason = "the figures are the record of the test"
+)]
+
+use std::time::{Duration, Instant};
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::tokens::data::FIND_PAUSE;
+use serde_json::{Value, json};
+
+use crate::finding::position;
+use crate::firestore::{DEFAULT, collection, stocked};
+use crate::pictures::first;
+use crate::rig::Rig;
+use crate::say::{has, says};
+
+const PAGE: usize = 1_000;
+const PAGES: usize = if cfg!(debug_assertions) { 2 } else { 100 };
+/// How often the first page alone is scrolled.
+const ROUNDS: usize = if cfg!(debug_assertions) { 1 } else { 20 };
+const FIELDS: usize = 30;
+/// How many rows each frame scrolls.
+const STEP: usize = 40;
+
+/// The fields of a document: short strings and numbers, by turns.
+fn fields(row: usize) -> Value {
+    let field = |field: usize| {
+        let value = if field.is_multiple_of(2) {
+            json!({"stringValue": format!("v{}", (row * 7 + field) % 1_000)})
+        } else {
+            json!({"integerValue": (row * 31 + field).to_string()})
+        };
+        (format!("field{field:02}"), value)
+    };
+    (0..FIELDS)
+        .map(field)
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Prints how long most of the frames took, and the longest. The time that half of them kept.
+fn figures(what: &str, mut times: Vec<Duration>) -> Duration {
+    times.sort_unstable();
+    let at = |percent: usize| times[(times.len() * percent / 100).min(times.len() - 1)];
+    println!(
+        "{what}: {} frames, p50 {:?}, p95 {:?}, p99 {:?}, longest {:?}",
+        times.len(),
+        at(50),
+        at(95),
+        at(99),
+        at(100)
+    );
+    at(50)
+}
+
+/// Scrolls down to the last row and back, and times each frame.
+fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> Vec<Duration> {
+    let row = stage.node("GridCell", "row000001");
+    let at = row.middle();
+    let next = stage.node("GridCell", "row000002").middle();
+    let step = (next.1 - at.1) * STEP as f32;
+    let frames = rows.div_ceil(STEP);
+    stage.point_at(at);
+    let mut times = Vec::with_capacity(frames * 2);
+    for by in [-step, step] {
+        for frame in 0..frames {
+            let start = Instant::now();
+            stage.wheel(at, (0.0, by));
+            times.push(start.elapsed());
+            if frame % 100 == 0 {
+                let drawn = stage.tree().all("Row").count();
+                assert!((1..=STEP * 3).contains(&drawn), "{drawn} rows are drawn");
+            }
+        }
+        let end = if by < 0.0 { rows - 1 } else { 0 };
+        assert!(says(stage, &format!("row{end:06}")), "row {end} is reached");
+    }
+    times
+}
+
+/// Holds the page `page` and the next one on the server, and no other: it reads all that it has
+/// for each page that it gives.
+fn serve(rig: &Rig, page: usize) {
+    rig.network.firestore(|firestore| {
+        let name = |row: usize| format!("many/row{row:06}");
+        for row in (page * PAGE..(page + 2) * PAGE).filter(|row| *row < PAGE * PAGES) {
+            firestore.put(DEFAULT, &name(row), fields(row));
+        }
+        for row in page.saturating_sub(1) * PAGE..page * PAGE {
+            firestore.remove(DEFAULT, &name(row));
+        }
+    });
+}
+
+/// Waits until the page that was asked for is there, which takes a large one several turns.
+fn arrives(rig: &Rig, stage: &mut Stage<AppView>) {
+    while has(stage, "Button", "Stop") {
+        rig.follow(stage);
+    }
+}
+
+#[test]
+fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
+    covers!(UI: "UX-108");
+    let rows = PAGE * PAGES;
+    let rig: Rig = stocked();
+    rig.set("behavior.firestore_page_size", PAGE);
+    rig.set("safety.large_read_items", 1_000_000);
+    serve(&rig, 0);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "many");
+    arrives(&rig, &mut stage);
+    let few = (0..ROUNDS).flat_map(|_| there_and_back(&mut stage, PAGE));
+    let few = figures("One page, Find closed", few.collect());
+    let start = Instant::now();
+    for page in 1..PAGES {
+        serve(&rig, page);
+        rig.click(&mut stage, "Button", "Load more");
+        arrives(&rig, &mut stage);
+    }
+    assert!(says(&mut stage, &format!("{rows} documents loaded")));
+    println!("the other pages loaded in {:?}", start.elapsed());
+    figures("Find closed", there_and_back(&mut stage, rows));
+
+    rig.press(&mut stage, "secondary-f");
+    let start = Instant::now();
+    stage.enter("v77");
+    let mut slices = vec![start.elapsed()];
+    while position(&mut stage).ends_with('…') || position(&mut stage).ends_with("so far") {
+        let slice = Instant::now();
+        stage.advance(FIND_PAUSE);
+        slices.push(slice.elapsed());
+    }
+    println!(
+        "searched in {:?}: {}",
+        start.elapsed(),
+        position(&mut stage)
+    );
+    figures("Searching", slices);
+    let all = figures("Find open", there_and_back(&mut stage, rows));
+    let bound = few * 3 / 2 + Duration::from_millis(2);
+    assert!(
+        all <= bound,
+        "a frame over {rows} rows takes {all:?}, over {PAGE} {few:?}"
+    );
+}

@@ -2,6 +2,7 @@
 //! no frame waits for it. The matches are counted as they are found. The current one is known by
 //! what it is in, so that it stays there when rows come or change places.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -9,8 +10,7 @@ use std::ops::Range;
 
 use firecraft_i18n::tr;
 
-use super::find::matches;
-use super::json_state::find_in;
+use super::find::{Needle, Reached};
 use crate::tokens::data::{FIND_MATCHES, FIND_PART_BYTES, FIND_SLICE_BYTES, FIND_TEXT};
 use crate::wire;
 
@@ -62,7 +62,8 @@ struct Sought {
     unit: usize,
     identity: u64,
     part: u64,
-    from: usize,
+    /// Which one it was of those in its part.
+    nth: usize,
     /// The first match after its part, once its unit was seen; none in the unit while the part
     /// was not passed.
     after_part: Option<usize>,
@@ -72,19 +73,37 @@ struct Sought {
     after_unit: Option<usize>,
 }
 
+/// The unit that is being searched.
+#[derive(Default)]
+struct Begun {
+    /// Where its matches begin.
+    first: usize,
+    /// It is the one that the match of before is in.
+    of_sought: bool,
+    /// Where the matches of the part begin that the match of before is in.
+    part_from: Option<usize>,
+    /// The parts that are not searched yet, and how far the first of them was.
+    left: VecDeque<(u64, String)>,
+    reached: Reached,
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Search {
     query: String,
     match_case: bool,
+    needle: Needle,
     hits: Vec<Hit>,
-    /// The unit that is searched next.
+    /// The unit that is searched next, or now.
     next: usize,
+    begun: Option<Begun>,
     ended: bool,
     /// There are more matches than are kept.
     cut: bool,
     current: Option<usize>,
     sought: Option<Sought>,
+    /// The steps that the user asked for while the current match was sought: forward, and back.
+    owed: [usize; 2],
     /// The current match is to be brought into view.
     reveal: bool,
 }
@@ -120,6 +139,7 @@ impl Search {
         }
         query.clone_into(&mut self.query);
         self.match_case = match_case;
+        self.needle = Needle::new(query, match_case);
         self.elsewhere();
         self.reveal = true;
         true
@@ -129,17 +149,20 @@ impl Search {
     pub fn elsewhere(&mut self) {
         self.clear();
         self.sought = None;
+        self.owed = [0, 0];
         self.reveal = false;
     }
 
     /// What is searched changed, `before` it or its order: the current match is looked for again.
     pub fn again(&mut self, identity: Option<u64>) {
-        if let (Some(hit), Some(identity)) = (self.current(), identity) {
+        if let (Some(at), Some(hit), Some(identity)) = (self.current, self.current(), identity) {
+            let before = self.hits.iter().take(at).rev();
+            let same = before.take_while(|it| it.unit == hit.unit && it.part == hit.part);
             self.sought = Some(Sought {
                 unit: hit.unit,
                 identity,
                 part: hit.part,
-                from: hit.range.start,
+                nth: same.count(),
                 after_part: None,
                 met: false,
                 after_unit: None,
@@ -156,6 +179,7 @@ impl Search {
     fn clear(&mut self) {
         self.hits = Vec::new();
         self.next = 0;
+        self.begun = None;
         self.ended = self.query.is_empty();
         self.cut = false;
         self.current = None;
@@ -167,56 +191,92 @@ impl Search {
         !self.ended
     }
 
-    /// Searches the next slice of `ground`.
+    /// Searches the next slice of `ground`, which may end within a long text.
     pub fn step(&mut self, ground: &dyn Ground) {
         let mut spent = 0_usize;
         while !self.ended && spent < FIND_SLICE_BYTES {
-            if self.next >= ground.count() || self.cut {
+            let begun = self.begun.take();
+            if begun.is_none() && (self.next >= ground.count() || self.cut) {
                 self.end();
                 return;
             }
-            spent = spent.saturating_add(self.search(self.next, ground));
-            self.next = self.next.saturating_add(1);
+            let unit = self.next;
+            let each = ground.counts_occurrences();
+            let mut begun = begun.unwrap_or_else(|| {
+                let sought = self.sought.as_ref();
+                let of_sought = sought.is_some_and(|it| ground.identity(unit) == it.identity);
+                let mut begun = Begun {
+                    first: self.hits.len(),
+                    of_sought,
+                    ..Begun::default()
+                };
+                spent = spent.saturating_add(FIND_PART_BYTES);
+                ground.visit(unit, &mut |part, text| {
+                    if !begun.left.is_empty()
+                        || !self.read(&mut begun, part, text, each, &mut spent)
+                    {
+                        begun.left.push_back((part, text.to_owned()));
+                    }
+                });
+                begun
+            });
+            while spent < FIND_SLICE_BYTES
+                && let Some((part, text)) = begun.left.pop_front()
+            {
+                if !self.read(&mut begun, part, &text, each, &mut spent) {
+                    begun.left.push_front((part, text));
+                }
+            }
+            if !begun.left.is_empty() {
+                self.begun = Some(begun);
+                return;
+            }
+            self.follow(unit, begun.first, begun.of_sought, begun.part_from);
+            self.next = unit.saturating_add(1);
+            self.settle();
         }
     }
 
-    /// Searches one unit, and says what that cost.
-    fn search(&mut self, unit: usize, ground: &dyn Ground) -> usize {
-        let first = self.hits.len();
-        let of_sought = self
-            .sought
-            .as_ref()
-            .is_some_and(|sought| ground.identity(unit) == sought.identity);
-        let each = ground.counts_occurrences();
-        let mut cost = FIND_PART_BYTES;
-        // The place among the matches after which the part of the match of before comes.
-        let mut passed = None;
-        let sought_part = self.sought.as_ref().map(|sought| sought.part);
-        ground.visit(unit, &mut |part, text| {
-            cost = cost
-                .saturating_add(text.len())
-                .saturating_add(FIND_PART_BYTES);
-            if of_sought && sought_part == Some(part) {
-                passed = Some(self.hits.len());
-            }
-            if each {
-                let found = find_in(text, &self.query, self.match_case);
-                let hit = |range| Hit { unit, part, range };
-                self.hits.extend(found.into_iter().map(hit));
-            } else if matches(text, &self.query, self.match_case) {
-                self.hits.push(Hit {
-                    unit,
-                    part,
-                    range: Range::default(),
-                });
-            }
-        });
-        if self.hits.len() > FIND_MATCHES {
-            self.hits.truncate(FIND_MATCHES);
-            self.cut = true;
+    /// Searches a part of the unit that is `begun` from where it was left, as far as the slice
+    /// goes. Whether it was searched to its end.
+    fn read(
+        &mut self,
+        begun: &mut Begun,
+        part: u64,
+        text: &str,
+        each: bool,
+        spent: &mut usize,
+    ) -> bool {
+        let from = begun.reached.at;
+        let until = from.saturating_add(FIND_SLICE_BYTES.saturating_sub(*spent));
+        let is_sought = |sought: &Sought| sought.part == part;
+        if from == 0 && begun.of_sought && self.sought.as_ref().is_some_and(is_sought) {
+            begun.part_from = Some(self.hits.len());
         }
-        self.follow(unit, first, of_sought, passed);
-        cost
+        let mut ended = false;
+        while !self.cut
+            && !ended
+            && let Some(range) = self.needle.next(text, &mut begun.reached, until)
+        {
+            if self.hits.len() == FIND_MATCHES {
+                self.cut = true;
+                break;
+            }
+            // One is enough when the part as a whole is the match.
+            ended = !each;
+            let range = if each { range } else { Range::default() };
+            let unit = self.next;
+            self.hits.push(Hit { unit, part, range });
+        }
+        // Writing the text took its time too, read to its end or not.
+        let to = if ended { text.len() } else { begun.reached.at };
+        let read = to.saturating_sub(from);
+        *spent = spent.saturating_add(read).saturating_add(FIND_PART_BYTES);
+        if ended || self.cut || begun.reached.at >= text.len() {
+            begun.reached = Reached::default();
+            return true;
+        }
+        false
     }
 
     /// Makes the match of before current when it is among those from `first` on, which `unit` has.
@@ -231,17 +291,16 @@ impl Search {
         if is_its {
             sought.met = true;
             let from = passed.unwrap_or(first);
-            let there = self.hits.iter().enumerate().skip(from).find(|(_, hit)| {
-                hit.unit == unit && (hit.part != sought.part || hit.range.start >= sought.from)
-            });
-            if let Some((at, hit)) = there {
-                if hit.part == sought.part && hit.range.start == sought.from {
-                    self.current = Some(at);
-                    self.sought = None;
-                    return;
-                }
-                sought.after_part = Some(at);
+            let part = self.hits.iter().skip(from);
+            let in_part = part.take_while(|hit| hit.unit == unit && hit.part == sought.part);
+            let in_part = in_part.count();
+            if sought.nth < in_part {
+                self.current = Some(from.saturating_add(sought.nth));
+                self.sought = None;
+                return;
             }
+            let after = from.saturating_add(in_part);
+            sought.after_part = (after < count).then_some(after);
         } else if sought.met && sought.after_part.is_none() && count > first {
             sought.after_part = Some(first);
         }
@@ -265,14 +324,44 @@ impl Search {
             let after = if sought.met { None } else { sought.after_unit };
             self.current = after.or(last);
         }
+        self.settle();
+    }
+
+    /// Takes the steps that were asked for before the current match was found again, once it is
+    /// known where they lead.
+    fn settle(&mut self) {
+        let [forward, back] = self.owed;
+        if forward == back {
+            self.owed = [0, 0];
+        }
+        let Some(at) = self.current.filter(|_| self.sought.is_none()) else {
+            return;
+        };
+        let count = self.hits.len();
+        let known = at >= back && at.saturating_add(forward) < count;
+        if !known && !self.ended {
+            return;
+        }
+        // Round and round, as single steps go.
+        let turns = |steps: usize| steps.checked_rem(count).unwrap_or(0);
+        let ahead = turns(forward).saturating_add(count.saturating_sub(turns(back)));
+        self.current = Some(turns(at.saturating_add(ahead)));
+        self.owed = [0, 0];
     }
 
     /// Goes to the next match, after the last back to the first, or to the one before.
     pub fn go(&mut self, forward: bool) {
+        if self.sought.is_some() || self.owed != [0, 0] {
+            let [ahead, back] = &mut self.owed;
+            let steps = if forward { ahead } else { back };
+            *steps = steps.saturating_add(1);
+            self.reveal = true;
+            self.settle();
+            return;
+        }
         let Some(last) = self.hits.len().checked_sub(1) else {
             return;
         };
-        self.sought = None;
         self.current = Some(match (self.current, forward) {
             (None, true) => 0,
             (None, false) => last,
@@ -291,7 +380,7 @@ impl Search {
 
     /// The current match, when it is to be brought into view: once.
     pub fn to_reveal(&mut self) -> Option<Hit> {
-        if !self.reveal {
+        if !self.reveal || self.owed != [0, 0] {
             return None;
         }
         let hit = self.current()?.clone();
@@ -556,6 +645,84 @@ mod tests {
         search.go(true);
         change(&mut search, &ground.clone(), &ground);
         assert_eq!(search.position(), "3 of 4", "it stays on the occurrence");
+    }
+
+    #[test]
+    fn the_current_match_stays_on_its_occurrence_when_the_text_before_it_changes() {
+        covers!(UI: "UX-108");
+        let text = |lines: &[(&'static str, &[&str])]| {
+            let mut ground = rows(lines);
+            ground.1 = true;
+            ground
+        };
+        let ground = text(&[("1", &["x x x"]), ("2", &["x"])]);
+        let mut search = Search::default();
+        search.seek("x", false);
+        run(&mut search, &ground);
+        search.go(true);
+        // The second of its line, though another place holds the first now.
+        let other = text(&[("0", &["x"]), ("1", &["now x x x"]), ("2", &["x"])]);
+        change(&mut search, &ground, &other);
+        assert_eq!(search.position(), "3 of 5");
+        // There is no second one any more: the next after it.
+        let fewer = text(&[("0", &["x"]), ("1", &["x"]), ("2", &["x"])]);
+        change(&mut search, &other, &fewer);
+        assert_eq!(current(&search, &fewer), ("2", 0));
+    }
+
+    #[test]
+    fn a_step_asked_for_while_the_match_is_sought_is_taken_from_it() {
+        covers!(UI: "UX-108");
+        let names = ["a", "b", "c", "d", "e"];
+        let filler = "y".repeat(FIND_SLICE_BYTES);
+        let row = |name: &&'static str| (*name, vec!["x".to_owned(), filler.clone()]);
+        let ground = Rows(names.iter().map(row).collect(), false);
+        let begin = || {
+            let mut search = Search::default();
+            search.seek("x", false);
+            run(&mut search, &ground);
+            (0..3).for_each(|_| search.go(true));
+            let _ = search.to_reveal();
+            search.again(Some(ground.identity(3)));
+            search.step(&ground);
+            assert!(search.is_running() && search.current().is_none());
+            search
+        };
+        for (steps, name, at) in [
+            (vec![true], "e", "5 of 5"),
+            (vec![false], "c", "3 of 5"),
+            (vec![true, true], "a", "1 of 5"),
+            (vec![false, false, false, false], "e", "5 of 5"),
+            (vec![true, false], "d", "4 of 5"),
+        ] {
+            let mut search = begin();
+            for forward in steps {
+                search.go(forward);
+                assert!(search.to_reveal().is_none(), "it is not known where to");
+            }
+            run(&mut search, &ground);
+            assert_eq!(current(&search, &ground), (name, 0));
+            assert_eq!(search.position(), at);
+            assert!(search.to_reveal().is_some());
+        }
+    }
+
+    #[test]
+    fn a_slice_ends_within_a_long_text() {
+        covers!(UI: "UX-108");
+        let long = format!("{}needle", "hay ".repeat(FIND_SLICE_BYTES));
+        for each in [false, true] {
+            let ground = Rows(vec![("a", vec![long.clone(), "needle".to_owned()])], each);
+            let mut search = Search::default();
+            search.seek("needle", false);
+            let mut slices = 0_usize;
+            while search.is_running() {
+                search.step(&ground);
+                slices = slices.saturating_add(1);
+            }
+            assert!(slices >= 4, "{slices}");
+            assert_eq!(places(&search, &ground), [("a", 0), ("a", 1)]);
+        }
     }
 
     #[test]

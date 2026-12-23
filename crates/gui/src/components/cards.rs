@@ -145,8 +145,18 @@ impl Cards {
     ) -> impl IntoElement {
         let c = theme.colors;
         let title = self.rows.cell(row, &self.title);
-        let cells: Vec<(SharedString, Cell, Found)> = self
-            .lines
+        let mut lines = self.lines.clone();
+        let current = self.found.as_ref().and_then(|finds| finds.current(row));
+        if let Some(id) = current.filter(|id| *id != self.title)
+            && !lines.iter().any(|line| line.id == id)
+            && let Some(last) = lines.last_mut()
+        {
+            // The field with the match is shown, though cards have no room for it: every card
+            // is as high as the others, so that it takes the place of the last one.
+            let label = id.clone();
+            *last = Line { id, label };
+        }
+        let cells: Vec<(SharedString, Cell, Found)> = lines
             .iter()
             .map(|line| {
                 let cell = self.rows.cell(row, &line.id);

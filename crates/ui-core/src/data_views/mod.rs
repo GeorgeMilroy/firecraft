@@ -27,6 +27,7 @@ pub mod glyphs;
 pub mod json;
 pub mod json_state;
 pub mod layout;
+pub mod line_marks;
 pub mod paste;
 mod places;
 pub mod previews;

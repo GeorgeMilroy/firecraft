@@ -1,10 +1,10 @@
 //! A value edited in its cell of the table (FS-095, UX-105). It is an edit of the document as any
 //! other: what is typed is in its drafts, and saving it shows first what is sent. The cell is
-//! only another place to type it in, over the table and at its active cell.
+//! only another place to type it in, over the cell that shows it and over no other: where that
+//! cell is not in view, a line says what is being edited and leads back to it.
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
-use firecraft_ui_core::app::front::firestore::collection::DataView;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -14,18 +14,20 @@ use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, Focusable as _, KeyDownEvent, Point, Role, Subscription, Window,
-    anchored, deferred, div,
+    AnyElement, Bounds, Context, Entity, Focusable as _, KeyDownEvent, Pixels, Point, Role,
+    Subscription, Window, anchored, container_query, deferred, div,
 };
 
 use super::super::super::AppView;
-use super::super::super::parts::{say, short};
-use super::super::panes::{Held, Surface, Way};
+use super::super::super::parts::{say, short, short_name};
+use super::super::panes::{Held, Seen, Surface, Way};
+use super::super::tab::strip;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::editor::{Allowed, Changed, Entered, ValueEditor};
 use crate::components::fields::not_for_a_field;
 use crate::components::popup;
-use crate::components::table::Table;
+use crate::components::table::{Place, Table};
+use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
@@ -36,8 +38,16 @@ pub(super) struct CellEdit {
     tab: TabId,
     spot: Spot,
     path: FieldPath,
+    /// Its cell, and what the table showed when it was looked for; none while it has none.
+    placed: Option<(Seen, Option<Place>)>,
     /// Once the document was read whole.
     editor: Option<(Entity<ValueEditor>, [Subscription; 2])>,
+}
+
+impl CellEdit {
+    fn place(&self) -> Option<Place> {
+        self.placed.as_ref()?.1
+    }
 }
 
 /// Whether a value is typed in a cell: not what holds others, nor text that a line cannot show.
@@ -102,7 +112,14 @@ impl AppView {
         {
             return false;
         }
-        if writing.edit_at(&spot).is_some() {
+        if let Some(cell) = &self.editors.cell {
+            if cell.tab == tab && cell.spot == spot && cell.path == path {
+                self.go_to_cell(window, cx);
+                return true;
+            }
+            self.leave_cell(window, cx);
+        }
+        if self.front.firestore.writing.edit_at(&spot).is_some() {
             // What was typed before is in its editor, and this goes on there.
             self.edit_document(tab, spot, window, cx);
             return true;
@@ -111,6 +128,7 @@ impl AppView {
             tab,
             spot: spot.clone(),
             path,
+            placed: None,
             editor: None,
         });
         self.write(WriteDeed::Edit(tab, spot), window, cx);
@@ -125,29 +143,51 @@ impl AppView {
             .is_some_and(|cell| cell.spot == *spot)
     }
 
-    /// Whether the document of the cell is still the one at the active cell of the table in front.
-    fn shows_cell(&self, cell: &CellEdit, cx: &Context<Self>) -> bool {
+    /// Whether the table of the cell is the one in front.
+    fn has_table(&self, cell: &CellEdit) -> bool {
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
-        let table = self.table_of(cell.tab).map(|table| table.read(cx).active());
-        let view = self.front.firestore.collection(cell.tab);
-        front == Some(cell.tab)
-            && view.is_some_and(|collection| collection.looks.view == DataView::Table)
-            && table
-                .and_then(|active| self.document_at(cell.tab, Way::Table, active.row?))
-                .as_ref()
-                == Some(&cell.spot)
+        front == Some(cell.tab) && self.current_way(cell.tab) == Some(Way::Table)
+    }
+
+    /// The cell that shows the value, wherever its row and its column are now.
+    fn place_of(&self, cell: &CellEdit) -> Option<Place> {
+        let collection = self.front.firestore.collection(cell.tab)?;
+        let mut rows = collection.order().iter();
+        let row = rows.position(|row| collection.spot_of(*row).as_ref() == Some(&cell.spot))?;
+        let mut columns = collection.shown_columns().iter();
+        let column = columns.position(|column| column.key.field() == Some(&cell.path))?;
+        Some(Place {
+            row: Some(row),
+            column,
+        })
     }
 
     /// Makes the editor in the cell once the document was read, and closes it when its edit is no
-    /// longer there to be typed in or the table shows something else.
+    /// longer there to be typed in. What was typed stays with its cell while the table is there,
+    /// whichever cell is active and wherever the rows and columns go.
     pub(super) fn sync_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cell) = &self.editors.cell else {
             return;
         };
+        let tab = cell.tab;
+        let there = self.has_table(cell);
+        let seen = self.pane(tab).and_then(|pane| pane.seen(Way::Table));
+        let known = cell.placed.as_ref();
+        if known.map(|(seen, _)| seen) != seen {
+            let placed = seen.cloned().map(|seen| (seen, self.place_of(cell)));
+            if let Some(cell) = &mut self.editors.cell {
+                cell.placed = placed;
+            }
+        }
+        let Some(cell) = &self.editors.cell else {
+            return;
+        };
+        let place = cell.place();
+        let active = self.table_of(tab).map(|table| table.read(cx).active());
+        let at_cell = there && place.is_some() && place == active;
         let writing = &self.front.firestore.writing;
-        let shown = self.shows_cell(cell, cx);
         let Some(edit) = writing.edit_at(&cell.spot) else {
-            if !shown || !writing.is_opening(&cell.spot) {
+            if !at_cell || !writing.is_opening(&cell.spot) {
                 self.end_cell(window, cx);
             }
             return;
@@ -158,11 +198,19 @@ impl AppView {
             self.end_cell(window, cx);
             return;
         }
-        if !shown {
+        if !there || (!at_cell && !edit.is_unsaved()) {
             self.leave_cell(window, cx);
             return;
         }
-        if cell.editor.is_some() {
+        if let Some((editor, _)) = &cell.editor {
+            // Who types in it sees it, wherever a reading or a sorting took its row.
+            if !at_cell
+                && let Some(place) = place
+                && editor.focus_handle(cx).contains_focused(window, cx)
+                && let Some(table) = self.table_of(tab)
+            {
+                table.update(cx, |table, cx| table.go_to(place, cx));
+            }
             return;
         }
         let drafts = edit.drafts().clone();
@@ -249,18 +297,159 @@ impl AppView {
         cx.notify();
     }
 
-    /// The editor over the active cell of `tab`.
-    pub(in crate::app::firestore) fn cell_layer(
+    /// Goes back to the value that is edited: to its cell, or to its document when the table has
+    /// no such cell now.
+    fn go_to_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cell) = &self.editors.cell else {
+            return;
+        };
+        let (tab, spot) = (cell.tab, cell.spot.clone());
+        if let Some(place) = cell.place()
+            && let Some((editor, _)) = &cell.editor
+            && let Some(table) = self.table_of(tab)
+        {
+            table.update(cx, |table, cx| table.go_to(place, cx));
+            editor.focus_handle(cx).focus(window, cx);
+        } else {
+            self.leave_cell(window, cx);
+            self.edit_document(tab, spot, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Find opens: an edit in a cell in which nothing was typed ends.
+    pub(in crate::app::firestore) fn end_unchanged_cell(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unsaved = self.number_of_cell().is_some_and(|(_, unsaved)| unsaved);
+        if self.editors.cell.is_some() && !unsaved {
+            self.cancel_cell(window, cx);
+        }
+    }
+
+    /// Whether the editor in the cell has the focus.
+    pub(in crate::app::firestore) fn types_in_cell(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        let editor = self.editors.cell.as_ref().and_then(|it| it.editor.as_ref());
+        editor.is_some_and(|(editor, _)| editor.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// Gives the focus to the editor in the cell of `tab` when it is in view. Whether it did.
+    pub(in crate::app::firestore) fn focus_cell(
+        &self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab);
+        let editor = cell.and_then(|cell| cell.editor.as_ref());
+        match editor.filter(|_| self.cell_bounds(tab, cx).is_some()) {
+            Some((editor, _)) => {
+                editor.focus_handle(cx).focus(window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Where the cell that is edited in `tab` is in the window, as far as it is in view.
+    fn cell_bounds(&self, tab: TabId, cx: &Context<Self>) -> Option<Bounds<Pixels>> {
+        let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
+        let place = cell.place()?;
+        let table = self.table_of(tab)?.read(cx);
+        table.cell_bounds(place.row?, place.column)
+    }
+
+    /// Says which value is edited while its cell is not in view, and leads back to it.
+    pub(in crate::app::firestore) fn cell_line(
         &self,
         tab: TabId,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let c = theme.colors;
         let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
+        cell.editor.as_ref()?;
+        if self.cell_bounds(tab, cx).is_some() {
+            return None;
+        }
+        let field = short_name(&cell.path.format());
+        let document = short(cell.spot.id());
+        let said = if cell.place().is_some() {
+            tr!(
+                "You are editing {field} of {document}, whose cell is not in view.",
+                field = field,
+                document = document
+            )
+        } else {
+            tr!(
+                "You are editing {field} of {document}, which has no cell in the table now.",
+                field = field,
+                document = document
+            )
+        };
+        Some(
+            strip("edited-cell", theme)
+                .border_t(theme.hairline)
+                .child(say(&said, Type::Caption, theme.colors.warning, theme))
+                .child(
+                    Button::new(
+                        "to-edited-cell",
+                        tr!("Go on editing {document}", document = document),
+                    )
+                    .shown(tr!("Go on editing"))
+                    .icon(Icon::Pencil)
+                    .height(Height::Compact)
+                    .fits()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_to_cell(window, cx);
+                        this.settle(window, cx);
+                    })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The editor over its cell in `tab`. It is placed once the table was: a cell that has just
+    /// been scrolled or moved away has no editor over the one that took its place.
+    pub(in crate::app::firestore) fn cell_layer(
+        &self,
+        tab: TabId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
+        cell.editor.as_ref()?;
+        let said = self.cell_bounds(tab, cx).is_none();
+        let this = cx.entity();
+        let layer = container_query(move |_, window, cx| {
+            let body = this.update(cx, |this, cx| this.cell_editor(tab, cx));
+            if body.is_none() != said {
+                // Whether its line is there is to be drawn anew.
+                window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+            }
+            div().children(body)
+        });
+        Some(
+            div()
+                .absolute()
+                // Below a dialog: the question before it is saved opens over it.
+                .child(deferred(layer).with_priority(popup::CELL))
+                .into_any_element(),
+        )
+    }
+
+    fn cell_editor(&self, tab: TabId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = &Theme::of(cx);
+        let c = theme.colors;
+        let at = self.cell_bounds(tab, cx)?;
+        let table = self.table_of(tab)?.read(cx).bounds();
+        let cell = self.editors.cell.as_ref()?;
         let (editor, _) = cell.editor.as_ref()?;
         let edit = self.front.firestore.writing.edit_at(&cell.spot)?;
-        let at = self.table_of(tab)?.read(cx).active_bounds();
         let field = inert(&cell.path.format()).0;
         let name = tr!(
             "{field} of {document}",
@@ -335,9 +524,16 @@ impl AppView {
                         ))
                     }),
             );
+        // Find goes on beside it: only a press on another cell leaves this one then.
+        let (from, room) = if self.is_finding() {
+            (table.origin, table.size)
+        } else {
+            (Point::default(), gpui::size(OUTSIDE, OUTSIDE))
+        };
         let outside = div()
             .id("outside-cell")
-            .size(OUTSIDE)
+            .w(room.width)
+            .h(room.height)
             .occlude()
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
@@ -345,19 +541,15 @@ impl AppView {
                 this.settle(window, cx);
             }));
         Some(
-            deferred(
-                div()
-                    .child(anchored().position(Point::default()).child(outside))
-                    .child(
-                        anchored()
-                            .snap_to_window_with_margin(theme.space.s)
-                            .position(at.origin)
-                            .child(body),
-                    ),
-            )
-            // Below a dialog: the question before it is saved opens over it.
-            .with_priority(popup::CELL)
-            .into_any_element(),
+            div()
+                .child(anchored().position(from).child(outside))
+                .child(
+                    anchored()
+                        .snap_to_window_with_margin(theme.space.s)
+                        .position(at.origin)
+                        .child(body),
+                )
+                .into_any_element(),
         )
     }
 
@@ -383,7 +575,7 @@ impl AppView {
         Some(
             super::Deed::does(
                 tr!("Edit the value"),
-                Some(crate::icons::Icon::Pencil),
+                Some(Icon::Pencil),
                 move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     this.edit_cell(tab, row, &column, window, cx);
                 },

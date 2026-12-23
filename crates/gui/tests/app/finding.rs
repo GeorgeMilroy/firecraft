@@ -5,7 +5,7 @@ use std::time::Duration;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
 
 use crate::firestore::{DEFAULT, collection, ids, menu_of, stocked};
@@ -22,7 +22,8 @@ fn find(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
     rig.settle(stage);
 }
 
-fn position(stage: &mut Stage<AppView>) -> String {
+/// What the bar says of where the current match is.
+pub fn position(stage: &mut Stage<AppView>) -> String {
     let tree = stage.tree();
     let bar = tree.all("Search").next().unwrap().clone();
     let mut inside = tree.all("Status").filter(|node| tree.is_inside(node, &bar));
@@ -206,6 +207,90 @@ fn hidden_columns_are_not_searched_and_that_is_said() {
     rig.click(&mut stage, "MenuItem", "Hide the column");
     assert_eq!(position(&mut stage), "No matches");
     assert_says(&mut stage, "1 hidden column is not searched");
+}
+
+#[test]
+fn a_range_selected_after_find_begins_at_the_match() {
+    covers!(UI: "UX-108", "UX-104");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    let top = stage.node("GridCell", "0000");
+    stage.click(&top);
+    find(&rig, &mut stage, "0045");
+    rig.press(&mut stage, "escape shift-down");
+    let tree = stage.tree();
+    let rows = tree.all("Row").filter(|row| row.selected == Some(true));
+    let selected: Vec<_> = rows.map(|row| row.name.clone()).collect();
+    assert_eq!(selected, ["0045", "0046"]);
+    assert_says(&mut stage, "2 selected");
+}
+
+#[test]
+fn a_card_shows_the_field_of_the_current_match_which_it_has_no_room_for() {
+    covers!(UI: "UX-108", "FS-021");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.adapt(&mut stage, Setup::new(360.0, 800.0));
+    let cards = |stage: &mut Stage<AppView>, text: &str| {
+        let tree = stage.tree();
+        let cards = tree.all("ListItem").filter(|card| card.name.contains(text));
+        cards.map(|card| card.name.clone()).collect::<Vec<_>>()
+    };
+    assert!(cards(&mut stage, "Example").is_empty(), "no room for names");
+    find(&rig, &mut stage, "berto ex");
+    assert_eq!(position(&mut stage), "1 of 1");
+    let shown = cards(&mut stage, "name: Berto Example");
+    assert!(
+        shown.len() == 1 && shown[0].starts_with("berto"),
+        "{shown:?}"
+    );
+    assert_eq!(current(&mut stage, "ListItem"), shown);
+    assert!(!says(&mut stage, "not searched"));
+    pictures(&rig, &mut stage, "find-card", true);
+}
+
+#[test]
+fn the_current_match_in_the_json_stays_in_its_document_and_field() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "RadioButton", "JSON");
+    find(&rig, &mut stage, "lisbon");
+    rig.press(&mut stage, "f3 f3");
+    assert_eq!(position(&mut stage), "3 of 6");
+    let own = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let mut cells: Vec<_> = tree.all("GridCell").collect();
+        cells.sort_by(|a, b| a.middle().1.total_cmp(&b.middle().1));
+        let at = cells
+            .iter()
+            .position(|cell| cell.description.contains("Current match"))
+            .unwrap();
+        let documents = ["ada", "berto", "chidi", "dana", "aaron"];
+        let heads = cells[..at].iter().rev().map(|cell| cell.name.clone());
+        let mut heads = heads.filter_map(|name| {
+            let is_it = |id: &&&str| name.contains(&format!("\"{id}\": {{"));
+            documents.iter().find(is_it).copied()
+        });
+        heads.next()
+    };
+    assert_eq!(own(&mut stage), Some("chidi"));
+    // One comes before it, with the same city.
+    rig.network.firestore(|documents| {
+        let city = json!({"mapValue": {"fields": {"city": {"stringValue": "Lisbon"}}}});
+        // It takes so many lines that others stand where those of the match were.
+        let tags = vec![json!({"stringValue": "tag"}); 60];
+        let fields = json!({"address": city, "tags": {"arrayValue": {"values": tags}}});
+        documents.put(DEFAULT, "users/aaron", fields);
+    });
+    rig.click(&mut stage, "Button", "Refresh");
+    assert_eq!(position(&mut stage), "4 of 7");
+    // The view did not move by itself; from above, the match comes in at its lower edge.
+    rig.press(&mut stage, "shift-f3 f3");
+    assert_eq!(own(&mut stage), Some("chidi"));
 }
 
 #[test]

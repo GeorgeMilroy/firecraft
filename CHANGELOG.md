@@ -623,7 +623,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Find (`Ctrl+F`, `Cmd+F` on macOS) searches everything that is loaded in the table, the tree, the JSON
   view or the details panel, without a read: it frames the matches, says which of how many is the
   current one, and steps through them with `F3` and `Shift+F3`. The current match stays on its cell
-  when more rows come or the order changes.
+  when more rows come or the order changes. A cell that is being edited stays that cell: when it is
+  out of view, a line says which one it is and leads back to it.
 
 ### Changed
 

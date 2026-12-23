@@ -237,7 +237,7 @@ fn scan(bytes: &[u8], mut at: usize, keep: impl Fn(u8) -> bool) -> usize {
 
 /// One past the closing quote of the string that opens at `at`, or the end of the line when it
 /// does not close there.
-fn string_end(bytes: &[u8], at: usize) -> usize {
+pub(super) fn string_end(bytes: &[u8], at: usize) -> usize {
     let mut at = at.saturating_add(1);
     while let Some(&byte) = bytes.get(at) {
         match byte {

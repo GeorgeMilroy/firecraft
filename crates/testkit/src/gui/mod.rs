@@ -402,12 +402,18 @@ impl<V: Render + 'static> Stage<V> {
     /// shows what lies further right or down.
     pub fn scroll(&mut self, at: (f32, f32), by: (f32, f32)) {
         self.point_at(at);
+        self.wheel(at, by);
+        self.settle();
+    }
+
+    /// Turns the wheel by `by` with the pointer at `at`, where it is already: what a frame of
+    /// scrolling costs is the time that this takes, because nothing is drawn twice.
+    pub fn wheel(&mut self, at: (f32, f32), by: (f32, f32)) {
         self.send(PlatformInput::Scroll(ScrollEvent {
             position: place(at),
             delta: ScrollDelta::Pixels(place(by)),
             ..ScrollEvent::default()
         }));
-        self.settle();
     }
 
     /// Presses Tab (or Shift+Tab) from where the focus is until it comes back to the first

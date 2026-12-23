@@ -10,9 +10,7 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
-use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::search::{Found, Ground, Hit, Search, mark_of};
 use firecraft_ui_core::data_views::tree_nodes::{NodePath, Step};
 use firecraft_ui_core::shortcuts;
@@ -27,7 +25,7 @@ use gpui::{
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::say;
-use super::panes::{Held, Seen, Surface, Way, card_lines, wide};
+use super::panes::{Held, Seen, Surface, Way, wide};
 use super::show::{Documents, Lines, NAME, Nodes, VALUE};
 use super::tab::strip;
 use crate::components::button::{Button, Height, Kind};
@@ -67,7 +65,7 @@ impl Ground for Searched {
         match self {
             Self::Cells(documents, _) => mark_of(&documents.row(unit).map(|(_, row)| &row.id)),
             Self::Nodes(nodes) => mark_of(&nodes.documents().get(unit).map(|row| &row.id)),
-            Self::Lines(_) => mark_of(&unit),
+            Self::Lines(lines) => lines.mark(unit),
             Self::Fields(fields) => mark_of(&fields.get(unit).map(|[name, _]| name.as_ref())),
         }
     }
@@ -87,7 +85,11 @@ impl Ground for Searched {
                     visit(node_mark(steps, VALUE), value);
                 }
             }),
-            Self::Lines(lines) => visit(0, &lines.drawn(unit)),
+            Self::Lines(lines) => {
+                // A match in it is known again by this, which is worked out a slice at a time.
+                lines.mark(unit);
+                visit(0, &lines.drawn(unit));
+            }
             Self::Fields(fields) => {
                 if let Some([name, value]) = fields.get(unit) {
                     visit(0, &inert(name));
@@ -112,6 +114,8 @@ struct Findings {
     search: Rc<RefCell<Search>>,
     /// The rows as they are drawn, folds and all.
     held: Option<Held>,
+    /// The columns whose cells are searched.
+    columns: Rc<Vec<String>>,
 }
 
 impl Finds for Findings {
@@ -131,6 +135,14 @@ impl Finds for Findings {
             Some(Held::Documents(_)) => search.found(row, mark_of(column)),
             None => Found::No,
         }
+    }
+
+    fn current(&self, row: usize) -> Option<SharedString> {
+        let search = self.search.borrow();
+        let hit = search.current().filter(|hit| hit.unit == row)?;
+        let mut columns = self.columns.iter();
+        let column = columns.find(|column| mark_of(column.as_str()) == hit.part)?;
+        Some(column.clone().into())
     }
 
     fn ranges(&self, row: usize) -> Vec<(Range<usize>, Found)> {
@@ -270,8 +282,13 @@ impl AppView {
         true
     }
 
+    pub(super) const fn is_finding(&self) -> bool {
+        self.finding.is_some()
+    }
+
     /// Opens the bar for the view that has the focus: the details, or the documents.
     fn open_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_unchanged_cell(window, cx);
         let details = match self.found_in(true) {
             Some((_, _, Shown::Details(details))) => Some(details),
             _ => None,
@@ -350,8 +367,11 @@ impl AppView {
         // A press on one of its buttons leaves the focus on no control.
         let on_nothing = window.focused(cx).is_none() || self.handles.workspace.is_focused(window);
         if on_nothing || open.place.contains_focused(window, cx) {
+            let tab = self.front.firestore_tab().map(|(tab, _)| tab);
             // The view that was searched, when what had the focus before is not there.
             match shown {
+                // What is being typed goes on where it can be seen.
+                Some(Shown::Table(_)) if tab.is_some_and(|it| self.focus_cell(it, window, cx)) => {}
                 Some(Shown::Table(table)) => window.focus(&table.focus_handle(cx), cx),
                 Some(Shown::Cards(cards)) => window.focus(&cards.focus_handle(cx), cx),
                 Some(Shown::Details(_)) | None => open.opener.give_back(window, cx),
@@ -375,7 +395,12 @@ impl AppView {
     }
 
     fn go_to_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The table goes to the match, and not with who types in a cell.
+        let types = self.types_in_cell(window, cx);
         if let Some(open) = &self.finding {
+            if types {
+                open.field.update(cx, |field, cx| field.focus(window, cx));
+            }
             open.search.borrow_mut().go(forward);
             self.after_finding(window, cx);
         }
@@ -409,10 +434,7 @@ impl AppView {
             let in_rows = matches!(way, Way::Table | Way::Cards);
             collection
                 .filter(|_| in_rows && !matches!(shown, Shown::Details(_)))
-                .map_or(0, |collection| {
-                    let columns = self.searched_columns(*tab, *way).len();
-                    collection.all_columns().len().saturating_sub(columns)
-                })
+                .map_or(0, |collection| collection.hidden_columns())
         });
         let unread = found
             .as_ref()
@@ -469,10 +491,11 @@ impl AppView {
             };
         }
         // Folding makes other rows of the same text.
-        if let (Some(shown), Some(_)) = (&shown, &of) {
+        if let (Some(shown), Some(of)) = (&shown, &of) {
             let findings = Findings {
                 search: open.search.clone(),
                 held,
+                columns: of.columns.clone(),
             };
             set_found(shown, Some(findings), cx);
         }
@@ -482,21 +505,15 @@ impl AppView {
         }
     }
 
-    /// The columns whose cells are searched: those that are drawn.
+    /// The columns whose cells are searched: all that the user did not hide, those too for which
+    /// a card has no room.
     fn searched_columns(&self, tab: TabId, way: Way) -> Vec<String> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
         let shown = collection.shown_columns();
         match way {
-            Way::Table => shown.iter().map(|column| column.name()).collect(),
-            Way::Cards => {
-                let id = shown.iter().filter(|column| column.key == ColumnKey::Id);
-                let id = id.map(|column| column.name());
-                let lines = card_lines(collection);
-                id.chain(lines.iter().map(|line| line.id.to_string()))
-                    .collect()
-            }
+            Way::Table | Way::Cards => shown.iter().map(|column| column.name()).collect(),
             Way::Tree | Way::Json => Vec::new(),
         }
     }
@@ -724,19 +741,11 @@ impl AppView {
         }];
         about.extend(open.unread.clone());
         if open.hidden > 0 {
-            about.push(if self.class == LayoutClass::Compact {
-                tr!(
-                    one: "{count} column is not shown and not searched",
-                    other: "{count} columns are not shown and not searched",
-                    count = open.hidden
-                )
-            } else {
-                tr!(
-                    one: "{count} hidden column is not searched",
-                    other: "{count} hidden columns are not searched",
-                    count = open.hidden
-                )
-            });
+            about.push(tr!(
+                one: "{count} hidden column is not searched",
+                other: "{count} hidden columns are not searched",
+                count = open.hidden
+            ));
         }
         let position = search.position();
         let status = States {

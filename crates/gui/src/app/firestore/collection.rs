@@ -137,6 +137,7 @@ impl AppView {
         } else {
             parts.push(self.data(tab, collection, theme, cx));
         }
+        parts.extend(self.cell_line(tab, theme, cx));
         parts.extend(self.unseen_edits(tab, theme, cx));
         parts.push(self.foot(tab, collection, theme, cx));
         parts
@@ -289,7 +290,7 @@ impl AppView {
         let json = (way == Way::Json)
             .then(|| self.json_strip(tab, &collection.looks.json, not_all, theme, cx));
         let cell = (way == Way::Table)
-            .then(|| self.cell_layer(tab, theme, cx))
+            .then(|| self.cell_layer(tab, cx))
             .flatten();
         div()
             .flex_1()

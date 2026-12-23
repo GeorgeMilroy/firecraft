@@ -189,6 +189,10 @@ pub trait Rows {
 pub trait Finds {
     /// Whether the cell of `row` in the column with the id `column` holds a match.
     fn cell(&self, row: usize, column: &str) -> Found;
+    /// The column of `row` that holds the current match, wherever that is.
+    fn current(&self, _row: usize) -> Option<SharedString> {
+        None
+    }
     /// Where the matches are in the text of `row`, and which is the current one. Only of the
     /// [lines](Table::lines) of a text.
     fn ranges(&self, _row: usize) -> Vec<(Range<usize>, Found)> {
@@ -827,9 +831,10 @@ impl Table {
         &self.columns
     }
 
-    /// Makes `place` active and brings it into view.
+    /// Makes `place` active and brings it into view. A range selected from there begins there.
     pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
         self.active = place;
+        self.anchor = place.row.unwrap_or(self.anchor);
         self.keep_active();
         self.reveal();
         cx.notify();
@@ -862,13 +867,25 @@ impl Table {
         cx.notify();
     }
 
+    fn reveal_row(&mut self, row: usize) {
+        let frame = &self.frame;
+        let top = to_f64(row) * frame.row;
+        self.offset.1 = toward(self.offset.1, top, top + frame.row, frame.height);
+    }
+
+    /// Whether the whole of `row` is in view.
+    fn has_in_view(&self, row: usize) -> bool {
+        let frame = &self.frame;
+        let from = to_f64(row) * frame.row - self.offset.1;
+        frame.row > 0.0 && from >= 0.0 && from + frame.row <= frame.height
+    }
+
     /// Scrolls so that the active cell is in view.
     fn reveal(&mut self) {
-        let frame = &self.frame;
         if let Some(row) = self.active.row {
-            let top = to_f64(row) * frame.row;
-            self.offset.1 = toward(self.offset.1, top, top + frame.row, frame.height);
+            self.reveal_row(row);
         }
+        let frame = &self.frame;
         let column = self.active.column;
         if column >= frame.pinned {
             let left = frame.edge(column) - frame.held();
@@ -1014,6 +1031,42 @@ impl Table {
             ),
             size: gpui::size(near(right.min(self.frame.width) - left), height),
         }
+    }
+
+    /// Where the table is in the window.
+    #[must_use]
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Where the cell in `row` of the column at `column` is in the window, as far as it is in
+    /// view; none when nothing of it is.
+    #[must_use]
+    pub fn cell_bounds(&self, row: usize, column: usize) -> Option<Bounds<Pixels>> {
+        let frame = &self.frame;
+        if row >= self.rows.count() || column >= self.columns.len() {
+            return None;
+        }
+        // Where it is about to be scrolled to counts already.
+        let across = frame.across.clamp(self.offset.0);
+        let down = frame.down.clamp(self.offset.1);
+        let (from, moved) = if column < frame.pinned {
+            (0.0, 0.0)
+        } else {
+            (frame.held(), across)
+        };
+        let left = (frame.edge(column) - moved).max(from);
+        let right = (frame.edge(column.saturating_add(1)) - moved).min(frame.width);
+        let top = to_f64(row) * frame.row - down;
+        let bottom = (top + frame.row).min(frame.height);
+        let top = top.max(0.0);
+        (left < right && top < bottom).then(|| Bounds {
+            origin: point(
+                near(f64::from(f32::from(self.bounds.left())) + left),
+                near(f64::from(f32::from(self.bounds.top())) + frame.header + top),
+            ),
+            size: gpui::size(near(right - left), near(bottom - top)),
+        })
     }
 
     /// The place below the active cell or header, where its menu opens.
@@ -1907,8 +1960,7 @@ impl Draw<'_> {
 /// Draws the table at `size`, once the layout has settled it.
 fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut App) -> Div {
     let theme = Theme::of(cx);
-    let frame = {
-        let table = entity.read(cx);
+    let framed = |table: &Table| {
         Frame::new(
             &table.columns,
             table.rows.count(),
@@ -1922,9 +1974,22 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
             &theme,
         )
     };
-    entity.update(cx, |table, _| {
+    let frame = entity.update(cx, |table, _| {
+        // Other room, such as less of it when a line comes below, does not take the active row
+        // out of view.
+        let height = table.frame.height;
+        let row = table.active.row.filter(|row| table.has_in_view(*row));
+        table.frame = framed(table);
+        if let Some(row) = row
+            && (table.frame.height - height).abs() > f64::EPSILON
+            && !table.has_in_view(row)
+        {
+            table.reveal_row(row);
+            table.frame = framed(table);
+        }
+        let frame = table.frame.clone();
         table.offset = (frame.across.offset, frame.down.offset);
-        table.frame = frame.clone();
+        frame
     });
     let table = entity.read(cx);
     let ringed = is_ringed(&table.focus, table.look, window);
@@ -2012,9 +2077,12 @@ impl Render for Table {
             }))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
+                    move |bounds, _, cx| {
+                        // What is drawn over the table afterwards needs to know it.
                         measured.update(cx, |table, _| table.bounds = bounds);
+                        measured
+                    },
+                    move |_, measured, window, cx| {
                         let table = measured.read(cx);
                         if table.resizing.is_some() || table.moving.is_some() {
                             follow_edge(&measured, window);

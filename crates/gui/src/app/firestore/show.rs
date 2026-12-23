@@ -1,6 +1,7 @@
 //! Documents as the rows of a table, of a tree and of a text. Each is a view over what is
 //! loaded: a cell is written only when it is drawn.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -15,6 +16,7 @@ use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{Markers, Piece, inert_json, lex_line, value_text};
 use firecraft_ui_core::data_views::json_state::{JsonViewState, Prepared};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
+use firecraft_ui_core::data_views::line_marks::LineMarks;
 use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
@@ -423,6 +425,7 @@ pub(super) struct Lines {
     visible: Vec<usize>,
     folded: BTreeSet<usize>,
     markers: Option<Markers>,
+    marks: RefCell<LineMarks>,
 }
 
 impl Lines {
@@ -432,6 +435,7 @@ impl Lines {
             visible: state.visible.clone(),
             folded: state.folded.clone(),
             markers: state.markers.clone(),
+            marks: RefCell::default(),
         }
     }
 
@@ -457,6 +461,13 @@ impl Lines {
 
     pub(super) fn lines(&self) -> usize {
         self.prepared.outline.len()
+    }
+
+    /// What tells a line from the others by the document and the field it shows. Those before it
+    /// are read for it once.
+    pub(super) fn mark(&self, line: usize) -> u64 {
+        let Prepared { text, outline, .. } = &*self.prepared;
+        self.marks.borrow_mut().of(text, outline, line)
     }
 
     /// A line of the text as it is drawn, folded away or not.

@@ -12,6 +12,7 @@ use crate::firestore::{collection, menu_of, says, stocked};
 use crate::pictures::{ending, everywhere, first};
 use crate::querying::last;
 use crate::rig::Rig;
+use crate::say::fill;
 
 /// Double clicks the cell that shows `text`.
 fn open(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
@@ -165,6 +166,195 @@ fn a_cell_is_saved_under_the_rules_of_every_save() {
     rig.press(&mut stage, "escape");
     assert!(is_unsaved(&mut stage, "users"));
     assert!(has(&mut stage, "Button", "Compare and decide"));
+}
+
+/// The editor `name` lies over the cell under `column` in the row of `document`.
+#[track_caller]
+fn is_over(stage: &mut Stage<AppView>, name: &str, document: &str, column: &str) {
+    let editor = stage.node("Group", name).bounds.unwrap();
+    let row = stage.node("GridCell", document).bounds.unwrap();
+    let header = stage.node("ColumnHeader", column).bounds.unwrap();
+    let near = |a: f32, b: f32| (a - b).abs() < 2.0;
+    assert!(near(editor[0], header[0]), "{editor:?} under {header:?}");
+    assert!(near(editor[1], row[1]), "{editor:?} in {row:?}");
+}
+
+fn finds(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    rig.press(stage, "secondary-f");
+    assert_eq!(focused(stage), "Find");
+    stage.press("secondary-a");
+    stage.enter(text);
+    rig.settle(stage);
+}
+
+fn types(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    stage.press("ctrl-a");
+    stage.enter(text);
+    rig.settle(stage);
+}
+
+#[test]
+fn find_ends_an_edit_in_which_nothing_was_typed() {
+    covers!(UI: "UX-105", "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    open(&rig, &mut stage, "36");
+    assert!(has(&mut stage, "Group", "age of ada"));
+    finds(&rig, &mut stage, "berto");
+    assert!(!has(&mut stage, "Group", "age of ada"));
+    assert!(!is_unsaved(&mut stage, "users"));
+    rig.press(&mut stage, "escape");
+    assert_eq!(focused(&mut stage), "berto");
+}
+
+#[test]
+fn what_is_typed_in_a_cell_stays_over_it_while_find_goes_elsewhere() {
+    covers!(UI: "UX-105", "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    open(&rig, &mut stage, "36");
+    types(&rig, &mut stage, "37");
+    is_over(&mut stage, "age of ada", "ada", "age");
+    for text in ["Ada Ex", "berto"] {
+        finds(&rig, &mut stage, text);
+        assert_eq!(value(&mut stage, "age of ada").value, "37", "{text}");
+        is_over(&mut stage, "age of ada", "ada", "age");
+    }
+    // A step asked for from within the cell does not take the table back to it.
+    let field = value(&mut stage, "age of ada");
+    stage.click(&field);
+    rig.press(&mut stage, "f3");
+    assert_eq!(focused(&mut stage), "Find");
+    is_over(&mut stage, "age of ada", "ada", "age");
+    rig.press(&mut stage, "escape");
+    assert_eq!(focused(&mut stage), "Value", "the typing goes on");
+    rig.press(&mut stage, "enter");
+    assert!(has(&mut stage, "ListItem", "Changed: age"));
+    rig.click(&mut stage, "Button", "Save");
+    let age = |id: &str| held(&rig, &format!("users/{id}")).unwrap()["age"].clone();
+    assert_eq!(age("ada"), json!({"integerValue": "37"}));
+    assert_eq!(age("berto"), json!({"integerValue": "41"}));
+}
+
+#[test]
+fn a_cell_that_is_edited_out_of_view_is_named_and_led_back_to() {
+    covers!(UI: "UX-105", "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    let cell = stage.tree().starting("GridCell", "0000");
+    stage.click(&cell);
+    rig.press(&mut stage, "right enter");
+    types(&rig, &mut stage, "77");
+    assert_eq!(value(&mut stage, "number of 0000").value, "77");
+    finds(&rig, &mut stage, "0045");
+    assert!(!has(&mut stage, "Group", "number of 0000"));
+    let line = "You are editing number of 0000, whose cell is not in view.";
+    assert!(says(&mut stage, line));
+    // The line takes its room from the table, and not from the match.
+    let grid = stage.node("Grid", "Documents of orders").bounds.unwrap();
+    let found = stage.node("GridCell", "0045").bounds.unwrap();
+    assert!(found[3] <= grid[3], "{found:?} in {grid:?}");
+    everywhere_out_of_view(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Go on editing 0000");
+    assert_eq!(value(&mut stage, "number of 0000").value, "77");
+    is_over(&mut stage, "number of 0000", "0000", "number");
+    assert_eq!(focused(&mut stage), "Value");
+    assert!(!says(&mut stage, line));
+    assert_eq!(rig.network.commits(), 0);
+}
+
+fn everywhere_out_of_view(rig: &Rig, stage: &mut Stage<AppView>) {
+    for setup in everywhere() {
+        // Rows are cards in the narrowest window, which has no cells.
+        if setup.width > 360.0 {
+            rig.adapt(stage, setup);
+            stage.matches(&format!("edit-cell-out-of-view-{}", ending(setup)));
+        }
+    }
+    rig.adapt(stage, first());
+}
+
+#[test]
+fn a_cell_that_is_edited_goes_with_its_row() {
+    covers!(UI: "UX-105", "UX-103");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    menu_of(&rig, &mut stage, "ColumnHeader", "ID");
+    let tree = stage.tree();
+    let mut offered = tree.all("MenuItem");
+    let falling = offered.find(|item| item.name.ends_with("falling"));
+    stage.click(&falling.unwrap().clone());
+    rig.settle(&mut stage);
+    let cell = stage.tree().starting("GridCell", "0049");
+    stage.click(&cell);
+    rig.press(&mut stage, "right enter");
+    types(&rig, &mut stage, "77");
+    is_over(&mut stage, "number of 0049", "0049", "number");
+    finds(&rig, &mut stage, "0048");
+    // What comes now stands above it.
+    rig.click(&mut stage, "Button", "Load more");
+    assert!(!has(&mut stage, "GridCell", "0049"));
+    assert!(!has(&mut stage, "Group", "number of 0049"));
+    rig.click(&mut stage, "Button", "Go on editing 0049");
+    assert_eq!(value(&mut stage, "number of 0049").value, "77");
+    is_over(&mut stage, "number of 0049", "0049", "number");
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn a_cell_that_is_edited_goes_with_its_column() {
+    covers!(UI: "UX-105", "UX-101");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    open(&rig, &mut stage, "36");
+    types(&rig, &mut stage, "37");
+    finds(&rig, &mut stage, "berto");
+    // Its column goes to another place, and away.
+    let choose = |stage: &mut Stage<AppView>, role: &str, choice: &str| {
+        rig.click(stage, "Button", "Columns");
+        rig.click(stage, role, choice);
+        rig.press(stage, "escape");
+    };
+    choose(&mut stage, "Button", "Move age left");
+    is_over(&mut stage, "age of ada", "ada", "age");
+    choose(&mut stage, "CheckBox", "age");
+    assert!(!has(&mut stage, "Group", "age of ada"));
+    assert!(says(
+        &mut stage,
+        "You are editing age of ada, which has no cell in the table now."
+    ));
+    // Without a cell it goes on beside the table.
+    rig.click(&mut stage, "Button", "Go on editing ada");
+    assert_eq!(value(&mut stage, "age").value, "37");
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn going_to_another_place_asks_first_and_leaves_the_cell_as_it_was() {
+    covers!(UI: "UX-105", "UX-026");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    open(&rig, &mut stage, "36");
+    types(&rig, &mut stage, "37");
+    rig.press(&mut stage, "secondary-p");
+    fill(&rig, &mut stage, "Path", "orders");
+    rig.press(&mut stage, "enter");
+    assert!(has(
+        &mut stage,
+        "Dialog",
+        "Leave changes that are not saved?"
+    ));
+    rig.click(&mut stage, "Button", "Stay");
+    assert_eq!(value(&mut stage, "age of ada").value, "37");
+    is_over(&mut stage, "age of ada", "ada", "age");
+    assert!(is_unsaved(&mut stage, "users"));
+    assert_eq!(rig.network.commits(), 0);
 }
 
 #[test]

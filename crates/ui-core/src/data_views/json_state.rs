@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use firecraft_model::firestore::{DatabaseName, Map, Value};
 
-use super::find::FindState;
+use super::find::{FindState, Needle};
 use super::json::{Markers, Outline, fields_text, plain_fields_text, plain_value_text, value_text};
 use super::settings::DisplaySettings;
 use crate::dates::SystemTime;
@@ -322,43 +322,7 @@ impl JsonViewState {
 /// The byte ranges in `line` where `query` occurs, ignoring case unless `match_case`.
 #[must_use]
 pub fn find_in(line: &str, query: &str, match_case: bool) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    if query.is_empty() {
-        return found;
-    }
-    let mut from = 0;
-    while from < line.len() {
-        let rest = line.get(from..).unwrap_or_default();
-        let length = if match_case {
-            rest.starts_with(query).then_some(query.len())
-        } else {
-            starts_with_ignoring_case(rest, query)
-        };
-        match length {
-            Some(length) if length > 0 => {
-                found.push(from..from.saturating_add(length));
-                from = from.saturating_add(length);
-            }
-            _ => {
-                from = from.saturating_add(rest.chars().next().map_or(1, char::len_utf8));
-            }
-        }
-    }
-    found
-}
-
-/// The length in bytes of the start of `text` that is `query` but for case.
-fn starts_with_ignoring_case(text: &str, query: &str) -> Option<usize> {
-    let mut length = 0_usize;
-    let mut chars = text.chars();
-    for wanted in query.chars() {
-        let character = chars.next()?;
-        if !character.to_lowercase().eq(wanted.to_lowercase()) {
-            return None;
-        }
-        length = length.saturating_add(character.len_utf8());
-    }
-    Some(length)
+    Needle::new(query, match_case).places(line)
 }
 
 /// The text is the project's data (SEC-091): the `Debug` form shows its size only.

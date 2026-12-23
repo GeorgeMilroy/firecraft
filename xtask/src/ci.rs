@@ -380,7 +380,7 @@ fn web_smoke_row(
 fn run_trace(inputs: &Inputs) -> Result<Ran, String> {
     let os = judged_os(inputs.of.as_deref())?;
     let (results, read) = if let Some(image) = &inputs.of {
-        let (results, read) = trace::read_downloaded(&parts::reports(image))?;
+        let (results, read) = trace::read_downloaded(&parts::reports(image)?)?;
         if !read.contains(&trace::junit_path(trace::CI_PROFILE)) {
             return Ok(Ran::NotRun(format!(
                 "the job that runs the tests on {image} uploaded no report of them"
@@ -496,10 +496,13 @@ fn settle(outcome: Outcome, strict: bool) -> Outcome {
 fn label(outcome: &Outcome) -> (&'static str, &str) {
     match outcome {
         Outcome::Passed => (parts::PASSED, ""),
-        Outcome::Failed(detail) => ("FAILED", detail.as_str()),
-        Outcome::NotRun(detail) => ("not run", detail.as_str()),
+        Outcome::Failed(detail) => (parts::FAILED, detail.as_str()),
+        Outcome::NotRun(detail) => (parts::NOT_RUN, detail.as_str()),
         Outcome::NotApplicable(detail) => (parts::NOT_APPLICABLE, detail.as_str()),
-        Outcome::Skipped => ("not run", "stopped after an earlier failure (--fail-fast)"),
+        Outcome::Skipped => (
+            parts::NOT_RUN,
+            "stopped after an earlier failure (--fail-fast)",
+        ),
     }
 }
 
@@ -570,7 +573,10 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
             }
         };
         if let Outcome::Failed(message) = &outcome {
-            eprintln!("{}: FAILED: {message}", check.name);
+            // The reason may quote files or a program's output, so it too is only text here; on
+            // standard output, which alone keeps it inside the region.
+            let _commands_off = process::CommandsOff::start();
+            println!("{}: FAILED: {message}", check.name);
             stopped = options.fail_fast;
         }
         let elapsed = started.elapsed();
@@ -587,6 +593,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         results.push((check, outcome, elapsed));
     }
 
+    let commands_off = process::CommandsOff::start();
     println!(
         "\n{:<14} {:<9} {:<14} {:>8}  Detail",
         "Check", "Covers", "Result", "Time"
@@ -606,6 +613,8 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         );
         println!("{}", line.trim_end());
     }
+    // The annotations below are commands again.
+    drop(commands_off);
     let mut recorded = Ok(());
     if let Some(parts) = &options.parts {
         let times: Vec<String> = results
@@ -625,9 +634,9 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         if options.of.is_none() {
             let ended = results
                 .iter()
-                .map(|(check, outcome, _)| (check.name.to_owned(), label(outcome).0.to_owned()))
+                .map(|(check, outcome, _)| (check.name.to_owned(), label(outcome).0))
                 .collect();
-            recorded = parts::write_record(options.strict, ended);
+            recorded = parts::write_record(options.strict, parts, ended);
         }
     }
     if failed > 0 && annotations::in_a_workflow() {

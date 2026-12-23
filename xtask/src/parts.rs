@@ -16,13 +16,18 @@
 //!   record ([`Record`]) of this commit, made with `--strict`, that gives every row of its parts
 //!   as passed, or as not applicable where `trace::PLATFORM_BOUND` says so, and every test report
 //!   those rows write is there. A job that failed, was cancelled, was ended at its time limit or
-//!   got no machine left no such record, so the row fails and names it.
+//!   got no machine left no such record, so the row fails and names it. One exception is meant:
+//!   when jobs of a run are run again, a job that uploads nothing this time is judged by what it
+//!   uploaded in an earlier attempt of the same run, on the same commit. Running only the failed
+//!   jobs again needs that. The run does not pass by it: the job itself did not succeed, and
+//!   `Required checks` needs it.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::ci::Ran;
+use crate::yaml::printable;
 use crate::{ci, process, repo, trace};
 
 /// A part of `cargo xtask ci`: rows that run in one job, because one uses what another built or
@@ -101,20 +106,16 @@ pub struct Job {
 }
 
 impl Job {
-    /// The artifact the job uploads, and the folder it is downloaded into.
+    /// The artifact the job uploads, and the folder it is downloaded into when there are several.
     pub fn artifact(&self) -> String {
         format!("ci-report-{}-{}", self.image, label(self.parts))
-    }
-
-    /// A file of the job's artifact, by its place in the job's checkout.
-    fn file(&self, path: &str) -> String {
-        format!("{DOWNLOADS}/{}/{path}", self.artifact())
     }
 }
 
 /// Which jobs run the parts on each system, cut by the times of the runs on `main` of 2026-12-23
 /// so that each stays under about 45 minutes. Windows, the slowest, takes four jobs. macOS takes
-/// two, because its runners are few and a job that gets none fails; Linux needs no more.
+/// two, because its runners are few, a job that gets none fails, and the Safari job of `checks.yml`
+/// asks for a third at the same time; Linux needs no more.
 pub const JOBS: &[Job] = &[
     Job {
         image: "windows-2025",
@@ -207,29 +208,44 @@ pub fn planned(jobs: &[Job]) -> Vec<(&'static str, Vec<Part>)> {
 /// Where a run of parts leaves its [`Record`].
 pub const RECORD: &str = "target/ci/part.json";
 
-/// Where the artifacts of the jobs are downloaded, each into a folder of its own name.
+/// Where the artifacts of the jobs are downloaded. The download action puts several each into a
+/// folder of its own name, but the files of a single one straight here ([`Layout`]).
 pub const DOWNLOADS: &str = "target/parts";
 
-/// How a check that passed, and one that proves nothing here yet, is called in a record, as in
-/// the table `cargo xtask ci` prints.
+/// The folders in [`DOWNLOADS`] when the files of a single artifact lie straight in it: the first
+/// folders of the paths that `checks.yml` uploads. Every record and report is under `target`.
+const SINGLE: &[&str] = &["target", "crates"];
+
+/// How the end of a check is called in a record, as in the table `cargo xtask ci` prints.
 pub const PASSED: &str = "passed";
+pub const FAILED: &str = "FAILED";
+pub const NOT_RUN: &str = "not run";
 pub const NOT_APPLICABLE: &str = "not applicable";
+
+/// Every result a record may give; any other text makes the record unreadable.
+const RESULTS: &[&str] = &[PASSED, FAILED, NOT_RUN, NOT_APPLICABLE];
 
 /// What a run of parts did: which rows it ran, and how each ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// The runner image and the parts of the job, as [`JOBS`] and [`label`] name them: which job
+    /// the record is of, whatever folder it is found in.
+    pub image: String,
+    pub parts: String,
     /// The commit that was checked out.
     pub commit: String,
     /// The system, as `std::env::consts::OS` names it.
     pub os: String,
     pub strict: bool,
     /// Every row that belongs to the parts, in order, with its result.
-    pub checks: Vec<(String, String)>,
+    pub checks: Vec<(String, &'static str)>,
 }
 
 impl Record {
     fn to_json(&self) -> Value {
         json!({
+            "image": self.image,
+            "parts": self.parts,
             "commit": self.commit,
             "os": self.os,
             "strict": self.strict,
@@ -239,6 +255,16 @@ impl Record {
                 .map(|(name, result)| json!({ "name": name, "result": result }))
                 .collect::<Vec<Value>>(),
         })
+    }
+
+    /// Whether the record says that it is of `job`.
+    fn is_of(&self, job: &Job) -> bool {
+        self.image == job.image && self.parts == label(job.parts)
+    }
+
+    /// The job the record says it is of, safe to print.
+    fn job(&self) -> String {
+        format!("`{}` on {}", printable(&self.parts), printable(&self.image))
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -252,6 +278,8 @@ impl Record {
                 .ok_or_else(|| format!("it has no `{key}`"))
         };
         Ok(Self {
+            image: text(&json, "image")?,
+            parts: text(&json, "parts")?,
             commit: text(&json, "commit")?,
             os: text(&json, "os")?,
             strict: json
@@ -263,7 +291,18 @@ impl Record {
                 .and_then(Value::as_array)
                 .ok_or("it has no `checks`")?
                 .iter()
-                .map(|check| Ok((text(check, "name")?, text(check, "result")?)))
+                .map(|check| {
+                    let (name, result) = (text(check, "name")?, text(check, "result")?);
+                    let known = RESULTS.iter().find(|known| **known == result);
+                    let known = known.ok_or_else(|| {
+                        format!(
+                            "it gives the check `{}` the unknown result `{}`",
+                            printable(&name),
+                            printable(&result)
+                        )
+                    })?;
+                    Ok((name, *known))
+                })
                 .collect::<Result<_, String>>()?,
         })
     }
@@ -283,11 +322,27 @@ pub fn remove_record() -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the record of a run whose rows ended as `checks` says.
-pub fn write_record(strict: bool, checks: Vec<(String, String)>) -> Result<(), String> {
+/// The image of the jobs on the system `os`; each system of the checks has one.
+fn image_of(os: &str) -> Option<&'static str> {
+    JOBS.iter()
+        .map(|job| job.image)
+        .find(|image| os_of(image) == Some(os))
+}
+
+/// Writes the record of a run of `parts` whose rows ended as `checks` says.
+pub fn write_record(
+    strict: bool,
+    parts: &[Part],
+    checks: Vec<(String, &'static str)>,
+) -> Result<(), String> {
+    let os = std::env::consts::OS;
     let record = Record {
+        image: image_of(os)
+            .ok_or_else(|| format!("no job runs the checks on {os}, so {RECORD} is not written"))?
+            .to_owned(),
+        parts: label(parts),
         commit: commit()?,
-        os: std::env::consts::OS.to_owned(),
+        os: os.to_owned(),
         strict,
         checks,
     };
@@ -298,6 +353,76 @@ pub fn write_record(strict: bool, checks: Vec<(String, String)>) -> Result<(), S
     }
     std::fs::write(&path, format!("{:#}\n", record.to_json()))
         .map_err(|error| format!("cannot write {RECORD}: {error}"))
+}
+
+/// How the downloaded artifacts lie in [`DOWNLOADS`].
+enum Layout<'a> {
+    /// Each in a folder of its name, as the download action puts several.
+    Folders,
+    /// The files of one straight there, as the action puts a single one: the artifact of the job
+    /// that its record names.
+    Single(&'a Job),
+    /// The files of one straight there, and no record that says of which job on the image; why.
+    Unknown(String),
+}
+
+impl<'a> Layout<'a> {
+    fn of(
+        image: &str,
+        jobs: &'a [Job],
+        folders: &[String],
+        read: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        if !folders
+            .iter()
+            .any(|folder| SINGLE.contains(&folder.as_str()))
+        {
+            return Self::Folders;
+        }
+        let Some(text) = read(&format!("{DOWNLOADS}/{RECORD}")) else {
+            return Self::Unknown(String::from(
+                "the only artifact holds no record of its checks, so nothing says which job it is \
+                 of",
+            ));
+        };
+        let record = match Record::parse(&text) {
+            Ok(record) => record,
+            Err(error) => {
+                return Self::Unknown(format!(
+                    "the record in the only artifact cannot be read: {error}"
+                ));
+            }
+        };
+        jobs.iter()
+            .find(|job| job.image == image && record.is_of(job))
+            .map_or_else(
+                || {
+                    Self::Unknown(format!(
+                        "the only artifact is of the job {}, which is no job on {image}",
+                        record.job()
+                    ))
+                },
+                Self::Single,
+            )
+    }
+
+    /// Whether `folder` may lie in [`DOWNLOADS`], where `jobs` are those on the image.
+    fn holds(&self, folder: &str, jobs: &[&Job]) -> bool {
+        match self {
+            Self::Folders => jobs.iter().any(|job| job.artifact() == folder),
+            Self::Single(_) | Self::Unknown(_) => SINGLE.contains(&folder),
+        }
+    }
+
+    /// Where a file of `job`'s artifact is, by its place in the job's checkout; `None` when the
+    /// artifact is not there.
+    fn file(&self, job: &Job, path: &str) -> Option<String> {
+        match self {
+            Self::Folders => Some(format!("{DOWNLOADS}/{}/{path}", job.artifact())),
+            Self::Single(only) if *only == job => Some(format!("{DOWNLOADS}/{path}")),
+            Self::Single(_) | Self::Unknown(_) => None,
+        }
+    }
 }
 
 /// What [`judge`] looks at, all as values.
@@ -329,17 +454,23 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
     let mut here = planned(input.jobs);
     here.retain(|(image, _)| *image == input.image);
     problems.extend(coverage(&here, input.rows, &[input.image]));
+    let layout = Layout::of(input.image, input.jobs, input.folders, input.read);
+    if let Layout::Unknown(reason) = &layout {
+        problems.push(reason.clone());
+    }
     for folder in input.folders {
-        if !jobs.iter().any(|job| job.artifact() == *folder) {
+        if !layout.holds(folder, &jobs) {
             problems.push(format!(
-                "the artifact {folder} is of no job on {}",
+                "the artifact {} is of no job on {}",
+                printable(folder),
                 input.image
             ));
         }
     }
+    let read = |job: &Job, path: &str| (input.read)(&layout.file(job, path)?);
     for job in jobs {
         let name = label(job.parts);
-        let Some(text) = (input.read)(&job.file(RECORD)) else {
+        let Some(text) = read(job, RECORD) else {
             problems.push(format!(
                 "the job `{name}` on {} left no record of its checks: it did not finish, was \
                  cancelled or got no machine",
@@ -356,6 +487,14 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
                 continue;
             }
         };
+        if !record.is_of(job) {
+            problems.push(format!(
+                "the artifact {} holds the record of another job, {}",
+                job.artifact(),
+                record.job()
+            ));
+            continue;
+        }
         if record.commit != input.commit {
             problems.push(format!("the job `{name}` checked another commit"));
         }
@@ -379,7 +518,7 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
                 .checks
                 .iter()
                 .filter(|(name, _)| name == row)
-                .map(|(_, result)| result.as_str())
+                .map(|(_, result)| *result)
                 .collect();
             let bound = (input.bound)(row);
             let expected = if bound { NOT_APPLICABLE } else { PASSED };
@@ -398,7 +537,7 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
             let profile = input.reports.iter().find(|(writes, _)| writes == row);
             if let Some((_, profile)) = profile.filter(|_| !bound) {
                 let path = trace::junit_path(profile);
-                if (input.read)(&job.file(&path)).is_none() {
+                if read(job, &path).is_none() {
                     problems.push(format!("the job `{name}` uploaded no {path}"));
                 }
             }
@@ -406,7 +545,8 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
         for (check, _) in &record.checks {
             if !wanted.contains(&check.as_str()) {
                 problems.push(format!(
-                    "the job `{name}` ran the check `{check}`, which is not of its parts"
+                    "the job `{name}` ran the check `{}`, which is not of its parts",
+                    printable(check)
                 ));
             }
         }
@@ -414,9 +554,21 @@ pub fn judge(input: &Judged<'_>) -> Vec<String> {
     problems
 }
 
-/// The downloaded report of every profile on `image` that the job which writes it uploaded.
-pub fn reports(image: &str) -> Vec<(&'static str, String)> {
+/// Where the report of every profile on `image` was downloaded to, for the jobs whose artifact is
+/// there.
+pub fn reports(image: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let folders = folders(&repo::path(DOWNLOADS)?)?;
+    Ok(reports_in(image, &folders, &|path| repo::read(path).ok()))
+}
+
+/// [`reports`], with the folders in [`DOWNLOADS`] and the reader of a file as values.
+fn reports_in(
+    image: &str,
+    folders: &[String],
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
     let rows = ci::rows();
+    let layout = Layout::of(image, JOBS, folders, read);
     ci::REPORTS
         .iter()
         .filter_map(|(row, profile)| {
@@ -424,7 +576,7 @@ pub fn reports(image: &str) -> Vec<(&'static str, String)> {
             let job = JOBS
                 .iter()
                 .find(|job| job.image == image && job.parts.contains(part))?;
-            Some((*profile, job.file(&trace::junit_path(profile))))
+            Some((*profile, layout.file(job, &trace::junit_path(profile))?))
         })
         .collect()
 }
@@ -468,7 +620,7 @@ pub fn run(image: &str) -> Result<Ran, String> {
         return Ok(Ran::Passed);
     }
     for problem in &problems {
-        eprintln!("parts: {problem}");
+        println!("parts: {problem}");
     }
     Err(format!(
         "the jobs on {image} do not show that every check passed:\n{}",

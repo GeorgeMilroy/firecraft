@@ -72,6 +72,7 @@ use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
 use crate::markers::{self, Marker, SystemBinary, Target};
+use crate::yaml::printable;
 use crate::{process, repo, reviews};
 
 pub const OUTPUT_DIR: &str = "target/trace";
@@ -1129,8 +1130,8 @@ pub fn read_downloaded(files: &[(&str, String)]) -> Result<(Option<Results>, Vec
         if !repo::path(path)?.exists() {
             continue;
         }
-        let results =
-            junit::parse(&repo::read(path)?).map_err(|error| format!("{path}: {error}"))?;
+        let results = junit::parse(&repo::read(path)?)
+            .map_err(|error| format!("{path}: {}", printable(&error)))?;
         junit::merge(merged.get_or_insert_with(Results::new), results);
         read.push(junit_path(profile));
     }

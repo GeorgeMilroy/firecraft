@@ -5,6 +5,7 @@
 pub enum Key {
     B,
     C,
+    F,
     I,
     K,
     M,
@@ -34,6 +35,7 @@ pub enum Key {
     Num8,
     Num9,
     F1,
+    F3,
 }
 
 /// The modifiers held with a key.

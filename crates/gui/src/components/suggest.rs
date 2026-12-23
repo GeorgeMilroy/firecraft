@@ -58,6 +58,8 @@ pub struct SuggestField {
     list: SharedString,
     source: Source,
     open: Option<Open>,
+    /// Whether the user typed, or asked for the list, and did not close it since.
+    wanted: bool,
     bounds: Bounds<Pixels>,
     _events: Subscription,
 }
@@ -80,6 +82,7 @@ impl SuggestField {
             field::Event::Submitted => cx.emit(Event::Submitted),
             field::Event::Blurred => {
                 this.open = None;
+                this.wanted = false;
                 cx.notify();
             }
             field::Event::TooLong => cx.emit(Event::TooLong),
@@ -90,6 +93,7 @@ impl SuggestField {
             list: list.into(),
             source,
             open: None,
+            wanted: false,
             bounds: Bounds::default(),
             _events: events,
         }
@@ -105,7 +109,31 @@ impl SuggestField {
         self.source = source;
     }
 
+    /// Closes the list, as Escape does: what the owner says of the text is not to lie under it.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.wanted = false;
+        cx.notify();
+    }
+
+    /// The source has other entries by now: they are offered where a list was asked for, and what
+    /// is marked stays marked.
+    pub fn offer_again(&mut self, cx: &mut Context<Self>) {
+        if !self.wanted {
+            return;
+        }
+        let marked = self.open.take().and_then(|open| {
+            let suggestion = open.found.into_iter().nth(open.current?)?;
+            Some(suggestion.text)
+        });
+        self.offer(cx);
+        if let (Some(open), Some(marked)) = (&mut self.open, marked) {
+            open.current = open.found.iter().position(|one| one.text == marked);
+        }
+    }
+
     fn offer(&mut self, cx: &mut Context<Self>) {
+        self.wanted = true;
         let found = (self.source)(self.field.read(cx).value());
         self.open = (!found.is_empty()).then(|| Open {
             found,
@@ -116,6 +144,7 @@ impl SuggestField {
     }
 
     fn take(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.wanted = false;
         let taken = self.open.take().and_then(|open| {
             let suggestion = open.found.into_iter().nth(at)?;
             Some(suggestion.text)
@@ -137,6 +166,7 @@ impl SuggestField {
         let Some(open) = &mut self.open else {
             if key == "down" {
                 self.offer(cx);
+                self.wanted = self.open.is_some();
                 if self.open.is_some() {
                     cx.stop_propagation();
                 }
@@ -162,6 +192,7 @@ impl SuggestField {
             },
             "escape" => {
                 self.open = None;
+                self.wanted = false;
                 cx.notify();
             }
             _ => return,

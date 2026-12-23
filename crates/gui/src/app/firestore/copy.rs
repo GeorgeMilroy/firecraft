@@ -320,6 +320,7 @@ impl AppView {
         if collection.sort().is_some() {
             offers.push(Deed::does(tr!("Back to the order as read"), None, sort(None)).into());
         }
+        offers.extend(self.server_order_offer(tab, collection, column));
         if let Some(Held::Documents(documents)) =
             self.pane(tab).and_then(|pane| pane.held(Way::Table))
         {
@@ -343,6 +344,50 @@ impl AppView {
             }
         }
         offers
+    }
+
+    /// Has the server order the documents by `column`, which is a run of the query (UX-103).
+    fn server_order_offer(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        column: &str,
+    ) -> Option<Offer> {
+        let columns = collection.columns();
+        let key = &columns.iter().find(|one| one.name() == column)?.key;
+        let edition = self.front.firestore.edition_in(tab);
+        let way = |label: String, icon, descending| {
+            let refused = collection.with_order(key, descending, edition).err();
+            Offer::from(
+                Deed::new(
+                    label,
+                    Some(icon),
+                    vec![Action::Firestore(Reading::SortOnServer(
+                        tab,
+                        key.clone(),
+                        descending,
+                    ))],
+                )
+                .unless(refused),
+            )
+        };
+        let both = [false, true].map(|down| collection.with_order(key, down, edition).err());
+        // Refused in both directions for the same reason, it is said once.
+        let [rising, falling] = both;
+        let refused = rising.filter(|reason| falling.as_ref() == Some(reason));
+        Some(
+            Deed::new(tr!("Sort on the server"), Some(Icon::Database), Vec::new())
+                .note(tr!(
+                    "Adds the order to the query and runs it: the first page is read again, and \
+                     an index may be needed."
+                ))
+                .inner(vec![
+                    way(tr!("Rising"), Icon::ArrowUp, false),
+                    way(tr!("Falling"), Icon::ArrowDown, true),
+                ])
+                .unless(refused)
+                .into(),
+        )
     }
 
     fn document_offers(

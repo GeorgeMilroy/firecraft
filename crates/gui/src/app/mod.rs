@@ -79,6 +79,8 @@ pub struct AppView {
     palette: Option<palette::Open>,
     /// The panel where a database is chosen.
     picker: Option<firestore::picker::Open>,
+    /// Go to path, or to a document.
+    going: Option<firestore::going::Open>,
     /// What the sidebar's tree shows.
     side: side::Side,
     /// The tables and trees of the Firestore tabs.
@@ -205,6 +207,7 @@ impl AppView {
             whole_statement: false,
             palette: None,
             picker: None,
+            going: None,
             side: side::Side::default(),
             panes: HashMap::new(),
             held,
@@ -297,6 +300,7 @@ impl AppView {
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dress(cx);
         self.sync_picker(window, cx);
+        self.sync_going(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
         self.sync_editors(window, cx);
@@ -351,6 +355,7 @@ impl AppView {
             || self.palette.is_some()
             || self.switcher.is_some()
             || self.picker.is_some()
+            || self.going.is_some()
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,6 +365,11 @@ impl AppView {
             self.close_palette(window, cx);
             return;
         }
+        if keys::is(shortcuts::GO_TO_PATH, event) && self.going.is_some() {
+            cx.stop_propagation();
+            self.close_going(window, cx);
+            return;
+        }
         if self.is_covered() {
             return;
         }
@@ -367,6 +377,13 @@ impl AppView {
             cx.stop_propagation();
             if !event.is_held {
                 self.open_palette(window, cx);
+            }
+            return;
+        }
+        if keys::is(shortcuts::GO_TO_PATH, event) {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.open_going(window, cx);
             }
             return;
         }

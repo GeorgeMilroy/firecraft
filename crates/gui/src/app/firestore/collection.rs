@@ -433,6 +433,9 @@ impl AppView {
             said.extend(collection.unread_beside());
             said.extend(collection.sort_notes().iter().cloned());
         }
+        if collection.server_sort().is_some() {
+            said.push(tr!("Sorted by the server"));
+        }
         let time = |text: &str| self.read_at(text);
         match collection.read_times() {
             Some((last, Some(first))) => said.push(tr!(
@@ -514,6 +517,14 @@ impl AppView {
                 .into(),
             );
             if !collection.is_group() {
+                offers.push(
+                    Deed::does(
+                        tr!("Go to a document"),
+                        Some(Icon::ChevronRight),
+                        move |this, window, cx| this.open_going_to_document(tab, window, cx),
+                    )
+                    .into(),
+                );
                 offers.push(self.create_offer(tab, collection.spot()).into());
                 offers.push(
                     Deed::new(

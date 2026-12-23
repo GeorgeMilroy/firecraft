@@ -112,6 +112,7 @@ fn named(key: Key) -> (&'static str, String) {
     match key {
         Key::B => same("b"),
         Key::C => same("c"),
+        Key::F => same("f"),
         Key::I => same("i"),
         Key::K => same("k"),
         Key::M => same("m"),
@@ -141,6 +142,7 @@ fn named(key: Key) -> (&'static str, String) {
         Key::Num8 => same("8"),
         Key::Num9 => same("9"),
         Key::F1 => same("f1"),
+        Key::F3 => same("f3"),
     }
 }
 

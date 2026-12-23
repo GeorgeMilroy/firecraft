@@ -42,6 +42,7 @@ pub struct Item {
     checked: Option<bool>,
     danger: bool,
     usable: Use,
+    note: Option<SharedString>,
     entries: Vec<Entry>,
 }
 
@@ -57,6 +58,7 @@ impl Item {
             checked: None,
             danger: false,
             usable: Use::default(),
+            note: None,
             entries: Vec::new(),
         }
     }
@@ -85,6 +87,14 @@ impl Item {
     #[must_use]
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// What choosing it means, under the label. A reason why it cannot be chosen stands in its
+    /// place.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -388,7 +398,7 @@ impl Menu {
         } else {
             Role::MenuItem
         };
-        let reason = item.usable.reason();
+        let reason = item.usable.reason().or_else(|| item.note.clone());
         let measured = cx.entity();
         div()
             .id(item.id.clone())
@@ -507,11 +517,13 @@ impl Menu {
                     .into_any_element(),
             })
             .collect();
+        // A narrow window has less room than a long note asks for.
+        let widest = f32::from(window.viewport_size().width) - 2.0 * f32::from(theme.space.s);
         Some(
             popup::panel(theme)
                 .occlude()
-                .min_w(px(theme.widths.menu))
-                .max_w(px(theme.widths.switcher))
+                .min_w(px(theme.widths.menu.min(widest)))
+                .max_w(px(theme.widths.switcher.min(widest)))
                 .child(
                     div()
                         .id(("level", depth))

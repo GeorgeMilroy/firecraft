@@ -607,6 +607,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - Settings: above how many documents a change on a Production connection asks first, and whether
   what a change replaces is kept for Undo. Turning that off asks whether what is kept already is
   deleted at once or stays until its entries in the activity log expire.
+- Go to path: `Ctrl+P` (`Cmd+P` on macOS) or the command palette opens a collection, a document or a
+  database by its path, with suggestions from the names already seen. Where a path can be read in
+  two ways both are offered, and a path that breaks a rule of Firestore is refused with the rule. A
+  collection view opens a document by its ID, exactly as it is typed.
+- The header of a column sorts on the server too: the order is put into the query that is shown, and
+  the first page is read again. The menu says so, and that an index may be needed.
 
 ### Changed
 

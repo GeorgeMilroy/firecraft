@@ -270,3 +270,5 @@ pub const PLACES_WORK: usize = 2_000_000;
 pub const PLACES_DIAGONALS: usize = PLACES_EDITS * 2 + 3;
 /// The diagonals that one step of it can reach are this far apart.
 pub const PLACES_DIAGONAL_STEP: isize = 2;
+/// How many characters of a refused segment of a path are named.
+pub const NAMED_SEGMENT: usize = 40;

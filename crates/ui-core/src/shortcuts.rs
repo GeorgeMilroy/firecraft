@@ -56,6 +56,12 @@ pub const SAVE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::S);
 /// Opens the database picker (CON-114); no default on the web.
 pub const DATABASE_PICKER: Shortcut =
     Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);
+/// Opens Go to path (UX-026).
+pub const GO_TO_PATH: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::P);
+/// Opens Find for what is loaded (UX-108), and goes to the next and the previous match.
+pub const FIND: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::F);
+pub const NEXT_MATCH: Shortcut = Shortcut::new(Modifiers::NONE, Key::F3);
+pub const PREVIOUS_MATCH: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F3);
 /// Copies what is selected as Typed JSON (UX-105).
 pub const COPY_JSON: Shortcut = Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
 pub const COPY_JSON_WEB: Shortcut = Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::C);

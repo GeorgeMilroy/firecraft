@@ -168,6 +168,7 @@ impl Front {
                 Reading::Refresh(tab)
                 | Reading::Run(tab)
                 | Reading::RunFilter(tab)
+                | Reading::SortOnServer(tab, ..)
                 | Reading::Load(tab)
                 | Reading::ShowMissing(tab, _)
                 | Reading::Again(tab)

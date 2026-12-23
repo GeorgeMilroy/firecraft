@@ -15,6 +15,7 @@ pub mod capturing;
 pub mod data;
 pub mod editing;
 pub mod firestore;
+pub mod going;
 pub mod home;
 pub mod leaving;
 pub mod overview;
@@ -45,6 +46,7 @@ use self::editing::{CredentialRemoval, Editing, Move, Naming};
 use self::firestore::logged::why_not_read;
 use self::firestore::spot::Spot;
 use self::firestore::{Firestore, Reading};
+use self::going::Going;
 use self::home::Home;
 use self::leaving::Leaving;
 use self::overview::Overview;
@@ -211,6 +213,8 @@ pub struct Front {
     /// The setting it was opened for, likewise.
     pub setting: Option<Setting>,
     pub palette: Palette,
+    /// Go to path, while it is open.
+    going: Option<Going>,
     /// The first start was left in this session; the setting says so where it can be saved.
     left_first_start: bool,
     pub suggestions: Suggestions,
@@ -273,6 +277,7 @@ impl Front {
             section: None,
             setting: None,
             palette: Palette::default(),
+            going: None,
             left_first_start: false,
             suggestions: Suggestions::default(),
             started: false,
@@ -418,6 +423,7 @@ impl Front {
             self.destination == Destination::Activity,
         );
         self.palette.follow(&self.engine);
+        self.follow_going();
         self.follow_leaving();
         self.mark_unsaved();
         self.begin();

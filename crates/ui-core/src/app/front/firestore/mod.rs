@@ -60,6 +60,7 @@ use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
+use crate::data_views::layout::ColumnKey;
 use crate::status::Status;
 use crate::wire;
 
@@ -115,6 +116,8 @@ pub enum Reading {
     Run(TabId),
     /// Adds the conditions of the local filter to the query, and runs it.
     RunFilter(TabId),
+    /// Adds the order by a column, downwards when true, to the query, and runs it (UX-103).
+    SortOnServer(TabId, ColumnKey, bool),
     /// Has the counts, sums and averages of the query calculated.
     Calculate(TabId),
     CalculateAgain(TabId),
@@ -863,6 +866,14 @@ impl Firestore {
                     self.begin(engine, Then::Run(tab));
                 }
             }
+            Reading::SortOnServer(tab, column, descending) => {
+                let edition = self.edition_in(tab);
+                if let Some(collection) = self.collection_mut(tab)
+                    && collection.take_order(&column, descending, edition)
+                {
+                    self.begin(engine, Then::Run(tab));
+                }
+            }
             Reading::Calculate(tab) => self.begin(engine, Then::Calculate(tab)),
             Reading::CalculateAgain(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
@@ -1458,11 +1469,13 @@ mod tests {
     use crate::data_views::layout::ColumnKey;
     use crate::data_views::rows::More;
 
+    mod going;
     mod kept;
     mod library;
     mod logged;
     mod many;
     mod queries;
+    mod sorting;
     mod unread;
     mod writing;
 

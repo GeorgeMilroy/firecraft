@@ -15,7 +15,9 @@ use firecraft_engine::commands::firestore::{
 use firecraft_engine::commands::firestore_queries::{PageOutput, QueryParams, RunQuery};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::query::{Answers, Parameter, Query, write_query};
+use firecraft_model::firestore::query::{
+    Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name, write_query,
+};
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Map, Value};
 use firecraft_model::json::{Style, write};
 
@@ -1245,6 +1247,82 @@ impl Collection {
         self.reorder();
         self.builder.put(&query);
         true
+    }
+
+    /// The query that is written, ordered by the column `key` before any order it has, or why it
+    /// cannot be run so (UX-103).
+    pub fn with_order(
+        &self,
+        key: &ColumnKey,
+        descending: bool,
+        edition: Edition,
+    ) -> Result<Query, String> {
+        let field = match key {
+            ColumnKey::Id => FieldPath::of(DOCUMENT_NAME),
+            ColumnKey::Field(path) => Some(path.clone()),
+            ColumnKey::Metadata(_) => None,
+        };
+        let Some(field) = field else {
+            return Err(tr!("The server cannot order by this column."));
+        };
+        let checked = self.builder.checked(edition);
+        let Some(query) = checked.runnable() else {
+            return Err(tr!(
+                "The query that is written cannot be run. Finish it or clear it first."
+            ));
+        };
+        if query.start_at.is_some() || query.end_at.is_some() {
+            return Err(tr!(
+                "The query starts or ends at values of the order it has. Change the order in the \
+                 query itself."
+            ));
+        }
+        let mut query = query.clone();
+        query.orders.retain(|order| order.field != field);
+        let direction = if descending {
+            Direction::Descending
+        } else {
+            Direction::Ascending
+        };
+        query.orders.insert(0, Order { field, direction });
+        match self.builder.refuses(&query, edition) {
+            Some(reason) => Err(reason),
+            None => Ok(query),
+        }
+    }
+
+    /// Has the server order the documents: the order goes to the query that is written, which is
+    /// shown and then run (UX-103). Whether it could.
+    pub(super) fn take_order(
+        &mut self,
+        key: &ColumnKey,
+        descending: bool,
+        edition: Edition,
+    ) -> bool {
+        let Ok(query) = self.with_order(key, descending, edition) else {
+            return false;
+        };
+        self.builder.put(&query);
+        self.builder.open = true;
+        self.looks.runs = false;
+        true
+    }
+
+    /// The column that the server ordered the rows by first, and whether downwards; none while
+    /// they are in an order of FireCraft's own.
+    #[must_use]
+    pub fn server_sort(&self) -> Option<(String, bool)> {
+        let order = self.shown.query()?.orders.first()?;
+        if !self.sort.is_empty() {
+            return None;
+        }
+        let key = if is_document_name(&order.field) {
+            ColumnKey::Id
+        } else {
+            ColumnKey::Field(order.field.clone())
+        };
+        let column = self.columns.iter().find(|column| column.key == key)?;
+        Some((column.name(), order.direction == Direction::Descending))
     }
 
     /// Selects the rows at `places` of the order shown; `current` is the one the details show.

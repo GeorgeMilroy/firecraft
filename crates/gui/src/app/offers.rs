@@ -30,6 +30,7 @@ pub(super) struct Deed {
     danger: bool,
     /// Why it cannot be chosen now.
     reason: Option<String>,
+    note: Option<String>,
     actions: Vec<Action>,
     act: Option<Act>,
     inner: Vec<Offer>,
@@ -43,6 +44,7 @@ impl Deed {
             shortcut: None,
             danger: false,
             reason: None,
+            note: None,
             actions,
             act: None,
             inner: Vec::new(),
@@ -74,6 +76,12 @@ impl Deed {
     /// Cannot be chosen when there is a reason.
     pub(super) fn unless(mut self, reason: Option<String>) -> Self {
         self.reason = self.reason.or(reason);
+        self
+    }
+
+    /// What choosing it means, said under its label.
+    pub(super) fn note(mut self, note: String) -> Self {
+        self.note = Some(note);
         self
     }
 
@@ -144,6 +152,9 @@ fn entries(offers: Vec<Offer>, deeds: &mut Vec<(Vec<Action>, Option<Act>)>) -> V
             }
             if deed.danger {
                 item = item.danger();
+            }
+            if let Some(note) = deed.note {
+                item = item.note(note);
             }
             if let Some(reason) = deed.reason {
                 item = item.disabled(reason);

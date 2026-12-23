@@ -38,6 +38,7 @@ const fn key(key: Key) -> egui::Key {
     match key {
         Key::B => egui::Key::B,
         Key::C => egui::Key::C,
+        Key::F => egui::Key::F,
         Key::I => egui::Key::I,
         Key::K => egui::Key::K,
         Key::M => egui::Key::M,
@@ -67,6 +68,7 @@ const fn key(key: Key) -> egui::Key {
         Key::Num8 => egui::Key::Num8,
         Key::Num9 => egui::Key::Num9,
         Key::F1 => egui::Key::F1,
+        Key::F3 => egui::Key::F3,
     }
 }
 

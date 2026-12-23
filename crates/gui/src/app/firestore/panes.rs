@@ -145,7 +145,7 @@ fn card_lines(names: &[String]) -> Vec<Line> {
 }
 
 fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
-    let sort = collection.sort();
+    let sort = collection.sort().or_else(|| collection.server_sort());
     let [narrow, widest] = theme.widths.column;
     let sides =
         2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
@@ -165,17 +165,25 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
                 kind.as_ref()
                     .map_or(0, |kind| kind.chars().count().saturating_add(3)),
             );
+            let order = sort
+                .as_ref()
+                .filter(|(sorted, _)| *sorted == name)
+                .map(|(_, down)| if *down { Order::Falling } else { Order::Rising });
+            // The arrow is not to take the place of the name.
+            let arrow = if order.is_some() {
+                f32::from(theme.icon_xs) + f32::from(theme.space.s)
+            } else {
+                0.0
+            };
             let width = collection
                 .looks
                 .widths
                 .get(&name)
                 .map(|width| width * theme.scale)
-                .unwrap_or_else(|| wide(column.characters.max(head), theme) + sides)
+                .unwrap_or_else(|| {
+                    wide(column.characters, theme).max(wide(head, theme) + arrow) + sides
+                })
                 .clamp(narrow, widest);
-            let order = sort
-                .as_ref()
-                .filter(|(sorted, _)| *sorted == name)
-                .map(|(_, down)| if *down { Order::Falling } else { Order::Rising });
             let mut drawn = Column::new(name, label, width).order(order);
             if is_id {
                 drawn = drawn.pinned();

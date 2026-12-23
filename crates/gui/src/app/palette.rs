@@ -244,6 +244,15 @@ impl AppView {
 
     fn offer_places(&self, all: &mut Collected) {
         let front = &self.front;
+        all.add(Entry {
+            id: wire!("go_to_path").to_owned(),
+            group: Group::GoTo,
+            title: tr!("Go to path"),
+            detail: tr!("Opens a collection or a document by its path"),
+            icon: Icon::ChevronRight,
+            shortcut: Some(keys::shown(shortcuts::GO_TO_PATH)),
+            act: (Vec::new(), Some(Rc::new(Self::open_going))),
+        });
         for tab in front.workspace.tabs() {
             let place = &tab.visit().place;
             let Some(view) = front.connections.get(&place.connection) else {

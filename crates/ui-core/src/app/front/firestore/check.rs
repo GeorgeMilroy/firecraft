@@ -90,13 +90,14 @@ pub(super) fn failed(error: &Error, what: &str) -> ErrorReport {
     report
 }
 
-/// Whether the log cannot tell of an entry, for `error`, though its document can be read: the entry
-/// is gone, or it or the saved data cannot be read.
-fn is_of_the_log(error: &Error) -> bool {
+/// Whether the log can never tell of an entry, for `error`, though its document can be read: the
+/// entry is gone or cannot be read, or the saved version is not the one of the change. Any other
+/// error of the store may pass, and the entry can be looked up again then.
+fn is_of_the_entry(error: &Error) -> bool {
     let code = error.code();
     code == undo::ENTRY_NOT_FOUND
         || code == undo::UNDO_SNAPSHOT_MISMATCH
-        || code.as_str().split('.').next() == Some(wire!("store"))
+        || code.as_str() == wire!("store.record.unreadable")
 }
 
 /// Why it can never be looked up; none when it may be, later.
@@ -183,7 +184,7 @@ impl Check {
                         Err(()) => Err(None),
                     })
                 }
-                Err(error) if is_of_the_log(&error) => {
+                Err(error) if is_of_the_entry(&error) => {
                     *self = read(None);
                     None
                 }

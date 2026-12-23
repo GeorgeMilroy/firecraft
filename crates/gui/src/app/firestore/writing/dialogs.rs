@@ -455,6 +455,7 @@ impl AppView {
                         now: Some(now),
                         sides,
                         saved,
+                        ..
                     }) = edit.meanwhile()
                 {
                     let diff = diff_fields(Some(&edit.opened().fields), Some(&now.fields));

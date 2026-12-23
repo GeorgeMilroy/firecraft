@@ -802,7 +802,8 @@ pub(super) struct Held {
     pub home: Spot,
 }
 
-/// A change of documents without an answer, which nothing that is open waits for.
+/// A change without an answer, which nothing that is open waits for: that of an editor or a dialog
+/// is one once its documents were read and did not tell.
 struct Lost {
     number: u64,
     /// Its entry in the log.
@@ -1035,7 +1036,8 @@ impl Writing {
     /// How the change `number` stands by what was just found of it, and never by what its entry
     /// said before: whether it was `made`, and what the log found, if it holds the entry.
     fn learn(&mut self, number: u64, made: Option<bool>, output: Option<&LookUpOutput>) {
-        let Some(undoes) = self.done_mut(number).map(|done| done.undoes) else {
+        let done = self.done_mut(number).map(|done| (done.undoes, done.by));
+        let Some((undoes, by)) = done else {
             return;
         };
         let entry = output.and_then(|output| output.change.as_ref());
@@ -1057,6 +1059,15 @@ impl Writing {
         self.stands(number, stands);
         if let Some(undone) = undoes.filter(|_| made == Some(true)) {
             self.forget(undone);
+        }
+        if let For::Edit(edit, _) = by
+            && made == Some(true)
+        {
+            let of_it = |done: &&Done| matches!(done.by, For::Edit(it, _) if it == edit);
+            let is_last = self.at_hand().rfind(of_it).map(|done| done.number) == Some(number);
+            if let Some(edit) = self.edit_mut(edit) {
+                edit.save_was_made(is_last);
+            }
         }
     }
 
@@ -1086,13 +1097,12 @@ impl Writing {
         if self.looks.iter().any(|it| it.lost.change.step == step) {
             return Some(true);
         }
+        if self.lost.iter().any(|it| it.change.step == step) {
+            return Some(false);
+        }
         match done.by {
             For::Edit(number, _) => self.edit(number)?.is_unknown(),
-            For::Making(_) => None,
-            For::Many(..) | For::Alone => {
-                let mut lost = self.lost.iter();
-                lost.any(|it| it.change.step == step).then_some(false)
-            }
+            For::Making(_) | For::Many(..) | For::Alone => None,
         }
     }
 
@@ -1849,10 +1859,6 @@ impl Writing {
             }
             (Answer::Check, _, Some(last)) => {
                 self.sheets.pop();
-                if let For::Edit(number, _) = last.by {
-                    self.check(engine, connections, number);
-                    return;
-                }
                 // The question named the connection as it is now.
                 let now = Self::target(connections, &last.connection, &last.database);
                 let mut lost = self.lost.iter_mut();
@@ -1863,6 +1869,8 @@ impl Writing {
                         lost.change.target = now;
                     }
                     self.look_up(engine, connections, number);
+                } else if let For::Edit(number, _) = last.by {
+                    self.check(engine, connections, number);
                 }
             }
             _ => {}
@@ -2899,6 +2907,8 @@ impl Writing {
         if output.made == Some(true) {
             let text = match (way, by) {
                 (Some(way), _) => way.done(),
+                (None, For::Edit(..)) => tr!("The document was saved."),
+                (None, For::Making(_)) => tr!("The document was created."),
                 (None, For::Many(..)) => tr!(
                     one: "{count} document was changed.",
                     other: "{count} documents were changed.",
@@ -2916,6 +2926,14 @@ impl Writing {
         self.learn(step, output.made, Some(output));
         let (status, text) = match (way, output.made) {
             (Some(way), _) => (Status::Info, way.looked_up()),
+            (None, Some(_)) if matches!(by, For::Edit(..)) => (
+                Status::Info,
+                tr!("Nothing was saved when it was looked up: the document is as it was."),
+            ),
+            (None, Some(_)) if matches!(by, For::Making(_)) => (
+                Status::Info,
+                tr!("Nothing was created when it was looked up: the document is not there."),
+            ),
             (None, Some(_)) if matches!(by, For::Many(..)) => (
                 Status::Info,
                 tr!("Nothing was changed when it was looked up: the documents are as they were."),
@@ -3106,8 +3124,17 @@ impl Writing {
                 done.stands = Stands::Unanswered;
                 done.log = Some(entry_named(error));
             }
-            if !unknown {
+            // The documents were not told apart when they were read: looking it up does that. An undo
+            // is not waited for, since the change that it was to undo can be undone again.
+            if !unknown && change.undoes.is_some() {
                 self.learn(change.step, None, None);
+            } else if !unknown {
+                let lost = Lost {
+                    number: self.number(),
+                    entry: entry_named(error),
+                    change: change.clone(),
+                };
+                self.lost.push(lost);
             }
         } else {
             self.forget(change.step);

@@ -71,7 +71,7 @@ mod a_change {
             WriteDeed::UndoLast(self.front.firestore.writing.last().unwrap().clone())
         }
 
-        fn undo_last(&mut self) {
+        pub(in super::super) fn undo_last(&mut self) {
             let deed = self.last_undo();
             self.write(deed);
         }

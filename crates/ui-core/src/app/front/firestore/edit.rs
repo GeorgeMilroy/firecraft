@@ -40,8 +40,10 @@ pub struct Meanwhile {
     /// The version there is now; none when the document was deleted.
     pub now: Option<Version>,
     pub sides: Vec<Side>,
-    /// Whether what is typed was saved before that, by any save of it; none when it is not known.
+    /// Whether what is typed was saved before that; none when it is not known.
     pub saved: Option<bool>,
+    /// Whether a save before the one of which that is not known was made.
+    pub earlier: bool,
 }
 
 impl Meanwhile {
@@ -49,6 +51,14 @@ impl Meanwhile {
     #[must_use]
     pub fn words(&self) -> String {
         match (self.saved, self.now.is_some()) {
+            (None, true) if self.earlier => tr!(
+                "An earlier save of the document was made. It is not known whether the last one \
+                 was, and the document was changed since. What you typed is kept."
+            ),
+            (None, false) if self.earlier => tr!(
+                "An earlier save of the document was made. It is not known whether the last one \
+                 was, and the document is not there any more. What you typed is kept."
+            ),
             (Some(false), true) => tr!(
                 "The document was changed by someone else after it was read. Nothing was saved; \
                  what you typed is kept."
@@ -319,7 +329,8 @@ impl Edit {
 
     /// The document is `now` in place of the version that was opened, and what is typed was `saved`
     /// before that or not. A choice stays where both sides are what it was made on, and so does what
-    /// became of an earlier save: a later one that was refused takes nothing back.
+    /// became of an earlier save: a later one that was refused takes nothing back, and one of which
+    /// nothing is known is said beside it.
     pub(super) fn changed_to(&mut self, now: Option<Version>, saved: Option<bool>) {
         let before = match (
             std::mem::replace(&mut self.state, State::Open),
@@ -334,10 +345,11 @@ impl Edit {
             .as_ref()
             .map(|now| sides(&self.opened.fields, mine, &now.fields))
             .unwrap_or_default();
-        let saved = match before.as_ref().map(|before| before.saved) {
-            Some(Some(true)) => Some(true),
-            Some(None) if saved == Some(false) => None,
-            _ => saved,
+        let known = before.as_ref().map(|it| (it.saved, it.earlier));
+        let (saved, earlier) = match (saved, known) {
+            (Some(false), Some(known)) => known,
+            (None, Some((before, earlier))) => (None, earlier || before == Some(true)),
+            _ => (saved, false),
         };
         let chosen = before.map(|before| before.sides).unwrap_or_default();
         for side in sides.iter_mut().filter(|side| side.both) {
@@ -347,7 +359,23 @@ impl Edit {
             side.pick = same.and_then(|it| it.pick);
         }
         self.problem = None;
-        self.state = State::Changed(Meanwhile { now, sides, saved });
+        self.state = State::Changed(Meanwhile {
+            now,
+            sides,
+            saved,
+            earlier,
+        });
+    }
+
+    /// A save of which it was not known was found to be made: the last one, or an earlier one.
+    pub(super) const fn save_was_made(&mut self, is_last: bool) {
+        if let State::Changed(meanwhile) = &mut self.state {
+            if is_last {
+                meanwhile.saved = Some(true);
+            } else {
+                meanwhile.earlier = true;
+            }
+        }
     }
 
     /// What a save sends of what is typed; none when it cannot be saved as it is.

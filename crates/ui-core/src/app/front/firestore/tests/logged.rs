@@ -26,7 +26,7 @@ mod the_log {
     use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
     use crate::app::front::firestore::way::Way;
-    use crate::app::front::firestore::writing::{Answer, Holds, Next, Sheet, WriteDeed};
+    use crate::app::front::firestore::writing::{Answer, Did, Holds, News, Next, Sheet, WriteDeed};
     use crate::app::front::home::Outcome;
     use crate::app::view::Load;
     use crate::data_views::editors::Draft;
@@ -960,6 +960,256 @@ mod the_log {
         };
         assert!(!differs.unsure);
         assert!(rig.front.firestore.writing.last().is_none());
+    }
+
+    /// The next commit is applied, its answer is lost, and `path` holds `fields` right after it.
+    fn lost_between(rig: &Rig, path: &str, fields: serde_json::Value) {
+        *rig.network.lost.lock().unwrap() = Some(true);
+        *rig.network.between.lock().unwrap() = Some((path.to_owned(), fields));
+    }
+
+    fn waits(rig: &mut Rig) {
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+    }
+
+    /// Closes what is open, and looks the last change up from **Undo last change**. What is said.
+    fn looks_the_last_up(rig: &mut Rig) -> News {
+        rig.answer_sheet(Answer::No);
+        assert!(rig.sheet().is_none());
+        let last = rig.front.firestore.writing.last().unwrap().clone();
+        assert!(last.is_unanswered(), "it is said to be known");
+        let commits = rig.commits();
+        rig.news();
+        rig.undo_last();
+        let Some(Sheet::Passing(passing)) = rig.sheet() else {
+            panic!("it is not said that nothing is known of it");
+        };
+        assert!(passing.looks_up, "it cannot be looked up");
+        assert!(passing.skipped[0].1.contains("Look it up"));
+        rig.answer_sheet(Answer::Check);
+        assert_eq!(rig.commits(), commits, "something was sent");
+        rig.news().last().unwrap().clone()
+    }
+
+    #[test]
+    fn a_change_that_others_wrote_over_is_looked_up_from_undo_last_change() {
+        covers!("FS-302", "JOB-260");
+        let eve = || json!({"name": {"stringValue": "Eve"}});
+        // Two documents were deleted, and somebody created one of them again.
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        lost_between(&rig, "users/u0001", eve());
+        rig.agree();
+        waits(&mut rig);
+        assert!(matches!(rig.sheet(), Some(Sheet::Differs(differs)) if differs.unsure));
+        let said = looks_the_last_up(&mut rig);
+        assert!(said.text.contains("do not tell"), "{}", said.text);
+        // The other one is deleted, and can be restored.
+        let last = rig.front.firestore.writing.last().unwrap();
+        assert!(last.entry().is_some(), "it cannot be undone");
+        rig.undo_last();
+        rig.agree();
+        assert!(matches!(rig.sheet(), Some(Sheet::Differs(_))));
+        assert_eq!(rig.held("users/u0001"), Some(eve()), "it was not asked");
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert!(rig.held("users/u0000").is_some());
+
+        // A save. What was sent is there when it is looked up.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        let mut sent = rig.held(ALICE).unwrap();
+        sent["name"] = json!({"stringValue": "Alicia"});
+        lost_between(&rig, ALICE, eve());
+        rig.send(edit);
+        waits(&mut rig);
+        rig.other_writes(ALICE, sent);
+        let said = looks_the_last_up(&mut rig);
+        assert!(
+            said.text.starts_with("The document was saved."),
+            "{}",
+            said.text
+        );
+        assert!(matches!(said.offer, Some(Next::Undo(_))));
+        // The editor says the same.
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert_eq!(state.was_saved(), Some(true));
+
+        // A save that is not told apart then either.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        lost_between(&rig, ALICE, eve());
+        rig.send(edit);
+        waits(&mut rig);
+        let said = looks_the_last_up(&mut rig);
+        assert!(said.text.contains("do not tell"), "{}", said.text);
+        rig.undo_last();
+        let Some(Sheet::Passing(passing)) = rig.sheet() else {
+            panic!("it is undone");
+        };
+        assert!(!passing.looks_up);
+        assert!(passing.skipped[0].1.contains("cannot be undone"));
+
+        // A new document, which is gone when it is looked up.
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+        let Some(Sheet::Making(making)) = rig.sheet() else {
+            panic!("no document is created");
+        };
+        let id = making.id.clone();
+        lost_between(&rig, &format!("users/{id}"), eve());
+        rig.answer_sheet(Answer::Yes);
+        waits(&mut rig);
+        lands(&rig, &id);
+        let said = looks_the_last_up(&mut rig);
+        assert!(
+            said.text.starts_with("Nothing was created"),
+            "{}",
+            said.text
+        );
+        assert!(rig.front.firestore.writing.last().is_none());
+    }
+
+    #[test]
+    fn an_undo_that_others_wrote_over_leaves_the_change_to_be_undone_again() {
+        covers!("FS-302", "JOB-260");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        rig.send(edit);
+        rig.undo_last();
+        let eve = json!({"name": {"stringValue": "Eve"}});
+        lost_between(&rig, ALICE, eve.clone());
+        rig.agree();
+        waits(&mut rig);
+        rig.answer_sheet(Answer::No);
+        assert!(rig.sheet().is_none());
+        let last = rig.front.firestore.writing.last().unwrap();
+        assert_eq!((last.did, last.entry().is_some()), (Did::Saved, true));
+        // Both versions are shown, and nothing is sent before that is decided.
+        let commits = rig.commits();
+        rig.undo_last();
+        rig.agree();
+        assert!(matches!(rig.sheet(), Some(Sheet::Differs(_))));
+        assert_eq!(rig.held(ALICE), Some(eve));
+        assert_eq!(rig.commits(), commits);
+    }
+
+    #[test]
+    fn an_earlier_save_that_was_made_does_not_hide_a_later_one_without_an_answer() {
+        covers!("JOB-260");
+        // Whether the document is there after the later save.
+        for there in [true, false] {
+            let name = Draft::String(String::from("Alicia"));
+            let (mut rig, edit) = saved_and_lost(name, true);
+            rig.newest();
+            assert_eq!(looks_up(&mut rig).made, Some(true));
+            let eve = json!({"name": {"stringValue": "Eve"}});
+            rig.other_writes(ALICE, eve.clone());
+            rig.write(WriteDeed::Check(edit));
+            rig.write(WriteDeed::Resolve(edit));
+            rig.answer_sheet(Answer::Overwrite);
+            lost_between(&rig, ALICE, json!({"name": {"stringValue": "Mallory"}}));
+            rig.agree();
+            if !there {
+                lands(&rig, "alice");
+            }
+            waits(&mut rig);
+            assert!(matches!(rig.sheet(), Some(Sheet::Meanwhile { .. })));
+            let both = |rig: &Rig| {
+                let state = rig.front.firestore.writing.edit(edit).unwrap();
+                assert_eq!(state.was_saved(), None);
+                let said = state.meanwhile().unwrap().words();
+                assert!(
+                    said.contains("An earlier save of the document was made"),
+                    "{said}"
+                );
+                assert!(
+                    said.contains("not known whether the last one was"),
+                    "{said}"
+                );
+                assert_eq!(said.contains("not there any more"), !there, "{said}");
+            };
+            both(&rig);
+            if there {
+                // One that is refused after that takes back neither.
+                rig.answer_sheet(Answer::Overwrite);
+                rig.other_writes(ALICE, eve);
+                rig.agree();
+                both(&rig);
+            }
+        }
+    }
+
+    #[test]
+    fn an_earlier_save_that_is_found_made_does_not_hide_the_last_one() {
+        covers!("JOB-260");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        let mut sent = rig.held(ALICE).unwrap();
+        sent["name"] = json!({"stringValue": "Alicia"});
+        lost_between(&rig, ALICE, json!({"name": {"stringValue": "Eve"}}));
+        rig.send(edit);
+        waits(&mut rig);
+        rig.answer_sheet(Answer::Overwrite);
+        lost_between(&rig, ALICE, json!({"name": {"stringValue": "Mallory"}}));
+        rig.agree();
+        waits(&mut rig);
+        rig.answer_sheet(Answer::No);
+        let said = |rig: &Rig| {
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            assert_eq!(state.was_saved(), None);
+            state.meanwhile().unwrap().words()
+        };
+        assert!(!said(&rig).contains("An earlier save"));
+        // The first of the two is looked up, and the last one is not.
+        rig.other_writes(ALICE, sent);
+        rig.newest();
+        let first = rig.numbers()[1];
+        rig.ask_log(ActivityDeed::Show(first));
+        assert_eq!(looks_up(&mut rig).made, Some(true));
+        let said = said(&rig);
+        assert!(
+            said.contains("An earlier save of the document was made"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn an_error_of_the_store_that_passes_leaves_the_edit_to_be_looked_up_again() {
+        covers!("JOB-260", "LOC-015");
+        let (mut rig, edit) = saved_and_lost(Draft::String(String::from("Alicia")), true);
+        let broken = Error::new(Category::Internal, error_code!("store.unavailable"));
+        rig.kv.faults().fail_next(FakeKvStore::GET, broken);
+        rig.news();
+        rig.write(WriteDeed::Check(edit));
+        assert!(rig.news().is_empty(), "something is said to be known");
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert_eq!(state.is_unknown(), Some(false), "it cannot be tried again");
+        let problem = state.problem.as_ref().unwrap();
+        assert_eq!(problem.source.unwrap().1.as_str(), "store.unavailable");
+        assert!(problem.message.contains("still not known"));
+        for said in [&problem.message, &problem.next_step] {
+            assert!(
+                !said.contains("gone") && !said.contains("cannot be"),
+                "{said}"
+            );
+        }
+        rig.write(WriteDeed::Check(edit));
+        assert!(rig.front.firestore.writing.edit(edit).is_none());
+        let news = rig.news();
+        let said = news.last().unwrap();
+        assert!(said.text.contains("it holds your changes"), "{}", said.text);
+        assert!(matches!(said.offer, Some(Next::Undo(_))));
     }
 
     #[test]

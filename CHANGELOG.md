@@ -680,6 +680,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - The dialogs about a document that others changed say what became of your own change: made, not
   made, or not known. They no longer say that nothing was sent, saved, deleted or undone when no
   answer came. A save can be looked up in its editor also when its entry in the log cannot be read.
+- A change without an answer whose documents others wrote over since can be looked up from **Undo
+  last change** too, and undone where a document is as the change left it.
 
 ### Fixed
 

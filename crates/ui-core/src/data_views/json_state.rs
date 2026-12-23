@@ -220,6 +220,12 @@ impl JsonViewState {
             (JsonSource::Value(value), JsonForm::Typed) => value_text(value, input.this),
             (JsonSource::Value(value), JsonForm::Plain) => plain_value_text(value, input.this),
         };
+        self.prepare_text(input.revision, text, input.this);
+    }
+
+    /// Takes `text`, the JSON that is shown at `revision`.
+    pub fn prepare_text(&mut self, revision: u64, text: String, this: &DatabaseName) {
+        let key = Some((revision, self.form));
         let large = text.len() > LARGE_VALUE_BYTES;
         let outline = Outline::of(&text, !large);
         let widest = (0..outline.len())
@@ -233,11 +239,26 @@ impl JsonViewState {
             large,
             widest,
         };
-        self.markers = Some(Markers::new(input.this));
+        self.markers = Some(Markers::new(this));
         self.folded.clear();
         self.cursor = 0;
         self.refresh_visible();
         self.find_matches();
+    }
+
+    /// Notes that what is shown at `revision` is a large text that is not here, but written as it
+    /// is read ([`ListedJson`](super::listed_json::ListedJson)).
+    pub fn prepare_listed(&mut self, revision: u64, widest: usize) {
+        self.prepared = Prepared {
+            key: Some((revision, self.form)),
+            large: true,
+            widest,
+            ..Prepared::default()
+        };
+        self.folded.clear();
+        self.cursor = 0;
+        self.visible.clear();
+        self.matches.clear();
     }
 
     pub fn refresh_visible(&mut self) {

@@ -1,0 +1,477 @@
+//! The JSON of many documents by their IDs (FS-027, UX-111). It is the text that the whole of them
+//! would be written as, but each document is written by itself: one that comes is put in its
+//! place, and the others are not written again. What is kept of each is only how long it is; its
+//! text is written when it is drawn, searched or copied.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use firecraft_model::firestore::DatabaseName;
+use firecraft_model::json::{Style, Value as Json, write};
+use firecraft_model::typed_json::{encode_fields, plain_fields};
+
+use super::json::{Outline, inert_json};
+use super::json_state::JsonForm;
+use super::line_marks::LineMarks;
+use super::list::{List, Weigh};
+use super::rows::DataRow;
+use super::search::mark_of;
+use crate::tokens::data::{LARGE_VALUE_BYTES, WRITTEN_KEPT};
+use crate::wire;
+
+/// The names of Typed JSON's markers begin with it, so that a name that does has an object of its
+/// own around it.
+const MARKED: char = '$';
+
+/// A document among the others.
+#[derive(Clone)]
+struct Entry {
+    row: Arc<DataRow>,
+    lines: usize,
+    /// With the line breaks.
+    bytes: usize,
+}
+
+impl Weigh for Entry {
+    fn weight(&self) -> usize {
+        self.lines
+    }
+}
+
+/// See the module documentation. A copy is made at once.
+#[derive(Clone)]
+pub struct ListedJson {
+    form: JsonForm,
+    this: DatabaseName,
+    /// By their IDs.
+    entries: List<Entry>,
+    /// Of all entries, without the commas between them.
+    bytes: usize,
+    /// The most characters a line has.
+    widest: usize,
+    /// How many IDs begin with [`MARKED`].
+    marked: usize,
+    /// Counts the changes, and the first line that the last one changed.
+    changes: u64,
+    changed_from: usize,
+}
+
+/// The documents are the project's data (SEC-091): counts only.
+impl std::fmt::Debug for ListedJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(crate::wire!("listed_json"))
+            .field(crate::wire!("entries"), &self.entries.len())
+            .field(crate::wire!("bytes"), &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ListedJson {
+    #[must_use]
+    pub fn new(form: JsonForm, this: DatabaseName) -> Self {
+        Self {
+            form,
+            this,
+            entries: List::default(),
+            bytes: 0,
+            widest: 0,
+            marked: 0,
+            changes: 0,
+            changed_from: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn form(&self) -> JsonForm {
+        self.form
+    }
+
+    /// Puts the documents `rows` in their places. One takes the place of another with its ID.
+    pub fn add<'a>(&mut self, rows: impl Iterator<Item = &'a Arc<DataRow>>) {
+        let wrapped = self.is_wrapped();
+        let was_empty = self.entries.is_empty();
+        let mut first = self.entries.len();
+        for row in rows {
+            let text = written(row, self.form, &self.this);
+            let entry = Entry {
+                row: row.clone(),
+                lines: text.split('\n').count(),
+                bytes: text.len().saturating_add(1),
+            };
+            let widest = text.split('\n').map(|line| line.chars().count()).max();
+            // The comma after it.
+            self.widest = self.widest.max(widest.unwrap_or(0).saturating_add(1));
+            let place = self.entries.partition_point(|it| it.row.id < row.id);
+            let there = self.entries.get(place);
+            if there.is_some_and(|it| it.row.id == row.id)
+                && let Some(gone) = self.entries.remove(place)
+            {
+                self.bytes = self.bytes.saturating_sub(gone.bytes);
+            } else if row.id.starts_with(MARKED) {
+                self.marked = self.marked.saturating_add(1);
+            }
+            self.bytes = self.bytes.saturating_add(entry.bytes);
+            self.entries.insert(place, entry);
+            first = first.min(place);
+        }
+        self.changes = self.changes.wrapping_add(1);
+        self.changed_from = if wrapped == self.is_wrapped() && !was_empty {
+            // The one before the first that is new has a comma now.
+            let before = self.entries.weight_before(first.saturating_sub(1));
+            self.head().saturating_add(before)
+        } else {
+            0
+        };
+    }
+
+    /// The first line that is not as it was in `before`.
+    #[must_use]
+    pub const fn changed_since(&self, before: &Self) -> usize {
+        if self.changes == before.changes.wrapping_add(1) {
+            self.changed_from
+        } else {
+            0
+        }
+    }
+
+    /// Whether an object around all of them says that a name that begins with `$` is no marker.
+    fn is_wrapped(&self) -> bool {
+        self.form == JsonForm::Typed && self.marked > 0
+    }
+
+    /// How many lines stand before the first document.
+    fn head(&self) -> usize {
+        usize::from(self.is_wrapped()).saturating_add(1)
+    }
+
+    /// How many bytes the whole text has.
+    fn size(&self) -> usize {
+        let count = self.entries.len();
+        if count == 0 {
+            return EMPTY.len();
+        }
+        let commas = count.saturating_sub(1);
+        let around = self.frame().into_iter().flatten().map(|line| line.len());
+        let around = around.map(|line| line.saturating_add(1)).sum::<usize>();
+        let indents = if self.is_wrapped() {
+            self.entries.weight().saturating_mul(INDENT.len())
+        } else {
+            0
+        };
+        let all = [self.bytes, commas, around, indents];
+        // No line break is after the last line.
+        all.into_iter()
+            .fold(0_usize, usize::saturating_add)
+            .saturating_sub(1)
+    }
+
+    /// Whether the text is above 1 MiB, so that it is drawn without colors and folds.
+    #[must_use]
+    pub fn is_large(&self) -> bool {
+        self.size() > LARGE_VALUE_BYTES
+    }
+
+    #[must_use]
+    pub fn lines(&self) -> usize {
+        if self.entries.is_empty() {
+            return 1;
+        }
+        let around = self.head().saturating_add(self.head());
+        self.entries.weight().saturating_add(around)
+    }
+
+    /// The most characters a line has, or a little more.
+    #[must_use]
+    pub fn widest(&self) -> usize {
+        let indent = if self.is_wrapped() { INDENT.len() } else { 0 };
+        self.widest.saturating_add(indent)
+    }
+
+    /// The lines before the documents, and those after them.
+    fn frame(&self) -> [Vec<String>; 2] {
+        if self.is_wrapped() {
+            let name = format!("{INDENT}\"{MARKED}{}\": {{", wire!("map"));
+            [
+                vec!["{".to_owned(), name],
+                vec![format!("{INDENT}}}"), "}".to_owned()],
+            ]
+        } else {
+            [vec!["{".to_owned()], vec!["}".to_owned()]]
+        }
+    }
+
+    /// The whole text.
+    #[must_use]
+    pub fn text(&self) -> String {
+        if self.entries.is_empty() {
+            return EMPTY.to_owned();
+        }
+        let [before, after] = self.frame();
+        let mut text = String::with_capacity(self.size());
+        for line in before {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        for (at, entry) in self.entries.iter().enumerate() {
+            let one = written(&entry.row, self.form, &self.this);
+            for (nth, line) in one.split('\n').enumerate() {
+                if nth > 0 {
+                    text.push('\n');
+                }
+                if self.is_wrapped() {
+                    text.push_str(INDENT);
+                }
+                text.push_str(line);
+            }
+            if at.saturating_add(1) < self.entries.len() {
+                text.push(',');
+            }
+            text.push('\n');
+        }
+        text.push_str(&after.join("\n"));
+        text
+    }
+}
+
+const INDENT: &str = "  ";
+const EMPTY: &str = "{}";
+
+/// The lines of a document among the others, without the comma after it.
+fn written(row: &DataRow, form: JsonForm, this: &DatabaseName) -> String {
+    let fields = match form {
+        JsonForm::Typed => encode_fields(&row.fields, this),
+        JsonForm::Plain => plain_fields(&row.fields, this),
+    };
+    let alone = Json::Object(vec![(row.id.clone(), fields)]);
+    let text = inert_json(&write(&alone, Style::Indented));
+    let inner = text.strip_prefix("{\n").unwrap_or(&text);
+    inner.strip_suffix("\n}").unwrap_or(inner).to_owned()
+}
+
+/// A document that was written.
+struct Written {
+    entry: usize,
+    text: String,
+    outline: Outline,
+    marks: RefCell<LineMarks>,
+}
+
+/// The lines of a [`ListedJson`] as a view reads them, which keeps the few documents that it
+/// reads over and over.
+pub struct ListedLines {
+    json: ListedJson,
+    written: RefCell<VecDeque<Rc<Written>>>,
+}
+
+impl ListedLines {
+    #[must_use]
+    pub fn new(json: ListedJson) -> Self {
+        Self {
+            json,
+            written: RefCell::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn json(&self) -> &ListedJson {
+        &self.json
+    }
+
+    fn entry(&self, at: usize) -> Option<Rc<Written>> {
+        let mut kept = self.written.borrow_mut();
+        if let Some(found) = kept.iter().find(|it| it.entry == at) {
+            return Some(found.clone());
+        }
+        let entry = self.json.entries.get(at)?;
+        // As it is alone, which is what its lines are known by.
+        let text = written(&entry.row, self.json.form, &self.json.this);
+        let text = format!("{{\n{text}\n}}");
+        let found = Rc::new(Written {
+            entry: at,
+            outline: Outline::of(&text, false),
+            text,
+            marks: RefCell::default(),
+        });
+        if kept.len() >= WRITTEN_KEPT {
+            kept.pop_front();
+        }
+        kept.push_back(found.clone());
+        Some(found)
+    }
+
+    /// The document that `line` is of, and which of its lines it is, counted from 1.
+    fn within(&self, line: usize) -> Option<(Rc<Written>, usize)> {
+        let below = line.checked_sub(self.json.head())?;
+        let (at, before) = self.json.entries.at_weight(below)?;
+        let nth = below.saturating_sub(before).saturating_add(1);
+        Some((self.entry(at)?, nth))
+    }
+
+    /// The text of `line`.
+    #[must_use]
+    pub fn line(&self, line: usize) -> String {
+        if self.json.entries.is_empty() {
+            return EMPTY.to_owned();
+        }
+        let Some((written, nth)) = self.within(line) else {
+            let [before, after] = self.json.frame();
+            if let Some(text) = before.get(line) {
+                return text.clone();
+            }
+            let documents = self.json.entries.weight();
+            let after_them = line.saturating_sub(before.len()).saturating_sub(documents);
+            return after.get(after_them).cloned().unwrap_or_default();
+        };
+        let mut text = String::new();
+        if self.json.is_wrapped() {
+            text.push_str(INDENT);
+        }
+        text.push_str(written.outline.line(&written.text, nth));
+        // Its last line is before the end of the object around it.
+        let is_last = nth.saturating_add(1) == written.outline.len().saturating_sub(1);
+        if is_last && written.entry.saturating_add(1) < self.json.entries.len() {
+            text.push(',');
+        }
+        text
+    }
+
+    /// What tells `line` from the others by the document and the field it shows.
+    #[must_use]
+    pub fn mark(&self, line: usize) -> u64 {
+        let of = |written: &Written, nth: usize| {
+            let mut marks = written.marks.borrow_mut();
+            marks.of(&written.text, &written.outline, nth)
+        };
+        if let Some((written, nth)) = self.within(line) {
+            return of(&written, nth);
+        }
+        // The first and the last line are those of the object around any of them.
+        let last = self.json.lines().saturating_sub(1);
+        match self.entry(0) {
+            Some(written) if line == 0 => of(&written, 0),
+            Some(written) if line == last => of(&written, written.outline.len().saturating_sub(1)),
+            _ => mark_of(&line.min(self.json.head())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use firecraft_model::firestore::{DatabaseName, Map, Value};
+    use firecraft_testkit::covers;
+
+    use super::{ListedJson, ListedLines};
+    use crate::data_views::json::{Outline, plain_value_text, value_text};
+    use crate::data_views::json_state::JsonForm;
+    use crate::data_views::line_marks::LineMarks;
+    use crate::data_views::rows::DataRow;
+
+    fn this() -> DatabaseName {
+        DatabaseName::new("demo-project", "(default)").unwrap()
+    }
+
+    fn row(id: &str, fields: &[(&str, Value)]) -> Arc<DataRow> {
+        let fields = fields.iter().cloned();
+        Arc::new(DataRow {
+            id: id.to_owned(),
+            fields: fields
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+            metadata: Vec::new(),
+        })
+    }
+
+    fn whole(rows: &[Arc<DataRow>], form: JsonForm) -> String {
+        let all: Map = rows
+            .iter()
+            .map(|row| (row.id.clone(), Value::Map(row.fields.clone())))
+            .collect();
+        match form {
+            JsonForm::Typed => value_text(&Value::Map(all), &this()),
+            JsonForm::Plain => plain_value_text(&Value::Map(all), &this()),
+        }
+    }
+
+    #[test]
+    fn it_is_the_text_of_them_all_whichever_way_they_came() {
+        covers!("FS-027");
+        let inner: Map = [("$x".to_owned(), Value::Null)].into_iter().collect();
+        let tags = Value::Array(vec![Value::Integer(1), Value::String("a\nb".into())]);
+        let rows = [
+            row("m", &[("a", Value::Integer(1)), ("tags", tags)]),
+            row("z", &[]),
+            row("\u{202e}b", &[("name", Value::String("\u{200b}ä".into()))]),
+            row("a", &[("map", Value::Map(inner.clone()))]),
+            // It was read again after it changed.
+            row("m", &[("a", Value::Double(2.0))]),
+            row("$one", &[("$field", Value::Boolean(true))]),
+            row("b", &[("empty", Value::Map(Map::new()))]),
+        ];
+        for form in [JsonForm::Typed, JsonForm::Plain] {
+            let mut json = ListedJson::new(form, this());
+            assert_eq!(json.text(), whole(&[], form));
+            for at in 0..rows.len() {
+                let before = json.clone();
+                json.add(rows[at..=at].iter());
+                let text = whole(&rows[..=at], form);
+                assert_eq!(json.text(), text);
+                assert_eq!(json.size(), text.len());
+                let lines: Vec<&str> = text.split('\n').collect();
+                assert_eq!(json.lines(), lines.len());
+                let widest = lines.iter().map(|line| line.chars().count()).max();
+                assert!(json.widest() >= widest.unwrap());
+                // Line by line, from the end.
+                let view = ListedLines::new(json.clone());
+                for (line, text) in lines.iter().enumerate().rev() {
+                    assert_eq!(view.line(line), *text, "line {line}");
+                }
+                assert_eq!(view.line(lines.len()), "");
+                // What stands before the first change is as it was.
+                let same = json.changed_since(&before);
+                let old = before.text();
+                let old = old.split('\n').take(same);
+                assert!(old.eq(lines.iter().copied().take(same)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_known_as_in_the_whole_text() {
+        covers!("FS-027");
+        let tags = Value::Array(vec![Value::Integer(1), Value::Integer(1)]);
+        let rows = ["c", "a", "b"].map(|id| row(id, &[("tags", tags.clone())]));
+        let mut json = ListedJson::new(JsonForm::Typed, this());
+        json.add(rows.iter());
+        let text = json.text();
+        let outline = Outline::of(&text, false);
+        let mut marks = LineMarks::default();
+        let view = ListedLines::new(json);
+        for line in (0..outline.len()).rev() {
+            assert_eq!(view.mark(line), marks.of(&text, &outline, line), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_comes_last_changes_only_the_end() {
+        covers!("FS-027");
+        let mut json = ListedJson::new(JsonForm::Typed, this());
+        let rows: Vec<_> = (0..200)
+            .map(|at| row(&format!("{at:04}"), &[("n", Value::Integer(at))]))
+            .collect();
+        json.add(rows[..199].iter());
+        let before = json.clone();
+        json.add(rows[199..].iter());
+        // The document before it, which has a comma now.
+        assert_eq!(
+            json.changed_since(&before),
+            before.lines().saturating_sub(4)
+        );
+        let mut later = json.clone();
+        later.add(rows[..1].iter());
+        assert_eq!(later.changed_since(&before), 0, "more than one change ago");
+    }
+}

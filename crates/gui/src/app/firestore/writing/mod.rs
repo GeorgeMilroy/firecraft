@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView, Sighting};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::many::Among;
@@ -233,10 +233,7 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection_mut(tab) else {
             return false;
         };
-        let place = collection
-            .order()
-            .iter()
-            .position(|row| collection.spot_of(*row).as_ref() == Some(spot));
+        let place = collection.place_of(spot, &mut Sighting::default());
         let there = switch || collection.looks.view == DataView::Table;
         let Some(place) = place.filter(|_| there && !narrow) else {
             return false;
@@ -244,11 +241,12 @@ impl AppView {
         collection.looks.view = DataView::Table;
         collection.looks.details = true;
         collection.select([place], Some(place));
+        let selected = collection.selected().clone();
         if let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(Way::Table))
         {
             table.update(cx, |table, cx| {
                 let column = table.active().column;
-                table.set_selection([place].into(), false, cx);
+                table.set_selection(selected, false, cx);
                 table.go_to(
                     Place {
                         row: Some(place),
@@ -769,7 +767,7 @@ impl AppView {
         let several = selected.len() > 1;
         let count = selected.len();
         let field = several
-            .then(|| self.field_offer(tab, Among::Selected, &selected, None))
+            .then(|| self.field_offer(tab, Among::Selected, (count, &selected), None))
             .flatten();
         let doomed = if several {
             selected
@@ -862,9 +860,9 @@ impl AppView {
         else {
             return Vec::new();
         };
-        let selected = table.read(cx).selected().iter();
+        let selected = table.read(cx).selected_places().into_iter();
         selected
-            .filter_map(|row| Some(documents.row(*row)?.0))
+            .filter_map(|place| Some(documents.row(place)?.0))
             .filter(|at| !collection.missing().contains(at))
             .filter_map(|at| collection.spot_of(at))
             .collect()
@@ -902,8 +900,8 @@ impl AppView {
                 let selected = self.selected_spots(tab, cx);
                 offers.extend(self.change_offers(tab, &current, selected));
             }
-            let loaded = self.loaded_spots(tab);
-            offers.extend(self.field_offer(tab, Among::Loaded, &loaded, None));
+            let (count, loaded) = self.loaded_spots(tab);
+            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None));
             let creates = state.collection(tab).is_some_and(|it| !it.is_group());
             if creates && spot.kind() == SpotKind::Collection {
                 offers.push(self.create_offer(tab, &spot).into());

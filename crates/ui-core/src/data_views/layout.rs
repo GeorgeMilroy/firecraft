@@ -363,19 +363,30 @@ impl Discovery {
             *self = Self::default();
         }
         for fields in rows.skip(self.scanned) {
-            for name in fields.names() {
-                if self.seen.contains(name) || self.beyond.contains(name) {
-                    continue;
-                }
-                if self.names.len() < FIELD_COLUMNS {
-                    self.seen.insert(name.clone());
-                    self.names.push(name.clone());
-                } else {
-                    self.beyond.insert(name.clone());
-                }
+            self.read(fields);
+        }
+    }
+
+    /// Reads one row more.
+    pub fn read(&mut self, fields: &Map) {
+        self.scanned = self.scanned.saturating_add(1);
+        for name in fields.names() {
+            if self.seen.contains(name) || self.beyond.contains(name) {
+                continue;
+            }
+            if self.names.len() < FIELD_COLUMNS {
+                self.seen.insert(name.clone());
+                self.names.push(name.clone());
+            } else {
+                self.beyond.insert(name.clone());
             }
         }
-        self.scanned = count;
+    }
+
+    /// Whether `name` was found when there were columns enough.
+    #[must_use]
+    pub fn is_beyond(&self, name: &str) -> bool {
+        self.beyond.contains(name)
     }
 
     /// The names found, in order of first appearance.

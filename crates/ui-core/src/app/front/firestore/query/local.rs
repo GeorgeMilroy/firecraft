@@ -1,8 +1,6 @@
 //! The **local filter** (FS-053): conditions and a text search over the documents that are
 //! loaded. It sends nothing, and what the server would answer may differ.
 
-use std::collections::BTreeSet;
-
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{Filter, GroupOperator, Query, filter_matches};
 use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition};
@@ -40,6 +38,49 @@ impl std::fmt::Debug for LocalFilter {
             .field(wire!("text"), &self.text.len())
             .field(wire!("builder"), &self.builder)
             .finish_non_exhaustive()
+    }
+}
+
+/// The local filter as it is written now, over one row after another.
+pub(in crate::app::front::firestore) struct Passing<'a> {
+    text: &'a str,
+    filter: Option<Filter>,
+    context: ShowContext<'a>,
+}
+
+impl Passing<'_> {
+    /// Whether `row` passes. `spot` says where its document is.
+    pub(in crate::app::front::firestore) fn lets(
+        &self,
+        row: &DataRow,
+        spot: impl FnOnce() -> Spot,
+    ) -> bool {
+        self.says(row) && self.meets(row, spot)
+    }
+
+    fn says(&self, row: &DataRow) -> bool {
+        let holds = |text: &str| matches(text, self.text, false);
+        let mut values = row.fields.iter().map(|(_, value)| value);
+        self.text.is_empty()
+            || holds(&row.id)
+            || values.any(|value| holds(&display_text(Some(value), &self.context)))
+    }
+
+    fn meets(&self, row: &DataRow, spot: impl FnOnce() -> Spot) -> bool {
+        let Some(filter) = &self.filter else {
+            return true;
+        };
+        let spot = spot();
+        let Some(Ok(path)) = spot.path().map(DocumentPath::parse) else {
+            return false;
+        };
+        let document = Document {
+            path,
+            fields: row.fields.clone(),
+            create_time: None,
+            update_time: None,
+        };
+        filter_matches(filter, &document, self.context.this)
     }
 }
 
@@ -110,54 +151,25 @@ impl LocalFilter {
         shown.is_some_and(|it| self.builder.checked(it.edition).query.is_none())
     }
 
-    /// Which of `rows` pass, as their places; none when nothing is filtered. `spot_of` says
-    /// where the document of a row is.
-    pub(in crate::app::front::firestore) fn passes(
-        &self,
-        rows: &[DataRow],
-        this: &DatabaseName,
-        spot_of: impl Fn(usize) -> Option<Spot>,
-    ) -> Option<BTreeSet<usize>> {
+    /// What tells which rows pass; none when nothing is filtered.
+    pub(in crate::app::front::firestore) fn passing<'a>(
+        &'a self,
+        this: &'a DatabaseName,
+    ) -> Option<Passing<'a>> {
         let shown = self.shown.as_ref()?;
         let filter = self.filter();
         if filter.is_none() && self.text.is_empty() {
             return None;
         }
-        let context = ShowContext {
-            settings: &shown.settings,
-            this,
-            system: Some(&shown.system),
-        };
-        let says = |row: &DataRow| {
-            let holds = |text: &str| matches(text, &self.text, false);
-            let mut values = row.fields.iter().map(|(_, value)| value);
-            self.text.is_empty()
-                || holds(&row.id)
-                || values.any(|value| holds(&display_text(Some(value), &context)))
-        };
-        let meets = |at: usize, row: &DataRow| {
-            let Some(filter) = &filter else {
-                return true;
-            };
-            let spot = spot_of(at);
-            let path = spot.as_ref().and_then(Spot::path);
-            let Some(Ok(path)) = path.map(DocumentPath::parse) else {
-                return false;
-            };
-            let document = Document {
-                path,
-                fields: row.fields.clone(),
-                create_time: None,
-                update_time: None,
-            };
-            filter_matches(filter, &document, this)
-        };
-        let rows = rows.iter().enumerate();
-        Some(
-            rows.filter(|(at, row)| says(row) && meets(*at, row))
-                .map(|(at, _)| at)
-                .collect(),
-        )
+        Some(Passing {
+            text: &self.text,
+            filter,
+            context: ShowContext {
+                settings: &shown.settings,
+                this,
+                system: Some(&shown.system),
+            },
+        })
     }
 
     /// `query` with the conditions added, for the server to answer; or why it cannot be asked.

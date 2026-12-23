@@ -69,7 +69,7 @@ mod counted {
         let rows = collection
             .selected()
             .iter()
-            .map(|at| &collection.rows()[*at]);
+            .map(|at| &**collection.rows().get(*at).unwrap());
         let spots = rows.map(|row| rig.root().at(format!("users/{}", row.id)));
         WriteDeed::Delete(tab, spots.collect())
     }

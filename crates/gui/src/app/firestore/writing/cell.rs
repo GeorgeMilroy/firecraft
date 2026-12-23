@@ -3,8 +3,11 @@
 //! only another place to type it in, over the cell that shows it and over no other: where that
 //! cell is not in view, a line says what is being edited and leads back to it.
 
+use std::cell::Cell;
+
 use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
+use firecraft_ui_core::app::front::firestore::collection::Sighting;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -39,6 +42,8 @@ pub(super) struct CellEdit {
     tab: TabId,
     spot: Spot,
     path: FieldPath,
+    /// Where its document was among the rows when it was looked for.
+    seen: Cell<Sighting>,
     /// Its cell, and what the table showed when it was looked for; none while it has none.
     placed: Option<(Seen, Option<Place>)>,
     /// Once the document was read whole.
@@ -129,6 +134,7 @@ impl AppView {
             tab,
             spot: spot.clone(),
             path,
+            seen: Cell::default(),
             placed: None,
             editor: None,
         });
@@ -153,8 +159,10 @@ impl AppView {
     /// The cell that shows the value, wherever its row and its column are now.
     fn place_of(&self, cell: &CellEdit) -> Option<Place> {
         let collection = self.front.firestore.collection(cell.tab)?;
-        let mut rows = collection.order().iter();
-        let row = rows.position(|row| collection.spot_of(*row).as_ref() == Some(&cell.spot))?;
+        let mut seen = cell.seen.get();
+        let row = collection.place_of(&cell.spot, &mut seen);
+        cell.seen.set(seen);
+        let row = row?;
         let mut columns = collection.shown_columns().iter();
         let column = columns.position(|column| column.key.field() == Some(&cell.path))?;
         Some(Place {

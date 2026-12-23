@@ -192,7 +192,7 @@ mod a_field {
                         assert_eq!((made.changed, made.skipped), (1, 0), "{what}");
                         rig.read(Reading::Refresh(tab));
                         let collection = rig.front.firestore.collection(tab).unwrap();
-                        let is = &collection.rows()[0].fields;
+                        let is = &collection.rows().get(0).unwrap().fields;
                         assert!(*is == stored(&after), "{what}");
                     }
                     (Judged::Skipped(_), Ok(made)) => {
@@ -236,7 +236,7 @@ mod a_field {
         );
         assert_eq!(rig.sent(), 1, "nothing is read again");
         let collection = rig.front.firestore.collection(tab).unwrap();
-        let years = collection.rows()[0].fields.get("years");
+        let years = collection.rows().get(0).unwrap().fields.get("years");
         assert_eq!(years, Some(&Value::Integer(36)));
         let news = rig.news();
         let news = news.last().unwrap();

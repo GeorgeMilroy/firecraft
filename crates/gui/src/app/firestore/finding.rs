@@ -33,7 +33,7 @@ use crate::components::cards::Cards;
 use crate::components::details::Details;
 use crate::components::field::{Breaks, Event, TextField};
 use crate::components::popup::Opener;
-use crate::components::table::{Finds, Place, Table};
+use crate::components::table::{Finds, Place, Rows as _, Table};
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -54,7 +54,7 @@ enum Searched {
 impl Ground for Searched {
     fn count(&self) -> usize {
         match self {
-            Self::Cells(documents, _) => documents.order.len(),
+            Self::Cells(documents, _) => documents.count(),
             Self::Nodes(nodes) => nodes.documents().len(),
             Self::Lines(lines) => lines.lines(),
             Self::Fields(fields) => fields.len(),
@@ -101,6 +101,21 @@ impl Ground for Searched {
 
     fn counts_occurrences(&self) -> bool {
         matches!(self, Self::Lines(_))
+    }
+}
+
+impl Searched {
+    /// How many units from the first on are as they were in `before`, which was searched in the
+    /// same view and written in the same way.
+    fn same_as(&self, before: &Self) -> usize {
+        match (self, before) {
+            (Self::Cells(now, names), Self::Cells(before, then)) => {
+                now.same_as(names, before, then)
+            }
+            (Self::Nodes(now), Self::Nodes(before)) => now.same_as(before),
+            (Self::Lines(now), Self::Lines(before)) => now.same_as(before),
+            _ => 0,
+        }
     }
 }
 
@@ -446,17 +461,34 @@ impl AppView {
         open.unread = unread;
         let changed = open.of != of;
         if changed {
-            let is_same = match (&open.of, &of) {
-                (Some(before), Some(now)) => before.place == now.place,
-                _ => false,
+            let searched = match (&shown, &held, &of) {
+                (Some(Shown::Details(details)), _, _) => {
+                    Some(Searched::Fields(Rc::new(details.read(cx).texts())))
+                }
+                (_, Some(Held::Documents(documents)), Some(of)) => {
+                    Some(Searched::Cells(documents.clone(), of.columns.clone()))
+                }
+                (_, Some(Held::Nodes(nodes)), _) => Some(Searched::Nodes(nodes.clone())),
+                (_, Some(Held::Lines(lines)), _) => Some(Searched::Lines(lines.clone())),
+                _ => None,
             };
-            if is_same {
-                let identity = open.identity.take();
-                open.search.borrow_mut().again(identity);
-            } else {
-                open.search.borrow_mut().elsewhere();
-                open.identity = None;
+            match (&open.of, &of) {
+                (Some(before), Some(now)) if before.place == now.place => {
+                    let same = match (&searched, &open.searched) {
+                        (Some(searched), Some(old)) if now.seen.is_written_as(&before.seen) => {
+                            searched.same_as(old)
+                        }
+                        _ => 0,
+                    };
+                    let identity = open.identity.take();
+                    open.search.borrow_mut().again_from(same, identity);
+                }
+                _ => {
+                    open.search.borrow_mut().elsewhere();
+                    open.identity = None;
+                }
             }
+            open.searched = searched;
         }
         if open.shown != shown {
             if let Some(before) = &open.shown {
@@ -476,19 +508,6 @@ impl AppView {
                 _ => None,
             };
             open.shown.clone_from(&shown);
-        }
-        if changed {
-            open.searched = match (&shown, &held, &of) {
-                (Some(Shown::Details(details)), _, _) => {
-                    Some(Searched::Fields(Rc::new(details.read(cx).texts())))
-                }
-                (_, Some(Held::Documents(documents)), Some(of)) => {
-                    Some(Searched::Cells(documents.clone(), of.columns.clone()))
-                }
-                (_, Some(Held::Nodes(nodes)), _) => Some(Searched::Nodes(nodes.clone())),
-                (_, Some(Held::Lines(lines)), _) => Some(Searched::Lines(lines.clone())),
-                _ => None,
-            };
         }
         // Folding makes other rows of the same text.
         if let (Some(shown), Some(of)) = (&shown, &of) {
@@ -655,7 +674,11 @@ impl AppView {
                 };
                 let folded = json.folded.len();
                 json.go_to_line(hit.unit);
-                let row = json.visible.binary_search(&hit.unit).ok();
+                let row = match &**lines {
+                    Lines::Whole(_) => json.visible.binary_search(&hit.unit).ok(),
+                    // It has no folds.
+                    Lines::Listed(_) => Some(hit.unit),
+                };
                 if json.folded.len() != folded {
                     self.folded(tab, window, cx);
                 }

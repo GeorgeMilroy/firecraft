@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Reference;
@@ -86,6 +85,17 @@ impl Seen {
             compact: false,
             ..self.clone()
         }
+    }
+
+    /// Whether what is there was written as in `before`: only which rows and which columns there
+    /// are may differ.
+    pub(super) fn is_written_as(&self, before: &Self) -> bool {
+        let before = Self {
+            revision: self.revision,
+            arrangement: self.arrangement,
+            ..before.clone()
+        };
+        self.of_text() == before.of_text()
     }
 }
 
@@ -341,21 +351,9 @@ impl AppView {
             let name = tr!("Documents of {collection}", collection = pane.spot.id());
             match way {
                 Way::Table | Way::Cards => {
-                    let documents = Rc::new(Documents::new(
-                        collection.rows(),
-                        collection.order(),
-                        collection.missing(),
-                        collection.columns(),
-                        show,
-                    ));
+                    let documents = Rc::new(Documents::new(collection, show));
                     let columns = table_columns(collection, &theme);
-                    let selected = collection
-                        .order()
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, row)| collection.selected().contains(row))
-                        .map(|(place, _)| place)
-                        .collect();
+                    let selected = collection.selected().clone();
                     let all = collection.is_all_selected();
                     let held = Held::Documents(documents.clone());
                     if way == Way::Table {
@@ -369,37 +367,23 @@ impl AppView {
                     }
                 }
                 Way::Tree => {
-                    let nodes = Rc::new(
-                        Nodes::new(
-                            collection.rows().clone(),
-                            collection.missing().clone(),
-                            &collection.looks.open,
-                            false,
-                            show,
-                        )
-                        .only(collection.passes()),
-                    );
-                    let widest = collection
-                        .rows()
-                        .iter()
-                        .map(|row| row.id.chars().count())
-                        .max()
-                        .unwrap_or(0);
+                    let nodes = Rc::new(Nodes::of(collection, show));
+                    let widest = collection.widest_id();
                     let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
                     let held = Held::Nodes(nodes.clone());
                     self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
                 }
                 Way::Json => {
-                    let revision = collection.revision();
-                    let key = Some((revision, form));
-                    let value =
-                        (collection.looks.json.prepared.key != key).then(|| collection.as_value());
-                    let json = &mut self.front.firestore.collection_mut(tab)?.looks.json;
-                    if let Some(value) = &value {
-                        json.prepare(&input(JsonSource::Value(value), revision, &show));
-                    }
-                    let json = json.clone_view(pane);
-                    self.text(tab, pane, name, json, seen, window, cx);
+                    let collection = self.front.firestore.collection_mut(tab)?;
+                    collection.write_json();
+                    let json = &collection.looks.json;
+                    let lines = if let Some(listed) = collection.listed_json() {
+                        pane.prepared = Some(Rc::new(json.prepared.clone()));
+                        Lines::listed(listed.clone())
+                    } else {
+                        json.clone_view(pane)
+                    };
+                    self.text(tab, pane, name, lines, seen, window, cx);
                 }
             }
         }
@@ -457,13 +441,7 @@ impl AppView {
                 .map(|(name, _)| name.chars().count())
                 .max()
                 .unwrap_or(0);
-            let nodes = Rc::new(Nodes::new(
-                Arc::new(vec![row.clone()]),
-                Arc::default(),
-                &document.open,
-                true,
-                show,
-            ));
+            let nodes = Rc::new(Nodes::alone(row.clone(), &document.open, show));
             let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
             let held = Held::Nodes(nodes.clone());
             let name = tr!("Fields of {document}", document = pane.spot.id());
@@ -858,13 +836,17 @@ impl AppView {
         };
         let table = table.read(cx);
         let (selected, all) = (table.selected().clone(), table.is_all_selected());
-        let current = table
-            .active()
-            .row
-            .filter(|row| selected.contains(row))
-            .or_else(|| selected.last().copied());
+        let active = table.active().row;
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
-            collection.select_as(selected, current, all);
+            let order = collection.order();
+            let current = active
+                .and_then(|place| order.row_at(place))
+                .filter(|row| selected.contains(row))
+                .or_else(|| {
+                    let selected = selected.iter().copied();
+                    selected.max_by_key(|row| order.place_of(*row))
+                });
+            collection.select_rows(selected, current, all);
         }
     }
 
@@ -939,7 +921,7 @@ impl AppView {
                 if nodes.open(row).is_none() {
                     return;
                 }
-                let Some(path) = nodes.path(row).cloned() else {
+                let Some(path) = nodes.path(row) else {
                     return;
                 };
                 let open = match state.collection_mut(tab) {
@@ -1060,7 +1042,7 @@ impl CloneView for JsonViewState {
 /// The name of the identifier column in what is copied.
 pub(super) fn copied_name(column: &str, documents: &Documents) -> String {
     match documents.columns.get(column) {
-        Some((ColumnKey::Id, _)) => id_name(),
+        Some(written) if written.key == ColumnKey::Id => id_name(),
         _ => column.to_owned(),
     }
 }

@@ -328,11 +328,20 @@ pub enum Node<'a> {
 
 /// The node at `steps`, resolved against the rows and the loaded children.
 pub fn resolve<'a>(input: &TreeInput<'a>, steps: &[Step]) -> Option<Node<'a>> {
-    let mut rows: &'a [DataRow] = input.rows;
-    let mut node: Option<Node<'a>> = None;
-    for (at, step) in steps.iter().enumerate() {
+    let Some(Step::Row(row)) = steps.first() else {
+        return None;
+    };
+    resolve_in(input, input.rows.get(*row)?, steps)
+}
+
+/// The node at `steps`, the first of which leads to the record `row`, whether or not the rows
+/// handed in have it.
+pub fn resolve_in<'a>(input: &TreeInput<'a>, row: &'a DataRow, steps: &[Step]) -> Option<Node<'a>> {
+    let mut rows: &'a [DataRow] = &[];
+    let mut node = Some(Node::Record(row));
+    for (at, step) in steps.iter().enumerate().skip(1) {
         node = Some(match (step, node) {
-            (Step::Row(index), None | Some(Node::Group(_))) => Node::Record(rows.get(*index)?),
+            (Step::Row(index), Some(Node::Group(_))) => Node::Record(rows.get(*index)?),
             (Step::Field(name), Some(Node::Record(row))) => Node::Value(row.fields.get(name)?),
             (Step::Field(name), Some(Node::Value(Value::Map(map)))) => Node::Value(map.get(name)?),
             (Step::Index(index), Some(Node::Value(Value::Array(items)))) => {
@@ -510,6 +519,23 @@ pub fn nodes(input: &TreeInput<'_>, expanded: Option<&HashSet<NodePath>>) -> Vec
         path: Vec::new(),
     };
     builder.rows(input.rows, More::None, 0);
+    builder.out
+}
+
+/// The nodes of `row` alone, itself first, which is the record at `index`.
+pub fn nodes_of(
+    input: &TreeInput<'_>,
+    index: usize,
+    row: &DataRow,
+    expanded: Option<&HashSet<NodePath>>,
+) -> Vec<Flat> {
+    let mut builder = Builder {
+        input,
+        expanded,
+        out: Vec::new(),
+        path: vec![Step::Row(index)],
+    };
+    builder.record(row, 0, (1, 1));
     builder.out
 }
 

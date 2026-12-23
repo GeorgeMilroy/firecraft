@@ -1,6 +1,7 @@
 //! Documents as the rows of a table, of a tree and of a text. Each is a view over what is
 //! loaded: a cell is written only when it is drawn.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, Kind, Reference, Value};
-use firecraft_ui_core::app::front::firestore::collection::Column as FieldColumn;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, Ordered, Rows as Loaded};
 use firecraft_ui_core::app::front::firestore::rows::metadata;
 use firecraft_ui_core::data_views::copy::cell_text;
 use firecraft_ui_core::data_views::glyphs::type_name;
@@ -17,6 +18,8 @@ use firecraft_ui_core::data_views::json::{Markers, Piece, inert_json, lex_line, 
 use firecraft_ui_core::data_views::json_state::{JsonViewState, Prepared};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::line_marks::LineMarks;
+use firecraft_ui_core::data_views::list::List;
+use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
 use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
@@ -106,53 +109,82 @@ fn id_cell(id: &str, missing: bool, show: &Showing) -> Cell {
     }
 }
 
+/// A column as the cells of it are written.
+pub(super) struct Written {
+    /// Where its values are.
+    pub key: ColumnKey,
+    /// They all have one type.
+    shared: bool,
+    /// The first row that has one.
+    since: usize,
+}
+
 /// The documents of a collection, one in each row and a field in each column (FS-022).
 pub(super) struct Documents {
-    pub rows: Arc<Vec<DataRow>>,
-    pub order: Arc<Vec<usize>>,
-    pub missing: Arc<BTreeSet<usize>>,
-    /// By the columns' names: where the value is, and whether the column's values share a type.
-    pub columns: HashMap<String, (ColumnKey, bool)>,
+    rows: Loaded,
+    order: Ordered,
+    missing: List<usize>,
+    /// By their names.
+    pub columns: HashMap<String, Written>,
     pub show: Showing,
+    /// The revision since which rows were only added after these.
+    base: u64,
 }
 
 impl Documents {
-    pub(super) fn new(
-        rows: &Arc<Vec<DataRow>>,
-        order: &Arc<Vec<usize>>,
-        missing: &Arc<BTreeSet<usize>>,
-        columns: &[FieldColumn],
-        show: Showing,
-    ) -> Self {
+    pub(super) fn new(collection: &Collection, show: Showing) -> Self {
+        let columns = collection.columns().iter().map(|column| {
+            let written = Written {
+                key: column.key.clone(),
+                shared: column.kind.is_some(),
+                since: collection.first_with(&column.key),
+            };
+            (column.name(), written)
+        });
         Self {
-            rows: rows.clone(),
-            order: order.clone(),
-            missing: missing.clone(),
-            columns: columns
-                .iter()
-                .map(|column| (column.name(), (column.key.clone(), column.kind.is_some())))
-                .collect(),
+            rows: collection.rows().clone(),
+            order: collection.order().clone(),
+            missing: collection.missing().clone(),
+            columns: columns.collect(),
             show,
+            base: collection.grows_since(),
         }
     }
 
+    /// The document that is shown at `place`, and its own place among those that were read.
     pub(super) fn row(&self, place: usize) -> Option<(usize, &DataRow)> {
-        let at = *self.order.get(place)?;
+        let at = self.order.row_at(place)?;
         Some((at, self.rows.get(at)?))
     }
 
     pub(super) fn key(&self, name: &str) -> Option<&ColumnKey> {
-        self.columns.get(name).map(|(key, _)| key)
+        self.columns.get(name).map(|column| &column.key)
     }
 
     pub(super) const fn this(&self) -> &DatabaseName {
         &self.show.this
     }
 
+    /// How many rows from the first on are here in the columns `names` as they were in `before`
+    /// in the columns `then`: all of those, or none.
+    pub(super) fn same_as(&self, names: &[String], before: &Self, then: &[String]) -> usize {
+        let is_new = |name: &String| {
+            let column = self.columns.get(name);
+            column.is_none_or(|column| column.since >= before.rows.len())
+        };
+        let more = names.strip_prefix(then);
+        let grew = self.base == before.base && before.order.grows_at_its_end();
+        if grew && more.is_some_and(|more| more.iter().all(is_new)) {
+            before.order.len()
+        } else {
+            0
+        }
+    }
+
     /// The text of the cell at `place` in the column `name`, uncut.
     pub(super) fn text(&self, place: usize, name: &str) -> Option<String> {
         let (_, row) = self.row(place)?;
-        match &self.columns.get(name)?.0 {
+        match &self.columns.get(name)?.key {
             ColumnKey::Id => Some(show_id(&row.id, &self.show.settings).text),
             ColumnKey::Field(path) => {
                 let value = value_at(&row.fields, path)?;
@@ -165,7 +197,7 @@ impl Documents {
     /// The value of the document at `place` in the column `name`; its ID as text.
     pub(super) fn value(&self, place: usize, name: &str) -> Option<Value> {
         let (_, row) = self.row(place)?;
-        match &self.columns.get(name)?.0 {
+        match &self.columns.get(name)?.key {
             ColumnKey::Id => Some(Value::String(row.id.clone())),
             ColumnKey::Field(path) => value_at(&row.fields, path).cloned(),
             ColumnKey::Metadata(_) => None,
@@ -179,18 +211,25 @@ impl Rows for Documents {
     }
 
     fn cell(&self, row: usize, column: &str) -> Cell {
-        let (Some((at, row)), Some((key, shared))) = (self.row(row), self.columns.get(column))
-        else {
+        let (Some((at, row)), Some(column)) = (self.row(row), self.columns.get(column)) else {
             return Cell::default();
         };
-        match key {
+        match &column.key {
             ColumnKey::Id => id_cell(&row.id, self.missing.contains(&at), &self.show),
             ColumnKey::Field(path) => cell_of(
                 &show(value_at(&row.fields, path), &self.show.context()),
-                !shared,
+                !column.shared,
             ),
             ColumnKey::Metadata(_) => Cell::default(),
         }
+    }
+
+    fn key_of(&self, row: usize) -> usize {
+        self.order.row_at(row).unwrap_or(usize::MAX)
+    }
+
+    fn place_of(&self, key: usize) -> Option<usize> {
+        self.order.place_of(key)
     }
 }
 
@@ -202,13 +241,38 @@ pub(super) const VALUE: &str = "value";
 /// Takes a node: its steps below its document, its name and its value.
 type Visit<'a> = dyn FnMut(&[Step], &str, Option<&str>) + 'a;
 
-/// Documents, or the fields of one, as a tree (UX-110).
-pub(super) struct Nodes {
-    rows: Arc<Vec<DataRow>>,
-    missing: Arc<BTreeSet<usize>>,
+/// A document whose fields are shown below it.
+struct Unfolded {
+    /// Its place among the documents that are shown.
+    nth: usize,
+    /// The row of the tree that it is, or that the first of its fields is when it is alone.
+    first: usize,
     flats: Vec<Flat>,
+}
+
+impl Unfolded {
+    /// The row after the last of it.
+    fn end(&self) -> usize {
+        self.first.saturating_add(self.flats.len())
+    }
+}
+
+/// What a row of the tree is.
+enum At<'a> {
+    /// A closed document, by its place among the rows.
+    Closed(usize),
+    Open(&'a Flat),
+}
+
+/// Documents, or the fields of one, as a tree (UX-110). A closed document is known by its place
+/// alone, so that only the open ones are gone through when more documents come.
+pub(super) struct Nodes {
+    rows: Loaded,
+    missing: List<usize>,
     /// The documents that the local filter lets through; none while nothing is filtered.
-    passes: Option<BTreeSet<usize>>,
+    passes: Option<List<usize>>,
+    /// Those that are open, as they rise.
+    unfolded: Vec<Unfolded>,
     /// The nodes that are open.
     open: HashSet<NodePath>,
     /// The tree shows one document, whose fields are at the top.
@@ -216,77 +280,145 @@ pub(super) struct Nodes {
     show: Showing,
     children: LoadedChildren,
     preview: RecordPreview,
+    /// The revision since which rows were only added after these; none for one document.
+    base: Option<u64>,
 }
 
 impl Nodes {
-    /// The tree of `rows`, of which the nodes in `open` are open. `alone` shows the fields of
-    /// the one document there is.
-    pub(super) fn new(
-        rows: Arc<Vec<DataRow>>,
-        missing: Arc<BTreeSet<usize>>,
-        open: &HashSet<NodePath>,
-        alone: bool,
-        show: Showing,
-    ) -> Self {
-        let mut open = open.clone();
-        if alone {
-            open.insert(NodePath::row(0));
-        }
+    /// The tree of the loaded documents, without those that do not pass the local filter
+    /// (FS-053).
+    pub(super) fn of(collection: &Collection, show: Showing) -> Self {
         let mut nodes = Self {
-            rows,
-            missing,
-            flats: Vec::new(),
-            passes: None,
-            open,
-            alone,
+            rows: collection.rows().clone(),
+            missing: collection.missing().clone(),
+            passes: collection.passes().cloned(),
+            unfolded: Vec::new(),
+            open: collection.looks.open.clone(),
+            alone: false,
             show,
             children: LoadedChildren::default(),
             preview: RecordPreview::None,
+            base: Some(collection.grows_since()),
         };
-        let mut flats = tree_nodes::nodes(&nodes.input(), Some(&nodes.open));
-        if alone && !flats.is_empty() {
-            flats.remove(0);
-        }
-        nodes.flats = flats;
+        nodes.unfold();
         nodes
     }
 
-    /// Without the documents that are not in `passes`, when it is given (FS-053).
-    pub(super) fn only(mut self, passes: Option<&BTreeSet<usize>>) -> Self {
-        if let Some(passes) = passes {
-            self.flats.retain(|flat| match flat.path.steps().first() {
-                Some(Step::Row(row)) => passes.contains(row),
-                _ => true,
+    /// The fields of `row`, of which the nodes in `open` are open.
+    pub(super) fn alone(row: DataRow, open: &HashSet<NodePath>, show: Showing) -> Self {
+        let mut open = open.clone();
+        open.insert(NodePath::row(0));
+        let mut nodes = Self {
+            rows: [Arc::new(row)].into_iter().collect(),
+            missing: List::default(),
+            passes: None,
+            unfolded: Vec::new(),
+            open,
+            alone: true,
+            show,
+            children: LoadedChildren::default(),
+            preview: RecordPreview::None,
+            base: None,
+        };
+        nodes.unfold();
+        nodes
+    }
+
+    /// Goes through the documents that are open.
+    fn unfold(&mut self) {
+        let documents = self.open.iter().filter_map(|path| match path.steps() {
+            [Step::Row(at)] => Some((self.nth(*at)?, *at)),
+            _ => None,
+        });
+        let mut documents: Vec<(usize, usize)> = documents.collect();
+        documents.sort_unstable();
+        let mut unfolded: Vec<Unfolded> = Vec::with_capacity(documents.len());
+        for (nth, at) in documents {
+            let mut flats = self.flats_of(at, Some(&self.open));
+            if self.alone && !flats.is_empty() {
+                flats.remove(0);
+            }
+            let first = unfolded.last().map_or(nth, |before| {
+                let closed = nth.saturating_sub(before.nth).saturating_sub(1);
+                before.end().saturating_add(closed)
             });
+            unfolded.push(Unfolded { nth, first, flats });
         }
-        self.passes = passes.cloned();
-        self
+        self.unfolded = unfolded;
+    }
+
+    /// The nodes of the document at `at`, itself first, of which those in `open` are open.
+    fn flats_of(&self, at: usize, open: Option<&HashSet<NodePath>>) -> Vec<Flat> {
+        self.rows.get(at).map_or_else(Vec::new, |row| {
+            tree_nodes::nodes_of(&self.input(), at, row, open)
+        })
+    }
+
+    /// The place among the documents that are shown of the one at `at`.
+    fn nth(&self, at: usize) -> Option<usize> {
+        match &self.passes {
+            None => (at < self.rows.len()).then_some(at),
+            Some(passes) => {
+                let nth = passes.partition_point(|row| *row < at);
+                (passes.get(nth) == Some(&at)).then_some(nth)
+            }
+        }
+    }
+
+    /// How many documents are shown.
+    fn shown(&self) -> usize {
+        match &self.passes {
+            None => self.rows.len(),
+            Some(passes) => passes.len(),
+        }
+    }
+
+    fn at(&self, row: usize) -> Option<At<'_>> {
+        let after = self.unfolded.partition_point(|it| it.first <= row);
+        let before = after.checked_sub(1).and_then(|at| self.unfolded.get(at));
+        let nth = match before {
+            None => row,
+            Some(before) => {
+                if let Some(flat) = before.flats.get(row.saturating_sub(before.first)) {
+                    return Some(At::Open(flat));
+                }
+                let below = row.saturating_sub(before.end());
+                before.nth.saturating_add(below).saturating_add(1)
+            }
+        };
+        if self.alone {
+            return None;
+        }
+        match &self.passes {
+            None => (nth < self.rows.len()).then_some(At::Closed(nth)),
+            Some(passes) => passes.get(nth).map(|at| At::Closed(*at)),
+        }
+    }
+
+    fn flat(&self, row: usize) -> Option<Cow<'_, Flat>> {
+        match self.at(row)? {
+            At::Open(flat) => Some(Cow::Borrowed(flat)),
+            At::Closed(at) => {
+                let mut flats = self.flats_of(at, Some(&self.open)).into_iter();
+                flats.next().map(Cow::Owned)
+            }
+        }
     }
 
     /// Everything that the document at `at` holds and that is a row of the tree when all is open,
     /// each with its name and, unless it holds others, its value. What it holds counts there.
     pub(super) fn each_of(&self, at: usize, visit: &mut Visit<'_>) {
-        let Some(row) = self.rows.get(at..=at) else {
-            return;
-        };
-        if self
-            .passes
-            .as_ref()
-            .is_some_and(|passes| !passes.contains(&at))
-        {
+        if self.nth(at).is_none() {
             return;
         }
-        let input = TreeInput {
-            rows: row,
-            ..self.input()
-        };
-        for flat in tree_nodes::nodes(&input, None) {
+        let input = self.input();
+        for flat in self.flats_of(at, None) {
             let steps = flat.path.steps();
             let below = steps.get(1..).unwrap_or_default();
             if below.is_empty() && self.alone {
                 continue;
             }
-            let node = tree_nodes::resolve(&input, steps);
+            let node = self.resolve(&input, steps);
             let name = tree_nodes::name_of(&flat, node.as_ref(), &input);
             let value = match node {
                 Some(Node::Value(Value::Map(_) | Value::Array(_))) => None,
@@ -299,19 +431,51 @@ impl Nodes {
         }
     }
 
-    /// The row of the node at `path`, when it is not in a closed one.
-    pub(super) fn place(&self, path: &NodePath) -> Option<usize> {
-        self.flats.iter().position(|flat| flat.path == *path)
+    fn resolve<'a>(&'a self, input: &TreeInput<'a>, steps: &[Step]) -> Option<Node<'a>> {
+        let Some(Step::Row(at)) = steps.first() else {
+            return None;
+        };
+        tree_nodes::resolve_in(input, self.rows.get(*at)?, steps)
     }
 
-    pub(super) fn documents(&self) -> &[DataRow] {
+    /// The row of the node at `path`, when it is not in a closed one.
+    pub(super) fn place(&self, path: &NodePath) -> Option<usize> {
+        let Some(Step::Row(at)) = path.steps().first() else {
+            return None;
+        };
+        let nth = self.nth(*at)?;
+        let after = self.unfolded.partition_point(|it| it.nth <= nth);
+        let before = after.checked_sub(1).and_then(|at| self.unfolded.get(at));
+        if let Some(open) = before.filter(|it| it.nth == nth) {
+            let within = open.flats.iter().position(|flat| flat.path == *path)?;
+            return Some(open.first.saturating_add(within));
+        }
+        if path.steps().len() > 1 {
+            return None;
+        }
+        Some(before.map_or(nth, |before| {
+            let closed = nth.saturating_sub(before.nth).saturating_sub(1);
+            before.end().saturating_add(closed)
+        }))
+    }
+
+    pub(super) const fn documents(&self) -> &Loaded {
         &self.rows
+    }
+
+    /// How many documents from the first on are as they were in `before`: all of those, or none.
+    pub(super) fn same_as(&self, before: &Self) -> usize {
+        if self.base.is_some() && self.base == before.base {
+            before.rows.len()
+        } else {
+            0
+        }
     }
 
     fn input(&self) -> TreeInput<'_> {
         TreeInput {
             label: "",
-            rows: &self.rows,
+            rows: &[],
             more: More::None,
             count: None,
             editable: false,
@@ -329,21 +493,28 @@ impl Nodes {
         }
     }
 
-    pub(super) fn path(&self, row: usize) -> Option<&NodePath> {
-        self.flats.get(row).map(|flat| &flat.path)
+    pub(super) fn path(&self, row: usize) -> Option<NodePath> {
+        match self.at(row)? {
+            At::Open(flat) => Some(flat.path.clone()),
+            At::Closed(at) => Some(NodePath::row(at)),
+        }
     }
 
     /// The document that `row` is, or is in, as its place among the rows, and whether it is the
     /// document itself.
     pub(super) fn document(&self, row: usize) -> Option<(usize, bool)> {
-        let path = self.path(row)?;
-        let (_, at, _) = path.cell()?;
-        Some((at, path.steps().len() == 1))
+        match self.at(row)? {
+            At::Closed(at) => Some((at, true)),
+            At::Open(flat) => {
+                let (_, at, _) = flat.path.cell()?;
+                Some((at, flat.path.steps().len() == 1))
+            }
+        }
     }
 
     /// The value at `row`; none for a document.
     pub(super) fn value(&self, row: usize) -> Option<&Value> {
-        match tree_nodes::resolve(&self.input(), self.path(row)?.steps())? {
+        match self.resolve(&self.input(), self.path(row)?.steps())? {
             Node::Value(value) => Some(value),
             _ => None,
         }
@@ -351,7 +522,8 @@ impl Nodes {
 
     /// The name at `row` as it is stored, for copying; what is drawn is marked and cut.
     pub(super) fn raw_name(&self, row: usize) -> String {
-        match self.path(row).and_then(|path| path.steps().last()) {
+        let path = self.path(row);
+        match path.as_ref().and_then(|path| path.steps().last()) {
             Some(Step::Row(at)) => self
                 .rows
                 .get(*at)
@@ -365,15 +537,21 @@ impl Nodes {
 
 impl Rows for Nodes {
     fn count(&self) -> usize {
-        self.flats.len()
+        let below = |sum: usize, it: &Unfolded| sum.saturating_add(it.flats.len());
+        let unfolded = self.unfolded.iter().fold(0, below);
+        if self.alone {
+            return unfolded;
+        }
+        let closed = self.shown().saturating_sub(self.unfolded.len());
+        closed.saturating_add(unfolded)
     }
 
     fn cell(&self, row: usize, column: &str) -> Cell {
-        let Some(flat) = self.flats.get(row) else {
+        let Some(flat) = self.flat(row) else {
             return Cell::default();
         };
         let input = self.input();
-        let node = tree_nodes::resolve(&input, flat.path.steps());
+        let node = self.resolve(&input, flat.path.steps());
         match (column, &node) {
             (NAME, Some(Node::Record(record))) => {
                 let missing = self
@@ -386,7 +564,7 @@ impl Rows for Nodes {
                     cell.icon(Icon::FileText)
                 }
             }
-            (NAME, _) => Cell::new(tree_nodes::name_of(flat, node.as_ref(), &input)),
+            (NAME, _) => Cell::new(tree_nodes::name_of(&flat, node.as_ref(), &input)),
             (KIND, Some(Node::Record(_))) => Cell::new(tr!("Document")).manner(Manner::Quiet),
             (KIND, Some(Node::Value(value))) => {
                 Cell::new(type_name(value.kind())).manner(Manner::Quiet)
@@ -405,13 +583,14 @@ impl Rows for Nodes {
     }
 
     fn level(&self, row: usize) -> usize {
-        self.flats
-            .get(row)
-            .map_or(0, |flat| flat.depth.saturating_sub(usize::from(self.alone)))
+        match self.at(row) {
+            Some(At::Open(flat)) => flat.depth.saturating_sub(usize::from(self.alone)),
+            _ => 0,
+        }
     }
 
     fn open(&self, row: usize) -> Option<bool> {
-        let flat = self.flats.get(row).filter(|flat| flat.expandable)?;
+        let flat = self.flat(row).filter(|flat| flat.expandable)?;
         Some(self.open.contains(&flat.path))
     }
 }
@@ -419,8 +598,8 @@ impl Rows for Nodes {
 /// The column of a text.
 pub(super) const LINE: &str = "line";
 
-/// JSON as its lines, folded as the user folded them (UX-111).
-pub(super) struct Lines {
+/// A text that is there as a whole, folded as the user folded it.
+pub(super) struct Whole {
     prepared: Rc<Prepared>,
     visible: Vec<usize>,
     folded: BTreeSet<usize>,
@@ -428,20 +607,34 @@ pub(super) struct Lines {
     marks: RefCell<LineMarks>,
 }
 
+/// JSON as its lines, folded as the user folded them (UX-111). A large one is written a document
+/// at a time as it is read, and has no folds.
+pub(super) enum Lines {
+    Whole(Whole),
+    Listed(ListedLines),
+}
+
 impl Lines {
     pub(super) fn new(state: &JsonViewState, prepared: Rc<Prepared>) -> Self {
-        Self {
+        Self::Whole(Whole {
             prepared,
             visible: state.visible.clone(),
             folded: state.folded.clone(),
             markers: state.markers.clone(),
             marks: RefCell::default(),
-        }
+        })
+    }
+
+    pub(super) fn listed(json: ListedJson) -> Self {
+        Self::Listed(ListedLines::new(json))
     }
 
     /// The line of the text that `row` shows.
     pub(super) fn line(&self, row: usize) -> Option<usize> {
-        self.visible.get(row).copied()
+        match self {
+            Self::Whole(whole) => whole.visible.get(row).copied(),
+            Self::Listed(_) => (row < self.lines()).then_some(row),
+        }
     }
 
     /// The text of `row` as it was written, with what it folds away.
@@ -460,32 +653,63 @@ impl Lines {
     }
 
     pub(super) fn lines(&self) -> usize {
-        self.prepared.outline.len()
+        match self {
+            Self::Whole(whole) => whole.prepared.outline.len(),
+            Self::Listed(listed) => listed.json().lines(),
+        }
+    }
+
+    /// The first line that is not as it was in `before`.
+    pub(super) fn same_as(&self, before: &Self) -> usize {
+        match (self, before) {
+            (Self::Listed(now), Self::Listed(before)) => now.json().changed_since(before.json()),
+            _ => 0,
+        }
     }
 
     /// What tells a line from the others by the document and the field it shows. Those before it
     /// are read for it once.
     pub(super) fn mark(&self, line: usize) -> u64 {
-        let Prepared { text, outline, .. } = &*self.prepared;
-        self.marks.borrow_mut().of(text, outline, line)
+        match self {
+            Self::Whole(whole) => {
+                let Prepared { text, outline, .. } = &*whole.prepared;
+                whole.marks.borrow_mut().of(text, outline, line)
+            }
+            Self::Listed(listed) => listed.mark(line),
+        }
     }
 
     /// A line of the text as it is drawn, folded away or not.
     pub(super) fn drawn(&self, line: usize) -> String {
-        inert_json(self.prepared.outline.line(&self.prepared.text, line))
+        inert_json(&self.raw(line))
+    }
+
+    /// A line of the text as it is written.
+    fn raw(&self, line: usize) -> Cow<'_, str> {
+        match self {
+            Self::Whole(whole) => {
+                let Prepared { text, outline, .. } = &*whole.prepared;
+                Cow::Borrowed(outline.line(text, line))
+            }
+            Self::Listed(listed) => Cow::Owned(listed.line(line)),
+        }
+    }
+
+    /// The line that ends what `line` opens.
+    fn end_of(&self, line: usize) -> Option<usize> {
+        match self {
+            Self::Whole(whole) => whole.prepared.outline.folds.get(line).copied().flatten(),
+            Self::Listed(_) => None,
+        }
     }
 
     fn written(&self, row: usize, whole: bool) -> String {
         let Some(line) = self.line(row) else {
             return String::new();
         };
-        let outline = &self.prepared.outline;
-        let end = outline.folds.get(line).copied().flatten();
-        let last = end.filter(|_| whole).unwrap_or(line);
-        (line..=last)
-            .map(|line| outline.line(&self.prepared.text, line))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let last = self.end_of(line).filter(|_| whole).unwrap_or(line);
+        let lines: Vec<_> = (line..=last).map(|line| self.raw(line)).collect();
+        lines.join("\n")
     }
 }
 
@@ -502,17 +726,21 @@ const fn ink_of(piece: Piece) -> Option<Ink> {
 
 impl Rows for Lines {
     fn count(&self) -> usize {
-        self.visible.len()
+        match self {
+            Self::Whole(whole) => whole.visible.len(),
+            Self::Listed(_) => self.lines(),
+        }
     }
 
     fn cell(&self, row: usize, _: &str) -> Cell {
         let Some(line) = self.line(row) else {
             return Cell::default();
         };
-        let mut text = inert_json(self.prepared.outline.line(&self.prepared.text, line));
+        let mut text = self.drawn(line);
         let mut inks: Vec<(Range<usize>, Ink)> = Vec::new();
-        if !self.prepared.large
-            && let Some(markers) = &self.markers
+        if let Self::Whole(whole) = self
+            && !whole.prepared.large
+            && let Some(markers) = &whole.markers
         {
             inks.extend(
                 lex_line(&text, markers)
@@ -534,8 +762,11 @@ impl Rows for Lines {
 
     fn open(&self, row: usize) -> Option<bool> {
         let line = self.line(row)?;
-        self.prepared.outline.folds.get(line).copied().flatten()?;
-        Some(!self.folded.contains(&line))
+        self.end_of(line)?;
+        match self {
+            Self::Whole(whole) => Some(!whole.folded.contains(&line)),
+            Self::Listed(_) => None,
+        }
     }
 }
 
@@ -599,4 +830,80 @@ pub(super) fn times_of(row: &DataRow, show: &Showing) -> Vec<(String, String)> {
 /// A value as a copied cell writes it.
 pub(super) fn copied(value: Option<&Value>, show: &Showing) -> String {
     cell_text(value, &show.this)
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_ports::UnknownTimeFormat;
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    #[test]
+    fn the_rows_of_the_tree_are_those_of_all_documents_gone_through() {
+        covers!(UI: "UX-110", "FS-053");
+        let row = |at: usize| {
+            let inner = Value::Map([("deep".to_owned(), Value::Null)].into_iter().collect());
+            let fields = [("a".to_owned(), Value::Null), ("map".to_owned(), inner)];
+            DataRow {
+                id: format!("d{at}"),
+                // One that has nothing to open.
+                fields: fields.into_iter().filter(|_| at != 4).collect(),
+                metadata: Vec::new(),
+            }
+        };
+        let rows: Vec<DataRow> = (0..9).map(row).collect();
+        let map = |at: usize| NodePath::row(at).with(Step::Field("map".to_owned()));
+        let opens = [
+            vec![],
+            vec![NodePath::row(0)],
+            vec![NodePath::row(8), map(8), NodePath::row(2), map(3)],
+            vec![NodePath::row(4), NodePath::row(5), NodePath::row(6), map(6)],
+        ];
+        for open in opens {
+            for passes in [
+                None,
+                Some(vec![]),
+                Some(vec![0, 2, 3, 6]),
+                Some(vec![4, 5, 8]),
+            ] {
+                let show = Showing {
+                    settings: DisplaySettings::default(),
+                    this: DatabaseName::new("demo-project", "(default)").unwrap(),
+                    system: Rc::new(SystemTime::new(Arc::new(UnknownTimeFormat))),
+                };
+                let mut nodes = Nodes {
+                    rows: rows.iter().cloned().map(Arc::new).collect(),
+                    missing: List::default(),
+                    passes: passes.clone().map(|it| it.into_iter().collect()),
+                    unfolded: Vec::new(),
+                    open: open.iter().cloned().collect(),
+                    alone: false,
+                    show,
+                    children: LoadedChildren::default(),
+                    preview: RecordPreview::None,
+                    base: Some(0),
+                };
+                nodes.unfold();
+                let input = TreeInput {
+                    rows: &rows,
+                    ..nodes.input()
+                };
+                let mut all = tree_nodes::nodes(&input, Some(&nodes.open));
+                all.retain(|flat| match (flat.path.steps().first(), &passes) {
+                    (Some(Step::Row(at)), Some(passes)) => passes.contains(at),
+                    _ => true,
+                });
+                assert_eq!(nodes.count(), all.len());
+                for (at, flat) in all.iter().enumerate() {
+                    assert_eq!(nodes.path(at).as_ref(), Some(&flat.path));
+                    assert_eq!(nodes.place(&flat.path), Some(at));
+                    assert_eq!(nodes.level(at), flat.depth);
+                    assert_eq!(nodes.open(at).is_some(), flat.expandable);
+                }
+                assert!(nodes.path(all.len()).is_none());
+                assert!(nodes.place(&NodePath::row(9)).is_none());
+            }
+        }
+    }
 }

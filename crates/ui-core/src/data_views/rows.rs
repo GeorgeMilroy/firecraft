@@ -1,6 +1,8 @@
 //! The rows of the shared data views as they are handed in, what the user can ask of them, and
 //! what each cell holds and says (UX-100 to UX-108, UX-200 to UX-207). Nothing here draws.
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use firecraft_i18n::tr;
@@ -433,68 +435,99 @@ pub fn path_error(rule: FieldPathRule, at: usize) -> String {
     }
 }
 
+/// How `left` stands to `right` in the order of `keys` (UX-202).
+#[must_use]
+pub fn compared(
+    left: &DataRow,
+    right: &DataRow,
+    keys: &[SortKey],
+    metadata: &[MetadataColumn],
+) -> Ordering {
+    for key in keys {
+        let directed = |order: Ordering| {
+            if key.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        };
+        // The model's order of values (KC-489) and of identifiers (UX-202); a row that
+        // lacks the field comes first in either direction, as the model's
+        // `compare_documents` puts it.
+        let order = match &key.column {
+            ColumnKey::Id => directed(compare_ids(&left.id, &right.id)),
+            other => match (
+                owned_ref(left, other, metadata),
+                owned_ref(right, other, metadata),
+            ) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(left), Some(right)) => directed(compare_values(&left, &right)),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    Ordering::Equal
+}
+
+/// What in the order of rows is FireCraft's own, as far as they were read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SortNotes {
+    numeric: bool,
+    lacking: bool,
+}
+
+impl SortNotes {
+    /// Takes in `row`, one of those that `keys` order.
+    pub fn read(&mut self, row: &DataRow, keys: &[SortKey]) {
+        self.numeric |=
+            keys.iter().any(|key| key.column == ColumnKey::Id) && is_numeric_id(&row.id);
+        let lacks = |key: &SortKey| {
+            let field = key.column.field();
+            field.is_some_and(|path| value_at(&row.fields, path).is_none())
+        };
+        self.lacking |= keys.iter().any(lacks);
+    }
+
+    /// It in sentences.
+    #[must_use]
+    pub fn said(self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.numeric {
+            notes.push(tr!(
+                "Identifiers of digits only come first, in numeric order: FireCraft's own order."
+            ));
+        }
+        if self.lacking {
+            notes.push(tr!(
+                "Rows without the field come first: FireCraft's own order. A sort on the server leaves them out."
+            ));
+        }
+        notes
+    }
+}
+
 /// The rows in the order of `keys` (UX-202), stably, as indexes in `rows`, and what in that order
 /// is FireCraft's own, in sentences.
 #[must_use]
-pub fn sorted(
-    rows: &[DataRow],
+pub fn sorted<R: Borrow<DataRow>>(
+    rows: &[R],
     keys: &[SortKey],
     metadata: &[MetadataColumn],
 ) -> (Vec<usize>, Vec<String>) {
     let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by(|left, right| {
-        let (Some(left_row), Some(right_row)) = (rows.get(*left), rows.get(*right)) else {
-            return std::cmp::Ordering::Equal;
-        };
-        for key in keys {
-            let directed = |order: std::cmp::Ordering| {
-                if key.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            };
-            // The model's order of values (KC-489) and of identifiers (UX-202); a row that
-            // lacks the field comes first in either direction, as the model's
-            // `compare_documents` puts it.
-            let order = match &key.column {
-                ColumnKey::Id => directed(compare_ids(&left_row.id, &right_row.id)),
-                other => match (
-                    owned_ref(left_row, other, metadata),
-                    owned_ref(right_row, other, metadata),
-                ) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                    (Some(left), Some(right)) => directed(compare_values(&left, &right)),
-                },
-            };
-            if order != std::cmp::Ordering::Equal {
-                return order;
-            }
-        }
-        std::cmp::Ordering::Equal
+    order.sort_by(|left, right| match (rows.get(*left), rows.get(*right)) {
+        (Some(left), Some(right)) => compared(left.borrow(), right.borrow(), keys, metadata),
+        _ => Ordering::Equal,
     });
-    let mut notes = Vec::new();
-    if keys.iter().any(|key| key.column == ColumnKey::Id)
-        && rows.iter().any(|row| is_numeric_id(&row.id))
-    {
-        notes.push(tr!(
-            "Identifiers of digits only come first, in numeric order: FireCraft's own order."
-        ));
+    let mut notes = SortNotes::default();
+    for row in rows {
+        notes.read(row.borrow(), keys);
     }
-    let lacking = keys.iter().any(|key| {
-        key.column.field().is_some()
-            && rows
-                .iter()
-                .any(|row| matches!(cell_of(row, &key.column, metadata), CellValue::Value(None)))
-    });
-    if lacking {
-        notes.push(tr!(
-            "Rows without the field come first: FireCraft's own order. A sort on the server leaves them out."
-        ));
-    }
-    (order, notes)
+    (order, notes.said())
 }
 
 impl Selection {

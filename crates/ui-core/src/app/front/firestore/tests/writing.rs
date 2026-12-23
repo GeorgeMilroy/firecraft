@@ -179,7 +179,10 @@ mod a_change {
 
         fn rows(&self, tab: TabId) -> Vec<String> {
             let collection = self.front.firestore.collection(tab).unwrap();
-            let rows = collection.order().iter().map(|at| &collection.rows()[*at]);
+            let rows = collection
+                .order()
+                .iter()
+                .map(|at| &**collection.rows().get(at).unwrap());
             rows.map(|row| row.id.clone()).collect()
         }
 
@@ -845,7 +848,7 @@ mod a_change {
         rig.read(Reading::Run(tab));
         let of = rig.front.firestore.collection(tab).unwrap();
         assert!(of.is_partial());
-        assert_eq!(of.rows()[0].fields.len(), 1);
+        assert_eq!(of.rows().get(0).unwrap().fields.len(), 1);
         rig.forget();
         let spot = rig.root().at(ALICE);
         let edit = rig.edit(tab, &spot);
@@ -856,9 +859,9 @@ mod a_change {
         rig.send(edit);
         let of = rig.front.firestore.collection(tab).unwrap();
         // The row still shows only what was asked for.
-        assert_eq!(of.rows()[0].fields.len(), 1);
+        assert_eq!(of.rows().get(0).unwrap().fields.len(), 1);
         assert_eq!(
-            of.rows()[0].fields.get("name"),
+            of.rows().get(0).unwrap().fields.get("name"),
             Some(&Value::String("Alicia".into()))
         );
     }
@@ -1187,7 +1190,7 @@ mod a_change {
         let new = Some(Value::String("Alicia".into()));
         let of = rig.front.firestore.collection_mut(there).unwrap();
         of.landed(&spot, &path, Some(&old));
-        assert_eq!(name(&of.rows()[0].fields), new);
+        assert_eq!(name(&of.rows().get(0).unwrap().fields), new);
         let of = rig.front.firestore.document_mut(tab).unwrap();
         of.landed(&path, Some(&old));
         assert_eq!(name(&of.row().unwrap().fields), new);
@@ -2614,7 +2617,7 @@ mod a_change {
         rig.write(WriteDeed::Delete(tab, vec![first]));
         rig.answer_sheet(Answer::Yes);
         let of = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(of.selected(), &BTreeSet::from([0, 2]));
+        assert_eq!(**of.selected(), BTreeSet::from([0, 2]));
         assert_eq!(of.current().unwrap().1.id, "u0003");
     }
 }

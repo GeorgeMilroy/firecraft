@@ -5,9 +5,7 @@ mod written {
     use firecraft_model::firestore::query::{
         Direction, FieldOperator, GroupOperator, Query, UnaryOperator, read_query, write_query,
     };
-    use firecraft_model::firestore::{
-        DatabaseName, Document, DocumentPath, Edition, Kind, Map, Value,
-    };
+    use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind, Map};
     use firecraft_model::json::Style;
     use firecraft_model::typed_json::write_document;
     use firecraft_testkit::covers;
@@ -1020,7 +1018,7 @@ mod written {
             let collection = self.collection(tab);
             let rows = collection.rows();
             let shown = collection.order().iter();
-            shown.map(|at| rows[*at].id.clone()).collect()
+            shown.map(|at| rows.get(at).unwrap().id.clone()).collect()
         }
     }
 
@@ -1053,10 +1051,10 @@ mod written {
         );
         // What is not shown is not selected either, and the JSON leaves it out.
         assert!(collection.selected().is_empty() && collection.current().is_none());
-        let Value::Map(shown) = collection.as_value() else {
-            panic!("documents by their IDs");
-        };
-        assert_eq!(shown.iter().count(), 3);
+        collection.write_json();
+        let text = collection.json_text();
+        let documents = text.lines().filter(|line| line.starts_with("  \""));
+        assert_eq!(documents.count(), 3);
         // The text of what a value is shown as, in any case.
         rig.filter(tab, |filter| {
             filter.clear();

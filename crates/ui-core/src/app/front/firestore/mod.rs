@@ -447,7 +447,7 @@ impl Firestore {
                 let rows = collection.rows().iter().enumerate();
                 let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
                 let row = rows.find(|(at, _)| collection.spot_of(*at).as_ref() == Some(spot));
-                let row = row.map(|(_, row)| row);
+                let row = row.map(|(_, row)| &**row);
                 if row.is_none() && collection.spot() != spot {
                     return None;
                 }
@@ -588,6 +588,14 @@ impl Firestore {
             self.meter.note();
         }
         self.meter.follow(&reader);
+    }
+
+    /// Whether a tab has more to take in, or to let go of, than was done at once.
+    pub(super) fn is_behind(&self) -> bool {
+        self.tabs.values().any(|content| match content {
+            Content::Collection(collection) => collection.is_behind(),
+            Content::Document(_) => false,
+        })
     }
 
     /// Takes in what the tabs asked for and what has arrived by now. Whether a request ended.
@@ -1869,7 +1877,7 @@ mod tests {
             collection
                 .order()
                 .iter()
-                .map(|at| rows[*at].id.clone())
+                .map(|at| rows.get(at).unwrap().id.clone())
                 .collect()
         }
     }
@@ -2426,6 +2434,68 @@ mod tests {
         rig.read(Reading::Refresh(tab));
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert_eq!((collection.rows().len(), collection.unread()), (98, 2));
+    }
+
+    #[test]
+    fn a_page_of_large_documents_is_taken_in_a_slice_at_a_time() {
+        covers!("FS-009");
+        const SIZE: usize = 30_000;
+        let mut rig = Rig::new();
+        for at in 0..60 {
+            let fields = json!({"text": {"stringValue": "x".repeat(SIZE)}});
+            rig.put(&format!("large/l{at:02}"), fields);
+        }
+        rig.ask(Reading::Open(rig.root().at("large")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        let (mut rows, mut slices) = (0, 0);
+        while rig.front.firestore.collection(tab).unwrap().is_loading() {
+            // What waits is there without the engine doing anything more.
+            if !rig.front.firestore.is_behind() {
+                rig.spawner.run_until_stalled();
+            }
+            rig.front.follow();
+            let there = rig.front.firestore.collection(tab).unwrap().rows().len();
+            assert!((there - rows) * SIZE <= crate::tokens::data::TAKEN_BYTES + SIZE);
+            slices += usize::from(there > rows);
+            rows = there;
+        }
+        assert!((rows, slices >= 5) == (50, true), "{rows} in {slices}");
+        assert!(!rig.front.firestore.is_behind());
+    }
+
+    #[test]
+    fn what_a_refresh_took_the_place_of_is_let_go_a_slice_at_a_time() {
+        covers!("FS-012");
+        let mut rig = Rig::with_users(2_000);
+        rig.set("behavior.firestore_page_size", 1_000);
+        rig.set("safety.large_read_items", 1_000_000);
+        let loads = |rig: &Rig, tab| rig.front.firestore.collection(tab).unwrap().is_loading();
+        let tab = rig.open("users");
+        for more in [true, false] {
+            while loads(&rig, tab) {
+                rig.settle();
+            }
+            if more {
+                rig.ask(Reading::MoreInTab(tab));
+            }
+        }
+        let rows = rig.front.firestore.collection(tab).unwrap().rows();
+        let before: Vec<_> = rows.iter().map(Arc::downgrade).collect();
+        let held = || before.iter().filter(|row| row.strong_count() > 0).count();
+        assert_eq!(before.len(), 2_000);
+        rig.ask(Reading::Refresh(tab));
+        while loads(&rig, tab) {
+            assert_eq!(held(), 2_000, "they are shown until it is whole");
+            rig.spawner.run_until_stalled();
+            rig.front.follow();
+        }
+        let mut slices = vec![held()];
+        while rig.front.firestore.is_behind() {
+            rig.front.follow();
+            slices.push(held());
+        }
+        assert_eq!(slices, [2_000, 1_000, 0]);
+        assert_eq!(rig.ids(tab).len(), 2_000);
     }
 
     #[test]

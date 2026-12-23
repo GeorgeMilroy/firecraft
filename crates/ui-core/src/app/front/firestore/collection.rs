@@ -4,9 +4,10 @@
 
 mod arranged;
 mod landing;
+mod loaded;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,14 +20,16 @@ use firecraft_model::Error;
 use firecraft_model::firestore::query::{
     Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name, write_query,
 };
-use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Map, Value};
+use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind};
 use firecraft_model::json::{Style, write};
 
 use self::arranged::Arranged;
+use self::loaded::{Lens, Loaded};
+pub use self::loaded::{Ordered, Rows};
 use super::halted::{Halted, Why};
 use super::library::{Mark, Origin};
 use super::query::check::collection_at;
-use super::query::fields::{Known, known};
+use super::query::fields::{Known, KnownFields};
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
 use super::query::local::LocalFilter;
 use super::query::totals::Totals;
@@ -37,16 +40,15 @@ use super::spot::Spot;
 use super::words::{Sought, after_unreadable, is_unreadable};
 use crate::app::view::said;
 use crate::data_views::json_state::{JsonViewState, Prepared};
-use crate::data_views::layout::{ColumnKey, Discovery};
-use crate::data_views::rows::{DataRow, More, SortKey, sorted};
+use crate::data_views::layout::ColumnKey;
+use crate::data_views::list::List;
+use crate::data_views::listed_json::ListedJson;
+use crate::data_views::rows::{DataRow, More, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
 use crate::data_views::value::inert;
 use crate::dates::SystemTime;
-use crate::tokens::data::{
-    GEOPOINT_CHARACTERS, MEASURED_CHARACTERS, NUMBER_CHARACTERS, TIMESTAMP_CHARACTERS,
-    WIDE_CHARACTERS,
-};
+use crate::tokens::data::{LET_GO_AT_ONCE, TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
 /// How the documents are shown (FS-020).
@@ -164,76 +166,6 @@ enum Aim {
     More,
 }
 
-/// Documents that were read together, from a first page on.
-#[derive(Default)]
-struct Loaded {
-    rows: Arc<Vec<DataRow>>,
-    missing: Arc<BTreeSet<usize>>,
-    by: Source,
-    /// How many rows the first page had.
-    first: usize,
-    /// How many rows are of pages that were read whole.
-    whole: usize,
-    pages: usize,
-    loaded: u64,
-    next: Option<String>,
-    more: More,
-    first_read_time: Option<String>,
-    read_time: Option<String>,
-    spans_two_times: bool,
-    /// How many documents of the pages that ended cannot be read by this version.
-    unread: u64,
-    /// How many of the page on its way, as far as it is shown.
-    unread_coming: u64,
-    confirmed: Option<LargeRead>,
-}
-
-impl Loaded {
-    fn from(by: Source) -> Self {
-        Self {
-            by,
-            // Until the end of a page says otherwise.
-            more: More::MayExist,
-            ..Self::default()
-        }
-    }
-
-    fn append(&mut self, arrived: Vec<(DataRow, bool)>) {
-        let rows = Arc::make_mut(&mut self.rows);
-        let missing = Arc::make_mut(&mut self.missing);
-        for (row, gone) in arrived {
-            if gone {
-                missing.insert(rows.len());
-            }
-            rows.push(row);
-        }
-    }
-
-    fn end_page(&mut self) {
-        self.whole = self.rows.len();
-        if self.pages == 0 {
-            self.first = self.whole;
-        }
-        self.pages = self.pages.saturating_add(1);
-    }
-
-    /// Whether a part of a page is there whose end is not.
-    fn is_partly_read(&self) -> bool {
-        self.rows.len() > self.whole || self.unread_coming > 0
-    }
-
-    const fn is_listing(&self) -> bool {
-        matches!(self.by, Source::Listing)
-    }
-
-    fn query(&self) -> Option<&Query> {
-        match &self.by {
-            Source::Listing => None,
-            Source::Query(asked) => Some(&asked.query),
-        }
-    }
-}
-
 /// What a tab keeps of a collection that it went away from: the query as it was written, the one
 /// that was run, and the view; never a document (UX-023, FS-012).
 pub(super) struct Kept {
@@ -288,17 +220,13 @@ pub struct Collection {
     filter: LocalFilter,
 
     shown: Loaded,
-    discovery: Discovery,
     columns: Arc<Vec<Column>>,
     arranged: Arranged,
-    order: Arc<Vec<usize>>,
-    /// The rows that the local filter lets through; none while nothing is filtered.
-    passes: Option<BTreeSet<usize>>,
-    sort: Vec<SortKey>,
-    sort_notes: Vec<String>,
     /// Counts the changes of the rows and their order.
     revision: u64,
-    selected: BTreeSet<usize>,
+    /// The revision of the last change that was not rows more after those there were.
+    base: u64,
+    selected: Arc<BTreeSet<usize>>,
     /// The rows were selected all at once, not picked.
     selected_all: bool,
     current: Option<usize>,
@@ -323,7 +251,40 @@ pub struct Collection {
     /// Where the documents were that were deleted since the rows were read.
     gone: Vec<(Spot, usize)>,
     /// The fields of the loaded rows, and the revision they are of.
-    known: RefCell<Option<(u64, Rc<Vec<Known>>)>>,
+    known: RefCell<KnownSoFar>,
+    /// Their JSON, once it was looked at.
+    written: Option<Written>,
+    /// More of a page is there than was taken in.
+    behind: bool,
+    /// Rows that others took the place of, which are let go a part at a time.
+    leaving: Rows,
+}
+
+/// How far the rows were read for something, which goes on where rows were added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Reached {
+    base: u64,
+    rows: usize,
+}
+
+/// The fields of the loaded rows, as far as they were read.
+#[derive(Default)]
+struct KnownSoFar {
+    reached: Reached,
+    fields: KnownFields,
+    list: Rc<Vec<Known>>,
+}
+
+struct Written {
+    reached: Reached,
+    json: ListedJson,
+}
+
+/// Where a document is among the rows, followed while others come.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sighting {
+    reached: Reached,
+    row: Option<usize>,
 }
 
 impl Kept {
@@ -519,15 +480,11 @@ impl Collection {
             this,
             looks: Looks::default(),
             shown: Loaded::default(),
-            discovery: Discovery::default(),
             columns: Arc::default(),
             arranged: Arranged::default(),
-            order: Arc::default(),
-            passes: None,
-            sort: Vec::new(),
-            sort_notes: Vec::new(),
             revision: 0,
-            selected: BTreeSet::new(),
+            base: 0,
+            selected: Arc::default(),
             selected_all: false,
             current: None,
             read: false,
@@ -542,7 +499,10 @@ impl Collection {
             asks: None,
             patches: Vec::new(),
             gone: Vec::new(),
-            known: RefCell::new(None),
+            known: RefCell::default(),
+            written: None,
+            behind: false,
+            leaving: Rows::default(),
         }
     }
 
@@ -636,7 +596,13 @@ impl Collection {
     }
 
     fn read_anew(&mut self, engine: &Reader, by: Source, pages: usize, run: bool) {
-        self.coming = Some(Loaded::from(by.clone()));
+        // Another query's rows stand as the server gives them.
+        let sort = if by == self.shown.by {
+            self.shown.sort.clone()
+        } else {
+            Vec::new()
+        };
+        self.coming = Some(Loaded::from(by.clone(), sort));
         self.aim = Aim::Anew { by, pages, run };
         self.send(engine);
     }
@@ -799,20 +765,25 @@ impl Collection {
         let whole = self.shown.whole;
         if self.shown.is_partly_read() {
             self.shown.unread_coming = 0;
-            Arc::make_mut(&mut self.shown.rows).truncate(whole);
-            self.selected.retain(|at| *at < whole);
+            self.shown.rows.truncate(whole);
+            let missing = self.shown.missing.partition_point(|at| *at < whole);
+            self.shown.missing.truncate(missing);
+            self.retain_selected(|at| at < whole);
             self.current = self.current.filter(|at| *at < whole);
-            self.show(false);
+            self.show();
         }
     }
 
     /// Takes in what arrived. Whether a page was read, once, when one ended.
     pub(super) fn follow(&mut self, engine: &Reader) -> Option<bool> {
+        let left = self.leaving.len().saturating_sub(LET_GO_AT_ONCE);
+        self.leaving.truncate(left);
         let calculated = self.totals.follow(&self.this).then_some(false);
         self.follow_documents(engine).or(calculated)
     }
 
     fn follow_documents(&mut self, engine: &Reader) -> Option<bool> {
+        self.behind = false;
         let read = match self.running.as_mut()? {
             Reading::Query(_) => self.follow_query()?,
             Reading::Listing(running) => {
@@ -825,7 +796,7 @@ impl Collection {
             self.install(engine);
         }
         if self.running.is_none() && self.patch() {
-            self.show(false);
+            self.show();
         }
         Some(read)
     }
@@ -838,7 +809,7 @@ impl Collection {
         };
         let Some(coming) = self.coming.take() else {
             // Streamed: the end of its first page settles the widths of the columns.
-            self.show(self.shown.pages == 1 && matches!(self.aim, Aim::Anew { .. }));
+            self.show_more(self.shown.pages == 1 && matches!(self.aim, Aim::Anew { .. }));
             return;
         };
         if coming.pages < wanted && coming.next.is_some() && self.halted.is_none() {
@@ -847,25 +818,24 @@ impl Collection {
             return;
         }
         self.replace(coming);
-        self.show(true);
+        self.show_more(true);
     }
 
     /// Puts `coming` in the place of what is shown.
     fn replace(&mut self, coming: Loaded) {
-        if coming.by != self.shown.by {
-            self.sort.clear();
-        }
-        self.shown = coming;
+        // Many take longer to be let go of than a frame has.
+        self.leaving = std::mem::replace(&mut self.shown, coming).rows;
         self.not_refreshed = None;
-        self.discovery = Discovery::default();
         self.gone.clear();
-        self.selected.clear();
+        self.selected = Arc::default();
         self.selected_all = false;
         self.current = None;
         self.looks.open.clear();
         // The text of documents that are gone goes with them; the view writes it again.
         self.looks.json.prepared = Prepared::default();
         self.looks.json.matches.clear();
+        self.written = None;
+        self.base = self.revision.wrapping_add(1);
     }
 
     /// Shows what has arrived of the page on its way (FS-052).
@@ -879,16 +849,34 @@ impl Collection {
             self.replace(coming);
         }
         let arrived = std::mem::take(&mut self.arriving);
-        self.shown
-            .append(arrived.into_iter().map(|row| (row, false)).collect());
+        self.take_rows(arrived.into_iter().map(|row| (row, false)).collect());
         // Told with the rows, so that no part of a page is shown as if it were all of it.
         let unread = std::mem::take(&mut self.arriving_unread);
         self.shown.unread_coming = self.shown.unread_coming.saturating_add(unread);
-        self.show(first);
+        self.show_more(first);
     }
 
+    /// Adds `rows` to those that the page on its way is of.
+    fn take_rows(&mut self, rows: Vec<(DataRow, bool)>) {
+        let lens = Lens {
+            filter: &self.filter,
+            spot: &self.spot,
+            this: &self.this,
+        };
+        let into = self.coming.as_mut().unwrap_or(&mut self.shown);
+        into.append(rows, lens);
+    }
+
+    /// Takes in what is there of a page, or a part when it is much: the rest waits for the next
+    /// call ([`Collection::is_behind`]).
     fn follow_query(&mut self) -> Option<bool> {
+        let (mut parts, mut bytes) = (0_usize, 0_usize);
         loop {
+            if parts >= TAKEN_AT_ONCE || bytes >= TAKEN_BYTES {
+                self.behind = true;
+                self.show_arrived();
+                return None;
+            }
             let Some(Reading::Query(running)) = &mut self.running else {
                 return None;
             };
@@ -897,7 +885,11 @@ impl Collection {
                 return None;
             };
             match step {
-                Step::Part(part) => self.take_part(&part),
+                Step::Part(part) => {
+                    parts = parts.saturating_add(1);
+                    bytes = bytes.saturating_add(part.len());
+                    self.take_part(&part);
+                }
                 Step::Ended(result) => {
                     self.running = None;
                     return Some(self.take_page(result));
@@ -983,11 +975,11 @@ impl Collection {
         }
         let arrived = std::mem::take(&mut self.arriving);
         let unread = std::mem::take(&mut self.arriving_unread);
+        self.take_rows(arrived.into_iter().map(|row| (row, false)).collect());
         let into = self.reading_mut();
         if into.pages == 0 {
             into.first_read_time = output.first_read_time;
         }
-        into.append(arrived.into_iter().map(|row| (row, false)).collect());
         into.end_page();
         // Each came in its place; the page's own count is never above theirs.
         let unread = unread.saturating_add(std::mem::take(&mut into.unread_coming));
@@ -1016,8 +1008,8 @@ impl Collection {
             .collect();
         let lost = output.entries.len().saturating_sub(found.len());
         let lost = u64::try_from(lost).unwrap_or(u64::MAX);
+        self.take_rows(found);
         let into = self.reading_mut();
-        into.append(found);
         into.end_page();
         into.unread = into
             .unread
@@ -1054,96 +1046,72 @@ impl Collection {
         false
     }
 
-    /// Shows the rows as they are now, all of them `anew` or with a page more.
-    fn show(&mut self, anew: bool) {
+    /// Shows the rows after some of them changed, went or came in between.
+    fn show(&mut self) {
         self.read = true;
-        let fields: Vec<&Map> = self.shown.rows.iter().map(|row| &row.fields).collect();
-        self.discovery.scan(fields.into_iter());
-        self.name_columns(anew);
+        self.shown.recount();
+        self.name_columns(false);
         self.reorder();
+    }
+
+    /// Shows the rows after some came at the end, or all of them `anew`.
+    fn show_more(&mut self, anew: bool) {
+        self.read = true;
+        self.name_columns(anew);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// The columns the loaded rows have. The widths follow the first page (UX-201).
     fn name_columns(&mut self, anew: bool) {
-        let shown = |row: &DataRow, name: &str| {
-            row.fields.get(name).map(|value| match value {
-                Value::String(text) => text.chars().take(MEASURED_CHARACTERS).count(),
-                Value::Timestamp(_) => TIMESTAMP_CHARACTERS,
-                Value::Reference(_) | Value::Map(_) | Value::Array(_) | Value::Bytes(_) => {
-                    WIDE_CHARACTERS
-                }
-                Value::GeoPoint(_) => GEOPOINT_CHARACTERS,
-                _ => NUMBER_CHARACTERS,
-            })
-        };
-        let rows = &self.shown.rows;
-        let first = rows
-            .get(..self.shown.first)
-            .filter(|_| self.shown.pages > 0)
-            .unwrap_or(rows);
-        let known = |key: &ColumnKey| {
-            let mut columns = self.columns.iter().filter(|_| !anew);
-            columns.find(|column| column.key == *key)
-        };
-        let mut columns = Vec::with_capacity(self.discovery.names().len().saturating_add(1));
-        let ids = first.iter().map(|row| row.id.chars().count()).max();
+        let tally = &self.shown.tally;
+        let known: HashMap<&ColumnKey, usize> = self
+            .columns
+            .iter()
+            .filter(|_| !anew)
+            .map(|column| (&column.key, column.characters))
+            .collect();
+        let characters = |key: &ColumnKey, new: usize| known.get(key).copied().unwrap_or(new);
+        let names = tally.discovery.names();
+        let mut columns = Vec::with_capacity(names.len().saturating_add(1));
         columns.push(Column {
-            characters: known(&ColumnKey::Id).map_or(ids.unwrap_or(0), |column| column.characters),
+            characters: characters(&ColumnKey::Id, tally.id_characters()),
             key: ColumnKey::Id,
             kind: None,
         });
-        for name in self.discovery.names() {
+        for name in names {
             let Some(path) = FieldPath::of(name) else {
                 continue;
             };
             let key = ColumnKey::Field(path);
-            let mut kinds = rows
-                .iter()
-                .filter_map(|row| row.fields.get(name))
-                .map(Value::kind)
-                .filter(|kind| *kind != Kind::Null);
-            let kind = match kinds.next() {
-                Some(kind) => Some(kind).filter(|kind| kinds.all(|other| other == *kind)),
-                None => Some(Kind::Null),
-            };
-            let characters = known(&key).map_or_else(
-                || {
-                    let widest =
-                        |rows: &[DataRow]| rows.iter().filter_map(|row| shown(row, name)).max();
-                    widest(first).or_else(|| widest(rows)).unwrap_or(0)
-                },
-                |column| column.characters,
-            );
             columns.push(Column {
+                characters: characters(&key, tally.characters(name)),
+                kind: tally.kind(name),
                 key,
-                kind,
-                characters,
             });
         }
-        self.columns = Arc::new(columns);
-        self.arrange();
+        if columns != *self.columns {
+            self.columns = Arc::new(columns);
+            self.arrange();
+        }
     }
 
+    /// Orders and filters the rows anew, those too that are to take their place.
     fn reorder(&mut self) {
-        let (order, notes) = if self.sort.is_empty() {
-            ((0..self.shown.rows.len()).collect(), Vec::new())
-        } else {
-            sorted(&self.shown.rows, &self.sort, &rows::metadata())
+        let lens = Lens {
+            filter: &self.filter,
+            spot: &self.spot,
+            this: &self.this,
         };
-        let mut order = order;
-        let passes = {
-            let spot_of = |row| self.spot_of(row);
-            self.filter.passes(&self.shown.rows, &self.this, spot_of)
-        };
-        if let Some(passes) = &passes {
-            order.retain(|row| passes.contains(row));
-            self.selected.retain(|row| passes.contains(row));
+        self.shown.reorder(lens);
+        if let Some(coming) = &mut self.coming {
+            coming.reorder(lens);
+        }
+        if let Some(passes) = self.shown.passes.clone() {
+            self.retain_selected(|row| passes.contains(&row));
             self.current = self.current.filter(|row| passes.contains(row));
         }
-        self.passes = passes;
-        self.order = Arc::new(order);
-        self.sort_notes = notes;
         self.revision = self.revision.wrapping_add(1);
+        self.base = self.revision;
     }
 
     // ----- looking ------------------------------------------------------------------------------
@@ -1151,7 +1119,7 @@ impl Collection {
     /// Orders the loaded rows by the column named `name`, or as they were read without one
     /// (UX-103). Reads nothing.
     pub fn sort_loaded(&mut self, by: Option<(&str, bool)>) {
-        self.sort = by
+        let sort: Vec<SortKey> = by
             .and_then(|(name, descending)| {
                 let column = self.columns.iter().find(|column| column.name() == name)?;
                 Some(SortKey {
@@ -1161,6 +1129,13 @@ impl Collection {
             })
             .into_iter()
             .collect();
+        // Those that come in the place of these are to stand in the same order.
+        if let Some(coming) = &mut self.coming
+            && coming.by == self.shown.by
+        {
+            coming.sort.clone_from(&sort);
+        }
+        self.shown.sort = sort;
         self.reorder();
     }
 
@@ -1186,8 +1161,8 @@ impl Collection {
     /// The rows the local filter lets through, as places in [`Collection::rows`]; none while
     /// nothing is filtered.
     #[must_use]
-    pub const fn passes(&self) -> Option<&BTreeSet<usize>> {
-        self.passes.as_ref()
+    pub const fn passes(&self) -> Option<&List<usize>> {
+        self.shown.passes.as_ref()
     }
 
     /// The fields that conditions of the local filter are on and the query did not ask for, so
@@ -1221,7 +1196,7 @@ impl Collection {
     /// How many of the loaded rows are shown, while they are filtered.
     #[must_use]
     pub fn filtered(&self) -> Option<String> {
-        let passes = self.passes.as_ref()?;
+        let passes = self.shown.passes.as_ref()?;
         Some(tr!(
             "{shown} of {total} loaded rows",
             shown = passes.len().to_string(),
@@ -1357,7 +1332,7 @@ impl Collection {
     #[must_use]
     pub fn server_sort(&self) -> Option<(String, bool)> {
         let order = self.shown.query()?.orders.first()?;
-        if !self.sort.is_empty() {
+        if !self.shown.sort.is_empty() {
             return None;
         }
         let key = if is_document_name(&order.field) {
@@ -1381,10 +1356,28 @@ impl Collection {
         current: Option<usize>,
         all: bool,
     ) {
-        let row = |place: usize| self.order.get(place).copied();
-        self.selected = places.into_iter().filter_map(row).collect();
+        let row = |place: usize| self.shown.ordered.row_at(place);
+        let selected = places.into_iter().filter_map(row).collect();
+        let current = current.and_then(row);
+        self.select_rows(Arc::new(selected), current, all);
+    }
+
+    /// The same by the rows themselves, as places in [`Collection::rows`].
+    pub fn select_rows(
+        &mut self,
+        selected: Arc<BTreeSet<usize>>,
+        current: Option<usize>,
+        all: bool,
+    ) {
+        self.selected = selected;
         self.selected_all = all;
-        self.current = current.and_then(row);
+        self.current = current;
+    }
+
+    fn retain_selected(&mut self, stays: impl Fn(usize) -> bool) {
+        if !self.selected.iter().all(|at| stays(*at)) {
+            Arc::make_mut(&mut self.selected).retain(|at| stays(*at));
+        }
     }
 
     #[must_use]
@@ -1400,14 +1393,68 @@ impl Collection {
 
     /// The loaded documents, in the order they were read.
     #[must_use]
-    pub const fn rows(&self) -> &Arc<Vec<DataRow>> {
+    pub const fn rows(&self) -> &Rows {
         &self.shown.rows
     }
 
     /// The rows in the order they are shown, as places in [`Collection::rows`].
     #[must_use]
-    pub const fn order(&self) -> &Arc<Vec<usize>> {
-        &self.order
+    pub const fn order(&self) -> &Ordered {
+        &self.shown.ordered
+    }
+
+    /// The revision since which nothing happened to the rows, their order and what is filtered but
+    /// that rows came after those there were.
+    #[must_use]
+    pub const fn grows_since(&self) -> u64 {
+        self.base
+    }
+
+    /// How many of the rows that are shown are documents, not only paths.
+    #[must_use]
+    pub fn documents_shown(&self) -> usize {
+        let shown = self.shown.ordered.len();
+        shown.saturating_sub(self.shown.missing_shown)
+    }
+
+    /// The most characters an ID has.
+    #[must_use]
+    pub const fn widest_id(&self) -> usize {
+        self.shown.tally.widest_id()
+    }
+
+    /// The first row that has a value in the column `key`.
+    #[must_use]
+    pub fn first_with(&self, key: &ColumnKey) -> usize {
+        match key.field().map(FieldPath::segments) {
+            Some([name]) => self.shown.tally.since(name),
+            _ => 0,
+        }
+    }
+
+    /// Where the document at `spot` is shown, which was last `seen` there. Only rows that came
+    /// since then are looked through.
+    pub fn place_of(&self, spot: &Spot, seen: &mut Sighting) -> Option<usize> {
+        if seen.reached.base != self.base {
+            *seen = Sighting {
+                reached: Reached {
+                    base: self.base,
+                    rows: 0,
+                },
+                row: None,
+            };
+        }
+        if seen.row.is_none() {
+            // Most rows are told apart by their ID, without the path of each being made.
+            let path = spot.path().unwrap_or_default();
+            let from = seen.reached.rows;
+            let rows = (from..).zip(self.shown.rows.iter_from(from));
+            let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
+            let found = rows.find(|(_, row)| self.shown.spot_of(&self.spot, row) == *spot);
+            seen.row = found.map(|(at, _)| at);
+        }
+        seen.reached.rows = self.shown.rows.len();
+        self.shown.ordered.place_of(seen.row?)
     }
 
     /// Every column the loaded rows have, hidden ones included, in the order they were found.
@@ -1419,12 +1466,12 @@ impl Collection {
     /// How many further fields have no column (FS-022).
     #[must_use]
     pub fn fields_without_column(&self) -> usize {
-        self.discovery.not_shown()
+        self.shown.tally.discovery.not_shown()
     }
 
     /// The rows that are paths without a document.
     #[must_use]
-    pub const fn missing(&self) -> &Arc<BTreeSet<usize>> {
+    pub const fn missing(&self) -> &List<usize> {
         &self.shown.missing
     }
 
@@ -1441,7 +1488,7 @@ impl Collection {
     /// The column the loaded rows are ordered by, and whether downwards.
     #[must_use]
     pub fn sort(&self) -> Option<(String, bool)> {
-        let key = self.sort.first()?;
+        let key = self.shown.sort.first()?;
         let column = self
             .columns
             .iter()
@@ -1451,13 +1498,13 @@ impl Collection {
 
     /// What in the order is FireCraft's own (UX-202).
     #[must_use]
-    pub fn sort_notes(&self) -> &[String] {
-        &self.sort_notes
+    pub fn sort_notes(&self) -> Vec<String> {
+        self.shown.sort_notes()
     }
 
     /// The selected rows, as places in [`Collection::rows`].
     #[must_use]
-    pub const fn selected(&self) -> &BTreeSet<usize> {
+    pub const fn selected(&self) -> &Arc<BTreeSet<usize>> {
         &self.selected
     }
 
@@ -1490,7 +1537,7 @@ impl Collection {
     /// included. In the tree and the JSON view one document is the one that was pointed at.
     #[must_use]
     pub fn is_everything(&self, spots: &[Spot]) -> bool {
-        let there = |at: &&usize| !self.missing().contains(*at);
+        let there = |at: &&usize| !self.missing().contains(at);
         let selected = self.selected.iter().filter(there);
         self.is_all_selected()
             && (spots.len() > 1
@@ -1524,24 +1571,17 @@ impl Collection {
     #[must_use]
     pub fn spot_of(&self, row: usize) -> Option<Spot> {
         let row = self.shown.rows.get(row)?;
-        // A row of a collection group is named by its whole path (FS-046).
-        Some(if self.is_group() {
-            self.spot.at(row.id.as_str())
-        } else {
-            self.spot.below(&row.id)
-        })
+        Some(self.shown.spot_of(&self.spot, row))
     }
 
     /// Whether the rows are of every collection with this ID, named by their paths (FS-046).
     #[must_use]
     pub fn is_group(&self) -> bool {
-        let query = self.shown.query();
-        query.is_some_and(|query| query.target.all_descendants)
+        self.shown.is_group()
     }
 
     fn is_group_coming(&self) -> bool {
-        let query = self.reading().query();
-        query.is_some_and(|query| query.target.all_descendants)
+        self.reading().is_group()
     }
 
     /// Whether the documents hold only the fields that were asked for (FS-045).
@@ -1605,15 +1645,34 @@ impl Collection {
     /// The fields of the loaded documents, for completing one that is typed (FS-054).
     #[must_use]
     pub fn known_fields(&self) -> Rc<Vec<Known>> {
-        let mut kept = self.known.borrow_mut();
-        if let Some((of, fields)) = &*kept
-            && *of == self.revision
-        {
-            return fields.clone();
+        let mut known = self.known.borrow_mut();
+        let known = &mut *known;
+        if known.reached.base != self.base {
+            *known = KnownSoFar::default();
         }
-        let fields = Rc::new(known(&self.shown.rows));
-        *kept = Some((self.revision, fields.clone()));
-        fields
+        let mut is_new = false;
+        for row in self.shown.rows.iter_from(known.reached.rows) {
+            is_new |= known.fields.read(row);
+        }
+        known.reached = self.reached();
+        if is_new {
+            known.list = Rc::new(known.fields.list());
+        }
+        known.list.clone()
+    }
+
+    const fn reached(&self) -> Reached {
+        Reached {
+            base: self.base,
+            rows: self.shown.rows.len(),
+        }
+    }
+
+    /// There is more to take in, or to let go of, than was done at once: it is to be followed
+    /// again.
+    #[must_use]
+    pub const fn is_behind(&self) -> bool {
+        self.behind || !self.leaving.is_empty()
     }
 
     #[must_use]
@@ -1708,19 +1767,53 @@ impl Collection {
         self.asks
     }
 
-    /// Every loaded document by its ID, as one value: what the JSON view shows.
+    /// Writes what the JSON view shows: every loaded document that passes, by its ID, as one
+    /// value. Only those are written that came since it was written last.
+    pub fn write_json(&mut self) {
+        let form = self.looks.json.form;
+        if self.looks.json.prepared.key == Some((self.revision, form)) {
+            return;
+        }
+        let mut written = self
+            .written
+            .take()
+            .filter(|it| it.reached.base == self.base && it.json.form() == form)
+            .unwrap_or_else(|| Written {
+                reached: Reached::default(),
+                json: ListedJson::new(form, self.this.clone()),
+            });
+        let from = written.reached.rows;
+        let shown = &self.shown;
+        let rows = (from..).zip(shown.rows.iter_from(from));
+        let rows = rows
+            .filter(|(at, _)| !shown.missing.contains(at))
+            .filter(|(at, _)| shown.passes.as_ref().is_none_or(|it| it.contains(at)));
+        written.json.add(rows.map(|(_, row)| row));
+        written.reached = self.reached();
+        if written.json.is_large() {
+            let widest = written.json.widest();
+            self.looks.json.prepare_listed(self.revision, widest);
+        } else {
+            let text = written.json.text();
+            self.looks
+                .json
+                .prepare_text(self.revision, text, &self.this);
+        }
+        self.written = Some(written);
+    }
+
+    /// The JSON that is shown when it is large, which is written as it is read.
     #[must_use]
-    pub fn as_value(&self) -> Value {
-        Value::Map(
-            self.shown
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| !self.shown.missing.contains(at))
-                .filter(|(at, _)| self.passes.as_ref().is_none_or(|it| it.contains(at)))
-                .map(|(_, row)| (row.id.clone(), Value::Map(row.fields.clone())))
-                .collect(),
-        )
+    pub fn listed_json(&self) -> Option<&ListedJson> {
+        let written = self.written.as_ref()?;
+        self.looks.json.is_large().then_some(&written.json)
+    }
+
+    /// The whole text of the JSON view.
+    #[must_use]
+    pub fn json_text(&self) -> String {
+        let listed = self.listed_json().map(ListedJson::text);
+        listed.unwrap_or_else(|| self.looks.json.text().to_owned())
     }
 
     /// How many documents are loaded and whether there are more (UX-161).

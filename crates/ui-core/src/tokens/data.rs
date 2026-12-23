@@ -42,6 +42,19 @@ pub const WIDE_CHARACTERS: usize = 32;
 pub const GEOPOINT_CHARACTERS: usize = 24;
 pub const NUMBER_CHARACTERS: usize = 10;
 
+/// The most items that stand beside each other in a shared list, and how many of them stay where
+/// they are divided.
+pub const LIST_WIDTH: usize = 64;
+pub const LIST_HALF: usize = LIST_WIDTH / 2;
+/// How many documents of a long JSON text are kept written, for the view that draws them.
+pub const WRITTEN_KEPT: usize = 8;
+/// How much of a page is taken in before the interface goes on, in documents and in bytes of
+/// their JSON.
+pub const TAKEN_AT_ONCE: usize = 64;
+pub const TAKEN_BYTES: usize = 256 * 1_024;
+/// How many documents that others took the place of are let go before the interface goes on.
+pub const LET_GO_AT_ONCE: usize = 1_000;
+
 /// The most bytes the Typed JSON of one document may take: a document is at most 16 MiB in any
 /// edition, and its JSON a few times that.
 pub const DOCUMENT_JSON_BYTES: usize = 128 * 1_024 * 1_024;

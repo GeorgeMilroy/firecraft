@@ -437,7 +437,7 @@ impl AppView {
                 tr!("Loaded rows only are sorted")
             });
             said.extend(collection.unread_beside());
-            said.extend(collection.sort_notes().iter().cloned());
+            said.extend(collection.sort_notes());
         }
         if collection.server_sort().is_some() {
             said.push(tr!("Sorted by the server"));

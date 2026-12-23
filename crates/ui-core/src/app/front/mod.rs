@@ -427,6 +427,9 @@ impl Front {
         self.follow_leaving();
         self.mark_unsaved();
         self.begin();
+        if self.firestore.is_behind() {
+            self.wake.notify();
+        }
     }
 
     /// The palette opens: the names it goes to are read on this device.

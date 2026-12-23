@@ -11,6 +11,8 @@
 //! - [`tree_nodes`] and [`previews`]: the nodes of the tree, and the one-line preview of a
 //!   collapsed record with its template language (UX-110, UX-208 to UX-211).
 //! - [`json`] and [`json_state`]: the JSON text, its folds and checks (UX-111, UX-112).
+//! - [`listed_json`]: the JSON of many documents, written as they come, and [`list`]: what holds
+//!   them, shared by the state and the views.
 //! - [`editors`] and [`editor_ops`]: the drafts of the typed editors, and the changes made to
 //!   them (UX-113, FS-081 to FS-085).
 //! - [`diff`] and [`diff_state`]: the comparison of two versions, and its rows (UX-114).
@@ -28,6 +30,8 @@ pub mod json;
 pub mod json_state;
 pub mod layout;
 pub mod line_marks;
+pub mod list;
+pub mod listed_json;
 pub mod paste;
 mod places;
 pub mod previews;

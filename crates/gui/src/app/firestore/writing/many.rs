@@ -557,16 +557,15 @@ impl AppView {
 
     // ----- where it is offered ------------------------------------------------------------------
 
-    /// The changes of a field in the documents at `spots`, in a menu of their own. `field` is the
-    /// one that the menu is of.
+    /// The changes of a field in `count` documents, which are at `spots`, in a menu of their own.
+    /// `field` is the one that the menu is of. When they are too many, the first alone is enough.
     pub(in crate::app::firestore) fn field_offer(
         &self,
         tab: TabId,
         among: Among,
-        spots: &[Spot],
+        (count, spots): (usize, &[Spot]),
         field: Option<&str>,
     ) -> Option<Offer> {
-        let count = spots.len();
         let first = spots.first()?;
         let writing = &self.front.firestore.writing;
         let collection = self.front.firestore.collection(tab);
@@ -628,14 +627,18 @@ impl AppView {
         Some(deed.inner(inner).into())
     }
 
-    /// The documents that are loaded in `tab`, in the order they are shown, without the paths at
-    /// which there is none.
-    pub(in crate::app::firestore) fn loaded_spots(&self, tab: TabId) -> Vec<Spot> {
+    /// How many documents are loaded in `tab`, without the paths at which there is none, and
+    /// where they are, in the order they are shown; only the first when they are too many to be
+    /// changed in one step.
+    pub(in crate::app::firestore) fn loaded_spots(&self, tab: TabId) -> (usize, Vec<Spot>) {
         let Some(collection) = self.front.firestore.collection(tab) else {
-            return Vec::new();
+            return (0, Vec::new());
         };
+        let count = collection.documents_shown();
+        let named = if too_many(count).is_some() { 1 } else { count };
         let order = collection.order().iter();
         let there = order.filter(|at| !collection.missing().contains(at));
-        there.filter_map(|at| collection.spot_of(*at)).collect()
+        let spots = there.filter_map(|at| collection.spot_of(at));
+        (count, spots.take(named).collect())
     }
 }

@@ -5,8 +5,8 @@
 //! longer than over the first page alone. A debug build, many times slower, takes two pages, so
 //! that every run holds the rule that only what is in view is drawn. The figures are printed. A
 //! frame is the event and what it makes the app draw, with the accessibility tree and without
-//! what the graphics device does: they are no proof of the budget of ARC-061. Loading takes half
-//! an hour; run it as the benchmarks run:
+//! what the graphics device does: they are no proof of the budget of ARC-061. It takes about a
+//! minute; run it as the benchmarks run:
 //!
 //! ```text
 //! cargo nextest run -p firecraft-gui --all-features --profile bench --cargo-profile release \
@@ -115,11 +115,62 @@ fn serve(rig: &Rig, page: usize) {
     });
 }
 
-/// Waits until the page that was asked for is there, which takes a large one several turns.
-fn arrives(rig: &Rig, stage: &mut Stage<AppView>) {
-    while has(stage, "Button", "Stop") {
-        rig.follow(stage);
+/// Where the time of loading goes: to the application, which is what is measured, or to the rest.
+#[derive(Default)]
+struct Spent {
+    /// Each frame in which a part of a page arrived, or that asked for one.
+    frames: Vec<Duration>,
+    /// The engine, with the stand-in for the server that writes the pages.
+    engine: Duration,
+    /// Filling that server, and reading the accessibility tree.
+    rig: Duration,
+}
+
+impl Spent {
+    fn app(&self) -> Duration {
+        self.frames.iter().sum()
     }
+
+    fn and(mut self, other: Self) -> Self {
+        self.frames.extend(other.frames);
+        self.engine += other.engine;
+        self.rig += other.rig;
+        self
+    }
+}
+
+fn timed<T>(spent: &mut Duration, act: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let done = act();
+    *spent += start.elapsed();
+    done
+}
+
+/// Draws a frame after `act` and notes how long both took.
+fn frame(spent: &mut Spent, act: impl FnOnce()) {
+    let start = Instant::now();
+    act();
+    spent.frames.push(start.elapsed());
+}
+
+/// Waits until the page that was asked for is there, which takes a large one several turns.
+fn arrives(rig: &Rig, stage: &mut Stage<AppView>, spent: &mut Spent) {
+    while timed(&mut spent.rig, || has(stage, "Button", "Stop")) {
+        timed(&mut spent.engine, || rig.spawner.run_until_stalled());
+        frame(spent, || stage.settle());
+    }
+}
+
+/// Loads the page `page` as the user does.
+fn load(rig: &Rig, stage: &mut Stage<AppView>, page: usize) -> Spent {
+    let mut spent = Spent::default();
+    let button = timed(&mut spent.rig, || {
+        serve(rig, page);
+        stage.node("Button", "Load more")
+    });
+    frame(&mut spent, || stage.click(&button));
+    arrives(rig, stage, &mut spent);
+    spent
 }
 
 #[test]
@@ -132,17 +183,34 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
     serve(&rig, 0);
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "many");
-    arrives(&rig, &mut stage);
+    arrives(&rig, &mut stage, &mut Spent::default());
     let few = (0..ROUNDS).flat_map(|_| there_and_back(&mut stage, PAGE));
     let few = figures("One page, Find closed", few.collect());
     let start = Instant::now();
+    let mut spent = Spent::default();
     for page in 1..PAGES {
-        serve(&rig, page);
-        rig.click(&mut stage, "Button", "Load more");
-        arrives(&rig, &mut stage);
+        let one = load(&rig, &mut stage, page);
+        if page % 10 == 9 || page < 3 {
+            println!(
+                "page {}: app {:?} in {} frames, engine and server {:?}, rig {:?}",
+                page + 1,
+                one.app(),
+                one.frames.len(),
+                one.engine,
+                one.rig
+            );
+        }
+        spent = spent.and(one);
     }
     assert!(says(&mut stage, &format!("{rows} documents loaded")));
-    println!("the other pages loaded in {:?}", start.elapsed());
+    println!(
+        "the other pages loaded in {:?}: app {:?}, engine and server {:?}, rig {:?}",
+        start.elapsed(),
+        spent.app(),
+        spent.engine,
+        spent.rig
+    );
+    figures("Loading", spent.frames);
     figures("Find closed", there_and_back(&mut stage, rows));
 
     rig.press(&mut stage, "secondary-f");

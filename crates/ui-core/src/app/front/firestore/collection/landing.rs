@@ -1,7 +1,6 @@
 //! What a change does to the rows that are shown: the row of the document takes its new form, goes
 //! or comes, and nothing is read for it (FS-012, FS-140).
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use firecraft_model::firestore::query::Query;
@@ -43,16 +42,21 @@ const fn with(at: usize, new: usize) -> usize {
 }
 
 impl Collection {
-    fn place_of(&self, spot: &Spot) -> Option<usize> {
+    fn row_with(&self, spot: &Spot) -> Option<usize> {
         if spot.connection != self.spot.connection || spot.database != self.spot.database {
             return None;
         }
-        (0..self.shown.rows.len()).find(|row| self.spot_of(*row).as_ref() == Some(spot))
+        // Most rows are told apart by their ID, without the path of each being made.
+        let path = spot.path().unwrap_or_default();
+        let rows = self.shown.rows.iter().enumerate();
+        let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
+        rows.find(|(_, row)| self.shown.spot_of(&self.spot, row) == *spot)
+            .map(|(at, _)| at)
     }
 
     /// Whether the document at `spot` is shown, or has a place among the rows if it is there.
     pub(in crate::app::front::firestore) fn knows(&self, spot: &Spot, path: &DocumentPath) -> bool {
-        self.place_of(spot).is_some() || (self.read && self.place_for(spot, path).is_some())
+        self.row_with(spot).is_some() || (self.read && self.place_for(spot, path).is_some())
     }
 
     /// The document at `spot` is `now`, or is not there any more.
@@ -62,10 +66,10 @@ impl Collection {
         path: &DocumentPath,
         now: Option<&Version>,
     ) {
-        let at = self.place_of(spot);
+        let at = self.row_with(spot);
         // A read that began before the last change brings what the document was.
         let held = at.and_then(|at| self.shown.rows.get(at));
-        let held = held.and_then(written);
+        let held = held.and_then(|row| written(row));
         if now.is_some_and(|now| held.is_some_and(|held| held > now.updated)) {
             return;
         }
@@ -75,11 +79,11 @@ impl Collection {
                 spot: spot.clone(),
                 path: path.clone(),
                 now: now.cloned(),
-                was: row.and_then(written),
+                was: row.and_then(|row| written(row)),
             });
         }
         if self.read && self.put_in_place(at, spot, path, now) {
-            self.show(false);
+            self.show();
         }
     }
 
@@ -93,10 +97,12 @@ impl Collection {
         match (at, now) {
             (Some(at), Some(now)) => {
                 let row = self.row_of(now, path);
-                Arc::make_mut(&mut self.shown.missing).remove(&at);
-                if let Some(held) = Arc::make_mut(&mut self.shown.rows).get_mut(at) {
-                    *held = row;
+                let missing = &mut self.shown.missing;
+                if missing.contains(&at) {
+                    let place = missing.partition_point(|it| *it < at);
+                    missing.remove(place);
                 }
+                self.shown.rows.replace(at, Arc::new(row));
                 true
             }
             (Some(at), None) => {
@@ -145,7 +151,7 @@ impl Collection {
             return None;
         }
         let id = path.id().as_bytes();
-        let after = |row: &DataRow| row.id.as_bytes() > id;
+        let after = |row: &Arc<DataRow>| row.id.as_bytes() > id;
         match self.shown.rows.iter().position(after) {
             Some(at) => Some(at),
             // It may come with the next page.
@@ -155,11 +161,9 @@ impl Collection {
     }
 
     fn take_out(&mut self, gone: usize) {
-        let rows = Arc::make_mut(&mut self.shown.rows);
-        if gone >= rows.len() {
+        if self.shown.rows.remove(gone).is_none() {
             return;
         }
-        rows.remove(gone);
         for bound in [&mut self.shown.whole, &mut self.shown.first] {
             if gone < *bound {
                 *bound = bound.saturating_sub(1);
@@ -172,11 +176,11 @@ impl Collection {
     }
 
     fn put_in(&mut self, new: usize, row: DataRow) {
-        let rows = Arc::make_mut(&mut self.shown.rows);
+        let rows = &mut self.shown.rows;
         let new = new.min(rows.len());
         // What follows the last whole page is read again, and this is not.
         let new = new.min(self.shown.whole);
-        rows.insert(new, row);
+        rows.insert(new, Arc::new(row));
         self.shown.whole = self.shown.whole.saturating_add(1);
         if new < self.shown.first {
             self.shown.first = self.shown.first.saturating_add(1);
@@ -189,9 +193,10 @@ impl Collection {
 
     /// Everything that names a row by its place names the same row again.
     fn renumber(&mut self, to: impl Fn(usize) -> Option<usize>) {
-        let all = |of: &BTreeSet<usize>| of.iter().filter_map(|at| to(*at)).collect();
-        self.selected = all(&self.selected);
-        self.shown.missing = Arc::new(all(&self.shown.missing));
+        let selected = self.selected.iter().filter_map(|at| to(*at));
+        self.selected = Arc::new(selected.collect());
+        let missing = self.shown.missing.iter().filter_map(|at| to(*at));
+        self.shown.missing = missing.collect();
         self.current = self.current.and_then(&to);
         let open = std::mem::take(&mut self.looks.open);
         let open = open.into_iter().filter_map(|mut path: NodePath| {
@@ -202,6 +207,7 @@ impl Collection {
         });
         self.looks.open = open.collect();
         self.looks.json.prepared = Default::default();
+        self.written = None;
     }
 
     /// Makes good what a page that was asked for before a change brought: the document as it was.
@@ -211,9 +217,9 @@ impl Collection {
         }
         let mut patched = false;
         for patch in std::mem::take(&mut self.patches) {
-            let at = self.place_of(&patch.spot);
+            let at = self.row_with(&patch.spot);
             let held = at.and_then(|at| self.shown.rows.get(at));
-            let held = held.and_then(written);
+            let held = held.and_then(|row| written(row));
             let old = match (&patch.now, held) {
                 (Some(now), Some(held)) => held < now.updated,
                 // Deleted: what was written since is another document.

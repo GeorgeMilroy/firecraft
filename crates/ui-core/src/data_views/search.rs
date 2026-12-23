@@ -155,18 +155,8 @@ impl Search {
 
     /// What is searched changed, `before` it or its order: the current match is looked for again.
     pub fn again(&mut self, identity: Option<u64>) {
-        if let (Some(at), Some(hit), Some(identity)) = (self.current, self.current(), identity) {
-            let before = self.hits.iter().take(at).rev();
-            let same = before.take_while(|it| it.unit == hit.unit && it.part == hit.part);
-            self.sought = Some(Sought {
-                unit: hit.unit,
-                identity,
-                part: hit.part,
-                nth: same.count(),
-                after_part: None,
-                met: false,
-                after_unit: None,
-            });
+        if let Some(sought) = self.sought_now(identity) {
+            self.sought = Some(sought);
         } else if let Some(sought) = &mut self.sought {
             // It changed once more before the match was found.
             sought.after_part = None;
@@ -174,6 +164,46 @@ impl Search {
             sought.met = false;
         }
         self.clear();
+    }
+
+    /// The same, where the units before `from` are as they were: what was found in them stays, and
+    /// only what comes after them is searched.
+    pub fn again_from(&mut self, from: usize, identity: Option<u64>) {
+        let begins = self.next == from && self.begun.is_some();
+        let passed = self.next > from || begins;
+        // The match that is sought may have been passed.
+        if from == 0 || self.query.is_empty() || (passed && self.sought.is_some()) {
+            self.again(identity);
+            return;
+        }
+        if passed {
+            let stay = self.hits.partition_point(|hit| hit.unit < from);
+            if self.current.is_some_and(|at| at >= stay) {
+                self.sought = self.sought_now(identity);
+                self.current = None;
+            }
+            self.hits.truncate(stay);
+            self.next = from;
+            self.begun = None;
+            self.cut = false;
+        }
+        self.ended &= self.cut;
+    }
+
+    /// The current match, to be sought in what is shown next.
+    fn sought_now(&self, identity: Option<u64>) -> Option<Sought> {
+        let (at, hit, identity) = (self.current?, self.current()?, identity?);
+        let before = self.hits.iter().take(at).rev();
+        let same = before.take_while(|it| it.unit == hit.unit && it.part == hit.part);
+        Some(Sought {
+            unit: hit.unit,
+            identity,
+            part: hit.part,
+            nth: same.count(),
+            after_part: None,
+            met: false,
+            after_unit: None,
+        })
     }
 
     fn clear(&mut self) {
@@ -748,6 +778,70 @@ mod tests {
         assert_eq!(search.position(), "1 of more than 1000000");
         search.seek(&"x".repeat(FIND_TEXT + 1), false);
         assert!(!search.is_running(), "no text can be as long as that");
+    }
+
+    #[test]
+    fn what_comes_at_the_end_is_searched_alone_and_the_current_match_stays() {
+        covers!(UI: "UX-108");
+        /// Rows, with a note of those that were searched.
+        struct Read(Rows, std::cell::RefCell<Vec<usize>>);
+        impl Ground for Read {
+            fn count(&self) -> usize {
+                self.0.count()
+            }
+            fn identity(&self, unit: usize) -> u64 {
+                self.0.identity(unit)
+            }
+            fn visit(&self, unit: usize, visit: &mut dyn FnMut(u64, &str)) {
+                self.1.borrow_mut().push(unit);
+                self.0.visit(unit, visit);
+            }
+        }
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let of = |count: usize| {
+            let row = |name: &&'static str| (*name, vec!["x".to_owned()]);
+            let rows = Rows(names.iter().take(count).map(row).collect(), false);
+            Read(rows, Default::default())
+        };
+        let whole = |search: &mut Search, ground: &Read| {
+            while search.is_running() {
+                search.step(ground);
+            }
+        };
+        let before = of(4);
+        let mut search = Search::default();
+        search.seek("x", false);
+        whole(&mut search, &before);
+        search.go(true);
+        let _ = search.to_reveal();
+        // At its end.
+        let after = of(6);
+        search.again_from(4, Some(before.identity(1)));
+        assert_eq!(search.position(), "2 of 4 so far");
+        whole(&mut search, &after);
+        assert_eq!(*after.1.borrow(), [4, 5]);
+        assert_eq!(search.position(), "2 of 6");
+        assert!(search.to_reveal().is_none(), "the view does not move");
+        // From within, after the current match and before it.
+        for (from, read) in [
+            (3, vec![3, 4, 5]),
+            (1, vec![1, 2, 3, 4, 5]),
+            (0, vec![0, 1, 2, 3, 4, 5]),
+        ] {
+            let again = of(6);
+            search.again_from(from, Some(again.identity(1)));
+            whole(&mut search, &again);
+            assert_eq!(*again.1.borrow(), read);
+            assert_eq!(current(&search, &again.0), ("b", 0));
+            assert_eq!(search.position(), "2 of 6");
+        }
+        // It is gone, and what was sought is sought further when more comes meanwhile.
+        let other = rows(&[("a", &["x"]), ("z", &["x"]), ("c", &["x"])]);
+        search.again_from(1, Some(after.identity(1)));
+        search.again_from(1, None);
+        run(&mut search, &other);
+        assert_eq!(current(&search, &other), ("z", 0));
+        assert_eq!(search.position(), "2 of 3");
     }
 
     #[test]

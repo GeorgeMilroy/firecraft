@@ -172,7 +172,7 @@ impl AppView {
             return;
         };
         let table = table.read(cx);
-        let selected: Vec<usize> = table.selected().iter().copied().collect();
+        let selected: Vec<usize> = table.selected_places().into_iter().collect();
         let active = table.active();
         let column = table
             .columns()
@@ -241,7 +241,7 @@ impl AppView {
         };
         let holds_all = |row: usize| lines.opens_all(row) && lines.open(row) == Some(false);
         if table.selected().len() > 1 {
-            table.selected().iter().any(|row| holds_all(*row))
+            table.selected_places().into_iter().any(holds_all)
         } else {
             table.active().row.is_some_and(holds_all)
         }
@@ -334,17 +334,24 @@ impl AppView {
                 copied_name(column, documents),
             ));
             // The ID and the times are no fields.
-            if let Some((ColumnKey::Field(_), _)) = documents.columns.get(column) {
+            if let Some(ColumnKey::Field(_)) = documents.key(column) {
                 let selected = self.selected_spots(tab, cx);
                 let several = selected.len() > 1;
-                let loaded = self.loaded_spots(tab);
+                let (count, loaded) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
                 offers.extend(
                     several
-                        .then(|| self.field_offer(tab, Among::Selected, &selected, Some(column)))
+                        .then(|| {
+                            self.field_offer(
+                                tab,
+                                Among::Selected,
+                                (selected.len(), &selected),
+                                Some(column),
+                            )
+                        })
                         .flatten(),
                 );
-                offers.extend(self.field_offer(tab, Among::Loaded, &loaded, Some(column)));
+                offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), Some(column)));
             }
         }
         offers
@@ -508,7 +515,7 @@ impl AppView {
             );
         }
         let selected: Vec<usize> = match pane.and_then(|pane| pane.surface(way)) {
-            Some(Surface::Grid(table)) => table.read(cx).selected().iter().copied().collect(),
+            Some(Surface::Grid(table)) => table.read(cx).selected_places().into_iter().collect(),
             _ => Vec::new(),
         };
         let selects = selected.contains(&row);
@@ -657,9 +664,17 @@ impl AppView {
     pub(super) fn copy_json(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         if self.front.firestore.refuses_all(tab) {
             self.settle(window, cx);
-        } else if let Some(json) = self.json_mut(tab) {
-            let text = json.text().to_owned();
-            clipboard::write(text, cx).detach();
+        } else {
+            let state = &self.front.firestore;
+            let text = match state.collection(tab) {
+                Some(collection) => Some(collection.json_text()),
+                None => state
+                    .document(tab)
+                    .map(|document| document.json.text().to_owned()),
+            };
+            if let Some(text) = text {
+                clipboard::write(text, cx).detach();
+            }
         }
     }
 

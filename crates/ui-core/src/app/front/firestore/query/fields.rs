@@ -18,11 +18,15 @@ pub struct Known {
     pub kind: Option<Kind>,
 }
 
-/// The paths of the fields of `rows`, those in maps too, in order.
-#[must_use]
-pub fn known(rows: &[DataRow]) -> Vec<Known> {
-    let mut found: BTreeMap<String, Option<Kind>> = BTreeMap::new();
-    for row in rows {
+/// The fields of the rows as far as they were read.
+#[derive(Default)]
+pub(in crate::app::front::firestore) struct KnownFields(BTreeMap<String, Option<Kind>>);
+
+impl KnownFields {
+    /// Takes in the fields of `row`, those in maps too. Whether there is something new.
+    pub(in crate::app::front::firestore) fn read(&mut self, row: &DataRow) -> bool {
+        let found = &mut self.0;
+        let mut is_new = false;
         let mut open: Vec<(Option<FieldPath>, &Map)> = vec![(None, &row.fields)];
         while let Some((above, map)) = open.pop() {
             for (name, value) in map.iter() {
@@ -39,10 +43,13 @@ pub fn known(rows: &[DataRow]) -> Vec<Known> {
                 match found.get_mut(&text) {
                     Some(held) if kind == Kind::Null || *held == Some(kind) => {}
                     Some(held) => {
-                        *held = (*held == Some(Kind::Null)).then_some(kind);
+                        let now = (*held == Some(Kind::Null)).then_some(kind);
+                        is_new |= *held != now;
+                        *held = now;
                     }
                     None if room => {
                         found.insert(text, Some(kind));
+                        is_new = true;
                     }
                     None => {}
                 }
@@ -51,14 +58,18 @@ pub fn known(rows: &[DataRow]) -> Vec<Known> {
                 }
             }
         }
+        is_new
     }
-    found
-        .into_iter()
-        .map(|(path, kind)| Known {
-            path,
+
+    /// Their paths, in order.
+    pub(in crate::app::front::firestore) fn list(&self) -> Vec<Known> {
+        let all = self.0.iter();
+        all.map(|(path, kind)| Known {
+            path: path.clone(),
             kind: kind.filter(|kind| *kind != Kind::Null),
         })
         .collect()
+    }
 }
 
 /// What completes `typed` among `known`: the paths that begin like it first, then those that

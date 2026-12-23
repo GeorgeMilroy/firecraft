@@ -369,7 +369,7 @@ impl AppView {
         let row: BTreeSet<usize> = row.into_iter().collect();
         let said = self.activity_count().unwrap_or_default();
         pane.table.update(cx, |table, cx| {
-            table.set_selection(row, false, cx);
+            table.set_selection(row.into(), false, cx);
             table.set_description(said, cx);
         });
     }

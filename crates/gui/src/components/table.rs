@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::accesskit::SortDirection;
 use gpui::prelude::*;
@@ -182,6 +183,14 @@ pub trait Rows {
     /// Whether what `row` holds is shown; none when it holds nothing.
     fn open(&self, _row: usize) -> Option<bool> {
         None
+    }
+    /// What the row at `row` is selected by, which stays with it when others come between.
+    fn key_of(&self, row: usize) -> usize {
+        row
+    }
+    /// Where the row with `key` is; none when it is not shown.
+    fn place_of(&self, key: usize) -> Option<usize> {
+        (key < self.count()).then_some(key)
     }
 }
 
@@ -614,7 +623,8 @@ pub struct Table {
     active: Place,
     /// The active cell is a header only because there were no rows.
     rowless: bool,
-    selected: BTreeSet<usize>,
+    /// By [`Rows::key_of`].
+    selected: Arc<BTreeSet<usize>>,
     /// They were selected all at once, not picked; one that is taken out leaves the others so.
     all: bool,
     /// Where a range selected with Shift begins.
@@ -664,7 +674,7 @@ impl Table {
                 column: 0,
             },
             rowless: false,
-            selected: BTreeSet::new(),
+            selected: Arc::default(),
             all: false,
             anchor: 0,
             resizing: None,
@@ -741,19 +751,25 @@ impl Table {
     #[must_use]
     pub fn selected_rows(mut self, rows: impl IntoIterator<Item = usize>) -> Self {
         let count = self.rows.count();
-        self.selected = rows.into_iter().filter(|row| *row < count).collect();
+        let rows = rows.into_iter().filter(|row| *row < count);
+        self.selected = Arc::new(rows.map(|row| self.rows.key_of(row)).collect());
         self
     }
 
     /// Other rows, such as more of them. The selection and the place stay where they still fit;
     /// [`Event::Selected`] tells that selected rows are gone.
     pub fn set_rows(&mut self, rows: Rc<dyn Rows>, cx: &mut Context<Self>) {
-        self.rows = rows;
-        let count = self.rows.count();
-        self.keep_active();
-        if !self.selected.split_off(&count).is_empty() {
-            cx.emit(Event::Selected);
+        let count = rows.count();
+        if count < self.rows.count() {
+            let stays = |key: &usize| self.rows.place_of(*key).is_some_and(|at| at < count);
+            if !self.selected.iter().all(stays) {
+                let selected = self.selected.iter().copied().filter(stays);
+                self.selected = Arc::new(selected.collect());
+                cx.emit(Event::Selected);
+            }
         }
+        self.rows = rows;
+        self.keep_active();
         cx.notify();
     }
 
@@ -799,14 +815,18 @@ impl Table {
         cx.notify();
     }
 
-    /// Selects `rows` as the view asks, which is told of nothing. `all` says that they were
-    /// selected all at once.
-    pub fn set_selection(&mut self, rows: BTreeSet<usize>, all: bool, cx: &mut Context<Self>) {
+    /// Selects the rows with these `keys` as the view asks, which is told of nothing. `all` says
+    /// that they were selected all at once.
+    pub fn set_selection(&mut self, keys: Arc<BTreeSet<usize>>, all: bool, cx: &mut Context<Self>) {
         self.all = all;
-        if self.selected != rows {
-            self.selected = rows;
+        // Most often it is the very set that this table gave to the view.
+        if Arc::ptr_eq(&self.selected, &keys) {
+            return;
+        }
+        if self.selected != keys {
             cx.notify();
         }
+        self.selected = keys;
     }
 
     /// Whether the selected rows were selected all at once, so that they stand for everything
@@ -816,9 +836,21 @@ impl Table {
         self.all && !self.selected.is_empty()
     }
 
+    /// The selected rows by [`Rows::key_of`], which is their place where the rows say no other.
     #[must_use]
-    pub fn selected(&self) -> &BTreeSet<usize> {
+    pub fn selected(&self) -> &Arc<BTreeSet<usize>> {
         &self.selected
+    }
+
+    /// Where the selected rows are, from the first on.
+    #[must_use]
+    pub fn selected_places(&self) -> BTreeSet<usize> {
+        let places = self.selected.iter();
+        places.filter_map(|key| self.rows.place_of(*key)).collect()
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        self.selected.contains(&self.rows.key_of(row))
     }
 
     #[must_use]
@@ -914,7 +946,7 @@ impl Table {
 
     fn select_only(&mut self, row: usize, cx: &mut Context<Self>) {
         self.anchor = row;
-        self.set_selected(BTreeSet::from([row]), false, cx);
+        self.set_selected(BTreeSet::from([self.rows.key_of(row)]), false, cx);
     }
 
     fn select_range(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -923,7 +955,8 @@ impl Table {
         };
         let (from, to) = (self.anchor.min(last), row.min(last));
         let range: RangeInclusive<usize> = from.min(to)..=from.max(to);
-        self.set_selected(range.collect(), false, cx);
+        let keys = range.map(|row| self.rows.key_of(row)).collect();
+        self.set_selected(keys, false, cx);
     }
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -931,9 +964,10 @@ impl Table {
             return;
         }
         self.anchor = row;
-        let mut selected = self.selected.clone();
-        if !selected.remove(&row) {
-            selected.insert(row);
+        let key = self.rows.key_of(row);
+        let mut selected = BTreeSet::clone(&self.selected);
+        if !selected.remove(&key) {
+            selected.insert(key);
         }
         let all = self.is_all_selected();
         self.set_selected(selected, all, cx);
@@ -941,8 +975,8 @@ impl Table {
 
     fn set_selected(&mut self, selected: BTreeSet<usize>, all: bool, cx: &mut Context<Self>) {
         let all = all && !selected.is_empty();
-        if selected != self.selected || all != self.all {
-            self.selected = selected;
+        if selected != *self.selected || all != self.all {
+            self.selected = Arc::new(selected);
             self.all = all;
             cx.emit(Event::Selected);
             cx.notify();
@@ -1221,7 +1255,9 @@ impl Table {
         let id = self.column_id(column);
         match (event.keystroke.key.as_str(), row) {
             ("a", _) if secondary => {
-                self.set_selected((0..self.rows.count()).collect(), true, cx);
+                let rows = 0..self.rows.count();
+                let keys = rows.map(|row| self.rows.key_of(row)).collect();
+                self.set_selected(keys, true, cx);
             }
             ("c", _) if secondary && !shift => cx.emit(Event::Copy),
             ("space" | "enter", None) => cx.emit(Event::Sort(id)),
@@ -1287,7 +1323,7 @@ impl Table {
         cx.notify();
         let held = event.modifiers;
         if event.button == MouseButton::Right {
-            if !self.selected.contains(&row) {
+            if !self.is_selected(row) {
                 self.select_only(row, cx);
             }
             cx.emit(Event::Menu {
@@ -1793,7 +1829,7 @@ impl Draw<'_> {
     fn row(&self, row: usize) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let c = theme.colors;
-        let selected = self.table.selected.contains(&row);
+        let selected = self.table.is_selected(row);
         let top = to_f64(row) * self.frame.row - self.frame.down.offset;
         let first = self
             .table

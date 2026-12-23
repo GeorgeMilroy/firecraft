@@ -337,8 +337,8 @@ fn command() -> Command {
                              documents for one of several, and the project's ID for such a \
                              change of several on a Production connection, and beside it \
                              not_undoable for a change that cannot be undone. \
-                             Give it once for each text. A refusal says which text it \
-                             expects"
+                             Give it once for each text, twice for a number that is asked \
+                             for twice. A refusal says which text it expects"
                         )),
                 )
                 .arg(

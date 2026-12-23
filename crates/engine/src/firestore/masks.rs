@@ -196,19 +196,18 @@ pub(crate) fn changed(before: &Map, after: &Map, mask: Vec<FieldPath>) -> Vec<Fi
         .collect()
 }
 
-/// The most bytes of field paths that [`differing`] names one by one.
+/// The most bytes of field paths that [`differing`] names.
 const MAX_PATH_BYTES: usize = 256 * 1024;
 
 /// The fields that differ between `before` and `after`, each as deep as both have maps: what a
-/// change of the whole document really changed (JOB-133). Where these would take more than
-/// [`MAX_PATH_BYTES`], or hold a name that no path can, it is the top-level fields that differ.
-pub(crate) fn differing(before: &Map, after: &Map) -> Vec<FieldPath> {
+/// change of the whole document really changed (JOB-133). `None` where these would take more than
+/// [`MAX_PATH_BYTES`], or hold a name that no path can: a field above them would say that the change
+/// wrote what is beside them too.
+pub(crate) fn differing(before: &Map, after: &Map) -> Option<Vec<FieldPath>> {
     let mut found = Vec::new();
     let mut room = MAX_PATH_BYTES;
-    match differ_below(None, before, after, &mut room, &mut found) {
-        Some(()) => found,
-        None => differing_names(before, after),
-    }
+    differ_below(None, before, after, &mut room, &mut found)?;
+    Some(found)
 }
 
 fn differ_below(
@@ -238,18 +237,6 @@ fn differ_below(
         }
     }
     Some(())
-}
-
-/// The top-level fields that differ between `before` and `after`.
-fn differing_names(before: &Map, after: &Map) -> Vec<FieldPath> {
-    let mut names: Vec<&String> = before.names().chain(after.names()).collect();
-    names.sort_unstable();
-    names.dedup();
-    names
-        .into_iter()
-        .filter(|name| before.get(name) != after.get(name))
-        .filter_map(|name| FieldPath::of(name))
-        .collect()
 }
 
 /// Whether going from `before` to `after` takes away a field: one of a map, at any depth outside

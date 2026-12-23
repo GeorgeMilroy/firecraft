@@ -119,13 +119,13 @@ fn what_differs_is_named_as_deep_as_both_have_maps() {
         ),
         ("was", ONE),
     ]);
-    let differs = differing(&before, &after);
+    let differs = differing(&before, &after).unwrap();
     assert_eq!(differs, mask(&["gone", "m.n.z", "m.x", "new", "was"]));
     let (restored, _) = restored(&before, &after, &differs);
     assert_eq!(restored, before);
-    assert!(differing(&before, &before).is_empty());
+    assert_eq!(differing(&before, &before), Some(Vec::new()));
 
-    // Names too long to be listed one by one: the field that holds them stands for them.
+    // Too many to be listed: none is named, rather than the field that holds others too.
     let deep = |value: &Value| {
         let long = "n".repeat(1_000);
         let fields = (0..300).map(|n| (format!("{long}{n}"), value.clone()));
@@ -135,5 +135,5 @@ fn what_differs_is_named_as_deep_as_both_have_maps() {
         }
         map(&[("m", Value::Map(held)), ("same", ONE)])
     };
-    assert_eq!(differing(&deep(&ONE), &deep(&TWO)), mask(&["m"]));
+    assert_eq!(differing(&deep(&ONE), &deep(&TWO)), None);
 }

@@ -363,6 +363,14 @@ impl FirestoreError {
         self
     }
 
+    /// The error, as one of a document that arrived whole ([`Unreadable::is_of_document`]).
+    pub(crate) fn of_document(mut self) -> Self {
+        if let Self::Unreadable(unreadable) = &mut self {
+            unreadable.of_document = true;
+        }
+        self
+    }
+
     /// The runner's failure, when the request was sent.
     #[must_use]
     pub const fn failure(&self) -> Option<&Failure> {
@@ -390,8 +398,9 @@ impl fmt::Debug for FirestoreError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Unreadable {
     error: Error,
-    place: Vec<PlaceStep>,
+    place: Box<[PlaceStep]>,
     counts: Counts,
+    of_document: bool,
 }
 
 impl Unreadable {
@@ -399,6 +408,14 @@ impl Unreadable {
     #[must_use]
     pub const fn error(&self) -> &Error {
         &self.error
+    }
+
+    /// Whether a document arrived whole and is itself what cannot be read, so that reading it again
+    /// ends the same. Otherwise it is the answer that is wrong: no JSON, cut off, or not about what
+    /// was asked, as from a proxy or a transfer that broke.
+    #[must_use]
+    pub const fn is_of_document(&self) -> bool {
+        self.of_document
     }
 
     /// Where in the answer: the entry, then the fields and elements down to the value. Remote
@@ -437,8 +454,9 @@ pub(crate) fn unreadable(
             .with_fact(text!("request"), request.name())
             .with_fact(text!("rule"), rule)
             .with_fact(text!("depth"), depth),
-        place,
+        place: place.into_boxed_slice(),
         counts: Counts::default(),
+        of_document: false,
     })
 }
 
@@ -477,6 +495,7 @@ pub(crate) fn unreadable_text(
         error,
         place: entry.map(PlaceStep::Entry).into_iter().collect(),
         counts: Counts::default(),
+        of_document: false,
     })
 }
 

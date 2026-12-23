@@ -171,6 +171,7 @@ fn a_document_that_changed_since_is_shown_and_restored_only_when_asked() {
     let shown = versions["now"]["updateTime"].clone();
     assert_eq!(versions["not_restorable"], Value::Null);
     assert_eq!(versions["decision"], "none");
+    assert_eq!(versions["state"], "changed");
     let anyway = decided(entry, "users/alice", &shown);
     asks(&project.change(UNDO, &anyway, None));
     project.change(UNDO, &anyway, Some("users/alice")).ok();
@@ -198,7 +199,7 @@ fn decided(entry: u64, path: &str, shown: &Value) -> Value {
 }
 
 /// Alice with the age `age`.
-fn aged(age: u32) -> Value {
+pub(super) fn aged(age: u32) -> Value {
     let mut fields = alice();
     fields["age"] = json!({"integerValue": age.to_string()});
     fields
@@ -1019,4 +1020,88 @@ fn an_undo_that_cannot_be_logged_is_not_made() {
     assert_eq!(project.commits().len(), commits);
     project.source.kv.restore();
     project.undo(entry, Some("users/alice")).ok();
+}
+
+#[test]
+fn an_undo_raced_by_a_change_beside_it_says_that_it_can_be_made_again() {
+    covers!(C: "JOB-132", "SEC-056");
+    let named = |fields: Value| {
+        let mut fields = fields;
+        fields["name"] = string("Alicia");
+        fields
+    };
+    for (now, state) in [(named(aged(41)), "as_left"), (named(aged(50)), "changed")] {
+        for settled in [false, true] {
+            let project = project();
+            let entry = project.edited();
+            if settled {
+                project.fate([Fate::Dropped]);
+            }
+            let changed = now.clone();
+            project.fate([Fate::After(Box::new(|documents| {
+                documents.change(DB, "users/alice", changed);
+            }))]);
+            let done = project.undo(entry, Some("users/alice"));
+            is(&done, "activity.undo_conflict");
+            assert_eq!(done.partials[0]["versions"][0]["state"], state);
+            assert_eq!(project.fields("users/alice"), Some(now.clone()));
+            // The same call again, with no decision.
+            let again = project.undo(entry, Some("users/alice"));
+            if state == "as_left" {
+                again.ok();
+                assert_eq!(project.fields("users/alice"), Some(named(alice())));
+            } else {
+                is(&again, "activity.undo_conflict");
+                assert_eq!(again.partials[0]["versions"][0]["state"], state);
+            }
+        }
+    }
+    // A change that is no undo leaves nothing to be tried again.
+    let project = project();
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    project.documents(|documents| documents.change(DB, "users/alice", bob()));
+    let done = project.change(UPDATE, &params, None);
+    assert_eq!(done.partials[0]["versions"][0]["state"], Value::Null);
+}
+
+#[test]
+fn an_overwrite_of_too_many_fields_is_undone_only_on_what_it_left() {
+    covers!(C: "JOB-133", "SEC-056");
+    let long = "n".repeat(1_000);
+    let held = |value: &str| {
+        let fields: serde_json::Map<String, Value> = (0..300)
+            .map(|n| (format!("{long}{n}"), json!({ "integerValue": value })))
+            .collect();
+        json!({"m": {"mapValue": {"fields": fields}}})
+    };
+    let project = project();
+    project.documents(|documents| documents.put(DB, "users/large", held("1")));
+    let fields: serde_json::Map<String, Value> =
+        (0..300).map(|n| (format!("{long}{n}"), json!(2))).collect();
+    let params = json!({
+        "path": "users/large", "update_time": project.time("users/large"),
+        "fields": {"m": fields},
+    });
+    project.change(UPDATE, &params, Some("users/large")).ok();
+    let mut entry = project.newest();
+    // The undo, the redo and the undo of that, each on what the one before left.
+    for value in ["1", "2", "1", "2"] {
+        project.undo(entry, Some("users/large")).ok();
+        assert_eq!(project.fields("users/large"), Some(held(value)));
+        entry = project.newest();
+    }
+    let mut others = held("2");
+    others["m"]["mapValue"]["fields"]["other"] = string("x");
+    project.documents(|documents| documents.change(DB, "users/large", others.clone()));
+    let time = json!(project.time("users/large"));
+    let done = project.change(
+        UNDO,
+        &decided(entry, "users/large", &time),
+        Some("users/large"),
+    );
+    is(&done, "activity.undo_conflict");
+    let version = &done.partials[0]["versions"][0];
+    assert_eq!(version["not_restorable"], "fields_not_recorded");
+    assert_eq!(version["decision"], "current");
+    assert_eq!(project.fields("users/large"), Some(others));
 }

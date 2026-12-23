@@ -161,6 +161,15 @@ impl Given {
         &self.texts
     }
 
+    /// The same without the text at `index`, which answered something else.
+    pub(crate) fn without(&self, index: usize) -> Self {
+        let mut given = self.clone();
+        if index < given.texts.len() {
+            given.texts.remove(index);
+        }
+        given
+    }
+
     /// The changes the user was shown; `None` when the caller did not say.
     #[must_use]
     pub fn shown(&self) -> Option<&[StatedChange]> {

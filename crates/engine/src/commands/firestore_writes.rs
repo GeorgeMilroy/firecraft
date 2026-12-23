@@ -967,6 +967,17 @@ impl Step {
         }
     }
 
+    /// The strongest effect it can have on a document not read yet: a typed value that replaces a
+    /// map takes the map's fields away.
+    fn strongest_effect(&self, from: ValuesFrom) -> Effect {
+        match self {
+            Self::Add {
+                overwrite: true, ..
+            } => Effect::Destructive,
+            _ => self.effect(from),
+        }
+    }
+
     /// The change of `before`; `None` for a document to be left alone.
     fn apply(&self, before: &Map) -> Result<Option<Change>, Error> {
         let has = |path: &FieldPath| masks::value_at(before, path).is_some();
@@ -1044,20 +1055,24 @@ impl Command for UpdateMany {
                 )?);
             }
             check_once(wanted.iter().map(|one| &one.path))?;
-            let effect = steps
-                .iter()
-                .map(|step| step.effect(params.values_from))
-                .fold(Effect::Write, |strongest, effect| strongest.max(effect));
+            let strongest = |effect: fn(&Step, ValuesFrom) -> Effect| {
+                steps
+                    .iter()
+                    .map(|step| effect(step, params.values_from))
+                    .fold(Effect::Write, Effect::max)
+            };
+            let effect = strongest(Step::effect);
             let names: Vec<String> = wanted.iter().map(|one| one.path.format()).collect();
             // The confirmation states how many documents change, which is known only once each was
             // judged for skipping: it is asked for before the commit, and not before the reads. Only
-            // a large read is asked for with the number named, of which some may then be skipped.
+            // a large read is asked for with the number named, of which some may then be skipped, and
+            // with the strongest effect the change may turn out to have.
             let large_read = may_read(
                 &context,
                 &reach,
                 &Reading {
                     reads: unloaded(&wanted),
-                    effect,
+                    effect: strongest(Step::strongest_effect),
                     paths: wanted.iter().map(|one| &one.path).collect(),
                     other_principal: false,
                     statement: &[],

@@ -3,7 +3,7 @@
 //! (`firecraft_testkit::documents`).
 
 use super::queries::Streamed;
-use super::undo::UNDO;
+use super::undo::{UNDO, aged};
 use super::*;
 use crate::store_tests::{put_newer_settings, put_settings};
 use crate::{CONFIRMATION_REQUIRED, Event, Options};
@@ -1631,12 +1631,35 @@ fn a_read_that_may_succeed_another_time_ends_a_deletion_and_asks_nothing() {
             assert!(project.commits().is_empty(), "{id} {reply:?}");
             assert!(project.log().is_empty(), "{id} {reply:?}");
         }
-        // One that was answered and cannot be understood never will be.
-        let project = project();
-        let (id, params, _) = each(&project).swap_remove(index);
-        let answer = r#"[{"found": {"name": 7}}]"#;
-        project.rig.firestore.answer(&read, 200, answer);
-        asks_whole(&project, id, &params, "capture_read_failed");
+        // An answer that is broken, or is not the service's, says nothing of the document.
+        for answer in [
+            "<html>Sign in to the network</html>",
+            r#"[{"found": {"name": "projects/demo-project/databases/(def"#,
+            "[",
+            "",
+            "[]",
+            "{}",
+            "[7]",
+        ] {
+            let project = project();
+            let (id, params, _) = each(&project).swap_remove(index);
+            project.rig.firestore.answer(&read, 200, answer);
+            let done = project.change(id, &params, None);
+            is(&done, "clients.answer_unexpected");
+            assert!(project.commits().is_empty(), "{id} {answer}");
+        }
+        // A document that arrived and cannot be read never will be.
+        let deep = format!(
+            r#"[{{"found": {}{}}}]"#,
+            "[".repeat(1_000),
+            "]".repeat(1_000)
+        );
+        for answer in [r#"[{"found": {"name": 7}}]"#, &deep] {
+            let project = project();
+            let (id, params, _) = each(&project).swap_remove(index);
+            project.rig.firestore.answer(&read, 200, answer);
+            asks_whole(&project, id, &params, "capture_read_failed");
+        }
     }
 }
 
@@ -1739,13 +1762,21 @@ fn a_change_that_reads_many_documents_asks_before_it_reads_them() {
         }
         assert_eq!(project.requests(), 0, "{id}: nothing is read");
         assert!(commits == 0 || id == UNDO);
-        // The number alone lets it read, and the change is then asked for.
-        if production {
-            asks(&project.change(id, &params, Some("4")));
+        // The number alone lets it read, and confirms nothing else, though the change may need the
+        // same number.
+        if wanted.len() == 2 {
+            let done = project.change(id, &params, Some("4"));
+            asks(&done);
+            assert_eq!(listed(done.error(), "confirm"), wanted, "{id}");
             assert_eq!(project.requests(), 1, "{id}: they are read once");
         }
         project.rig.firestore.forget_sent();
-        let done = project.confirming(id, &params, &["demo-project", "4"]);
+        let whole: &[&str] = match (production, adds) {
+            (true, _) => &["demo-project", "4"],
+            (_, true) => &["4"],
+            _ => &["4", "4"],
+        };
+        let done = project.confirming(id, &params, whole);
         let output = done.ok();
         let change = output.get("change").unwrap_or(output);
         assert_eq!(change["changed"], 4, "{id}");
@@ -1794,7 +1825,7 @@ fn the_answer_to_what_was_shown_confirms_the_read_and_the_change_at_once() {
     let params = project.params(&json!({ "documents": project.named(&paths) }));
     let answered = |question: &Error| {
         let shown = vec![crate::StatedChange::cleared(question)];
-        let given = crate::Given::of(vec![String::from("4")], shown);
+        let given = crate::Given::of(vec![String::from("4"); 2], shown);
         let mut invocation = project
             .rig
             .invoker()
@@ -1815,4 +1846,147 @@ fn the_answer_to_what_was_shown_confirms_the_read_and_the_change_at_once() {
     assert!(project.commits().is_empty());
     answered(asked.error()).unwrap();
     assert_eq!(project.commits().len(), 1);
+}
+
+#[test]
+fn a_large_read_is_asked_for_with_the_most_the_change_can_turn_out_to_do() {
+    covers!("SEC-052", "PRD-015", "ARC-032");
+    let (project, paths) = large_reads(3, 4);
+    let map = json!({"n": {"mapValue": {"fields": {"kept": string("x")}}}});
+    project.documents(|held| {
+        for path in &paths {
+            held.change(DB, path, map.clone());
+        }
+    });
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    // By its parameters it is a write; over a map it takes the fields of the map away.
+    let params = json!({
+        "documents": project.named(&paths),
+        "change": {"add": {"field": "n", "value": 1, "overwrite": true}},
+    });
+    for confirm in [&[][..], &["4"]] {
+        let done = project.confirming(MANY, &params, confirm);
+        asks(&done);
+        assert_eq!(listed(done.error(), "confirm"), ["4", "4"], "{confirm:?}");
+        let effect = done.error().fact("effect").and_then(|fact| fact.as_text());
+        assert_eq!(effect, Some("destructive"), "{confirm:?}");
+        assert_eq!(listed(done.error(), "covers"), ["count", "large_read"]);
+    }
+    assert!(project.commits().is_empty());
+    let done = project.confirming(MANY, &params, &["4", "4"]);
+    assert_eq!(done.ok()["confirmed"], json!(["count", "large_read"]));
+}
+
+#[test]
+fn a_number_given_for_a_read_confirms_no_change_that_the_documents_show() {
+    covers!("SEC-052", "PRD-015");
+    // Six are named and four read; the two that are loaded lack the field and are left alone.
+    let (project, paths) = large_reads(3, 4);
+    let mut documents = project.named(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+    for path in ["users/alice", "users/bob"] {
+        let got = project.rig.ok(
+            "firestore.documents.get",
+            &project.params(&json!({ "path": path })),
+        );
+        let mut named = project.named(&[path]);
+        named[0]["loaded"] = got["document"].clone();
+        documents.as_array_mut().unwrap().push(named[0].take());
+    }
+    let params = json!({"documents": documents, "change": {"remove": {"field": "n"}}});
+    let done = project.change(MANY, &params, None);
+    assert_eq!(texts(done.error()), ["6", "4"]);
+    // In either order they answer that question, and not the one about four documents.
+    for confirm in [&["6", "4"][..], &["4", "6"], &["6"], &["4"]] {
+        let done = project.confirming(MANY, &params, confirm);
+        asks(&done);
+        assert_eq!(texts(done.error()), ["4", "4"], "{confirm:?}");
+    }
+    assert!(project.commits().is_empty());
+    let done = project.confirming(MANY, &params, &["4", "4"]);
+    assert_eq!(done.ok()["changed"], 4);
+
+    // Nor one that only then is found to have no undo.
+    let source = new_source();
+    put_settings(
+        &source,
+        &[
+            ("safety.large_read_items", json!(1)),
+            ("undo.capture_items", json!(1)),
+        ],
+    );
+    let project = project_on(source);
+    let params = json!({
+        "documents": project.named(&["users/alice", "users/bob"]),
+        "change": {"add": {"field": "tag", "value": 1}},
+    });
+    let done = project.change(MANY, &params, None);
+    assert_eq!(texts(done.error()), ["2"]);
+    for confirm in [&["2"][..], &["2", "not_undoable"]] {
+        let done = project.confirming(MANY, &params, confirm);
+        asks(&done);
+        assert_eq!(texts(done.error()), ["2", "not_undoable", "2"]);
+        assert_eq!(why(done.error()), Some("capture_items"));
+    }
+    assert!(project.commits().is_empty());
+    project
+        .confirming(MANY, &params, &["2", "not_undoable", "2"])
+        .ok();
+}
+
+#[test]
+fn a_settled_change_gives_a_time_only_for_the_document_it_left() {
+    covers!(C: "JOB-260", "SEC-056");
+    let fields = json!({
+        "name": "Alice zebra-value", "age": 41, "a.b": "dotted",
+        "address": {"city": "Colombo", "zip": "00100"},
+    });
+    for masked in [false, true] {
+        for others in [false, true] {
+            let project = project();
+            let old = project.time("users/alice");
+            let mut params = json!({"path": "users/alice", "update_time": old});
+            if masked {
+                params["fields"] = json!({"age": 41});
+                params["updateMask"] = json!(["age"]);
+            } else {
+                params["fields"] = fields.clone();
+            }
+            // It is applied and its answer lost, and another client adds a field.
+            let mut left = aged(41);
+            project.fate([Fate::Lost]);
+            if others {
+                left["email"] = string("alice@example.com");
+                let left = left.clone();
+                project.fate([Fate::After(Box::new(|documents| {
+                    documents.change(DB, "users/alice", left);
+                }))]);
+            }
+            let done = project.change(UPDATE, &params, Some("users/alice"));
+            let change = done.ok();
+            assert_eq!(change["settled"], true);
+            assert_eq!(project.log()[0]["outcome"], "succeeded");
+            let written = &change["documents"][0];
+            assert_eq!(written["read_again"], others);
+            if !others {
+                assert_eq!(written["update_time"], project.time("users/alice"));
+                continue;
+            }
+            assert_eq!(written["update_time"], Value::Null);
+            // With what the caller has, the next overwrite is a conflict that shows the field.
+            let next = json!({"path": "users/alice", "update_time": old, "fields": {"age": 42}});
+            let done = project.change(UPDATE, &next, Some("users/alice"));
+            is(&done, "firestore.document_changed");
+            let now = &done.partials[0]["versions"][0]["now"]["data"];
+            assert_eq!(now["email"], "alice@example.com");
+            assert_eq!(project.fields("users/alice"), Some(left));
+        }
+    }
+    // A deleted document has no time, and nothing to be read.
+    let project = project();
+    let (id, params, confirm) = each(&project).swap_remove(3);
+    project.fate([Fate::Lost]);
+    let done = project.change(id, &params, confirm);
+    let written = &done.ok()["change"]["documents"][0];
+    assert_eq!(written["update_time"], Value::Null);
+    assert_eq!(written["read_again"], false);
 }

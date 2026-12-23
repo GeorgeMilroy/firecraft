@@ -50,7 +50,7 @@ use super::{CountOnDrop, Reach, path_key, reach};
 use crate::command::{ConfirmText, Confirmation, Context};
 use crate::commands::connections::{open, saved};
 use crate::commands::firestore::typed;
-use crate::dispatch::refusal;
+use crate::dispatch::{judge_change, refusal};
 use crate::given::StatedChange;
 use crate::local::hex;
 use crate::meter::PathKey;
@@ -98,8 +98,12 @@ pub const CONNECTION_CHANGED: ErrorCode = error_code!("connections.changed_meanw
 pub(crate) enum Change {
     /// It is created with these fields.
     Create(Map),
-    /// It becomes `after` (FS-088), which differs from what it was in the fields of `wrote`.
-    Overwrite { after: Map, wrote: Vec<FieldPath> },
+    /// It becomes `after` (FS-088), which differs from what it was in the fields of `wrote`; `None`
+    /// when these are too many to name ([`masks::differing`]).
+    Overwrite {
+        after: Map,
+        wrote: Option<Vec<FieldPath>>,
+    },
     /// The fields of `mask` become what they are in `after`, the whole document after the change.
     Edit { after: Map, mask: Vec<FieldPath> },
     /// It is deleted.
@@ -175,8 +179,9 @@ impl Item {
     fn mask(&self) -> Option<&[FieldPath]> {
         match &self.change {
             Change::Edit { mask, .. } => Some(mask),
-            // Without a path that names what differs, the whole document stands in the entry.
-            Change::Overwrite { wrote, .. } => (!wrote.is_empty()).then_some(wrote),
+            // Where they are not named, the hash is of the whole document, and the undo restores
+            // it only while it is exactly that.
+            Change::Overwrite { wrote, .. } => wrote.as_deref(),
             _ => None,
         }
     }
@@ -195,6 +200,12 @@ impl Item {
             None => commit_request(database, &[self.write()])
                 .map_or(0, |request| count(request.body().len())),
         }
+    }
+
+    /// Whether `fields` are the whole document the change intends to leave, and nothing else.
+    fn left(&self, fields: &Map, database: &DatabaseName) -> bool {
+        let of = |fields| hash(HashRule::CURRENT, &self.path, fields, None, database);
+        self.after().is_some_and(|after| of(after) == of(fields))
     }
 
     /// The bytes it counts for in the commit of its undo (JOB-130).
@@ -349,7 +360,7 @@ pub(crate) struct Plan {
     /// An undo signed by another principal than the change (JOB-140).
     pub(crate) other_principal: bool,
     /// How many items were read for it once that was confirmed, as [`may_read`] gives it.
-    pub(crate) large_read: Option<u64>,
+    pub(crate) large_read: Option<LargeRead>,
     /// What else the confirmation says.
     pub(crate) statement: Vec<(StaticText, FactValue)>,
 }
@@ -388,8 +399,13 @@ pub struct WriteOutput {
 pub struct WrittenDocument {
     /// Its path.
     pub path: String,
-    /// Its new update time, which the next edit gives back; `None` for a deleted one.
+    /// Its new update time, which the next edit gives back; `None` for a deleted one, and with
+    /// `read_again`.
     pub update_time: Option<String>,
+    /// The change was made, and the document has to be read before it is edited again: when the
+    /// outcome was settled, somebody else had changed it since, so that it is not what the caller
+    /// holds (JOB-260).
+    pub read_again: bool,
 }
 
 /// A path is an identifier (SEC-041).
@@ -444,6 +460,11 @@ pub struct Versions {
     /// does not name the document, `stale` when it names another version, so that the user decides
     /// again, and `current` when it names this one. `None` for any other change.
     pub decision: Option<&'static str>,
+    /// For an undo, how the version `now` stands to the change it undoes: `as_left` when it is as
+    /// that change left it, so that the same undo can be made again without a decision (the document
+    /// changed beside the change, or not at all); `as_before` when nothing of the change is there to
+    /// undo; `changed` when it is neither. `None` for any other change.
+    pub state: Option<&'static str>,
 }
 
 /// Both hold remote data (SEC-091).
@@ -476,6 +497,7 @@ pub(crate) fn versions(
         now: now.map(|document| typed(document, database)),
         not_restorable: None,
         decision: None,
+        state: None,
     }
 }
 
@@ -783,7 +805,7 @@ pub(crate) fn unloaded(wanted: &[Wanted]) -> u64 {
 pub(crate) struct Reading<'a> {
     /// How many items are read, as the service bills them (PRD-015).
     pub(crate) reads: u64,
-    /// The effect by the parameters and the local records.
+    /// The strongest effect the change can turn out to have once the documents are read.
     pub(crate) effect: Effect,
     /// The documents named.
     pub(crate) paths: Vec<&'a DocumentPath>,
@@ -792,13 +814,24 @@ pub(crate) struct Reading<'a> {
     pub(crate) statement: &'a [(StaticText, FactValue)],
 }
 
+/// A large read that was confirmed (PRD-015).
+#[derive(Clone, Copy)]
+pub(crate) struct LargeRead {
+    /// How many items it is.
+    items: u64,
+    /// Which of the texts given confirmed it. That one confirms nothing else: it was given for a
+    /// read, and the change may need the same number for what it does (SEC-059).
+    text: usize,
+}
+
 /// Judges what a change reads before anything of it is read (PRD-015): `None` within the threshold;
 /// otherwise the number of items, once a number not less was given. The refusal asks for the change
 /// too, as far as it is known without the documents, so that one answer is enough unless they show
 /// more: that it cannot be undone, or that fewer documents change.
 ///
 /// The number alone is judged here. What the user was shown is judged with the change, whose
-/// question holds this one ([`send`]).
+/// question holds this one ([`send`]). Of several numbers that will do, the read takes the last, as
+/// it is asked for last, but leaves the count of the change where another will do.
 ///
 /// # Errors
 ///
@@ -807,19 +840,13 @@ pub(crate) fn may_read(
     context: &Context,
     reach: &Reach,
     reading: &Reading<'_>,
-) -> Result<Option<u64>, Error> {
+) -> Result<Option<LargeRead>, Error> {
     let settings = reach.settings();
     let reads = reading.reads;
     if reads <= settings.large_read_threshold() {
         return Ok(None);
     }
     let given = context.given().texts();
-    if given
-        .iter()
-        .any(|text| ConfirmText::AtLeast(reads).is(text))
-    {
-        return Ok(Some(reads));
-    }
     let record = reach.record();
     let first = reading.paths.first().map(|path| path.format());
     let judged = Judged {
@@ -833,10 +860,28 @@ pub(crate) fn may_read(
         other_principal: reading.other_principal,
         large_read: Some(reads),
     };
-    Err(refusal(
-        stated(&judged, reading.statement),
-        !given.is_empty(),
-    ))
+    let wanted = stated(&judged, reading.statement);
+    let of_change = |text: &str| {
+        wanted
+            .iter()
+            .any(|one| matches!(one.text, ConfirmText::Count(_)) && one.text.is(text))
+    };
+    let enough: Vec<(usize, &String)> = given
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| ConfirmText::AtLeast(reads).is(text))
+        .collect();
+    let answer = enough
+        .iter()
+        .rfind(|(_, text)| !of_change(text))
+        .or(enough.last());
+    match answer {
+        Some((text, _)) => Ok(Some(LargeRead {
+            items: reads,
+            text: *text,
+        })),
+        None => Err(refusal(wanted, !given.is_empty())),
+    }
 }
 
 /// The confirmations of `judged`, each with `statement` among its facts.
@@ -868,10 +913,11 @@ pub(crate) async fn load(
 }
 
 /// Whether a read that failed so would fail again however often it is made: the caller may not read
-/// the document, or it was answered with what cannot be read. A sign-in, a quota, the network, a
-/// server that gives no answer and an API that is off can all be put right instead.
+/// the document, or it arrived and cannot be read. A sign-in, a quota, the network, an answer that
+/// is broken or not the service's, a server that gives none and an API that is off can all be put
+/// right instead.
 fn never_readable(error: &FirestoreError) -> bool {
-    matches!(error, FirestoreError::Unreadable(_))
+    matches!(error, FirestoreError::Unreadable(unreadable) if unreadable.is_of_document())
         || error.refusal().is_some_and(|refusal| {
             matches!(
                 refusal.kind(),
@@ -1043,9 +1089,13 @@ impl std::fmt::Debug for ViolationView {
 
 /// Judges the confirmations of the change, and gives what they cover.
 ///
-/// Where one is missing all of them are asked again, so that what is asked is said whole. A large
-/// read alone was judged before it was made ([`may_read`]).
-fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'static str>, Error> {
+/// Where one is missing all of them are asked again, so that what is asked is said whole. The
+/// `large_read` was judged before it was made ([`may_read`]), and its text answers nothing here.
+fn confirmed(
+    context: &Context,
+    wanted: Vec<Confirmation>,
+    large_read: Option<LargeRead>,
+) -> Result<Vec<&'static str>, Error> {
     let Some(first) = wanted.first() else {
         return Ok(Vec::new());
     };
@@ -1064,14 +1114,19 @@ fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'stati
             _ => Vec::new(),
         })
         .unwrap_or_default();
-    if wanted
-        .iter()
-        .all(|one| matches!(one.text, ConfirmText::AtLeast(_)))
-    {
+    let question = refusal(wanted.clone(), !context.given().texts().is_empty());
+    let of_change: Vec<Confirmation> = wanted
+        .into_iter()
+        .filter(|one| !matches!(one.text, ConfirmText::AtLeast(_)))
+        .collect();
+    if of_change.is_empty() {
         return Ok(covers);
     }
-    let question = refusal(wanted.clone(), !context.given().texts().is_empty());
-    match context.still_confirmed(wanted, &[StatedChange::cleared(&question)]) {
+    let given = match large_read {
+        Some(read) => context.given().without(read.text),
+        None => context.given().clone(),
+    };
+    match judge_change(of_change, &[StatedChange::cleared(&question)], &given) {
         Ok(()) => Ok(covers),
         Err(error) if error.fact("outdated").is_some() => {
             Err(question.with_fact(text!("outdated"), true))
@@ -1226,9 +1281,9 @@ pub(crate) async fn send(
         threshold: settings.production_confirm_threshold(),
         not_undoable,
         other_principal: plan.other_principal,
-        large_read: plan.large_read,
+        large_read: plan.large_read.map(|read| read.items),
     };
-    let confirmed = confirmed(context, stated(&judged, &plan.statement))?;
+    let confirmed = confirmed(context, stated(&judged, &plan.statement), plan.large_read)?;
 
     let rule = HashRule::CURRENT;
     let intended: Vec<Intended> = items.iter().map(|item| item.intended(rule, name)).collect();
@@ -1304,8 +1359,10 @@ pub(crate) async fn send(
         documents: paths
             .into_iter()
             .zip(applied.update_times)
-            .map(|(path, time)| WrittenDocument {
+            .zip(items)
+            .map(|((path, time), item)| WrittenDocument {
                 path,
+                read_again: time.is_none() && !matches!(item.change, Change::Delete),
                 update_time: time.map(Timestamp::format_rfc3339),
             })
             .collect(),
@@ -1361,6 +1418,17 @@ pub(crate) enum State {
     Before,
     /// Neither.
     Other,
+}
+
+impl State {
+    /// The word for it in the versions of an undo.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Intended => "as_left",
+            Self::Before => "as_before",
+            Self::Other => "changed",
+        }
+    }
 }
 
 /// How the document `now` stands to a change from `before` to `intended` (JOB-260, JOB-132), with
@@ -1515,9 +1583,17 @@ async fn settle(
                         ..Counts::default()
                     },
                     result: Ok(Applied {
-                        update_times: now
+                        // The time of a version that holds more than this change would let the
+                        // next one write over what the caller has not seen.
+                        update_times: plan
+                            .items
                             .iter()
-                            .map(|now| now.as_ref().and_then(|now| now.update_time))
+                            .zip(&now)
+                            .map(|(item, now)| {
+                                now.as_ref()
+                                    .filter(|now| item.left(&now.fields, name))
+                                    .and_then(|now| now.update_time)
+                            })
                             .collect(),
                         settled: true,
                     }),

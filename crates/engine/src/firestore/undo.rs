@@ -479,6 +479,7 @@ impl Restoring {
         Versions {
             not_restorable: judgement.not_restorable.map(StaticText::as_str),
             decision: Some(judgement.decision.text().as_str()),
+            state: Some(judgement.state.name()),
             ..versions(&one.path, one.before.as_ref(), now, database)
         }
     }
@@ -530,23 +531,20 @@ fn put_back(one: &Recorded, now: Option<Document>) -> Option<Item> {
         (None, None) => return None,
         (None, Some(_)) => Change::Delete,
         (Some(before), None) => Change::Create(before.fields.clone()),
-        (Some(before), Some(now)) => {
-            let (after, mask) = match &one.mask {
-                Some(mask) => masks::restored(&before.fields, &now.fields, mask),
-                // A deletion, whose document is there again: the user decided on that version, and
-                // what was deleted takes its place. Or a change that does not name its fields, on
-                // exactly what it left ([`Restoring::judge`]).
-                None => (
-                    before.fields.clone(),
-                    masks::differing(&now.fields, &before.fields),
-                ),
-            };
-            let mask = masks::changed(&now.fields, &after, mask);
-            if mask.is_empty() {
-                return None;
+        (Some(before), Some(now)) => match &one.mask {
+            Some(mask) => {
+                let (after, mask) = masks::restored(&before.fields, &now.fields, mask);
+                let mask = masks::changed(&now.fields, &after, mask);
+                if mask.is_empty() {
+                    return None;
+                }
+                Change::Edit { after, mask }
             }
-            Change::Edit { after, mask }
-        }
+            // A deletion, whose document is there again: the user decided on that version, and what
+            // was deleted takes its place. Or a change that does not name its fields, on exactly
+            // what it left ([`Restoring::judge`]).
+            None => Change::overwrite(&now.fields, before.fields.clone())?,
+        },
     };
     Some(Item {
         path: one.path.clone(),

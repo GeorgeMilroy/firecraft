@@ -128,7 +128,7 @@ pub fn parts(detail: &GetOutput, this: &DatabaseName, paths: &[String]) -> Vec<P
 // ----- looking up -------------------------------------------------------------------------------
 
 /// What the log found out of a change, by how its documents are now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     /// Whether the change was made, once that is known.
     pub made: Option<bool>,
@@ -140,6 +140,10 @@ pub struct Found {
     pub other: usize,
     /// Those of which it cannot be told.
     pub silent: usize,
+    /// Why the log does not say what the documents seem to, as it names it.
+    pub open: Option<&'static str>,
+    /// The code of the error of an outcome that the log could not take.
+    pub code: Option<String>,
 }
 
 impl Found {
@@ -149,22 +153,56 @@ impl Found {
             documents.filter(|it| it.state == state).count()
         };
         Self {
-            made: check::was_made(&output.change),
+            made: output.made,
             before: count(wire!("as_before")),
             left: count(wire!("as_left")),
             other: count(wire!("changed")),
             silent: count(wire!("not_told")),
+            open: output.open,
+            code: output.code.clone(),
         }
     }
 
-    /// What that says of the change.
+    /// Why documents that are as before do not say that the change was never made.
+    fn why_open(&self) -> Option<String> {
+        let open = self.open?;
+        if open == wire!("undone") {
+            Some(tr!(
+                "An undo of the change was made, or may have been, and leaves them like that too."
+            ))
+        } else if open == wire!("written_since") {
+            Some(tr!(
+                "A later change in the activity log wrote the same, or may have, and can have put \
+                 that back."
+            ))
+        } else if open == wire!("later_unreadable") {
+            Some(tr!(
+                "A later entry of the activity log cannot be read, and can be one that put that \
+                 back."
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// What that says of the change, and whether the log holds it.
     #[must_use]
     pub fn words(&self) -> String {
+        let said = self.said();
+        match check::unkept(self.open, self.code.as_deref()) {
+            Some(more) => format!("{said} {more}"),
+            None => said,
+        }
+    }
+
+    fn said(&self) -> String {
         let read = [self.before, self.left, self.other, self.silent];
         let read = read.into_iter().fold(0, usize::saturating_add);
         match self.made {
-            Some(true) if read == 0 => tr!("The change was made: the log knows it by now."),
-            Some(false) if read == 0 => {
+            Some(true) if self.left < read || read == 0 => {
+                tr!("The change was made: the log knows it by now.")
+            }
+            Some(false) if self.before < read || read == 0 => {
                 tr!("The change was not made: the log knows it by now.")
             }
             Some(true) => tr!(
@@ -181,17 +219,23 @@ impl Found {
                         was not made when this was looked up.",
                 count = read
             ),
+            None if read == 0 && self.open.is_some() => tr!(
+                "An undo of the change was made, so its documents do not tell what became of it."
+            ),
             None if read == 0 => tr!(
                 "The log keeps nothing of this change to compare its documents with, so it cannot \
                  tell whether it was made. Look at them."
             ),
-            None if self.left == read => {
-                tr!("The documents were read, and are as the change was to leave them.")
+            None if self.before == read => {
+                let said = tr!(
+                    "The documents were read, and are as they were before the change. That does \
+                     not tell whether it was made."
+                );
+                match self.why_open() {
+                    Some(why) => format!("{said} {why}"),
+                    None => said,
+                }
             }
-            None if self.before == read => tr!(
-                "The documents were read. They are as they were before the change: it was not \
-                 made, or was put back since."
-            ),
             None => tr!(
                 "The documents were read, and do not tell whether the change was made. As before \
                  it: {before}. As it was to leave them: {left}. Changed by others since: {other}. \
@@ -251,14 +295,15 @@ impl Looking {
 
     /// What was found, once every document was read.
     #[must_use]
-    pub const fn found(&self) -> Option<Found> {
-        self.found
+    pub const fn found(&self) -> Option<&Found> {
+        self.found.as_ref()
     }
 
-    /// Takes in what was read, which every view then shows. Whether anything was.
-    pub(super) fn follow(&mut self, landed: &mut Vec<Landed>) -> bool {
+    /// Takes in what was read, which every view then shows: whether anything was, and what the log
+    /// found.
+    pub(super) fn follow(&mut self, landed: &mut Vec<Landed>) -> (bool, Option<LookUpOutput>) {
         let Some(result) = self.running.as_mut().and_then(Running::ended) else {
-            return false;
+            return (false, None);
         };
         self.running = None;
         let output = match result {
@@ -266,7 +311,7 @@ impl Looking {
             Err(error) => {
                 let what = tr!("It is still not known: the documents could not be read.");
                 self.failed = Some(check::failed(&error, &what));
-                return true;
+                return (true, None);
             }
         };
         self.found = Some(Found::of(&output));
@@ -282,7 +327,7 @@ impl Looking {
                 });
             }
         }
-        true
+        (true, Some(output))
     }
 }
 

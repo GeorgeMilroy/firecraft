@@ -689,7 +689,7 @@ mod a_field {
 
     #[test]
     fn is_not_read_whole_through_a_connection_that_is_not_the_one_shown() {
-        covers!("SEC-061", "JOB-261");
+        covers!("JOB-261");
         let (mut rig, tab) = Rig::with_people();
         projected(&mut rig, tab);
         rig.changes(tab, Doing::Remove, "age");

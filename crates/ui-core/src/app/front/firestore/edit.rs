@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
 
 use super::check::Check;
@@ -38,9 +39,41 @@ pub struct Meanwhile {
     /// The version there is now; none when the document was deleted.
     pub now: Option<Version>,
     pub sides: Vec<Side>,
+    /// Whether what is typed was saved before that; none when it is not known.
+    pub saved: Option<bool>,
 }
 
 impl Meanwhile {
+    /// What became of the document, and of what was typed.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match (self.saved, self.now.is_some()) {
+            (Some(false), true) => tr!(
+                "The document was changed by someone else after it was read. Nothing was saved; \
+                 what you typed is kept."
+            ),
+            (Some(false), false) => tr!(
+                "The document was deleted by someone else after it was read. Nothing was saved; \
+                 what you typed is kept."
+            ),
+            (Some(true), true) => tr!(
+                "The document was saved, and changed by someone else since: it does not hold all \
+                 that you typed. What you typed is kept."
+            ),
+            (Some(true), false) => tr!(
+                "The document was saved, and deleted by someone else since. What you typed is kept."
+            ),
+            (None, true) => tr!(
+                "The document is not as it was when it was read, and it is not known whether what \
+                 you typed was saved. What you typed is kept."
+            ),
+            (None, false) => tr!(
+                "The document is not there any more, and it is not known whether what you typed \
+                 was saved. What you typed is kept."
+            ),
+        }
+    }
+
     /// Whether every field that both sides changed was chosen for.
     #[must_use]
     pub fn is_settled(&self) -> bool {
@@ -251,9 +284,19 @@ impl Edit {
             .then_some(true)
     }
 
-    /// The document is `now` in place of the version that was opened. A choice stays where both
-    /// sides are what it was made on.
-    pub(super) fn changed_to(&mut self, now: Option<Version>) {
+    /// Whether `now` holds all that a save without an answer was to write, whatever others wrote
+    /// beside it.
+    pub(super) fn holds(&self, now: Option<&Version>) -> bool {
+        let (Some(attempt), Some(now)) = (&self.attempt, now) else {
+            return false;
+        };
+        let written = sides(&self.opened.fields, &attempt.sent, &now.fields);
+        written.iter().all(|side| side.mine == side.theirs)
+    }
+
+    /// The document is `now` in place of the version that was opened, and what is typed was `saved`
+    /// before that or not. A choice stays where both sides are what it was made on.
+    pub(super) fn changed_to(&mut self, now: Option<Version>, saved: Option<bool>) {
         let before = match (
             std::mem::replace(&mut self.state, State::Open),
             self.attempt.take(),
@@ -275,7 +318,7 @@ impl Edit {
             side.pick = same.and_then(|it| it.pick);
         }
         self.problem = None;
-        self.state = State::Changed(Meanwhile { now, sides });
+        self.state = State::Changed(Meanwhile { now, sides, saved });
     }
 
     /// What a save sends of what is typed; none when it cannot be saved as it is.

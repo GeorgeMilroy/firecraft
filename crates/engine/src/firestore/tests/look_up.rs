@@ -2,7 +2,10 @@
 //! entry and by reading its documents, and by nothing else (JOB-132, JOB-260, FS-302); and what
 //! `activity.get` says that a change left.
 
-use firecraft_store::activity::{Outcome, SnapshotsRemoved};
+use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::kv::{KvEntry, Table};
+use firecraft_store::activity::{Activity, Outcome, SnapshotsRemoved};
+use firecraft_store::{Change, RecordKey};
 use firecraft_testkit::documents::Mood;
 
 use super::queries::Streamed;
@@ -10,6 +13,8 @@ use super::undo::UNDO;
 use super::writes::*;
 use super::*;
 
+/// Where the store keeps its records.
+pub(super) const RECORDS: Table = Table::new("records");
 const LOOK_UP: &str = "activity.look_up";
 const ALICE: &str = "users/alice";
 const BOB: &str = "users/bob";
@@ -55,6 +60,22 @@ impl Project {
     fn of(&self, entry: u64) -> Value {
         let mut log = self.log().into_iter();
         log.find(|one| one["entry"] == entry).unwrap()
+    }
+
+    /// Makes the entries of the log that are not among `before` ones that cannot be read.
+    pub(super) fn damages_new_entries(&self, before: &[KvEntry]) {
+        let kv = &self.source.kv;
+        let known = |key: &[u8]| before.iter().any(|it| it.0 == key);
+        let new = kv.entries(RECORDS).into_iter();
+        let new = new.filter(|it| it.0.starts_with(b"activity/") && !known(&it.0));
+        let new: Vec<KvEntry> = new.collect();
+        assert!(!new.is_empty());
+        for (key, mut value) in new {
+            if let Some(last) = value.last_mut() {
+                *last ^= 1;
+            }
+            kv.tamper(RECORDS, key, value);
+        }
     }
 
     /// Somebody else sets fields of a document.
@@ -244,6 +265,211 @@ fn a_change_that_an_undo_may_have_put_back_is_not_said_to_be_never_made() {
     project.lost(true, UNDO, &json!({ "entry": first }), Some(ALICE));
     let states = project.states(first);
     assert_eq!(states, (all(&["as_before"]), "unknown".to_owned()));
+}
+
+#[test]
+fn an_undo_that_was_not_applied_when_checked_may_have_landed_since() {
+    covers!("JOB-132", "JOB-260");
+    let project = project();
+    let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+    let first = project.lost(true, UPDATE, &params, None);
+    let undo = project.lost(false, UNDO, &json!({ "entry": first }), Some(ALICE));
+    let states = project.states(undo);
+    assert_eq!(states, (all(&["as_before"]), "failed".to_owned()));
+    // It lands after all: the document is as before the change that it undid.
+    let mut now = project.fields(ALICE).unwrap();
+    now["age"] = json!({"integerValue": "40"});
+    project.documents(|documents| documents.change(DB, ALICE, now));
+    let done = project.look_up(first);
+    let output = done.ok();
+    assert_eq!(output["documents"][0]["state"], "as_before");
+    assert_eq!(output["open"], "undone");
+    assert_eq!(
+        (&output["made"], &output["settled"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(project.of(first)["outcome"], "unknown");
+    // The undo is found, and the change was made then.
+    assert_eq!(project.states(undo).1, "succeeded");
+    let output = project.look_up(first).ok().clone();
+    assert_eq!(output["change"]["not_undoable"], "already_undone");
+    assert_eq!(output["documents"], json!([]));
+}
+
+#[test]
+fn what_a_later_change_can_have_put_back_is_not_said_to_be_never_made() {
+    covers!("JOB-260");
+    // What was changed, what a later change of the log writes, and whether that is the same.
+    for (fields, mask, later, by, same) in [
+        (json!({"age": 41}), "age", json!({"age": 40}), "age", true),
+        (json!({"age": 41}), "age", json!({"tag": 1}), "tag", false),
+        (
+            json!({"address": {"city": "Galle"}}),
+            "address.city",
+            json!({"address": {"city": "Colombo", "zip": "00100"}}),
+            "address",
+            true,
+        ),
+        (
+            json!({"address": {"city": "Galle"}}),
+            "address.city",
+            json!({"address": {"zip": "2"}}),
+            "address.zip",
+            false,
+        ),
+    ] {
+        let project = project();
+        let params = project.edit(ALICE, &fields, &[mask]);
+        let entry = project.lost(same, UPDATE, &params, None);
+        let params = project.edit(ALICE, &later, &[by]);
+        project.change(UPDATE, &params, None).ok();
+        // One of another document says nothing.
+        let params = project.edit(BOB, &json!({"nick": "B"}), &["nick"]);
+        project.change(UPDATE, &params, None).ok();
+        let output = project.look_up(entry).ok().clone();
+        assert_eq!(output["documents"][0]["state"], "as_before", "{by}");
+        let open = if same {
+            json!("written_since")
+        } else {
+            Value::Null
+        };
+        assert_eq!(output["open"], open, "{by}");
+        let made = if same { Value::Null } else { json!(false) };
+        assert_eq!(output["made"], made, "{by}");
+        let outcome = if same { "unknown" } else { "failed" };
+        assert_eq!(project.of(entry)["outcome"], outcome, "{by}");
+    }
+}
+
+#[test]
+fn a_later_entry_that_does_not_tell_what_it_wrote_leaves_the_outcome_open() {
+    covers!("JOB-260", "LOC-015");
+    let lost = || {
+        let project = project();
+        let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+        let entry = project.lost(false, UPDATE, &params, None);
+        (project, entry)
+    };
+    let open = |project: &Project, entry: u64| {
+        let output = project.look_up(entry).ok().clone();
+        assert_eq!(project.of(entry)["outcome"], output["change"]["outcome"]);
+        output["open"].clone()
+    };
+    // Nothing was kept of the later one: it can have written every field.
+    let (project, entry) = lost();
+    project.capture(false);
+    let params = project.edit(ALICE, &json!({"tag": 1}), &["tag"]);
+    project.change(UPDATE, &params, None).ok();
+    assert_eq!(open(&project, entry), "written_since");
+
+    // One that failed for good wrote nothing.
+    let (project, entry) = lost();
+    let params = project.edit(ALICE, &json!({"age": 42}), &["age"]);
+    let later = project.change(UPDATE, &params, None).ok()["entry"].clone();
+    project.rewrite(later.as_u64().unwrap(), |later| {
+        later.outcome = Some(Outcome::Cancelled);
+    });
+    project.documents(|documents| documents.change(DB, ALICE, alice()));
+    assert_eq!(open(&project, entry), Value::Null);
+
+    // One that cannot be read may be any.
+    let (project, entry) = lost();
+    let before = project.source.kv.entries(RECORDS);
+    let params = project.edit(BOB, &json!({"nick": "B"}), &["nick"]);
+    project.change(UPDATE, &params, None).ok();
+    project.damages_new_entries(&before);
+    assert_eq!(open(&project, entry), "later_unreadable");
+}
+
+#[test]
+fn what_was_read_is_told_though_the_log_cannot_take_it() {
+    covers!("JOB-260", "JOB-120");
+    let lost = |applied: bool| {
+        let project = project();
+        let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+        let entry = project.lost(applied, UPDATE, &params, None);
+        (project, entry)
+    };
+    for applied in [true, false] {
+        let state = if applied { "as_left" } else { "as_before" };
+        // The outcome cannot be written.
+        let (project, entry) = lost(applied);
+        let output = project
+            .interrupted(LOOK_UP, &json!({ "entry": entry }), |project| {
+                project.source.kv.faults().fail_next(
+                    FakeKvStore::WRITE,
+                    Error::new(
+                        Category::Internal,
+                        firecraft_model::error_code!("test.write_failed"),
+                    ),
+                );
+            })
+            .unwrap();
+        assert_eq!(output["documents"][0]["state"], state);
+        assert_eq!(output["made"], applied);
+        assert_eq!(output["settled"], false);
+        assert_eq!(output["open"], "not_stored");
+        assert_eq!(output["code"], "test.write_failed");
+        assert_eq!(output["change"]["outcome"], "unknown");
+        assert_eq!(project.of(entry)["outcome"], "unknown");
+        assert_eq!(project.look_up(entry).ok()["settled"], true);
+
+        // The entry was removed while the documents were read: it is not written again.
+        let (project, entry) = lost(applied);
+        let output = project
+            .interrupted(LOOK_UP, &json!({ "entry": entry }), |project| {
+                project.with_store(async |store| {
+                    let gone = Change::Delete(RecordKey::Sequence(entry));
+                    store.write::<Activity>(vec![gone]).await.unwrap();
+                });
+            })
+            .unwrap();
+        assert_eq!(output["documents"][0]["state"], state);
+        assert_eq!(output["made"], applied);
+        assert_eq!(output["open"], "entry_gone");
+        assert_eq!(output["change"], Value::Null);
+        assert!(project.log().is_empty());
+    }
+}
+
+#[test]
+fn a_look_up_and_an_undo_read_only_what_comes_after_their_entry() {
+    covers!("JOB-120");
+    let project = project();
+    let before = project.source.kv.entries(RECORDS);
+    let params = project.edit(BOB, &json!({"nick": "B"}), &["nick"]);
+    project.change(UPDATE, &params, None).ok();
+    // An earlier entry that cannot be read says nothing of a later one.
+    project.damages_new_entries(&before);
+    let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+    let entry = project.lost(false, UPDATE, &params, None);
+    let output = project.look_up(entry).ok().clone();
+    assert_eq!(
+        (&output["open"], &output["settled"]),
+        (&Value::Null, &json!(true))
+    );
+
+    // However long the log is before the entry.
+    let project = self::project();
+    let params = project.edit(BOB, &json!({"nick": "B"}), &["nick"]);
+    project.change(UPDATE, &params, None).ok();
+    super::activity::grown(&project, 600);
+    let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+    let entry = project.lost(true, UPDATE, &params, None);
+    let given = || project.source.kv.given();
+    let before = given();
+    assert_eq!(project.look_up(entry).ok()["settled"], true);
+    let read = given().saturating_sub(before);
+    assert!(read < 100, "{read} records were read to look it up");
+    // An undo that is sent measures the whole store, as each change does before it keeps earlier
+    // versions (LOC-033). One that is refused by its entry gets no further than that.
+    project.rewrite(entry, |entry| {
+        entry.snapshots_removed = Some(SnapshotsRemoved::Expired);
+    });
+    let before = given();
+    is(&project.undo(entry, Some(ALICE)), "activity.not_undoable");
+    let read = given().saturating_sub(before);
+    assert!(read < 100, "{read} records were read to judge its undo");
 }
 
 #[test]

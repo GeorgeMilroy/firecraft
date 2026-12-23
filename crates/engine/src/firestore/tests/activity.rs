@@ -4,6 +4,7 @@
 use firecraft_store::Found;
 use firecraft_store::activity::Activity;
 
+use super::look_up::RECORDS;
 use super::writes::*;
 use super::*;
 
@@ -63,6 +64,48 @@ fn the_log_is_listed_newest_first_by_page_and_by_filter() {
     assert_eq!(code(refused), "activity.time_invalid");
 }
 
+/// `more` entries like the first one of the log after those there are.
+pub(super) fn grown(project: &Project, more: usize) {
+    project.with_store(async |store| {
+        let numbers = store.sequences::<Activity>().await.unwrap();
+        let found = store.numbered::<Activity>(&numbers[..1]).await.unwrap();
+        let [(_, Found::Present(entry))] = &found[..] else {
+            panic!("the entry is not there");
+        };
+        for _ in 0..more {
+            store.append::<Activity>(entry.clone()).await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn how_many_there_are_is_said_to_be_a_limit_until_the_whole_log_was_read() {
+    covers!("JOB-120", "LOC-015");
+    let project = project();
+    let params = project.edit("users/bob", &json!({"nick": "Robbie"}), &["nick"]);
+    project.change(UPDATE, &params, None).ok();
+    let kept = project.source.kv.entries(RECORDS);
+    grown(&project, 600);
+    // The oldest entry cannot be read.
+    let grown = project.source.kv.entries(RECORDS);
+    let newer: Vec<_> = grown.into_iter().filter(|it| !kept.contains(it)).collect();
+    project.damages_new_entries(&newer);
+    let list = |params: Value| project.rig.ok("activity.list", &params);
+    let first = list(json!({"limit": 2}));
+    assert_eq!(first["read_to_end"], false);
+    assert_eq!(
+        (&first["total"], &first["unreadable"]),
+        (&json!(601), &json!(0))
+    );
+    let oldest = first["next"].as_u64().unwrap().saturating_sub(597);
+    let last = list(json!({"limit": 2, "before": oldest}));
+    assert_eq!(last["read_to_end"], true);
+    assert_eq!(
+        (&last["total"], &last["unreadable"]),
+        (&json!(600), &json!(1))
+    );
+}
+
 #[test]
 fn a_page_of_a_long_log_reads_no_further_back_than_it_must() {
     covers!("JOB-120");
@@ -74,19 +117,7 @@ fn a_page_of_a_long_log_reads_no_further_back_than_it_must() {
         .change("activity.undo", &undo, Some("users/bob"))
         .ok();
     // Many more changes, which undo nothing.
-    block_on(async {
-        let local = project.rig.engine.local();
-        let mut slot = local.hold(StoreNeed::Open).await.unwrap();
-        let store = slot.store().unwrap();
-        let numbers = store.sequences::<Activity>().await.unwrap();
-        let found = store.numbered::<Activity>(&numbers[..1]).await.unwrap();
-        let [(_, Found::Present(entry))] = &found[..] else {
-            panic!("the entry is not there");
-        };
-        for _ in 0..600 {
-            store.append::<Activity>(entry.clone()).await.unwrap();
-        }
-    });
+    grown(&project, 600);
     let list = |params: Value| project.rig.ok("activity.list", &params);
     let page = list(json!({"limit": 2}));
     assert_eq!((numbers(&page).len(), &page["total"]), (2, &json!(602)));

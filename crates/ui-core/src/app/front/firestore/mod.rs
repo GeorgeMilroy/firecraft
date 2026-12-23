@@ -564,7 +564,12 @@ impl Firestore {
         ended |= self.writing.follow(&reader, connections);
         let mut found = self.writing.take_landed();
         if let Some(looking) = &mut self.looking {
-            ended |= looking.follow(&mut found);
+            let (over, output) = looking.follow(&mut found);
+            ended |= over;
+            // The change may be one of this session.
+            if let Some(output) = output {
+                self.writing.found_in_log(&looking.logged, &output);
+            }
         }
         for landed in found {
             self.land(landed);
@@ -981,13 +986,13 @@ impl Firestore {
     }
 
     /// Judges every change of everything again that waits for an answer, by what its tab holds now
-    /// (SEC-061). What was known last stands once the tab is closed or shows another collection.
+    /// (SEC-061). A reason stays with its question, whatever the tab shows meanwhile.
     fn judge_everything(&mut self) {
         let mut writing = std::mem::take(&mut self.writing);
         writing.judge(|all| {
             let collection = self.collection(all.tab);
             let collection = collection.filter(|it| *it.spot() == all.at);
-            collection.map(Collection::why_not_all)
+            collection.and_then(Collection::why_not_all)
         });
         self.writing = writing;
     }

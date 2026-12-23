@@ -262,6 +262,30 @@ mod counted {
     }
 
     #[test]
+    fn a_deletion_of_everything_stays_refused_when_its_tab_comes_back_to_it() {
+        covers!("SEC-061");
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.collection(tab).unread(), 1);
+        for path in ["teams", "users"] {
+            let there = rig.root().at(path);
+            rig.read(Reading::Open(there));
+        }
+        // The first page alone holds nothing that cannot be read.
+        assert_eq!(rig.collection(tab).unread(), 0);
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        is_refused(&mut rig);
+        // Asked anew it is another question, about what is there now.
+        rig.collection(tab).select_as(0..50, Some(0), true);
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        assert!(rig.front.firestore.writing.sheet().is_some());
+    }
+
+    #[test]
     fn a_page_that_arrived_is_taken_in_before_an_answer_is_judged() {
         covers!("SEC-061");
         let (mut rig, tab) = all_of_the_first_page();

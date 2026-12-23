@@ -13,18 +13,19 @@ mod the_log {
     use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams};
     use firecraft_model::firestore::{DatabaseName, Value};
     use firecraft_model::{Category, Error, error_code};
-    use firecraft_ports::fakes::{FakeFilePicker, FakeFileSink, block_on};
+    use firecraft_ports::fakes::{FakeFilePicker, FakeFileSink, FakeKvStore, block_on};
+    use firecraft_ports::kv::Table;
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::{Action, Mood, Rig, SECRET};
     use crate::app::front::activity::{
-        ActivityDeed, Detail, Filters, Listed, Period, settles_at, title, today, why_not_looked_up,
-        why_not_undone,
+        ActivityDeed, Detail, Filters, Listed, Period, outcome_words, settles_at, title, today,
+        why_not_looked_up, why_not_undone,
     };
     use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
     use crate::app::front::firestore::way::Way;
-    use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
+    use crate::app::front::firestore::writing::{Answer, Next, Sheet, WriteDeed};
     use crate::app::front::home::Outcome;
     use crate::app::view::Load;
     use crate::data_views::editors::Draft;
@@ -104,9 +105,12 @@ mod the_log {
         DatabaseName::new("demo-project", "(default)").unwrap()
     }
 
+    // What the list and the open entry show is JOB-121, which the tests of the window prove. The
+    // two below hold when they are read, which no requirement states.
+
     #[test]
     fn is_read_a_page_at_a_time_and_again_as_far_as_it_was() {
-        covers!("ARC-047");
+        covers!("JOB-120");
         let mut rig = Rig::new();
         for at in 0..130 {
             rig.creates(&format!("u{at:04}"));
@@ -114,7 +118,11 @@ mod the_log {
         assert!(rig.front.activity.list().is_none(), "nobody asked for it");
         rig.act(Action::OpenActivity);
         let first = rig.numbers();
-        assert_eq!((first.len(), rig.listed().total), (100, Some(130)));
+        assert_eq!(first.len(), 100);
+        assert_eq!(
+            rig.listed().count_words().unwrap(),
+            "The newest 100 of 130 changes"
+        );
         assert!(first.is_sorted_by(|a, b| a > b), "the newest is not first");
         rig.ask_log(ActivityDeed::More);
         assert_eq!(rig.numbers().len(), 130);
@@ -180,7 +188,6 @@ mod the_log {
 
     #[test]
     fn is_searched_once_when_typing_pauses_and_read_once_for_changes_made_together() {
-        covers!("ARC-047");
         let mut rig = Rig::new();
         rig.creates("one");
         rig.creates("two");
@@ -254,7 +261,6 @@ mod the_log {
 
     #[test]
     fn reads_the_open_entry_again_though_it_changed_during_its_first_reading() {
-        covers!("ARC-047");
         let mut rig = Rig::new();
         rig.creates("one");
         rig.act(Action::OpenActivity);
@@ -272,7 +278,7 @@ mod the_log {
 
     #[test]
     fn shows_what_another_window_did_to_the_open_entry() {
-        covers!("ARC-047", "JOB-140");
+        covers!("JOB-132", "JOB-140");
         let mut rig = Rig::new();
         rig.creates("one");
         let before = rig.newest();
@@ -306,7 +312,7 @@ mod the_log {
 
     #[test]
     fn sends_nothing_for_an_entry_whose_connection_was_changed_since_it_was_shown() {
-        covers!("JOB-140", "SEC-061");
+        covers!("JOB-140");
         let (mut rig, logged) = lost(true);
         rig.change_connection(Some("There"), None);
         let sent = rig.sent();
@@ -506,7 +512,7 @@ mod the_log {
                     ..Found::default()
                 }
             };
-            assert_eq!(looking.found(), Some(expected));
+            assert_eq!(looking.found(), Some(&expected));
             assert_eq!(settles_at(&entry, settles.unwrap()), None);
         }
         let (mut rig, logged) = lost(true);
@@ -515,7 +521,7 @@ mod the_log {
         let looking = rig.front.firestore.looking.as_ref().unwrap();
         assert_eq!(
             looking.found(),
-            Some(Found {
+            Some(&Found {
                 other: 1,
                 ..Found::default()
             })
@@ -562,7 +568,235 @@ mod the_log {
         assert_eq!(rig.sent(), sent);
         assert_eq!(rig.detail().output.change.outcome, OutcomeName::Unknown);
         let found = rig.front.firestore.looking.as_ref().unwrap().found();
-        assert_eq!(found, Some(Found::default()));
+        assert_eq!(found, Some(&Found::default()));
+    }
+
+    /// Looks the open entry up, as it is shown now.
+    fn looks_up(rig: &mut Rig) -> Found {
+        let logged = rig.detail().logged(&rig.front.connections).unwrap();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        let looking = rig.front.firestore.looking.as_ref().unwrap();
+        looking.found().expect("nothing was found").clone()
+    }
+
+    #[test]
+    fn goes_by_the_documents_that_were_read_and_not_by_what_was_found_earlier() {
+        covers!("JOB-260");
+        let (mut rig, _) = lost(false);
+        assert_eq!(looks_up(&mut rig).made, Some(false));
+        assert_eq!(rig.detail().output.change.outcome, OutcomeName::Failed);
+        rig.other_writes(ALICE, json!({"n": {"integerValue": "7"}}));
+        let found = looks_up(&mut rig);
+        assert_eq!((found.made, found.other), (None, 1));
+        let words = found.words();
+        assert!(words.contains("do not tell"), "{words}");
+        assert!(!words.contains("not made"), "{words}");
+        // The entry keeps its outcome, which is of an earlier time and says so.
+        let entry = rig.detail().output.change;
+        assert_eq!(entry.outcome, OutcomeName::Failed);
+        let words = outcome_words(&entry);
+        assert!(words.contains("can have been made since"), "{words}");
+        // It landed after all.
+        rig.other_writes(ALICE, json!({"n": {"integerValue": "1"}}));
+        assert_eq!(looks_up(&mut rig).made, Some(true));
+        assert_eq!(rig.detail().output.change.outcome, OutcomeName::Succeeded);
+    }
+
+    /// Two documents are deleted in this session, and the answer is lost: nothing was deleted yet.
+    /// The number to look it up by from its notice.
+    fn lost_here() -> (Rig, u64) {
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+        *rig.network.lost.lock().unwrap() = Some(false);
+        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.agree();
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        let news = rig.news();
+        let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
+            panic!("it cannot be looked up");
+        };
+        rig.newest();
+        (rig, number)
+    }
+
+    fn lands(rig: &Rig, id: &str) {
+        let mut documents = rig.network.documents.lock().unwrap();
+        documents.remove("(default)", &format!("users/{id}"));
+    }
+
+    #[test]
+    fn a_change_that_was_found_not_made_and_landed_later_can_be_undone_again() {
+        covers!("FS-302", "JOB-260");
+        // It is found in the Activity view.
+        let (mut rig, _) = lost_here();
+        assert_eq!(looks_up(&mut rig).made, Some(false));
+        assert!(rig.front.firestore.writing.last().is_none());
+        lands(&rig, "u0000");
+        lands(&rig, "u0001");
+        assert_eq!(looks_up(&mut rig).made, Some(true));
+        let last = rig.front.firestore.writing.last().unwrap().clone();
+        assert!(last.entry().is_some());
+        rig.write(WriteDeed::UndoLast(last));
+        rig.agree();
+        assert!(rig.held("users/u0000").is_some() && rig.held("users/u0001").is_some());
+
+        // It is found from its notice, after somebody wrote over one of the documents.
+        let (mut rig, number) = lost_here();
+        assert_eq!(looks_up(&mut rig).made, Some(false));
+        lands(&rig, "u0000");
+        rig.other_writes("users/u0001", json!({"n": {"integerValue": "7"}}));
+        rig.write(WriteDeed::LookUp(number));
+        let news = rig.news();
+        let said = news.last().unwrap();
+        assert_eq!(said.status, Status::Warning, "{}", said.text);
+        assert!(said.text.contains("do not tell"), "{}", said.text);
+        let last = rig.front.firestore.writing.last();
+        assert!(last.unwrap().entry().is_some(), "it cannot be undone");
+    }
+
+    #[test]
+    fn says_why_documents_that_are_as_before_do_not_tell_that_nothing_was_made() {
+        covers!("JOB-260");
+        let (mut rig, _) = lost(true);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Delete(tab, vec![rig.root().at(ALICE)]));
+        rig.agree();
+        assert_eq!(rig.held(ALICE), None);
+        rig.act(Action::OpenActivity);
+        let entry = rig.numbers()[1];
+        rig.ask_log(ActivityDeed::Show(entry));
+        let found = looks_up(&mut rig);
+        assert_eq!((found.made, found.before), (None, 1));
+        let words = found.words();
+        assert!(
+            words.contains("A later change in the activity log"),
+            "{words}"
+        );
+        assert_eq!(rig.detail().output.change.outcome, OutcomeName::Unknown);
+        let word = |open| Found {
+            before: 1,
+            open: Some(open),
+            ..Found::default()
+        };
+        assert!(word("undone").words().contains("An undo of the change"));
+        let unreadable = word("later_unreadable").words();
+        assert!(unreadable.contains("cannot be read"), "{unreadable}");
+    }
+
+    #[test]
+    fn says_what_was_read_and_why_the_log_does_not_hold_it() {
+        covers!("JOB-260", "JOB-120");
+        let full = || Error::new(Category::Internal, error_code!("test.store_full"));
+        let (mut rig, _) = lost(true);
+        rig.kv.faults().fail_next(FakeKvStore::WRITE, full());
+        let found = looks_up(&mut rig);
+        assert_eq!((found.made, found.left), (Some(true), 1));
+        let words = found.words();
+        assert!(words.contains("was made"), "{words}");
+        assert!(words.contains("test.store_full"), "{words}");
+        assert_eq!(rig.detail().output.change.outcome, OutcomeName::Unknown);
+        let gone = Found {
+            open: Some("entry_gone"),
+            ..found
+        };
+        assert!(gone.words().contains("not in the activity log any more"));
+
+        // The same from the notice of the change.
+        let (mut rig, number) = lost_here();
+        rig.kv.faults().fail_next(FakeKvStore::WRITE, full());
+        rig.write(WriteDeed::LookUp(number));
+        let news = rig.news();
+        let said = &news.last().unwrap().text;
+        assert!(said.contains("Nothing was deleted"), "{said}");
+        assert!(said.contains("test.store_full"), "{said}");
+    }
+
+    #[test]
+    fn a_save_that_others_wrote_over_since_stays_in_its_editor_to_be_compared() {
+        covers!("JOB-260", "FS-302");
+        // Whether the log knew already, and what others wrote since: over the field, or beside it.
+        for (known, over) in [(true, true), (true, false), (false, false)] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", Draft::String(String::from("Alicia")));
+            *rig.network.lost.lock().unwrap() = Some(true);
+            rig.send(edit);
+            for _ in 0..3 {
+                rig.clock.advance(Duration::from_secs(20));
+                rig.settle();
+            }
+            rig.mood(Mood::Answers);
+            rig.newest();
+            if known {
+                assert_eq!(looks_up(&mut rig).made, Some(true));
+            }
+            let mut now = rig.held(ALICE).unwrap();
+            let field = if over { "name" } else { "beside" };
+            now[field] = json!({"stringValue": "Eve"});
+            rig.other_writes(ALICE, now);
+            rig.news();
+            rig.write(WriteDeed::Check(edit));
+            let news = rig.news();
+            let said = news.last().unwrap();
+            assert!(
+                said.text.starts_with("The document was saved"),
+                "{}",
+                said.text
+            );
+            assert_eq!(said.text.contains("holds your changes"), !over);
+            assert!(matches!(said.offer, Some(Next::Undo(_))));
+            let state = rig.front.firestore.writing.edit(edit);
+            assert_eq!(state.is_some(), over, "{known} {over}");
+            let Some(state) = state else {
+                continue;
+            };
+            let meanwhile = state.meanwhile().unwrap();
+            let words = meanwhile.words();
+            assert!(words.contains("was saved"), "{words}");
+            assert!(!words.contains("Nothing was saved"), "{words}");
+            rig.write(WriteDeed::Resolve(edit));
+            assert!(matches!(rig.sheet(), Some(Sheet::Meanwhile { .. })));
+        }
+    }
+
+    #[test]
+    fn says_how_many_there_are_only_as_far_as_that_is_known() {
+        covers!("JOB-120", "LOC-015");
+        let mut rig = Rig::new();
+        for at in 0..400 {
+            rig.creates(&format!("u{at:04}"));
+        }
+        let is_entry = |it: &(Vec<u8>, Vec<u8>)| it.0.starts_with(b"activity/");
+        let records = Table::new("records");
+        // One of the newest entries and the oldest one cannot be read.
+        let entries = rig.kv.entries(records).into_iter().filter(is_entry);
+        let mut entries: Vec<_> = entries.collect();
+        entries.sort();
+        for at in [0, 390] {
+            let (key, mut value) = entries[at].clone();
+            *value.last_mut().unwrap() ^= 1;
+            rig.kv.tamper(records, key, value);
+        }
+        rig.act(Action::OpenActivity);
+        let said = rig.listed().count_words().unwrap();
+        assert_eq!(said, "The newest 100 of up to 399 changes");
+        let said = rig.listed().unreadable_words().unwrap();
+        assert!(said.starts_with("1 entry of the log cannot be read"));
+        assert!(said.contains("there may be more"), "{said}");
+        for _ in 0..2 {
+            rig.ask_log(ActivityDeed::More);
+        }
+        assert!(rig.listed().has_more());
+        let said = rig.listed().count_words().unwrap();
+        assert_eq!(said, "The newest 300 of 398 changes");
+        let said = rig.listed().unreadable_words().unwrap();
+        assert!(said.starts_with("2 entries of the log cannot be read"));
+        assert!(!said.contains("there may be more"), "{said}");
     }
 
     #[test]

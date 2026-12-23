@@ -34,9 +34,8 @@ use super::data;
 use super::firestore::typed;
 use super::saved_queries::{limit_of, page_of, search_of};
 use crate::command::{Command, Confirmation, Context};
-use crate::connections::Book;
 use crate::connections::view::{Tag, parse_id};
-use crate::firestore::look_up::{self, tells};
+use crate::firestore::look_up::{self, Open, tells};
 use crate::firestore::undo::{
     self, Back, Shown, UNDO, Undoable, Undone, connection_gone, entry_of, prepare,
 };
@@ -231,7 +230,7 @@ fn effect_name(entry: &ActivityEntry) -> &'static str {
 }
 
 fn entry_view(
-    book: &Book,
+    connection_saved: bool,
     number: u64,
     entry: &ActivityEntry,
     undone: &BTreeSet<u64>,
@@ -246,7 +245,7 @@ fn entry_view(
         entry: number,
         time: UtcTime::from_millis_since_epoch(entry.time).to_string(),
         connection: entry.connection_id.as_str().to_owned(),
-        connection_saved: book.get(&entry.connection_id).is_some(),
+        connection_saved,
         connection_name: entry.connection_name.clone(),
         environment: entry.environment.into(),
         project: entry.project_id.clone(),
@@ -278,13 +277,18 @@ fn entry_view(
 pub struct ListOutput {
     /// This page of the changes, the newest first.
     pub entries: Vec<EntryView>,
-    /// How many match in all, where that is known: every page tells it while nothing narrows the
-    /// listing down, and otherwise the last one does.
+    /// How many match in all, once the log was read to its end (`read_to_end`). Before that it is
+    /// told only while nothing narrows the listing down, and then as the most there can be: each
+    /// entry that turns out not to be readable is one less.
     pub total: Option<usize>,
     /// Give it back as `before` for the next page; none at the end.
     pub next: Option<u64>,
-    /// How many entries cannot be read (LOC-015), as far back as this page goes.
+    /// How many entries cannot be read (LOC-015): of the whole log once it was read to its end, and
+    /// before that the least there are.
     pub unreadable: u64,
+    /// The log was read to its end for this page, so that `total` and `unreadable` are what they
+    /// are and not only a limit.
+    pub read_to_end: bool,
 }
 
 /// `activity.list` (JOB-121, JOB-131).
@@ -373,7 +377,7 @@ impl Command for List {
                     matching = matching.saturating_add(1);
                     if params.before.is_none_or(|before| *number < before) && views.len() <= limit {
                         let view = entry_view(
-                            book,
+                            book.get(&entry.connection_id).is_some(),
                             *number,
                             entry,
                             &back.undone,
@@ -385,7 +389,8 @@ impl Command for List {
                 }
             }
             let unreadable = usize::try_from(back.unreadable).unwrap_or(usize::MAX);
-            let total = if back.left() == 0 {
+            let read_to_end = back.left() == 0;
+            let total = if read_to_end {
                 Some(matching)
             } else {
                 everything.then(|| all.saturating_sub(unreadable))
@@ -396,6 +401,7 @@ impl Command for List {
                 entries: page,
                 total,
                 unreadable: back.unreadable,
+                read_to_end,
             })
         })
     }
@@ -560,11 +566,12 @@ impl Command for Get {
         Box::pin(async move {
             let below_root = context.local().below_root();
             let mut slot = open(&context).await?;
-            let entry = entry_of(&mut slot, params.entry).await?;
+            let entry = entry_of(slot.store()?, params.entry).await?;
             let (store, _, book) = slot.connections()?;
+            let saved = book.get(&entry.connection_id).is_some();
             let undone = Back::undone_after(store, params.entry).await?;
             Ok(GetOutput {
-                change: entry_view(book, params.entry, &entry, &undone, below_root, usize::MAX),
+                change: entry_view(saved, params.entry, &entry, &undone, below_root, usize::MAX),
                 before: before_images(store, params.entry, &entry, below_root).await?,
                 after: after_images(store, params.entry, &entry, below_root).await,
                 parameters: entry.parameters,
@@ -598,13 +605,24 @@ impl fmt::Debug for LookUpParams {
 /// What `activity.look_up` returns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct LookUpOutput {
-    /// The change, with its outcome as it is known now.
-    pub change: EntryView,
+    /// The change as the log holds it now; none when its entry was removed meanwhile.
+    pub change: Option<EntryView>,
     /// Its documents as they are now, each read once; none when the entry cannot tell anything, or
     /// its outcome is known: nothing is read then.
     pub documents: Vec<LookedUpView>,
+    /// Whether the change was made: by the documents as they were just read, or by the log where
+    /// nothing was read or it knows for good. None where neither tells, whatever outcome the entry
+    /// was given earlier.
+    pub made: Option<bool>,
     /// The entry was given its outcome by this look-up.
     pub settled: bool,
+    /// Why the log does not say what the documents seem to: `undone` when an undo of the change was
+    /// made or may have been, `written_since` when a later entry of the log wrote the same fields or
+    /// may have, `later_unreadable` when a later entry cannot be read, `not_stored` when the outcome
+    /// could not be written into the log, `entry_gone` when the entry was removed meanwhile.
+    pub open: Option<&'static str>,
+    /// The code of the error of an outcome that could not be written.
+    pub code: Option<String>,
 }
 
 /// A document of a change as it is now.
@@ -672,12 +690,12 @@ impl Command for LookUp {
             let database = reach.database(Some(&params.database))?;
             let found = look_up::look_up(&context, &reach, &database, params.entry).await?;
             let below_root = context.local().below_root();
-            let mut slot = open(&context).await?;
-            let entry = entry_of(&mut slot, params.entry).await?;
-            let (store, _, book) = slot.connections()?;
-            let undone = Back::undone_after(store, params.entry).await?;
+            // The connection it was looked up through is a saved one.
+            let change = found.entry.as_ref().map(|(entry, undone)| {
+                entry_view(true, params.entry, entry, undone, below_root, usize::MAX)
+            });
             Ok(LookUpOutput {
-                change: entry_view(book, params.entry, &entry, &undone, below_root, usize::MAX),
+                change,
                 documents: found
                     .documents
                     .into_iter()
@@ -687,7 +705,13 @@ impl Command for LookUp {
                         now: one.now.map(|now| typed(&now, database.name())),
                     })
                     .collect(),
+                made: found.made,
                 settled: found.settled,
+                open: found.open.map(|open| open.name().as_str()),
+                code: match found.open {
+                    Some(Open::NotStored(code)) => Some(code.as_str().to_owned()),
+                    _ => None,
+                },
             })
         })
     }

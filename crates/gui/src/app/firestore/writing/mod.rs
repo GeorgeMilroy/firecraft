@@ -642,17 +642,7 @@ impl AppView {
             notes.push(loading("checking", &tr!("Reading the document"), theme).into_any_element());
         }
         if let Some(meanwhile) = edit.meanwhile() {
-            let said = if meanwhile.now.is_some() {
-                tr!(
-                    "The document was changed by someone else after it was read. Nothing was \
-                     saved; what you typed is kept."
-                )
-            } else {
-                tr!(
-                    "The document was deleted by someone else after it was read. Nothing was \
-                     saved; what you typed is kept."
-                )
-            };
+            let said = meanwhile.words();
             let look = press(
                 "resolve",
                 tr!("Compare and decide"),

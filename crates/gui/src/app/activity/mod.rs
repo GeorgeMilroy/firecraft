@@ -427,27 +427,8 @@ impl AppView {
 
     /// How many entries are listed, and how many there are.
     fn activity_count(&self) -> Option<String> {
-        let activity = &self.front.activity;
-        let listed = activity.list()?.ready()?;
-        let shown = listed.entries.len();
-        if shown == 0 {
-            return None;
-        }
-        Some(if listed.has_more() {
-            match listed.total {
-                Some(total) => tr!(
-                    "The newest {shown} of {total} changes",
-                    shown = shown,
-                    total = total
-                ),
-                None => tr!(
-                    "The newest {shown} changes, and there are more",
-                    shown = shown
-                ),
-            }
-        } else {
-            tr!(one: "{count} change", other: "{count} changes", count = shown)
-        })
+        let listed = self.front.activity.list()?.ready()?;
+        listed.count_words()
     }
 
     /// Why the log cannot be written to a file now.
@@ -621,14 +602,7 @@ impl AppView {
             }
         };
         let mut parts = Vec::new();
-        if listed.unreadable > 0 {
-            let said = tr!(
-                one: "{count} entry of the log cannot be read, and is not listed. It is kept as \
-                      it is until the log is cleared.",
-                other: "{count} entries of the log cannot be read, and are not listed. They are \
-                        kept as they are until the log is cleared.",
-                count = listed.unreadable
-            );
+        if let Some(said) = listed.unreadable_words() {
             let banner = banner("unreadable", Status::Warning, &said, Vec::new(), theme);
             parts.push(
                 div()

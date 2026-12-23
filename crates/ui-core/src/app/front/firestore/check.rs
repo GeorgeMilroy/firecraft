@@ -3,9 +3,7 @@
 //! log holds nothing to compare with is the document of an editor read, for the editor to compare
 //! it with what is typed there.
 
-use firecraft_engine::commands::activity::{
-    EntryView, LookUp, LookUpOutput, LookUpParams, LookedUpView, OutcomeName,
-};
+use firecraft_engine::commands::activity::{LookUp, LookUpOutput, LookUpParams, LookedUpView};
 use firecraft_engine::commands::firestore::GetOutput;
 use firecraft_engine::firestore::undo;
 use firecraft_i18n::tr;
@@ -19,6 +17,7 @@ use super::versions::Version;
 use super::words;
 use super::writing::{get, version_in};
 use crate::app::view::ErrorReport;
+use crate::wire;
 
 /// Asks the log what became of `entry`, a change of `documents` documents at `base`. That many
 /// reads are what the button named.
@@ -51,12 +50,28 @@ pub(super) fn version_of(read: &LookedUpView, this: &DatabaseName) -> Result<Opt
     Version::of(document).map(|(_, it)| Some(it)).ok_or(())
 }
 
-/// Whether the change of `entry` was made, as the log knows by now; none when it does not.
-pub(super) const fn was_made(entry: &EntryView) -> Option<bool> {
-    match entry.outcome {
-        OutcomeName::Succeeded => Some(true),
-        OutcomeName::Failed | OutcomeName::Cancelled => Some(false),
-        OutcomeName::Unknown => None,
+/// That the log does not hold what was found, and why; none when it does or has nothing to hold.
+pub(super) fn unkept(open: Option<&str>, code: Option<&str>) -> Option<String> {
+    let open = open?;
+    if open == wire!("not_stored") {
+        Some(tr!(
+            "The activity log could not take that, so its entry stays as it was. The code of the \
+             error is {code}.",
+            code = code.unwrap_or_default()
+        ))
+    } else if open == wire!("entry_gone") {
+        Some(tr!("Its entry is not in the activity log any more."))
+    } else {
+        None
+    }
+}
+
+/// `text` with what [`unkept`] says of `output`.
+pub(super) fn with_unkept(text: String, output: Option<&LookUpOutput>) -> String {
+    let more = output.and_then(|output| unkept(output.open, output.code.as_deref()));
+    match more {
+        Some(more) => format!("{text} {more}"),
+        None => text,
     }
 }
 
@@ -98,7 +113,8 @@ pub(super) struct Checked {
     /// What the log says: made, not made, or neither.
     pub told: Told,
     pub now: Option<Version>,
-    pub entry: Option<EntryView>,
+    /// What the log found; none when it holds no such entry.
+    pub output: Option<LookUpOutput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +131,7 @@ pub(super) enum Told {
 pub(super) enum Check {
     Log(Running<LookUpOutput>),
     /// The log did not read it.
-    Document(Option<Box<EntryView>>, Running<GetOutput>),
+    Document(Option<Box<LookUpOutput>>, Running<GetOutput>),
 }
 
 /// Why it is still not known; none where the document came in a form that is not known here.
@@ -133,25 +149,25 @@ impl Check {
         spot: &Spot,
         this: &DatabaseName,
     ) -> Option<Result<Checked, Failure>> {
-        let read = |entry| Self::Document(entry, get(engine, spot));
+        let read = |found| Self::Document(found, get(engine, spot));
         match self {
             Self::Log(running) => match running.ended()? {
                 Ok(output) => {
                     let Some(document) = output.documents.first() else {
-                        *self = read(Some(Box::new(output.change)));
+                        *self = read(Some(Box::new(output)));
                         return None;
                     };
-                    let told = match was_made(&output.change) {
+                    let told = match output.made {
                         Some(true) => Told::Made,
                         Some(false) => Told::NotMade,
-                        None if document.state == crate::wire!("not_told") => Told::Nothing,
+                        None if document.state == wire!("not_told") => Told::Nothing,
                         None => Told::Neither,
                     };
                     Some(match version_of(document, this) {
                         Ok(now) => Ok(Checked {
                             told,
                             now,
-                            entry: Some(output.change),
+                            output: Some(output),
                         }),
                         Err(()) => Err(None),
                     })
@@ -163,16 +179,16 @@ impl Check {
                 }
                 Err(error) => Some(Err(Some(error))),
             },
-            Self::Document(entry, running) => {
+            Self::Document(found, running) => {
                 let result = running.ended()?;
-                let entry = entry.take().map(|entry| *entry);
-                let told = match entry.as_ref().and_then(was_made) {
+                let output = found.take().map(|output| *output);
+                let told = match output.as_ref().and_then(|output| output.made) {
                     Some(true) => Told::Made,
                     Some(false) => Told::NotMade,
                     None => Told::Nothing,
                 };
                 Some(match result.map(|output| version_in(&output, this)) {
-                    Ok(Ok(now)) => Ok(Checked { told, now, entry }),
+                    Ok(Ok(now)) => Ok(Checked { told, now, output }),
                     Ok(Err(())) => Err(None),
                     Err(error) => Err(Some(error)),
                 })

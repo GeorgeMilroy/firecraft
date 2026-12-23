@@ -4,25 +4,32 @@
 //! [`look_up`] reads the documents of an entry once and judges each as the undo does: by the hash
 //! the entry holds of what the change was to leave, of the fields that it wrote alone, and by the
 //! state before it. The entry takes the outcome where every document tells the same; otherwise it
-//! stays as it is. Nothing is sent but the read. The parameters, which are cut (JOB-120), are asked
-//! only for what to show, and only what has the entry's hash is shown ([`left`]).
+//! stays as it is. That the documents are as before does not say that the change was never made
+//! once a later entry of the log can have left them so ([`After`]). Nothing is sent but the read.
+//! What was read is told also when the log cannot take it. The parameters, which are cut (JOB-120),
+//! are asked only for what to show, and only what has the entry's hash is shown ([`left`]).
+//!
+//! The entry is read by its number, and of the log only what comes after it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use firecraft_clients::firestore::FirestoreDatabase;
 use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, FieldPath, Map, Value};
 use firecraft_model::json::{self, Limits};
 use firecraft_model::typed_json::{HashRule, decode};
-use firecraft_model::{Category, Error, text};
-use firecraft_store::activity::{self, ActivityEntry, Counts, Outcome};
+use firecraft_model::{Category, Error, ErrorCode, StaticText, text};
+use firecraft_store::Store;
+use firecraft_store::activity::{self, ActivityEntry, Counts, Intended, Outcome};
+use firecraft_store::errors::RECORD_UNREADABLE;
 
 use super::queries::{ReadAsk, large_read_allowed, large_read_asked};
-use super::undo::{ENTRY_NOT_FOUND, Recorded, recorded, same_target, too_early, undone};
+use super::undo::{
+    Back, ENTRY_NOT_FOUND, Recorded, entry_in, entry_of, recorded, same_target, too_early,
+};
 use super::writes::{NOT_APPLIED, State, UPDATE_MASK, hash, read};
 use super::{Reach, masks};
 use crate::command::{Confirmation, Context};
 use crate::commands::connections::open;
-use crate::local::Slot;
 
 /// A document of an entry as it is now.
 pub(crate) struct LookedUp {
@@ -33,12 +40,45 @@ pub(crate) struct LookedUp {
 }
 
 /// What a look-up found.
-#[derive(Default)]
 pub(crate) struct Found {
+    /// The entry as it is in the log now, with the numbers of those whose change is undone; `None`
+    /// once it is not there any more.
+    pub(crate) entry: Option<(ActivityEntry, BTreeSet<u64>)>,
     /// The documents, in the entry's order; none when nothing was read.
     pub(crate) documents: Vec<LookedUp>,
+    /// Whether the change was made: as the documents tell it, or the log where it knows for good.
+    pub(crate) made: Option<bool>,
     /// The entry was given its outcome by this.
     pub(crate) settled: bool,
+    /// Why the log does not say what the documents seem to.
+    pub(crate) open: Option<Open>,
+}
+
+/// Why an entry does not take the outcome that its documents seem to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// An undo of it was made or may have been, which leaves the documents as before too.
+    Undone,
+    /// A later entry of the log wrote the same, or may have: it can have put back what was before.
+    WrittenSince,
+    /// A later entry cannot be read, so it is not known whether it is one of those.
+    LaterUnreadable,
+    /// The log could not take the outcome, for this error.
+    NotStored(ErrorCode),
+    /// The entry is not in the log any more.
+    Gone,
+}
+
+impl Open {
+    pub(crate) const fn name(self) -> StaticText {
+        match self {
+            Self::Undone => text!("undone"),
+            Self::WrittenSince => text!("written_since"),
+            Self::LaterUnreadable => text!("later_unreadable"),
+            Self::NotStored(_) => text!("not_stored"),
+            Self::Gone => text!("entry_gone"),
+        }
+    }
 }
 
 /// Whether a look-up can tell what became of `entry`: its outcome is open, it holds the hashes of
@@ -62,24 +102,119 @@ fn is_open(entry: &ActivityEntry) -> bool {
     }
 }
 
-/// The entry `number` of this connection and database, with every entry there is.
-async fn entry_here(
-    slot: &mut Slot,
-    reach: &Reach,
-    database: &str,
-    number: u64,
-) -> Result<(ActivityEntry, Vec<(u64, ActivityEntry)>), Error> {
-    let entries = activity::entries(slot.store()?).await?;
-    let entry = entries
-        .iter()
-        .find(|(of, entry)| {
-            *of == number
-                && entry.connection_id == *reach.connection()
-                && entry.database_id.as_deref() == Some(database)
+/// Whether the change of `entry` was made, or may have been.
+fn may_have_been_made(entry: &ActivityEntry) -> bool {
+    is_open(entry) || entry.outcome == Some(Outcome::Succeeded)
+}
+
+/// Whether the change of `entry` was made, where the log says so for good or nothing else will.
+fn as_logged(entry: &ActivityEntry) -> Option<bool> {
+    match &entry.outcome {
+        Some(Outcome::Succeeded) => Some(true),
+        Some(Outcome::Failed { .. } | Outcome::Cancelled) => Some(false),
+        None | Some(Outcome::Unknown) => None,
+    }
+}
+
+/// What the entries after one say of it.
+struct After {
+    /// See [`Back::undone`].
+    undone: BTreeSet<u64>,
+    /// Why documents that are as before do not say that the change was never made.
+    open: Option<Open>,
+}
+
+impl After {
+    async fn of(store: &Store, number: u64, entry: &ActivityEntry) -> Result<Self, Error> {
+        let wrote = Wrote::of(entry);
+        let mut back = Back::after(store, number).await?;
+        let (mut put_back, mut written) = (false, false);
+        loop {
+            let entries = back.next().await?;
+            if entries.is_empty() {
+                break;
+            }
+            for (_, other) in entries.iter().filter(|(_, it)| may_have_been_made(it)) {
+                if other.undoes == Some(number) {
+                    put_back = true;
+                } else if !written {
+                    written = wrote.meets(other);
+                }
+            }
+        }
+        let open = if put_back {
+            Some(Open::Undone)
+        } else if written {
+            Some(Open::WrittenSince)
+        } else {
+            (back.unreadable > 0).then_some(Open::LaterUnreadable)
+        };
+        Ok(Self {
+            undone: back.undone,
+            open,
         })
-        .map(|(_, entry)| entry.clone())
-        .ok_or_else(|| Error::new(Category::NotFound, ENTRY_NOT_FOUND))?;
-    Ok((entry, entries))
+    }
+}
+
+/// What the change of an entry wrote: of each document its fields, or `None` for the whole of it.
+struct Wrote<'a> {
+    project: &'a str,
+    database: Option<&'a str>,
+    documents: BTreeMap<&'a str, Option<&'a [String]>>,
+}
+
+impl<'a> Wrote<'a> {
+    fn of(entry: &'a ActivityEntry) -> Self {
+        let intended = entry.intended.iter();
+        Self {
+            project: &entry.project_id,
+            database: entry.database_id.as_deref(),
+            documents: intended
+                .map(|it: &Intended| (it.path.as_str(), it.mask.as_deref()))
+                .collect(),
+        }
+    }
+
+    /// Whether `other` wrote a part of the same, through whatever connection. One that does not say
+    /// which fields it wrote may have written each.
+    fn meets(&self, other: &ActivityEntry) -> bool {
+        if other.project_id != self.project || other.database_id.as_deref() != self.database {
+            return false;
+        }
+        if other.intended.is_empty() {
+            let named = u64::try_from(other.targets.len()).unwrap_or(u64::MAX);
+            let mut targets = other.targets.iter();
+            return named < other.target_count
+                || targets.any(|path| self.documents.contains_key(path.as_str()));
+        }
+        other.intended.iter().any(|it| {
+            let mine = self.documents.get(it.path.as_str());
+            mine.is_some_and(|mine| match (mine, &it.mask) {
+                (Some(mine), Some(theirs)) => overlap(mine, theirs),
+                _ => true,
+            })
+        })
+    }
+}
+
+/// Whether a path of the one mask is the same as one of the other, above it or below it. A path that
+/// cannot be read may be any.
+fn overlap(one: &[String], other: &[String]) -> bool {
+    let read = |mask: &[String]| -> Option<Vec<FieldPath>> {
+        mask.iter()
+            .map(|path| FieldPath::parse(path).ok())
+            .collect()
+    };
+    let (Some(one), Some(other)) = (read(one), read(other)) else {
+        return true;
+    };
+    one.iter().any(|one| {
+        let mut other = other.iter();
+        other.any(|other| {
+            let (one, other) = (one.segments(), other.segments());
+            one.starts_with(other) || other.starts_with(one)
+        })
+    })
 }
 
 /// Finds out what became of the entry `number`, as the module documentation says.
@@ -95,12 +230,22 @@ pub(crate) async fn look_up(
     number: u64,
 ) -> Result<Found, Error> {
     let id = database.name().database();
-    let (entry, rule, recorded) = {
+    let (entry, after, rule, recorded) = {
         let mut slot = open(context).await?;
-        let (entry, entries) = entry_here(&mut slot, reach, id, number).await?;
+        let store = slot.store()?;
+        let entry = entry_in(store, reach.connection(), id, number).await?;
         same_target(&entry, id, reach.record(), context)?;
-        if !tells(number, &entry, &undone(&entries)) {
-            return Ok(Found::default());
+        let after = After::of(store, number, &entry).await?;
+        if !tells(number, &entry, &after.undone) {
+            // One that was undone was made, whatever its own outcome says.
+            let undone = is_open(&entry) && after.undone.contains(&number);
+            return Ok(Found {
+                made: as_logged(&entry).filter(|_| !undone),
+                open: undone.then_some(Open::Undone),
+                entry: Some((entry, after.undone)),
+                documents: Vec::new(),
+                settled: false,
+            });
         }
         too_early(&entry, context)?;
         let rule = HashRule::from_number(
@@ -109,8 +254,8 @@ pub(crate) async fn look_up(
                 .map_or(HashRule::CURRENT.number(), u64::from),
         )?;
         let below_root = context.local().below_root();
-        let recorded = recorded(slot.store()?, number, &entry, database.name(), below_root).await?;
-        (entry, rule, recorded)
+        let recorded = recorded(store, number, &entry, database.name(), below_root).await?;
+        (entry, after, rule, recorded)
     };
     let reads = u64::try_from(recorded.len()).unwrap_or(u64::MAX);
     large_read_allowed(
@@ -130,21 +275,20 @@ pub(crate) async fn look_up(
         })
         .collect();
     let every = |state: State| documents.iter().all(|one| one.state == Some(state));
-    let outcome = if every(State::Intended) {
-        Some(Outcome::Succeeded)
-    } else if every(State::Before) {
-        Some(Outcome::Failed {
-            category: Category::Network.as_str().to_owned(),
-            code: NOT_APPLIED.as_str().to_owned(),
-        })
+    let told = if every(State::Intended) {
+        Some(true)
     } else {
-        None
+        every(State::Before).then_some(false)
     };
-    let settled = match outcome {
-        Some(outcome) => settle(context, reach, id, (number, &entry), outcome).await?,
-        None => false,
-    };
-    Ok(Found { documents, settled })
+    let end = settle(context, reach, id, number, told).await;
+    let end = end.unwrap_or_else(|error| End::unstored(entry, after, told, &error));
+    Ok(Found {
+        entry: end.entry,
+        documents,
+        made: end.made,
+        settled: end.settled,
+        open: end.open,
+    })
 }
 
 /// What a look-up of the entry `number` asks before it reads many documents (PRD-015).
@@ -158,60 +302,117 @@ pub(crate) async fn confirmation(
 ) -> Result<Option<Confirmation>, Error> {
     let mut slot = open(context).await?;
     let store = slot.store()?;
-    let entries = activity::entries(store).await?;
-    let entry = entries.iter().find(|(of, _)| *of == number);
-    let reads = entry
-        .filter(|(_, entry)| tells(number, entry, &undone(&entries)))
-        .map_or(0, |(_, entry)| entry.intended.len());
+    let entry = match entry_of(store, number).await {
+        Ok(entry) => entry,
+        // The look-up itself says so.
+        Err(error) if error.code() == ENTRY_NOT_FOUND || error.code() == RECORD_UNREADABLE => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let (settings, _) = crate::commands::settings::load_or_unread(store).await?;
-    let reads = ReadAsk::of_listing(0, u64::try_from(reads).unwrap_or(u64::MAX));
-    Ok(large_read_asked(&reads, settings.large_read_threshold()))
+    let reads = u64::try_from(entry.intended.len()).unwrap_or(u64::MAX);
+    let asked = large_read_asked(
+        &ReadAsk::of_listing(0, reads),
+        settings.large_read_threshold(),
+    );
+    if asked.is_none() {
+        return Ok(None);
+    }
+    let undone = Back::undone_after(store, number).await?;
+    Ok(asked.filter(|_| tells(number, &entry, &undone)))
 }
 
-/// Completes the entry with `outcome`, unless it was changed since it was judged, or says the same
-/// already. Whether it was.
+/// How a look-up ends.
+struct End {
+    entry: Option<(ActivityEntry, BTreeSet<u64>)>,
+    made: Option<bool>,
+    settled: bool,
+    open: Option<Open>,
+}
+
+impl End {
+    /// The end when the log could not take what the documents told, for `error`: by the entry and
+    /// those after it as they were before the documents were read.
+    fn unstored(entry: ActivityEntry, after: After, told: Option<bool>, error: &Error) -> Self {
+        let gone = error.code() == ENTRY_NOT_FOUND;
+        let open = after.open.filter(|_| told == Some(false));
+        let made = told.filter(|_| open.is_none());
+        // Only what the entry did not say already was to be written.
+        let new = told.is_some() && told != as_logged(&entry);
+        let why = if gone {
+            Some(Open::Gone)
+        } else {
+            new.then(|| Open::NotStored(error.code()))
+        };
+        Self {
+            entry: (!gone).then_some((entry, after.undone)),
+            made,
+            settled: false,
+            open: open.filter(|_| !gone).or(why),
+        }
+    }
+}
+
+/// Completes the entry `number` with what its documents `told`, unless its outcome was settled
+/// since it was judged, says the same already, or a later entry can have left them so.
 async fn settle(
     context: &Context,
     reach: &Reach,
     database: &str,
-    (number, was): (u64, &ActivityEntry),
-    outcome: Outcome,
-) -> Result<bool, Error> {
-    let made = outcome == Outcome::Succeeded;
-    let failed_already = matches!(was.outcome, Some(Outcome::Failed { .. }));
-    if !made && failed_already {
-        return Ok(false);
-    }
-    let settled = {
-        let mut slot = open(context).await?;
-        let (now, entries) = entry_here(&mut slot, reach, database, number).await?;
-        if now.outcome != was.outcome {
-            return Ok(false);
-        }
-        // An undo that was made, or may have been, leaves the documents as before too: they do not
-        // say then that the change was never made.
-        let put_back = entries.iter().any(|(_, other)| {
-            other.undoes == Some(number)
-                && matches!(
-                    other.outcome,
-                    None | Some(Outcome::Unknown | Outcome::Succeeded)
-                )
-        });
-        if !made && put_back {
-            return Ok(false);
-        }
-        let items = now.target_count;
-        let counts = Counts {
-            changed: if made { items } else { 0 },
-            failed: if made { 0 } else { items },
-            skipped: now.counts.map_or(0, |counts| counts.skipped),
-        };
-        activity::complete(slot.store()?, number, outcome, counts).await?
+    number: u64,
+    told: Option<bool>,
+) -> Result<End, Error> {
+    let mut slot = open(context).await?;
+    let store = slot.store()?;
+    let mut entry = entry_in(store, reach.connection(), database, number).await?;
+    let after = After::of(store, number, &entry).await?;
+    let end = |entry, made, settled, open| End {
+        entry: Some((entry, after.undone.clone())),
+        made,
+        settled,
+        open,
     };
-    if settled {
-        context.local().changed(|changes| changes.activity = true);
+    if !is_open(&entry) {
+        let made = as_logged(&entry);
+        return Ok(end(entry, made, false, None));
     }
-    Ok(settled)
+    let Some(made) = told else {
+        return Ok(end(entry, None, false, None));
+    };
+    if !made && after.open.is_some() {
+        return Ok(end(entry, None, false, after.open));
+    }
+    if !made && as_logged(&entry) == Some(false) {
+        return Ok(end(entry, Some(false), false, None));
+    }
+    let outcome = if made {
+        Outcome::Succeeded
+    } else {
+        Outcome::Failed {
+            category: Category::Network.as_str().to_owned(),
+            code: NOT_APPLIED.as_str().to_owned(),
+        }
+    };
+    let items = entry.target_count;
+    let counts = Counts {
+        changed: if made { items } else { 0 },
+        failed: if made { 0 } else { items },
+        skipped: entry.counts.map_or(0, |counts| counts.skipped),
+    };
+    if !activity::complete(store, number, outcome.clone(), counts).await? {
+        return Err(Error::new(Category::NotFound, ENTRY_NOT_FOUND));
+    }
+    entry.outcome = Some(outcome);
+    entry.counts = Some(counts);
+    drop(slot);
+    context.local().changed(|changes| changes.activity = true);
+    Ok(End {
+        entry: Some((entry, after.undone)),
+        made: Some(made),
+        settled: true,
+        open: None,
+    })
 }
 
 // ----- what a change left -----------------------------------------------------------------------

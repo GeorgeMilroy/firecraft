@@ -46,6 +46,8 @@ struct State {
     writes_left: Option<usize>,
     /// How many batches committed since the store was made.
     committed: usize,
+    /// How many entries `get` and `scan` have given since the store was made.
+    given: usize,
     /// How many times the store was destroyed.
     destroyed: usize,
     /// Changes another writer makes just before the next call of the named operation.
@@ -210,6 +212,12 @@ impl FakeKvStore {
     #[must_use]
     pub fn committed(&self) -> usize {
         lock(&self.state).committed
+    }
+
+    /// How many entries `get` and `scan` have given since the store was made.
+    #[must_use]
+    pub fn given(&self) -> usize {
+        lock(&self.state).given
     }
 
     /// Every entry of `table`, in key order.
@@ -439,10 +447,10 @@ impl KvStore for FakeKvStore {
             None => {
                 let mut state = lock(&self.state);
                 Self::land(&mut state, Self::GET);
-                Ok(state
-                    .tables
-                    .get(table.name())
-                    .and_then(|entries| entries.get(key).cloned()))
+                let entries = state.tables.get(table.name());
+                let found = entries.and_then(|entries| entries.get(key).cloned());
+                state.given = state.given.saturating_add(usize::from(found.is_some()));
+                Ok(found)
             }
         };
         Box::pin(async move { result })
@@ -459,7 +467,7 @@ impl KvStore for FakeKvStore {
             None => Ok({
                 let mut state = lock(&self.state);
                 Self::land(&mut state, Self::SCAN);
-                state
+                let found: Vec<KvEntry> = state
                     .tables
                     .get(table.name())
                     .map(|entries| {
@@ -470,7 +478,9 @@ impl KvStore for FakeKvStore {
                             .map(|(key, value)| (key.clone(), value.clone()))
                             .collect()
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                state.given = state.given.saturating_add(found.len());
+                found
             }),
         };
         Box::pin(async move { result })

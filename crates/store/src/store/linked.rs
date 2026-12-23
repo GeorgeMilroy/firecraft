@@ -229,6 +229,17 @@ impl Store {
             .collect())
     }
 
+    /// The numbers of [`Store::sequences`] that are greater than `number`. Nothing up to it is
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::sequences`].
+    pub async fn sequences_after<F: Family>(&self, number: u64) -> Result<Vec<u64>, Error> {
+        let sizes = self.sizes_after::<F>(Some(number)).await?;
+        Ok(sizes.into_iter().map(|size| size.sequence).collect())
+    }
+
     /// The records of `F`, a family read in order, numbered from the first of `numbers` to the
     /// last, in order, each with its number; `numbers` are some that [`Store::sequences`] gave, in
     /// order. A caller that goes through a long family reads so much of it as it needs, and no
@@ -274,6 +285,11 @@ impl Store {
     ///
     /// [`errors::WRONG_RECORD_KEY`] for a family found by natural key; or as [`Store::get`].
     pub async fn sizes<F: Family>(&self) -> Result<Vec<StoredSize>, Error> {
+        self.sizes_after::<F>(None).await
+    }
+
+    /// The same for the records with a number greater than `number`, if one is given.
+    async fn sizes_after<F: Family>(&self, number: Option<u64>) -> Result<Vec<StoredSize>, Error> {
         let spec = self.declared::<F>()?;
         if spec.lookup() != Lookup::InOrder {
             return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
@@ -283,7 +299,8 @@ impl Store {
         };
         let prefix = generation_prefix(spec.id(), current.generation);
         let mut sizes = Vec::new();
-        let mut after = None;
+        let mut after =
+            number.map(|number| ordered_key(spec.id(), current.generation, number).into());
         loop {
             let page = self.scan_page(&prefix, after.take(), super::PAGE).await?;
             let Some((last, _)) = page.last() else {

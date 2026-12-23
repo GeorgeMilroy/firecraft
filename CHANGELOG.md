@@ -596,9 +596,9 @@ All notable changes to FireCraft are recorded here. The format follows
   outcome and time; an entry opens to what it did to each document, what became of it and whether it
   can be undone, and undoes it or makes it again. An entry without an answer can be looked up: its
   documents are read, the log compares them with what it kept, field by field, and the entry takes
-  the outcome when that is certain. Where its connection has another name or environment today, the
-  entry says so. The
-  log is exported to a file, without values and earlier versions unless you ask for them, and
+  the outcome when that is certain. When it is not, it says why, such as a later change that wrote
+  the same fields. Where its connection has another name or environment today, the entry says so.
+  The log is exported to a file, without values and earlier versions unless you ask for them, and
   cleared after a confirmation.
 - A field can be added, renamed or removed in several Firestore documents at once, the selected or
   the loaded ones, from a column header, the menu of the selection or the command palette. What
@@ -673,8 +673,10 @@ All notable changes to FireCraft are recorded here. The format follows
   type beside it: the integer `36` and the double `36.0`. JSON notation stays inside maps and
   arrays.
 - `activity.list` reads the log from its newest entry and stops when the page is full. `total` is
-  empty while a narrowed-down listing has more pages.
-- The CLI has `activity.look_up`, which finds out what became of a change without an answer.
+  empty while a narrowed-down listing has more pages. `total` and `unreadable` are exact once
+  `read_to_end` is true; until then they are the most and the least there can be.
+- The CLI has `activity.look_up`, which finds out what became of a change without an answer. It
+  says what it read also when the log cannot take the outcome.
 
 ### Fixed
 

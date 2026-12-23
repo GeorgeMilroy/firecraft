@@ -20,7 +20,7 @@ use firecraft_model::{Category, Effect, Error, ErrorCode, StaticText, UtcTime, e
 use firecraft_store::activity::{
     Activity, ActivityEntry, Intended, Outcome, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
-use firecraft_store::records::{ConnectionRecord, Environment};
+use firecraft_store::records::{ConnectionRecord, Environment, RecordId};
 use firecraft_store::{Found, RecordKey, Store};
 
 use super::Reach;
@@ -32,7 +32,6 @@ use super::writes::{
 use crate::command::Context;
 use crate::commands::connections::{open, saved};
 use crate::connections::view::parse_id;
-use crate::local::Slot;
 
 /// There is no such entry on the connection.
 pub const ENTRY_NOT_FOUND: ErrorCode = error_code!("activity.entry_not_found");
@@ -63,26 +62,14 @@ pub(crate) enum Undoable {
     No(StaticText),
 }
 
-/// The numbers of the entries whose change is undone now: each that a later undo undid, unless
-/// that undo was itself undone (JOB-134).
-pub(crate) fn undone(entries: &[(u64, ActivityEntry)]) -> BTreeSet<u64> {
-    let mut undone = BTreeSet::new();
-    // An undo comes after what it undoes, so whether it stands is known when it is met.
-    for (number, entry) in entries.iter().rev() {
-        if let Some(of) = undoes_now(*number, entry, &undone) {
-            undone.insert(of);
-        }
-    }
-    undone
-}
-
 /// The entries of the log from the newest back, as many as are asked for, with those whose change
 /// is undone now. An undo comes after what it undoes, so all that undo an entry were read before it.
 pub(crate) struct Back<'a> {
     store: &'a Store,
     /// Those not read yet, in order.
     numbers: Vec<u64>,
-    /// See [`undone`], for the entries read so far.
+    /// The numbers of the entries whose change is undone now, by the entries read so far: each that
+    /// a later undo undid, unless that undo was itself undone (JOB-134).
     pub(crate) undone: BTreeSet<u64>,
     /// How many could not be read so far (LOC-015).
     pub(crate) unreadable: u64,
@@ -134,13 +121,22 @@ impl<'a> Back<'a> {
         Ok(entries)
     }
 
+    /// The same as far back as the entry `number`, which is not read.
+    pub(crate) async fn after(store: &'a Store, number: u64) -> Result<Self, Error> {
+        Ok(Self {
+            store,
+            numbers: store.sequences_after::<Activity>(number).await?,
+            undone: BTreeSet::new(),
+            unreadable: 0,
+        })
+    }
+
     /// The entries whose change is undone now, as far back as the entry `number`.
     pub(crate) async fn undone_after(
         store: &'a Store,
         number: u64,
     ) -> Result<BTreeSet<u64>, Error> {
-        let mut back = Self::new(store).await?;
-        back.numbers.retain(|of| *of > number);
+        let mut back = Self::after(store, number).await?;
         while !back.next().await?.is_empty() {}
         Ok(back.undone)
     }
@@ -454,16 +450,7 @@ pub(crate) async fn prepare(
     let mut slot = open(context)
         .await
         .map_err(|error| crate::safety::log_unavailable(&error))?;
-    let entries = firecraft_store::activity::entries(slot.store()?).await?;
-    let entry = entries
-        .iter()
-        .find(|(of, entry)| {
-            *of == number
-                && entry.connection_id == id
-                && entry.database_id.as_deref() == Some(database)
-        })
-        .map(|(_, entry)| entry.clone())
-        .ok_or_else(|| Error::new(Category::NotFound, ENTRY_NOT_FOUND))?;
+    let entry = entry_in(slot.store()?, &id, database, number).await?;
     let record = saved(&mut slot, &id).map_err(|_| connection_gone())?.record;
     same_target(&entry, database, &record, context)?;
     let rule = HashRule::from_number(
@@ -472,7 +459,8 @@ pub(crate) async fn prepare(
             .map_or(HashRule::CURRENT.number(), u64::from),
     )?;
     let below_root = context.local().below_root();
-    if let Undoable::No(reason) = undoable(number, &entry, &undone(&entries), below_root) {
+    let undone = Back::undone_after(slot.store()?, number).await?;
+    if let Undoable::No(reason) = undoable(number, &entry, &undone, below_root) {
         return Err(
             Error::new(Category::Unsupported, NOT_UNDOABLE).with_fact(text!("reason"), reason)
         );
@@ -803,17 +791,32 @@ pub(crate) async fn run(
 }
 
 /// The entry `number`, whatever its connection.
-pub(crate) async fn entry_of(slot: &mut Slot, number: u64) -> Result<ActivityEntry, Error> {
-    match slot
-        .store()?
-        .get::<Activity>(&RecordKey::Sequence(number))
-        .await?
-    {
+pub(crate) async fn entry_of(store: &Store, number: u64) -> Result<ActivityEntry, Error> {
+    match store.get::<Activity>(&RecordKey::Sequence(number)).await? {
         Found::Present(entry) => Ok(entry),
         Found::Unreadable(_) => Err(Error::new(
             Category::Conflict,
             firecraft_store::errors::RECORD_UNREADABLE,
         )),
         Found::Missing => Err(Error::new(Category::NotFound, ENTRY_NOT_FOUND)),
+    }
+}
+
+/// The entry `number`, when it is one of `connection` and `database`.
+///
+/// # Errors
+///
+/// As [`entry_of`]; [`ENTRY_NOT_FOUND`] for one of another connection or database.
+pub(crate) async fn entry_in(
+    store: &Store,
+    connection: &RecordId,
+    database: &str,
+    number: u64,
+) -> Result<ActivityEntry, Error> {
+    let entry = entry_of(store, number).await?;
+    if entry.connection_id == *connection && entry.database_id.as_deref() == Some(database) {
+        Ok(entry)
+    } else {
+        Err(Error::new(Category::NotFound, ENTRY_NOT_FOUND))
     }
 }

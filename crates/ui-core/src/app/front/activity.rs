@@ -13,6 +13,7 @@ use firecraft_engine::commands::activity::{
 };
 use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_engine::firestore::undo::SETTLES_AFTER;
+use firecraft_engine::firestore::writes::NOT_APPLIED;
 use firecraft_engine::{Changes, Invocation, Invoker, Notify, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
@@ -194,10 +195,12 @@ impl Wait {
 #[derive(Clone, Debug, Default)]
 pub struct Listed {
     pub entries: Vec<EntryView>,
-    /// How many there are in all that are asked for, where that is known before all were read.
-    pub total: Option<usize>,
-    /// How many entries of the log cannot be read (LOC-015).
+    /// How many there are in all that are asked for, as [`ListOutput::total`] tells it.
+    total: Option<usize>,
+    /// How many entries of the log cannot be read (LOC-015), as far as it was read.
     pub unreadable: u64,
+    /// The log was read to its end, so that both are what they are.
+    read_to_end: bool,
     next: Option<u64>,
     /// What was asked for.
     of: Filters,
@@ -213,7 +216,58 @@ impl Listed {
         self.entries.extend(page.entries);
         self.total = page.total;
         self.unreadable = page.unreadable;
+        self.read_to_end = page.read_to_end;
         self.next = page.next;
+    }
+
+    /// How many entries are listed, and how many there are; none when none is.
+    #[must_use]
+    pub fn count_words(&self) -> Option<String> {
+        let shown = self.entries.len();
+        if shown == 0 {
+            return None;
+        }
+        if !self.has_more() {
+            return Some(tr!(one: "{count} change", other: "{count} changes", count = shown));
+        }
+        Some(match self.total {
+            Some(total) if self.read_to_end => tr!(
+                "The newest {shown} of {total} changes",
+                shown = shown,
+                total = total
+            ),
+            // Some of them may turn out not to be readable.
+            Some(total) => tr!(
+                "The newest {shown} of up to {total} changes",
+                shown = shown,
+                total = total
+            ),
+            None => tr!(
+                "The newest {shown} changes, and there are more",
+                shown = shown
+            ),
+        })
+    }
+
+    /// What there is to say of entries that cannot be read; none when none was met.
+    #[must_use]
+    pub fn unreadable_words(&self) -> Option<String> {
+        if self.unreadable == 0 {
+            return None;
+        }
+        let said = tr!(
+            one: "{count} entry of the log cannot be read, and is not listed. It is kept as it is \
+                  until the log is cleared.",
+            other: "{count} entries of the log cannot be read, and are not listed. They are kept \
+                    as they are until the log is cleared.",
+            count = self.unreadable
+        );
+        Some(if self.read_to_end {
+            said
+        } else {
+            let more = tr!("The older part of the log was not read yet: there may be more.");
+            format!("{said} {more}")
+        })
     }
 }
 
@@ -657,6 +711,10 @@ pub const fn outcome_status(outcome: OutcomeName) -> Status {
 pub fn outcome_words(entry: &EntryView) -> String {
     match entry.outcome {
         OutcomeName::Succeeded => tr!("The change was made."),
+        // It may have landed since (JOB-132).
+        OutcomeName::Failed if entry.code.as_deref() == Some(NOT_APPLIED.as_str()) => tr!(
+            "The change was not made when it was last checked. It can have been made since then."
+        ),
         OutcomeName::Failed => match &entry.code {
             Some(code) => tr!(
                 "The change was not made. The code of the error is {code}.",

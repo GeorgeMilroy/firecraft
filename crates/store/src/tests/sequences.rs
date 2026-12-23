@@ -322,6 +322,11 @@ fn the_records_from_one_number_to_another_are_read_in_order() {
     assert_eq!(read(&numbers), numbers);
     assert_eq!(read(&[4, 6, 7]), [4, 6, 7]);
     assert_eq!(read(&[12]), [12]);
+    let after = |number| run(store.sequences_after::<Events>(number)).unwrap();
+    assert_eq!(after(0), numbers);
+    assert_eq!(after(9), [10, 11, 12]);
+    assert_eq!(after(4), [6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(after(12), Vec::<u64>::new());
     assert_eq!(read(&[]), Vec::<u64>::new());
     assert_eq!(
         run(store.numbered::<Tags>(&[1])).err().unwrap().code(),

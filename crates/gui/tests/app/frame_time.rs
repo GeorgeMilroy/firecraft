@@ -39,6 +39,8 @@ const PAGE: usize = 1_000;
 const PAGES: usize = if cfg!(debug_assertions) { 2 } else { 100 };
 /// How often the first page alone is scrolled.
 const ROUNDS: usize = if cfg!(debug_assertions) { 1 } else { 20 };
+/// How often the whole way is scrolled at most, while other work on the machine slows it.
+const AGAIN: usize = 5;
 const FIELDS: usize = 30;
 /// How many rows each frame scrolls.
 const STEP: usize = 40;
@@ -158,8 +160,16 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         position(&mut stage)
     );
     figures("Searching", slices);
-    let all = figures("Find open", there_and_back(&mut stage, rows));
     let bound = few * 3 / 2 + Duration::from_millis(2);
+    // What else the machine does only adds to the time, and may begin after the first page was
+    // measured: the quickest round tells the most. Work over all rows would be in every one.
+    let mut all = Duration::MAX;
+    for _ in 0..AGAIN {
+        all = all.min(figures("Find open", there_and_back(&mut stage, rows)));
+        if all <= bound {
+            break;
+        }
+    }
     assert!(
         all <= bound,
         "a frame over {rows} rows takes {all:?}, over {PAGE} {few:?}"

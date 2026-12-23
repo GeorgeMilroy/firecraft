@@ -655,6 +655,193 @@ fn what_is_already_as_it_was_needs_no_undo() {
 }
 
 #[test]
+fn a_document_whose_changed_fields_are_as_before_has_nothing_left_to_undo() {
+    covers!(C: "JOB-132", "SEC-056");
+    // The one field of the edit is back, and another client added one.
+    let back = added_to(alice());
+    let project = self::project();
+    let entry = project.edited();
+    project.documents(|documents| documents.change(DB, "users/alice", back.clone()));
+    let commits = project.commits().len();
+    let time = json!(project.time("users/alice"));
+    for params in [
+        json!({ "entry": entry }),
+        decided(entry, "users/alice", &time),
+    ] {
+        let done = project.change(UNDO, &params, Some("users/alice"));
+        assert_eq!(done.ok()["nothing_to_undo"], true);
+    }
+    assert_eq!(project.commits().len(), commits);
+    assert_eq!(project.fields("users/alice"), Some(back.clone()));
+
+    // The same while the undo runs: its commit is refused, and there is nothing to decide.
+    let project = self::project();
+    let entry = project.edited();
+    let changed = back.clone();
+    project.fate([Fate::After(Box::new(|documents| {
+        documents.change(DB, "users/alice", changed);
+    }))]);
+    let done = project.undo(entry, Some("users/alice"));
+    is(&done, "activity.undo_conflict");
+    assert_eq!(done.partials[0]["versions"][0]["state"], "as_before");
+    let again = project.undo(entry, Some("users/alice"));
+    assert_eq!(again.ok()["nothing_to_undo"], true);
+    assert_eq!(project.fields("users/alice"), Some(back));
+}
+
+#[test]
+fn a_field_added_and_gone_again_leaves_nothing_to_undo_whenever_it_is_found() {
+    covers!(C: "JOB-132");
+    let mut empty = alice();
+    empty["m"] = json!({"mapValue": {"fields": {}}});
+    let mut text = alice();
+    text["m"] = string("x");
+    // The map the edit made holds nothing of it any more, or is no map: there is nothing to put
+    // back in it.
+    for now in [empty, text] {
+        for when in [When::Read, When::Refused, When::Settled] {
+            let project = project();
+            let params = project.edit("users/alice", &json!({"m": {"x": 1}}), &["m.x"]);
+            project.change(UPDATE, &params, None).ok();
+            let entry = project.newest();
+            let fields = now.clone();
+            let happens = move |documents: &mut Documents| {
+                documents.change(DB, "users/alice", fields);
+            };
+            match when {
+                When::Read => project.documents(happens),
+                When::Refused => project.fate([Fate::After(Box::new(happens))]),
+                When::Settled => {
+                    project.fate([Fate::Dropped, Fate::After(Box::new(happens))]);
+                }
+            }
+            let done = project.undo(entry, Some("users/alice"));
+            if matches!(when, When::Read) {
+                assert_eq!(done.ok()["nothing_to_undo"], true);
+            } else {
+                // Refused or never answered, it is no success of the undo.
+                is(&done, "activity.undo_conflict");
+                let version = &done.partials[0]["versions"][0];
+                assert_eq!(version["state"], "as_before", "{when:?}");
+                assert_eq!(version["not_restorable"], Value::Null, "{when:?}");
+                let again = project.undo(entry, Some("users/alice"));
+                assert_eq!(again.ok()["nothing_to_undo"], true, "{when:?}");
+            }
+            assert_eq!(project.fields("users/alice"), Some(now.clone()));
+        }
+    }
+}
+
+#[test]
+fn only_the_documents_with_something_left_to_undo_are_asked_about_and_written() {
+    covers!(C: "JOB-132", "SEC-056");
+    for when in [When::Read, When::Refused, When::Settled] {
+        let project = project();
+        let params = json!({
+            "documents": project.named(&["users/alice", "users/bob"]),
+            "change": {"add": {"field": "tag", "value": 1}},
+        });
+        project.change(MANY, &params, None).ok();
+        let entry = project.newest();
+        // The field is gone from one, beside which something was added, and changed in the other.
+        let gone = added_to(alice());
+        let mut other = bob();
+        other["tag"] = json!({"integerValue": "2"});
+        let (alice_now, bob_now) = (gone.clone(), other);
+        let happens = move |documents: &mut Documents| {
+            documents.change(DB, "users/alice", alice_now);
+            documents.change(DB, "users/bob", bob_now);
+        };
+        match when {
+            When::Read => project.documents(happens),
+            When::Refused => project.fate([Fate::After(Box::new(happens))]),
+            When::Settled => project.fate([Fate::Dropped, Fate::After(Box::new(happens))]),
+        }
+        let done = project.undo(entry, Some("2"));
+        is(&done, "activity.undo_conflict");
+        let versions = done.partials[0]["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 1, "{when:?}");
+        assert_eq!(versions[0]["path"], "users/bob");
+        assert_eq!(versions[0]["state"], "changed");
+
+        let decision = decided(entry, "users/bob", &versions[0]["now"]["updateTime"]);
+        project.change(UNDO, &decision, Some("users/bob")).ok();
+        let commits = project.commits();
+        let writes = commits.last().unwrap()["writes"].as_array().unwrap();
+        assert_eq!(writes.len(), 1, "{when:?}");
+        assert_eq!(project.fields("users/alice"), Some(gone));
+        assert_eq!(project.fields("users/bob"), Some(bob()));
+    }
+}
+
+#[test]
+fn what_names_no_fields_is_compared_with_the_whole_document() {
+    covers!(C: "JOB-132", "JOB-133");
+    let state = |project: &Project, entry: u64, path: &str| {
+        let commits = project.commits().len();
+        let done = project.undo(entry, Some(path));
+        is(&done, "activity.undo_conflict");
+        assert_eq!(project.commits().len(), commits);
+        done.partials[0]["versions"][0]["state"].clone()
+    };
+    // A creation, to whose document something was added.
+    let project = self::project();
+    let (id, params, confirm) = each(&project).swap_remove(0);
+    project.change(id, &params, confirm).ok();
+    let path = "users/new";
+    let entry = project.newest();
+    let mut fields = project.fields(path).unwrap();
+    fields["email"] = string("alice@example.com");
+    project.documents(|documents| documents.change(DB, path, fields));
+    assert_eq!(state(&project, entry, path), "changed");
+
+    // A deletion, whose document is there again with something beside what it had.
+    let project = self::project();
+    let params = json!({
+        "path": "users/alice", "update_time": project.time("users/alice"),
+    });
+    project.change(DELETE, &params, Some("users/alice")).ok();
+    let entry = project.newest();
+    project.documents(|documents| documents.change(DB, "users/alice", added_to(alice())));
+    assert_eq!(state(&project, entry, "users/alice"), "changed");
+    project.documents(|documents| documents.change(DB, "users/alice", alice()));
+    let done = project.undo(entry, Some("users/alice"));
+    assert_eq!(done.ok()["nothing_to_undo"], true);
+
+    // An overwrite whose entry does not say what differed, or names what was in no map.
+    for mask in [None, Some(Vec::new()), Some(vec![String::from("name.x")])] {
+        let project = self::project();
+        let entry = overwritten(&project);
+        project.rewrite(entry, |entry| entry.intended[0].mask = mask);
+        project.documents(|documents| {
+            documents.change(DB, "users/alice", added_to(alice()));
+        });
+        assert_eq!(state(&project, entry, "users/alice"), "changed");
+    }
+}
+
+#[test]
+fn a_change_is_not_called_unapplied_by_its_own_fields_alone() {
+    covers!(C: "JOB-260");
+    // The edit never arrives, and another client changes the document beside its field.
+    let project = project();
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let others = added_to(alice());
+    let changed = others.clone();
+    project.fate([
+        Fate::Dropped,
+        Fate::After(Box::new(|documents| {
+            documents.change(DB, "users/alice", changed);
+        })),
+    ]);
+    let done = project.change(UPDATE, &params, None);
+    is(&done, "firestore.document_changed");
+    assert!(done.error().fact("settled").is_some());
+    assert_eq!(done.partials[0]["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(project.fields("users/alice"), Some(others));
+}
+
+#[test]
 fn an_undo_whose_answer_was_lost_is_settled_by_reading() {
     covers!(C: "JOB-260", "JOB-132");
     let project = project();

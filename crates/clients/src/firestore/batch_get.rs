@@ -260,13 +260,7 @@ impl<'a> Reading<'a> {
         match stream.feed(chunk, &mut each) {
             Ok(()) => Ok(()),
             Err(StreamError::Each(error)) => Err(error),
-            Err(StreamError::Read(entry, read)) => {
-                // An entry is read once its last bracket has arrived: one nested too deep is a
-                // document beyond what is read.
-                let too_deep = entry.is_some() && matches!(read, json::ReadError::TooDeep(_));
-                let error = unreadable_text(request, entry, read);
-                Err(if too_deep { error.of_document() } else { error })
-            }
+            Err(StreamError::Read(entry, read)) => Err(unreadable_text(request, entry, read)),
         }
     }
 
@@ -341,10 +335,18 @@ fn read_message<'a>(
     let mut entry = None;
     for (name, value) in members {
         let read = match name.as_str() {
-            "found" => Entry::Found(
-                read_document(value, database.name())
-                    .map_err(|error| unreadable_value(request, Some(index), error).of_document())?,
-            ),
+            "found" => {
+                Entry::Found(read_document(value, database.name()).map_err(|error| {
+                    let error = unreadable_value(request, Some(index), error);
+                    // Only what bears the full name of a document asked for is that document.
+                    let of_asked = value
+                        .get("name")
+                        .and_then(|name| document_path(name, database.name()))
+                        .is_some_and(|path| asked.contains(&path) && !answered.contains_key(&path))
+                        && message.get("missing").is_none();
+                    if of_asked { error.of_document() } else { error }
+                })?)
+            }
             "missing" => Entry::Missing(
                 document_path(value, database.name())
                     .ok_or_else(|| unreadable(request, text!("document_name_invalid"), place()))?,

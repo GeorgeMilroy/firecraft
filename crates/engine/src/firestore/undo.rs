@@ -147,6 +147,27 @@ struct Recorded {
     mask: Option<Vec<FieldPath>>,
 }
 
+impl Recorded {
+    /// Whether every field the change wrote is in `now` as it was before it: nothing of the change
+    /// is left then, whatever others wrote beside it (JOB-132). Never so where the entry names no
+    /// fields, or fields inside what was no map: such a change took more than its fields say.
+    fn fields_as_before(
+        &self,
+        rule: HashRule,
+        now: Option<&Document>,
+        database: &DatabaseName,
+    ) -> bool {
+        let (Some(before), Some(now), Some(mask)) = (&self.before, now, self.mask.as_deref())
+        else {
+            return false;
+        };
+        let of = |fields: &Map| hash(rule, &self.path, fields, Some(mask), database);
+        !mask.is_empty()
+            && masks::fits(&before.fields, mask)
+            && of(&before.fields) == of(&now.fields)
+    }
+}
+
 /// An entry ready to be undone.
 pub(crate) struct Prepared {
     number: u64,
@@ -435,7 +456,7 @@ impl Restoring {
     }
 
     fn judge(&self, one: &Recorded, now: Option<&Document>, database: &DatabaseName) -> Judgement {
-        let state = state_of(
+        let mut state = state_of(
             self.rule,
             &one.path,
             now,
@@ -444,6 +465,9 @@ impl Restoring {
             one.mask.as_deref(),
             database,
         );
+        if state == State::Other && one.fields_as_before(self.rule, now, database) {
+            state = State::Before;
+        }
         let decision = match self.anyway.iter().find(|shown| shown.path == one.path) {
             None => Decision::None,
             Some(shown) if shown.is(now) => Decision::Current,
@@ -452,7 +476,9 @@ impl Restoring {
         let not_restorable = match (&one.before, now, &one.mask) {
             // A field of the change is now inside a value that is no map. To set it would take that
             // value away, which the change did not write.
-            (Some(_), Some(now), Some(mask)) if !masks::fits(&now.fields, mask) => {
+            (Some(_), Some(now), Some(mask))
+                if state != State::Before && !masks::fits(&now.fields, mask) =>
+            {
                 Some(text!("parent_not_a_map"))
             }
             // An entry that does not say which fields the change wrote is undone on what the change

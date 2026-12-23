@@ -1604,6 +1604,17 @@ fn a_read_that_may_succeed_another_time_ends_a_deletion_and_asks_nothing() {
     let off = r#"{"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [{
         "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED",
         "domain": "googleapis.com"}]}}"#;
+    let broken = |database: &str, path: &str| {
+        format!(
+            r#"[{{"found": {{"name": "{database}/documents/{path}",
+                "fields": {{"age": {{"bogus": 1}}}}}}}}]"#
+        )
+    };
+    let deep = format!(
+        r#"[{{"found": {}{}}}]"#,
+        "[".repeat(1_000),
+        "]".repeat(1_000)
+    );
     for index in [3, 4] {
         for (reply, category) in [
             (Some((401, "{}")), Category::Auth),
@@ -1640,6 +1651,15 @@ fn a_read_that_may_succeed_another_time_ends_a_deletion_and_asks_nothing() {
             "[]",
             "{}",
             "[7]",
+            r#"[{"found": 7}]"#,
+            r#"[{"found": "text"}]"#,
+            r#"[{"found": {"token": "synthetic"}}]"#,
+            r#"[{"found": {"name": 7}}]"#,
+            r#"[{"found": {"name": "users/alice", "fields": 7}}]"#,
+            &broken("projects/demo-other/databases/(default)", "users/alice"),
+            &broken("projects/demo-project/databases/other-db", "users/alice"),
+            &broken("projects/demo-project/databases/(default)", "users/zoe"),
+            &deep,
         ] {
             let project = project();
             let (id, params, _) = each(&project).swap_remove(index);
@@ -1648,18 +1668,12 @@ fn a_read_that_may_succeed_another_time_ends_a_deletion_and_asks_nothing() {
             is(&done, "clients.answer_unexpected");
             assert!(project.commits().is_empty(), "{id} {answer}");
         }
-        // A document that arrived and cannot be read never will be.
-        let deep = format!(
-            r#"[{{"found": {}{}}}]"#,
-            "[".repeat(1_000),
-            "]".repeat(1_000)
-        );
-        for answer in [r#"[{"found": {"name": 7}}]"#, &deep] {
-            let project = project();
-            let (id, params, _) = each(&project).swap_remove(index);
-            project.rig.firestore.answer(&read, 200, answer);
-            asks_whole(&project, id, &params, "capture_read_failed");
-        }
+        // A document that was asked for, arrived and cannot be read never will be.
+        let project = project();
+        let (id, params, _) = each(&project).swap_remove(index);
+        let answer = broken("projects/demo-project/databases/(default)", "users/alice");
+        project.rig.firestore.answer(&read, 200, &answer);
+        asks_whole(&project, id, &params, "capture_read_failed");
     }
 }
 
@@ -1895,8 +1909,9 @@ fn a_number_given_for_a_read_confirms_no_change_that_the_documents_show() {
     let params = json!({"documents": documents, "change": {"remove": {"field": "n"}}});
     let done = project.change(MANY, &params, None);
     assert_eq!(texts(done.error()), ["6", "4"]);
-    // In either order they answer that question, and not the one about four documents.
-    for confirm in [&["6", "4"][..], &["4", "6"], &["6"], &["4"]] {
+    // One text alone, or two of which none is their count, do not answer the question about four
+    // documents.
+    for confirm in [&["6"][..], &["4"], &["6", "6"], &["6", "5"]] {
         let done = project.confirming(MANY, &params, confirm);
         asks(&done);
         assert_eq!(texts(done.error()), ["4", "4"], "{confirm:?}");
@@ -1931,6 +1946,105 @@ fn a_number_given_for_a_read_confirms_no_change_that_the_documents_show() {
     project
         .confirming(MANY, &params, &["2", "not_undoable", "2"])
         .ok();
+}
+
+#[test]
+fn the_texts_for_a_read_and_its_change_are_taken_in_any_order() {
+    covers!("SEC-052", "PRD-015");
+    // Six are named, four of them read and two loaded; `lack` of those read lack the field, so that
+    // the question once they are read is about fewer.
+    let ready = |lack: usize| {
+        let (project, paths) = large_reads(3, 4);
+        project.documents(|held| {
+            for path in paths.iter().take(lack) {
+                held.change(DB, path, json!({"other": {"integerValue": "1"}}));
+            }
+            for path in ["many/x0", "many/x1"] {
+                held.put(DB, path, json!({"n": {"integerValue": "1"}}));
+            }
+        });
+        let mut documents = project.named(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+        for path in ["many/x0", "many/x1"] {
+            let got = project.rig.ok(
+                "firestore.documents.get",
+                &project.params(&json!({ "path": path })),
+            );
+            let mut named = project.named(&[path]);
+            named[0]["loaded"] = got["document"].clone();
+            documents.as_array_mut().unwrap().push(named[0].take());
+        }
+        let params = json!({"documents": documents, "change": {"remove": {"field": "n"}}});
+        (project, params)
+    };
+    for (lack, asked, complete, short) in [
+        (
+            0,
+            ["6", "4"],
+            &[&["6", "4"][..], &["6", "6"], &["6", "99"], &["3", "6", "4"]][..],
+            &[&["6"][..], &["4", "99"], &["6", "3"]][..],
+        ),
+        (
+            1,
+            ["5", "4"],
+            &[&["5", "4"], &["5", "5"], &["99", "5"], &["6", "5", "4"]],
+            &[&["5"], &["6", "4"], &["5", "3"], &["99", "99"]],
+        ),
+        (
+            2,
+            ["4", "4"],
+            &[
+                &["4", "4"],
+                &["99", "4"],
+                &["6", "4"],
+                &["4", "4", "4"],
+                &["1", "4", "7"],
+            ],
+            &[&["4"], &["99"], &["4", "3"], &["7", "99"]],
+        ),
+        // Fewer change than are read: what answers the count is no answer for the read.
+        (
+            3,
+            ["3", "4"],
+            &[&["3", "4"], &["3", "99"], &["3", "3", "4"]],
+            &[&["4"], &["4", "4"], &["99", "4"]],
+        ),
+    ] {
+        for (texts_given, passes) in complete
+            .iter()
+            .map(|one| (*one, true))
+            .chain(short.iter().map(|one| (*one, false)))
+        {
+            for confirm in orders(texts_given) {
+                let (project, params) = ready(lack);
+                let done = project.confirming(MANY, &params, &confirm);
+                if passes {
+                    let changed = 6_usize.saturating_sub(lack);
+                    assert_eq!(done.ok()["changed"], changed, "{asked:?} {confirm:?}");
+                } else {
+                    asks(&done);
+                    assert_eq!(texts(done.error()), asked, "{confirm:?}");
+                    assert!(project.commits().is_empty(), "{asked:?} {confirm:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Every order of `texts`.
+fn orders<'a>(texts: &[&'a str]) -> Vec<Vec<&'a str>> {
+    if texts.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut found = Vec::new();
+    for (index, first) in texts.iter().enumerate() {
+        let mut rest = texts.to_vec();
+        rest.remove(index);
+        for mut order in orders(&rest) {
+            order.insert(0, first);
+            found.push(order);
+        }
+    }
+    found
 }
 
 #[test]

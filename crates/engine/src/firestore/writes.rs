@@ -51,7 +51,7 @@ use crate::command::{ConfirmText, Confirmation, Context};
 use crate::commands::connections::{open, saved};
 use crate::commands::firestore::typed;
 use crate::dispatch::{judge_change, refusal};
-use crate::given::StatedChange;
+use crate::given::{Given, StatedChange};
 use crate::local::hex;
 use crate::meter::PathKey;
 use crate::safety::{self, Judged, NamedResource, NotUndoable};
@@ -463,7 +463,8 @@ pub struct Versions {
     /// For an undo, how the version `now` stands to the change it undoes: `as_left` when it is as
     /// that change left it, so that the same undo can be made again without a decision (the document
     /// changed beside the change, or not at all); `as_before` when nothing of the change is there to
-    /// undo; `changed` when it is neither. `None` for any other change.
+    /// undo: the fields it wrote are as they were, whatever else changed, or the whole document is
+    /// where the entry names no fields; `changed` when it is neither. `None` for any other change.
     pub state: Option<&'static str>,
 }
 
@@ -819,9 +820,20 @@ pub(crate) struct Reading<'a> {
 pub(crate) struct LargeRead {
     /// How many items it is.
     items: u64,
-    /// Which of the texts given confirmed it. That one confirms nothing else: it was given for a
-    /// read, and the change may need the same number for what it does (SEC-059).
-    text: usize,
+}
+
+impl LargeRead {
+    /// Every way to take one of the texts of `given` for the read, each with the texts that are
+    /// left for the change. A text confirms one thing: the change may need the same number for what
+    /// it does (SEC-059).
+    fn answered(self, given: &Given) -> impl Iterator<Item = Given> {
+        given
+            .texts()
+            .iter()
+            .enumerate()
+            .filter(move |(_, text)| ConfirmText::AtLeast(self.items).is(text))
+            .map(|(index, _)| given.without(index))
+    }
 }
 
 /// Judges what a change reads before anything of it is read (PRD-015): `None` within the threshold;
@@ -829,9 +841,9 @@ pub(crate) struct LargeRead {
 /// too, as far as it is known without the documents, so that one answer is enough unless they show
 /// more: that it cannot be undone, or that fewer documents change.
 ///
-/// The number alone is judged here. What the user was shown is judged with the change, whose
-/// question holds this one ([`send`]). Of several numbers that will do, the read takes the last, as
-/// it is asked for last, but leaves the count of the change where another will do.
+/// Only whether a number will do is judged here. Which of the texts is the one for the read shows
+/// with the change, whose count may first be known from the documents, and whose question holds this
+/// one, with what the user was shown ([`confirmed`]).
 ///
 /// # Errors
 ///
@@ -846,7 +858,10 @@ pub(crate) fn may_read(
     if reads <= settings.large_read_threshold() {
         return Ok(None);
     }
-    let given = context.given().texts();
+    let read = LargeRead { items: reads };
+    if read.answered(context.given()).next().is_some() {
+        return Ok(Some(read));
+    }
     let record = reach.record();
     let first = reading.paths.first().map(|path| path.format());
     let judged = Judged {
@@ -860,28 +875,10 @@ pub(crate) fn may_read(
         other_principal: reading.other_principal,
         large_read: Some(reads),
     };
-    let wanted = stated(&judged, reading.statement);
-    let of_change = |text: &str| {
-        wanted
-            .iter()
-            .any(|one| matches!(one.text, ConfirmText::Count(_)) && one.text.is(text))
-    };
-    let enough: Vec<(usize, &String)> = given
-        .iter()
-        .enumerate()
-        .filter(|(_, text)| ConfirmText::AtLeast(reads).is(text))
-        .collect();
-    let answer = enough
-        .iter()
-        .rfind(|(_, text)| !of_change(text))
-        .or(enough.last());
-    match answer {
-        Some((text, _)) => Ok(Some(LargeRead {
-            items: reads,
-            text: *text,
-        })),
-        None => Err(refusal(wanted, !given.is_empty())),
-    }
+    Err(refusal(
+        stated(&judged, reading.statement),
+        !context.given().texts().is_empty(),
+    ))
 }
 
 /// The confirmations of `judged`, each with `statement` among its facts.
@@ -1090,7 +1087,8 @@ impl std::fmt::Debug for ViolationView {
 /// Judges the confirmations of the change, and gives what they cover.
 ///
 /// Where one is missing all of them are asked again, so that what is asked is said whole. The
-/// `large_read` was judged before it was made ([`may_read`]), and its text answers nothing here.
+/// `large_read` was judged before it was made ([`may_read`]); here it takes one text for itself, in
+/// whichever way leaves an answer to all of the rest, so that the order of the texts says nothing.
 fn confirmed(
     context: &Context,
     wanted: Vec<Confirmation>,
@@ -1122,17 +1120,23 @@ fn confirmed(
     if of_change.is_empty() {
         return Ok(covers);
     }
-    let given = match large_read {
-        Some(read) => context.given().without(read.text),
-        None => context.given().clone(),
+    let answers: Vec<Given> = match large_read {
+        Some(read) => read.answered(context.given()).collect(),
+        None => vec![context.given().clone()],
     };
-    match judge_change(of_change, &[StatedChange::cleared(&question)], &given) {
-        Ok(()) => Ok(covers),
-        Err(error) if error.fact("outdated").is_some() => {
-            Err(question.with_fact(text!("outdated"), true))
+    let shown = [StatedChange::cleared(&question)];
+    let mut outdated = false;
+    for given in &answers {
+        match judge_change(of_change.clone(), &shown, given) {
+            Ok(()) => return Ok(covers),
+            Err(error) => outdated |= error.fact("outdated").is_some(),
         }
-        Err(_) => Err(question),
     }
+    Err(if outdated {
+        question.with_fact(text!("outdated"), true)
+    } else {
+        question
+    })
 }
 
 // ----- the change ------------------------------------------------------------------------------

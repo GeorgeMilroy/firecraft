@@ -622,6 +622,68 @@ fn a_batch_answer_that_leaves_out_a_name_or_names_another_is_refused() {
 }
 
 #[test]
+fn only_a_document_asked_for_by_its_full_name_counts_as_one_that_arrived() {
+    covers!("FS-306", "SEC-061");
+    let bad = r#""fields":{"f":{"bogus":1}}"#;
+    let (a, other) = (name("c/a"), name("c/other"));
+    let elsewhere = "projects/demo-project/databases/other-db/documents/c/a";
+    let deep = format!("{}{}", "[".repeat(1_000), "]".repeat(1_000));
+    let good = r#""createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z""#;
+    for (answer, arrived) in [
+        (format!(r#"[{{"found":{{"name":"{a}",{bad}}}}}]"#), true),
+        // Wherever its name stands in it.
+        (format!(r#"[{{"found":{{{bad},"name":"{a}"}}}}]"#), true),
+        (
+            format!(r#"[{{"found":{{"name":"{a}","updateTime":7}}}}]"#),
+            true,
+        ),
+        (
+            format!(r#"[{{"found":{{"name":"{other}",{bad}}}}}]"#),
+            false,
+        ),
+        (
+            format!(r#"[{{"found":{{"name":"{elsewhere}",{bad}}}}}]"#),
+            false,
+        ),
+        (format!(r#"[{{"found":{{"name":"c/a",{bad}}}}}]"#), false),
+        (format!(r#"[{{"found":{{{bad}}}}}]"#), false),
+        (String::from(r#"[{"found":"text"}]"#), false),
+        (String::from(r#"[{"found":{"name":7}}]"#), false),
+        (format!(r#"[{{"found":{deep}}}]"#), false),
+        (
+            format!(r#"[{{"found":{{"name":"{a}","fields":{deep}}}}}]"#),
+            false,
+        ),
+        // Already answered, or missing as well: the answer is wrong, not the document.
+        (
+            format!(r#"[{{"found":{{"name":"{a}",{good}}}}},{{"found":{{"name":"{a}",{bad}}}}}]"#),
+            false,
+        ),
+        (
+            format!(r#"[{{"found":{{"name":"{a}",{bad}}},"missing":"{a}"}}]"#),
+            false,
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.answer(200, &answer);
+        let error = rig
+            .drive(batch_get(
+                &rig.retrier(),
+                &google(),
+                &[document("c/a")],
+                None,
+            ))
+            .unwrap_err();
+        assert_eq!(error.error().code().as_str(), "clients.answer_unexpected");
+        let FirestoreError::Unreadable(unreadable) = &error else {
+            panic!("{error:?}")
+        };
+        let short = answer.get(..60).unwrap_or(&answer);
+        assert_eq!(unreadable.is_of_document(), arrived, "{short}");
+    }
+}
+
+#[test]
 fn a_read_past_time_is_sent_in_the_body() {
     covers!("FS-011");
     let time = Timestamp::parse_rfc3339("2026-12-19T10:00:00.5Z").unwrap();

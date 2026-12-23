@@ -363,7 +363,7 @@ impl FirestoreError {
         self
     }
 
-    /// The error, as one of a document that arrived whole ([`Unreadable::is_of_document`]).
+    /// The error, as one of a document that was asked for and arrived ([`Unreadable::is_of_document`]).
     pub(crate) fn of_document(mut self) -> Self {
         if let Self::Unreadable(unreadable) = &mut self {
             unreadable.of_document = true;
@@ -410,8 +410,8 @@ impl Unreadable {
         &self.error
     }
 
-    /// Whether a document arrived whole and is itself what cannot be read, so that reading it again
-    /// ends the same. Otherwise it is the answer that is wrong: no JSON, cut off, or not about what
+    /// Whether a document that was asked for arrived, by its full name, and is itself what cannot be
+    /// read, so that reading it again ends the same. Otherwise it is the answer that is wrong: no JSON, cut off, or not about what
     /// was asked, as from a proxy or a transfer that broke.
     #[must_use]
     pub const fn is_of_document(&self) -> bool {

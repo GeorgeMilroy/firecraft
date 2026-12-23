@@ -22,7 +22,7 @@ use super::running::{Reader, Running};
 use super::spot::Spot;
 use super::versions::{Version, set_at, value_at};
 use super::words;
-use super::writing::{Held, Target, get, version_in};
+use super::writing::{Everything, Held, Target, get, version_in};
 use crate::app::view::ErrorReport;
 use crate::app::workspace::model::TabId;
 use crate::data_views::diff::{RecordDiff, diff_fields};
@@ -281,6 +281,8 @@ pub struct Many {
     pub target: Target,
     pub doing: Doing,
     pub among: Among,
+    /// They stand for everything that is loaded, and were not picked (SEC-061).
+    pub(super) all: Option<Everything>,
     pub(super) tab: TabId,
     pub(super) base: Spot,
     pub this: DatabaseName,
@@ -308,6 +310,7 @@ pub(super) struct Opened {
     pub tab: TabId,
     pub base: Spot,
     pub lasts: Option<String>,
+    pub all: Option<Everything>,
 }
 
 impl Many {
@@ -328,6 +331,7 @@ impl Many {
             target: opened.target,
             doing: wish.doing,
             among: wish.among,
+            all: opened.all,
             tab: opened.tab,
             base: opened.base,
             this: held.this.clone(),
@@ -349,6 +353,11 @@ impl Many {
     }
 
     // ----- what there is ------------------------------------------------------------------------
+
+    /// Why nothing is done with everything now, when they stand for that.
+    pub(super) fn why_not_all(&self) -> Option<String> {
+        self.all.as_ref()?.why.clone()
+    }
 
     #[must_use]
     pub fn field(&self) -> &str {

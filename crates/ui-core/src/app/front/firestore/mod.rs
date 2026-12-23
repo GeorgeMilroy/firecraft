@@ -50,6 +50,7 @@ use self::edit::Edit;
 use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::logged::{Logged, Looking};
+use self::many::Among;
 use self::meter::Meter;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
@@ -930,6 +931,10 @@ impl Firestore {
             Reading::Write(deed) => {
                 let all = match &deed {
                     WriteDeed::Delete(tab, spots) => self.everything(*tab, spots),
+                    WriteDeed::ChangeMany(tab, wish) => match wish.among {
+                        Among::Loaded => self.loaded(*tab),
+                        Among::Selected => self.everything(*tab, &wish.spots),
+                    },
                     _ => None,
                 };
                 if self.refuses(all.as_ref().and_then(|all| all.why.clone())) {
@@ -947,7 +952,13 @@ impl Firestore {
 
     /// Whether `spots` of `tab` stand for everything that it holds, and what is said of that now.
     fn everything(&self, tab: TabId, spots: &[Spot]) -> Option<Everything> {
-        let collection = self.collection(tab).filter(|it| it.is_everything(spots))?;
+        let everything = self.collection(tab)?.is_everything(spots);
+        everything.then(|| self.loaded(tab)).flatten()
+    }
+
+    /// Everything that `tab` holds, and what is said of that now.
+    fn loaded(&self, tab: TabId) -> Option<Everything> {
+        let collection = self.collection(tab)?;
         Some(Everything {
             tab,
             at: collection.spot().clone(),

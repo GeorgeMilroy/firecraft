@@ -400,6 +400,142 @@ mod a_field {
         assert!(news[0].text.contains("500") && news[0].text.contains("501"));
     }
 
+    /// Sixty users, of whom the last page holds one that cannot be read; the first page is loaded.
+    fn with_unread_to_come() -> (Rig, TabId) {
+        let mut rig = Rig::with_users(60);
+        rig.put("users/u0055", json!({"n": {"laterValue": 1}}));
+        let tab = rig.open("users");
+        assert_eq!(rig.collection(tab).unread(), 0);
+        (rig, tab)
+    }
+
+    /// The same change, of the rows that are selected.
+    fn of_selected(rig: &Rig, tab: TabId) -> WriteDeed {
+        let WriteDeed::ChangeMany(_, wish) = rig.wish(tab, Doing::Remove, "n") else {
+            panic!("another deed");
+        };
+        let among = Among::Selected;
+        WriteDeed::ChangeMany(tab, Wish { among, ..wish })
+    }
+
+    const REFUSED: &str = "1 document of this result cannot be read here";
+
+    #[test]
+    fn of_everything_is_not_changed_while_documents_cannot_be_read_and_of_picked_rows_is() {
+        covers!("SEC-061", "JOB-261");
+        let (mut rig, tab) = with_unread_to_come();
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.collection(tab).unread(), 1);
+        rig.forget();
+        rig.changes(tab, Doing::Remove, "n");
+        assert!(rig.sheet().is_none(), "all that is loaded");
+        assert!(rig.news()[0].text.starts_with(REFUSED));
+
+        rig.collection(tab).select_as(0..59, Some(0), true);
+        let deed = of_selected(&rig, tab);
+        rig.write(deed);
+        assert!(rig.sheet().is_none(), "all that was selected at once");
+        assert!(rig.news().last().unwrap().text.starts_with(REFUSED));
+
+        // The same rows as a range that was picked.
+        rig.collection(tab).select(0..59, Some(0));
+        let deed = of_selected(&rig, tab);
+        rig.write(deed);
+        assert_eq!(rig.plan().0.len(), 59);
+        rig.presses();
+        assert_eq!(rig.commits(), 1);
+    }
+
+    #[test]
+    fn of_everything_is_judged_again_when_it_is_answered() {
+        covers!("SEC-061", "JOB-261");
+        for selected in [false, true] {
+            let (mut rig, tab) = with_unread_to_come();
+            if selected {
+                rig.collection(tab).select_as(0..50, Some(0), true);
+                let deed = of_selected(&rig, tab);
+                rig.write(deed);
+            } else {
+                rig.changes(tab, Doing::Remove, "n");
+            }
+            assert_eq!(rig.plan().0.len(), 50);
+            // The next page brings one that cannot be read.
+            rig.read(Reading::MoreInTab(tab));
+            rig.presses();
+            let problem = rig.many().problem.clone().unwrap();
+            assert!(problem.message.starts_with(REFUSED), "{selected}");
+            assert_eq!(rig.commits(), 0);
+            rig.answer_sheet(Answer::No);
+            assert!(rig.sheet().is_none(), "it cannot be left");
+        }
+        // The rows that were picked are changed all the same.
+        let (mut rig, tab) = with_unread_to_come();
+        rig.collection(tab).select(0..50, Some(0));
+        let deed = of_selected(&rig, tab);
+        rig.write(deed);
+        rig.read(Reading::MoreInTab(tab));
+        rig.presses();
+        assert_eq!(rig.commits(), 1);
+    }
+
+    #[test]
+    fn of_everything_is_judged_again_when_the_question_over_it_is_answered() {
+        covers!("SEC-061", "SEC-052");
+        let (mut rig, tab) = with_unread_to_come();
+        rig.set("undo.capture_items", 1);
+        rig.settle();
+        rig.changes(tab, Doing::Remove, "n");
+        rig.presses();
+        assert_eq!(rig.question().asks, Asks::Count(50));
+        rig.read(Reading::MoreInTab(tab));
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), 0);
+        let many = rig.many();
+        assert!(many.problem.as_ref().unwrap().message.starts_with(REFUSED));
+        assert!(!many.is_sending());
+    }
+
+    #[test]
+    fn of_everything_is_not_read_whole_while_documents_cannot_be_read() {
+        covers!("SEC-061");
+        let (mut rig, tab) = Rig::with_people();
+        rig.put("users/eva", json!({"name": {"laterValue": 1}}));
+        projected(&mut rig, tab);
+        rig.collection(tab).select(0..2, Some(0));
+        let deed = of_selected(&rig, tab);
+        rig.write(deed);
+        rig.answer_sheet(Answer::ReadWhole);
+        assert_eq!(rig.sent(), 2, "picked");
+        rig.answer_sheet(Answer::No);
+
+        rig.put("users/eva", json!({}));
+        rig.read(Reading::Run(tab));
+        rig.changes(tab, Doing::Remove, "age");
+        rig.put("users/eva", json!({"name": {"laterValue": 1}}));
+        rig.read(Reading::Run(tab));
+        rig.forget();
+        rig.answer_sheet(Answer::ReadWhole);
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.many().problem.is_some());
+    }
+
+    #[test]
+    fn of_a_document_that_is_gone_by_now_keeps_all_from_being_changed() {
+        covers!("JOB-261");
+        let (mut rig, tab) = Rig::with_people();
+        projected(&mut rig, tab);
+        rig.changes(tab, Doing::Remove, "age");
+        rig.network
+            .documents
+            .lock()
+            .unwrap()
+            .remove("(default)", "users/bob");
+        rig.answer_sheet(Answer::ReadWhole);
+        assert_eq!(rig.many().plan.blocked, [(Block::Gone, vec![1])]);
+        rig.presses();
+        assert_eq!(rig.commits(), 0);
+    }
+
     #[test]
     fn is_not_changed_beside_an_edit_that_is_not_saved() {
         covers!("UX-365");
@@ -433,6 +569,8 @@ mod a_field {
         assert_eq!(rig.many().to_read(), 3);
         // A field that was not asked for is not taken to be missing.
         assert_eq!(rig.plan(), (Vec::new(), Vec::new()));
+        let why = rig.many().why_not().unwrap();
+        assert!(why.contains("Read the documents whole"), "{why}");
         rig.presses();
         assert_eq!(rig.sent(), 0, "nothing is read that was not agreed to");
         rig.answer_sheet(Answer::ReadWhole);

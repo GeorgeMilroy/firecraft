@@ -589,8 +589,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A document that holds a value FireCraft does not know no longer hides the others of its page.
   Collections, queries and the navigator show the others and say how many are left out, and the
   results of the commands count them as `unread`, which the CLI also says on its error stream.
-  Copying or deleting everything at once is refused while some are left out; rows that you pick
-  are copied and deleted as before.
+  Copying or deleting everything at once, or changing a field in all of it, is refused while some
+  are left out; rows that you pick are copied and deleted as before.
 - Activity: the log of every change FireCraft made to a project, opened from the top bar, the menu
   or the command palette. It is searched by document path and narrowed down by connection, service,
   outcome and time; an entry opens to what it did to each document, what became of it and whether it

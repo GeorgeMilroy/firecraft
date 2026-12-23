@@ -1214,7 +1214,9 @@ impl Writing {
             WriteDeed::Delete(tab, spots) => {
                 self.delete(engine, connections, tab, &spots, (all, held));
             }
-            WriteDeed::ChangeMany(tab, wish) => self.change_many(connections, tab, &wish, held),
+            WriteDeed::ChangeMany(tab, wish) => {
+                self.change_many(connections, tab, &wish, (all, held));
+            }
             WriteDeed::Undo(done) => self.undo(engine, connections, &done, Vec::new()),
             WriteDeed::UndoLast(done) => self.undo_last(engine, connections, &done),
             WriteDeed::LookUp(number) => self.look_up(engine, number),
@@ -1500,7 +1502,7 @@ impl Writing {
         connections: &Connections,
         tab: TabId,
         wish: &Wish,
-        held: impl Fn(TabId, &Spot) -> Option<Held>,
+        (all, held): (Option<Everything>, impl Fn(TabId, &Spot) -> Option<Held>),
     ) {
         let Some(first) = wish.spots.first() else {
             return;
@@ -1536,6 +1538,7 @@ impl Writing {
             tab,
             base: Spot::database(&first.connection, &first.database),
             lasts: self.keeps_none.then(|| reason_words(wire!("capture_off"))),
+            all,
         };
         let many = Many::new(opened, wish, &known, documents);
         self.open_sheet(Sheet::Many(Box::new(many)), true);
@@ -1575,6 +1578,11 @@ impl Writing {
             }
             Answer::More => {
                 many.show_more();
+                return;
+            }
+            // A page may have come since the dialog was opened (SEC-061).
+            Answer::ReadWhole | Answer::Change(_) if many.why_not_all().is_some() => {
+                many.problem = many.why_not_all().map(said);
                 return;
             }
             Answer::ReadWhole => {
@@ -1622,7 +1630,7 @@ impl Writing {
             diff: None,
             undoes: None,
             decided: Vec::new(),
-            all: None,
+            all: many.all.clone(),
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -2076,7 +2084,11 @@ impl Writing {
             _ => None,
         };
         if sends && let Some(why) = all.and_then(|all| all.why.clone()) {
-            self.say(Status::Warning, why);
+            let by = match sheet {
+                Sheet::Question(question) => question.change.by,
+                _ => For::Alone,
+            };
+            self.say_not_all(by, why);
             return;
         }
         match sheet {
@@ -3337,6 +3349,7 @@ impl Writing {
         let asked = self.sheets.iter_mut().filter_map(|sheet| match sheet {
             Sheet::Question(question) => question.change.all.as_mut(),
             Sheet::Differs(differs) => differs.all_of.as_mut(),
+            Sheet::Many(many) => many.all.as_mut(),
             _ => None,
         });
         for all in sent.chain(asked) {
@@ -3350,9 +3363,17 @@ impl Writing {
         let why = change.why_not_all();
         let refused = why.is_some();
         if let Some(why) = why {
-            self.say(Status::Warning, why);
+            self.say_not_all(change.by, why);
         }
         refused
+    }
+
+    /// Says where it was asked that nothing is done with everything, for `why`.
+    fn say_not_all(&mut self, by: For, why: String) {
+        match by {
+            For::Many(..) => self.give_back(by, Some(said(why))),
+            _ => self.say(Status::Warning, why),
+        }
     }
 
     /// The engine asks before it sends `change`.

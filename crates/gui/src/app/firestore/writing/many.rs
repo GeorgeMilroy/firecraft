@@ -565,6 +565,11 @@ impl AppView {
         let count = spots.len();
         let first = spots.first()?;
         let writing = &self.front.firestore.writing;
+        let collection = self.front.firestore.collection(tab);
+        // What stands for everything leaves out no document in silence (SEC-061).
+        let not_all = collection
+            .filter(|it| among == Among::Loaded || it.is_everything(spots))
+            .and_then(Collection::why_not_all);
         let too_many = too_many(count);
         // What cannot be chosen names no documents.
         let named = if too_many.is_some() { &[] } else { spots };
@@ -613,6 +618,7 @@ impl AppView {
         ];
         let deed = Deed::new(menu, Some(Icon::ListTree), Vec::new())
             .unless(self.why_not_written(first))
+            .unless(not_all)
             .unless(too_many)
             .unless(busy);
         Some(deed.inner(inner).into())

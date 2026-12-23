@@ -367,3 +367,101 @@ fn the_totals_say_that_they_count_them() {
         "With the documents that cannot be read here"
     ));
 }
+
+const LOADED: &str = "In the 7 loaded documents";
+const SELECTED: &str = "In the 7 selected documents";
+
+/// What the palette offers for `query`.
+fn offered(rig: &Rig, stage: &mut Stage<AppView>, query: &str) -> Vec<String> {
+    rig.press(stage, "ctrl-k");
+    stage.enter(query);
+    rig.settle(stage);
+    let tree = stage.tree();
+    let names = tree.all("ListBoxOption").map(|node| node.name.clone());
+    names.collect()
+}
+
+#[test]
+fn a_field_of_everything_is_not_changed_from_the_header_the_selection_or_the_palette() {
+    covers!(UI: "SEC-061", "FS-218");
+    let rig = with_unread();
+    let mut stage = users(&rig, "Table");
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    let item = node(&mut stage, "MenuItem", LOADED);
+    assert!(
+        item.disabled && item.description.contains(REFUSED),
+        "{item:?}"
+    );
+    rig.press(&mut stage, "escape");
+
+    to_the_rows(&rig, &mut stage);
+    rig.press(&mut stage, "secondary-a");
+    for (role, on) in [("GridCell", "berto"), ("ColumnHeader", "active")] {
+        menu_of(&rig, &mut stage, role, on);
+        let item = node(&mut stage, "MenuItem", SELECTED);
+        assert!(
+            item.disabled && item.description.contains(REFUSED),
+            "{on}: {item:?}"
+        );
+        rig.press(&mut stage, "escape");
+    }
+
+    for query in ["loaded remove a field", "selected remove a field"] {
+        let offers = offered(&rig, &mut stage, query);
+        let found = offers.iter().any(|name| name.contains("Remove a field"));
+        assert!(!found, "{query}: {offers:?}");
+        rig.press(&mut stage, "escape");
+        rig.press(&mut stage, "escape");
+    }
+    assert_eq!(rig.network.commits(), 0);
+
+    // The palette offers it where each document was read.
+    let rig = stocked();
+    let mut stage = users(&rig, "Table");
+    let offers = offered(&rig, &mut stage, "loaded remove a field");
+    assert!(
+        offers.iter().any(|name| name.contains("Remove a field")),
+        "{offers:?}"
+    );
+}
+
+#[test]
+fn a_field_of_rows_that_were_picked_as_a_range_is_changed() {
+    covers!(UI: "SEC-061", "FS-218");
+    let rig = with_unread();
+    let mut stage = users(&rig, "Table");
+    select_to(&rig, &mut stage, "ada", "ghost");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    rig.click(&mut stage, "MenuItem", SELECTED);
+    rig.click(&mut stage, "MenuItem", "Remove a field…");
+    stage.enter("active");
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Remove it from 6 documents");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Remove it from 6 documents");
+    assert_eq!(rig.network.commits(), 1);
+    assert!(says(&mut stage, "6 documents were changed."));
+}
+
+#[test]
+fn a_question_about_everything_that_a_later_page_overtakes_says_so_and_sends_nothing() {
+    covers!(UI: "SEC-061", "FS-218");
+    let rig = stocked();
+    let mut stage = users(&rig, "Table");
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/held-id", json!({"x": {"heldType": 1}}));
+    });
+    // What was asked for before the dialog arrives behind it.
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    rig.click(&mut stage, "MenuItem", LOADED);
+    rig.click(&mut stage, "MenuItem", "Remove this field…");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Remove it from 6 documents");
+    assert!(says(&mut stage, REFUSED));
+    assert!(!says(&mut stage, "Type the project ID"));
+    assert_eq!(rig.network.commits(), 0);
+}

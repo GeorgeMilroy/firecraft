@@ -104,3 +104,4 @@ firestore.documents.duplicate
 firestore.documents.delete
 firestore.documents.delete_selected
 firestore.documents.update_many
+activity.look_up

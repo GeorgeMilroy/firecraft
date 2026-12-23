@@ -70,6 +70,7 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(data::EraseAll)?;
     registry.register(activity::List)?;
     registry.register(activity::Get)?;
+    registry.register(activity::LookUp)?;
     registry.register(activity::Export)?;
     registry.register(activity::Clear)?;
     registry.register(activity::Undo)?;

@@ -235,8 +235,6 @@ pub const OFFERED_FIELDS: usize = 8;
 pub const READ_AGAIN_AT_A_TIME: usize = 8;
 /// How many documents are compared in a question before more are asked for.
 pub const COMPARED_DOCUMENTS: usize = 20;
-/// How many entries of the log are looked through for a change whose outcome was not known.
-pub const LOOKED_THROUGH_ENTRIES: usize = 50;
 /// How many entries of the log are read at a time, and at most when it is read again (JOB-121).
 pub const ACTIVITY_PAGE: usize = 100;
 pub const ACTIVITY_PAGE_MOST: usize = 200;

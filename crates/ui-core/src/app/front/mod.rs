@@ -944,7 +944,7 @@ impl Front {
             ActivityDeed::Leave => self.activity.leave(),
             // Only what is shown is undone: another change of the same entry is shown first.
             ActivityDeed::Undo(logged) => {
-                if logged.undoable && self.activity.holds(&logged) {
+                if logged.undoable && self.activity.holds(&self.connections, &logged) {
                     self.firestore
                         .undo_logged(&self.engine, &self.connections, &logged);
                 } else {
@@ -952,16 +952,11 @@ impl Front {
                 }
             }
             ActivityDeed::LookUp(logged) => {
-                let detail = self
-                    .activity
-                    .detail()
-                    .filter(|_| self.activity.holds(&logged));
                 let view = self.connections.get(&logged.connection);
-                if let Some(detail) = detail
+                if self.activity.holds(&self.connections, &logged)
                     && why_not_read(view, &logged).is_none()
                 {
-                    self.firestore
-                        .look_up_logged(&self.engine, logged, &detail.output);
+                    self.firestore.look_up_logged(&self.engine, logged);
                 }
             }
             ActivityDeed::AskExport => self.data.ask_log_export(),

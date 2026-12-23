@@ -7,13 +7,15 @@
 //! both families are chosen inside [`Store::append_linked`], as [`Store::append`] chooses one,
 //! so that no caller ever holds a number another call could be given (LOC-072).
 
-use firecraft_model::{Category, Error};
-use firecraft_ports::{MaybeSend, WriteBatch};
+use std::ops::Bound;
 
-use super::{Change, Deleting, OwnChanges, RecordKey, Staged, Store, count_puts};
+use firecraft_model::{Category, Error};
+use firecraft_ports::{KeyRange, MaybeSend, WriteBatch};
+
+use super::{Change, Deleting, Found, OwnChanges, RecordKey, Staged, Store, count_puts};
 use crate::errors::{self, SAME_FAMILY, WRONG_RECORD_KEY};
 use crate::family::{Family, FamilySpec, Lookup};
-use crate::layout::{RECORDS, generation_prefix, parse_sequence};
+use crate::layout::{RECORDS, generation_prefix, ordered_key, parse_sequence};
 
 /// One record of a family read in order, with the size of its stored key and value as written
 /// (LOC-002).
@@ -225,6 +227,42 @@ impl Store {
             .into_iter()
             .map(|size| size.sequence)
             .collect())
+    }
+
+    /// The records of `F`, a family read in order, numbered from the first of `numbers` to the
+    /// last, in order, each with its number; `numbers` are some that [`Store::sequences`] gave, in
+    /// order. A caller that goes through a long family reads so much of it as it needs, and no
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// [`errors::WRONG_RECORD_KEY`] for a family found by natural key; or as [`Store::get`].
+    pub async fn numbered<F: Family>(
+        &self,
+        numbers: &[u64],
+    ) -> Result<Vec<(u64, Found<F::Record>)>, Error> {
+        let spec = self.declared::<F>()?;
+        if spec.lookup() != Lookup::InOrder {
+            return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
+        }
+        let current = self.usable(spec)?.current;
+        let (Some(current), [first, .., last] | [first @ last]) = (current, numbers) else {
+            return Ok(Vec::new());
+        };
+        let prefix = generation_prefix(spec.id(), current.generation);
+        let range = KeyRange {
+            start: Bound::Included(ordered_key(spec.id(), current.generation, *first).into()),
+            end: Bound::Included(ordered_key(spec.id(), current.generation, *last).into()),
+        };
+        let stored = self.ports.kv.scan(RECORDS, range, numbers.len()).await?;
+        let mut records = Vec::with_capacity(stored.len());
+        for (key, value) in stored {
+            let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
+            if let Some(number) = key.strip_prefix(&prefix).and_then(parse_sequence) {
+                records.push((number, self.read_record::<F>(current, key, &value).await?));
+            }
+        }
+        Ok(records)
     }
 
     /// The stored size of each record of the live generation of `F`, a family read in order,

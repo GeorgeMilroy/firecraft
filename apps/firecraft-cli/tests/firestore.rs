@@ -439,6 +439,15 @@ fn documents_are_changed_and_the_log_is_read_exported_and_cleared_from_the_cli()
     let newest = listed["entries"][0]["entry"].clone();
     let entry = run(home.path(), "activity.get", &json!({"entry": newest}));
     assert_eq!(entry["before"].as_array().unwrap().len(), 2);
+    // What became of it is known: a look-up says so, and reads nothing.
+    let looked = run(
+        home.path(),
+        "activity.look_up",
+        &with(json!({"entry": newest})),
+    );
+    assert_eq!(looked["change"]["outcome"], "succeeded");
+    assert_eq!(looked["documents"], json!([]));
+    assert_eq!(looked["settled"], false);
     let exported = run(home.path(), "activity.export", &json!({}));
     assert_eq!(exported["entries"], 5);
     confirmed("activity.clear", &json!({}), "activity");

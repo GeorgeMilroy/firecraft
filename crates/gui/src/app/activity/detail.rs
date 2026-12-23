@@ -3,10 +3,11 @@
 
 use firecraft_engine::commands::activity::{BeforeView, OutcomeName};
 use firecraft_i18n::tr;
+use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::activity::{
     ActivityDeed, Detail, Opened, environment, outcome_name, outcome_status, outcome_words, place,
-    settles_at, time_of, title, why_not_undone,
+    settles_at, time_of, title, today, why_not_looked_up, why_not_undone,
 };
 use firecraft_ui_core::app::front::firestore::logged::{
     Logged, Looking, Told, before_text, parameters, parts, why_not_read,
@@ -62,12 +63,12 @@ pub(super) struct Documents {
 }
 
 fn documents_of(detail: &Detail, from: usize, most: usize, cx: &mut gpui::App) -> Vec<Shown> {
-    let Some(this) = detail.logged().and_then(|logged| {
-        firecraft_model::firestore::DatabaseName::new(&logged.project, &logged.database)
-    }) else {
+    let entry = &detail.output.change;
+    let database = entry.database.as_deref();
+    let this = database.and_then(|id| DatabaseName::new(&entry.project, id));
+    let Some(this) = this else {
         return Vec::new();
     };
-    let entry = &detail.output.change;
     let paths = entry.targets.iter().skip(from);
     let paths: Vec<String> = paths.take(most.saturating_sub(from)).cloned().collect();
     let after = if entry.outcome == OutcomeName::Succeeded {
@@ -222,6 +223,18 @@ impl AppView {
             .tone(tone(status))
             .icon(status.icon());
         let text = |text: &str| say(text, Type::Small, c.text, theme).w_full();
+        let today = today(entry, self.front.connections.get(&entry.connection));
+        let today = today.map(|(name, tag)| {
+            let said = tr!("The connection is {name} today", name = name);
+            div()
+                .id("today")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme.space.s)
+                .child(say(&said, Type::Small, c.text, theme))
+                .child(environment_tag(tag))
+        });
         let undone = entry.undoes.map(|undid| {
             Button::new("undid", tr!("Show the change that it undid"))
                 .kind(Kind::Quiet)
@@ -253,6 +266,7 @@ impl AppView {
                             .child(say(&place(entry), Type::Button, c.text, theme))
                             .child(environment_tag(environment(entry))),
                     )
+                    .children(today)
                     .child(text(&outcome_words(entry)))
                     .children(self.entry_undo(detail, theme, cx))
                     .children(self.entry_look_up(detail, theme, cx))
@@ -309,7 +323,7 @@ impl AppView {
         if let Some(why) = why_not_undone(entry, way) {
             return vec![said(&why)];
         }
-        let Some(logged) = detail.logged() else {
+        let Some(logged) = detail.logged(&self.front.connections) else {
             return Vec::new();
         };
         let mut parts = Vec::new();
@@ -348,13 +362,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let entry = &detail.output.change;
-        let Some(logged) = detail
-            .logged()
-            .filter(|logged| entry.outcome == OutcomeName::Unknown && !logged.paths.is_empty())
-        else {
+        let Some(logged) = detail.logged(&self.front.connections) else {
             return Vec::new();
         };
-        let of = |looking: &&Looking| looking.logged == logged;
+        // Once the log knows the outcome, the entry is another one, and what was found stays.
+        let of = |looking: &&Looking| {
+            looking.logged.entry == logged.entry && looking.logged.connection == logged.connection
+        };
         let looking = self.front.firestore.looking.as_ref().filter(of);
         let view = self.front.connections.get(&logged.connection);
         let count = logged.paths.len();
@@ -374,6 +388,13 @@ impl AppView {
                 let found = banner("found-out", Status::Info, &said, Vec::new(), theme);
                 parts.push(found.into_any_element());
             }
+        }
+        if !entry.can_look_up {
+            if let Some(said) = why_not_looked_up(entry) {
+                let said = say(&said, Type::Small, theme.colors.text_secondary, theme);
+                parts.push(said.w_full().into_any_element());
+            }
+            return parts;
         }
         let label = tr!(
             one: "Look it up: read {count} document",
@@ -403,7 +424,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let c = theme.colors;
-        let logged = detail.logged()?;
+        let logged = detail.logged(&self.front.connections)?;
         let documents = pane.detail.as_ref()?;
         let shown = documents.shown.iter().zip(&logged.paths);
         let shown = shown.enumerate().map(|(at, (shown, path))| {

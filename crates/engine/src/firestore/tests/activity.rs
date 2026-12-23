@@ -1,6 +1,9 @@
 //! The activity log's own commands: what a change left in it, listed, shown, exported and cleared
 //! (JOB-120 to JOB-123).
 
+use firecraft_store::Found;
+use firecraft_store::activity::Activity;
+
 use super::writes::*;
 use super::*;
 
@@ -58,6 +61,57 @@ fn the_log_is_listed_newest_first_by_page_and_by_filter() {
         .rig
         .run("activity.list", &json!({"since": "yesterday"}));
     assert_eq!(code(refused), "activity.time_invalid");
+}
+
+#[test]
+fn a_page_of_a_long_log_reads_no_further_back_than_it_must() {
+    covers!("JOB-120");
+    let project = project();
+    let params = project.edit("users/bob", &json!({"nick": "Robbie"}), &["nick"]);
+    let first = project.change(UPDATE, &params, None).ok()["entry"].clone();
+    let undo = json!({"entry": first});
+    project
+        .change("activity.undo", &undo, Some("users/bob"))
+        .ok();
+    // Many more changes, which undo nothing.
+    block_on(async {
+        let local = project.rig.engine.local();
+        let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+        let store = slot.store().unwrap();
+        let numbers = store.sequences::<Activity>().await.unwrap();
+        let found = store.numbered::<Activity>(&numbers[..1]).await.unwrap();
+        let [(_, Found::Present(entry))] = &found[..] else {
+            panic!("the entry is not there");
+        };
+        for _ in 0..600 {
+            store.append::<Activity>(entry.clone()).await.unwrap();
+        }
+    });
+    let list = |params: Value| project.rig.ok("activity.list", &params);
+    let page = list(json!({"limit": 2}));
+    assert_eq!((numbers(&page).len(), &page["total"]), (2, &json!(602)));
+    let page = list(json!({"limit": 2, "search": "bob"}));
+    assert_eq!(numbers(&page).len(), 2);
+    assert_eq!(page["total"], Value::Null, "it read what it did not need");
+    assert!(page["next"].is_u64());
+    // To the end, page by page: each entry once, and how many there are.
+    let mut all = Vec::new();
+    let mut before = Value::Null;
+    let last = loop {
+        let page = list(json!({"limit": 200, "search": "bob", "before": before}));
+        all.extend(numbers(&page));
+        before = page["next"].clone();
+        if before.is_null() {
+            break page;
+        }
+    };
+    assert_eq!((all.len(), &last["total"]), (602, &json!(602)));
+    assert!(all.is_sorted_by(|newer, older| newer > older));
+    // What a later change undid is known however far back it is.
+    let oldest = last["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(oldest["entry"], first);
+    assert_eq!(oldest["not_undoable"], "already_undone");
+    assert_eq!(list(json!({"search": "nobody"}))["total"], 0);
 }
 
 #[test]

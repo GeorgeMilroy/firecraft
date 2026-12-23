@@ -29,7 +29,7 @@ impl Project {
             .collect()
     }
 
-    fn with_store<T>(&self, work: impl AsyncFnOnce(&mut Store) -> T) -> T {
+    pub(super) fn with_store<T>(&self, work: impl AsyncFnOnce(&mut Store) -> T) -> T {
         block_on(async {
             let local = self.rig.engine.local();
             let mut slot = local.hold(StoreNeed::Open).await.unwrap();
@@ -39,7 +39,7 @@ impl Project {
     }
 
     /// Changes the stored entry `number`.
-    fn rewrite(&self, number: u64, change: impl FnOnce(&mut ActivityEntry)) {
+    pub(super) fn rewrite(&self, number: u64, change: impl FnOnce(&mut ActivityEntry)) {
         self.with_store(async |store| {
             let entries = firecraft_store::activity::entries(store).await.unwrap();
             let (_, mut entry) = entries.into_iter().find(|(of, _)| *of == number).unwrap();
@@ -1180,7 +1180,7 @@ fn a_snapshot_is_used_for_its_own_entry_alone() {
 
 impl Project {
     /// Turns the capture on or off, confirmed with the setting's key.
-    fn capture(&self, on: bool) {
+    pub(super) fn capture(&self, on: bool) {
         let options = crate::Options {
             confirm: Some(String::from("undo.capture")),
         };

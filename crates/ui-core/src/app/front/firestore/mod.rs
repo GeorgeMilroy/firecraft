@@ -7,6 +7,7 @@
 //! All of it is the project's data: it lives here only, and no `Debug` form shows it (SEC-091).
 
 pub mod asking;
+mod check;
 pub mod collection;
 pub mod databases;
 pub mod document;
@@ -31,7 +32,6 @@ pub mod writing;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use firecraft_engine::commands::activity::GetOutput;
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
@@ -564,7 +564,7 @@ impl Firestore {
         ended |= self.writing.follow(&reader, connections);
         let mut found = self.writing.take_landed();
         if let Some(looking) = &mut self.looking {
-            ended |= looking.follow(&reader, &mut found);
+            ended |= looking.follow(&mut found);
         }
         for landed in found {
             self.land(landed);
@@ -608,10 +608,10 @@ impl Firestore {
         self.writing.undo_logged(&engine, connections, logged);
     }
 
-    /// Reads the documents of a change of the log, to find out what became of it.
-    pub(super) fn look_up_logged(&mut self, invoker: &Invoker, logged: Logged, detail: &GetOutput) {
+    /// Asks the log what became of one of its changes.
+    pub(super) fn look_up_logged(&mut self, invoker: &Invoker, logged: Logged) {
         let engine = Reader::new(invoker, &self.endings);
-        self.looking = Looking::begin(&engine, logged, detail);
+        self.looking = Looking::begin(&engine, logged);
     }
 
     fn list_databases(&mut self, engine: &Reader, connection: &str) {

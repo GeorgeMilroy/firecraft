@@ -616,6 +616,12 @@ impl Many {
         }
     }
 
+    /// Reads no more, for `problem`.
+    pub(super) fn stop_reading(&mut self, problem: ErrorReport) {
+        self.stage = Stage::Open;
+        self.problem = Some(problem);
+    }
+
     /// Takes in the documents that were read whole. Whether one was.
     pub(super) fn follow(&mut self, engine: &Reader) -> bool {
         let Stage::Reading { left, running } = &mut self.stage else {

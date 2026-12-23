@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use firecraft_engine::commands::activity::{List, ListOutput, ListParams, OutcomeName};
+use firecraft_engine::commands::activity::{EntryView, LookUpOutput};
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
 use firecraft_engine::commands::firestore_writes::{FieldChange, UpdateManyParams};
 use firecraft_engine::commands::utilities::{Generate, GenerateOutput, GenerateParams, Kind as Id};
@@ -25,10 +25,11 @@ use firecraft_model::firestore::{
 };
 use firecraft_model::{Error, FactItem, FactValue};
 
+use super::check::{self, Check, Checked, Told};
 use super::drafts::{Drafts, Form, Shared};
 use super::edit::{Edit, Planned, State};
 use super::is_emulator;
-use super::logged::Logged;
+use super::logged::{Found, Logged};
 use super::many::{Doing, Many, Opened, Wish, too_many};
 use super::rows;
 use super::running::{Reader, Running, Step};
@@ -43,9 +44,7 @@ use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Workspace};
 use crate::data_views::diff::{ChangeKind, RecordDiff, diff_fields};
 use crate::status::{Environment, Status};
-use crate::tokens::data::{
-    COMPARED_DOCUMENTS, KEPT_CHANGES, LOOKED_THROUGH_ENTRIES, READ_AGAIN_AT_A_TIME,
-};
+use crate::tokens::data::{COMPARED_DOCUMENTS, KEPT_CHANGES, READ_AGAIN_AT_A_TIME};
 use crate::wire;
 
 /// What the user asks of the documents. Spots print their kind only.
@@ -148,8 +147,6 @@ pub struct Done {
     pub paths: Vec<String>,
     stands: Stands,
     by: For,
-    /// The newest entry of the log that was known when it was sent: its own is a later one.
-    after: u64,
 }
 
 impl Done {
@@ -293,7 +290,7 @@ pub struct Target {
 }
 
 impl Target {
-    pub(super) fn of(view: &ConnectionView, database: &str) -> Self {
+    pub(in crate::app::front) fn of(view: &ConnectionView, database: &str) -> Self {
         Self {
             connection: view.id.clone(),
             name: view.name.clone(),
@@ -646,8 +643,9 @@ pub enum Holds {
 enum Step3 {
     Open,
     Sending,
-    Unknown,
-    Checking(Running<GetOutput>),
+    /// With its entry in the log.
+    Unknown(u64),
+    Checking(u64, Check),
 }
 
 /// The dialog in which a document is created or duplicated. A refusal keeps what was typed.
@@ -686,8 +684,8 @@ impl Making {
     #[must_use]
     pub const fn is_unknown(&self) -> Option<bool> {
         match self.state {
-            Step3::Unknown => Some(false),
-            Step3::Checking(_) => Some(true),
+            Step3::Unknown(_) => Some(false),
+            Step3::Checking(..) => Some(true),
             _ => None,
         }
     }
@@ -791,31 +789,15 @@ pub(super) struct Held {
 /// A change of documents without an answer, which nothing that is open waits for.
 struct Lost {
     number: u64,
+    /// Its entry in the log.
+    entry: u64,
     change: Change,
 }
 
-/// The documents of a change without an answer are read, to find out what became of it.
+/// The log is asked what became of a change without an answer.
 struct Look {
     lost: Lost,
-    left: VecDeque<String>,
-    running: Vec<(String, Running<GetOutput>)>,
-    /// How many of them are there, and how many are not. Of a change of a field: how many are as
-    /// they were to be, and how many are as they were.
-    there: usize,
-    gone: usize,
-    /// Those that tell neither, since they are not as they were and not as they were to be.
-    others: usize,
-}
-
-/// A change was found to have been made. Its entry in the log is looked for, so that it can be
-/// undone.
-struct Finding {
-    running: Running<ListOutput>,
-    target: Target,
-    did: Did,
-    paths: Vec<String>,
-    text: String,
-    step: Option<u64>,
+    running: Running<LookUpOutput>,
 }
 
 /// See the module documentation.
@@ -829,33 +811,14 @@ pub struct Writing {
     done: Vec<Done>,
     /// The changes of the log, of other sessions too, that are being undone.
     logged: Vec<Done>,
-    /// The newest entry of the log that is known here.
-    newest: u64,
     lost: Vec<Lost>,
     looks: Vec<Look>,
-    findings: Vec<Finding>,
-    /// The log is asked for its newest entry, since a change was settled as not made: what is
-    /// there by then is of no later change.
-    settling: Vec<Running<ListOutput>>,
     /// No earlier versions are kept, as the settings say.
     pub(in crate::app::front) keeps_none: bool,
     landed: Vec<Landed>,
     to_read: VecDeque<(Spot, DatabaseName, DocumentPath)>,
     reading: Vec<(Spot, DatabaseName, DocumentPath, Running<GetOutput>)>,
     numbers: u64,
-}
-
-impl Look {
-    fn read_on(&mut self, engine: &Reader) {
-        let target = &self.lost.change.target;
-        let base = Spot::database(&target.connection, &target.database);
-        while self.running.len() < READ_AGAIN_AT_A_TIME
-            && let Some(path) = self.left.pop_front()
-        {
-            let running = get(engine, &base.at(&path));
-            self.running.push((path, running));
-        }
-    }
 }
 
 impl std::fmt::Debug for Writing {
@@ -1053,8 +1016,7 @@ impl Writing {
     /// Whether what became of `done` is being looked up, or can be; none when it cannot.
     fn looked_up(&self, done: &Done) -> Option<bool> {
         let step = done.number;
-        let found = self.findings.iter().any(|it| it.step == Some(step));
-        if found || self.looks.iter().any(|it| it.lost.change.step == step) {
+        if self.looks.iter().any(|it| it.lost.change.step == step) {
             return Some(true);
         }
         match done.by {
@@ -1081,8 +1043,8 @@ impl Writing {
                         "No answer came, so it may have been made or not. It is being looked up."
                     ),
                     None => tr!(
-                        "No answer came, so it may have been made or not, and what was sent is \
-                         not here any more to be compared. Open the document to see what it holds."
+                        "No answer came, so it may have been made or not. Its entry in Activity can \
+                         be looked up."
                     ),
                 });
             }
@@ -1200,7 +1162,7 @@ impl Writing {
             WriteDeed::Review(number) => self.review(connections, number),
             WriteDeed::Discard(number) => self.discard(number),
             WriteDeed::Resolve(number) => self.resolve(connections, number),
-            WriteDeed::Check(number) => self.check(engine, number),
+            WriteDeed::Check(number) => self.check(engine, connections, number),
             WriteDeed::Create(tab, spot) => {
                 if let Some(held) = held(tab, &spot) {
                     self.make(engine, connections, tab, &spot, held, false);
@@ -1219,7 +1181,7 @@ impl Writing {
             }
             WriteDeed::Undo(done) => self.undo(engine, connections, &done, Vec::new()),
             WriteDeed::UndoLast(done) => self.undo_last(engine, connections, &done),
-            WriteDeed::LookUp(number) => self.look_up(engine, number),
+            WriteDeed::LookUp(number) => self.look_up(engine, connections, number),
             WriteDeed::Answer(number, answer) => self.answer(engine, connections, number, answer),
         }
     }
@@ -1585,6 +1547,10 @@ impl Writing {
                 many.problem = many.why_not_all().map(said);
                 return;
             }
+            Answer::ReadWhole if !many.target.holds(connections) => {
+                many.problem = Some(said(not_read()));
+                return;
+            }
             Answer::ReadWhole => {
                 let engine = engine.in_tab(tab_name(many.tab));
                 many.read_whole(&engine);
@@ -1687,7 +1653,6 @@ impl Writing {
                 paths: logged.paths.clone(),
                 stands: Stands::Entry(logged.entry),
                 by: For::Alone,
-                after: self.newest,
             };
             self.logged.push(done.clone());
             done
@@ -1813,27 +1778,50 @@ impl Writing {
             (Answer::Check, _, Some(last)) => {
                 self.sheets.pop();
                 if let For::Edit(number, _) = last.by {
-                    self.check(engine, number);
+                    self.check(engine, connections, number);
                     return;
                 }
-                let mut lost = self.lost.iter();
+                // The question named the connection as it is now.
+                let now = Self::target(connections, &last.connection, &last.database);
+                let mut lost = self.lost.iter_mut();
                 let lost = lost.find(|lost| lost.change.step == last.number);
-                if let Some(number) = lost.map(|lost| lost.number) {
-                    self.look_up(engine, number);
+                if let Some(lost) = lost {
+                    let number = lost.number;
+                    if let Some(now) = now.filter(|now| now.leads_to(&lost.change.target)) {
+                        lost.change.target = now;
+                    }
+                    self.look_up(engine, connections, number);
                 }
             }
             _ => {}
         }
     }
 
-    /// Reads the document of an edit to find out what became of saving it.
-    fn check(&mut self, engine: &Reader, number: u64) {
-        if let Some(edit) = self.edit_mut(number)
-            && matches!(edit.state, State::Unknown)
-        {
-            let running = get(&engine.in_tab(tab_name(edit.tab)), edit.spot());
-            edit.state = State::Checking(running);
+    /// Looks up what became of saving an edit.
+    fn check(&mut self, engine: &Reader, connections: &Connections, number: u64) {
+        // An edit names the connection as it is now, so only where it leads counts.
+        let there = Self::leads_there(connections, self.edit(number).map(|edit| &edit.target));
+        let Some(edit) = self.edit_mut(number) else {
+            return;
+        };
+        let State::Unknown(entry) = edit.state else {
+            return;
+        };
+        if !there {
+            edit.problem = Some(said(not_read()));
+            return;
         }
+        let engine = engine.in_tab(tab_name(edit.tab));
+        let check = Check::begin(&engine, edit.spot(), entry);
+        edit.state = State::Checking(entry, check);
+    }
+
+    /// Whether the connection of `target` leads to where it led then.
+    fn leads_there(connections: &Connections, target: Option<&Target>) -> bool {
+        target.is_some_and(|target| {
+            Self::target(connections, &target.connection, &target.database)
+                .is_some_and(|now| now.leads_to(target))
+        })
     }
 
     /// Undoes `done`, and restores the documents that were `decided` about whatever others wrote.
@@ -1893,7 +1881,6 @@ impl Writing {
             paths: change.paths.clone(),
             stands: Stands::UnderWay,
             by: change.by,
-            after: self.newest,
         });
         let engine = change
             .tab
@@ -2266,9 +2253,14 @@ impl Writing {
                 return;
             }
             Answer::Check => {
-                if let (Step3::Unknown, Some(spot)) = (&making.state, making.sent.clone()) {
-                    let running = get(&engine.in_tab(tab_name(making.tab)), &spot);
-                    making.state = Step3::Checking(running);
+                if let (Step3::Unknown(entry), Some(spot)) = (&making.state, making.sent.clone()) {
+                    if !making.target.holds(connections) {
+                        making.problem = Some(said(not_read()));
+                        return;
+                    }
+                    let entry = *entry;
+                    let engine = engine.in_tab(tab_name(making.tab));
+                    making.state = Step3::Checking(entry, Check::begin(&engine, &spot, entry));
                 }
                 return;
             }
@@ -2376,11 +2368,9 @@ impl Writing {
     pub(super) fn follow(&mut self, engine: &Reader, connections: &Connections) -> bool {
         let mut ended = self.follow_openings();
         ended |= self.follow_checks(engine);
-        self.follow_making(engine);
-        ended |= self.follow_many(engine);
-        ended |= self.follow_looks(engine);
-        self.follow_findings();
-        self.follow_settling();
+        ended |= self.follow_making(engine);
+        ended |= self.follow_many(engine, connections);
+        ended |= self.follow_looks();
         for mut sent in std::mem::take(&mut self.sent) {
             let result = loop {
                 match sent.flight.step() {
@@ -2515,58 +2505,62 @@ impl Writing {
         }
     }
 
-    /// The document was read to find what became of a save (JOB-260).
+    /// Takes in what was looked up of saves without an answer (JOB-260).
     fn follow_checks(&mut self, engine: &Reader) -> bool {
         let mut checked = Vec::new();
         for edit in &mut self.edits {
-            if let State::Checking(running) = &mut edit.state
-                && let Some(result) = running.ended()
+            let (spot, this) = (edit.spot().clone(), edit.this());
+            let engine = engine.in_tab(tab_name(edit.tab));
+            if let State::Checking(entry, check) = &mut edit.state
+                && let Some(result) = check.ended(&engine, &spot, &this)
             {
-                edit.state = State::Unknown;
+                edit.state = State::Unknown(*entry);
                 checked.push((edit.number, result));
             }
         }
         let ended = !checked.is_empty();
         for (number, result) in checked {
+            let step = self.unanswered(|by| matches!(by, For::Edit(it, _) if it == number));
             let Some(edit) = self.edit_mut(number) else {
                 continue;
             };
-            let this = edit.this();
-            let (spot, path) = (edit.spot().clone(), edit.path().clone());
-            let now = match result.map(|output| version_in(&output, &this)) {
-                Ok(Ok(now)) => now,
-                Ok(Err(())) => continue,
+            let Checked { told, now, entry } = match result {
+                Ok(checked) => checked,
                 Err(error) => {
-                    let what = tr!("It is still not known whether the document was saved.");
-                    edit.problem = Some(words::refusal(&error, &what, words::Sought::Documents));
+                    if let Some(error) = error {
+                        let what = tr!("It is still not known whether the document was saved.");
+                        edit.problem = Some(check::failed(&error, &what));
+                    }
                     continue;
                 }
             };
-            let arrived = edit.arrived(now.as_ref());
-            match arrived {
+            let this = edit.this();
+            let (spot, path) = (edit.spot().clone(), edit.path().clone());
+            let made = match told {
+                Told::Made => Some(true),
+                Told::NotMade => Some(false),
+                Told::Neither => None,
+                Told::Nothing => edit.arrived(now.as_ref()),
+            };
+            match made {
                 Some(true) => {
-                    let (target, paths) = (edit.target.clone(), vec![path.format()]);
                     let text = tr!("The document was saved: it holds your changes.");
                     self.edits.retain(|edit| edit.number != number);
-                    let step = self.unanswered(|by| matches!(by, For::Edit(it, _) if it == number));
-                    self.find(engine, target, (Did::Saved, step), paths, text);
+                    self.found_made(step, entry.as_ref(), text);
                 }
-                Some(false) => edit.not_saved(Some(said(tr!(
-                    "The document was not saved: it is as it was before. Your changes are here, \
-                     and can be saved again."
-                )))),
-                None => edit.changed_to(now.clone()),
+                Some(false) if edit.is_as_opened(now.as_ref()) => {
+                    edit.not_saved(Some(said(tr!(
+                        "The document was not saved: it is as it was before. Your changes are \
+                         here, and can be saved again."
+                    ))));
+                }
+                // Others changed it since.
+                Some(false) | None => edit.changed_to(now.clone()),
             }
-            if arrived != Some(true)
-                && let Some(step) =
-                    self.unanswered(|by| matches!(by, For::Edit(it, _) if it == number))
-            {
-                if arrived.is_none() {
-                    self.lasts(step, not_told());
-                } else {
-                    self.not_made(step);
-                }
-                self.settle(engine);
+            match (made, step) {
+                (Some(false), Some(step)) => self.not_made(step),
+                (None, Some(step)) => self.lasts(step, not_told()),
+                _ => {}
             }
             self.landed.push(Landed {
                 spot,
@@ -2578,21 +2572,23 @@ impl Writing {
         ended
     }
 
-    fn follow_many(&mut self, engine: &Reader) -> bool {
+    fn follow_many(&mut self, engine: &Reader, connections: &Connections) -> bool {
         let mut read = false;
         for sheet in &mut self.sheets {
             if let Sheet::Many(many) = sheet {
                 let engine = engine.in_tab(tab_name(many.tab));
+                // Each further group of reads goes where the dialog says, or not at all.
+                if many.is_reading() && !many.target.holds(connections) {
+                    many.stop_reading(said(not_read()));
+                }
                 read |= many.follow(&engine);
             }
         }
         read
     }
 
-    fn follow_making(&mut self, engine: &Reader) {
-        let mut landed = None;
-        let mut created = None;
-        let mut settled = None;
+    fn follow_making(&mut self, engine: &Reader) -> bool {
+        let mut found = None;
         for sheet in &mut self.sheets {
             let Sheet::Making(making) = sheet else {
                 continue;
@@ -2606,396 +2602,269 @@ impl Writing {
                     making.offered = Some(id);
                 }
             }
-            let Step3::Checking(running) = &mut making.state else {
-                continue;
-            };
-            let Some(result) = running.ended() else {
-                continue;
-            };
-            making.state = Step3::Unknown;
             let Some(spot) = making.sent.clone() else {
                 continue;
             };
-            match result.map(|output| version_in(&output, &making.this)) {
-                Ok(Ok(None)) => {
-                    settled = Some((making.number, false));
-                    making.state = Step3::Open;
-                    making.problem = Some(said(tr!(
-                        "The document was not created. What you entered is here, and can be sent \
-                         again."
-                    )));
-                }
-                Ok(Ok(Some(now))) => {
-                    let mine = match &making.holds {
-                        Holds::Typed(drafts) => drafts.borrow().verdict().fields.clone(),
-                        Holds::CopyOf(_) => None,
-                    };
-                    if mine.as_ref() == Some(&now.fields) {
-                        let path = spot.path().unwrap_or_default().to_owned();
-                        created = Some((making.number, making.target.clone(), path));
-                    } else {
-                        settled = Some((making.number, true));
-                        making.state = Step3::Open;
-                        making.problem = Some(said(tr!(
-                            "There is a document with this ID now. It may be the one you sent, or \
-                             another's: open it to see."
-                        )));
-                        making.exists = Some(spot.clone());
-                    }
-                    if let Some(path) = path_of(&spot) {
-                        landed = Some(Landed {
-                            spot,
-                            this: making.this.clone(),
-                            path,
-                            now: Now::Is(now),
-                        });
-                    }
-                }
-                Ok(Err(())) => {}
-                Err(error) => {
+            let engine = engine.in_tab(tab_name(making.tab));
+            if let Step3::Checking(entry, check) = &mut making.state
+                && let Some(result) = check.ended(&engine, &spot, &making.this)
+            {
+                making.state = Step3::Unknown(*entry);
+                found = Some((making.number, spot, result));
+            }
+        }
+        let Some((number, spot, result)) = found else {
+            return false;
+        };
+        let step = self.unanswered(|by| by == For::Making(number));
+        let Some(making) = self.making_of(number) else {
+            return true;
+        };
+        let Checked { told, now, entry } = match result {
+            Ok(checked) => checked,
+            Err(error) => {
+                if let Some(error) = error {
                     let what = tr!("It is still not known whether the document was created.");
-                    making.problem = Some(words::refusal(&error, &what, words::Sought::Documents));
+                    making.problem = Some(check::failed(&error, &what));
                 }
-            }
-        }
-        self.landed.extend(landed);
-        if let Some((number, target, path)) = created {
-            self.sheets.retain(|sheet| sheet.number() != number);
-            let text = tr!("The document was created.");
-            let step = self.unanswered(|by| by == For::Making(number));
-            self.find(engine, target, (Did::Created, step), vec![path], text);
-        }
-        if let Some((number, perhaps)) = settled
-            && let Some(step) = self.unanswered(|by| by == For::Making(number))
-        {
-            if perhaps {
-                self.lasts(step, not_told());
-            } else {
-                self.not_made(step);
-            }
-            self.settle(engine);
-        }
-    }
-
-    /// The entry of a change that was settled without it stays in the log without an outcome. No
-    /// later change takes it for its own.
-    fn settle(&mut self, engine: &Reader) {
-        self.settling.push(engine.call::<List>(ListParams {
-            limit: Some(1),
-            ..ListParams::default()
-        }));
-    }
-
-    fn follow_settling(&mut self) {
-        let mut newest = self.newest;
-        self.settling.retain_mut(|running| {
-            let Some(result) = running.ended() else {
                 return true;
-            };
-            let entries = result.map(|output| output.entries).unwrap_or_default();
-            newest = entries.iter().fold(newest, |it, entry| it.max(entry.entry));
-            false
-        });
-        self.newest = newest;
+            }
+        };
+        let mine = match &making.holds {
+            Holds::Typed(drafts) => drafts.borrow().verdict().fields.clone(),
+            Holds::CopyOf(_) => None,
+        };
+        let made = match (told, &now) {
+            (Told::Made, _) => Some(true),
+            (Told::NotMade, _) | (Told::Nothing, None) => Some(false),
+            (Told::Nothing, Some(now)) => (mine.as_ref() == Some(&now.fields)).then_some(true),
+            (Told::Neither, _) => None,
+        };
+        let this = making.this.clone();
+        match (made, &now) {
+            (Some(true), _) => {
+                self.sheets.retain(|sheet| sheet.number() != number);
+                self.found_made(step, entry.as_ref(), tr!("The document was created."));
+            }
+            (_, Some(_)) => {
+                making.state = Step3::Open;
+                making.problem = Some(said(tr!(
+                    "There is a document with this ID now. It may be the one you sent, or \
+                     another's: open it to see."
+                )));
+                making.exists = Some(spot.clone());
+            }
+            (_, None) => {
+                making.state = Step3::Open;
+                making.problem = Some(said(tr!(
+                    "The document was not created. What you entered is here, and can be sent \
+                     again."
+                )));
+            }
+        }
+        match (made, step) {
+            (Some(false), Some(step)) => self.not_made(step),
+            (None, Some(step)) => self.lasts(step, not_told()),
+            _ => {}
+        }
+        if let Some(path) = path_of(&spot) {
+            self.landed.push(Landed {
+                spot,
+                this,
+                path,
+                now: now.map_or(Now::Gone, Now::Is),
+            });
+        }
+        true
     }
 
-    /// Looks in the log for a change that was found to have been made, so that it can be undone.
-    fn find(
-        &mut self,
-        engine: &Reader,
-        target: Target,
-        (did, step): (Did, Option<u64>),
-        paths: Vec<String>,
-        text: String,
-    ) {
-        let running = engine.call::<List>(ListParams {
-            connection: Some(target.connection.clone()),
-            service: Some(wire!("firestore").to_owned()),
-            outcome: Some(OutcomeName::Unknown),
-            limit: Some(LOOKED_THROUGH_ENTRIES),
-            ..ListParams::default()
-        });
-        self.findings.push(Finding {
-            running,
-            target,
-            did,
-            paths,
-            text,
-            step,
-        });
-    }
-
-    fn follow_findings(&mut self) {
-        for mut finding in std::mem::take(&mut self.findings) {
-            let Some(result) = finding.running.ended() else {
-                self.findings.push(finding);
-                continue;
-            };
-            let Finding {
-                target,
-                did,
-                paths,
-                text,
-                step,
-                ..
-            } = finding;
-            let command = match did {
-                Did::Saved => wire!("firestore.documents.update"),
-                Did::Created => wire!("firestore.documents.create"),
-                Did::Duplicated => wire!("firestore.documents.duplicate"),
-                Did::Deleted => wire!("firestore.documents.delete"),
-                Did::Changed(_) => wire!("firestore.documents.update_many"),
-                Did::Undone | Did::MadeAgain => wire!("activity.undo"),
-            };
-            let Some(after) = step
-                .and_then(|step| self.done_mut(step))
-                .map(|done| done.after)
-            else {
-                let text = tr!(
-                    one: "{what} It cannot be undone from here: only the newest change is kept \
-                          at hand for that.",
-                    other: "{what} It cannot be undone from here: only the newest {count} changes \
-                            are kept at hand for that.",
-                    count = KEPT_CHANGES,
-                    what = text
-                );
-                self.news.push(News {
-                    status: Status::Success,
-                    text,
-                    offer: Some(Next::Activity),
-                    undoes: false,
-                });
-                continue;
-            };
-            // Its own entry is later than any that was known when it was sent, and is none that
-            // another change of this session has.
-            let known = |entry: u64| self.done.iter().any(|done| done.entry() == Some(entry));
-            let entries = result.map(|output| output.entries).unwrap_or_default();
-            let count = u64::try_from(paths.len()).unwrap_or(u64::MAX);
-            let mut entries = entries.into_iter().filter(|entry| {
-                entry.entry > after
-                    && entry.connection == target.connection
-                    && entry.database.as_ref() == Some(&target.database)
-                    && entry.project == target.project
-                    // Creating a document again is an edit's too.
-                    && (entry.command.starts_with(command)
-                        || (did == Did::Saved
-                            && entry.command == wire!("firestore.documents.create")))
-                    && entry.target_count == count
-                    && entry.targets.iter().zip(&paths).all(|(a, b)| a == b)
-                    && !known(entry.entry)
-            });
-            // Another window can have made the same change without an answer: nothing tells whose
-            // entry is whose then, and none is taken for this one's.
-            let (entry, others) = (entries.next(), entries.next().is_some());
-            self.newest = self.newest.max(entry.as_ref().map_or(0, |it| it.entry));
-            let entry = entry
-                .filter(|entry| entry.undoable && !others)
-                .map(|entry| entry.entry);
-            let Some(entry) = entry else {
-                let reason = if others {
-                    tr!("the log has several like it, and does not tell which is this one")
-                } else {
-                    tr!("no earlier version of it is kept")
-                };
-                if let Some(step) = step {
-                    self.lasts(step, reason.clone());
-                }
-                let text = tr!(
-                    "{what} It cannot be undone from here: {reason}.",
-                    what = text,
-                    reason = reason
-                );
-                self.say(Status::Success, text);
-                continue;
-            };
-            let done = step.and_then(|step| self.done_mut(step));
-            let done = done.map(|done| {
-                done.stands = Stands::Entry(entry);
-                done.clone()
-            });
+    /// Says `text` of a change that was found to have been made. It can be undone from there where
+    /// its `entry` can be, once it stands among the changes that are at hand.
+    fn found_made(&mut self, step: Option<u64>, entry: Option<&EntryView>, text: String) {
+        let done = step.and_then(|step| self.done_mut(step));
+        let Some(done) = done else {
+            let text = tr!(
+                one: "{what} It cannot be undone from here: only the newest change is kept \
+                      at hand for that.",
+                other: "{what} It cannot be undone from here: only the newest {count} changes \
+                        are kept at hand for that.",
+                count = KEPT_CHANGES,
+                what = text
+            );
             self.news.push(News {
                 status: Status::Success,
                 text,
-                offer: done.map(Next::Undo),
+                offer: Some(Next::Activity),
                 undoes: false,
             });
+            return;
+        };
+        if let Some(entry) = entry.filter(|entry| entry.undoable) {
+            done.stands = Stands::Entry(entry.entry);
+            let done = done.clone();
+            self.news.push(News {
+                status: Status::Success,
+                text,
+                offer: Some(Next::Undo(done)),
+                undoes: false,
+            });
+            return;
         }
+        let undone = wire!("already_undone");
+        let reason = if entry.is_some_and(|entry| entry.not_undoable == Some(undone)) {
+            tr!("it was undone already")
+        } else {
+            tr!("no earlier version of it is kept")
+        };
+        done.stands = Stands::Lasts(reason.clone());
+        let text = tr!(
+            "{what} It cannot be undone from here: {reason}.",
+            what = text,
+            reason = reason
+        );
+        self.say(Status::Success, text);
     }
 
-    fn look_up(&mut self, engine: &Reader, number: u64) {
+    /// Asks the log what became of a change, through the connection that was shown or not at all.
+    fn look_up(&mut self, engine: &Reader, connections: &Connections, number: u64) {
         let Some(at) = self.lost.iter().position(|lost| lost.number == number) else {
             return;
         };
-        let lost = self.lost.remove(at);
-        let mut look = Look {
-            left: lost.change.paths.iter().cloned().collect(),
-            lost,
-            running: Vec::new(),
-            there: 0,
-            gone: 0,
-            others: 0,
-        };
-        look.read_on(engine);
-        self.looks.push(look);
+        let mut lost = self.lost.remove(at);
+        let target = &lost.change.target;
+        if !target.holds(connections) {
+            let now = Self::target(connections, &target.connection, &target.database);
+            let still = tr!("It is still not known what became of the change.");
+            let text = match now.filter(|now| now.leads_to(target)) {
+                Some(now) => {
+                    lost.change.target = now;
+                    tr!(
+                        "Nothing was read: the connection was changed since. Look at it, then look \
+                         the change up again."
+                    )
+                }
+                None => not_read(),
+            };
+            let text = format!("{text} {still}");
+            self.lose(lost.change, lost.entry, text);
+            return;
+        }
+        let base = Spot::database(&target.connection, &target.database);
+        let running = check::ask(engine, &base, lost.entry, lost.change.paths.len());
+        self.looks.push(Look { lost, running });
     }
 
-    /// Takes in what was read to find out what became of a change (JOB-260).
-    fn follow_looks(&mut self, engine: &Reader) -> bool {
+    /// Takes in what the log found out of changes (JOB-260).
+    fn follow_looks(&mut self) -> bool {
         let mut ended = false;
         for mut look in std::mem::take(&mut self.looks) {
-            let mut answers = Vec::new();
-            look.running.retain_mut(|(path, running)| {
-                let Some(result) = running.ended() else {
-                    return true;
-                };
-                answers.push((std::mem::take(path), result));
-                false
-            });
-            ended |= !answers.is_empty();
-            let mut refused = None;
-            for (path, result) in answers {
-                let (target, this) = (&look.lost.change.target, &look.lost.change.this);
-                match result.map(|output| version_in(&output, this)) {
-                    Ok(Ok(now)) => {
-                        if let Call::UpdateMany(_, after) = &look.lost.change.call {
-                            let after = after.iter().find(|after| after.path == path);
-                            let stands = match after.zip(now.as_ref()) {
-                                Some((after, now)) if now.updated == after.on.updated => {
-                                    &mut look.gone
-                                }
-                                Some((after, now)) if now.fields == after.fields => &mut look.there,
-                                _ => &mut look.others,
-                            };
-                            *stands = stands.saturating_add(1);
-                        } else if now.is_some() {
-                            look.there = look.there.saturating_add(1);
-                        } else {
-                            look.gone = look.gone.saturating_add(1);
-                        }
-                        self.land(target, this, &path, now.map_or(Now::Gone, Now::Is));
-                    }
-                    Ok(Err(())) => {
-                        refused = Some(tr!(
-                            "A document arrived in a form this version cannot read."
-                        ));
-                    }
-                    Err(error) => {
-                        let what = tr!("The documents could not be read.");
-                        let report = words::refusal(&error, &what, words::Sought::Documents);
-                        refused = Some(format!("{} {}", report.message, report.next_step));
+            let Some(result) = look.running.ended() else {
+                self.looks.push(look);
+                continue;
+            };
+            ended = true;
+            match result {
+                Ok(output) => self.found_out(look.lost.change, &output),
+                Err(error) => {
+                    let Lost { change, entry, .. } = look.lost;
+                    let report = check::failed(&error, &tr!("The documents could not be read."));
+                    let why = format!("{} {}", report.message, report.next_step);
+                    let text = tr!("It is still not known. {reason}", reason = why);
+                    if let Some(reason) = check::never(&error) {
+                        self.lasts(change.step, reason);
+                        self.say(Status::Danger, text);
+                    } else {
+                        self.lose(change, entry, text);
                     }
                 }
-            }
-            if let Some(why) = refused {
-                let text = tr!("It is still not known. {reason}", reason = why);
-                self.lose(look.lost.change, text);
-                continue;
-            }
-            look.read_on(engine);
-            if look.running.is_empty() {
-                self.found_out(engine, look);
-            } else {
-                self.looks.push(look);
             }
         }
         ended
     }
 
-    fn found_out(&mut self, engine: &Reader, look: Look) {
-        let Look {
-            lost,
-            there,
-            gone,
-            others,
-            ..
-        } = look;
-        let way = lost.change.way();
+    fn found_out(&mut self, change: Change, output: &LookUpOutput) {
+        let way = change.way();
         let Change {
             target,
+            this,
             paths,
             step,
             by,
+            undoes,
             ..
-        } = lost.change;
-        if let Some(way) = way {
+        } = change;
+        for document in &output.documents {
+            let now = check::version_of(document, &this);
+            let now = now.map_or(Now::Read, |now| now.map_or(Now::Gone, Now::Is));
+            self.land(&target, &this, &document.path, now);
+        }
+        if output.documents.is_empty() {
+            for path in &paths {
+                self.land(&target, &this, path, Now::Read);
+            }
+        }
+        let entry = &output.change;
+        let count = paths.len();
+        match check::was_made(entry) {
+            Some(true) => {
+                let text = match (way, by) {
+                    (Some(way), _) => way.done(),
+                    (None, For::Many(..)) => tr!(
+                        one: "{count} document was changed.",
+                        other: "{count} documents were changed.",
+                        count = count
+                    ),
+                    (None, _) => tr!(
+                        one: "{count} document was deleted.",
+                        other: "{count} documents were deleted.",
+                        count = count
+                    ),
+                };
+                if let Some(undone) = undoes {
+                    self.not_made(undone.number);
+                }
+                self.found_made(Some(step), Some(entry), text);
+            }
             // The change that it was to undo is the last one again, and can be undone once more.
-            self.not_made(step);
-            self.settle(engine);
-            self.say(Status::Info, way.looked_up());
-        } else if let For::Many(_, doing) = by {
-            // They are changed all or none: one that is what it was tells of all of them.
-            if gone > 0 {
+            Some(false) | None if way.is_some() => {
                 self.not_made(step);
-                self.settle(engine);
-                self.say(
-                    Status::Info,
+                self.say(Status::Info, way.unwrap_or(Way::Undo).looked_up());
+            }
+            Some(false) => {
+                self.not_made(step);
+                let text = if matches!(by, For::Many(..)) {
                     tr!(
                         "Nothing was changed when it was looked up: the documents are as they were."
-                    ),
-                );
-            } else if others == 0 {
-                let text = tr!(
-                    one: "{count} document was changed.",
-                    other: "{count} documents were changed.",
-                    count = there
-                );
-                self.find(
-                    engine,
-                    target,
-                    (Did::Changed(doing), Some(step)),
-                    paths,
-                    text,
-                );
-            } else {
-                self.lasts(step, not_told());
-                self.settle(engine);
-                self.say(
-                    Status::Warning,
-                    tr!(
-                        one: "{count} of the documents was changed by others since, so that they \
-                              do not tell whether the change was made. Look at them.",
-                        other: "{count} of the documents were changed by others since, so that \
-                                they do not tell whether the change was made. Look at them.",
-                        count = others
-                    ),
-                );
+                    )
+                } else {
+                    tr!("Nothing was deleted when it was looked up: the documents are there.")
+                };
+                self.say(Status::Info, text);
             }
-        } else if there == 0 {
-            let text = tr!(
-                one: "{count} document was deleted.",
-                other: "{count} documents were deleted.",
-                count = gone
-            );
-            self.find(engine, target, (Did::Deleted, Some(step)), paths, text);
-        } else if gone == 0 {
-            self.not_made(step);
-            self.settle(engine);
-            self.say(
-                Status::Info,
-                tr!("Nothing was deleted when it was looked up: the documents are there."),
-            );
-        } else {
-            self.lasts(step, not_told());
-            self.settle(engine);
-            self.say(
-                Status::Warning,
-                tr!(
-                    one: "{count} of the documents is not there, and the others are. FireCraft \
-                          deletes all or none: others changed them too.",
-                    other: "{count} of the documents are not there, and the others are. FireCraft \
-                            deletes all or none: others changed them too.",
-                    count = gone
-                ),
-            );
+            None => {
+                let found = Found::of(output);
+                // The engine judges each document again when it is undone.
+                if entry.undoable && found.left > 0 {
+                    if let Some(done) = self.done_mut(step) {
+                        done.stands = Stands::Entry(entry.entry);
+                    }
+                } else {
+                    self.lasts(step, not_told());
+                }
+                self.say(Status::Warning, found.words());
+            }
         }
     }
 
     /// Says `text` of a change without an answer, which can be looked up.
-    fn lose(&mut self, change: Change, text: String) {
+    fn lose(&mut self, change: Change, entry: u64, text: String) {
         let number = self.number();
         let undoes = change.undoes.is_some();
-        self.lost.push(Lost { number, change });
+        self.lost.push(Lost {
+            number,
+            entry,
+            change,
+        });
         self.news.push(News {
             status: Status::Danger,
             text,
@@ -3018,7 +2887,6 @@ impl Writing {
             ..
         } = change;
         let output = &made.change;
-        self.newest = self.newest.max(output.entry.unwrap_or(0));
         for written in &output.documents {
             // What is being read of it since an earlier change is what it was.
             let at = Spot::database(&target.connection, &target.database).at(&written.path);
@@ -3305,6 +3173,11 @@ impl Writing {
         let next = tr!(
             "No answer came, so it may have been made or not. Nothing is sent again by itself."
         );
+        // One that names none is looked up as an entry that is not there.
+        let entry = match error.fact(wire!("entry")) {
+            Some(FactValue::Unsigned(entry)) => entry,
+            _ => 0,
+        };
         match change.by {
             For::Edit(number, _) => {
                 if let Some(edit) = self.edit_mut(number) {
@@ -3313,7 +3186,7 @@ impl Writing {
                         &tr!("It is not known whether the document was saved."),
                     );
                     report.next_step = next;
-                    edit.state = State::Unknown;
+                    edit.state = State::Unknown(entry);
                     edit.problem = Some(report);
                 }
             }
@@ -3324,21 +3197,21 @@ impl Writing {
                         &tr!("It is not known whether the document was created."),
                     );
                     report.next_step = next;
-                    making.state = Step3::Unknown;
+                    making.state = Step3::Unknown(entry);
                     making.problem = Some(report);
                 }
             }
             For::Many(number, _) => {
                 self.sheets.retain(|sheet| sheet.number() != number);
                 let text = tr!("It is not known whether anything was changed: no answer came.");
-                self.lose(change, text);
+                self.lose(change, entry, text);
             }
             For::Alone => {
                 let text = change.way().map_or_else(
                     || tr!("It is not known whether anything was deleted: no answer came."),
                     Way::not_known,
                 );
-                self.lose(change, text);
+                self.lose(change, entry, text);
             }
         }
     }
@@ -3618,6 +3491,11 @@ fn generate(engine: &Reader) -> Running<GenerateOutput> {
         kind: Some(Id::DocumentId),
         ..GenerateParams::default()
     })
+}
+
+/// Why nothing was read of what was asked for.
+fn not_read() -> String {
+    tr!("Nothing was read: the connection is not what it was when this was shown.")
 }
 
 /// Why a change without an answer cannot be undone when its documents do not tell either.

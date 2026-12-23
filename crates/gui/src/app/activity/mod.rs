@@ -434,11 +434,17 @@ impl AppView {
             return None;
         }
         Some(if listed.has_more() {
-            tr!(
-                "The newest {shown} of {total} changes",
-                shown = shown,
-                total = listed.total
-            )
+            match listed.total {
+                Some(total) => tr!(
+                    "The newest {shown} of {total} changes",
+                    shown = shown,
+                    total = total
+                ),
+                None => tr!(
+                    "The newest {shown} changes, and there are more",
+                    shown = shown
+                ),
+            }
         } else {
             tr!(one: "{count} change", other: "{count} changes", count = shown)
         })
@@ -512,7 +518,10 @@ impl AppView {
         let store = self.front.store_state();
         let clearing = self.front.data.is_clearing(DataFamily::Activity);
         let empty = activity.list().and_then(Load::ready).is_some_and(|listed| {
-            activity.filters().is_none() && listed.total == 0 && listed.unreadable == 0
+            activity.filters().is_none()
+                && listed.entries.is_empty()
+                && !listed.has_more()
+                && listed.unreadable == 0
         });
         let closed = if clearing {
             Some(tr!("It is being cleared."))

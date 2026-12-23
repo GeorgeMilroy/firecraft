@@ -5,11 +5,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use firecraft_engine::commands::firestore::GetOutput;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
 
+use super::check::Check;
 use super::drafts::{Drafts, Shared, Verdict};
-use super::running::Running;
 use super::sending::Loaded;
 use super::spot::Spot;
 use super::versions::{Pick, Side, Version, merged, sides};
@@ -25,10 +24,11 @@ pub(super) enum State {
     Open,
     /// A save is under way: the only one of the document.
     Saving,
-    /// It is not known what became of a save. Nothing is sent again before the document was read.
-    Unknown,
-    /// The document is read to find that out.
-    Checking(Running<GetOutput>),
+    /// It is not known what became of a save, whose entry in the log this is. Nothing is sent again
+    /// before that was looked up.
+    Unknown(u64),
+    /// It is looked up.
+    Checking(u64, Check),
     /// The document is another one now: the user chooses.
     Changed(Meanwhile),
 }
@@ -193,8 +193,8 @@ impl Edit {
     #[must_use]
     pub const fn is_unknown(&self) -> Option<bool> {
         match self.state {
-            State::Unknown => Some(false),
-            State::Checking(_) => Some(true),
+            State::Unknown(_) => Some(false),
+            State::Checking(..) => Some(true),
             _ => None,
         }
     }
@@ -234,8 +234,14 @@ impl Edit {
         self.problem = problem;
     }
 
-    /// Whether `now`, which was read after a save without an answer, is what was sent (JOB-260);
-    /// none when it is neither that nor the version it was sent on.
+    /// Whether `now` is the version that a save without an answer was sent on.
+    pub(super) fn is_as_opened(&self, now: Option<&Version>) -> bool {
+        let on = self.attempt.as_ref().map(|attempt| attempt.on);
+        on == Some(now.map(|now| now.updated))
+    }
+
+    /// Whether `now`, which was read after a save without an answer of which the log tells nothing,
+    /// is what was sent (JOB-260); none when it is neither that nor the version it was sent on.
     pub(super) fn arrived(&self, now: Option<&Version>) -> Option<bool> {
         let attempt = self.attempt.as_ref()?;
         if now.map(|now| now.updated) == attempt.on {

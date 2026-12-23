@@ -594,7 +594,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - Activity: the log of every change FireCraft made to a project, opened from the top bar, the menu
   or the command palette. It is searched by document path and narrowed down by connection, service,
   outcome and time; an entry opens to what it did to each document, what became of it and whether it
-  can be undone, and undoes it or makes it again. An entry without an answer can be looked up. The
+  can be undone, and undoes it or makes it again. An entry without an answer can be looked up: its
+  documents are read, the log compares them with what it kept, field by field, and the entry takes
+  the outcome when that is certain. Where its connection has another name or environment today, the
+  entry says so. The
   log is exported to a file, without values and earlier versions unless you ask for them, and
   cleared after a confirmation.
 - A field can be added, renamed or removed in several Firestore documents at once, the selected or
@@ -665,9 +668,13 @@ All notable changes to FireCraft are recorded here. The format follows
 - The refusal `command.confirmation_required` always has the facts `confirm` and `confirm_with` as
   two lists of the same length, one item for each confirmation that is missing; the CLI prints
   them as JSON arrays.
+
 - Comparisons write a number, a time, a reference and bytes in one line as they are read, with the
   type beside it: the integer `36` and the double `36.0`. JSON notation stays inside maps and
   arrays.
+- `activity.list` reads the log from its newest entry and stops when the page is full. `total` is
+  empty while a narrowed-down listing has more pages.
+- The CLI has `activity.look_up`, which finds out what became of a change without an answer.
 
 ### Fixed
 

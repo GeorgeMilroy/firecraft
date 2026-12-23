@@ -9,7 +9,7 @@ use std::time::Duration;
 use firecraft_engine::commands::activity::{
     EntryView, Get, GetOutput, GetParams, List, ListOutput, ListParams, OutcomeName,
 };
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_engine::firestore::undo::SETTLES_AFTER;
 use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
@@ -18,7 +18,7 @@ use firecraft_model::firestore::{DEFAULT_DATABASE_ID, Timestamp};
 
 use super::firestore::logged::{Logged, unread};
 use super::firestore::way::Way;
-use crate::app::connections::Connections;
+use crate::app::connections::{self, Connections};
 use crate::app::following::ended;
 use crate::app::view::{ErrorReport, Load, said};
 use crate::data_views::value::inert;
@@ -146,8 +146,8 @@ pub enum ActivityDeed {
 #[derive(Clone, Debug, Default)]
 pub struct Listed {
     pub entries: Vec<EntryView>,
-    /// How many there are in all that are asked for.
-    pub total: usize,
+    /// How many there are in all that are asked for, where that is known before all were read.
+    pub total: Option<usize>,
     /// How many entries of the log cannot be read (LOC-015).
     pub unreadable: u64,
     next: Option<u64>,
@@ -188,8 +188,9 @@ pub struct Detail {
 impl Detail {
     /// The change as something is asked about it.
     #[must_use]
-    pub fn logged(&self) -> Option<Logged> {
-        Logged::of(&self.output.change, self.way)
+    pub fn logged(&self, connections: &Connections) -> Option<Logged> {
+        let entry = &self.output.change;
+        Logged::of(entry, self.way, connections.get(&entry.connection))
     }
 }
 
@@ -277,11 +278,12 @@ impl Activity {
         self.gone.iter().map(|(id, name)| (&**id, &**name))
     }
 
-    /// Whether `logged` is the open entry, and it stands as it did when that was shown.
+    /// Whether `logged` is the open entry, and it and its connection stand as they did when that
+    /// was shown.
     #[must_use]
-    pub fn holds(&self, logged: &Logged) -> bool {
+    pub fn holds(&self, connections: &Connections, logged: &Logged) -> bool {
         self.detail()
-            .is_some_and(|detail| detail.logged().as_ref() == Some(logged))
+            .is_some_and(|detail| detail.logged(connections).as_ref() == Some(logged))
     }
 
     /// The open entry, once it was read.
@@ -668,6 +670,16 @@ pub fn place(entry: &EntryView) -> String {
     }
 }
 
+/// How the connection of `entry` is named and tagged today, when that is not how it was then: an
+/// undo goes by what it is today (SEC-052).
+#[must_use]
+pub fn today(entry: &EntryView, view: Option<&ConnectionView>) -> Option<(String, Environment)> {
+    let view = view?;
+    let now = connections::environment(view);
+    (view.name != entry.connection_name || now != environment(entry))
+        .then(|| (inert(&view.name).0, now))
+}
+
 /// When `entry` was made.
 #[must_use]
 pub fn time_of(entry: &EntryView) -> Option<UtcTime> {
@@ -737,6 +749,20 @@ pub fn why_not_undone(entry: &EntryView, way: Way) -> Option<String> {
         tr!("this version of FireCraft does not know how")
     };
     Some(way.cannot(&reason))
+}
+
+/// Why what became of `entry` cannot be looked up, where that is worth saying: its outcome is not
+/// known, and it was not undone since.
+#[must_use]
+pub fn why_not_looked_up(entry: &EntryView) -> Option<String> {
+    let undone = Some(wire!("already_undone"));
+    let silent = entry.outcome == OutcomeName::Unknown && !entry.can_look_up;
+    (silent && entry.not_undoable != undone).then(|| {
+        tr!(
+            "It cannot be looked up: the log keeps nothing of this change to compare its \
+             documents with. Open them to see what they hold."
+        )
+    })
 }
 
 /// Until when an undo of `entry` is refused, since the server may still apply what was sent

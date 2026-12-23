@@ -25,6 +25,7 @@
 
 pub mod databases;
 pub mod index;
+pub(crate) mod look_up;
 pub(crate) mod masks;
 pub mod queries;
 pub mod query_schema;

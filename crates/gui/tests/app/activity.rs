@@ -1,8 +1,8 @@
 //! The Activity view: the log of the changes, what narrows it down, an entry in full, its undo,
 //! and the file and the clearing of the log.
 
-use firecraft_engine::commands::connections::{Remove, RemoveParams};
-use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams};
+use firecraft_engine::commands::connections::{Remove, RemoveParams, Update};
+use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams, UpdateMany};
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_model::{Category, Error, error_code};
@@ -322,6 +322,91 @@ fn a_change_whose_outcome_is_not_known_is_looked_up_from_its_entry() {
     assert!(held(&rig, "users/chidi").is_some());
 }
 
+/// The connection of the first project.
+fn shop(rig: &Rig) -> String {
+    let kept = rig.connections();
+    let shop = kept.iter().find(|view| view.name == "Shop, live").unwrap();
+    shop.id.clone()
+}
+
+#[test]
+fn an_entry_names_its_connection_as_it_was_and_as_it_is_today() {
+    covers!(UI: "UX-162", "JOB-121");
+    let (rig, mut stage) = changed();
+    opens(&rig, &mut stage, "users/ada");
+    assert!(!says(&mut stage, "The connection is"));
+    let change = json!({"connection": shop(&rig), "name": "Shop, old", "environment": "staging"});
+    rig.call_confirming::<Update>(serde_json::from_value(change).unwrap(), "Shop, live")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "Shop, live"));
+    assert!(says(&mut stage, "Production"));
+    assert!(says(&mut stage, "The connection is Shop, old today"));
+    assert!(says(&mut stage, "Staging"));
+    // The question about the undo is of what the connection is today.
+    rig.click(&mut stage, "Button", "Undo the change");
+    let tree = stage.tree();
+    let dialog = tree.get("Dialog", "Undo the change of 1 document?");
+    let mut labels = tree.all("Label");
+    assert!(labels.any(|label| label.name == "Shop, old" && tree.is_inside(label, dialog)));
+}
+
+/// Changes a field in each of `documents`, whose changes are given, as another client of the
+/// engine does.
+fn changes_many(rig: &Rig, documents: &[(&str, Value)]) {
+    let documents = documents.iter().map(|(path, change)| {
+        let mut time = None;
+        rig.network
+            .firestore(|firestore| time = firestore.update_time("(default)", path));
+        json!({"path": path, "update_time": time.unwrap(), "change": change})
+    });
+    let documents: Vec<Value> = documents.collect();
+    let params = json!({
+        "connection": shop(rig),
+        "database": "(default)",
+        "documents": documents,
+    });
+    let params = serde_json::from_value(params).unwrap();
+    rig.call_confirming::<UpdateMany>(params, "demo-project")
+        .unwrap();
+}
+
+#[test]
+fn an_entry_of_several_documents_shows_what_each_gained_and_lost() {
+    covers!(UI: "JOB-121");
+    let rig = stocked();
+    for (id, fields) in [("gita", json!({"old": 1})), ("hugo", json!({"other": 2}))] {
+        creates(&rig, id, fields);
+    }
+    let mut stage = rig.mount(first());
+    open(&rig, &mut stage);
+    // A field that is added is shown with its value in every one of them.
+    let add = json!({"add": {"field": "score", "value": {"$double": 36}}});
+    changes_many(&rig, &[("users/gita", add.clone()), ("users/hugo", add)]);
+    rig.settle(&mut stage);
+    opens(&rig, &mut stage, "users/gita and 1 other");
+    let added = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let rows = tree.all("ListItem");
+        let rows = rows.filter(|row| row.name == "Added: score");
+        rows.filter(|row| row.description.contains("After the change: 36.0, Double"))
+            .count()
+    };
+    assert_eq!(added(&mut stage), 2);
+    // What one loses and what another loses is no new name of a field.
+    let each = [
+        ("users/gita", json!({"remove": {"field": "old"}})),
+        ("users/hugo", json!({"remove": {"field": "other"}})),
+    ];
+    changes_many(&rig, &each);
+    rig.settle(&mut stage);
+    opens(&rig, &mut stage, "users/gita and 1 other");
+    assert!(has(&mut stage, "ListItem", "Removed: old"));
+    assert!(has(&mut stage, "ListItem", "Removed: other"));
+    assert!(!has(&mut stage, "ListItem", "Added: other"));
+    assert!(!has(&mut stage, "ListItem", "Added: old"));
+}
+
 #[test]
 fn the_log_is_exported_without_values_unless_they_are_asked_for() {
     covers!(UI: "JOB-122", "JOB-121");
@@ -405,6 +490,15 @@ fn a_long_log_is_read_in_pages() {
     rig.click(&mut stage, "Button", "Show older changes");
     assert!(says(&mut stage, "130 changes"));
     assert!(!has(&mut stage, "Button", "Show older changes"));
+    // How many a search finds in all is not known before all were read, and not said.
+    for number in 130..330 {
+        creates(&rig, &format!("n{number:03}"), json!({}));
+    }
+    searches(&rig, &mut stage, "users/n");
+    assert!(says(
+        &mut stage,
+        "The newest 100 changes, and there are more"
+    ));
 }
 
 #[test]

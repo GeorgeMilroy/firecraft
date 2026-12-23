@@ -1467,6 +1467,7 @@ fn a_document_that_cannot_be_read_hides_none_of_a_listing() {
 // The query commands (FS-009 to FS-057, FS-211), on the same rig.
 mod activity;
 mod large_reads;
+mod look_up;
 mod queries;
 mod saved_queries;
 mod undo;

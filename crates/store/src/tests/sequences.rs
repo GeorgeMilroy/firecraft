@@ -9,7 +9,7 @@ use firecraft_testkit::property::proptest::prelude::*;
 use super::{Events, FAMILIES, Rig, Tags, run};
 use crate::errors::{META_DAMAGED, META_REPLACEMENT_BLOCKED, SAME_FAMILY, WRONG_RECORD_KEY};
 use crate::layout::{OwnRecord, RECORDS};
-use crate::store::{Change, FamilyStatus, Fencing, RecordKey, Refusal, Store};
+use crate::store::{Change, FamilyStatus, Fencing, Found, RecordKey, Refusal, Store};
 
 /// Adds one event at the number the store gives, and returns it.
 fn add(store: &mut Store) -> u64 {
@@ -300,6 +300,31 @@ fn a_family_found_by_its_key_has_no_sequence_numbers() {
     assert_eq!(run(store.sequences::<Events>()).unwrap(), [1]);
     assert_eq!(
         run(store.sequences::<Tags>()).unwrap_err().code(),
+        WRONG_RECORD_KEY
+    );
+}
+
+#[test]
+fn the_records_from_one_number_to_another_are_read_in_order() {
+    covers!("LOC-063");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    for _ in 0..12 {
+        add(&mut store);
+    }
+    run(store.delete::<Events>(RecordKey::Sequence(5))).unwrap();
+    let numbers = run(store.sequences::<Events>()).unwrap();
+    let read = |numbers: &[u64]| -> Vec<u64> {
+        let found = run(store.numbered::<Events>(numbers)).unwrap();
+        assert!(found.iter().all(|(_, it)| matches!(it, Found::Present(_))));
+        found.into_iter().map(|(number, _)| number).collect()
+    };
+    assert_eq!(read(&numbers), numbers);
+    assert_eq!(read(&[4, 6, 7]), [4, 6, 7]);
+    assert_eq!(read(&[12]), [12]);
+    assert_eq!(read(&[]), Vec::<u64>::new());
+    assert_eq!(
+        run(store.numbered::<Tags>(&[1])).err().unwrap().code(),
         WRONG_RECORD_KEY
     );
 }

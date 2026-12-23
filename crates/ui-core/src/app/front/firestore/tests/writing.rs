@@ -1965,12 +1965,20 @@ mod a_change {
             };
             lost.push(number);
         }
-        // The log has two entries that are alike. The newer one is not the first change's.
+        // The log has two entries that are alike. Each change is told by its own.
         rig.write(WriteDeed::LookUp(lost[0]));
         let news = rig.news();
         let news = news.last().unwrap();
-        assert!(news.offer.is_none());
-        assert!(news.text.contains("does not tell which"), "{}", news.text);
+        let Some(Next::Undo(first)) = news.offer.clone() else {
+            panic!("it cannot be undone: {}", news.text);
+        };
+        rig.write(WriteDeed::LookUp(lost[1]));
+        let news = rig.news();
+        let news = news.last().unwrap();
+        let Some(Next::Undo(second)) = news.offer.clone() else {
+            panic!("it cannot be undone: {}", news.text);
+        };
+        assert_ne!(first, second);
         // One that is known, and was undone, is not taken for a later one.
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
@@ -2494,25 +2502,32 @@ mod a_change {
     #[test]
     fn an_undo_without_an_answer_can_be_looked_up_and_offered_again() {
         covers!("JOB-260", "FS-302");
-        let (mut rig, ..) = Rig::with_alice();
-        let there = rig.open("users");
-        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
-        rig.agree();
-        let undo = rig.last_undo();
-        lose(&mut rig, true, undo);
-        let news = rig.news();
-        let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
-            panic!("it cannot be looked up");
-        };
-        rig.write(WriteDeed::LookUp(number));
-        assert_eq!(rig.news().last().unwrap().status, Status::Info);
-        assert_eq!(
-            rig.front.firestore.writing.last().unwrap().did,
-            Did::Deleted
-        );
-        rig.undo_last();
-        rig.agree();
-        assert!(rig.held("users/bob").is_some());
+        for applied in [true, false] {
+            let (mut rig, ..) = Rig::with_alice();
+            let there = rig.open("users");
+            rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+            rig.agree();
+            let undo = rig.last_undo();
+            lose(&mut rig, applied, undo);
+            let news = rig.news();
+            let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
+                panic!("it cannot be looked up");
+            };
+            rig.write(WriteDeed::LookUp(number));
+            let status = rig.news().last().unwrap().status;
+            let last = rig.front.firestore.writing.last().unwrap().did;
+            assert_eq!(rig.held("users/bob").is_some(), applied);
+            // What was made can be made again, and what was not made can be tried once more.
+            if applied {
+                assert_eq!(status, Status::Success);
+                assert_ne!(last, Did::Deleted);
+            } else {
+                assert_eq!((status, last), (Status::Info, Did::Deleted));
+            }
+            rig.undo_last();
+            rig.agree();
+            assert_ne!(rig.held("users/bob").is_some(), applied);
+        }
     }
 
     #[test]

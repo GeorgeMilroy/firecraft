@@ -1713,7 +1713,7 @@ fn a_deletion_of_what_was_not_read_counts_what_it_sends() {
 }
 
 /// A project whose threshold of a large read is `items`, with `documents` more documents.
-fn large_reads(items: u64, documents: usize) -> (Project, Vec<String>) {
+pub(super) fn large_reads(items: u64, documents: usize) -> (Project, Vec<String>) {
     let source = new_source();
     put_settings(&source, &[("safety.large_read_items", json!(items))]);
     let project = project_on(source);

@@ -18,10 +18,10 @@ use firecraft_model::json::{self, Limits};
 use firecraft_model::typed_json::{HashRule, read_document};
 use firecraft_model::{Category, Effect, Error, ErrorCode, StaticText, UtcTime, error_code, text};
 use firecraft_store::activity::{
-    Activity, ActivityEntry, Outcome, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
+    Activity, ActivityEntry, Intended, Outcome, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
 use firecraft_store::records::{ConnectionRecord, Environment};
-use firecraft_store::{Found, RecordKey};
+use firecraft_store::{Found, RecordKey, Store};
 
 use super::Reach;
 use super::masks;
@@ -69,14 +69,88 @@ pub(crate) fn undone(entries: &[(u64, ActivityEntry)]) -> BTreeSet<u64> {
     let mut undone = BTreeSet::new();
     // An undo comes after what it undoes, so whether it stands is known when it is met.
     for (number, entry) in entries.iter().rev() {
-        if let Some(of) = entry.undoes
-            && entry.outcome == Some(Outcome::Succeeded)
-            && !undone.contains(number)
-        {
+        if let Some(of) = undoes_now(*number, entry, &undone) {
             undone.insert(of);
         }
     }
     undone
+}
+
+/// The entries of the log from the newest back, as many as are asked for, with those whose change
+/// is undone now. An undo comes after what it undoes, so all that undo an entry were read before it.
+pub(crate) struct Back<'a> {
+    store: &'a Store,
+    /// Those not read yet, in order.
+    numbers: Vec<u64>,
+    /// See [`undone`], for the entries read so far.
+    pub(crate) undone: BTreeSet<u64>,
+    /// How many could not be read so far (LOC-015).
+    pub(crate) unreadable: u64,
+}
+
+/// How many entries are read from the store at once.
+const READ_AT_ONCE: usize = 256;
+
+impl<'a> Back<'a> {
+    pub(crate) async fn new(store: &'a Store) -> Result<Self, Error> {
+        Ok(Self {
+            store,
+            numbers: store.sequences::<Activity>().await?,
+            undone: BTreeSet::new(),
+            unreadable: 0,
+        })
+    }
+
+    /// How many entries were not read yet.
+    pub(crate) fn left(&self) -> usize {
+        self.numbers.len()
+    }
+
+    /// The next entries, the newest first; none at the end.
+    pub(crate) async fn next(&mut self) -> Result<Vec<(u64, ActivityEntry)>, Error> {
+        let mut entries = Vec::new();
+        while entries.is_empty() && !self.numbers.is_empty() {
+            let from = self.numbers.len().saturating_sub(READ_AT_ONCE);
+            let some = self.numbers.split_off(from);
+            for (number, found) in self
+                .store
+                .numbered::<Activity>(&some)
+                .await?
+                .into_iter()
+                .rev()
+            {
+                match found {
+                    Found::Present(entry) => {
+                        if let Some(of) = undoes_now(number, &entry, &self.undone) {
+                            self.undone.insert(of);
+                        }
+                        entries.push((number, entry));
+                    }
+                    Found::Unreadable(_) => self.unreadable = self.unreadable.saturating_add(1),
+                    Found::Missing => {}
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// The entries whose change is undone now, as far back as the entry `number`.
+    pub(crate) async fn undone_after(
+        store: &'a Store,
+        number: u64,
+    ) -> Result<BTreeSet<u64>, Error> {
+        let mut back = Self::new(store).await?;
+        back.numbers.retain(|of| *of > number);
+        while !back.next().await?.is_empty() {}
+        Ok(back.undone)
+    }
+}
+
+/// The entry that `entry`, number `number`, undid, while that holds: given those that later ones
+/// undid.
+fn undoes_now(number: u64, entry: &ActivityEntry, undone: &BTreeSet<u64>) -> Option<u64> {
+    let made = entry.outcome == Some(Outcome::Succeeded) && !undone.contains(&number);
+    entry.undoes.filter(|_| made)
 }
 
 /// Whether `entry`, number `number`, can be undone.
@@ -137,17 +211,48 @@ fn waits(entry: &ActivityEntry, now: UtcTime) -> Option<u64> {
 // ----- from the records ------------------------------------------------------------------------
 
 /// One document of an entry, from its records.
-struct Recorded {
-    path: DocumentPath,
-    before: Option<Document>,
+pub(crate) struct Recorded {
+    pub(crate) path: DocumentPath,
+    /// Its earlier version is still kept: `before` says nothing otherwise.
+    kept: bool,
+    pub(super) before: Option<Document>,
     /// The hash of the state the change left, `None` for a deletion.
-    intended: Option<String>,
+    pub(super) intended: Option<String>,
     /// The fields the change wrote; `None` when the entry names none, as that of a creation and of a
     /// deletion.
-    mask: Option<Vec<FieldPath>>,
+    pub(super) mask: Option<Vec<FieldPath>>,
 }
 
 impl Recorded {
+    /// How the document `now` stands to the change (JOB-132); `None` where its earlier version is
+    /// gone and it is not as the change left it, since nothing says then what it was before.
+    pub(super) fn state(
+        &self,
+        rule: HashRule,
+        now: Option<&Document>,
+        database: &DatabaseName,
+    ) -> Option<State> {
+        let state = state_of(
+            rule,
+            &self.path,
+            now,
+            self.before.as_ref(),
+            self.intended.as_deref(),
+            self.mask.as_deref(),
+            database,
+        );
+        if state == State::Intended {
+            return Some(state);
+        }
+        if !self.kept {
+            return None;
+        }
+        if state == State::Other && self.fields_as_before(rule, now, database) {
+            return Some(State::Before);
+        }
+        Some(state)
+    }
+
     /// Whether every field the change wrote is in `now` as it was before it: nothing of the change
     /// is left then, whatever others wrote beside it (JOB-132). Never so where the entry names no
     /// fields, or fields inside what was no map: such a change took more than its fields say.
@@ -193,7 +298,7 @@ fn mismatch() -> Error {
 }
 
 /// Refuses an undo on a connection that no longer reaches what the entry changed (JOB-140).
-fn same_target(
+pub(super) fn same_target(
     entry: &ActivityEntry,
     database: &str,
     record: &ConnectionRecord,
@@ -225,46 +330,71 @@ fn same_target(
     Ok(())
 }
 
-/// Reads the snapshots of `entry`, each checked against what the entry names (JOB-139).
-async fn recorded(
-    slot: &mut Slot,
-    number: u64,
-    entry: &ActivityEntry,
-    this: &FirestoreDatabase,
-) -> Result<Vec<Recorded>, Error> {
-    if entry.snapshots.len() != entry.intended.len() {
+/// Refuses to judge an entry whose change may still run (JOB-132).
+pub(super) fn too_early(entry: &ActivityEntry, context: &Context) -> Result<(), Error> {
+    let Some(seconds) = waits(entry, context.ports().clock.now_utc()) else {
+        return Ok(());
+    };
+    Err(Error::new(Category::Conflict, UNDO_TOO_EARLY)
+        .with_fact(text!("reason"), text!("outcome_not_known_yet"))
+        .with_fact(text!("wait_seconds"), seconds))
+}
+
+/// The earlier version of an item, checked against what `entry` names of it (JOB-139).
+async fn earlier(
+    store: &Store,
+    (number, entry): (u64, &ActivityEntry),
+    (snapshot, intended): (u64, &Intended),
+    this: &DatabaseName,
+) -> Result<Option<Document>, Error> {
+    let key = RecordKey::Sequence(snapshot);
+    let Found::Present(kept) = store.get::<UndoSnapshots>(&key).await? else {
+        return Err(mismatch());
+    };
+    let UndoSnapshot {
+        entry: of,
+        connection_id,
+        database_id,
+        path,
+        before,
+    } = kept;
+    if of != number
+        || connection_id != entry.connection_id
+        || database_id != entry.database_id
+        || path != intended.path
+    {
         return Err(mismatch());
     }
-    let store = slot.store()?;
-    let mut recorded = Vec::with_capacity(entry.snapshots.len());
-    for (snapshot, intended) in entry.snapshots.iter().zip(&entry.intended) {
-        let key = RecordKey::Sequence(*snapshot);
-        let Found::Present(kept) = store.get::<UndoSnapshots>(&key).await? else {
-            return Err(mismatch());
+    let limits = Limits {
+        max_bytes: usize::MAX,
+        max_depth: usize::MAX,
+    };
+    before
+        .map(|text| read_document(text.as_bytes(), limits, this))
+        .transpose()
+        .map_err(|_| mismatch())
+}
+
+/// The documents of `entry`, each with its earlier version while those are kept. Below the root of
+/// the origin none is read (SEC-079).
+pub(crate) async fn recorded(
+    store: &Store,
+    number: u64,
+    entry: &ActivityEntry,
+    this: &DatabaseName,
+    below_root: bool,
+) -> Result<Vec<Recorded>, Error> {
+    let kept = entry.keeps_snapshots() && !below_root;
+    if kept && entry.snapshots.len() != entry.intended.len() {
+        return Err(mismatch());
+    }
+    let mut recorded = Vec::with_capacity(entry.intended.len());
+    for (index, intended) in entry.intended.iter().enumerate() {
+        let before = match entry.snapshots.get(index).filter(|_| kept) {
+            Some(snapshot) => earlier(store, (number, entry), (*snapshot, intended), this).await?,
+            None => None,
         };
-        let UndoSnapshot {
-            entry: of,
-            connection_id,
-            database_id,
-            path,
-            before,
-        } = kept;
-        if of != number
-            || connection_id != entry.connection_id
-            || database_id != entry.database_id
-            || path != intended.path
-        {
-            return Err(mismatch());
-        }
-        let limits = Limits {
-            max_bytes: usize::MAX,
-            max_depth: usize::MAX,
-        };
-        let path = DocumentPath::from_text(&path).ok_or_else(mismatch)?;
-        let before = before
-            .map(|text| read_document(text.as_bytes(), limits, this.name()))
-            .transpose()
-            .map_err(|_| mismatch())?;
+        let path = DocumentPath::from_text(&intended.path).ok_or_else(mismatch)?;
         if before.as_ref().is_some_and(|before| before.path != path) {
             return Err(mismatch());
         }
@@ -279,6 +409,7 @@ async fn recorded(
             .transpose()?;
         recorded.push(Recorded {
             path,
+            kept,
             before,
             intended: intended.sha256.clone(),
             mask,
@@ -346,17 +477,13 @@ pub(crate) async fn prepare(
             Error::new(Category::Unsupported, NOT_UNDOABLE).with_fact(text!("reason"), reason)
         );
     }
-    if let Some(seconds) = waits(&entry, context.ports().clock.now_utc()) {
-        return Err(Error::new(Category::Conflict, UNDO_TOO_EARLY)
-            .with_fact(text!("reason"), text!("outcome_not_known_yet"))
-            .with_fact(text!("wait_seconds"), seconds));
-    }
+    too_early(&entry, context)?;
     let this = FirestoreDatabase::new(
         &firecraft_clients::ProjectId::parse(&record.project_id)?,
         database,
         firecraft_clients::firestore::Destination::Google,
     )?;
-    let recorded = recorded(&mut slot, number, &entry, &this).await?;
+    let recorded = recorded(slot.store()?, number, &entry, this.name(), below_root).await?;
     Ok(Prepared {
         effect: effect_of(rule, &recorded, &this),
         other_principal: entry.principal != record.principal,
@@ -456,18 +583,7 @@ impl Restoring {
     }
 
     fn judge(&self, one: &Recorded, now: Option<&Document>, database: &DatabaseName) -> Judgement {
-        let mut state = state_of(
-            self.rule,
-            &one.path,
-            now,
-            one.before.as_ref(),
-            one.intended.as_deref(),
-            one.mask.as_deref(),
-            database,
-        );
-        if state == State::Other && one.fields_as_before(self.rule, now, database) {
-            state = State::Before;
-        }
+        let state = one.state(self.rule, now, database).unwrap_or(State::Other);
         let decision = match self.anyway.iter().find(|shown| shown.path == one.path) {
             None => Decision::None,
             Some(shown) if shown.is(now) => Decision::Current,

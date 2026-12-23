@@ -293,6 +293,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "activity.export",
             "activity.get",
             "activity.list",
+            "activity.look_up",
             "activity.undo",
             "app.info",
             "connections.add_access_token",
@@ -411,7 +412,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 99);
+    assert_eq!(h.engine.registry().len(), 100);
     assert!(!h.engine.registry().is_empty());
 }
 

@@ -16,7 +16,8 @@ mod the_log {
 
     use super::super::{Action, Mood, Rig, SECRET};
     use crate::app::front::activity::{
-        ActivityDeed, Detail, Filters, Listed, Period, settles_at, title, why_not_undone,
+        ActivityDeed, Detail, Filters, Listed, Period, settles_at, title, today, why_not_looked_up,
+        why_not_undone,
     };
     use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
     use crate::app::front::firestore::way::Way;
@@ -101,7 +102,7 @@ mod the_log {
 
     #[test]
     fn is_read_a_page_at_a_time_and_again_as_far_as_it_was() {
-        covers!("JOB-123", "ARC-047");
+        covers!("ARC-047");
         let mut rig = Rig::new();
         for at in 0..130 {
             rig.creates(&format!("u{at:04}"));
@@ -109,7 +110,7 @@ mod the_log {
         assert!(rig.front.activity.list().is_none(), "nobody asked for it");
         rig.act(Action::OpenActivity);
         let first = rig.numbers();
-        assert_eq!((first.len(), rig.listed().total), (100, 130));
+        assert_eq!((first.len(), rig.listed().total), (100, Some(130)));
         assert!(first.is_sorted_by(|a, b| a > b), "the newest is not first");
         rig.ask_log(ActivityDeed::More);
         assert_eq!(rig.numbers().len(), 130);
@@ -174,13 +175,32 @@ mod the_log {
     }
 
     #[test]
+    fn sends_nothing_for_an_entry_whose_connection_was_changed_since_it_was_shown() {
+        covers!("JOB-140", "SEC-061");
+        let (mut rig, logged) = lost(true);
+        rig.change_connection(Some("There"), None);
+        let sent = rig.sent();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.sent(), sent);
+        assert!(rig.front.firestore.looking.is_none());
+        // The entry says how the connection is called today, and is looked up as that.
+        let detail = rig.detail();
+        let view = rig.front.connections.get(&rig.connection);
+        let (name, _) = today(&detail.output.change, view).unwrap();
+        assert_eq!(name, "There");
+        let logged = detail.logged(&rig.front.connections).unwrap();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.sent(), sent.saturating_add(1));
+    }
+
+    #[test]
     fn undoes_a_change_and_makes_it_again_in_the_same_way_as_everywhere() {
         covers!("FS-302", "JOB-140");
         let (mut rig, _, _) = Rig::with_alice();
         rig.renames("Alicia");
         let detail = rig.newest();
         assert_eq!(detail.way, Way::Undo);
-        let logged = detail.logged().unwrap();
+        let logged = detail.logged(&rig.front.connections).unwrap();
         let undo = |logged| ActivityDeed::Undo(logged);
         rig.ask_log(undo(logged.clone()));
         rig.agree();
@@ -202,7 +222,7 @@ mod the_log {
         for (way, name) in [(Way::Redo, "Alicia"), (Way::Undo, "Alice")] {
             let detail = rig.newest();
             assert_eq!(detail.way, way);
-            rig.ask_log(undo(detail.logged().unwrap()));
+            rig.ask_log(undo(detail.logged(&rig.front.connections).unwrap()));
             rig.agree();
             assert_eq!(name_of(&rig), name);
         }
@@ -215,7 +235,7 @@ mod the_log {
         rig.creates("alice");
         assert!(rig.front.firestore.writing.last().is_none());
         rig.other_writes(ALICE, json!({"n": {"integerValue": "2"}}));
-        let logged = rig.newest().logged().unwrap();
+        let logged = rig.newest().logged(&rig.front.connections).unwrap();
         rig.ask_log(ActivityDeed::Undo(logged.clone()));
         rig.agree();
         let Some(Sheet::Differs(differs)) = rig.sheet() else {
@@ -238,7 +258,7 @@ mod the_log {
 
     #[test]
     fn says_what_a_change_did_and_what_is_not_kept_of_it() {
-        covers!("SEC-091", "FS-161");
+        covers!("SEC-091", "JOB-120");
         let (mut rig, _, _) = Rig::with_alice();
         rig.renames("Alicia");
         let detail = rig.newest();
@@ -273,7 +293,7 @@ mod the_log {
         let mut rig = Rig::new();
         rig.creates("alice");
         let before = rig.newest();
-        let logged = before.logged().unwrap();
+        let logged = before.logged(&rig.front.connections).unwrap();
         rig.removes_connection();
         let detail = rig.detail();
         assert!(!detail.output.change.connection_saved);
@@ -329,7 +349,7 @@ mod the_log {
         rig.mood(Mood::Answers);
         let detail = rig.newest();
         assert_eq!(detail.output.change.outcome, OutcomeName::Unknown);
-        let logged = detail.logged().unwrap();
+        let logged = detail.logged(&rig.front.connections).unwrap();
         (rig, logged)
     }
 
@@ -345,11 +365,13 @@ mod the_log {
             let looking = rig.front.firestore.looking.as_ref().unwrap();
             let expected = if applied {
                 Found {
+                    made: Some(true),
                     left: 1,
                     ..Found::default()
                 }
             } else {
                 Found {
+                    made: Some(false),
                     before: 1,
                     ..Found::default()
                 }
@@ -373,8 +395,44 @@ mod the_log {
                 .found()
                 .unwrap()
                 .words()
-                .contains("Others changed them")
+                .contains("Changed by others since: 1")
         );
+    }
+
+    #[test]
+    fn says_so_where_the_log_keeps_nothing_to_look_a_change_up_by() {
+        covers!("JOB-260", "JOB-120");
+        let (rig, _) = lost(true);
+        assert_eq!(why_not_looked_up(&rig.detail().output.change), None);
+        let mut rig = Rig::new();
+        rig.set("undo.capture", false);
+        *rig.network.lost.lock().unwrap() = Some(true);
+        let engine = rig.engine.by(Caller::Interface);
+        let params = CreateParams {
+            connection: rig.connection.clone(),
+            database: String::from("(default)"),
+            collection: String::from("users"),
+            id: Some(String::from("alice")),
+            fields: Some(json!({"n": 1})),
+        };
+        let _running = engine.call::<CreateDocument>(params);
+        rig.settle();
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        let detail = rig.newest();
+        assert_eq!(detail.output.change.outcome, OutcomeName::Unknown);
+        assert!(why_not_looked_up(&detail.output.change).is_some());
+        // Asked all the same, it reads nothing and leaves the entry as it is.
+        let sent = rig.sent();
+        let logged = detail.logged(&rig.front.connections).unwrap();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.sent(), sent);
+        assert_eq!(rig.detail().output.change.outcome, OutcomeName::Unknown);
+        let found = rig.front.firestore.looking.as_ref().unwrap().found();
+        assert_eq!(found, Some(Found::default()));
     }
 
     #[test]

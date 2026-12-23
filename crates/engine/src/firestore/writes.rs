@@ -1358,7 +1358,10 @@ pub(crate) async fn send(
 
     let applied = match ended.result {
         Ok(applied) => applied,
-        Err(error) => return Err(differ(context, ended.versions, error).await),
+        Err(error) => {
+            let error = super::look_up::with_entry(error, number);
+            return Err(differ(context, ended.versions, error).await);
+        }
     };
     Ok(WriteOutput {
         entry: Some(number),

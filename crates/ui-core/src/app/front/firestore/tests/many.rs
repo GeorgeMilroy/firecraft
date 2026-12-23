@@ -18,6 +18,7 @@ mod a_field {
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
     use crate::status::Status;
+    use crate::tokens::data::READ_AGAIN_AT_A_TIME;
 
     fn text(text: &str) -> Draft {
         Draft::String(text.to_owned())
@@ -329,7 +330,7 @@ mod a_field {
 
     #[test]
     fn is_not_changed_beside_changes_that_are_not_saved() {
-        covers!("JOB-261");
+        covers!("UX-365");
         let (mut rig, tab) = Rig::with_people();
         let spot = rig.root().at("users/eva");
         rig.changes(tab, Doing::Remove, "age");
@@ -687,6 +688,64 @@ mod a_field {
     }
 
     #[test]
+    fn is_not_read_whole_through_a_connection_that_is_not_the_one_shown() {
+        covers!("SEC-061", "JOB-261");
+        let (mut rig, tab) = Rig::with_people();
+        projected(&mut rig, tab);
+        rig.changes(tab, Doing::Remove, "age");
+        rig.change_connection(Some("There"), None);
+        rig.forget();
+        rig.answer_sheet(Answer::ReadWhole);
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.many().problem.is_some());
+
+        // Once the view knows of a change between two groups of reads, no further one is sent.
+        let mut rig = Rig::with_users(20);
+        let tab = rig.open("users");
+        projected(&mut rig, tab);
+        rig.changes(tab, Doing::Remove, "n");
+        rig.forget();
+        let number = rig.sheet().unwrap().number();
+        rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::ReadWhole)));
+        rig.change_connection(Some("There"), None);
+        let sent = rig.sent();
+        assert!(sent <= READ_AGAIN_AT_A_TIME.saturating_mul(2), "{sent}");
+        assert!(!rig.many().is_reading());
+        assert!(rig.many().problem.is_some());
+    }
+
+    #[test]
+    fn without_an_answer_is_looked_up_only_through_the_connection_shown() {
+        covers!("JOB-140", "JOB-260");
+        let (mut rig, tab) = Rig::with_people();
+        rig.changes(tab, Doing::Remove, "age");
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.presses();
+        for _ in 0..20 {
+            rig.clock.advance(std::time::Duration::from_secs(30));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        rig.change_connection(Some("There"), None);
+        rig.forget();
+        let mut offered = || {
+            let news = rig.news();
+            let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
+                panic!("it cannot be looked up");
+            };
+            rig.write(WriteDeed::LookUp(number));
+            rig.sent()
+        };
+        assert_eq!(offered(), 0, "it goes where it was not shown to go");
+        assert_eq!(
+            offered(),
+            1,
+            "it was said, and is looked up when asked again"
+        );
+        assert_eq!(rig.news().last().unwrap().status, Status::Success);
+    }
+
+    #[test]
     fn that_could_not_be_read_whole_says_so_and_can_be_tried_again() {
         covers!("JOB-261");
         let (mut rig, tab) = Rig::with_people();
@@ -753,11 +812,15 @@ mod a_field {
     #[test]
     fn without_an_answer_is_looked_up_and_never_sent_again() {
         covers!("JOB-260");
-        // Whether it was made, and what others write before it is looked up.
+        let beside = json!({"name": {"stringValue": "Eve"}, "years": {"integerValue": "41"}});
+        let over = json!({"name": {"stringValue": "Eva"}, "years": {"integerValue": "42"}});
+        // Whether it was made, and what others write before it is looked up: a field beside the
+        // changed one says nothing of the change, another value of the changed one does.
         for (applied, other, status) in [
             (true, None, Status::Success),
             (false, None, Status::Info),
-            (true, Some("Eve"), Status::Warning),
+            (true, Some(beside), Status::Success),
+            (true, Some(over), Status::Warning),
         ] {
             let (mut rig, tab) = Rig::with_people();
             rig.changes(tab, Doing::Rename, "age");
@@ -770,8 +833,8 @@ mod a_field {
             }
             rig.mood(Mood::Answers);
             assert!(rig.sheet().is_none());
-            if let Some(name) = other {
-                rig.other_writes("users/eva", json!({"name": {"stringValue": name}}));
+            if let Some(fields) = other {
+                rig.other_writes("users/eva", fields);
             }
             let news = rig.news();
             let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
@@ -784,7 +847,7 @@ mod a_field {
             let news = news.last().unwrap();
             assert_eq!(news.status, status, "{}", news.text);
             let undo = matches!(news.offer, Some(Next::Undo(_)));
-            assert_eq!(undo, applied && other.is_none());
+            assert_eq!(undo, status == Status::Success);
         }
     }
 

@@ -39,11 +39,19 @@ jobs:
   ci:
     strategy:
       matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        include:
+          - os: windows-2025
+            parts: static+tests+contracts
+          - os: windows-2025
+            parts: browser+desktop
+          - os: macos-15
+            parts: static+tests+contracts+browser+desktop
+          - os: ubuntu-24.04
+            parts: static+tests+contracts+browser+desktop
     runs-on: ${{ matrix.os }}
     steps:
       - shell: bash
-        run: cargo xtask ci --strict
+        run: cargo xtask ci --strict --part "$XTASK_PARTS"
 "#;
 
 const CI: &str = r#"
@@ -126,10 +134,10 @@ fn removing_a_job_fails() {
     assert_one(
         &mutated(
             "checks",
-            "        run: cargo xtask ci --strict\n",
+            "        run: cargo xtask ci --strict --part \"$XTASK_PARTS\"\n",
             "        run: cargo xtask ci\n",
         ),
-        ".github/workflows/checks.yml:5: no job runs `cargo xtask ci --strict` [QA-042]",
+        ".github/workflows/checks.yml:5: no job runs `cargo xtask ci --strict --part \"$XTASK_PARTS\"` [QA-042]",
     );
     assert_one(
         &mutated("pr", "    name: Required checks\n", "    name: done\n"),
@@ -156,8 +164,8 @@ fn a_condition_that_could_skip_a_job_fails() {
             "      - shell: bash\n",
             "      - shell: bash\n        if: github.event_name == 'push'\n",
         ),
-        ".github/workflows/checks.yml:13: the step that runs `cargo xtask ci --strict` has an \
-         `if:` that could skip it [QA-042]",
+        ".github/workflows/checks.yml:21: the step that runs `cargo xtask ci --strict --part \
+         \"$XTASK_PARTS\"` has an `if:` that could skip it [QA-042]",
     );
 }
 
@@ -207,17 +215,55 @@ fn removing_a_row_fails() {
 #[test]
 fn removing_an_operating_system_fails() {
     covers!("QA-042");
-    for (image, system) in [
-        ("windows-2025, ", "Windows"),
-        ("macos-15, ", "macOS"),
-        (", ubuntu-24.04", "Linux"),
+    let all = "static+tests+contracts+browser+desktop";
+    for (entries, system) in [
+        (
+            String::from(
+                "          - os: windows-2025\n            parts: static+tests+contracts\n          \
+                 - os: windows-2025\n            parts: browser+desktop\n",
+            ),
+            "Windows",
+        ),
+        (
+            format!("          - os: macos-15\n            parts: {all}\n"),
+            "macOS",
+        ),
+        (
+            format!("          - os: ubuntu-24.04\n            parts: {all}\n"),
+            "Linux",
+        ),
     ] {
         assert_one(
-            &mutated("checks", image, ""),
+            &mutated("checks", &entries, ""),
             &format!(
                 ".github/workflows/checks.yml:6: the job `ci`, which runs `cargo xtask ci \
-                 --strict`, does not run on {system} [QA-042]"
+                 --strict --part \"$XTASK_PARTS\"`, does not run on {system} [QA-042]"
             ),
+        );
+    }
+}
+
+#[test]
+fn a_part_that_no_job_runs_on_a_system_fails() {
+    covers!("QA-042");
+    // The desktop row on Windows: the other jobs there still run, and so does every other system.
+    assert_one(
+        &mutated("checks", "parts: browser+desktop\n", "parts: browser\n"),
+        ".github/workflows/checks.yml:6: the job `ci`: the check `desktop` (part `desktop`) is run \
+         by 0 jobs on windows-2025, not by one [QA-042]",
+    );
+    // The lints and the scans, on macOS.
+    let found = mutated(
+        "checks",
+        "macos-15\n            parts: static+",
+        "macos-15\n            parts: ",
+    );
+    for row in ["dependencies", "secrets", "clippy"] {
+        assert!(
+            found
+                .iter()
+                .any(|problem| problem.contains(&format!("the check `{row}` (part `static`)"))),
+            "{row}: {found:#?}"
         );
     }
 }

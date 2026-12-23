@@ -19,6 +19,7 @@ use super::{
     Values, WITH, WORKFLOWS_DIR, jobs, starts_cargo, steps,
 };
 use crate::package::digests::{self, Job};
+use crate::parts;
 use crate::yaml::{self, Node, printable};
 
 /// The findings of one file.
@@ -597,8 +598,9 @@ fn check_env(exact: &mut Exact<'_>, at: &Node) {
     }
 }
 
-/// `checks.yml`: the matrix of the gate is exactly the three images, with nothing that adds or
-/// takes away a combination.
+/// `checks.yml`: the matrix of the job `ci` is exactly the jobs of `parts::JOBS`, in order, and
+/// that of any other job exactly the three images, with nothing that adds or takes away a
+/// combination.
 fn check_matrix(exact: &mut Exact<'_>, root: &Node) {
     for (id, job) in jobs(root) {
         let Some(strategy) = job.get("strategy") else {
@@ -606,24 +608,56 @@ fn check_matrix(exact: &mut Exact<'_>, root: &Node) {
         };
         let fail_fast = strategy.get("fail-fast").and_then(Node::plain);
         let matrix = strategy.get("matrix");
-        let os = matrix
-            .and_then(|matrix| matrix.get("os"))
-            .and_then(Node::scalar_list);
-        let only_os = matrix.is_some_and(|matrix| matrix.entries().len() == 1);
-        if strategy.entries().len() != 2
-            || fail_fast != Some("false")
-            || !only_os
-            || os.as_deref() != Some(CHECKS_MATRIX)
-        {
+        let alone = strategy.entries().len() == 2
+            && fail_fast == Some("false")
+            && matrix.is_some_and(|matrix| matrix.entries().len() == 1);
+        let (held, wanted) = if id.text == "ci" {
+            let given: Vec<Vec<(String, String)>> = matrix
+                .and_then(|matrix| matrix.get("include"))
+                .map(Node::items)
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| pairs(Some(entry)))
+                .collect();
+            let planned: Vec<Vec<(String, String)>> = parts::JOBS
+                .iter()
+                .map(|job| {
+                    vec![
+                        (String::from("os"), job.image.to_owned()),
+                        (String::from("parts"), parts::label(job.parts)),
+                    ]
+                })
+                .collect();
+            let wanted: Vec<String> = parts::JOBS
+                .iter()
+                .map(|job| format!("{} {}", job.image, parts::label(job.parts)))
+                .collect();
+            (
+                given == planned,
+                format!(
+                    "include: [{}] }}` (`os` and `parts` of each job of JOBS in \
+                     xtask/src/parts.rs, in that order)",
+                    wanted.join(", ")
+                ),
+            )
+        } else {
+            let os = matrix
+                .and_then(|matrix| matrix.get("os"))
+                .and_then(Node::scalar_list);
+            (
+                os.as_deref() == Some(CHECKS_MATRIX),
+                format!("os: [{}] }}`", CHECKS_MATRIX.join(", ")),
+            )
+        };
+        if !alone || !held {
             exact.add(
                 strategy.line,
                 "QA-091",
                 format!(
-                    "the strategy of `{}` must be exactly `fail-fast: false` and `matrix: {{ os: \
-                     [{}] }}`: an `exclude`, `include` or other key could drop a system, which \
-                     would then report nothing",
-                    printable(&id.text),
-                    CHECKS_MATRIX.join(", ")
+                    "the strategy of `{}` must be exactly `fail-fast: false` and `matrix: {{ \
+                     {wanted}: any other entry or key could drop a check or a system, which would \
+                     then report nothing",
+                    printable(&id.text)
                 ),
             );
         }

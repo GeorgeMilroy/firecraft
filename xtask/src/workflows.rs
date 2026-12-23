@@ -24,10 +24,16 @@
 //!    [`CHECKS_SCRIPTS`] and runs in `bash`, with no `working-directory` or `defaults` that could
 //!    move it, and every environment variable the file sets is one of [`CHECKS_ENV`]: an allow
 //!    list, so that no spelling of a test command can run tests outside `cargo xtask`, where their
-//!    results would never reach the trace matrix. The gate step's script is exactly
-//!    `cargo xtask ci --strict`, alone and with no `if:`, so that nothing discards its exit status
-//!    or skips it; the same job uploads, in a later step with `if: always()`, every report the
-//!    gate writes and the matrix, with no `!` exclusion in the list (QA-030).
+//!    results would never reach the trace matrix. The gate runs in two jobs. The first runs
+//!    exactly [`GATE_COMMAND`], alone and with no `if:`, so that nothing discards its exit status
+//!    or skips it, on a matrix that is exactly the jobs of `parts::JOBS`, each given its own
+//!    parts; those jobs together run every row of `cargo xtask ci` once on every system
+//!    (`parts::coverage`). It uploads, in a later step with `if: always()`, the record of its
+//!    parts and every report they can write, with no `!` exclusion in the list, under a name of
+//!    its own. The second runs exactly [`TRACE_COMMAND`] in the same way, once for each system,
+//!    needs the first and has `if: always()`, so that a job of the first that left nothing fails
+//!    it; before that it downloads what the first uploaded, and after it uploads the matrix
+//!    (QA-030).
 //! 10. A composite action downloads only from the places [`DOWNLOADS`] gives it, over HTTPS even
 //!     after a redirect, at the versions the table expects, with every recorded hash a SHA-256
 //!     that is compared before the file is used; a version that the Rust code also names agrees
@@ -70,10 +76,11 @@
 //!     that no check can be moved before what it checks or after what it guards; the
 //!     keys of a step ([`STEP_KEYS`]: no `working-directory`, and `timeout-minutes` only where
 //!     [`STEP_EXTRA_KEYS`] lists it); every `if:` with its place
-//!     ([`CONDITIONS`]: `if: always()` on the required-checks job and on the uploads of the
-//!     gate's reports, and the three listed step conditions); every action each file uses and the inputs it is given ([`USES`]); the
-//!     environment variables each file sets ([`ENV`]); the exact matrix of `checks.yml`
-//!     ([`CHECKS_MATRIX`], no `include` or `exclude`); every script outside `checks.yml`, the
+//!     ([`CONDITIONS`]: `if: always()` on the required-checks job, on the jobs of `checks.yml`
+//!     that wait for the gate's and on the uploads of the gate's reports, and the listed step
+//!     conditions); every action each file uses and the inputs it is given ([`USES`]); the
+//!     environment variables each file sets ([`ENV`]); the exact matrices of `checks.yml`
+//!     (`parts::JOBS` and [`CHECKS_MATRIX`], nothing beside them); every script outside `checks.yml`, the
 //!     composite actions' included, by its text or its SHA-256 ([`SCRIPTS`]; `cargo xtask
 //!     workflows --print-digests` prints the table as the files have it), every one of them
 //!     present and run by `bash`; and the keys of `.config/nextest.toml` ([`NEXTEST_TOP_KEYS`],
@@ -109,7 +116,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::yaml::{self, Node, Style, Value, printable};
-use crate::{process, trace};
+use crate::{ci, parts, process, trace};
 
 /// A broken rule, with the file and line to fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,8 +407,17 @@ pub const SUDO_COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The gate: the step of `checks.yml` that runs every required check, exactly as written there.
-pub const GATE_COMMAND: &str = "cargo xtask ci --strict";
+/// The gate: the step of `checks.yml` that runs a job's part of the required checks, exactly as
+/// written there. [`PARTS_VARIABLE`] holds the parts of the job's entry in the matrix; a value
+/// that names no part is an error of the command.
+pub const GATE_COMMAND: &str = r#"cargo xtask ci --strict --part "$XTASK_PARTS""#;
+
+/// The end of the gate: the step that requires every check of one system and builds the trace.
+pub const TRACE_COMMAND: &str = r#"cargo xtask ci --strict --part trace --of "$XTASK_IMAGE""#;
+
+/// The variable each of the two commands reads, and the one value it may have.
+const PARTS_VARIABLE: (&str, &str) = ("XTASK_PARTS", "${{ matrix.parts }}");
+const IMAGE_VARIABLE: (&str, &str) = ("XTASK_IMAGE", "${{ matrix.os }}");
 
 /// Every script a `run:` step of `checks.yml` may have, each exactly as written, line for line
 /// (leading and trailing spaces of a line aside). Anything else is refused, whatever it runs, so
@@ -411,6 +427,7 @@ pub const CHECKS_SCRIPTS: &[&str] = &[
     "rustup toolchain install\nrustc --version\ncargo --version",
     "rustup toolchain install",
     GATE_COMMAND,
+    TRACE_COMMAND,
     "cargo xtask wasm",
     // On the image's virtual display: headless Firefox on Linux offers no WebGL (KC-230).
     "xvfb-run -a cargo xtask wasm smoke --browser firefox",
@@ -426,7 +443,10 @@ pub const CHECKS_ENV: &[&str] = &[
     "CARGO_INCREMENTAL",
     "RUST_BACKTRACE",
     "XTASK_SECRETS_SINCE",
-    // Line tables only in the test and debug builds of the gate, to shorten its builds on Windows
+    // The parts a job of the gate runs, and the system whose reports the trace judges.
+    PARTS_VARIABLE.0,
+    IMAGE_VARIABLE.0,
+    // Line tables only in the test and debug builds of the checks, to shorten its builds on Windows
     // (QA-092); the release builds keep their own profile.
     "CARGO_PROFILE_DEV_DEBUG",
     "CARGO_PROFILE_TEST_DEBUG",
@@ -563,8 +583,36 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
             "steps",
         ],
     ),
+    (
+        "checks.yml",
+        "trace",
+        &[
+            "name",
+            "needs",
+            "if",
+            "strategy",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
     ("checks.yml", "web", WEB_JOB),
-    ("checks.yml", "web-safari", WEB_JOB),
+    (
+        "checks.yml",
+        "web-safari",
+        &[
+            "name",
+            "needs",
+            "if",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
     ("package.yml", "web", PACKAGE_JOB),
     ("package.yml", "windows", PACKAGE_JOB),
     ("package.yml", "macos", PACKAGE_JOB),
@@ -679,8 +727,19 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
             TOOLCHAIN,
             "Install cargo-nextest, cargo-deny and the web build's tools",
             "Install the pinned Firebase CLI, emulator JARs and Java 21",
-            "Run the required checks",
-            "Upload the test reports, the trace matrix and any image that differed",
+            "Run this job's part of the required checks",
+            GATE_UPLOAD,
+        ],
+    ),
+    (
+        "checks.yml",
+        "trace",
+        &[
+            "Check out with full history",
+            TOOLCHAIN,
+            "Download what the jobs of this system uploaded",
+            "Require every check and build the trace",
+            "Upload the trace matrix",
         ],
     ),
     (
@@ -914,6 +973,9 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
 
 /// The step that installs the toolchain of `rust-toolchain.toml`, by its name.
 const TOOLCHAIN: &str = "Install the toolchain named in rust-toolchain.toml";
+/// The upload of a job of the gate.
+const GATE_UPLOAD: &str =
+    "Upload the record of the part, its test reports and any image that differed";
 /// The steps of a CodeQL job.
 const CODEQL_STEPS: &[&str] = &["Check out", "Initialize CodeQL", "Analyze"];
 /// The search of a packaging job's artifacts for paths of the runner (SEC-089).
@@ -937,7 +999,13 @@ pub enum Condition {
 pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
     // The reports of the gate matter most when a check failed (QA-030).
     ("checks.yml", "ci", Condition::Upload, "always()"),
+    // A job of the gate that failed, was cancelled or got no machine must fail the trace, not
+    // leave it skipped (QA-030); the matrix matters most when a check failed.
+    ("checks.yml", "trace", Condition::Job, "always()"),
+    ("checks.yml", "trace", Condition::Upload, "always()"),
     ("checks.yml", "web", Condition::Upload, "always()"),
+    // It waits for the gate's jobs on macOS to free their runners, not for their result.
+    ("checks.yml", "web-safari", Condition::Job, "always()"),
     ("checks.yml", "web-safari", Condition::Upload, "always()"),
     // A skipped required check would count as passed (QA-090).
     ("pr.yml", "required", Condition::Job, "always()"),
@@ -993,6 +1061,13 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
 pub const USES: &[(&str, &str, &[&str])] = &[
     ("checks.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("checks.yml", "actions/upload-artifact", UPLOAD_INPUTS),
+    // Of this run only (no `run-id`, `repository` or `github-token`), each artifact in a folder
+    // of its own name (no `merge-multiple`), which `parts::judge` holds to the jobs' names.
+    (
+        "checks.yml",
+        "actions/download-artifact",
+        &["pattern", "path"],
+    ),
     ("checks.yml", "./.github/actions/install-tools", &["tools"]),
     ("checks.yml", "./.github/actions/install-emulators", &[]),
     ("pr.yml", "./.github/workflows/checks.yml", &[]),
@@ -1166,6 +1241,14 @@ const TEST_ENV: &[(&str, &str)] = &[
     ("CARGO_INCREMENTAL", "0"),
     ("RUST_BACKTRACE", "1"),
 ];
+/// The jobs of `checks.yml` that build tests outside the gate, with its line tables only.
+const WEB_ENV: &[(&str, &str)] = &[
+    ("CARGO_TERM_COLOR", "always"),
+    ("CARGO_INCREMENTAL", "0"),
+    ("RUST_BACKTRACE", "1"),
+    ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+    ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
+];
 const GH_TOKEN: &[(&str, &str)] = &[("GH_TOKEN", "${{ github.token }}")];
 const TOOLS_ENV: &[(&str, &str)] = &[("TOOLS", "${{ inputs.tools }}")];
 /// Cargo never reaches the network: what it builds is what the lock file fetched.
@@ -1224,17 +1307,48 @@ pub const WITH: &[Values] = &[
     Values {
         file: "checks.yml",
         job: "ci",
-        step: "Upload the test reports, the trace matrix and any image that differed",
+        step: GATE_UPLOAD,
         values: &[
-            ("name", "ci-report-${{ matrix.os }}"),
+            ("name", "ci-report-${{ matrix.os }}-${{ matrix.parts }}"),
             (
                 "path",
-                "target/nextest/ci/junit.xml\ntarget/nextest/e2e/junit.xml\n\
+                "target/ci/part.json\n\
+                 target/nextest/ci/junit.xml\ntarget/nextest/e2e/junit.xml\n\
                  target/nextest/web/junit.xml\ntarget/nextest/desktop/junit.xml\n\
-                 target/nextest/keychain/junit.xml\ntarget/trace/\n\
+                 target/nextest/keychain/junit.xml\n\
                  crates/ui/tests/snapshots/**/*.new.png\ncrates/ui/tests/snapshots/**/*.diff.png\n\
                  crates/gui/tests/snapshots/**/*.new.png\ncrates/gui/tests/snapshots/**/*.diff.png\n",
             ),
+            ("if-no-files-found", "warn"),
+            ("retention-days", "30"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "trace",
+        step: "Check out with full history",
+        values: &[
+            CALLED_REF,
+            ("fetch-depth", "0"),
+            ("persist-credentials", "false"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "trace",
+        step: "Download what the jobs of this system uploaded",
+        values: &[
+            ("pattern", "ci-report-${{ matrix.os }}-*"),
+            ("path", parts::DOWNLOADS),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "trace",
+        step: "Upload the trace matrix",
+        values: &[
+            ("name", "trace-${{ matrix.os }}"),
+            ("path", "target/trace/"),
             ("if-no-files-found", "warn"),
             ("retention-days", "30"),
         ],
@@ -1628,9 +1742,27 @@ pub const ENV_VALUES: &[Values] = &[
     },
     Values {
         file: "checks.yml",
-        job: "web",
+        job: "ci",
+        step: "Run this job's part of the required checks",
+        values: &[PARTS_VARIABLE],
+    },
+    Values {
+        file: "checks.yml",
+        job: "trace",
         step: "",
         values: TEST_ENV,
+    },
+    Values {
+        file: "checks.yml",
+        job: "trace",
+        step: "Require every check and build the trace",
+        values: &[IMAGE_VARIABLE],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "",
+        values: WEB_ENV,
     },
     Values {
         file: "checks.yml",
@@ -1642,7 +1774,7 @@ pub const ENV_VALUES: &[Values] = &[
         file: "checks.yml",
         job: "web-safari",
         step: "",
-        values: TEST_ENV,
+        values: WEB_ENV,
     },
     // pr.yml.
     Values {
@@ -1901,9 +2033,16 @@ pub const JOB_VALUES: &[JobValues] = &[
     step_job("nightly.yml", "fuzz", "ubuntu-24.04", "45"),
     step_job("nightly.yml", "canary", "ubuntu-24.04", "15"),
     // checks.yml.
-    step_job("checks.yml", "ci", "${{ matrix.os }}", "110"),
+    step_job("checks.yml", "ci", "${{ matrix.os }}", "75"),
+    JobValues {
+        needs: &["ci"],
+        ..step_job("checks.yml", "trace", "ubuntu-24.04", "15")
+    },
     step_job("checks.yml", "web", "ubuntu-24.04", "45"),
-    step_job("checks.yml", "web-safari", "macos-15", "45"),
+    JobValues {
+        needs: &["ci"],
+        ..step_job("checks.yml", "web-safari", "macos-15", "45")
+    },
     // package.yml.
     JobValues {
         outputs: DIGESTS_OUTPUT,
@@ -2089,7 +2228,8 @@ pub fn is_display_text(place: &str) -> bool {
     })
 }
 
-/// The images of the gate's matrix in `checks.yml`, exactly (QA-091).
+/// The systems of the gate in `checks.yml`, exactly (QA-091): the matrix of the job `trace`, and
+/// the images on which the jobs of `parts::JOBS` run every check.
 pub const CHECKS_MATRIX: &[&str] = &["windows-2025", "macos-15", "ubuntu-24.04"];
 
 /// The jobs of `package.yml` and the verify steps each runs, with no `if:`, before it records its
@@ -3265,21 +3405,15 @@ fn check_runs_on(context: &mut Context<'_>, id: &str, line: usize, job: &Node) {
             let matrix = job
                 .get("strategy")
                 .and_then(|strategy| strategy.get("matrix"));
-            let Some(os) = matrix.and_then(|matrix| matrix.get("os")) else {
-                context.add(
-                    runs_on.line,
-                    "QA-091",
-                    "`runs-on: ${{ matrix.os }}` needs `strategy.matrix.os`",
-                );
-                return;
-            };
             let mut labels: Vec<(&str, usize)> = Vec::new();
-            if os.is_sequence() {
-                for item in os.items() {
-                    labels.push((item.text().unwrap_or_default(), item.line));
+            match matrix.and_then(|matrix| matrix.get("os")) {
+                Some(os) if os.is_sequence() => {
+                    for item in os.items() {
+                        labels.push((item.text().unwrap_or_default(), item.line));
+                    }
                 }
-            } else {
-                context.add(os.line, "QA-091", "`matrix.os` must be a list of images");
+                Some(os) => context.add(os.line, "QA-091", "`matrix.os` must be a list of images"),
+                None => {}
             }
             for item in matrix
                 .and_then(|matrix| matrix.get("include"))
@@ -3289,6 +3423,14 @@ fn check_runs_on(context: &mut Context<'_>, id: &str, line: usize, job: &Node) {
                 if let Some(os) = item.get("os") {
                     labels.push((os.text().unwrap_or_default(), os.line));
                 }
+            }
+            if labels.is_empty() {
+                context.add(
+                    runs_on.line,
+                    "QA-091",
+                    "`runs-on: ${{ matrix.os }}` needs `strategy.matrix.os`, or an `os` in the \
+                     entries of `strategy.matrix.include`",
+                );
             }
             for (label, line) in labels {
                 if !RUNNER_IMAGES.contains(&label) {
@@ -3861,41 +4003,7 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
     match context.name {
         "checks.yml" => {
             check_checks_scripts(context, root);
-            let job = jobs(root)
-                .iter()
-                .find(|(_, job)| runs_command(job, GATE_COMMAND));
-            let Some((_, job)) = job else {
-                context.add(
-                    jobs_line,
-                    "QA-093",
-                    "no job runs `cargo xtask ci --strict`, the same checks a contributor runs \
-                     locally, as the whole script of a step",
-                );
-                return;
-            };
-            check_reports(context, job);
-            let images: Vec<&str> = job
-                .get("strategy")
-                .and_then(|strategy| strategy.get("matrix"))
-                .and_then(|matrix| matrix.get("os"))
-                .and_then(Node::scalar_list)
-                .or_else(|| job.get("runs-on").and_then(Node::scalar_list))
-                .unwrap_or_default();
-            for (prefix, platform) in [
-                ("windows-", "Windows"),
-                ("macos-", "macOS"),
-                ("ubuntu-", "Linux"),
-            ] {
-                if !images.iter().any(|image| image.starts_with(prefix)) {
-                    context.add(
-                        job.line,
-                        "QA-091",
-                        format!(
-                            "the job that runs `cargo xtask ci --strict` does not run on {platform}"
-                        ),
-                    );
-                }
-            }
+            check_gate(context, root, jobs_line);
         }
         "pr.yml" | "main.yml" => {
             if !jobs(root)
@@ -4227,14 +4335,160 @@ fn check_release_creation(context: &mut Context<'_>, root: &Node) {
     }
 }
 
-/// What a job must upload so that a failure can be judged after the run: every test report of
-/// `cargo xtask ci` and the trace matrix.
-fn required_uploads() -> Vec<String> {
-    trace::GATE_PROFILES
+/// The entries of a job's matrix that name an image and parts, in order: (image, parts).
+pub fn matrix_jobs(job: &Node) -> Vec<(&str, &str)> {
+    job.get("strategy")
+        .and_then(|strategy| strategy.get("matrix"))
+        .and_then(|matrix| matrix.get("include"))
+        .map(Node::items)
+        .unwrap_or_default()
         .iter()
-        .map(|profile| trace::junit_path(profile))
-        .chain(std::iter::once(format!("{}/", trace::OUTPUT_DIR)))
+        .filter_map(|entry| {
+            Some((
+                entry.get("os").and_then(Node::text)?,
+                entry.get("parts").and_then(Node::text)?,
+            ))
+        })
         .collect()
+}
+
+/// Why the matrix of the job that runs [`GATE_COMMAND`] does not run every check of `cargo xtask
+/// ci` exactly once on every system: an entry whose parts `--part` would refuse, or what
+/// [`parts::coverage`] finds.
+pub fn matrix_problems(job: &Node) -> Vec<String> {
+    let rows = ci::rows();
+    let mut problems = Vec::new();
+    let mut run = Vec::new();
+    for (image, names) in matrix_jobs(job) {
+        match parts::parse(names, &rows) {
+            Ok(parts) => run.push((image, parts)),
+            Err(error) => problems.push(format!("{image}: {}", printable(&error))),
+        }
+    }
+    problems.extend(parts::coverage(&run, &rows, CHECKS_MATRIX));
+    problems
+}
+
+/// QA-030, QA-091 and QA-093, in `checks.yml`: a job runs the parts of `cargo xtask ci` on a
+/// matrix that is the whole of it, and another, which waits for it and runs whatever became of
+/// it, requires every check of each system and builds the trace.
+fn check_gate(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
+    let find = |command: &str| {
+        jobs(root)
+            .iter()
+            .find(|(_, job)| runs_command(job, command))
+    };
+    let gate = find(GATE_COMMAND);
+    if let Some((_, job)) = gate {
+        if let Some(key) = job.key("if") {
+            context.add(
+                key.line,
+                "QA-093",
+                format!("the job that runs `{GATE_COMMAND}` has an `if:` that could skip it"),
+            );
+        }
+        let uploads: Vec<String> = std::iter::once(parts::RECORD.to_owned())
+            .chain(
+                trace::GATE_PROFILES
+                    .iter()
+                    .map(|profile| trace::junit_path(profile)),
+            )
+            .collect();
+        check_reports(context, job, GATE_COMMAND, PARTS_VARIABLE, &uploads);
+        for problem in matrix_problems(job) {
+            context.add(
+                job.line,
+                "QA-091",
+                format!("the job that runs `{GATE_COMMAND}`: {problem}"),
+            );
+        }
+    } else {
+        context.add(
+            jobs_line,
+            "QA-093",
+            format!(
+                "no job runs `{GATE_COMMAND}`, the same checks a contributor runs locally, as the \
+                 whole script of a step"
+            ),
+        );
+    }
+    let Some((_, job)) = find(TRACE_COMMAND) else {
+        context.add(
+            jobs_line,
+            "QA-030",
+            format!(
+                "no job runs `{TRACE_COMMAND}`, which requires every check of every part and \
+                 builds the trace, as the whole script of a step"
+            ),
+        );
+        return;
+    };
+    let needs = job
+        .get("needs")
+        .and_then(Node::scalar_list)
+        .unwrap_or_default();
+    if gate.is_some_and(|(id, _)| !needs.contains(&id.text.as_str())) {
+        context.add(
+            job.line,
+            "QA-030",
+            format!(
+                "the job that runs `{TRACE_COMMAND}` does not need the job whose reports it reads"
+            ),
+        );
+    }
+    if !is_always(job) {
+        context.add(
+            job.line,
+            "QA-030",
+            format!(
+                "the job that runs `{TRACE_COMMAND}` must run with `if: always()`: when a job it \
+                 needs is cancelled or gets no machine, it must fail, not be skipped"
+            ),
+        );
+    }
+    let images = job
+        .get("strategy")
+        .and_then(|strategy| strategy.get("matrix"))
+        .and_then(|matrix| matrix.get("os"))
+        .and_then(Node::scalar_list)
+        .unwrap_or_default();
+    for image in CHECKS_MATRIX {
+        if !images.contains(image) {
+            context.add(
+                job.line,
+                "QA-091",
+                format!("the job that runs `{TRACE_COMMAND}` does not judge {image}"),
+            );
+        }
+    }
+    let command = command_step(job, TRACE_COMMAND).map(|(at, _)| at);
+    let download = steps(job).iter().position(|step| {
+        step.get("uses")
+            .and_then(Node::text)
+            .is_some_and(|uses| uses.starts_with("actions/download-artifact@"))
+    });
+    if download.is_none() || download > command {
+        context.add(
+            job.line,
+            "QA-030",
+            format!("nothing is downloaded before `{TRACE_COMMAND}` reads the reports of the jobs"),
+        );
+    }
+    check_reports(
+        context,
+        job,
+        TRACE_COMMAND,
+        IMAGE_VARIABLE,
+        &[format!("{}/", trace::OUTPUT_DIR)],
+    );
+}
+
+/// Whether the condition of a job or step is `always()`.
+fn is_always(node: &Node) -> bool {
+    matches!(
+        node.get("if").and_then(Node::text),
+        Some("always()" | "${{ always() }}")
+    )
 }
 
 /// QA-030 and QA-093, in `checks.yml`: every script is one of [`CHECKS_SCRIPTS`], run by `bash`
@@ -4329,23 +4583,36 @@ fn check_checks_env(context: &mut Context<'_>, at: &Node) {
     }
 }
 
-/// QA-030, in `checks.yml`: the job of `cargo xtask ci --strict` (`gate`) runs it in a step that
-/// nothing can skip, and uploads every report it writes and the trace matrix in a later step,
-/// even after a failure.
-fn check_reports(context: &mut Context<'_>, gate: &Node) {
-    if let Some(key) = gate.key("if") {
-        context.add(
-            key.line,
-            "QA-093",
-            "the job that runs `cargo xtask ci --strict` has an `if:` that could skip it",
-        );
-    }
-    let gate_step = command_step(gate, GATE_COMMAND);
+/// QA-030, in `checks.yml`: the job `gate` runs `command` in a step that nothing can skip, with
+/// the matrix's value in the variable the command reads, and uploads `uploads`, what the command
+/// writes, in a later step, even after a failure.
+fn check_reports(
+    context: &mut Context<'_>,
+    gate: &Node,
+    command: &str,
+    (variable, value): (&str, &str),
+    uploads: &[String],
+) {
+    let gate_step = command_step(gate, command);
     if let Some(key) = gate_step.and_then(|(_, step)| step.key("if")) {
         context.add(
             key.line,
             "QA-093",
-            "the step that runs `cargo xtask ci --strict` has an `if:` that could skip it",
+            format!("the step that runs `{command}` has an `if:` that could skip it"),
+        );
+    }
+    let given = gate_step
+        .and_then(|(_, step)| step.get("env"))
+        .and_then(|env| env.get(variable))
+        .and_then(Node::text);
+    if given != Some(value) {
+        context.add(
+            gate_step.map_or(gate.line, |(_, step)| step.line),
+            "QA-093",
+            format!(
+                "the step that runs `{command}` must set `{variable}` to its matrix entry's \
+                 value, and to nothing else"
+            ),
         );
     }
     let upload = steps(gate).iter().enumerate().find(|(_, step)| {
@@ -4357,8 +4624,10 @@ fn check_reports(context: &mut Context<'_>, gate: &Node) {
         context.add(
             gate.line,
             "QA-030",
-            "the job that runs `cargo xtask ci --strict` uploads no report: add an \
-             `actions/upload-artifact` step after it with every report it writes",
+            format!(
+                "the job that runs `{command}` uploads no report: add an \
+                 `actions/upload-artifact` step after it with everything it writes"
+            ),
         );
         return;
     };
@@ -4366,8 +4635,10 @@ fn check_reports(context: &mut Context<'_>, gate: &Node) {
         context.add(
             upload.line,
             "QA-030",
-            "the reports are uploaded before `cargo xtask ci --strict` runs, so the upload holds \
-             none of this run's reports: move the upload after it",
+            format!(
+                "the reports are uploaded before `{command}` runs, so the upload holds none of \
+                 this run's reports: move the upload after it"
+            ),
         );
     }
     let listed = upload
@@ -4380,15 +4651,12 @@ fn check_reports(context: &mut Context<'_>, gate: &Node) {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    for path in required_uploads() {
+    for path in uploads {
         if !listed.contains(path.as_str()) {
             context.add(
                 gate.line,
                 "QA-030",
-                format!(
-                    "the job that runs `cargo xtask ci --strict` does not upload {path}, which it \
-                     writes"
-                ),
+                format!("the job that runs `{command}` does not upload {path}, which it writes"),
             );
         }
     }
@@ -4400,16 +4668,14 @@ fn check_reports(context: &mut Context<'_>, gate: &Node) {
              gate wrote: list the files to upload only",
         );
     }
-    let always = upload
-        .get("if")
-        .and_then(Node::text)
-        .is_some_and(|condition| matches!(condition, "always()" | "${{ always() }}"));
-    if !always {
+    if !is_always(upload) {
         context.add(
             gate.line,
             "QA-030",
-            "the reports of `cargo xtask ci --strict` must be uploaded with `if: always()`: they \
-             matter most when a check failed",
+            format!(
+                "the reports of `{command}` must be uploaded with `if: always()`: they matter \
+                 most when a check failed"
+            ),
         );
     }
 }
@@ -4448,10 +4714,7 @@ fn check_required_job(context: &mut Context<'_>, root: &Node, jobs_line: usize) 
             );
         }
     }
-    if !matches!(
-        job.get("if").and_then(Node::text),
-        Some("always()" | "${{ always() }}")
-    ) {
+    if !is_always(job) {
         context.add(
             id.line,
             "QA-090",

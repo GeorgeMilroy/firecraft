@@ -8,8 +8,8 @@
 //!    analysis beside Clippy, SEC-088). Neither has an `if:` that could skip it.
 //! 3. The `Required checks` job, the one check branch protection requires, needs both, so that a
 //!    failure in either blocks merging.
-//! 4. A job of `checks.yml` runs `cargo xtask ci --strict`, unconditionally, on Windows, macOS and
-//!    Linux.
+//! 4. A job of `checks.yml` runs `cargo xtask ci --strict` in parts, unconditionally, and its
+//!    matrix runs every row of it on Windows, macOS and Linux.
 //! 5. The `CHECKS` table of `cargo xtask ci` (`xtask/src/ci.rs`) has the rows QA-042 lists:
 //!    `dependencies` running `cargo deny check` (advisories, licenses and sources, SEC-080),
 //!    `secrets` (SEC-086), `clippy` (SEC-088) and `tests`, which runs the whole test suite and so
@@ -28,14 +28,15 @@ use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use super::{Finding, finding};
 use crate::markers::string_literal;
 use crate::repo;
-use crate::workflows::{jobs, runs_command, uses_action};
+use crate::workflows::{
+    GATE_COMMAND as CI_COMMAND, jobs, matrix_jobs, matrix_problems, runs_command, uses_action,
+};
 use crate::yaml::{self, Key, Node};
 
 pub const PR: &str = ".github/workflows/pr.yml";
 pub const CHECKS: &str = ".github/workflows/checks.yml";
 pub const CI_SOURCE: &str = "xtask/src/ci.rs";
 const CHECKS_CALL: &str = "./.github/workflows/checks.yml";
-const CI_COMMAND: &str = "cargo xtask ci --strict";
 const REQUIRED_JOB: &str = "Required checks";
 const ID: &str = "QA-042";
 
@@ -267,20 +268,27 @@ fn check_checks(text: &str, out: &mut Vec<Finding>) {
             format!("the step that runs `{CI_COMMAND}` has an `if:` that could skip it"),
         ));
     }
-    let images: Vec<&str> = job
-        .get("strategy")
-        .and_then(|strategy| strategy.get("matrix"))
-        .and_then(|matrix| matrix.get("os"))
-        .and_then(Node::scalar_list)
-        .or_else(|| job.get("runs-on").and_then(Node::scalar_list))
-        .unwrap_or_default();
+    let matrix = matrix_jobs(job);
+    let mut missing = false;
     for (prefix, system) in SYSTEMS {
-        if !images.iter().any(|image| image.starts_with(prefix)) {
+        if !matrix.iter().any(|(image, _)| image.starts_with(prefix)) {
+            missing = true;
             out.push(finding(
                 CHECKS,
                 key.line,
                 ID,
                 format!("the job `{id}`, which runs `{CI_COMMAND}`, does not run on {system}"),
+            ));
+        }
+    }
+    // A system without any job is named above, not once for each check.
+    if !missing {
+        for problem in matrix_problems(job) {
+            out.push(finding(
+                CHECKS,
+                key.line,
+                ID,
+                format!("the job `{id}`: {problem}"),
             ));
         }
     }

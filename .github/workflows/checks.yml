@@ -2,6 +2,12 @@
 # workflows so that all three run exactly what `cargo xtask ci --strict` runs locally (QA-093).
 # It has no trigger of its own.
 #
+# The rows of `cargo xtask ci` run in parts, in jobs side by side (QA-092): `ci` runs them, each
+# system's in the jobs that `JOBS` in xtask/src/parts.rs gives, and `trace` then requires, for each
+# system, that every row passed in exactly one of those jobs, and builds the trace from the reports
+# they uploaded. `cargo xtask workflows` holds the matrix below to that table, and the table to
+# every row on every system.
+#
 # No cache is used. A cache saved by one run is trusted by every later run that restores it, and
 # any code that runs in a job (a build script, a procedural macro or a test of any dependency) can
 # write one. A poisoned cache could make a later run link code that is not in the repository or
@@ -31,19 +37,35 @@ permissions: {}
 
 jobs:
   ci:
-    name: ci (${{ matrix.os }})
+    name: ci (${{ matrix.os }}, ${{ matrix.parts }})
     strategy:
-      # Every platform reports its own result, so one failure does not hide another.
+      # Every job reports its own result, so one failure does not hide another.
       fail-fast: false
       matrix:
         # Pinned image labels rather than the `-latest` aliases: a new image is a reviewed change
         # (the tool archives in install-tools are chosen per architecture, and `macos-15` is ARM64),
-        # and these are the images whose browsers KC-208 verified.
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        # and these are the images whose browsers KC-208 verified. The parts are those of
+        # xtask/src/parts.rs, which says why they are cut this way.
+        include:
+          - os: windows-2025
+            parts: tests
+          - os: windows-2025
+            parts: static+contracts
+          - os: windows-2025
+            parts: browser
+          - os: windows-2025
+            parts: desktop
+          - os: macos-15
+            parts: static+tests+contracts
+          - os: macos-15
+            parts: browser+desktop
+          - os: ubuntu-24.04
+            parts: static+tests+contracts
+          - os: ubuntu-24.04
+            parts: browser+desktop
     runs-on: ${{ matrix.os }}
-    # The gate builds and tests everything, then the browser and release builds, then the web
-    # smoke tests and the desktop self-test against those builds.
-    timeout-minutes: 110
+    # Each job is cut to stay under about 45 minutes; the limit leaves room for a slow runner.
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -85,13 +107,14 @@ jobs:
 
       - name: Install the pinned Firebase CLI, emulator JARs and Java 21
         # The `emulators` row of `cargo xtask ci` runs the end-to-end tests against them (QA-058),
-        # and the trace matrix reads their report in the same run.
+        # and the trace matrix reads their report in the same run. Every job installs every tool,
+        # so that no condition here has to know which part needs which.
         uses: ./.github/actions/install-emulators
 
-      - name: Run the required checks
+      - name: Run this job's part of the required checks
         # --strict: a check that cannot run for a missing tool or missing history fails rather
         # than passing silently. Tests are never retried (QA-070; .config/nextest.toml). Every
-        # proof runs inside this one command, before the trace reads the reports: the emulator
+        # proof runs inside this command, whose record the job `trace` reads: the emulator
         # tests, the web smoke tests (QA-053) in the browser whose WebDriver the image has, and
         # the desktop app's self-test against its release binary (PRD-002). On Linux the self-test
         # is "not applicable" until M11: the runner has no display or graphics driver, and Linux
@@ -102,26 +125,87 @@ jobs:
         # (SEC-126, KC-398); on Linux the row is "not applicable" until M11, which brings its
         # keychain store.
         shell: bash
-        run: cargo xtask ci --strict
+        env:
+          XTASK_PARTS: ${{ matrix.parts }}
+        run: cargo xtask ci --strict --part "$XTASK_PARTS"
 
-      - name: Upload the test reports, the trace matrix and any image that differed
-        # A snapshot test that fails writes the image it rendered and the difference beside the
-        # committed one; without them a difference seen only on one platform cannot be judged.
+      - name: Upload the record of the part, its test reports and any image that differed
+        # target/ci/part.json says how every row of the part ended; without it the job `trace`
+        # fails. A part writes only some of the reports, and `trace` requires those. A snapshot test that fails writes the image it
+        # rendered and the difference beside the committed one; without them a difference seen only
+        # on one platform cannot be judged.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-report-${{ matrix.os }}
+          name: ci-report-${{ matrix.os }}-${{ matrix.parts }}
           path: |
+            target/ci/part.json
             target/nextest/ci/junit.xml
             target/nextest/e2e/junit.xml
             target/nextest/web/junit.xml
             target/nextest/desktop/junit.xml
             target/nextest/keychain/junit.xml
-            target/trace/
             crates/ui/tests/snapshots/**/*.new.png
             crates/ui/tests/snapshots/**/*.diff.png
             crates/gui/tests/snapshots/**/*.new.png
             crates/gui/tests/snapshots/**/*.diff.png
+          if-no-files-found: warn
+          retention-days: 30
+
+  trace:
+    # The end of the gate, once for each system: every row of `cargo xtask ci` passed in the job
+    # that runs its part, and the trace (QA-030) judges the reports of those jobs together, as on
+    # that system. It reads only what this run uploaded, by the system's name, and `cargo xtask`
+    # accepts exactly the artifacts of the system's jobs. It runs whatever became of them, so that
+    # a job that failed, was cancelled or got no machine fails here by name rather than leaving
+    # this job skipped. On Linux for every system: it starts no program that was built, and
+    # runners of macOS are few.
+    name: trace (${{ matrix.os }})
+    needs: ci
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out with full history
+        # The trace compares the evidence and review records with the commits that added them.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Download what the jobs of this system uploaded
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-report-${{ matrix.os }}-*
+          path: target/parts
+
+      - name: Require every check and build the trace
+        shell: bash
+        env:
+          XTASK_IMAGE: ${{ matrix.os }}
+        run: cargo xtask ci --strict --part trace --of "$XTASK_IMAGE"
+
+      - name: Upload the trace matrix
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trace-${{ matrix.os }}
+          path: target/trace/
           if-no-files-found: warn
           retention-days: 30
 
@@ -145,6 +229,9 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       RUST_BACKTRACE: "1"
+      # As in the `ci` job: line tables only, to shorten the builds (QA-092).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,8 +278,12 @@ jobs:
     # cannot be carried out in Safari; the smoke command leaves it out by name and a notice says
     # so. A notice also records the browser's version, its user agent and whether it made a
     # WebGL 2 context. Its report is uploaded but not traced, as the Firefox job's is. Without the
-    # driver the smoke command exits with "not run" (code 3), which fails this job.
+    # driver the smoke command exits with "not run" (code 3), which fails this job. It starts after
+    # the `ci` jobs, whatever became of them: runners of macOS are few, a job that gets none fails,
+    # and so no more of them are asked for at once than when one job ran every check on macOS.
     name: web (safari, macos-15)
+    needs: ci
+    if: always()
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -201,6 +292,9 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       RUST_BACKTRACE: "1"
+      # As in the `ci` job: line tables only, to shorten the builds (QA-092).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

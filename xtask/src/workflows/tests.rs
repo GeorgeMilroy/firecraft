@@ -64,7 +64,15 @@ jobs:
   ci:
     strategy:
       matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        include:
+          - os: windows-2025
+            parts: static+tests+contracts
+          - os: windows-2025
+            parts: browser+desktop
+          - os: macos-15
+            parts: static+tests+contracts+browser+desktop
+          - os: ubuntu-24.04
+            parts: static+tests+contracts+browser+desktop
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -75,17 +83,42 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - shell: bash
-        run: cargo xtask ci --strict
+        env:
+          XTASK_PARTS: ${{ matrix.parts }}
+        run: cargo xtask ci --strict --part "$XTASK_PARTS"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: |
+            target/ci/part.json
             target/nextest/ci/junit.xml
             target/nextest/e2e/junit.xml
             target/nextest/web/junit.xml
             target/nextest/desktop/junit.xml
             target/nextest/keychain/junit.xml
-            target/trace/
+  trace:
+    needs: ci
+    if: always()
+    strategy:
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ci-report-${{ matrix.os }}-*
+          path: target/parts
+      - shell: bash
+        env:
+          XTASK_IMAGE: ${{ matrix.os }}
+        run: cargo xtask ci --strict --part trace --of "$XTASK_IMAGE"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: target/trace/
 "#;
 
 /// A `pr.yml` that follows every rule.
@@ -885,21 +918,127 @@ fn jobs_have_a_timeout_a_pinned_image_and_never_continue_on_error() {
 #[test]
 fn the_shared_checks_run_the_local_checks_on_three_systems() {
     covers!("QA-091", "QA-093");
-    let not_strict = edit(CHECKS, "cargo xtask ci --strict", "cargo xtask ci");
+    let not_strict = edit(
+        CHECKS,
+        "cargo xtask ci --strict --part \"$XTASK_PARTS\"",
+        "cargo xtask ci",
+    );
     assert_found(
         &workflow("checks.yml", &not_strict),
-        "no job runs `cargo xtask ci --strict`",
+        "no job runs `cargo xtask ci --strict --part \"$XTASK_PARTS\"`",
         "QA-093",
     );
-    let no_mac = edit(
+    // Each entry of the matrix taken away leaves its checks unrun on its system, and so does a
+    // part left out of an entry; a part spelled wrongly runs nothing.
+    for (from, to, finding) in [
+        (
+            "          - os: windows-2025\n            parts: browser+desktop\n",
+            "",
+            "the check `web smoke` (part `browser`) is run by 0 jobs on windows-2025",
+        ),
+        (
+            "          - os: macos-15\n            parts: static+tests+contracts+browser+desktop\n",
+            "",
+            "the check `clippy` (part `static`) is run by 0 jobs on macos-15",
+        ),
+        (
+            "            parts: browser+desktop\n",
+            "            parts: browser\n",
+            "the check `desktop` (part `desktop`) is run by 0 jobs on windows-2025",
+        ),
+        (
+            "            parts: browser+desktop\n",
+            "            parts: browser+desktops\n",
+            "`desktops` is not a part",
+        ),
+        (
+            "            parts: browser+desktop\n",
+            "            parts: browser+desktop+tests\n",
+            "the check `tests` (part `tests`) is run by 2 jobs on windows-2025",
+        ),
+        (
+            "            parts: browser+desktop\n",
+            "            parts: browser+desktop+trace\n",
+            "runs the part `trace` beside the parts",
+        ),
+    ] {
+        let found = workflow("checks.yml", &edit(CHECKS, from, to));
+        assert_found(&found, finding, "QA-091");
+    }
+}
+
+#[test]
+fn the_trace_waits_for_every_part_and_cannot_be_skipped() {
+    covers!("QA-030", "QA-091", "QA-093");
+    let command = "cargo xtask ci --strict --part trace --of \"$XTASK_IMAGE\"";
+    for (from, to, finding, requirement) in [
+        (
+            "    needs: ci\n",
+            "",
+            "does not need the job whose reports it reads",
+            "QA-030",
+        ),
+        (
+            "    if: always()\n",
+            "",
+            "it must fail, not be skipped",
+            "QA-030",
+        ),
+        (
+            "    if: always()\n",
+            "    if: success()\n",
+            "it must fail, not be skipped",
+            "QA-030",
+        ),
+        (
+            "        os: [windows-2025, macos-15, ubuntu-24.04]\n",
+            "        os: [windows-2025, ubuntu-24.04]\n",
+            "does not judge macos-15",
+            "QA-091",
+        ),
+        (
+            "--of \"$XTASK_IMAGE\"\n",
+            "--of \"$XTASK_IMAGE\" || true\n",
+            "which requires every check of every part",
+            "QA-030",
+        ),
+        (
+            "          XTASK_IMAGE: ${{ matrix.os }}\n",
+            "          XTASK_IMAGE: ubuntu-24.04\n",
+            "must set `XTASK_IMAGE` to its matrix entry's value",
+            "QA-093",
+        ),
+        (
+            "          XTASK_PARTS: ${{ matrix.parts }}\n",
+            "          XTASK_PARTS: static\n",
+            "must set `XTASK_PARTS` to its matrix entry's value",
+            "QA-093",
+        ),
+        (
+            "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "nothing is downloaded before",
+            "QA-030",
+        ),
+        (
+            "          path: target/trace/\n",
+            "          path: target/\n",
+            "does not upload target/trace/",
+            "QA-030",
+        ),
+    ] {
+        let found = workflow("checks.yml", &edit(CHECKS, from, to));
+        assert_found(&found, finding, requirement);
+    }
+    let skipped = edit(
         CHECKS,
-        "[windows-2025, macos-15, ubuntu-24.04]",
-        "[windows-2025, ubuntu-24.04]",
+        &format!("        run: {command}\n"),
+        &format!("        if: false\n        run: {command}\n"),
     );
     assert_found(
-        &workflow("checks.yml", &no_mac),
-        "does not run on macOS",
-        "QA-091",
+        &workflow("checks.yml", &skipped),
+        "has an `if:` that could skip it",
+        "QA-093",
     );
 }
 
@@ -923,7 +1062,7 @@ fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
         "target/nextest/web/junit.xml",
         "target/nextest/desktop/junit.xml",
         "target/nextest/keychain/junit.xml",
-        "target/trace/",
+        "target/ci/part.json",
     ] {
         let missing = edit(CHECKS, &format!("            {report}\n"), "");
         assert_found(
@@ -959,7 +1098,11 @@ fn gate_script(script: &str) -> String {
     } else {
         format!("run: {script}")
     };
-    edit(CHECKS, "run: cargo xtask ci --strict", &run)
+    edit(
+        CHECKS,
+        "run: cargo xtask ci --strict --part \"$XTASK_PARTS\"",
+        &run,
+    )
 }
 
 #[test]
@@ -967,24 +1110,28 @@ fn the_gate_step_cannot_be_neutralised() {
     covers!("QA-093", "QA-030");
     // Each of these discarded the gate's exit status, skipped it or
     // uploaded nothing it wrote, and passed.
+    let gate = "cargo xtask ci --strict --part \"$XTASK_PARTS\"";
     for script in [
-        "cargo xtask ci --strict || true",
-        "cargo xtask ci --strict --fail-fast; exit 0",
-        "cargo xtask ci --strict & wait",
-        "cargo xtask ci --strict\nexit 0",
-        "true\ncargo xtask ci --strict",
+        format!("{gate} || true"),
+        format!("{gate} --fail-fast; exit 0"),
+        format!("{gate} & wait"),
+        format!("{gate}\nexit 0"),
+        format!("true\n{gate}"),
+        // Unquoted, an empty value would leave `--part` without one.
+        String::from("cargo xtask ci --strict --part $XTASK_PARTS"),
+        String::from("cargo xtask ci --strict --part tests"),
     ] {
-        let found = workflow("checks.yml", &gate_script(script));
-        assert_found(&found, "no job runs `cargo xtask ci --strict`", "QA-093");
+        let found = workflow("checks.yml", &gate_script(&script));
+        assert_found(&found, &format!("no job runs `{gate}`"), "QA-093");
     }
     let skipped = edit(
         CHECKS,
-        "      - shell: bash\n        run: cargo xtask ci --strict",
-        "      - shell: bash\n        if: false\n        run: cargo xtask ci --strict",
+        "      - shell: bash\n        env:\n          XTASK_PARTS",
+        "      - shell: bash\n        if: false\n        env:\n          XTASK_PARTS",
     );
     assert_found(
         &workflow("checks.yml", &skipped),
-        "the step that runs `cargo xtask ci --strict` has an `if:`",
+        "the step that runs `cargo xtask ci --strict --part \"$XTASK_PARTS\"` has an `if:`",
         "QA-093",
     );
     let job_skipped = edit(
@@ -994,23 +1141,30 @@ fn the_gate_step_cannot_be_neutralised() {
     );
     assert_found(
         &workflow("checks.yml", &job_skipped),
-        "the job that runs `cargo xtask ci --strict` has an `if:`",
+        "the job that runs `cargo xtask ci --strict --part \"$XTASK_PARTS\"` has an `if:`",
         "QA-093",
     );
     // The upload moved before the gate holds none of its reports.
-    let gate = "      - shell: bash\n        run: cargo xtask ci --strict\n";
-    let upload_first = format!("{}{gate}", edit(CHECKS, gate, ""));
+    let step = concat!(
+        "      - shell: bash\n        env:\n          XTASK_PARTS: ${{ matrix.parts }}\n",
+        "        run: cargo xtask ci --strict --part \"$XTASK_PARTS\"\n"
+    );
+    let upload_first = edit(
+        &edit(CHECKS, step, ""),
+        "  trace:\n",
+        &format!("{step}  trace:\n"),
+    );
     let found = workflow("checks.yml", &upload_first);
     assert_found(
         &found,
-        "uploaded before `cargo xtask ci --strict` runs",
+        "uploaded before `cargo xtask ci --strict --part \"$XTASK_PARTS\"` runs",
         "QA-030",
     );
     // An exclusion cancels a listed report.
     let excluded = edit(
         CHECKS,
-        "            target/trace/\n",
-        "            target/trace/\n            !target/nextest/**\n",
+        "            target/ci/part.json\n",
+        "            target/ci/part.json\n            !target/nextest/**\n",
     );
     assert_found(
         &workflow("checks.yml", &excluded),
@@ -1018,9 +1172,10 @@ fn the_gate_step_cannot_be_neutralised() {
         "QA-030",
     );
     // No upload at all.
-    let (no_upload, _) = CHECKS.split_once("      - if: always()").unwrap();
+    let (before, after) = CHECKS.split_once("      - if: always()").unwrap();
+    let (_, trace) = after.split_once("  trace:\n").unwrap();
     assert_found(
-        &workflow("checks.yml", no_upload),
+        &workflow("checks.yml", &format!("{before}  trace:\n{trace}")),
         "uploads no report",
         "QA-030",
     );
@@ -1083,6 +1238,13 @@ fn every_script_of_the_checks_is_on_the_allow_list() {
                 script.replace('\n', "\n          ")
             ),
         );
+        if *script == super::TRACE_COMMAND {
+            // On the list, but not in a job that itself runs a part.
+            let found = workflow("checks.yml", &text);
+            assert_found(&found, "does not need the job whose reports", "QA-030");
+            assert!(!found.iter().any(|found| found.contains("CHECKS_SCRIPTS")));
+            continue;
+        }
         assert_eq!(
             workflow("checks.yml", &text),
             Vec::<String>::new(),
@@ -1093,7 +1255,7 @@ fn every_script_of_the_checks_is_on_the_allow_list() {
     // listed script runs.
     let pwsh = edit(CHECKS, "      - shell: bash\n", "      - shell: pwsh\n");
     assert_found(&workflow("checks.yml", &pwsh), "`shell: bash`", "QA-030");
-    let no_shell = edit(CHECKS, "      - shell: bash\n        run", "      - run");
+    let no_shell = edit(CHECKS, "      - shell: bash\n        env", "      - env");
     assert_found(
         &workflow("checks.yml", &no_shell),
         "`shell: bash`",
@@ -1123,7 +1285,7 @@ fn every_script_of_the_checks_is_on_the_allow_list() {
     // (where, and the indentation of a key there)
     for (at, indent) in [
         ("    timeout-minutes: 60\n", "    "),
-        ("      - shell: bash\n", "        "),
+        ("          persist-credentials: false\n", "        "),
         ("permissions: {}\n", ""),
     ] {
         let text = edit(
@@ -1901,8 +2063,8 @@ const BYPASSES: &[Bypass] = &[
     Bypass {
         number: 1,
         file: "checks.yml",
-        from: "      - name: Run the required checks\n",
-        to: "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: require('child_process').execSync('cargo test')\n\n      - name: Run the required checks\n",
+        from: "      - name: Run this job's part of the required checks\n",
+        to: "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: require('child_process').execSync('cargo test')\n\n      - name: Run this job's part of the required checks\n",
         finding: "`uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea` is not on USES",
     },
     Bypass {
@@ -1915,8 +2077,8 @@ const BYPASSES: &[Bypass] = &[
     Bypass {
         number: 3,
         file: "checks.yml",
-        from: "        os: [windows-2025, macos-15, ubuntu-24.04]\n",
-        to: "        os: [windows-2025, macos-15, ubuntu-24.04]\n        exclude:\n          - os: windows-2025\n          - os: macos-15\n",
+        from: "      matrix:\n        # Pinned image",
+        to: "      matrix:\n        exclude:\n          - os: windows-2025\n        # Pinned image",
         finding: "the strategy of `ci` must be exactly",
     },
     Bypass {
@@ -1981,8 +2143,8 @@ const BYPASSES: &[Bypass] = &[
     Bypass {
         number: 12,
         file: "checks.yml",
-        from: "      - name: Run the required checks\n",
-        to: "      - uses: ./.github/actions/run-tests\n\n      - name: Run the required checks\n",
+        from: "      - name: Run this job's part of the required checks\n",
+        to: "      - uses: ./.github/actions/run-tests\n\n      - name: Run this job's part of the required checks\n",
         finding: "`uses: ./.github/actions/run-tests` is not on USES",
     },
     // package.yml.
@@ -2262,6 +2424,49 @@ const BYPASSES: &[Bypass] = &[
         from: "        TOOLS: ${{ inputs.tools }}\n",
         to: "        TOOLS: nextest\n",
         finding: "`TOOLS` at the step `Download, verify and install` is `nextest`",
+    },
+    // checks.yml, the gate in parts.
+    Bypass {
+        number: 56,
+        file: "checks.yml",
+        from: "          path: target/parts\n",
+        to: "          path: target/parts\n          merge-multiple: true\n",
+        finding: "`merge-multiple` may not be given to `actions/download-artifact` here",
+    },
+    Bypass {
+        number: 57,
+        file: "checks.yml",
+        from: "          path: target/parts\n",
+        to: "          path: target/parts\n          run-id: 1\n",
+        finding: "`run-id` may not be given to `actions/download-artifact` here",
+    },
+    Bypass {
+        number: 58,
+        file: "checks.yml",
+        from: "          - os: macos-15\n            parts: browser+desktop\n",
+        to: "",
+        finding: "the check `web smoke` (part `browser`) is run by 0 jobs on macos-15",
+    },
+    Bypass {
+        number: 59,
+        file: "checks.yml",
+        from: "          - os: ubuntu-24.04\n            parts: browser+desktop\n",
+        to: "          - os: ubuntu-24.04\n            parts: browser\n          - os: ubuntu-24.04\n            parts: desktop\n",
+        finding: "the strategy of `ci` must be exactly",
+    },
+    Bypass {
+        number: 60,
+        file: "checks.yml",
+        from: "        os: [windows-2025, macos-15, ubuntu-24.04]\n",
+        to: "        os: [windows-2025, ubuntu-24.04]\n",
+        finding: "the strategy of `trace` must be exactly",
+    },
+    Bypass {
+        number: 61,
+        file: "checks.yml",
+        from: "    needs: ci\n    if: always()\n    strategy:\n",
+        to: "    needs: ci\n    strategy:\n",
+        finding: "it must fail, not be skipped",
     },
 ];
 

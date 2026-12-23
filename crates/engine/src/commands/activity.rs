@@ -8,6 +8,7 @@
 //! The names, paths, parameters and before-images are the user's and the project's data: they are
 //! in the results only, never in an error, a fact or a `Debug` form (SEC-091).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -806,7 +807,25 @@ pub struct RestoreAnyway {
     /// is always given.
     // An optional text would be read as `null` when it is left out; this is refused then, because a
     // decision says what it was taken on.
+    #[schemars(with = "TextOrNull")]
     pub update_time: Value,
+}
+
+/// The schema of a text that may be `null` and is not left out.
+struct TextOrNull;
+
+impl JsonSchema for TextOrNull {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "TextOrNull".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": ["string", "null"] })
+    }
 }
 
 impl RestoreAnyway {
@@ -899,7 +918,7 @@ impl Command for Undo {
             // A store that takes no entry refuses the undo before it reads anything.
             let (reach, database) =
                 reach_to_write(&context, &params.connection, &params.database).await?;
-            let undone = undo::run(&context, &reach, &database, prepared, &anyway).await?;
+            let undone = undo::run(&context, &reach, &database, prepared, anyway).await?;
             Ok(match undone {
                 Undone::Restored(change) => UndoOutput {
                     change,

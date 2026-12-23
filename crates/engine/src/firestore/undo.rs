@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use firecraft_clients::firestore::FirestoreDatabase;
-use firecraft_model::firestore::{Document, DocumentPath, FieldPath, Map, Timestamp};
+use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, FieldPath, Map, Timestamp};
 use firecraft_model::json::{self, Limits};
 use firecraft_model::typed_json::{HashRule, read_document};
 use firecraft_model::{Category, Effect, Error, ErrorCode, StaticText, UtcTime, error_code, text};
@@ -26,8 +26,8 @@ use firecraft_store::{Found, RecordKey};
 use super::Reach;
 use super::masks;
 use super::writes::{
-    Change, Item, Parameters, Plan, State, Versions, WriteOutput, differ, hash, read, send,
-    state_of, text_json, versions,
+    Change, Item, Parameters, Plan, Reading, State, Versions, WriteOutput, differ, hash, may_read,
+    read, send, state_of, text_json, versions,
 };
 use crate::command::Context;
 use crate::commands::connections::{open, saved};
@@ -142,6 +142,8 @@ struct Recorded {
     before: Option<Document>,
     /// The hash of the state the change left, `None` for a deletion.
     intended: Option<String>,
+    /// The fields the change wrote; `None` when the entry names none, as that of a creation and of a
+    /// deletion.
     mask: Option<Vec<FieldPath>>,
 }
 
@@ -373,20 +375,156 @@ impl Shown {
     }
 }
 
-/// Why `one` cannot be put back whatever the user decides, given the document `now`: a field of the
-/// change is now inside a value that is no map. To set it would take that value away, which the
-/// change did not write (JOB-133).
-fn not_restorable(one: &Recorded, now: Option<&Document>) -> Option<StaticText> {
-    match (&one.before, now, &one.mask) {
-        (Some(_), Some(now), Some(mask)) if !masks::fits(&now.fields, mask) => {
-            Some(text!("parent_not_a_map"))
+/// How the user's decision stands to the version of a document there is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decision {
+    /// The call names no version of it.
+    None,
+    /// It names another version.
+    Stale,
+    /// It names this one.
+    Current,
+}
+
+impl Decision {
+    const fn text(self) -> StaticText {
+        match self {
+            Self::None => text!("none"),
+            Self::Stale => STALE,
+            Self::Current => text!("current"),
         }
-        _ => None,
     }
 }
 
+/// The word for [`Decision::Stale`], also the fact that counts them.
+const STALE: StaticText = text!("stale");
+
+/// What an undo makes of a document as it is now.
+struct Judgement {
+    state: State,
+    decision: Decision,
+    /// Why it cannot be put back whatever the user decides (JOB-133).
+    not_restorable: Option<StaticText>,
+}
+
+impl Judgement {
+    /// Whether the document keeps the undo from being made (JOB-132).
+    fn conflicts(&self) -> bool {
+        match self.state {
+            State::Before => false,
+            State::Intended => self.not_restorable.is_some(),
+            State::Other => self.not_restorable.is_some() || self.decision != Decision::Current,
+        }
+    }
+}
+
+/// What an undo puts back, and what the user decided about it: kept to the end of the undo, so that
+/// a document found changed when the commit is refused, or when its outcome is settled, is judged
+/// and shown as one found changed by the undo's own read.
+pub(crate) struct Restoring {
+    entry: u64,
+    rule: HashRule,
+    recorded: Vec<Recorded>,
+    anyway: Vec<Shown>,
+}
+
+impl Restoring {
+    /// The number of the entry it undoes.
+    pub(crate) const fn entry(&self) -> u64 {
+        self.entry
+    }
+
+    fn judge(&self, one: &Recorded, now: Option<&Document>, database: &DatabaseName) -> Judgement {
+        let state = state_of(
+            self.rule,
+            &one.path,
+            now,
+            one.before.as_ref(),
+            one.intended.as_deref(),
+            one.mask.as_deref(),
+            database,
+        );
+        let decision = match self.anyway.iter().find(|shown| shown.path == one.path) {
+            None => Decision::None,
+            Some(shown) if shown.is(now) => Decision::Current,
+            Some(_) => Decision::Stale,
+        };
+        let not_restorable = match (&one.before, now, &one.mask) {
+            // A field of the change is now inside a value that is no map. To set it would take that
+            // value away, which the change did not write.
+            (Some(_), Some(now), Some(mask)) if !masks::fits(&now.fields, mask) => {
+                Some(text!("parent_not_a_map"))
+            }
+            // An entry that does not say which fields the change wrote is undone on what the change
+            // left and on nothing else: what others wrote since could not be told from it.
+            (Some(_), Some(_), None) if one.intended.is_some() && state == State::Other => {
+                Some(text!("fields_not_recorded"))
+            }
+            _ => None,
+        };
+        Judgement {
+            state,
+            decision,
+            not_restorable,
+        }
+    }
+
+    /// Both versions of `one`, judged as `judgement`: what would be restored, and what is there.
+    fn versions(
+        one: &Recorded,
+        now: Option<&Document>,
+        judgement: &Judgement,
+        database: &DatabaseName,
+    ) -> Versions {
+        Versions {
+            not_restorable: judgement.not_restorable.map(StaticText::as_str),
+            decision: Some(judgement.decision.text().as_str()),
+            ..versions(&one.path, one.before.as_ref(), now, database)
+        }
+    }
+
+    /// The error and the versions of an undo whose commit was not applied as sent, with the
+    /// documents `changed` as they are now. Those that would end the undo again are named; where
+    /// none would, all of them.
+    pub(crate) fn raced<'a>(
+        &self,
+        changed: impl Iterator<Item = (&'a DocumentPath, Option<&'a Document>)>,
+        database: &DatabaseName,
+    ) -> (Error, Vec<Versions>) {
+        let judged: Vec<_> = changed
+            .filter_map(|(path, now)| {
+                let one = self.recorded.iter().find(|one| one.path == *path)?;
+                Some((one, now, self.judge(one, now, database)))
+            })
+            .collect();
+        let any = judged.iter().any(|(.., judgement)| judgement.conflicts());
+        let versions: Vec<Versions> = judged
+            .iter()
+            .filter(|(.., judgement)| !any || judgement.conflicts())
+            .map(|(one, now, judgement)| Self::versions(one, *now, judgement, database))
+            .collect();
+        (conflict(&versions), versions)
+    }
+}
+
+/// The error of an undo that the documents of `versions` keep from being made.
+fn conflict(versions: &[Versions]) -> Error {
+    let count = |of: &dyn Fn(&Versions) -> bool| versions.iter().filter(|one| of(one)).count();
+    let mut error =
+        Error::new(Category::Conflict, UNDO_CONFLICT).with_fact(text!("documents"), versions.len());
+    let never = count(&|one| one.not_restorable.is_some());
+    if never > 0 {
+        error = error.with_fact(text!("not_restorable"), never);
+    }
+    let stale = count(&|one| one.decision == Some(STALE.as_str()));
+    if stale > 0 {
+        error = error.with_fact(STALE, stale);
+    }
+    error
+}
+
 /// The change that puts `one` back, given the document `now`; `None` when it is as before. Where
-/// [`not_restorable`] says why not, there is none to be made.
+/// [`Judgement::not_restorable`] says why not, there is none to be made.
 fn put_back(one: &Recorded, now: Option<Document>) -> Option<Item> {
     let change = match (&one.before, &now) {
         (None, None) => return None,
@@ -395,7 +533,9 @@ fn put_back(one: &Recorded, now: Option<Document>) -> Option<Item> {
         (Some(before), Some(now)) => {
             let (after, mask) = match &one.mask {
                 Some(mask) => masks::restored(&before.fields, &now.fields, mask),
-                // A change of the whole document.
+                // A deletion, whose document is there again: the user decided on that version, and
+                // what was deleted takes its place. Or a change that does not name its fields, on
+                // exactly what it left ([`Restoring::judge`]).
                 None => (
                     before.fields.clone(),
                     masks::differing(&now.fields, &before.fields),
@@ -427,7 +567,7 @@ pub(crate) async fn run(
     reach: &Reach,
     database: &FirestoreDatabase,
     prepared: Prepared,
-    anyway: &[Shown],
+    anyway: Vec<Shown>,
 ) -> Result<Undone, Error> {
     let Prepared {
         number,
@@ -452,48 +592,41 @@ pub(crate) async fn run(
     // The connection may have changed since the entry was judged; `send` judges it once more.
     same_target(&entry, database.name().database(), reach.record(), context)?;
     let paths: Vec<DocumentPath> = recorded.iter().map(|one| one.path.clone()).collect();
+    let large_read = may_read(
+        context,
+        reach,
+        &Reading {
+            reads: u64::try_from(paths.len()).unwrap_or(u64::MAX),
+            effect,
+            paths: paths.iter().collect(),
+            other_principal,
+            statement: &[],
+        },
+    )?;
+    let restoring = Restoring {
+        entry: number,
+        rule,
+        recorded,
+        anyway,
+    };
     let now = read(reach, database, &paths).await?;
     let mut items = Vec::new();
     let mut conflicts: Vec<Versions> = Vec::new();
-    let mut never = 0_usize;
-    for (one, now) in recorded.iter().zip(now) {
-        let state = state_of(
-            rule,
-            &one.path,
-            now.as_ref(),
-            one.before.as_ref(),
-            one.intended.as_deref(),
-            one.mask.as_deref(),
-            database.name(),
-        );
-        if state == State::Before {
-            continue;
-        }
-        let decided = anyway
-            .iter()
-            .any(|shown| shown.path == one.path && shown.is(now.as_ref()));
-        let refused = not_restorable(one, now.as_ref());
-        if refused.is_none() && (state == State::Intended || decided) {
-            items.extend(put_back(one, now));
-            continue;
-        }
-        never = never.saturating_add(usize::from(refused.is_some()));
-        conflicts.push(Versions {
-            not_restorable: refused.map(StaticText::as_str),
-            ..versions(
-                &one.path,
-                one.before.as_ref(),
+    for (one, now) in restoring.recorded.iter().zip(now) {
+        let judgement = restoring.judge(one, now.as_ref(), database.name());
+        if judgement.conflicts() {
+            conflicts.push(Restoring::versions(
+                one,
                 now.as_ref(),
+                &judgement,
                 database.name(),
-            )
-        });
+            ));
+        } else if judgement.state != State::Before {
+            items.extend(put_back(one, now));
+        }
     }
     if !conflicts.is_empty() {
-        let mut error = Error::new(Category::Conflict, UNDO_CONFLICT)
-            .with_fact(text!("documents"), conflicts.len());
-        if never > 0 {
-            error = error.with_fact(text!("not_restorable"), never);
-        }
+        let error = conflict(&conflicts);
         return Err(differ(context, conflicts, error).await);
     }
     if items.is_empty() {
@@ -501,8 +634,8 @@ pub(crate) async fn run(
     }
     let mut parameters = Parameters::of(entry.connection_id.as_str(), database.name().database())
         .with("entry", json::Value::Number(json::Number::from_u64(number)));
-    if !anyway.is_empty() {
-        let shown = anyway.iter().map(|shown| {
+    if !restoring.anyway.is_empty() {
+        let shown = restoring.anyway.iter().map(|shown| {
             let time = shown
                 .update_time
                 .map_or(json::Value::Null, |time| text_json(&time.format_rfc3339()));
@@ -519,8 +652,9 @@ pub(crate) async fn run(
         items,
         skipped: 0,
         parameters,
-        undoes: Some(number),
+        undoes: Some(restoring),
         other_principal,
+        large_read,
         statement: Vec::new(),
     };
     send(context, reach, database, plan)

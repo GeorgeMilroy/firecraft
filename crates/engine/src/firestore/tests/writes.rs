@@ -3,6 +3,7 @@
 //! (`firecraft_testkit::documents`).
 
 use super::queries::Streamed;
+use super::undo::UNDO;
 use super::*;
 use crate::store_tests::{put_newer_settings, put_settings};
 use crate::{CONFIRMATION_REQUIRED, Event, Options};
@@ -142,6 +143,12 @@ impl Project {
     pub(super) fn fate(&self, fates: impl IntoIterator<Item = Fate>) {
         let mut state = self.rig.firestore.state.lock().unwrap();
         state.commits.extend(fates);
+    }
+
+    /// Requests to `place` get no answer.
+    fn unreachable(&self, place: &str) {
+        let mut state = self.rig.firestore.state.lock().unwrap();
+        state.replies.insert(place.to_owned(), Reply::Refused);
     }
 
     /// The bodies of the commits sent since the start.
@@ -1127,7 +1134,9 @@ fn asks_whole(project: &Project, id: &str, params: &Value, reason: &str) {
         listed(done.error(), "covers").contains(&String::from("not_undoable")),
         "{id}"
     );
-    assert_eq!(wanted.len(), 2, "{id}");
+    // Without settings that can be read, two items are a large read, with a number of its own.
+    let reads = usize::from(done.error().fact("reads").is_some());
+    assert_eq!(wanted.len(), reads.saturating_add(2), "{id}");
     assert_eq!(wanted[1], "not_undoable", "{id}");
     for part in [
         &["1", "2", "users/alice", "users/new", "demo-project"][..],
@@ -1331,7 +1340,7 @@ fn a_deletion_whose_document_cannot_be_read_is_asked_for_and_still_names_its_ver
 
 #[test]
 fn a_number_in_an_object_is_read_as_strictly_as_in_its_text() {
-    covers!("FS-093");
+    covers!("FS-093", "FS-082");
     let project = project();
     let fields =
         |fields: Value| project.change(CREATE, &json!({"collection": "n", "fields": fields}), None);
@@ -1396,6 +1405,57 @@ fn a_number_in_an_object_is_read_as_strictly_as_in_its_text() {
     }
     let vector = &held["vector"]["mapValue"]["fields"]["value"]["arrayValue"]["values"];
     assert_eq!(vector[0]["doubleValue"].as_f64(), Some(1e300));
+
+    // Negative zero in an object may have been an integer or a double, and neither is guessed.
+    let commits = project.commits().len();
+    for number in ["-0", "-0.0", "-0e0"] {
+        let number = given(number);
+        for value in [
+            number.clone(),
+            json!([1, number]),
+            json!({"a": {"b": number}}),
+            json!({"$map": {"$double": number}}),
+        ] {
+            let done = fields(json!({ "n": value }));
+            is(&done, "firestore.write_invalid");
+            let fact = |name| done.error().fact(name).and_then(|fact| fact.as_text());
+            assert_eq!(fact("rule"), Some("negative_zero"));
+            assert_eq!(fact("expected"), Some("$double"));
+        }
+        let edit = json!({
+            "documents": project.named(&["users/bob"]),
+            "change": {"add": {"field": "n", "value": number}},
+        });
+        is(
+            &project.change(MANY, &edit, None),
+            "firestore.write_invalid",
+        );
+    }
+    assert_eq!(project.commits().len(), commits);
+    let zero = given("-0.0");
+    let done = fields(json!({
+        "number": {"$double": zero}, "text": {"$double": "-0"}, "zero": 0,
+        "vector": {"$vector": [zero]},
+        "point": {"$geopoint": {"latitude": zero, "longitude": 1}},
+    }));
+    done.ok();
+    // As sent: the service answers one as zero.
+    let sent = |project: &Project| project.commits().pop().unwrap()["writes"][0]["update"].take();
+    let held = sent(&project)["fields"].take();
+    for double in [
+        &held["number"]["doubleValue"],
+        &held["text"]["doubleValue"],
+        &held["vector"]["mapValue"]["fields"]["value"]["arrayValue"]["values"][0]["doubleValue"],
+    ] {
+        let double = double.as_f64().unwrap_or_else(|| panic!("{held}"));
+        assert!(double == 0.0 && double.is_sign_negative(), "{double}");
+    }
+    assert_eq!(held["zero"], json!({"integerValue": "0"}));
+    let done = fields(json!(r#"{"i": -0, "d": -0.0}"#));
+    done.ok();
+    let held = sent(&project)["fields"].take();
+    assert_eq!(held["i"], json!({"integerValue": "0"}));
+    assert!(held["d"]["doubleValue"].is_number());
 
     // A name given twice is seen in a text, and in an object no more.
     let done = fields(json!(r#"{"n": 1, "n": 2}"#));
@@ -1534,5 +1594,225 @@ fn a_change_waits_for_the_store_and_sends_nothing_before() {
     drop(held);
     project.rig.spawner.run_until_stalled();
     block_on(invocation.outcome()).unwrap().unwrap();
+    assert_eq!(project.commits().len(), 1);
+}
+
+#[test]
+fn a_read_that_may_succeed_another_time_ends_a_deletion_and_asks_nothing() {
+    covers!("SEC-055");
+    let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    let off = r#"{"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [{
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED",
+        "domain": "googleapis.com"}]}}"#;
+    for index in [3, 4] {
+        for (reply, category) in [
+            (Some((401, "{}")), Category::Auth),
+            (Some((429, "{}")), Category::Quota),
+            (Some((500, "{}")), Category::Network),
+            (Some((503, "{}")), Category::Network),
+            (Some((403, off)), Category::Permission),
+            (None, Category::Network),
+        ] {
+            let project = project();
+            let (id, params, confirm) = each(&project).swap_remove(index);
+            let whole = [confirm.unwrap(), "1", "2", "not_undoable"];
+            for confirm in [&[][..], &whole] {
+                match reply {
+                    Some((status, body)) => {
+                        project.rig.firestore.answer(&read, status, body);
+                    }
+                    None => project.unreachable(&read),
+                }
+                let done = project.confirming(id, &params, confirm);
+                let error = done.error();
+                assert_eq!(error.category(), category, "{id} {reply:?}: {error:?}");
+                assert_ne!(error.code(), CONFIRMATION_REQUIRED, "{id} {reply:?}");
+            }
+            assert!(project.commits().is_empty(), "{id} {reply:?}");
+            assert!(project.log().is_empty(), "{id} {reply:?}");
+        }
+        // One that was answered and cannot be understood never will be.
+        let project = project();
+        let (id, params, _) = each(&project).swap_remove(index);
+        let answer = r#"[{"found": {"name": 7}}]"#;
+        project.rig.firestore.answer(&read, 200, answer);
+        asks_whole(&project, id, &params, "capture_read_failed");
+    }
+}
+
+#[test]
+fn a_deletion_of_what_was_not_read_counts_what_it_sends() {
+    covers!("JOB-261");
+    let project = project();
+    let mut documents = Vec::new();
+    for n in 0..8 {
+        let path = format!("large/d{n}");
+        project.documents(|held| {
+            held.put(DB, &path, json!({"big": string(&"x".repeat(1_045_000))}));
+        });
+        let got = project.rig.ok(
+            "firestore.documents.get",
+            &project.params(&json!({ "path": path })),
+        );
+        let time = project.time(&path);
+        documents.push(json!({"path": path, "update_time": time, "loaded": got["document"]}));
+    }
+    // What is loaded fits the commit with less than 29,000 bytes to spare.
+    let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    let params = json!({ "documents": documents.clone() });
+    asks(&project.change(SELECTED, &params, None));
+    let long = "c".repeat(1_400);
+    for n in 0..11 {
+        let path = format!("{long}/{long}/{long}/d{n:02}");
+        documents.push(json!({"path": path, "update_time": "2026-12-19T10:15:30Z"}));
+    }
+    project.rig.firestore.answer(&read, 403, "{}");
+    let params = json!({ "documents": documents });
+    is(
+        &project.change(SELECTED, &params, None),
+        "command.too_many_items",
+    );
+    assert!(project.commits().is_empty());
+}
+
+/// A project whose threshold of a large read is `items`, with `documents` more documents.
+fn large_reads(items: u64, documents: usize) -> (Project, Vec<String>) {
+    let source = new_source();
+    put_settings(&source, &[("safety.large_read_items", json!(items))]);
+    let project = project_on(source);
+    let paths: Vec<String> = (0..documents).map(|n| format!("many/d{n:02}")).collect();
+    project.documents(|held| {
+        for path in &paths {
+            held.put(DB, path, json!({"n": {"integerValue": "1"}}));
+        }
+    });
+    (project, paths)
+}
+
+#[test]
+fn a_change_that_reads_many_documents_asks_before_it_reads_them() {
+    covers!("PRD-015", "SEC-052");
+    let remove = json!({"remove": {"field": "n"}});
+    for (id, change, production) in [
+        (SELECTED, None, false),
+        (SELECTED, None, true),
+        (MANY, Some(remove), false),
+        (
+            MANY,
+            Some(json!({"add": {"field": "x", "value": 1}})),
+            false,
+        ),
+        (UNDO, None, false),
+    ] {
+        let (project, paths) = large_reads(3, 4);
+        if production {
+            project.production();
+        }
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut params = json!({ "documents": project.named(&paths) });
+        if let Some(change) = &change {
+            params["change"] = change.clone();
+        }
+        if id == UNDO {
+            params["change"] = json!({"add": {"field": "x", "value": 1}});
+            let done = project.change(MANY, &params, Some("4"));
+            params = json!({"entry": done.ok()["entry"]});
+        }
+        let adds = change.is_some_and(|change| change.get("add").is_some());
+        let wanted: &[&str] = match (production, adds) {
+            (true, _) => &["", "4"],
+            (_, true) => &["4"],
+            _ => &["4", "4"],
+        };
+        let commits = project.commits().len();
+        project.rig.firestore.forget_sent();
+        // Neither the change alone nor fewer items than it needs lets it read.
+        for confirm in [&[][..], &["3"], &["demo-project"], &["users/alice", "03"]] {
+            let done = project.confirming(id, &params, confirm);
+            asks(&done);
+            assert_eq!(listed(done.error(), "confirm"), wanted, "{id}");
+            assert_eq!(
+                done.error().fact("reads"),
+                Some(firecraft_model::FactValue::Unsigned(4))
+            );
+            assert!(listed(done.error(), "covers").contains(&String::from("large_read")));
+        }
+        assert_eq!(project.requests(), 0, "{id}: nothing is read");
+        assert!(commits == 0 || id == UNDO);
+        // The number alone lets it read, and the change is then asked for.
+        if production {
+            asks(&project.change(id, &params, Some("4")));
+            assert_eq!(project.requests(), 1, "{id}: they are read once");
+        }
+        project.rig.firestore.forget_sent();
+        let done = project.confirming(id, &params, &["demo-project", "4"]);
+        let output = done.ok();
+        let change = output.get("change").unwrap_or(output);
+        assert_eq!(change["changed"], 4, "{id}");
+        let confirmed = change["confirmed"].as_array().unwrap();
+        assert!(confirmed.contains(&json!("large_read")), "{id}");
+        assert_eq!(project.requests(), 2, "{id}: one read and one commit");
+    }
+}
+
+#[test]
+fn a_change_within_the_threshold_or_of_loaded_documents_asks_as_ever() {
+    covers!("PRD-015");
+    let (project, paths) = large_reads(3, 4);
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let few = json!({ "documents": project.named(&paths[..3]) });
+    let mut whole = json!({ "documents": project.named(&paths) });
+    let got = project.rig.ok(
+        "firestore.documents.get",
+        &project.params(&json!({ "path": paths[0] })),
+    );
+    whole["documents"][0]["loaded"] = got["document"].clone();
+    for (params, count) in [(few, "3"), (whole, "4")] {
+        let done = project.change(SELECTED, &params, None);
+        asks(&done);
+        assert_eq!(texts(done.error()), [count]);
+        assert_eq!(done.error().fact("reads"), None);
+    }
+    // A single deletion reads the document and whether it has subcollections: two items.
+    let (project, _) = large_reads(1, 0);
+    let (_, params, _) = each(&project).swap_remove(3);
+    project.rig.firestore.forget_sent();
+    let done = project.change(DELETE, &params, Some("users/alice"));
+    asks(&done);
+    assert_eq!(texts(done.error()), ["users/alice", "2"]);
+    assert_eq!(project.requests(), 0);
+    project
+        .confirming(DELETE, &params, &["users/alice", "2"])
+        .ok();
+}
+
+#[test]
+fn the_answer_to_what_was_shown_confirms_the_read_and_the_change_at_once() {
+    covers!("PRD-015", "SEC-131");
+    let (project, paths) = large_reads(3, 4);
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let params = project.params(&json!({ "documents": project.named(&paths) }));
+    let answered = |question: &Error| {
+        let shown = vec![crate::StatedChange::cleared(question)];
+        let given = crate::Given::of(vec![String::from("4")], shown);
+        let mut invocation = project
+            .rig
+            .invoker()
+            .invoke_confirming(SELECTED, &params, given);
+        project.rig.spawner.run_until_stalled();
+        block_on(invocation.outcome()).unwrap()
+    };
+    let asked = project.change(
+        SELECTED,
+        &json!({ "documents": project.named(&paths) }),
+        None,
+    );
+    // What was shown for something else is asked again, whole, and that answer is enough.
+    let other = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED);
+    let again = answered(&other).unwrap_err();
+    assert_eq!(listed(&again, "confirm"), ["4", "4"]);
+    assert!(again.fact("outdated").is_some());
+    assert!(project.commits().is_empty());
+    answered(asked.error()).unwrap();
     assert_eq!(project.commits().len(), 1);
 }

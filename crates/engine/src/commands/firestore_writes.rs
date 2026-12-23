@@ -31,8 +31,9 @@ use serde_json::Value;
 use crate::command::{Command, Context};
 use crate::firestore::writes::{
     Change, DOCUMENT_CHANGED, DOCUMENT_DELETED, DOCUMENT_NOT_FOUND, Item, MISSING, Parameters,
-    Plan, Wanted, WriteOutput, check, check_count, check_once, list_json, load, load_to_delete,
-    named_database, reach_to_write, read, read_fields, read_one, send, text_json,
+    Plan, Reading, Wanted, WriteOutput, check, check_count, check_once, list_json, load,
+    load_to_delete, may_read, named_database, reach_to_write, read, read_fields, read_one, send,
+    text_json, unloaded,
 };
 use crate::firestore::{Reach, collection_path, document_path, masks, path_key};
 use crate::safety::NamedResource;
@@ -233,6 +234,7 @@ impl Command for CreateDocument {
                 parameters,
                 undoes: None,
                 other_principal: false,
+                large_read: None,
                 statement: Vec::new(),
             };
             send(&context, &reach, &database, plan).await
@@ -365,6 +367,7 @@ impl Command for UpdateDocument {
                 params.values_from,
                 wanted.loaded.as_ref(),
             );
+            // One document, which is never a large read (PRD-015).
             let mut loaded = load(&context, &reach, &database, vec![wanted]).await?;
             let Some(before) = loaded.pop() else {
                 return Err(Error::new(Category::Internal, DOCUMENT_CHANGED));
@@ -394,11 +397,7 @@ impl Command for UpdateDocument {
                     if !masks::keeps_read_only(&before.fields, &fields) {
                         return Err(masks::invalid(text!("read_only_value")));
                     }
-                    if before.fields == fields {
-                        None
-                    } else {
-                        Some(Change::Overwrite(fields))
-                    }
+                    Change::overwrite(&before.fields, fields)
                 }
             };
             let Some(change) = change else {
@@ -418,6 +417,7 @@ impl Command for UpdateDocument {
                 parameters,
                 undoes: None,
                 other_principal: false,
+                large_read: None,
                 statement: Vec::new(),
             };
             send(&context, &reach, &database, plan).await
@@ -457,7 +457,7 @@ async fn check_change(
     change: &Change,
 ) -> Result<(), Error> {
     match change {
-        Change::Create(after) | Change::Overwrite(after) | Change::Edit { after, .. } => {
+        Change::Create(after) | Change::Overwrite { after, .. } | Change::Edit { after, .. } => {
             check(context, reach, database, path, after).await
         }
         Change::Delete => Ok(()),
@@ -531,6 +531,18 @@ impl Command for DuplicateDocument {
             let source = document_path(&params.path)?;
             let id = document_id(&context, params.id.as_ref())?;
             let path = new_path(&source.parent(), &id)?;
+            // The document, and the listing that says whether it has subcollections.
+            let large_read = may_read(
+                &context,
+                &reach,
+                &Reading {
+                    reads: 2,
+                    effect: Effect::Write,
+                    paths: vec![&path],
+                    other_principal: false,
+                    statement: &[],
+                },
+            )?;
             let found = read(&reach, &database, std::slice::from_ref(&source)).await?;
             let Some(document) = found.into_iter().flatten().next() else {
                 return Err(Error::new(Category::NotFound, DOCUMENT_NOT_FOUND));
@@ -553,6 +565,7 @@ impl Command for DuplicateDocument {
                     .with("id", text_json(&id)),
                 undoes: None,
                 other_principal: false,
+                large_read,
                 statement: Vec::new(),
             };
             Ok(DuplicateOutput {
@@ -640,6 +653,18 @@ impl Command for DeleteDocument {
                 database.name(),
             )?;
             let path = wanted.path.clone();
+            // Without the entry of the listing that says it, this is not known.
+            let large_read = may_read(
+                &context,
+                &reach,
+                &Reading {
+                    reads: unloaded(std::slice::from_ref(&wanted)).saturating_add(1),
+                    effect: Effect::Destructive,
+                    paths: vec![&path],
+                    other_principal: false,
+                    statement: &[(text!("subcollections_stay"), text!("not_checked").into())],
+                },
+            )?;
             // The confirmation says whether subcollections stay, so they are looked for first.
             let stay = has_subcollections(&reach, &database, &path).await?;
             let mut statement: Vec<(StaticText, FactValue)> =
@@ -657,6 +682,7 @@ impl Command for DeleteDocument {
                     .with("update_time", text_json(&params.update_time)),
                 undoes: None,
                 other_principal: false,
+                large_read,
                 statement,
             };
             Ok(DeleteOutput {
@@ -774,6 +800,17 @@ impl Command for DeleteSelected {
             // They are not looked for in each document (FS-216).
             let mut statement: Vec<(StaticText, FactValue)> =
                 vec![(text!("subcollections_stay"), text!("not_checked").into())];
+            let large_read = may_read(
+                &context,
+                &reach,
+                &Reading {
+                    reads: unloaded(&wanted),
+                    effect: Effect::Destructive,
+                    paths: wanted.iter().map(|one| &one.path).collect(),
+                    other_principal: false,
+                    statement: &statement,
+                },
+            )?;
             let names: Vec<String> = wanted.iter().map(|one| one.path.format()).collect();
             let items = load_to_delete(&context, &reach, &database, wanted, &mut statement).await?;
             let plan = Plan {
@@ -785,6 +822,7 @@ impl Command for DeleteSelected {
                     .with("documents", list_json(&names)),
                 undoes: None,
                 other_principal: false,
+                large_read,
                 statement,
             };
             send(&context, &reach, &database, plan).await
@@ -1012,7 +1050,19 @@ impl Command for UpdateMany {
                 .fold(Effect::Write, |strongest, effect| strongest.max(effect));
             let names: Vec<String> = wanted.iter().map(|one| one.path.format()).collect();
             // The confirmation states how many documents change, which is known only once each was
-            // judged for skipping: it is asked for before the commit, and not before the reads.
+            // judged for skipping: it is asked for before the commit, and not before the reads. Only
+            // a large read is asked for with the number named, of which some may then be skipped.
+            let large_read = may_read(
+                &context,
+                &reach,
+                &Reading {
+                    reads: unloaded(&wanted),
+                    effect,
+                    paths: wanted.iter().map(|one| &one.path).collect(),
+                    other_principal: false,
+                    statement: &[],
+                },
+            )?;
             let loaded = load(&context, &reach, &database, wanted).await?;
             let mut items = Vec::new();
             let mut skipped = 0_u64;
@@ -1065,6 +1115,7 @@ impl Command for UpdateMany {
                 parameters,
                 undoes: None,
                 other_principal: false,
+                large_read,
                 statement: vec![(text!("skipped"), skipped.into())],
             };
             send(&context, &reach, &database, plan).await

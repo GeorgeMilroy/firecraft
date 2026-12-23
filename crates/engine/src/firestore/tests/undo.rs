@@ -9,7 +9,7 @@ use super::queries::Streamed;
 use super::writes::*;
 use super::*;
 
-const UNDO: &str = "activity.undo";
+pub(super) const UNDO: &str = "activity.undo";
 
 impl Project {
     /// The number of the newest entry.
@@ -170,6 +170,7 @@ fn a_document_that_changed_since_is_shown_and_restored_only_when_asked() {
 
     let shown = versions["now"]["updateTime"].clone();
     assert_eq!(versions["not_restorable"], Value::Null);
+    assert_eq!(versions["decision"], "none");
     let anyway = decided(entry, "users/alice", &shown);
     asks(&project.change(UNDO, &anyway, None));
     project.change(UNDO, &anyway, Some("users/alice")).ok();
@@ -244,6 +245,11 @@ fn a_decision_holds_for_the_version_that_was_shown_and_no_other() {
             assert_eq!(project.fields("users/alice"), later, "nothing is lost");
             let now = &done.partials[0]["versions"][0]["now"];
             assert_eq!(now.is_null(), later.is_none(), "the new version is shown");
+            assert_eq!(done.partials[0]["versions"][0]["decision"], "stale");
+            assert_eq!(
+                done.error().fact("stale"),
+                Some(firecraft_model::FactValue::Unsigned(1))
+            );
             assert_eq!(
                 project.commits().len(),
                 commits.saturating_add(usize::from(raced))
@@ -304,6 +310,10 @@ fn a_decision_that_does_not_say_what_was_shown_is_refused() {
     ))
     .unwrap();
     assert_eq!(schema["required"], json!(["path", "update_time"]));
+    assert_eq!(
+        schema["properties"]["update_time"]["type"],
+        json!(["string", "null"])
+    );
 }
 
 #[test]
@@ -419,6 +429,216 @@ fn a_document_changed_between_the_undos_read_and_its_commit_is_not_written_over(
     let log = project.log();
     let of = log.iter().find(|one| one["entry"] == entry).unwrap();
     assert_eq!(of["undoable"], true);
+}
+
+/// When another client changes a document that an undo puts back.
+#[derive(Clone, Copy, Debug)]
+enum When {
+    /// Before the undo reads it.
+    Read,
+    /// After that, so that the commit is refused.
+    Refused,
+    /// After that, and an attempt of the commit went unanswered.
+    Settled,
+}
+
+#[test]
+fn a_conflict_is_shown_alike_whenever_the_undo_finds_it() {
+    covers!(C: "JOB-132", "SEC-056");
+    let city = |address: Value| {
+        let mut fields = alice();
+        fields["address"] = address;
+        fields
+    };
+    let galle = json!({"mapValue": {"fields": {"city": string("Galle")}}});
+    for (fields, not_restorable) in [
+        (Some(city(galle)), Value::Null),
+        (Some(city(string("Galle"))), json!("parent_not_a_map")),
+        (None, Value::Null),
+    ] {
+        let shown = [When::Read, When::Refused, When::Settled].map(|when| {
+            let project = project();
+            let params = project.edit(
+                "users/alice",
+                &json!({"address": {"city": "Kandy"}}),
+                &["address.city"],
+            );
+            project.change(UPDATE, &params, None).ok();
+            let entry = project.newest();
+            let fields = fields.clone();
+            let happens = move |documents: &mut Documents| match fields {
+                Some(fields) => documents.change(DB, "users/alice", fields),
+                None => documents.remove(DB, "users/alice"),
+            };
+            match when {
+                When::Read => project.documents(happens),
+                When::Refused => project.fate([Fate::After(Box::new(happens))]),
+                When::Settled => {
+                    project.fate([Fate::Dropped, Fate::After(Box::new(happens))]);
+                }
+            }
+            let done = project.undo(entry, Some("users/alice"));
+            is(&done, "activity.undo_conflict");
+            assert_eq!(
+                done.error().fact("settled").is_some(),
+                matches!(when, When::Settled)
+            );
+            let mut versions = done.partials[0]["versions"].clone();
+            // What would be restored, and not what the undo read.
+            assert_eq!(
+                versions[0]["before"]["data"]["address"]["city"], "Colombo",
+                "{when:?}"
+            );
+            assert_eq!(versions[0]["not_restorable"], not_restorable, "{when:?}");
+            if let Some(now) = versions[0]["now"].as_object_mut() {
+                now.remove("updateTime").unwrap();
+            }
+            (versions, done.error().fact("not_restorable"))
+        });
+        assert_eq!(shown[0], shown[1]);
+        assert_eq!(shown[0], shown[2]);
+    }
+}
+
+#[test]
+fn a_raced_undo_names_the_documents_that_changed_and_no_other() {
+    covers!(C: "JOB-132");
+    let project = project();
+    let params = json!({
+        "documents": project.named(&["users/alice", "users/bob"]),
+        "change": {"add": {"field": "tag", "value": 1}},
+    });
+    project.change(MANY, &params, None).ok();
+    let mut others = alice();
+    others["tag"] = json!({"integerValue": "2"});
+    project.fate([
+        Fate::Dropped,
+        Fate::After(Box::new(|documents| {
+            documents.change(DB, "users/alice", others);
+        })),
+    ]);
+    let done = project.undo(project.newest(), Some("2"));
+    is(&done, "activity.undo_conflict");
+    let versions = done.partials[0]["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0]["path"], "users/alice");
+}
+
+/// Overwrites Alice with other values of `age` and `address.city` and without `a.b`, and gives the
+/// entry.
+fn overwritten(project: &Project) -> u64 {
+    let params = json!({
+        "path": "users/alice", "update_time": project.time("users/alice"),
+        "fields": {
+            "name": "Alice zebra-value", "age": 41,
+            "address": {"city": "Kandy", "zip": "00100"},
+        },
+    });
+    project.change(UPDATE, &params, Some("users/alice")).ok();
+    let commits = project.commits();
+    let write = &commits.last().unwrap()["writes"][0];
+    assert_eq!(write.get("updateMask"), None, "the document is overwritten");
+    project.newest()
+}
+
+/// `fields` with what another client adds beside the fields an overwrite changed.
+fn added_to(mut fields: Value) -> Value {
+    fields["email"] = string("alice@example.com");
+    fields["address"]["mapValue"]["fields"]["street"] = string("First");
+    fields
+}
+
+#[test]
+fn an_undo_of_an_overwrite_restores_the_fields_that_differed_and_no_other() {
+    covers!(C: "JOB-133", "JOB-132");
+    // What others added is no conflict, and stays through the undo and the redo.
+    let project = self::project();
+    let entry = overwritten(&project);
+    let after = added_to(project.fields("users/alice").unwrap());
+    project.documents(|documents| documents.change(DB, "users/alice", after.clone()));
+    project.undo(entry, Some("users/alice")).ok();
+    assert_eq!(project.fields("users/alice"), Some(added_to(alice())));
+    project.undo(project.newest(), Some("users/alice")).ok();
+    assert_eq!(project.fields("users/alice"), Some(after));
+
+    // A field of the overwrite that others changed is one, and is all that is restored with it.
+    let project = self::project();
+    let entry = overwritten(&project);
+    let mut others = added_to(project.fields("users/alice").unwrap());
+    others["age"] = json!({"integerValue": "50"});
+    project.documents(|documents| documents.change(DB, "users/alice", others));
+    let done = project.undo(entry, Some("users/alice"));
+    is(&done, "activity.undo_conflict");
+    let shown = &done.partials[0]["versions"][0]["now"]["updateTime"];
+    let decision = decided(entry, "users/alice", shown);
+    project.change(UNDO, &decision, Some("users/alice")).ok();
+    assert_eq!(project.fields("users/alice"), Some(added_to(alice())));
+
+    // One that only removed a field is undone without a question: nothing is replaced.
+    let project = self::project();
+    let params = json!({
+        "path": "users/bob", "update_time": project.time("users/bob"), "fields": {"name": "Bob"},
+    });
+    project.change(UPDATE, &params, Some("users/bob")).ok();
+    project.undo(project.newest(), None).ok();
+    assert_eq!(project.fields("users/bob"), Some(bob()));
+}
+
+#[test]
+fn an_entry_that_names_no_fields_is_undone_only_on_what_it_left() {
+    covers!(C: "JOB-133", "SEC-056");
+    for others in [false, true] {
+        let project = project();
+        let entry = overwritten(&project);
+        // As if the entry said what the document became and not what differed.
+        let left = project.with_store(async |store| {
+            let entries = firecraft_store::activity::entries(store).await.unwrap();
+            let kept = entries.into_iter().find(|(of, _)| *of == entry).unwrap().1;
+            assert!(kept.intended[0].mask.is_some());
+            let mut fields = firecraft_model::firestore::Map::new();
+            let value = |text: &str| firecraft_model::firestore::Value::String(text.to_owned());
+            fields.insert("name", value("Alice zebra-value"));
+            fields.insert("age", firecraft_model::firestore::Value::Integer(41));
+            let mut address = firecraft_model::firestore::Map::new();
+            address.insert("city", value("Kandy"));
+            address.insert("zip", value("00100"));
+            fields.insert("address", firecraft_model::firestore::Value::Map(address));
+            crate::firestore::writes::hash(
+                firecraft_model::typed_json::HashRule::CURRENT,
+                &firecraft_model::firestore::DocumentPath::from_text("users/alice").unwrap(),
+                &fields,
+                None,
+                &firecraft_model::firestore::DatabaseName::parse(&format!(
+                    "projects/demo-project/databases/{DB}"
+                ))
+                .unwrap(),
+            )
+        });
+        project.rewrite(entry, |entry| {
+            entry.intended[0].mask = None;
+            entry.intended[0].sha256 = Some(left);
+        });
+        if !others {
+            project.undo(entry, Some("users/alice")).ok();
+            assert_eq!(project.fields("users/alice"), Some(alice()));
+            continue;
+        }
+        let fields = added_to(project.fields("users/alice").unwrap());
+        project.documents(|documents| documents.change(DB, "users/alice", fields.clone()));
+        let commits = project.commits().len();
+        let time = json!(project.time("users/alice"));
+        for params in [
+            json!({ "entry": entry }),
+            decided(entry, "users/alice", &time),
+        ] {
+            let done = project.change(UNDO, &params, Some("users/alice"));
+            is(&done, "activity.undo_conflict");
+            let version = &done.partials[0]["versions"][0];
+            assert_eq!(version["not_restorable"], "fields_not_recorded");
+        }
+        assert_eq!(project.commits().len(), commits);
+        assert_eq!(project.fields("users/alice"), Some(fields));
+    }
 }
 
 #[test]

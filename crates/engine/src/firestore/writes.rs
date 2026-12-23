@@ -26,9 +26,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use firecraft_clients::firestore::{
-    CommitOutcome, Counts, Entry, FirestoreDatabase, Precondition, ReadWatch, Write,
-    batch_get_watched, commit,
+    CommitOutcome, Counts, Entry, FirestoreDatabase, FirestoreError, Precondition, ReadWatch,
+    Write, batch_get_watched, commit, commit_request,
 };
+use firecraft_clients::refusal::RefusalKind;
 use firecraft_model::firestore::{
     DatabaseName, Document, DocumentPath, FieldPath, Map, TOO_MANY_ITEMS, Timestamp, Value,
     check_commit_size, document_size, validate_write,
@@ -44,8 +45,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::masks;
+use super::undo::Restoring;
 use super::{CountOnDrop, Reach, path_key, reach};
-use crate::command::{Confirmation, Context};
+use crate::command::{ConfirmText, Confirmation, Context};
 use crate::commands::connections::{open, saved};
 use crate::commands::firestore::typed;
 use crate::dispatch::refusal;
@@ -96,8 +98,8 @@ pub const CONNECTION_CHANGED: ErrorCode = error_code!("connections.changed_meanw
 pub(crate) enum Change {
     /// It is created with these fields.
     Create(Map),
-    /// It becomes these fields (FS-088).
-    Overwrite(Map),
+    /// It becomes `after` (FS-088), which differs from what it was in the fields of `wrote`.
+    Overwrite { after: Map, wrote: Vec<FieldPath> },
     /// The fields of `mask` become what they are in `after`, the whole document after the change.
     Edit { after: Map, mask: Vec<FieldPath> },
     /// It is deleted.
@@ -116,6 +118,16 @@ pub(crate) struct Item {
     pub(crate) unread: Option<Timestamp>,
 }
 
+impl Change {
+    /// That a document of `before` becomes `after`; `None` when it is that already.
+    pub(crate) fn overwrite(before: &Map, after: Map) -> Option<Self> {
+        (*before != after).then(|| Self::Overwrite {
+            wrote: masks::differing(before, &after),
+            after,
+        })
+    }
+}
+
 impl Item {
     /// The update time of the version the change was made on; `None` when there was no document.
     fn version(&self) -> Option<Timestamp> {
@@ -132,7 +144,7 @@ impl Item {
             .map_or(Precondition::Missing, Precondition::UpdateTime);
         let path = self.path.clone();
         match &self.change {
-            Change::Create(fields) | Change::Overwrite(fields) => Write::Update {
+            Change::Create(fields) | Change::Overwrite { after: fields, .. } => Write::Update {
                 path,
                 fields: fields.clone(),
                 mask: None,
@@ -151,24 +163,38 @@ impl Item {
     /// The whole document the change intends to leave; `None` when it is to be absent.
     fn after(&self) -> Option<&Map> {
         match &self.change {
-            Change::Create(fields) | Change::Overwrite(fields) => Some(fields),
-            Change::Edit { after, .. } => Some(after),
+            Change::Create(after)
+            | Change::Overwrite { after, .. }
+            | Change::Edit { after, .. } => Some(after),
             Change::Delete => None,
         }
     }
 
+    /// The fields the change wrote, which its entry records, its hash covers and its undo
+    /// restores (JOB-120, JOB-133): of an overwrite, those that differ from what was there.
     fn mask(&self) -> Option<&[FieldPath]> {
         match &self.change {
             Change::Edit { mask, .. } => Some(mask),
+            // Without a path that names what differs, the whole document stands in the entry.
+            Change::Overwrite { wrote, .. } => (!wrote.is_empty()).then_some(wrote),
             _ => None,
         }
     }
 
-    /// The bytes it counts for in the commit: a deletion counts the document as read (JOB-261).
-    fn size(&self) -> u64 {
-        self.after()
+    /// The bytes it counts for in the commit (JOB-261): the document it leaves, or, for a
+    /// deletion, the document as read. The limit so covers the documents a commit changes, which
+    /// is what the service works on, and not the text of the request. Of a document that could not
+    /// be read the size is not known: what is known to be sent counts, its write in the request,
+    /// so that the sum is a lower bound, and the service judges the rest.
+    fn size(&self, database: &FirestoreDatabase) -> u64 {
+        match self
+            .after()
             .or(self.before.as_ref().map(|before| &before.fields))
-            .map_or(0, |fields| document_size(&self.path, fields))
+        {
+            Some(fields) => document_size(&self.path, fields),
+            None => commit_request(database, &[self.write()])
+                .map_or(0, |request| count(request.body().len())),
+        }
     }
 
     /// The bytes it counts for in the commit of its undo (JOB-130).
@@ -318,10 +344,12 @@ pub(crate) struct Plan {
     /// How many documents the command left alone.
     pub(crate) skipped: u64,
     pub(crate) parameters: Parameters,
-    /// The entry it undoes, if it is an undo.
-    pub(crate) undoes: Option<u64>,
+    /// What it puts back, if it is an undo.
+    pub(crate) undoes: Option<Restoring>,
     /// An undo signed by another principal than the change (JOB-140).
     pub(crate) other_principal: bool,
+    /// How many items were read for it once that was confirmed, as [`may_read`] gives it.
+    pub(crate) large_read: Option<u64>,
     /// What else the confirmation says.
     pub(crate) statement: Vec<(StaticText, FactValue)>,
 }
@@ -348,7 +376,7 @@ pub struct WriteOutput {
     /// SEC-079).
     pub not_undoable: Option<&'static str>,
     /// Every confirmation that the text given covered (SEC-059): `project_id`, `count`, `item`,
-    /// `not_undoable`, `other_principal`.
+    /// `not_undoable`, `other_principal`, `large_read`.
     pub confirmed: Vec<&'static str>,
     /// Whether the entry holds the outcome. If not, the change was made and the log shows its
     /// outcome as unknown.
@@ -402,14 +430,20 @@ pub struct Versions {
     /// Its path.
     pub path: String,
     /// The version the change was made on, in Typed JSON; `None` when there was no document, or
-    /// when that version was not given and is gone.
+    /// when that version was not given and is gone. For an undo it is what would be restored: the
+    /// document as it was before the change that is undone, `None` when there was none.
     pub before: Option<serde_json::Value>,
     /// The version there is now; `None` when there is no document.
     pub now: Option<serde_json::Value>,
     /// Why `activity.undo` cannot restore the document as it is now, not even when asked to:
     /// `parent_not_a_map` when a field the change named is now inside a value that is no map, which
-    /// others wrote (JOB-133).
+    /// others wrote; `fields_not_recorded` when the entry does not say which fields the change
+    /// wrote, so that restoring could take away others' (JOB-133).
     pub not_restorable: Option<&'static str>,
+    /// For an undo, how the call's `restore_anyway` stands to the version `now`: `none` when it
+    /// does not name the document, `stale` when it names another version, so that the user decides
+    /// again, and `current` when it names this one. `None` for any other change.
+    pub decision: Option<&'static str>,
 }
 
 /// Both hold remote data (SEC-091).
@@ -441,6 +475,7 @@ pub(crate) fn versions(
         before: before.map(|document| typed(document, database)),
         now: now.map(|document| typed(document, database)),
         not_restorable: None,
+        decision: None,
     }
 }
 
@@ -494,9 +529,9 @@ pub(crate) const fn named_database(database: &str) -> NamedResource<'_> {
 }
 
 /// A value of the parameters as the text that Typed JSON is read from.
-fn text_of(given: &serde_json::Value) -> Vec<u8> {
+fn text_of(given: &serde_json::Value) -> Result<Vec<u8>, Error> {
     match given {
-        serde_json::Value::String(text) => text.clone().into_bytes(),
+        serde_json::Value::String(text) => Ok(text.clone().into_bytes()),
         object => written(object),
     }
 }
@@ -507,13 +542,51 @@ fn text_of(given: &serde_json::Value) -> Vec<u8> {
 /// bits: `36893488147419103232` is by then the same as `3.6893488147419103e19`. Written in digits
 /// alone it is refused as an integer out of range where a value stands, as its own text would be,
 /// and is still that double inside `$double`, `$vector` and `$geopoint`, which take any number.
-fn written(value: &serde_json::Value) -> Vec<u8> {
+///
+/// # Errors
+///
+/// [`WRITE_INVALID`](firecraft_model::firestore::WRITE_INVALID) with the rule `negative_zero`:
+/// `-0`, an integer, and `-0.0`, a double, are one number to that parser, so neither is guessed.
+/// The fact `expected` names the marker that says which is meant.
+fn written(value: &serde_json::Value) -> Result<Vec<u8>, Error> {
+    if holds_negative_zero(value) {
+        return Err(
+            masks::invalid(text!("negative_zero")).with_fact(text!("expected"), text!("$double"))
+        );
+    }
     let mut text = Vec::new();
     let mut writer = serde_json::Serializer::with_formatter(&mut text, WholeInDigits);
     if value.serialize(&mut writer).is_err() {
         text.clear();
     }
-    text
+    Ok(text)
+}
+
+/// Whether a negative zero stands in `value` where Typed JSON reads a bare number as a value, and
+/// so by its form as an integer or a double. A marker's content says its type itself, but for
+/// `$map`, whose members are values.
+fn holds_negative_zero(value: &serde_json::Value) -> bool {
+    use serde_json::Value as Json;
+    match value {
+        Json::Number(number) => number
+            .as_f64()
+            .is_some_and(|number| number == 0.0 && number.is_sign_negative()),
+        Json::Array(items) => items.iter().any(holds_negative_zero),
+        Json::Object(members) => {
+            let marker = members
+                .iter()
+                .next()
+                .filter(|(name, _)| members.len() == 1 && name.starts_with('$'));
+            match marker {
+                Some((name, Json::Object(fields))) if name == "$map" => {
+                    fields.values().any(holds_negative_zero)
+                }
+                Some(_) => false,
+                None => members.values().any(holds_negative_zero),
+            }
+        }
+        Json::Null | Json::Bool(_) | Json::String(_) => false,
+    }
 }
 
 /// See [`written`].
@@ -550,7 +623,7 @@ pub(crate) fn read_fields(
     given: &serde_json::Value,
     database: &DatabaseName,
 ) -> Result<Map, Error> {
-    match read_value(&text_of(given), LIMITS, database).map_err(|error| error.to_error())? {
+    match read_value(&text_of(given)?, LIMITS, database).map_err(|error| error.to_error())? {
         Value::Map(fields) => Ok(fields),
         _ => Err(masks::invalid(text!("fields_not_a_map"))),
     }
@@ -558,7 +631,7 @@ pub(crate) fn read_fields(
 
 /// One value in Typed JSON.
 pub(crate) fn read_one(given: &serde_json::Value, database: &DatabaseName) -> Result<Value, Error> {
-    read_value(&written(given), LIMITS, database).map_err(|error| error.to_error())
+    read_value(&written(given)?, LIMITS, database).map_err(|error| error.to_error())
 }
 
 /// The version of a document a change is made on, as its caller names it.
@@ -584,7 +657,7 @@ impl Wanted {
             .map_err(|_| masks::invalid(text!("update_time")))?;
         let loaded = loaded
             .map(|loaded| {
-                read_document(&text_of(loaded), LIMITS, database).map_err(|error| error.to_error())
+                read_document(&text_of(loaded)?, LIMITS, database).map_err(|error| error.to_error())
             })
             .transpose()?;
         if loaded
@@ -645,6 +718,17 @@ pub(crate) async fn read(
     database: &FirestoreDatabase,
     paths: &[DocumentPath],
 ) -> Result<Vec<Option<Document>>, Error> {
+    try_read(reach, database, paths)
+        .await
+        .map_err(|error| Reach::failed(&error))
+}
+
+/// As [`read`], with the client's own error.
+async fn try_read(
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    paths: &[DocumentPath],
+) -> Result<Vec<Option<Document>>, Box<FirestoreError>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -662,7 +746,7 @@ pub(crate) async fn read(
         reach.report(id, under, &counts);
     }
     let mut found: BTreeMap<String, Document> = got
-        .map_err(|error| Reach::failed(&error))?
+        .map_err(Box::new)?
         .entries
         .into_iter()
         .filter_map(|entry| match entry {
@@ -681,13 +765,87 @@ async fn read_wanted(
     reach: &Reach,
     database: &FirestoreDatabase,
     wanted: &[Wanted],
-) -> Result<Vec<Option<Document>>, Error> {
+) -> Result<Vec<Option<Document>>, Box<FirestoreError>> {
     let paths: Vec<DocumentPath> = wanted
         .iter()
         .filter(|one| one.loaded.is_none())
         .map(|one| one.path.clone())
         .collect();
-    read(reach, database, &paths).await
+    try_read(reach, database, &paths).await
+}
+
+/// How many documents of `wanted` are to be read: those the caller did not give.
+pub(crate) fn unloaded(wanted: &[Wanted]) -> u64 {
+    count(wanted.iter().filter(|one| one.loaded.is_none()).count())
+}
+
+/// What a change reads before it can be asked for, and the change as its parameters say it.
+pub(crate) struct Reading<'a> {
+    /// How many items are read, as the service bills them (PRD-015).
+    pub(crate) reads: u64,
+    /// The effect by the parameters and the local records.
+    pub(crate) effect: Effect,
+    /// The documents named.
+    pub(crate) paths: Vec<&'a DocumentPath>,
+    pub(crate) other_principal: bool,
+    /// What else the confirmation says.
+    pub(crate) statement: &'a [(StaticText, FactValue)],
+}
+
+/// Judges what a change reads before anything of it is read (PRD-015): `None` within the threshold;
+/// otherwise the number of items, once a number not less was given. The refusal asks for the change
+/// too, as far as it is known without the documents, so that one answer is enough unless they show
+/// more: that it cannot be undone, or that fewer documents change.
+///
+/// The number alone is judged here. What the user was shown is judged with the change, whose
+/// question holds this one ([`send`]).
+///
+/// # Errors
+///
+/// `command.confirmation_required`.
+pub(crate) fn may_read(
+    context: &Context,
+    reach: &Reach,
+    reading: &Reading<'_>,
+) -> Result<Option<u64>, Error> {
+    let settings = reach.settings();
+    let reads = reading.reads;
+    if reads <= settings.large_read_threshold() {
+        return Ok(None);
+    }
+    let given = context.given().texts();
+    if given
+        .iter()
+        .any(|text| ConfirmText::AtLeast(reads).is(text))
+    {
+        return Ok(Some(reads));
+    }
+    let record = reach.record();
+    let first = reading.paths.first().map(|path| path.format());
+    let judged = Judged {
+        effect: reading.effect,
+        items: count(reading.paths.len()),
+        item: first.as_deref().unwrap_or_default(),
+        production: record.environment == Environment::Production,
+        project: &record.project_id,
+        threshold: settings.production_confirm_threshold(),
+        not_undoable: capture_refused(context, settings),
+        other_principal: reading.other_principal,
+        large_read: Some(reads),
+    };
+    Err(refusal(
+        stated(&judged, reading.statement),
+        !given.is_empty(),
+    ))
+}
+
+/// The confirmations of `judged`, each with `statement` among its facts.
+fn stated(judged: &Judged<'_>, statement: &[(StaticText, FactValue)]) -> Vec<Confirmation> {
+    let mut wanted = judged.confirmations();
+    for one in &mut wanted {
+        one.facts.extend(statement.iter().cloned());
+    }
+    wanted
 }
 
 /// The whole documents of `wanted`, in their order: as given, or read now. When one read is not the
@@ -703,18 +861,33 @@ pub(crate) async fn load(
     database: &FirestoreDatabase,
     wanted: Vec<Wanted>,
 ) -> Result<Vec<Document>, Error> {
-    let read = read_wanted(reach, database, &wanted).await?;
+    let read = read_wanted(reach, database, &wanted)
+        .await
+        .map_err(|error| Reach::failed(&error))?;
     in_version(context, database, wanted, read).await
 }
 
-/// The deletions of `wanted`, each with the document as [`load`] gives it. When that read fails the
-/// deletion can still be sent, on the version the user loaded; what it deletes is not kept, which is
-/// asked first, with the cause that is added to `statement` (JOB-130). An edit and an undo are made
-/// of what is read, so that theirs ends them.
+/// Whether a read that failed so would fail again however often it is made: the caller may not read
+/// the document, or it was answered with what cannot be read. A sign-in, a quota, the network, a
+/// server that gives no answer and an API that is off can all be put right instead.
+fn never_readable(error: &FirestoreError) -> bool {
+    matches!(error, FirestoreError::Unreadable(_))
+        || error.refusal().is_some_and(|refusal| {
+            matches!(
+                refusal.kind(),
+                RefusalKind::PermissionMissing | RefusalKind::RefusedUnnamed
+            )
+        })
+}
+
+/// The deletions of `wanted`, each with the document as [`load`] gives it. When the documents can
+/// never be read ([`never_readable`]) the deletion can still be sent, on the version the user
+/// loaded; what it deletes is not kept, which is asked first, with the cause that is added to
+/// `statement` (JOB-130). An edit and an undo are made of what is read, so that theirs ends them.
 ///
 /// # Errors
 ///
-/// [`DOCUMENT_CHANGED`]; `Cancelled`.
+/// [`DOCUMENT_CHANGED`]; that of a read which can succeed another time.
 pub(crate) async fn load_to_delete(
     context: &Context,
     reach: &Reach,
@@ -734,8 +907,9 @@ pub(crate) async fn load_to_delete(
             .into_iter()
             .map(|before| deletion(before.path.clone(), Some(before), None))
             .collect()),
-        Err(error) if error.category() == Category::Cancelled => Err(error),
+        Err(error) if !never_readable(&error) => Err(Reach::failed(&error)),
         Err(error) => {
+            let error = Reach::failed(&error);
             statement.push((text!("cause"), error.code().text().into()));
             Ok(wanted
                 .into_iter()
@@ -869,7 +1043,8 @@ impl std::fmt::Debug for ViolationView {
 
 /// Judges the confirmations of the change, and gives what they cover.
 ///
-/// Where one is missing all of them are asked again, so that what is asked is said whole.
+/// Where one is missing all of them are asked again, so that what is asked is said whole. A large
+/// read alone was judged before it was made ([`may_read`]).
 fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'static str>, Error> {
     let Some(first) = wanted.first() else {
         return Ok(Vec::new());
@@ -889,6 +1064,12 @@ fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'stati
             _ => Vec::new(),
         })
         .unwrap_or_default();
+    if wanted
+        .iter()
+        .all(|one| matches!(one.text, ConfirmText::AtLeast(_)))
+    {
+        return Ok(covers);
+    }
     let question = refusal(wanted.clone(), !context.given().texts().is_empty());
     match context.still_confirmed(wanted, &[StatedChange::cleared(&question)]) {
         Ok(()) => Ok(covers),
@@ -901,6 +1082,17 @@ fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'stati
 
 // ----- the change ------------------------------------------------------------------------------
 
+/// Why no before-image is kept, whatever the change is.
+fn capture_refused(context: &Context, settings: &Settings) -> Option<NotUndoable> {
+    if context.local().below_root() {
+        return Some(NotUndoable::Said(text!("below_root")));
+    }
+    if !settings.capture_known() {
+        return Some(NotUndoable::Asked(text!("settings_unreadable")));
+    }
+    (!settings.data.capture()).then_some(NotUndoable::Said(text!("capture_off")))
+}
+
 /// Why `before`, the texts of the before-images, cannot be kept for the undo; `None` when they can
 /// (JOB-130). `read` says whether each could be read.
 async fn capture(
@@ -911,14 +1103,8 @@ async fn capture(
     read: bool,
     undo_fits: bool,
 ) -> Result<Option<NotUndoable>, Error> {
-    if context.local().below_root() {
-        return Ok(Some(NotUndoable::Said(text!("below_root"))));
-    }
-    if !settings.capture_known() {
-        return Ok(Some(NotUndoable::Asked(text!("settings_unreadable"))));
-    }
-    if !settings.data.capture() {
-        return Ok(Some(NotUndoable::Said(text!("capture_off"))));
+    if let Some(refused) = capture_refused(context, settings) {
+        return Ok(Some(refused));
     }
     if !read {
         return Ok(Some(NotUndoable::Asked(text!("capture_read_failed"))));
@@ -997,7 +1183,7 @@ pub(crate) async fn send(
         .firestore
         .edition(&reach.listings(), name.database());
     let items = &plan.items;
-    check_commit_size(edition, items.iter().map(Item::size))?;
+    check_commit_size(edition, items.iter().map(|item| item.size(database)))?;
     let undo_fits = check_commit_size(edition, items.iter().map(Item::undo_size)).is_ok();
     let effect = items
         .iter()
@@ -1040,12 +1226,9 @@ pub(crate) async fn send(
         threshold: settings.production_confirm_threshold(),
         not_undoable,
         other_principal: plan.other_principal,
+        large_read: plan.large_read,
     };
-    let mut wanted = judged.confirmations();
-    for one in &mut wanted {
-        one.facts.extend(plan.statement.iter().cloned());
-    }
-    let confirmed = confirmed(context, wanted)?;
+    let confirmed = confirmed(context, stated(&judged, &plan.statement))?;
 
     let rule = HashRule::CURRENT;
     let intended: Vec<Intended> = items.iter().map(|item| item.intended(rule, name)).collect();
@@ -1093,7 +1276,7 @@ pub(crate) async fn send(
         outcome: None,
         counts: None,
         snapshots_removed: None,
-        undoes: plan.undoes,
+        undoes: plan.undoes.as_ref().map(Restoring::entry),
     };
     let start_by = clock.monotonic().saturating_add(START_WITHIN);
     let (number, _) = activity::begin(store, entry, snapshots)
@@ -1286,11 +1469,7 @@ async fn settle(
             if changed.is_empty() {
                 return failed(refused, counts, Vec::new());
             }
-            let error = conflict(plan, &changed);
-            let versions = changed
-                .iter()
-                .map(|(item, now)| versions(&item.path, item.before.as_ref(), now.as_ref(), name))
-                .collect();
+            let (error, versions) = conflict(plan, &changed, name);
             failed(error, counts, versions)
         }
         CommitOutcome::Unknown(error, counts) => {
@@ -1366,12 +1545,8 @@ async fn settle(
                 .filter(|(_, state)| **state != State::Intended)
                 .map(|(pair, _)| pair)
                 .collect();
-            let error = conflict(plan, &changed).with_fact(text!("settled"), true);
-            let versions = changed
-                .iter()
-                .map(|(item, now)| versions(&item.path, item.before.as_ref(), now.as_ref(), name))
-                .collect();
-            unknown(versions, error)
+            let (error, versions) = conflict(plan, &changed, name);
+            unknown(versions, error.with_fact(text!("settled"), true))
         }
     }
 }
@@ -1392,18 +1567,30 @@ fn unsent_category(cause: &Error) -> Category {
     }
 }
 
-/// The error of a change refused because of `changed`.
-fn conflict(plan: &Plan, changed: &[(&Item, Option<Document>)]) -> Error {
-    if plan.undoes.is_some() {
-        return Error::new(Category::Conflict, super::undo::UNDO_CONFLICT)
-            .with_fact(text!("documents"), changed.len());
+/// The error of a change refused because of `changed`, and both versions of each. An undo gives
+/// them as it does when it finds the change itself.
+fn conflict(
+    plan: &Plan,
+    changed: &[(&Item, Option<Document>)],
+    database: &DatabaseName,
+) -> (Error, Vec<Versions>) {
+    if let Some(restoring) = &plan.undoes {
+        return restoring.raced(
+            changed.iter().map(|(item, now)| (&item.path, now.as_ref())),
+            database,
+        );
     }
-    match (plan.items.as_slice(), changed) {
+    let versions = changed
+        .iter()
+        .map(|(item, now)| versions(&item.path, item.before.as_ref(), now.as_ref(), database))
+        .collect();
+    let error = match (plan.items.as_slice(), changed) {
         ([item], [(_, now)]) => match (&item.change, now) {
             (Change::Create(_), Some(_)) => Error::new(Category::Conflict, DOCUMENT_EXISTS),
             (Change::Delete, None) => Error::new(Category::NotFound, DOCUMENT_DELETED),
             _ => document_changed(1),
         },
         _ => document_changed(changed.len()),
-    }
+    };
+    (error, versions)
 }

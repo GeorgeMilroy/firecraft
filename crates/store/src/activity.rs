@@ -82,9 +82,10 @@ pub struct Intended {
     pub path: String,
     /// The hash as 64 lower-case hexadecimal digits; `None` when the item is to be absent.
     pub sha256: Option<String>,
-    /// The field paths of a masked update, each as the update mask writes it (KC-480): the hash
-    /// covers those fields alone, and the undo restores those alone (JOB-133). `None` when the
-    /// hash is of the whole item.
+    /// The field paths the change wrote, each as an update mask writes it (KC-480): those of a
+    /// masked update, and of an overwrite those that differ from what was there. The hash covers
+    /// those fields alone, and the undo restores those alone (JOB-133). `None` when the hash is of
+    /// the whole item, as for one that was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Vec<String>>,
 }

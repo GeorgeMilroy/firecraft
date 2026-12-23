@@ -109,13 +109,17 @@ pub(crate) struct Judged<'a> {
     pub(crate) not_undoable: Option<NotUndoable>,
     /// The change is signed by another principal than the one it undoes (JOB-140).
     pub(crate) other_principal: bool,
+    /// How many items are read before the change is asked for, when they are more than PRD-015
+    /// lets a command read without asking.
+    pub(crate) large_read: Option<u64>,
 }
 
 impl Judged<'_> {
     /// The confirmations the change needs, if it needs any: the strongest of those that apply (the
     /// typed project ID, then the count, then the item), which covers the others (SEC-059), and
-    /// [`NOT_UNDOABLE`] beside it when the change will not be undoable. The facts of each say what
-    /// they cover and why the change cannot be undone.
+    /// [`NOT_UNDOABLE`] beside it when the change will not be undoable. A large read is confirmed
+    /// by a number of its own, last (PRD-015): nothing less than all of it is of use. The facts of
+    /// each say what they cover and why the change cannot be undone.
     pub(crate) fn confirmations(&self) -> Vec<Confirmation> {
         let destructive = self.effect == Effect::Destructive;
         let several = self.items != 1;
@@ -125,26 +129,29 @@ impl Judged<'_> {
             || matches!(self.not_undoable, Some(NotUndoable::Asked(_)));
         let single = destructive || self.other_principal;
         let text = if typed {
-            ConfirmText::Typed {
+            Some(ConfirmText::Typed {
                 kind: text!("project_id"),
                 text: self.project.to_owned(),
-            }
+            })
         } else if count || (single && several) {
-            ConfirmText::Count(self.items)
+            Some(ConfirmText::Count(self.items))
         } else if single {
-            ConfirmText::Typed {
+            Some(ConfirmText::Typed {
                 kind: text!("item_path"),
                 text: self.item.to_owned(),
-            }
+            })
         } else {
-            return Vec::new();
+            None
         };
+        // Beside another confirmation alone: `Asked` is one, a count.
+        let not_undoable = self.not_undoable.filter(|_| text.is_some());
         let covers = [
             (typed, text!("project_id")),
             (count, text!("count")),
             (single && !several, text!("item")),
-            (self.not_undoable.is_some(), NOT_UNDOABLE),
+            (not_undoable.is_some(), NOT_UNDOABLE),
             (self.other_principal, text!("other_principal")),
+            (self.large_read.is_some(), text!("large_read")),
         ];
         let mut facts: Vec<(StaticText, FactValue)> = vec![
             (text!("effect"), self.effect.text().into()),
@@ -159,20 +166,24 @@ impl Judged<'_> {
                     .into(),
             ),
         ];
-        let Some(not_undoable) = self.not_undoable else {
-            return vec![Confirmation { text, facts }];
-        };
-        facts.push((NOT_UNDOABLE, not_undoable.reason().into()));
-        vec![
-            Confirmation {
-                text,
-                facts: facts.clone(),
-            },
-            Confirmation {
-                text: ConfirmText::Fixed(NOT_UNDOABLE),
-                facts,
-            },
+        if let Some(not_undoable) = not_undoable {
+            facts.push((NOT_UNDOABLE, not_undoable.reason().into()));
+        }
+        if let Some(reads) = self.large_read {
+            facts.push((text!("reads"), reads.into()));
+        }
+        [
+            text,
+            not_undoable.map(|_| ConfirmText::Fixed(NOT_UNDOABLE)),
+            self.large_read.map(ConfirmText::AtLeast),
         ]
+        .into_iter()
+        .flatten()
+        .map(|text| Confirmation {
+            text,
+            facts: facts.clone(),
+        })
+        .collect()
     }
 }
 
@@ -421,6 +432,7 @@ mod tests {
         threshold: 25,
         not_undoable: None,
         other_principal: false,
+        large_read: None,
     };
 
     fn asked(judged: Judged<'_>) -> Option<String> {
@@ -470,6 +482,35 @@ mod tests {
         };
         assert_eq!(asked(other).as_deref(), Some("item_path"));
         assert_eq!(asked(of(2, other)).as_deref(), Some("2"));
+    }
+
+    /// A large read has a number of its own, beside whatever the change needs.
+    #[test]
+    fn a_large_read_is_confirmed_beside_the_change() {
+        covers!("PRD-015");
+        let large = |judged| Judged {
+            large_read: Some(1_200),
+            ..judged
+        };
+        let write = Judged {
+            effect: Effect::Write,
+            production: false,
+            not_undoable: Some(NotUndoable::Said(text!("capture_off"))),
+            ..DESTRUCTIVE
+        };
+        assert_eq!(asked(large(write)).as_deref(), Some("AtLeast(1200)"));
+        // What the user turned off is still not asked for itself, nor said to be covered.
+        let alone = large(write).confirmations();
+        assert!(
+            alone[0]
+                .facts
+                .iter()
+                .all(|(name, _)| *name != "not_undoable")
+        );
+        assert_eq!(
+            asked(large(DESTRUCTIVE)).as_deref(),
+            Some("item_path AtLeast(1200)")
+        );
     }
 
     /// What confirms a change that can be undone never confirms alone one that cannot be.

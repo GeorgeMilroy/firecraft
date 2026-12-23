@@ -61,6 +61,8 @@ enum Reply {
     Stalled(String),
     /// The request never ends.
     Hang,
+    /// The connection cannot be made.
+    Refused,
 }
 
 #[derive(Default)]
@@ -241,7 +243,7 @@ impl HttpClient for Firestore {
                 })
             }),
             Some(Reply::Hang) => Box::pin(std::future::pending()),
-            None => Box::pin(async {
+            None | Some(Reply::Refused) => Box::pin(async {
                 Err(Error::new(
                     Category::Network,
                     error_code!("network.connect"),

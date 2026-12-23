@@ -574,7 +574,8 @@ All notable changes to FireCraft are recorded here. The format follows
   at once, and undo each of these. A document that changed meanwhile is never written over: both
   versions are shown. Every change is in an activity log, which can be listed, exported and cleared.
   A change that cannot be undone says so and why before it is made, and has to be confirmed as such
-  with `--confirm not_undoable` beside its other confirmation.
+  with `--confirm not_undoable` beside its other confirmation. One that has to read more documents
+  than `safety.large_read_items` first asks before it reads them.
 
 ### Changed
 

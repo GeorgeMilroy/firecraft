@@ -100,3 +100,40 @@ fn a_field_lost_inside_a_replaced_map_is_seen() {
     let more = map(&[("m", inner(&[("x", TWO), ("y", ONE), ("z", ONE)]))]);
     assert!(!removes_field(&before, &more));
 }
+
+#[test]
+fn what_differs_is_named_as_deep_as_both_have_maps() {
+    covers!(C: "JOB-133");
+    let before = map(&[
+        ("same", ONE),
+        ("gone", ONE),
+        ("m", inner(&[("x", ONE), ("y", ONE), ("n", inner(&[]))])),
+        ("was", inner(&[("x", ONE)])),
+    ]);
+    let after = map(&[
+        ("same", ONE),
+        ("new", inner(&[("x", ONE)])),
+        (
+            "m",
+            inner(&[("x", TWO), ("y", ONE), ("n", inner(&[("z", ONE)]))]),
+        ),
+        ("was", ONE),
+    ]);
+    let differs = differing(&before, &after);
+    assert_eq!(differs, mask(&["gone", "m.n.z", "m.x", "new", "was"]));
+    let (restored, _) = restored(&before, &after, &differs);
+    assert_eq!(restored, before);
+    assert!(differing(&before, &before).is_empty());
+
+    // Names too long to be listed one by one: the field that holds them stands for them.
+    let deep = |value: &Value| {
+        let long = "n".repeat(1_000);
+        let fields = (0..300).map(|n| (format!("{long}{n}"), value.clone()));
+        let mut held = Map::new();
+        for (name, value) in fields {
+            held.insert(name, value);
+        }
+        map(&[("m", Value::Map(held)), ("same", ONE)])
+    };
+    assert_eq!(differing(&deep(&ONE), &deep(&TWO)), mask(&["m"]));
+}

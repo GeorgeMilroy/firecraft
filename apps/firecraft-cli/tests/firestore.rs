@@ -338,6 +338,7 @@ fn a_change_that_cannot_be_undone_is_confirmed_as_such_from_the_cli() {
 /// neither is written as something else (FS-093).
 #[test]
 fn a_value_that_json_would_change_silently_is_refused_from_the_cli() {
+    covers!(E: "ARC-035");
     let home = TempDir::new("firecraft-cli-values").unwrap();
     let (_emulator, id, held) = changing(home.path());
     for (value, code, status) in [

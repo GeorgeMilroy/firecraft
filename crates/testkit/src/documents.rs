@@ -794,6 +794,7 @@ mod tests {
 
     #[test]
     fn a_commit_that_is_not_well_formed_changes_nothing() {
+        crate::covers!("QA-057");
         let one = json!({"integerValue": "2"});
         let writes = [
             (
@@ -861,6 +862,7 @@ mod tests {
 
     #[test]
     fn a_negative_zero_is_answered_as_zero() {
+        crate::covers!("QA-057");
         let mut documents = held();
         let body = format!(
             r#"{{"writes":[{{"update":{{"name":"{NAME}","fields":{{"n":{{"doubleValue":-0}},

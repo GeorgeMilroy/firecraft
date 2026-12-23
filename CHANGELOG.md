@@ -665,6 +665,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The refusal `command.confirmation_required` always has the facts `confirm` and `confirm_with` as
   two lists of the same length, one item for each confirmation that is missing; the CLI prints
   them as JSON arrays.
+- Comparisons write a number, a time, a reference and bytes in one line as they are read, with the
+  type beside it: the integer `36` and the double `36.0`. JSON notation stays inside maps and
+  arrays.
 
 ### Fixed
 

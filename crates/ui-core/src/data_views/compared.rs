@@ -9,12 +9,14 @@
 use std::ops::Range;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_model::firestore::{DatabaseName, Kind, Value};
 use firecraft_model::must_escape;
+use firecraft_model::typed_json::text as editor;
 
 use super::glyphs::type_name;
 use super::json::value_text;
 use super::places::{Place, common, places};
+use super::value::exact_double;
 use crate::tokens::data::{COMPARED_AFTER, COMPARED_BEFORE, COMPARED_WHOLE, UNICODE_ESCAPE_DIGITS};
 
 /// What is shown of one version.
@@ -94,11 +96,32 @@ impl Excerpt {
     }
 }
 
-/// A value as it is written: a text as it is, any other as Typed JSON, which keeps −0 from 0 and
-/// a whole double from an integer.
+/// A value as it is written: a value that holds others as Typed JSON, any other in one line as it
+/// is read, exactly, with its type beside it.
 struct Written {
     text: Vec<char>,
     kind: String,
+    /// Nothing in the text can be taken for something else: it is no text of the user's.
+    plain: bool,
+}
+
+/// `value` as [`Written`] has it. Two values of one type are never written alike.
+fn written(value: &Value, this: &DatabaseName) -> String {
+    match value {
+        Value::Null | Value::Array(_) | Value::Map(_) | Value::Vector(_) => value_text(value, this),
+        Value::Boolean(truth) => editor::format_boolean(*truth),
+        Value::Integer(number) => editor::format_integer(*number),
+        Value::Double(number) => exact_double(*number),
+        Value::Timestamp(time) => editor::format_timestamp(*time),
+        Value::String(text) => text.clone(),
+        Value::Bytes(bytes) => editor::format_bytes(bytes),
+        Value::Reference(reference) => editor::format_reference(reference, this),
+        Value::GeoPoint(point) => format!(
+            "{}, {}",
+            exact_double(point.latitude),
+            exact_double(point.longitude)
+        ),
+    }
 }
 
 /// What more is to be shown.
@@ -216,11 +239,18 @@ impl Compared {
     pub fn new(versions: &[Option<&Value>], this: &DatabaseName) -> Self {
         let versions = versions.iter().map(|value| {
             value.map(|value| Written {
-                text: match value {
-                    Value::String(text) => text.chars().collect(),
-                    other => value_text(other, this).chars().collect(),
-                },
+                text: written(value, this).chars().collect(),
                 kind: type_name(value.kind()),
+                plain: matches!(
+                    value.kind(),
+                    Kind::Null
+                        | Kind::Boolean
+                        | Kind::Integer
+                        | Kind::Double
+                        | Kind::Timestamp
+                        | Kind::Bytes
+                        | Kind::GeoPoint
+                ),
             })
         });
         let versions: Vec<_> = versions.collect();
@@ -474,9 +504,9 @@ impl Compared {
         }
         let at = common(&in_a.text, &in_b.text);
         let characters = [in_a, in_b].map(|it| it.text.get(at).copied());
-        let plain = characters
-            .iter()
-            .all(|it| it.is_some_and(|it| it.is_ascii_graphic()));
+        let mut each = characters.iter();
+        let plain =
+            (in_a.plain && in_b.plain) || each.all(|it| it.is_some_and(|it| it.is_ascii_graphic()));
         let cut = in_a.text.len().max(in_b.text.len()) > COMPARED_WHOLE;
         if plain && !cut {
             return None;
@@ -513,7 +543,9 @@ impl Compared {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a failed unwrap is the report")]
 
-    use firecraft_model::firestore::{DatabaseName, Timestamp, Value};
+    use firecraft_model::firestore::{
+        DatabaseName, DocumentPath, GeoPoint, Reference, Timestamp, Value,
+    };
     use firecraft_testkit::covers;
 
     use super::{Compared, Excerpt, More};
@@ -623,6 +655,59 @@ mod tests {
             &at("2026-05-04T03:02:01.123457Z"),
         );
         assert_ne!(old.parts, new.parts);
+    }
+
+    #[test]
+    fn writes_a_value_that_holds_no_other_in_one_line_with_its_type() {
+        covers!("UX-114", "FS-082");
+        let this = DatabaseName::new("demo-project", "(default)").unwrap();
+        let time = Timestamp::parse_rfc3339("2026-05-04T03:02:01.123456Z").unwrap();
+        let point = |latitude, longitude| {
+            Value::GeoPoint(GeoPoint {
+                latitude,
+                longitude,
+            })
+        };
+        let reference = |database: &str| {
+            Value::Reference(Reference {
+                database: DatabaseName::new("demo-project", database).unwrap(),
+                path: DocumentPath::parse("users/ada").unwrap(),
+            })
+        };
+        for (value, shown, kind) in [
+            (Value::Integer(36), "36", "Integer"),
+            (Value::Integer(i64::MAX), "9223372036854775807", "Integer"),
+            (Value::Double(36.0), "36.0", "Double"),
+            (Value::Double(0.1), "0.1", "Double"),
+            (Value::Double(1e21), "1e+21", "Double"),
+            (Value::Double(-0.0), "-0.0", "Double"),
+            (Value::Double(f64::NAN), "NaN", "Double"),
+            (Value::Double(f64::NEG_INFINITY), "-Infinity", "Double"),
+            (Value::Null, "null", "Null"),
+            (Value::Boolean(true), "true", "Boolean"),
+            (
+                Value::Timestamp(time),
+                "2026-05-04T03:02:01.123456Z",
+                "Timestamp",
+            ),
+            (Value::Bytes(vec![1, 2, 255]), "AQL/", "Bytes"),
+            (reference("(default)"), "users/ada", "Reference"),
+            (reference("other"), "other/users/ada", "Reference"),
+            (point(1.0, -0.0), "1.0, -0.0", "Geopoint"),
+        ] {
+            let compared = Compared::new(&[Some(&value)], &this);
+            let version = compared.version(0).unwrap();
+            assert_eq!((only(version), &*version.kind), (shown, kind));
+        }
+        // What is inside of another value is written as JSON, which has no place for a type.
+        let list = Value::Array(vec![Value::Double(36.0)]);
+        let compared = Compared::new(&[Some(&list)], &this);
+        assert!(only(compared.version(0).unwrap()).contains("$double"));
+        // The types are what differs, and nothing is hidden.
+        let (.., note) = both(&Value::Integer(36), &Value::Double(36.0));
+        assert_eq!(note, "");
+        let (.., note) = both(&text("36.0"), &Value::Double(36.0));
+        assert!(note.contains("different types"), "{note}");
     }
 
     #[test]

@@ -489,6 +489,16 @@ pub fn integer_text(number: i64, settings: &DisplaySettings) -> String {
     group(&editor::format_integer(number), settings.number_grouping)
 }
 
+/// `number` with every digit it has, and never written as an integer is: `36.0`, `-0.0`.
+#[must_use]
+pub fn exact_double(number: f64) -> String {
+    let mut text = editor::format_double(number);
+    if !text.contains(|character: char| character == '.' || character.is_ascii_alphabetic()) {
+        text.push_str(".0");
+    }
+    text
+}
+
 /// A double, and whether the text shows it exactly (FS-024, UX-212): as stored, the shortest
 /// text that reads back to it, always with a decimal point or an exponent (`42.0`, `-0.0`,
 /// `1e+21`); NaN and the infinities by name; with fixed fraction digits, rounded, which may
@@ -499,14 +509,7 @@ pub fn double_text(number: f64, settings: &DisplaySettings) -> (String, bool) {
         return (editor::format_double(number), true);
     }
     let (text, exact) = match settings.fraction_digits {
-        FractionDigits::AsStored => {
-            let mut text = editor::format_double(number);
-            if !text.contains(|character: char| character == '.' || character.is_ascii_alphabetic())
-            {
-                text.push_str(".0");
-            }
-            (text, true)
-        }
+        FractionDigits::AsStored => (exact_double(number), true),
         FractionDigits::Fixed(digits) => {
             let digits = usize::from(digits.min(limits::FRACTION_DIGITS_MAX));
             let text = format!("{number:.digits$}");

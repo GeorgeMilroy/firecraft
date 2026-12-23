@@ -361,7 +361,9 @@ fn versions_that_look_alike_are_told_apart_in_words() {
     let shown = read_out(&mut stage);
     assert!(shown.contains("Now: same⟨U+200B⟩, String"), "{shown}");
     assert!(shown.contains("Now: U+200B."), "{shown}");
-    assert!(shown.contains("36□}, Double"), "{shown}");
+    // The integer and the double are not written alike, and each is named.
+    assert!(shown.contains("36, Integer"), "{shown}");
+    assert!(shown.contains("Now: 36.0, Double"), "{shown}");
     assert!(!shown.contains('\u{200b}'));
 }
 

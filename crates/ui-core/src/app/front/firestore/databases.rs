@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 
 use super::running::{Reader, Running};
-use super::words::{LIST_DATABASES_PERMISSION, refusal};
+use super::words::{Sought, refusal};
 use crate::app::view::ErrorReport;
 use crate::wire;
 
@@ -46,7 +46,7 @@ impl Databases {
             Ok(output) => self.last = Some(output),
             Err(error) => {
                 let what = tr!("The databases were not listed.");
-                self.failed = Some((refusal(&error, &what, LIST_DATABASES_PERMISSION), now));
+                self.failed = Some((refusal(&error, &what, Sought::Databases), now));
             }
         }
         Some(listed)

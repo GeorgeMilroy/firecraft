@@ -386,7 +386,7 @@ impl Looking {
                 },
                 Err(error) => {
                     let what = tr!("It is still not known: a document could not be read.");
-                    Err(words::refusal(&error, &what, words::GET_PERMISSION))
+                    Err(words::refusal(&error, &what, words::Sought::Documents))
                 }
             };
             let now = match now {

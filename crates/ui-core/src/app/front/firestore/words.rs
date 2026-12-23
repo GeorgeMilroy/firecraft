@@ -9,22 +9,58 @@ use firecraft_model::{Category, Error, FactValue};
 use crate::app::view::{ErrorReport, cancelled, report};
 use crate::wire;
 
-/// The permission that reading lists and queries of documents needs (KC-275).
-pub(super) const LIST_PERMISSION: &str = wire!("datastore.entities.list");
-/// The permission that listing the databases needs (KC-275).
-pub(super) const LIST_DATABASES_PERMISSION: &str = wire!("datastore.databases.list");
-/// The permission that reading one document needs (KC-275).
-pub(super) const GET_PERMISSION: &str = wire!("datastore.entities.get");
+/// What was asked for, which decides what helps when it is refused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sought {
+    /// A list or a query of documents.
+    Listing,
+    /// Documents by their names.
+    Documents,
+    /// A total over a query.
+    Totals,
+    Databases,
+    /// A change, which needs the permission named.
+    Change(&'static str),
+}
 
-/// The report of `error`, met while doing `what` with a request that needs `permission`.
-pub(super) fn refusal(error: &Error, what: &str, permission: &str) -> ErrorReport {
+impl Sought {
+    /// The permission that it needs (KC-275).
+    const fn permission(self) -> &'static str {
+        match self {
+            Self::Listing | Self::Totals => wire!("datastore.entities.list"),
+            Self::Documents => wire!("datastore.entities.get"),
+            Self::Databases => wire!("datastore.databases.list"),
+            Self::Change(permission) => permission,
+        }
+    }
+
+    /// What to do when its answer cannot be read.
+    fn after_unreadable(self) -> String {
+        match self {
+            Self::Listing => after_unreadable(),
+            // A total too has a value of a kind that is not known only from the documents.
+            Self::Documents | Self::Totals => tr!(
+                "The answer holds something that this version of FireCraft cannot read, such as a \
+                 value of a kind it does not know. Choose Try again once that document has been \
+                 changed, or after an update of FireCraft."
+            ),
+            Self::Databases | Self::Change(_) => tr!(
+                "The answer is not what FireCraft asked for. Choose Try again. If it stays so, look \
+                 for an update of FireCraft."
+            ),
+        }
+    }
+}
+
+/// The report of `error`, met while doing `what`, which asked for `asked`.
+pub(super) fn refusal(error: &Error, what: &str, asked: Sought) -> ErrorReport {
     if error.category() == Category::Cancelled {
         let mut report = cancelled(what);
         report.next_step = tr!("Choose Try again to read it.");
         return report;
     }
     let mut report = report(error, what);
-    if let Some(next) = next_step(error, permission) {
+    if let Some(next) = next_step(error, asked) {
         report.next_step = next;
     }
     report
@@ -45,21 +81,10 @@ pub(super) fn after_unreadable() -> String {
     )
 }
 
-/// The same for one document that was asked for.
-fn after_unreadable_document() -> String {
-    tr!(
-        "The answer holds something that this version of FireCraft cannot read, such as a value \
-         of a kind it does not know. Choose Try again once that document has been changed, or \
-         after an update of FireCraft."
-    )
-}
-
-fn next_step(error: &Error, permission: &str) -> Option<String> {
+fn next_step(error: &Error, asked: Sought) -> Option<String> {
     let code = error.code().as_str();
-    Some(if is_unreadable(code) && permission == GET_PERMISSION {
-        after_unreadable_document()
-    } else if is_unreadable(code) {
-        after_unreadable()
+    Some(if is_unreadable(code) {
+        asked.after_unreadable()
     } else if code == wire!("google.service_disabled") {
         tr!("Enable the Cloud Firestore API for this project, then try again.")
     } else if code == wire!("firestore.database_not_found") {
@@ -84,7 +109,7 @@ fn next_step(error: &Error, permission: &str) -> Option<String> {
             Category::Permission => tr!(
                 "The account needs the permission {permission} in this project. Ask an owner of \
                  the project for a role that holds it.",
-                permission = permission
+                permission = asked.permission()
             ),
             Category::Auth => tr!("Open the overview of the connection to mend its credential."),
             Category::Network => tr!("Nothing answered. Check the connection, then try again."),

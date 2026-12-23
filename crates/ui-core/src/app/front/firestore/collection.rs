@@ -30,7 +30,7 @@ use super::query::{Builder, given, in_short};
 use super::rows;
 use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
-use super::words::{LIST_PERMISSION, after_unreadable, is_unreadable};
+use super::words::{Sought, after_unreadable, is_unreadable};
 use crate::app::view::said;
 use crate::data_views::json_state::{JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, Discovery};
@@ -1045,7 +1045,7 @@ impl Collection {
                 } else {
                     Halted::refused
                 };
-                how(error, &what, LIST_PERMISSION)
+                how(error, &what, Sought::Listing)
             });
         }
         false

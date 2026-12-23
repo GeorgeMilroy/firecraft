@@ -18,7 +18,7 @@ use super::{given, in_short};
 use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::running::{Reader, Running, Step};
 use crate::app::front::firestore::spot::Spot;
-use crate::app::front::firestore::words::LIST_PERMISSION;
+use crate::app::front::firestore::words::Sought;
 use crate::data_views::value::inert;
 use crate::wire;
 
@@ -146,7 +146,7 @@ impl Totals {
                 self.halted = Some(Halted {
                     said: refusal.said,
                     index: refusal.index,
-                    ..Halted::refused_query(&error, &what, LIST_PERMISSION)
+                    ..Halted::refused_query(&error, &what, Sought::Totals)
                 });
                 return;
             }

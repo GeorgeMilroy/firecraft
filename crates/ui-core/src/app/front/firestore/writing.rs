@@ -2495,7 +2495,7 @@ impl Writing {
                     tr!("The document arrived in a form this version cannot read."),
                 ),
                 Err(error) => {
-                    let report = words::refusal(&error, &what, words::GET_PERMISSION);
+                    let report = words::refusal(&error, &what, words::Sought::Documents);
                     let text = format!("{} {}", report.message, report.next_step);
                     self.say(Status::Danger, text);
                 }
@@ -2538,7 +2538,7 @@ impl Writing {
                 Ok(Err(())) => continue,
                 Err(error) => {
                     let what = tr!("It is still not known whether the document was saved.");
-                    edit.problem = Some(words::refusal(&error, &what, words::GET_PERMISSION));
+                    edit.problem = Some(words::refusal(&error, &what, words::Sought::Documents));
                     continue;
                 }
             };
@@ -2654,7 +2654,7 @@ impl Writing {
                 Ok(Err(())) => {}
                 Err(error) => {
                     let what = tr!("It is still not known whether the document was created.");
-                    making.problem = Some(words::refusal(&error, &what, words::GET_PERMISSION));
+                    making.problem = Some(words::refusal(&error, &what, words::Sought::Documents));
                 }
             }
         }
@@ -2882,7 +2882,7 @@ impl Writing {
                     }
                     Err(error) => {
                         let what = tr!("The documents could not be read.");
-                        let report = words::refusal(&error, &what, words::GET_PERMISSION);
+                        let report = words::refusal(&error, &what, words::Sought::Documents);
                         refused = Some(format!("{} {}", report.message, report.next_step));
                     }
                 }
@@ -3343,8 +3343,9 @@ impl Writing {
         }
     }
 
-    /// Judges again what is to be done with everything: `why` gives the reason against it.
-    pub(super) fn judge(&mut self, why: impl Fn(&Everything) -> Option<String>) {
+    /// Judges again what is to be done with everything: `why` gives the reason against it, if
+    /// any, or nothing where that is not to be told any more: then the last one stays.
+    pub(super) fn judge(&mut self, why: impl Fn(&Everything) -> Option<Option<String>>) {
         let sent = self.sent.iter_mut().filter_map(|it| it.change.all.as_mut());
         let asked = self.sheets.iter_mut().filter_map(|sheet| match sheet {
             Sheet::Question(question) => question.change.all.as_mut(),
@@ -3353,7 +3354,9 @@ impl Writing {
             _ => None,
         });
         for all in sent.chain(asked) {
-            all.why = why(all);
+            if let Some(now) = why(all) {
+                all.why = now;
+            }
         }
     }
 
@@ -3651,7 +3654,7 @@ fn why(change: &Change, error: &Error, fields: &[String]) -> ErrorReport {
             wire!("datastore.entities.update"),
         ),
     };
-    let mut report = words::refusal(error, &what, permission);
+    let mut report = words::refusal(error, &what, words::Sought::Change(permission));
     let code = error.code().as_str();
     let number = |name: &str| match error.fact(name) {
         Some(FactValue::Unsigned(number)) => number,

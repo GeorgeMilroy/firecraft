@@ -559,6 +559,25 @@ impl Firestore {
             }
             false
         });
+        ended |= self.take_in(&reader);
+        self.judge_everything();
+        ended |= self.writing.follow(&reader, connections);
+        let mut found = self.writing.take_landed();
+        if let Some(looking) = &mut self.looking {
+            ended |= looking.follow(&reader, &mut found);
+        }
+        for landed in found {
+            self.land(landed);
+        }
+        if ended {
+            self.meter.note();
+        }
+        self.meter.follow(&reader);
+    }
+
+    /// Takes in what the tabs asked for and what has arrived by now. Whether a request ended.
+    fn take_in(&mut self, reader: &Reader) -> bool {
+        let mut ended = false;
         for (tab, content) in &mut self.tabs {
             let engine = reader.in_tab(tab_name(*tab));
             ended |= match content {
@@ -573,19 +592,7 @@ impl Firestore {
                 Content::Document(document) => document.follow().is_some(),
             };
         }
-        self.judge_everything();
-        ended |= self.writing.follow(&reader, connections);
-        let mut found = self.writing.take_landed();
-        if let Some(looking) = &mut self.looking {
-            ended |= looking.follow(&reader, &mut found);
-        }
-        for landed in found {
-            self.land(landed);
-        }
-        if ended {
-            self.meter.note();
-        }
-        self.meter.follow(&reader);
+        ended
     }
 
     // ----- asking -------------------------------------------------------------------------------
@@ -929,6 +936,13 @@ impl Firestore {
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
             Reading::Write(deed) => {
+                if matches!(deed, WriteDeed::Answer(..)) {
+                    // What has arrived decides, though it was not drawn yet (SEC-061).
+                    if self.take_in(engine) {
+                        self.meter.note();
+                    }
+                    self.judge_everything();
+                }
                 let all = match &deed {
                     WriteDeed::Delete(tab, spots) => self.everything(*tab, spots),
                     WriteDeed::ChangeMany(tab, wish) => match wish.among {
@@ -967,13 +981,13 @@ impl Firestore {
     }
 
     /// Judges every change of everything again that waits for an answer, by what its tab holds now
-    /// (SEC-061).
+    /// (SEC-061). What was known last stands once the tab is closed or shows another collection.
     fn judge_everything(&mut self) {
         let mut writing = std::mem::take(&mut self.writing);
         writing.judge(|all| {
             let collection = self.collection(all.tab);
             let collection = collection.filter(|it| *it.spot() == all.at);
-            collection.and_then(Collection::why_not_all)
+            collection.map(Collection::why_not_all)
         });
         self.writing = writing;
     }

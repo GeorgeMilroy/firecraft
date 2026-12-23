@@ -12,7 +12,7 @@ use firecraft_model::Error;
 use super::halted::Halted;
 use super::running::{LargeRead, Reader, Running};
 use super::spot::{Spot, SpotKind};
-use super::words::LIST_PERMISSION;
+use super::words::Sought;
 use crate::app::workspace::model::TabId;
 use crate::wire;
 
@@ -208,7 +208,7 @@ impl Listed {
                 };
                 self.asks = LargeRead::of(&error, self.reading().loaded(), aim);
                 if self.asks.is_none() {
-                    self.halt(|what| Halted::refused(&error, &what, LIST_PERMISSION));
+                    self.halt(|what| Halted::refused(&error, &what, Sought::Listing));
                 }
                 return false;
             }

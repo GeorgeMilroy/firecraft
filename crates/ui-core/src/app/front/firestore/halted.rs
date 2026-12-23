@@ -5,7 +5,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
 use super::query::index::Index;
-use super::words::refusal;
+use super::words::{Sought, refusal};
 use crate::app::view::{ErrorReport, said};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,19 +68,19 @@ impl Halted {
         }
     }
 
-    /// `error` refused what needed `permission`.
-    pub(super) fn refused(error: &Error, what: &str, permission: &str) -> Self {
+    /// `error` refused what was `asked` for.
+    pub(super) fn refused(error: &Error, what: &str, asked: Sought) -> Self {
         Self {
             why: Why::Refused,
-            report: refusal(error, what, permission),
+            report: refusal(error, what, asked),
             said: None,
             index: None,
         }
     }
 
     /// `error` refused a query, whose text the user can change.
-    pub(super) fn refused_query(error: &Error, what: &str, permission: &str) -> Self {
-        let mut refused = Self::refused(error, what, permission);
+    pub(super) fn refused_query(error: &Error, what: &str, asked: Sought) -> Self {
+        let mut refused = Self::refused(error, what, asked);
         if matches!(
             error.category(),
             Category::InvalidInput | Category::Conflict

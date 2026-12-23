@@ -656,7 +656,7 @@ impl Many {
                 Err(error) => {
                     left.clear();
                     let what = tr!("The documents could not be read.");
-                    self.problem = Some(words::refusal(&error, &what, words::GET_PERMISSION));
+                    self.problem = Some(words::refusal(&error, &what, words::Sought::Documents));
                 }
             }
         }

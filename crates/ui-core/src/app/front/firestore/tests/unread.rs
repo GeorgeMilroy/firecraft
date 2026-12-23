@@ -3,12 +3,15 @@
 
 #[cfg(test)]
 mod counted {
+    use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::{Mood, Reading, Rig, SECRET, Why};
     use crate::app::front::firestore::collection::DataView;
     use crate::app::front::firestore::halted::Halted;
+    use crate::app::front::firestore::query::form::Form;
+    use crate::app::front::firestore::words::{Sought, refusal};
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::workspace::model::TabId;
     use crate::data_views::rows::More;
@@ -232,6 +235,48 @@ mod counted {
     }
 
     #[test]
+    fn a_deletion_of_everything_stays_refused_when_its_tab_shows_it_no_more() {
+        covers!("SEC-061");
+        for closes in [true, false] {
+            let (mut rig, tab) = all_of_the_first_page();
+            let all = delete(&rig, tab);
+            rig.read(Reading::Write(all));
+            rig.read(Reading::MoreInTab(tab));
+            if closes {
+                rig.front.workspace.close(tab, String::from("users"));
+            } else {
+                let other = rig.root().at("teams");
+                rig.read(Reading::Open(other));
+            }
+            rig.settle();
+            assert!(
+                rig.front
+                    .firestore
+                    .collection(tab)
+                    .is_none_or(|it| it.unread() == 0)
+            );
+            let agreed = yes(&rig);
+            rig.read(agreed);
+            is_refused(&mut rig);
+        }
+    }
+
+    #[test]
+    fn a_page_that_arrived_is_taken_in_before_an_answer_is_judged() {
+        covers!("SEC-061");
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        let agreed = yes(&rig);
+        rig.ask(Reading::MoreInTab(tab));
+        rig.spawner.run_until_stalled();
+        assert_eq!(rig.collection(tab).unread(), 0, "nothing looked at it yet");
+        rig.ask(agreed);
+        rig.settle();
+        is_refused(&mut rig);
+    }
+
+    #[test]
     fn nothing_is_asked_about_everything_once_documents_came_that_cannot_be_read() {
         covers!("SEC-061");
         // Before the first question.
@@ -363,6 +408,39 @@ mod counted {
             assert_eq!(rig.ids(tab)[70], "u0070");
             let listed = rig.front.firestore.listed(&users).unwrap();
             assert!(listed.halted().is_none() && listed.entries().len() >= 50);
+        }
+    }
+
+    #[test]
+    fn what_helps_where_no_page_was_asked_for_is_not_said_of_a_page() {
+        covers!("SEC-061", "FS-047");
+        let mut rig = with_unread(2, &[]);
+        let tab = rig.open("users");
+        rig.change(tab, Form::add_aggregation);
+        *rig.network.instead.lock().unwrap() = Some("<html>no</html>".to_owned());
+        rig.read(Reading::Calculate(tab));
+        let total = rig
+            .collection(tab)
+            .totals()
+            .halted()
+            .unwrap()
+            .report
+            .next_step
+            .clone();
+        assert!(
+            total.contains("a value of a kind it does not know"),
+            "{total}"
+        );
+        // Emulators have no list of databases that could be refused.
+        let broken = Error::new(Category::Internal, error_code!("clients.answer_unexpected"));
+        let list = &refusal(&broken, "", Sought::Databases).next_step;
+        let page = refusal(&broken, "", Sought::Listing).next_step;
+        assert!(page.contains("ask for fewer documents"), "{page}");
+        for other in [&total, list] {
+            assert!(
+                !other.contains("without a name") && !other.contains("fewer"),
+                "{other}"
+            );
         }
     }
 

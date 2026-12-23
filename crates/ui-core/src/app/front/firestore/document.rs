@@ -13,7 +13,7 @@ use super::rows;
 use super::running::{Reader, Running};
 use super::spot::Spot;
 use super::versions::Version;
-use super::words::GET_PERMISSION;
+use super::words::Sought;
 use crate::data_views::json_state::JsonViewState;
 use crate::data_views::rows::DataRow;
 use crate::data_views::tree_nodes::NodePath;
@@ -156,7 +156,7 @@ impl Document {
             Ok(output) => output,
             Err(error) => {
                 let what = self.not_read();
-                self.halted = Some(Halted::refused(&error, &what, GET_PERMISSION));
+                self.halted = Some(Halted::refused(&error, &what, Sought::Documents));
                 return;
             }
         };

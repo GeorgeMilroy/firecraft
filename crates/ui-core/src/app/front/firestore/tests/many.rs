@@ -536,6 +536,45 @@ mod a_field {
     }
 
     #[test]
+    fn of_everything_stays_refused_when_its_tab_is_closed_or_shows_another_collection() {
+        covers!("SEC-061", "JOB-261");
+        for closes in [true, false] {
+            let (mut rig, tab) = with_unread_to_come();
+            rig.changes(tab, Doing::Remove, "n");
+            rig.read(Reading::MoreInTab(tab));
+            if closes {
+                rig.front.workspace.close(tab, String::from("users"));
+            } else {
+                let other = rig.root().at("teams");
+                rig.read(Reading::Open(other));
+            }
+            rig.settle();
+            rig.presses();
+            let problem = rig.many().problem.clone().unwrap();
+            assert!(problem.message.starts_with(REFUSED), "{closes}");
+            assert_eq!(rig.commits(), 0);
+        }
+    }
+
+    #[test]
+    fn of_everything_is_judged_by_a_page_that_arrived_and_was_not_looked_at() {
+        covers!("SEC-061", "JOB-261");
+        let (mut rig, tab) = with_unread_to_come();
+        rig.changes(tab, Doing::Remove, "n");
+        let number = rig.sheet().unwrap().number();
+        let shown = rig.many().revision;
+        rig.ask(Reading::MoreInTab(tab));
+        rig.spawner.run_until_stalled();
+        assert_eq!(rig.collection(tab).unread(), 0, "nothing looked at it yet");
+        let press = WriteDeed::Answer(number, Answer::Change(shown));
+        rig.ask(Reading::Write(press));
+        rig.settle();
+        let problem = rig.many().problem.clone().unwrap();
+        assert!(problem.message.starts_with(REFUSED));
+        assert_eq!(rig.commits(), 0);
+    }
+
+    #[test]
     fn of_everything_is_judged_again_when_the_question_over_it_is_answered() {
         covers!("SEC-061", "SEC-052");
         let (mut rig, tab) = with_unread_to_come();

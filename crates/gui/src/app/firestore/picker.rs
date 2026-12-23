@@ -21,7 +21,7 @@ use super::super::parts::{
 };
 use super::super::rows::{self, Rows};
 use crate::components::button::{Button, Height, Kind};
-use crate::components::field::{Event, TextField};
+use crate::components::field::{Breaks, Event, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::icons::{Draw as _, Icon};
@@ -100,7 +100,7 @@ impl AppView {
         };
         let focus = cx.focus_handle();
         let typed = cx.new(|cx| {
-            TextField::new(tr!("Database ID"), window, cx)
+            TextField::new(tr!("Database ID"), Breaks::of_path(), window, cx)
                 .mono()
                 .placeholder(words::default_id())
         });

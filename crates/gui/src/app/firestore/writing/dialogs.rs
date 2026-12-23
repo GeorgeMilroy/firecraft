@@ -40,7 +40,7 @@ use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::components::compared::Versions;
 use crate::components::diff::Differences;
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::fields::{self, FieldsEditor};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
@@ -428,7 +428,8 @@ impl AppView {
                         "Type the project ID {project} to confirm",
                         project = question.target.project.as_str()
                     );
-                    let field = cx.new(|cx| TextField::new(label, window, cx).mono());
+                    let field =
+                        cx.new(|cx| TextField::new(label, Breaks::of_path(), window, cx).mono());
                     events.push(cx.subscribe_in(
                         &field,
                         window,
@@ -488,7 +489,7 @@ impl AppView {
             }
             Sheet::Making(making) => {
                 let field = cx.new(|cx| {
-                    TextField::new(tr!("Document ID"), window, cx)
+                    TextField::new(tr!("Document ID"), Breaks::of_path(), window, cx)
                         .mono()
                         .text(making.id.clone())
                 });

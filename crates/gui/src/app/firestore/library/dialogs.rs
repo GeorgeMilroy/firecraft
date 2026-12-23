@@ -21,12 +21,13 @@ use gpui::{
 use super::super::super::AppView;
 use super::super::super::dialogs::named;
 use super::super::super::parts::{banner, failure, labelled, loading, say};
+use super::super::query::inputs::in_the_query;
 use super::super::tab::read;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::components::editor::{self, Allowed, ValueEditor};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
@@ -198,9 +199,11 @@ impl AppView {
         let Some(saving) = &self.front.firestore.library.saving else {
             return (Fields::None, None, Vec::new());
         };
-        let name = cx.new(|cx| TextField::new(tr!("Name"), window, cx).text(&*saving.name));
+        let name = cx.new(|cx| {
+            TextField::new(tr!("Name"), Breaks::of_name(), window, cx).text(&*saving.name)
+        });
         let folder = cx.new(|cx| {
-            TextField::new(tr!("Folder"), window, cx)
+            TextField::new(tr!("Folder"), Breaks::of_name(), window, cx)
                 .text(&*saving.folder)
                 .hint(tr!(
                     "Empty for none. A slash puts a folder in another: shop/orders"
@@ -268,7 +271,7 @@ impl AppView {
                         _ => String::new(),
                     };
                     let field = cx.new(|cx| {
-                        TextField::new(label(at, answer), window, cx)
+                        TextField::new(label(at, answer), Breaks::of_path(), window, cx)
                             .label_hidden()
                             .compact()
                             .mono()
@@ -296,6 +299,7 @@ impl AppView {
                         kinds: vec![kind],
                         items: None,
                         level: 0,
+                        breaks: in_the_query(),
                     };
                     let draft = answer.draft().clone();
                     let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));

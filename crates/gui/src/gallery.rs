@@ -11,7 +11,7 @@ use crate::components::choice::{Choice, Item};
 use crate::components::details::{self, Details};
 use crate::components::dialog::{self, Dialog, Dismissed};
 use crate::components::editor::{Allowed, ValueEditor};
-use crate::components::field::TextField;
+use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Entry, MenuButton};
 use crate::components::palette::{self, Palette};
 use crate::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
@@ -346,7 +346,7 @@ impl Gallery {
             )
         });
         let filter = cx.new(|cx| {
-            TextField::new("Filter documents", window, cx)
+            TextField::new("Filter documents", Breaks::AtEnd, window, cx)
                 .search()
                 .label_hidden()
                 .placeholder("Filter documents")
@@ -439,7 +439,7 @@ impl Gallery {
 
     fn sample_fields(window: &mut Window, cx: &mut Context<Self>) -> Vec<Entity<TextField>> {
         let mut make = |build: &dyn Fn(TextField) -> TextField, label: &'static str| {
-            cx.new(|cx| build(TextField::new(label, window, cx)))
+            cx.new(|cx| build(TextField::new(label, Breaks::of_name(), window, cx)))
         };
         let fields = vec![
             make(
@@ -594,6 +594,7 @@ impl Gallery {
             kinds: KINDS.to_vec(),
             items: None,
             level: 0,
+            breaks: Breaks::of_name(),
         };
         samples
             .into_iter()
@@ -609,7 +610,7 @@ impl Gallery {
 
     fn sample_path(window: &mut Window, cx: &mut Context<Self>) -> Entity<SuggestField> {
         let field = cx.new(|cx| {
-            TextField::new("Field path", window, cx)
+            TextField::new("Field path", Breaks::of_name(), window, cx)
                 .hint("Down opens what completes it.")
                 .mono()
                 .compact()
@@ -635,7 +636,7 @@ impl Gallery {
         let text = "{\n  \"age\": 36,\n  \"active\": true,\n  \"name\": \"Ada\",,\n}";
         let field = cx.new(|cx| {
             let markers = DatabaseName::new("sample-project", "(default)");
-            TextField::new("Several lines", window, cx)
+            TextField::new("Several lines", Breaks::Kept, window, cx)
                 .code(markers.as_ref().map(Markers::new))
                 .text(text)
         });

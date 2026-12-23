@@ -15,7 +15,7 @@ use gpui::{
 
 use super::Use;
 use super::button::{Button, Height, Kind};
-use super::field::{self, TextField};
+use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
 use super::table::frame_around;
@@ -219,7 +219,7 @@ impl Details {
     ) -> Self {
         let filter = cx.new(|cx| {
             let name = tr!("Filter fields and values");
-            TextField::new(name.clone(), window, cx)
+            TextField::new(name.clone(), Breaks::AtEnd, window, cx)
                 .search()
                 .label_hidden()
                 .placeholder(name)

@@ -1566,19 +1566,34 @@ impl Collection {
     /// The query that is written differs from the one whose rows are shown.
     #[must_use]
     pub fn is_changed(&self, edition: Edition) -> bool {
+        self.differs(&self.shown.by, edition)
+    }
+
+    /// The query that is written differs from the one that was run last, whether or not its rows
+    /// have come: running anything runs what was written since too.
+    #[must_use]
+    pub fn is_unrun(&self, edition: Edition) -> bool {
+        match &self.aim {
+            Aim::Anew { by, .. } => self.differs(by, edition),
+            Aim::More => self.is_changed(edition),
+        }
+    }
+
+    /// Whether the query that is written is another than the one that `run` read.
+    fn differs(&self, run: &Source, edition: Edition) -> bool {
         let checked = self.builder.checked(edition);
         // What is calculated changes no document that is shown.
         let written = checked.query.as_ref().map(|query| Query {
             aggregations: Vec::new(),
             ..query.clone()
         });
-        let shown = match &self.shown.by {
+        let run = match run {
             Source::Query(asked) => Some(asked),
             Source::Listing => None,
         };
-        match (written, shown) {
+        match (written, run) {
             // What was answered belongs to the run, and is asked for anew by the next.
-            (Some(written), Some(shown)) => written != shown.query,
+            (Some(written), Some(run)) => written != run.query,
             // A listing shows the whole collection too.
             (Some(written), None) => {
                 collection_at(&self.spot).is_none_or(|target| written != Query::new(target))

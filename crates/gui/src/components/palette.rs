@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::button::{Button, Height, Kind};
-use super::field::{self, TextField};
+use super::field::{self, Breaks, TextField};
 use super::scroll::ScrollArea;
 use super::{is_plain, popup, reveal, step};
 use crate::icons::{Draw as _, Icon};
@@ -122,7 +122,7 @@ impl Palette {
     ) -> Self {
         let name = name.into();
         let search = cx.new(|cx| {
-            TextField::new(name.clone(), window, cx)
+            TextField::new(name.clone(), Breaks::AtEnd, window, cx)
                 .search()
                 .label_hidden()
                 .placeholder(name.clone())

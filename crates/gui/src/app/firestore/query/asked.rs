@@ -17,7 +17,7 @@ use super::super::super::offers::{Deed, Offer};
 use super::super::super::parts::say;
 use super::Drawn;
 use super::inputs::{Condition, Which};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::select::{self, Chosen, Select};
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
@@ -90,7 +90,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Asked {
         let field = cx.new(|cx| {
-            TextField::new(tr!("Asked for as"), window, cx)
+            TextField::new(tr!("Asked for as"), Breaks::of_name(), window, cx)
                 .label_hidden()
                 .compact()
                 .mono()

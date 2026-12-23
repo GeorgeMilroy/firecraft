@@ -613,7 +613,8 @@ All notable changes to FireCraft are recorded here. The format follows
   collection view opens a document by its ID, exactly as it is typed. The full resource name of a
   document or a collection is read as its path when it is of the connection's own project.
 - The header of a column sorts on the server too: the order is put into the query that is shown, and
-  the first page is read again. The menu says so, and that an index may be needed.
+  the first page is read again. The menu says so, that an index may be needed, and that the query is
+  run as it is written now when that is not the one that was run last.
 - The columns of the table can be hidden, pinned, moved and given a width: from a column's header, by
   dragging it, or in the list of all columns. The arrangement is remembered for every collection of
   the same pattern on the connection. A copy says how many hidden columns it leaves out, and the
@@ -628,6 +629,10 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Changed
 
+- A pasted line break is no longer made a space, nor cut without a word. Where a name, an ID, a path
+  or a text value is entered in one line, a paste that holds one is refused with the reason, which
+  says where such a text can be written, such as the JSON of the document. Where a number, a time or
+  a text to search for is entered, line breaks at the end are left out and others refuse the paste.
 - The line that says that edited documents are not in view no longer calls their changes "not saved"
   while it is not known what became of a save.
 - The colour of a connection is chosen from options that each keep their swatch beside their

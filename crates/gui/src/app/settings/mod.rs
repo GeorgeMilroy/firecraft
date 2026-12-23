@@ -29,7 +29,7 @@ use super::parts::{banner, empty, failure, heading, id_of, rows_of, say, titled,
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::table::Table;
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
@@ -88,7 +88,7 @@ impl AppView {
 
     fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let search = cx.new(|cx| {
-            TextField::new(tr!("Search settings"), window, cx)
+            TextField::new(tr!("Search settings"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .placeholder(tr!("Search settings"))
                 .search()
@@ -100,7 +100,7 @@ impl AppView {
             .filter_map(|setting| {
                 let number = setting.number(&preferences)?;
                 let field = cx.new(|cx| {
-                    TextField::new(setting.label(), window, cx)
+                    TextField::new(setting.label(), Breaks::AtEnd, window, cx)
                         .label_hidden()
                         .mono()
                         .text(number.to_string())

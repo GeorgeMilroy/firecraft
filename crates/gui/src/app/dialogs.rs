@@ -40,7 +40,7 @@ use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::components::dialog::{self, Dialog, Dismissed};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::select::{self, Select};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
@@ -351,7 +351,9 @@ impl AppView {
                 Fields::Settings(kept)
             }
             (Kind::AddFrom(_, project), _) => {
-                let typed = cx.new(|cx| TextField::new(tr!("Project ID"), window, cx).mono());
+                let typed = cx.new(|cx| {
+                    TextField::new(tr!("Project ID"), Breaks::of_path(), window, cx).mono()
+                });
                 first = project
                     .is_none()
                     .then(|| gpui::Focusable::focus_handle(typed.read(cx), cx));
@@ -379,7 +381,7 @@ impl AppView {
             },
             (Kind::Erase, _) => {
                 let label = tr!("Type {word} to confirm", word = wire!("erase"));
-                let typed = cx.new(|cx| TextField::new(label, window, cx));
+                let typed = cx.new(|cx| TextField::new(label, Breaks::AtEnd, window, cx));
                 events.push(cx.observe(&typed, |_, _, cx| cx.notify()));
                 events.push(self.submits(&typed, window, cx));
                 first = Some(gpui::Focusable::focus_handle(typed.read(cx), cx));
@@ -1226,7 +1228,7 @@ impl AppView {
             None => Default::default(),
         };
         Fields::Group {
-            typed: cx.new(|cx| TextField::new(label, window, cx).text(text)),
+            typed: cx.new(|cx| TextField::new(label, Breaks::of_name(), window, cx).text(text)),
             chosen: others.len(),
             others,
             error: None,
@@ -1279,26 +1281,38 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> (Settings, Vec<Subscription>) {
         let form = Form::of(view);
-        let mut field = |label: String, text: &str, hint: String| {
+        let mut field = |label: String, text: &str, hint: String, breaks: Breaks| {
             let text = text.to_owned();
             cx.new(|cx| {
-                TextField::new(label, window, cx)
+                TextField::new(label, breaks, window, cx)
                     .text(text)
                     .hint(hint)
                     .beside()
             })
         };
-        let name = field(Field::Name.label(), &form.name, String::new());
+        let name = field(
+            Field::Name.label(),
+            &form.name,
+            String::new(),
+            Breaks::of_name(),
+        );
         let database = field(
             Field::Database.label(),
             &form.database,
             tr!("The Firestore database opened first."),
+            Breaks::of_path(),
         );
-        let quota_project = field(tr!("Quota project ID"), &form.quota_project, String::new());
+        let quota_project = field(
+            tr!("Quota project ID"),
+            &form.quota_project,
+            String::new(),
+            Breaks::of_path(),
+        );
         let concurrency = field(
             Field::Concurrency.label(),
             &form.concurrency,
             tr!("How many requests it sends at once: 1 to 64."),
+            Breaks::AtEnd,
         );
         let options = std::iter::once(0)
             .chain(COLOURS)

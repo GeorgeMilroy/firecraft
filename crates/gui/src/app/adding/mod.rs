@@ -48,7 +48,7 @@ use crate::clipboard;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::dialog::Dialog;
-use crate::components::field::{Event, TextField};
+use crate::components::field::{Breaks, Event, TextField};
 use crate::components::toggle::Toggle;
 use crate::icons::{Draw as _, Icon};
 use crate::text::Type;
@@ -310,7 +310,12 @@ impl AppView {
                 .map(|of| {
                     let (label, hint) = field_words(of, &page);
                     let shown = cx.new(|cx| {
-                        let field = TextField::new(label, window, cx)
+                        let breaks = match of {
+                            Field::Name | Field::Label | Field::ClientName => Breaks::of_name(),
+                            Field::Project | Field::ClientId | Field::Location => Breaks::of_path(),
+                            Field::Address(_) => Breaks::AtEnd,
+                        };
+                        let field = TextField::new(label, breaks, window, cx)
                             .text(adding.text(of))
                             .hint(hint)
                             .beside();
@@ -382,7 +387,7 @@ impl AppView {
     ) -> Input<Secret> {
         let (label, hint) = secret_words(of, page);
         let shown = cx.new(|cx| {
-            TextField::new(label, window, cx)
+            TextField::new(label, Breaks::Kept, window, cx)
                 .masked(None)
                 .limit(KEY_FILE_LIMIT)
                 .hint(hint)

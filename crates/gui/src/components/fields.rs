@@ -28,7 +28,7 @@ use gpui::{
 use super::Use;
 use super::button::{Button, Height, Kind as Look};
 use super::editor::{Allowed, Changed, EVERY, ValueEditor};
-use super::field::{self, TextField};
+use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
 use super::select::{self, Chosen, Select};
@@ -135,6 +135,13 @@ pub(crate) fn not_for_a_field(text: &str) -> Option<String> {
         .then(|| tr!("It is too long for a field of one line. Edit it as JSON."))
 }
 
+/// Of a name or a text among the fields: their JSON holds one with line breaks.
+fn in_json() -> Breaks {
+    Breaks::of_text(&tr!(
+        "Edit it as JSON to write such a text, with \\n for the line break."
+    ))
+}
+
 fn cut(text: String) -> String {
     let count = text.chars().count();
     if count <= SHOWN {
@@ -196,7 +203,7 @@ impl FieldsEditor {
             (drafts.text().to_owned(), drafts.form(), drafts.shape())
         };
         let json = cx.new(|cx| {
-            TextField::new(tr!("Fields as Typed JSON"), window, cx)
+            TextField::new(tr!("Fields as Typed JSON"), Breaks::Kept, window, cx)
                 .label_hidden()
                 .code(None)
                 .text(text)
@@ -536,12 +543,17 @@ impl FieldsEditor {
             && not_for_a_field(name).is_none()
         {
             let field = cx.new(|cx| {
-                TextField::new(tr!("Name of {field}", field = label.as_str()), window, cx)
-                    .label_hidden()
-                    .compact()
-                    .mono()
-                    .placeholder(tr!("Name"))
-                    .text(name)
+                TextField::new(
+                    tr!("Name of {field}", field = label.as_str()),
+                    in_json(),
+                    window,
+                    cx,
+                )
+                .label_hidden()
+                .compact()
+                .mono()
+                .placeholder(tr!("Name"))
+                .text(name)
             });
             let place = at.to_vec();
             events.push(cx.subscribe(&field, move |this, field, event, cx| {
@@ -573,6 +585,7 @@ impl FieldsEditor {
                 kinds: Vec::new(),
                 items: None,
                 level: at.len().saturating_sub(1),
+                breaks: in_json(),
             };
             let draft = draft.clone();
             let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));

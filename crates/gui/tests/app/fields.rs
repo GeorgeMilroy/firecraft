@@ -19,7 +19,7 @@ const LOADED: &str = "In the 7 loaded documents";
 const PEOPLE: [&str; 6] = ["ada", "berto", "chidi", "dana", "emil", "fumiko"];
 
 /// Chooses `offer` for the loaded documents from the header of `column`.
-fn from_header(rig: &Rig, stage: &mut Stage<AppView>, column: &str, offer: &str) {
+pub fn from_header(rig: &Rig, stage: &mut Stage<AppView>, column: &str, offer: &str) {
     menu_of(rig, stage, "ColumnHeader", column);
     rig.click(stage, "MenuItem", LOADED);
     rig.click(stage, "MenuItem", offer);

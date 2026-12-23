@@ -46,7 +46,7 @@ use gpui::{
 
 use self::rows::Rows;
 pub use self::wake::Wake;
-use crate::components::field::TextField;
+use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
 use crate::keys;
 use crate::theme::{Mode, Theme};
@@ -151,14 +151,14 @@ impl AppView {
             this.dress(cx);
         });
         let search = cx.new(|cx| {
-            TextField::new(tr!("Search projects"), window, cx)
+            TextField::new(tr!("Search projects"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .placeholder(tr!("Search projects"))
                 .search()
         });
         let searched = cx.observe(&search, |_, _, cx| cx.notify());
         let filter = cx.new(|cx| {
-            TextField::new(tr!("Filter the navigator"), window, cx)
+            TextField::new(tr!("Filter the navigator"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .placeholder(tr!("Filter"))
                 .search()

@@ -38,7 +38,7 @@ use super::firestore::tab::{middle, strip};
 use super::home::guarded;
 use super::parts::{banner, empty, failure, heading, loading, say};
 use crate::components::button::{Button, Height, Kind};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::select::{Choice, Chosen, Select};
 use crate::components::table::{Cell, Column, Event, Manner, Rows, Table};
 use crate::components::toggle::Toggle;
@@ -152,7 +152,7 @@ impl AppView {
         let mut events = Vec::new();
         let filters = self.front.activity.filters().clone();
         let search = cx.new(|cx| {
-            TextField::new(tr!("Search by document path"), window, cx)
+            TextField::new(tr!("Search by document path"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .compact()
                 .placeholder(tr!("Part of a document's path"))

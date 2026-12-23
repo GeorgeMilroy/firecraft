@@ -24,7 +24,7 @@ use super::super::parts::{caption, id_of, say, words};
 use super::super::rows::{self, Rows};
 use super::navigator::icon_of;
 use crate::components::button::{Button, Height, Kind};
-use crate::components::field::TextField;
+use crate::components::field::{Breaks, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::components::suggest::{Event, SuggestField, Suggestion};
@@ -109,10 +109,15 @@ impl AppView {
             tr!("Down lists the names seen before. The path can begin with a database ID.")
         };
         let text = cx.new(|cx| {
-            let text = TextField::new(label, window, cx)
+            let breaks = if is_path {
+                Breaks::of_path()
+            } else {
+                Breaks::AtEnd
+            };
+            let text = TextField::new(label, breaks, window, cx)
                 .placeholder(example)
                 .hint(hint);
-            if is_path { text.mono().exact() } else { text }
+            if is_path { text.mono() } else { text }
         });
         let offered: Rc<RefCell<Vec<Suggestion>>> = Rc::default();
         let known = offered.clone();
@@ -128,13 +133,6 @@ impl AppView {
             Event::Changed => this.type_going(cx),
             Event::Submitted => this.go(window, cx),
             Event::TooLong => this.refuse_text(tr!("The text is too long for a path."), cx),
-            Event::Lines => this.refuse_text(
-                tr!(
-                    "What was pasted holds a line break, which a path or an ID in one line cannot \
-                     show. It was not taken."
-                ),
-                cx,
-            ),
             Event::Taken | Event::CopyRefused => {}
         });
         let focus = text.focus_handle(cx);

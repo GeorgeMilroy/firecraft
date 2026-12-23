@@ -31,7 +31,7 @@ use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::diff::Differences;
 use crate::components::editor::{self, Allowed, EVERY, ValueEditor};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::suggest::{self, SuggestField};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
@@ -61,6 +61,9 @@ fn allowed(many: &Many) -> Allowed {
         kinds: EVERY.to_vec(),
         items: None,
         level: above,
+        breaks: Breaks::of_text(&tr!(
+            "Such a text is written in one document at a time, which is edited as JSON."
+        )),
     }
 }
 
@@ -220,7 +223,7 @@ impl AppView {
         let known = self.front.firestore.collection(many.tab());
         let known = known.map_or_else(Rc::default, Collection::known_fields);
         let field = cx.new(|cx| {
-            TextField::new(tr!("Field"), window, cx)
+            TextField::new(tr!("Field"), Breaks::of_path(), window, cx)
                 .mono()
                 .text(many.field().to_owned())
         });
@@ -237,7 +240,8 @@ impl AppView {
             }),
         );
         let to = (many.doing == Doing::Rename).then(|| {
-            let to = cx.new(|cx| TextField::new(tr!("New name"), window, cx).mono());
+            let to =
+                cx.new(|cx| TextField::new(tr!("New name"), Breaks::of_name(), window, cx).mono());
             events.push(
                 cx.subscribe_in(&to, window, move |this, to, event, window, cx| {
                     if matches!(event, field::Event::Changed) {

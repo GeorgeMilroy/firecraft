@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::dialog::{self, Dialog, Dismissed};
-use firecraft_gui::components::field::TextField;
+use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::tag::Tone;
 use firecraft_gui::components::toast::{Acted, Toast, Toasts};
 use firecraft_gui::keys;
@@ -91,7 +91,7 @@ fn stage(setup: Setup) -> Stage<Page> {
         });
         Page {
             dialog: None,
-            field: cx.new(|cx| TextField::new("Name", window, cx)),
+            field: cx.new(|cx| TextField::new("Name", Breaks::of_name(), window, cx)),
             toasts,
             behind: 0,
             acted: 0,

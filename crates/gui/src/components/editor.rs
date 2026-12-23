@@ -23,7 +23,7 @@ use gpui::{
 
 use super::button::{Button, Height, Kind as Look};
 use super::choice::{Choice, Item};
-use super::field::{self, TextField};
+use super::field::{self, Breaks, TextField};
 use super::select::{self, Chosen, Select};
 use super::toggle::Toggle;
 use crate::icons::Icon;
@@ -61,6 +61,8 @@ pub struct Allowed {
     pub items: Option<Vec<Kind>>,
     /// How many arrays and maps the value is in.
     pub level: usize,
+    /// What becomes of a pasted text with line breaks where a string or a name is typed.
+    pub breaks: Breaks,
 }
 
 struct Child {
@@ -178,11 +180,12 @@ impl ValueEditor {
         name: String,
         text: &str,
         example: SharedString,
+        breaks: Breaks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextField> {
         let field = cx.new(|cx| {
-            TextField::new(name, window, cx)
+            TextField::new(name, breaks, window, cx)
                 .label_hidden()
                 .compact()
                 .mono()
@@ -220,8 +223,9 @@ impl ValueEditor {
         let value = cx.new(|cx| Self::new(draft, allowed, window, cx));
         let mut events = vec![cx.subscribe(&value, |this, _, _: &Changed, cx| this.gather(cx))];
         let name = name.map(|name| {
+            let breaks = self.allowed.breaks.clone();
             let field = cx.new(|cx| {
-                TextField::new(tr!("Name"), window, cx)
+                TextField::new(tr!("Name"), breaks, window, cx)
                     .label_hidden()
                     .compact()
                     .mono()
@@ -289,14 +293,27 @@ impl ValueEditor {
             | Draft::Timestamp(text)
             | Draft::String(text)
             | Draft::Bytes { text, .. } => {
-                Body::Text(self.text(tr!("Value"), &text, placeholder, window, cx))
+                let breaks = if kind == Kind::String {
+                    self.allowed.breaks.clone()
+                } else {
+                    Breaks::AtEnd
+                };
+                Body::Text(self.text(tr!("Value"), &text, placeholder, breaks, window, cx))
             }
             Draft::Reference { path, database, .. } => Body::Reference {
-                path: self.text(tr!("Path"), &path, placeholder, window, cx),
+                path: self.text(
+                    tr!("Path"),
+                    &path,
+                    placeholder,
+                    Breaks::of_path(),
+                    window,
+                    cx,
+                ),
                 database: self.text(
                     tr!("Database"),
                     &database,
                     tr!("Database ID").into(),
+                    Breaks::of_path(),
                     window,
                     cx,
                 ),
@@ -309,6 +326,7 @@ impl ValueEditor {
                     tr!("Latitude"),
                     &latitude,
                     tr!("Latitude").into(),
+                    Breaks::AtEnd,
                     window,
                     cx,
                 ),
@@ -316,6 +334,7 @@ impl ValueEditor {
                     tr!("Longitude"),
                     &longitude,
                     tr!("Longitude").into(),
+                    Breaks::AtEnd,
                     window,
                     cx,
                 ),

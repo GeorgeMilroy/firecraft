@@ -21,7 +21,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::{caption, id_of, say};
 use crate::components::button::{Button, Height, Kind};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
@@ -228,7 +228,7 @@ impl AppView {
         let place = cx.focus_handle();
         let search = (count > COLUMNS_SEARCHED).then(|| {
             cx.new(|cx| {
-                TextField::new(tr!("Find a column"), window, cx)
+                TextField::new(tr!("Find a column"), Breaks::AtEnd, window, cx)
                     .placeholder(tr!("Name of a field"))
                     .label_hidden()
                     .search()

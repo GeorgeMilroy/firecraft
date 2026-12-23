@@ -38,7 +38,7 @@ use crate::app::parts::{
 use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
 use crate::components::choice::{Choice, Item};
-use crate::components::field::TextField;
+use crate::components::field::{Breaks, TextField};
 use crate::components::tag::{Tag, Tone};
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
@@ -159,7 +159,10 @@ pub(in crate::app) fn secret_field(
     cx: &mut Context<AppView>,
 ) -> Entity<TextField> {
     let reveal = (tr!("Show the passphrase"), tr!("Hide the passphrase"));
-    cx.new(|cx| TextField::new(label, window, cx).masked(Some((reveal.0.into(), reveal.1.into()))))
+    cx.new(|cx| {
+        TextField::new(label, Breaks::Kept, window, cx)
+            .masked(Some((reveal.0.into(), reveal.1.into())))
+    })
 }
 
 fn main(label: String) -> Button {

@@ -15,6 +15,7 @@ mod code;
 
 use std::ops::Range;
 
+use firecraft_i18n::tr;
 use firecraft_model::SecretBytes;
 use firecraft_model::literal::must_escape;
 use firecraft_model::outside::MARK;
@@ -25,14 +26,15 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
     InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style,
-    Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, px,
-    relative, size,
+    Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred,
+    div, fill, point, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use self::code::Code;
 use super::button::{Button, Height};
 use super::form::Label;
+use super::popup;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, is_ringed};
@@ -148,11 +150,66 @@ pub enum Event {
     Blurred,
     /// A paste would have made the text longer than the field takes; nothing was changed.
     TooLong,
-    /// The text held a character that ends a line, which an [exact](TextField::exact) field does
-    /// not take; nothing was changed.
+    /// The text held a line break that the field does not take, as it says itself; nothing was
+    /// changed.
     Lines,
     /// The browser refused to copy.
     CopyRefused,
+}
+
+/// What a field does with the line breaks of a text that is pasted into it. Nothing here puts
+/// another character in place of one, which would give what is typed another meaning without a
+/// word: a text is taken, or refused as a whole with the reason (UX-084).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Breaks {
+    /// Refuses a text with any, one at its end too, and says this: what is typed names something
+    /// or is kept to the letter, and may have been meant with them.
+    Refused(SharedString),
+    /// Leaves out those at the end, where they mean nothing: a number, a time, or a text that is
+    /// looked for. A text with others is refused.
+    AtEnd,
+    /// Takes them: a text of several lines, or one that is hidden, whose key files have them. A
+    /// field that is neither draws a mark for each.
+    Kept,
+}
+
+impl Breaks {
+    /// For the name of something.
+    #[must_use]
+    pub fn of_name() -> Self {
+        Self::Refused(
+            tr!(
+                "What was pasted holds a line break, which a field of one line cannot show. It \
+                 was not taken."
+            )
+            .into(),
+        )
+    }
+
+    /// For a text that is a value; `way` says where one with line breaks is written.
+    #[must_use]
+    pub fn of_text(way: &str) -> Self {
+        Self::Refused(
+            tr!(
+                "What was pasted holds a line break, which a field of one line cannot show. It \
+                 was not taken. {way}",
+                way = way
+            )
+            .into(),
+        )
+    }
+
+    /// For a path or an ID.
+    #[must_use]
+    pub fn of_path() -> Self {
+        Self::Refused(
+            tr!(
+                "What was pasted holds a line break, which a path or an ID in one line cannot \
+                 show. It was not taken."
+            )
+            .into(),
+        )
+    }
 }
 
 /// The text and the selection at one moment.
@@ -196,6 +253,8 @@ pub struct TextField {
     placeholder: SharedString,
     hint: SharedString,
     error: Option<SharedString>,
+    /// Why the last paste was not taken, until the text is another one.
+    refused: Option<SharedString>,
     /// The view draws the error, where there is more room for it.
     error_apart: bool,
     usable: Use,
@@ -210,7 +269,7 @@ pub struct TextField {
     masked: bool,
     reveal: Option<(SharedString, SharedString)>,
     revealed: bool,
-    exact: bool,
+    breaks: Breaks,
     limit: usize,
 
     text: String,
@@ -232,9 +291,11 @@ pub struct TextField {
 impl EventEmitter<Event> for TextField {}
 
 impl TextField {
-    /// An empty field. `label` is drawn above it and is its name.
+    /// An empty field. `label` is drawn above it and is its name; `breaks` says what becomes of
+    /// the line breaks in what is pasted.
     pub fn new(
         label: impl Into<SharedString>,
+        breaks: Breaks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -260,6 +321,7 @@ impl TextField {
             placeholder: SharedString::default(),
             hint: SharedString::default(),
             error: None,
+            refused: None,
             error_apart: false,
             usable: Use::default(),
             icon: None,
@@ -271,7 +333,7 @@ impl TextField {
             masked: false,
             reveal: None,
             revealed: false,
-            exact: false,
+            breaks,
             limit: LIMIT,
             text: String::new(),
             selected: 0..0,
@@ -354,14 +416,6 @@ impl TextField {
         self
     }
 
-    /// Takes a text as it is or not at all, for one that names something: with another character
-    /// in place of a line break it would name something else.
-    #[must_use]
-    pub fn exact(mut self) -> Self {
-        self.exact = true;
-        self
-    }
-
     /// Takes at most `limit` characters, or bytes when it is masked.
     #[must_use]
     pub fn limit(mut self, limit: usize) -> Self {
@@ -402,6 +456,7 @@ impl TextField {
         self.reversed = false;
         self.marked = None;
         self.revealed = false;
+        self.refused = None;
         self.history = History::default();
         cx.notify();
     }
@@ -446,6 +501,10 @@ impl TextField {
     }
 
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if error.is_some() && self.error != error {
+            // It is about what happened since.
+            self.refused = None;
+        }
         self.error = error;
         cx.notify();
     }
@@ -694,6 +753,7 @@ impl TextField {
             self.history.future.clear();
         }
         self.leave_column();
+        self.refused = None;
         self.text.replace_range(range.clone(), new);
         // Its place is in the text that was.
         self.marked = None;
@@ -736,6 +796,7 @@ impl TextField {
         } else {
             self.history.past.push(now);
         }
+        self.refused = None;
         self.text = moment.text;
         self.selected = moment.selected;
         self.reversed = false;
@@ -754,7 +815,7 @@ impl TextField {
         let range = self.selected.clone();
         if self.masked {
             // A key keeps its line breaks, by which the engine says where it is wrong, and no
-            // second copy of it is made.
+            // second copy of it is made. One at its end is no part of a key or a passphrase.
             let text = text.trim_end_matches(['\r', '\n']);
             self.edit(range, text, Edit::Whole, window, cx);
         } else {
@@ -781,21 +842,33 @@ impl TextField {
         true
     }
 
-    /// Whether `text` is refused because it does not stand in one line, which the view is told.
-    fn refuses(&self, text: &str, cx: &mut Context<Self>) -> bool {
-        let refused = self.exact && text.contains(ends_line);
-        if refused {
-            cx.emit(Event::Lines);
+    /// Whether `text` is refused for its line breaks, which is said below the field.
+    fn refuses(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if !self.usable.is_ready() {
+            return false;
         }
-        refused
+        let said = match &self.breaks {
+            Breaks::Refused(said) if text.contains(ends_line) => said.clone(),
+            Breaks::AtEnd if text.trim_end_matches(ends_line).contains(ends_line) => tr!(
+                "What was pasted has several lines, and this field takes one. It was not taken."
+            )
+            .into(),
+            _ => return false,
+        };
+        self.refused = Some(said);
+        cx.emit(Event::Lines);
+        cx.notify();
+        true
     }
 
-    /// `text` as this field takes it.
+    /// `text`, which was not refused, as this field takes it.
     fn taken(&self, text: &str) -> String {
         if self.code.is_some() {
             code::taken(text)
+        } else if self.breaks == Breaks::AtEnd {
+            text.trim_end_matches(ends_line).to_owned()
         } else {
-            one_line(text)
+            text.to_owned()
         }
     }
 
@@ -862,13 +935,6 @@ const fn ends_line(character: char) -> bool {
         character,
         '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
     )
-}
-
-/// `text` with its line breaks made spaces, as a field of one line takes it.
-fn one_line(text: &str) -> String {
-    text.trim_end_matches(['\r', '\n'])
-        .replace("\r\n", " ")
-        .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ")
 }
 
 /// A line below a control: an error with its icon, or a hint.
@@ -1027,7 +1093,7 @@ impl EntityInputHandler for TextField {
         } else {
             Edit::Whole
         };
-        let mut line = if new.contains(['\r', '\n']) {
+        let mut line = if new.contains(ends_line) {
             self.taken(new)
         } else {
             new.to_owned()
@@ -1325,6 +1391,32 @@ fn follow_pointer(field: &Entity<TextField>, window: &mut Window) {
 }
 
 impl TextField {
+    /// Why a paste was not taken, over what is below the field: one that stands in such a row or
+    /// in a bar has no room of its own for it.
+    fn refusal(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let said = self.refused.as_ref().filter(|_| self.is_low())?;
+        let panel = popup::panel(theme)
+            .max_w(px(theme.widths.menu))
+            .px(theme.space.s)
+            .pb(theme.space.xs)
+            .child(message(said, true, theme));
+        let over = anchored()
+            .snap_to_window_with_margin(theme.space.s)
+            .child(panel);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_full()
+                .child(deferred(over).with_priority(popup::MENU)),
+        )
+    }
+
+    /// Whether it stands in a bar, or in a row that says elsewhere what is wrong.
+    const fn is_low(&self) -> bool {
+        self.search || self.error_apart
+    }
+
     /// The start or the end of the line of the caret, which of one line is that of the text.
     fn line_edge(&self, start: bool) -> usize {
         match (self.code.is_some(), start) {
@@ -1440,11 +1532,11 @@ impl Render for TextField {
         let theme = Theme::of(cx);
         let c = theme.colors;
         let focused = self.focus.is_focused(window);
-        let invalid = self.error.is_some();
+        let error = self.refused.as_ref().or(self.error.as_ref());
+        let invalid = error.is_some();
         let disabled = matches!(self.usable, Use::Disabled(_));
-        let below = self
-            .error
-            .clone()
+        let below = error
+            .cloned()
             .or_else(|| (!self.hint.is_empty()).then(|| self.hint.clone()));
         let description = self.usable.reason().or_else(|| below.clone());
         let role = if self.masked {
@@ -1552,6 +1644,11 @@ impl Render for TextField {
         let tipped =
             ringed && self.look == Look::Live && tip.is_some() && tooltip::on_focus(window, cx);
         let input = attach(input, tip, tipped, &theme);
+        let apart = if self.refused.is_some() {
+            self.is_low()
+        } else {
+            invalid && self.error_apart
+        };
         let reveal = self.reveal_button(&theme, cx);
         // The edge in the accent color is the focus of a field, whether the pointer or the
         // keyboard brought it; the ring comes on top of it with the keyboard.
@@ -1567,13 +1664,14 @@ impl Render for TextField {
                 } else {
                     super::ring(&theme, theme.radius_control)
                 })
-            });
+            })
+            .children(self.refusal(&theme).filter(|_| focused));
         self.label_at.within(&theme, window).place(
             div().id(ElementId::from(("field", cx.entity_id()))),
             &self.label,
             div().child(frame).children(
                 below
-                    .filter(|_| !(invalid && self.error_apart))
+                    .filter(|_| !apart)
                     .map(|text| message(&text, invalid, &theme)),
             ),
             &theme,

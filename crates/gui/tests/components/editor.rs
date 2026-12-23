@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::editor::{Allowed, Changed, ValueEditor};
-use firecraft_gui::components::field::TextField;
+use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::suggest::{Event, SuggestField, Suggestion};
 use firecraft_gui::keys;
 use firecraft_model::firestore::{DatabaseName, Edition, Kind};
@@ -57,6 +57,7 @@ fn editor(draft: Draft, kinds: &[Kind]) -> Stage<Held<ValueEditor>> {
         kinds: kinds.to_vec(),
         items: None,
         level: 0,
+        breaks: Breaks::of_text("Write it elsewhere."),
     };
     let mut stage = Setup::new(480.0, 600.0).mount(|window, cx| {
         let view = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));
@@ -226,7 +227,7 @@ fn a_map_says_which_name_is_wrong() {
 
 fn suggesting() -> Stage<Held<SuggestField>> {
     let mut stage = Setup::new(320.0, 240.0).mount(|window, cx| {
-        let field = cx.new(|cx| TextField::new("Field", window, cx));
+        let field = cx.new(|cx| TextField::new("Field", Breaks::AtEnd, window, cx));
         let source = Rc::new(|typed: &str| {
             let known = ["address", "address.city", "age"].into_iter();
             let found = known.filter(|name| name.contains(typed) && *name != typed);
@@ -303,7 +304,11 @@ fn writing(text: &'static str) -> Stage<Held<TextField>> {
 
 fn writing_on(setup: Setup, text: &'static str) -> Stage<Held<TextField>> {
     let mut stage = setup.mount(|window, cx| {
-        let view = cx.new(|cx| TextField::new("Code", window, cx).code(None).text(text));
+        let view = cx.new(|cx| {
+            TextField::new("Code", Breaks::Kept, window, cx)
+                .code(None)
+                .text(text)
+        });
         let events = cx.subscribe(&view, |held: &mut Held<_>, _, event, _| {
             held.log.push(format!("{event:?}"));
         });

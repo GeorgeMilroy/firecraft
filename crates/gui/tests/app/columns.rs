@@ -7,7 +7,7 @@ use gpui::Modifiers;
 
 use crate::firestore::{collection, ids, menu_of, select, stocked, tabs};
 use crate::pictures::{first, pictures};
-use crate::querying::as_json;
+use crate::querying::{as_json, condition, last, queries, run};
 use crate::rig::Rig;
 use crate::say::{assert_says, has};
 
@@ -51,6 +51,48 @@ fn a_header_offers_the_order_of_the_server_and_says_what_it_does() {
         "Documents without the field number are not returned.",
     );
     pictures(&rig, &mut stage, "sort-on-the-server", false);
+}
+
+#[test]
+fn sorting_on_the_server_says_that_it_runs_what_was_written_since() {
+    covers!(UI: "UX-103");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let note = |stage: &mut Stage<AppView>| {
+        menu_of(&rig, stage, "ColumnHeader", "age");
+        let server = stage.node("MenuItem", "Sort on the server");
+        rig.press(stage, "escape");
+        server.description
+    };
+    let written = "Runs the query as it is written now, which is not the one that was run last";
+    assert!(!note(&mut stage).contains(written));
+    rig.click(&mut stage, "Button", "Query");
+    condition(&rig, &mut stage, "name", "==", "Ada Example");
+    let said = note(&mut stage);
+    for part in [written, "first page is read again", "index"] {
+        assert!(said.contains(part), "{said}");
+    }
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    pictures(&rig, &mut stage, "sort-menu-unrun", true);
+    rig.adapt(&mut stage, first());
+    rig.press(&mut stage, "escape");
+    // Once it was run there is nothing else in it.
+    run(&rig, &mut stage);
+    assert!(!note(&mut stage).contains(written));
+    // It does what it says.
+    let value = last(&mut stage, "TextInput", "Value");
+    stage.click(&value);
+    stage.press("secondary-a");
+    stage.enter("Berto Example");
+    rig.settle(&mut stage);
+    assert!(note(&mut stage).contains(written));
+    let before = queries(&rig);
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    rig.click(&mut stage, "MenuItem", "Sort on the server");
+    rig.click(&mut stage, "MenuItem", "Falling");
+    assert_eq!(queries(&rig), before.saturating_add(1));
+    assert!(!note(&mut stage).contains(written));
 }
 
 #[test]

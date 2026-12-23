@@ -24,6 +24,7 @@ use super::super::panes::{Held, Seen, Surface, Way};
 use super::super::tab::strip;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::editor::{Allowed, Changed, Entered, ValueEditor};
+use crate::components::field::Breaks;
 use crate::components::fields::not_for_a_field;
 use crate::components::popup;
 use crate::components::table::{Place, Table};
@@ -226,6 +227,9 @@ impl AppView {
             kinds: Vec::new(),
             items: None,
             level: place.len().saturating_sub(1),
+            breaks: Breaks::of_text(&tr!(
+                "Edit the whole document as JSON to write such a text, with \\n for the line break."
+            )),
         };
         let editor = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));
         let typed = cx.subscribe(&editor, move |this, editor, _: &Changed, cx| {

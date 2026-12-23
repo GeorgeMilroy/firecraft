@@ -31,7 +31,7 @@ use super::tab::strip;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::cards::Cards;
 use crate::components::details::Details;
-use crate::components::field::{Event, TextField};
+use crate::components::field::{Breaks, Event, TextField};
 use crate::components::popup::Opener;
 use crate::components::table::{Finds, Place, Table};
 use crate::icons::Icon;
@@ -315,7 +315,7 @@ impl AppView {
         }
         let opener = Opener::remember(window, cx);
         let field = cx.new(|cx| {
-            TextField::new(tr!("Find"), window, cx)
+            TextField::new(tr!("Find"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .placeholder(tr!("Find"))
                 .limit(FIND_TEXT)

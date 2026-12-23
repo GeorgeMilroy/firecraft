@@ -1,5 +1,5 @@
 use firecraft_gui::components::Use;
-use firecraft_gui::components::field::{Event, TextField};
+use firecraft_gui::components::field::{Breaks, Event, TextField};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
@@ -26,8 +26,17 @@ fn form(make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
 }
 
 fn form_on(setup: Setup, make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
+    form_of(Breaks::AtEnd, setup, make)
+}
+
+/// A field that is masked, which takes the line breaks of a key.
+fn masked(make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
+    form_of(Breaks::Kept, Setup::new(320.0, 160.0), make)
+}
+
+fn form_of(breaks: Breaks, setup: Setup, make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
     let mut stage = setup.mount(|window, cx| {
-        let field = cx.new(|cx| make(TextField::new("Path", window, cx)));
+        let field = cx.new(|cx| make(TextField::new("Path", breaks, window, cx)));
         let events = cx.subscribe(&field, |form: &mut Form, _, event, _| {
             form.events.push(*event)
         });
@@ -122,14 +131,107 @@ fn it_copies_cuts_and_pastes_on_one_line() {
     let mut stage = form(|field| field.text("alpha"));
     stage.press("secondary-a secondary-c end");
     assert_eq!(stage.clipboard().as_deref(), Some("alpha"));
-    stage.set_clipboard("\r\nb\nc\n");
-    if cfg!(not(target_family = "wasm")) {
-        stage.press("secondary-v");
-        assert_eq!(value(&mut stage), "alpha b c");
-    }
+    stage.set_clipboard(" b c\r\n");
+    stage.press("secondary-v");
+    assert_eq!(value(&mut stage), "alpha b c");
     stage.press("secondary-a secondary-x");
     assert_eq!(value(&mut stage), "");
     assert_eq!(stage.clipboard().as_deref(), Some("alpha b c"));
+}
+
+/// Every character that ends a line by the rules of Unicode.
+const BREAKS: [&str; 8] = [
+    "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+];
+
+fn paste(stage: &mut Stage<Form>, text: &str) {
+    stage.set_clipboard(text);
+    stage.press("secondary-v");
+}
+
+#[test]
+fn no_line_break_of_a_paste_becomes_another_character() {
+    covers!(UI: "UX-084", "UX-129");
+    let reason = "Names hold no line break.";
+    for breaks in [Breaks::Refused(reason.into()), Breaks::AtEnd] {
+        for low in [false, true] {
+            let mut stage = form_of(breaks.clone(), Setup::new(320.0, 160.0), |field| {
+                let field = field.text("abc");
+                if low { field.error_apart() } else { field }
+            });
+            stage.press("end");
+            for end in BREAKS {
+                paste(&mut stage, &format!("x{end}y"));
+                assert_eq!(value(&mut stage), "abc", "{breaks:?} {end:?}");
+                assert_eq!(events(&mut stage), [Event::Lines]);
+                let node = stage.node("TextInput", "Path");
+                assert!(node.invalid);
+                let said = if breaks == Breaks::AtEnd {
+                    "What was pasted has several lines, and this field takes one. It was not taken."
+                } else {
+                    reason
+                };
+                assert_eq!(node.description, said);
+                // One at the end is refused where it may be meant, and else left out.
+                paste(&mut stage, &format!("x{end}"));
+                if breaks == Breaks::AtEnd {
+                    assert_eq!(value(&mut stage), "abcx", "{end:?}");
+                    assert!(!stage.node("TextInput", "Path").invalid);
+                    stage.press("backspace");
+                } else {
+                    assert_eq!(value(&mut stage), "abc", "{end:?}");
+                }
+                events(&mut stage);
+            }
+            // An input method and the platform give their text in another way.
+            stage.change(|form, window, cx| {
+                form.field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "x\u{2028}y", window, cx);
+                    field.replace_and_mark_text_in_range(None, "x\ny", None, window, cx);
+                });
+            });
+            assert_eq!(value(&mut stage), "abc");
+            assert_eq!(events(&mut stage), [Event::Lines, Event::Lines]);
+        }
+    }
+}
+
+#[test]
+fn why_a_paste_was_refused_stands_until_the_text_is_another() {
+    covers!(UI: "UX-129");
+    let mut stage = form_of(Breaks::of_name(), Setup::new(320.0, 160.0), |field| {
+        field.text("abc")
+    });
+    let refused = |stage: &mut Stage<Form>| {
+        let node = stage.node("TextInput", "Path");
+        node.description.contains("holds a line break")
+    };
+    let set_error = |stage: &mut Stage<Form>, error: Option<&'static str>| {
+        stage.change(move |form, _, cx| {
+            form.field
+                .update(cx, |field, cx| field.set_error(error.map(Into::into), cx));
+        });
+    };
+    stage.press("end");
+    paste(&mut stage, "x\n");
+    assert!(refused(&mut stage));
+    // The view says again and again what is wrong with the text, which is not about the paste.
+    set_error(&mut stage, None);
+    assert!(refused(&mut stage));
+    stage.press("backspace");
+    assert!(!refused(&mut stage));
+    set_error(&mut stage, Some("No such name."));
+    paste(&mut stage, "x\n");
+    set_error(&mut stage, Some("No such name."));
+    assert!(refused(&mut stage));
+    set_error(&mut stage, Some("Too short."));
+    let node = stage.node("TextInput", "Path");
+    assert_eq!(node.description, "Too short.");
+    // Undoing changes the text too.
+    paste(&mut stage, "x\n");
+    assert!(refused(&mut stage));
+    stage.press("secondary-z");
+    assert!(!refused(&mut stage));
 }
 
 #[test]
@@ -146,7 +248,7 @@ fn it_refuses_a_paste_that_is_too_long_and_changes_nothing() {
 #[test]
 fn a_masked_field_tells_nobody_what_it_holds() {
     covers!(UI: "SEC-033");
-    let mut stage = form(|field| field.masked(Some(("Show".into(), "Hide".into()))));
+    let mut stage = masked(|field| field.masked(Some(("Show".into(), "Hide".into()))));
     stage.enter("hunter two");
     stage.set_clipboard("before");
     stage.press("secondary-a secondary-c secondary-x");
@@ -343,7 +445,7 @@ fn an_input_method_goes_on_after_the_text_it_composed_was_cut() {
 #[test]
 fn a_masked_field_hides_the_next_secret() {
     covers!(UI: "UX-121");
-    let mut stage = form(|field| field.masked(Some(("Show".into(), "Hide".into()))));
+    let mut stage = masked(|field| field.masked(Some(("Show".into(), "Hide".into()))));
     let hidden = |stage: &mut Stage<Form>| stage.tree().find("Button", "Show").is_some();
     stage.enter("first");
     let masked = stage.picture();
@@ -367,7 +469,7 @@ fn a_masked_field_hides_the_next_secret() {
 #[test]
 fn a_masked_field_gives_its_text_up_as_a_secret_and_takes_a_whole_key() {
     covers!(UI: "CON-012");
-    let mut stage = form(|field| field.masked(None).limit(4_000));
+    let mut stage = masked(|field| field.masked(None).limit(4_000));
     // The line breaks of a key stay, by which the engine says where it is wrong.
     let key = format!("{{\n  \"a\": \"{}\"\n}}", "x".repeat(3_000));
     stage.set_clipboard(&format!("{key}\n"));

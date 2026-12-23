@@ -379,12 +379,20 @@ impl AppView {
         // Refused in both directions for the same reason, it is said once.
         let [rising, falling] = both;
         let refused = rising.filter(|reason| falling.as_ref() == Some(reason));
+        let note = if collection.is_unrun(edition) {
+            tr!(
+                "Runs the query as it is written now, which is not the one that was run last, with \
+                 this order added: the first page is read again, and an index may be needed."
+            )
+        } else {
+            tr!(
+                "Adds the order to the query and runs it: the first page is read again, and an \
+                 index may be needed."
+            )
+        };
         Some(
             Deed::new(tr!("Sort on the server"), Some(Icon::Database), Vec::new())
-                .note(tr!(
-                    "Adds the order to the query and runs it: the first page is read again, and \
-                     an index may be needed."
-                ))
+                .note(note)
                 .inner(vec![
                     way(tr!("Rising"), Icon::ArrowUp, false),
                     way(tr!("Falling"), Icon::ArrowDown, true),

@@ -20,7 +20,7 @@ use super::parts::{caption, id_of, line, plus, say, tone, words};
 use super::rows::{self, Rows};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
-use crate::components::field::TextField;
+use crate::components::field::{Breaks, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::icons::{Draw as _, Icon};
@@ -127,7 +127,7 @@ impl AppView {
     fn open_switcher(&mut self, from: From, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
-            TextField::new(tr!("Search connections"), window, cx)
+            TextField::new(tr!("Search connections"), Breaks::AtEnd, window, cx)
                 .label_hidden()
                 .placeholder(tr!("Search connections"))
                 .search()

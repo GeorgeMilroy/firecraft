@@ -26,7 +26,7 @@ use super::super::super::AppView;
 use super::super::panes::Pane;
 use super::asked::Asked;
 use crate::components::editor::{self, Allowed, ValueEditor};
-use crate::components::field::{self, TextField};
+use crate::components::field::{self, Breaks, TextField};
 use crate::components::select::{self, Chosen, Select};
 use crate::components::suggest::{self, Source, SuggestField, Suggestion};
 
@@ -142,6 +142,13 @@ pub(in crate::app::firestore) fn source(known: Rc<Vec<Known>>) -> Source {
     })
 }
 
+/// Of a text that is compared with: only the JSON of a query holds one with line breaks.
+pub(in crate::app::firestore) fn in_the_query() -> Breaks {
+    Breaks::of_text(&tr!(
+        "Write the query as JSON to compare with such a text, with \\n for the line break."
+    ))
+}
+
 /// What the value of `condition` may be.
 fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition) -> Allowed {
     let on_id = condition.is_on_id();
@@ -158,6 +165,11 @@ fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition)
         kinds,
         items: on_id.then(|| vec![Kind::String]),
         level: 0,
+        breaks: if on_id {
+            Breaks::of_path()
+        } else {
+            in_the_query()
+        },
     }
 }
 
@@ -474,7 +486,7 @@ impl AppView {
         let typed =
             inputs.json.get_or_insert_with(|| {
                 let field = cx.new(|cx| {
-                    TextField::new(tr!("Query as JSON"), window, cx)
+                    TextField::new(tr!("Query as JSON"), Breaks::Kept, window, cx)
                         .label_hidden()
                         .code(Some(Markers::new(builder.this())))
                         .text(builder.text())
@@ -532,8 +544,12 @@ impl AppView {
             Text::Offset => (tr!("Skip"), tr!("None")),
             Text::Search => (tr!("Search the loaded rows"), tr!("Search the loaded rows")),
         };
+        let breaks = match text {
+            Text::Parent => Breaks::of_path(),
+            Text::Limit | Text::Offset | Text::Search => Breaks::AtEnd,
+        };
         let field = cx.new(|cx| {
-            TextField::new(name, window, cx)
+            TextField::new(name, breaks, window, cx)
                 .label_hidden()
                 .compact()
                 .mono()
@@ -662,7 +678,7 @@ fn path_field(
     cx: &mut Context<AppView>,
 ) -> Entity<SuggestField> {
     let field = cx.new(|cx| {
-        TextField::new(name, window, cx)
+        TextField::new(name, Breaks::of_path(), window, cx)
             .label_hidden()
             .compact()
             .mono()

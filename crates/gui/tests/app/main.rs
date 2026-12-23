@@ -25,6 +25,7 @@ mod going;
 mod home;
 mod keeping;
 mod library;
+mod lines;
 mod mac;
 mod overview;
 mod palette;

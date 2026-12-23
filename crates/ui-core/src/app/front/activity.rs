@@ -4,6 +4,8 @@
 //! What is done about an entry names it, and is done to it as it was shown or not at all.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use firecraft_engine::commands::activity::{
@@ -11,10 +13,11 @@ use firecraft_engine::commands::activity::{
 };
 use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_engine::firestore::undo::SETTLES_AFTER;
-use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
+use firecraft_engine::{Changes, Invocation, Invoker, Notify, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::{DEFAULT_DATABASE_ID, Timestamp};
+use firecraft_ports::{Clock, Spawner};
 
 use super::firestore::logged::{Logged, unread};
 use super::firestore::way::Way;
@@ -24,8 +27,8 @@ use crate::app::view::{ErrorReport, Load, said};
 use crate::data_views::value::inert;
 use crate::status::{Environment, Status};
 use crate::tokens::data::{
-    ACTIVITY_DAY, ACTIVITY_MONTH_DAYS, ACTIVITY_PAGE, ACTIVITY_PAGE_MOST, ACTIVITY_SEARCH,
-    ACTIVITY_WEEK_DAYS, MICROS_PER_MILLI, UNDOES_FOLLOWED,
+    ACTIVITY_CHANGES, ACTIVITY_DAY, ACTIVITY_MONTH_DAYS, ACTIVITY_PAGE, ACTIVITY_PAGE_MOST,
+    ACTIVITY_SEARCH, ACTIVITY_TYPING, ACTIVITY_WEEK_DAYS, MICROS_PER_MILLI, UNDOES_FOLLOWED,
 };
 use crate::wire;
 
@@ -142,6 +145,51 @@ pub enum ActivityDeed {
     AskExport,
 }
 
+/// What a pause is made of.
+#[derive(Clone, Copy)]
+pub(super) struct Timing<'a> {
+    pub clock: &'a Arc<dyn Clock>,
+    pub spawner: &'a Arc<dyn Spawner>,
+    pub wake: &'a Arc<dyn Notify>,
+}
+
+/// Why the log is not read again at once.
+#[derive(Default)]
+enum Wait {
+    #[default]
+    None,
+    /// More may come within this time.
+    Begins(Duration),
+    /// It is over once this says so.
+    Runs(Arc<AtomicBool>),
+}
+
+impl Wait {
+    /// Whether the log can be read now. A time that was to begin begins.
+    fn is_over(&mut self, timing: Timing<'_>) -> bool {
+        if let Self::Begins(time) = *self {
+            let over = Arc::new(AtomicBool::new(false));
+            let (says, wake) = (Arc::clone(&over), Arc::clone(timing.wake));
+            let sleep = timing.clock.sleep(time);
+            let begun = timing.spawner.spawn(Box::pin(async move {
+                sleep.await;
+                says.store(true, Ordering::Release);
+                wake.notify();
+            }));
+            // Without a timer there is nothing to wait for.
+            *self = begun.map_or(Self::None, |()| Self::Runs(over));
+        }
+        let over = match self {
+            Self::Runs(over) => over.load(Ordering::Acquire),
+            _ => true,
+        };
+        if over {
+            *self = Self::None;
+        }
+        over
+    }
+}
+
 /// The entries that were read, the newest first.
 #[derive(Clone, Debug, Default)]
 pub struct Listed {
@@ -203,6 +251,8 @@ pub struct Opened {
     /// How many undoes were followed from it.
     followed: usize,
     running: Option<Invocation<GetOutput>>,
+    /// The log changed since it was asked for: it is read once more, whatever is on its way.
+    stale: bool,
 }
 
 /// See the module documentation.
@@ -216,6 +266,7 @@ pub struct Activity {
     /// Why the next page could not be read.
     pub more_failed: Option<ErrorReport>,
     stale: bool,
+    wait: Wait,
     /// Counts what became of the list.
     revision: u64,
     opened: Option<Opened>,
@@ -296,6 +347,16 @@ impl Activity {
         if self.filters == filters {
             return;
         }
+        // Only what is typed has more to come.
+        let typed = Filters {
+            search: filters.search.clone(),
+            ..self.filters.clone()
+        };
+        self.wait = if typed == filters {
+            Wait::Begins(ACTIVITY_TYPING)
+        } else {
+            Wait::None
+        };
         self.filters = filters;
         // What is on its way answers another question.
         self.drop_reading();
@@ -319,13 +380,15 @@ impl Activity {
 
     pub(super) fn read_again(&mut self) {
         self.stale = true;
+        self.wait = Wait::None;
         if let Some(Load::Failed(_)) = &self.list {
             self.list = None;
         }
-        if let Some(opened) = &mut self.opened
-            && matches!(opened.detail, Load::Failed(_))
-        {
-            opened.detail = Load::Loading;
+        if let Some(opened) = &mut self.opened {
+            opened.stale = true;
+            if matches!(opened.detail, Load::Failed(_)) {
+                opened.detail = Load::Loading;
+            }
         }
     }
 
@@ -353,6 +416,7 @@ impl Activity {
             read: None,
             followed: 0,
             running: Some(engine.call::<Get>(GetParams { entry })),
+            stale: false,
         });
     }
 
@@ -368,7 +432,7 @@ impl Activity {
         engine: &Invoker,
         (state, changes): (&StoreState, &Changes),
         connections: &Connections,
-        now: UtcTime,
+        timing: Timing<'_>,
         shown: bool,
     ) {
         let there = &changes.connections;
@@ -380,7 +444,14 @@ impl Activity {
             || !there.went.is_empty()
             || there.reloaded
         {
+            // The first of several changes says when: later ones do not put it off.
+            if !self.stale && self.list.is_some() {
+                self.wait = Wait::Begins(ACTIVITY_CHANGES);
+            }
             self.stale = true;
+            if let Some(opened) = &mut self.opened {
+                opened.stale = true;
+            }
         }
         if changes.erased || !state.is_open() {
             self.drop_reading();
@@ -388,6 +459,7 @@ impl Activity {
             self.list = None;
             self.gone.clear();
             self.stale = true;
+            self.wait = Wait::None;
         }
         self.follow_list(engine);
         self.follow_more();
@@ -399,14 +471,23 @@ impl Activity {
             }
         }
         self.gone.retain(|id, _| connections.get(id).is_none());
-        if !shown || !state.is_open() || self.arriving.is_some() || !self.stale {
+        if !shown || !state.is_open() {
             return;
         }
-        self.stale = false;
-        self.begin(engine, now);
+        if !self.wait.is_over(timing) {
+            return;
+        }
+        if self.stale && self.arriving.is_none() {
+            self.stale = false;
+            self.begin(engine, timing.clock.now_utc());
+        }
+        // What is on its way was asked for before the change: it ends first, so that no late answer
+        // takes the place of a newer one.
         if let Some(opened) = &mut self.opened
+            && opened.stale
             && opened.running.is_none()
         {
+            opened.stale = false;
             let entry = opened.entry;
             opened.running = Some(engine.call::<Get>(GetParams { entry }));
         }

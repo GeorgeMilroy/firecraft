@@ -1,6 +1,7 @@
 //! The Activity view: the log of the changes, what narrows it down, an entry in full, its undo,
 //! and the file and the clearing of the log.
 
+use firecraft_engine::commands::activity::{Clear, ClearParams, List, ListParams, Undo};
 use firecraft_engine::commands::connections::{Remove, RemoveParams, Update};
 use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams, UpdateMany};
 use firecraft_gui::app::AppView;
@@ -405,6 +406,52 @@ fn an_entry_of_several_documents_shows_what_each_gained_and_lost() {
     assert!(has(&mut stage, "ListItem", "Removed: other"));
     assert!(!has(&mut stage, "ListItem", "Added: other"));
     assert!(!has(&mut stage, "ListItem", "Added: old"));
+}
+
+#[test]
+fn an_open_entry_follows_what_another_window_does_to_it() {
+    covers!(UI: "JOB-131", "JOB-123", "UX-160");
+    let (rig, mut stage) = changed();
+    opens(&rig, &mut stage, "users/ada");
+    assert!(has(&mut stage, "Button", "Undo the change"));
+    let entry = rig
+        .call::<List>(ListParams {
+            search: Some(String::from("users/ada")),
+            ..ListParams::default()
+        })
+        .unwrap()
+        .entries[0]
+        .entry;
+    let undo = json!({"connection": shop(&rig), "database": "(default)", "entry": entry});
+    rig.call_confirming::<Undo>(serde_json::from_value(undo).unwrap(), "users/ada")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "it was undone already"));
+    assert!(!has(&mut stage, "Button", "Undo the change"));
+    rig.call_confirming::<Clear>(ClearParams {}, "activity")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(says(
+        &mut stage,
+        "The entry could not be read. It may have been removed."
+    ));
+    assert!(!has(&mut stage, "Button", "Undo the change"));
+}
+
+#[test]
+fn an_export_that_cannot_be_written_says_so() {
+    covers!(UI: "JOB-122", "UX-160");
+    let (rig, mut stage) = changed();
+    let (sink, contents) = FakeFileSink::new();
+    let full = Error::new(Category::Internal, error_code!("file.write_failed"));
+    sink.faults().fail_next(FakeFileSink::WRITE, full);
+    rig.picker.choose_save(Some(sink));
+    rig.click(&mut stage, "Button", "Export…");
+    rig.confirm(&mut stage);
+    assert!(contents.get().is_none());
+    assert!(says(&mut stage, "file.write_failed"));
+    assert!(!says(&mut stage, "were exported"));
+    assert_eq!(listed(&mut stage).len(), 5);
 }
 
 #[test]

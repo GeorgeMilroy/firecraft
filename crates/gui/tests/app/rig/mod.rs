@@ -586,6 +586,21 @@ impl Rig {
 
     /// Runs the engine and the view until neither has more to do.
     pub fn settle(&self, stage: &mut Stage<AppView>) {
+        self.follow(stage);
+        // What waits for a pause in typing or for more changes is let through.
+        use firecraft_ui_core::tokens::data::{ACTIVITY_CHANGES, ACTIVITY_TYPING};
+        // The last is what is left of the longer one once the shorter one is over.
+        let between = ACTIVITY_TYPING.saturating_sub(ACTIVITY_CHANGES);
+        let pauses = [ACTIVITY_TYPING, ACTIVITY_CHANGES, between];
+        let next = || self.clock.nearest_sleeper();
+        while let Some(left) = next().filter(|left| pauses.contains(left)) {
+            self.clock.advance(left);
+            self.follow(stage);
+        }
+    }
+
+    /// Everything that needs no time.
+    pub fn follow(&self, stage: &mut Stage<AppView>) {
         for _ in 0..8 {
             self.spawner.run_until_stalled();
             stage.settle();

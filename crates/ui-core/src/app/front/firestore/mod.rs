@@ -1705,6 +1705,22 @@ mod tests {
         }
 
         fn settle(&mut self) {
+            self.follow();
+            // What waits for a pause in typing or for more changes is let through.
+            use crate::tokens::data::{ACTIVITY_CHANGES, ACTIVITY_TYPING};
+            // The last is what is left of the longer one once the shorter one is over.
+            let between = ACTIVITY_TYPING.saturating_sub(ACTIVITY_CHANGES);
+            let pauses = [ACTIVITY_TYPING, ACTIVITY_CHANGES, between];
+            let clock = self.clock.clone();
+            let next = || clock.nearest_sleeper();
+            while let Some(left) = next().filter(|left| pauses.contains(left)) {
+                clock.advance(left);
+                self.follow();
+            }
+        }
+
+        /// Everything that needs no time.
+        fn follow(&mut self) {
             for _ in 0..12 {
                 self.spawner.run_until_stalled();
                 self.front.follow();

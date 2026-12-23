@@ -410,7 +410,11 @@ impl Front {
             &self.engine,
             (&state, &changes),
             &self.connections,
-            self.clock.now_utc(),
+            activity::Timing {
+                clock: &self.clock,
+                spawner: &self.spawner,
+                wake: &self.wake,
+            },
             self.destination == Destination::Activity,
         );
         self.palette.follow(&self.engine);
@@ -927,7 +931,11 @@ impl Front {
             &self.engine,
             (&self.state, &Changes::default()),
             &self.connections,
-            self.clock.now_utc(),
+            activity::Timing {
+                clock: &self.clock,
+                spawner: &self.spawner,
+                wake: &self.wake,
+            },
             self.destination == Destination::Activity,
         );
     }

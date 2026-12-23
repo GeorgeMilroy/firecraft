@@ -238,6 +238,10 @@ pub const COMPARED_DOCUMENTS: usize = 20;
 /// How many entries of the log are read at a time, and at most when it is read again (JOB-121).
 pub const ACTIVITY_PAGE: usize = 100;
 pub const ACTIVITY_PAGE_MOST: usize = 200;
+/// How long after a letter the log is searched, unless another one comes.
+pub const ACTIVITY_TYPING: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long after a change the log is read again, with every other change of that time.
+pub const ACTIVITY_CHANGES: std::time::Duration = std::time::Duration::from_millis(150);
 /// The longest text that a path is searched for, in characters.
 pub const ACTIVITY_SEARCH: usize = 256;
 /// The unit of the times that are listed alone.

@@ -6,11 +6,14 @@ mod the_log {
     use std::time::Duration;
 
     use firecraft_engine::Caller;
-    use firecraft_engine::commands::activity::{ExportParams, OutcomeName};
+    use firecraft_engine::commands::activity::{
+        Clear, ClearParams, ExportParams, OutcomeName, Undo, UndoParams,
+    };
     use firecraft_engine::commands::connections::{Remove, RemoveParams};
     use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams};
     use firecraft_model::firestore::{DatabaseName, Value};
-    use firecraft_ports::fakes::{FakeFilePicker, FakeFileSink};
+    use firecraft_model::{Category, Error, error_code};
+    use firecraft_ports::fakes::{FakeFilePicker, FakeFileSink, block_on};
     use firecraft_testkit::covers;
     use serde_json::json;
 
@@ -26,6 +29,7 @@ mod the_log {
     use crate::app::view::Load;
     use crate::data_views::editors::Draft;
     use crate::status::Status;
+    use crate::tokens::data::{ACTIVITY_CHANGES, ACTIVITY_TYPING};
 
     const ALICE: &str = "users/alice";
 
@@ -172,6 +176,132 @@ mod the_log {
             ..Filters::default()
         }));
         assert!(matches!(rig.front.activity.list(), Some(Load::Failed(_))));
+    }
+
+    #[test]
+    fn is_searched_once_when_typing_pauses_and_read_once_for_changes_made_together() {
+        covers!("ARC-047");
+        let mut rig = Rig::new();
+        rig.creates("one");
+        rig.creates("two");
+        rig.act(Action::OpenActivity);
+        let all = rig.numbers();
+        let was = rig.front.activity.revision();
+        for typed in ["o", "on", "one"] {
+            let filters = Filters {
+                search: typed.to_owned(),
+                ..Filters::default()
+            };
+            let deed = Action::Activity(ActivityDeed::Filter(filters));
+            rig.front
+                .perform(deed, crate::app::layout::LayoutClass::Expanded);
+            rig.follow();
+            rig.clock
+                .advance(ACTIVITY_TYPING.saturating_sub(Duration::from_millis(1)));
+            rig.follow();
+            assert_eq!(rig.front.activity.revision(), was, "{typed}");
+            assert!(!rig.front.activity.is_reading());
+        }
+        rig.clock.advance(Duration::from_millis(1));
+        rig.follow();
+        assert_eq!(rig.front.activity.revision(), was.wrapping_add(1));
+        assert_eq!(rig.numbers(), all[1..]);
+        // What is chosen has nothing more to come.
+        rig.front.perform(
+            Action::Activity(ActivityDeed::Filter(Filters::default())),
+            crate::app::layout::LayoutClass::Expanded,
+        );
+        rig.settle();
+        let was = rig.front.activity.revision();
+        let filters = Filters {
+            period: Period::Day,
+            ..Filters::default()
+        };
+        let deed = Action::Activity(ActivityDeed::Filter(filters));
+        rig.front
+            .perform(deed, crate::app::layout::LayoutClass::Expanded);
+        rig.follow();
+        assert_eq!(rig.front.activity.revision(), was.wrapping_add(1));
+
+        let was = rig.front.activity.revision();
+        for id in ["three", "four", "five"] {
+            rig.creates(id);
+            rig.follow();
+            rig.clock.advance(ACTIVITY_CHANGES / 4);
+            rig.follow();
+        }
+        assert_eq!(rig.front.activity.revision(), was);
+        // Later changes do not put it off.
+        rig.clock.advance(ACTIVITY_CHANGES / 4);
+        rig.follow();
+        assert_eq!(rig.front.activity.revision(), was.wrapping_add(1));
+        assert_eq!(rig.numbers().len(), 5);
+    }
+
+    /// Undoes `entry` as another window does.
+    fn undone_elsewhere(rig: &Rig, entry: u64) {
+        let engine = rig.engine.by(Caller::Interface);
+        let params = UndoParams {
+            connection: rig.connection.clone(),
+            database: String::from("(default)"),
+            entry,
+            restore_anyway: Vec::new(),
+        };
+        let mut running = engine.call_confirming::<Undo>(params, vec![String::from("users/one")]);
+        rig.spawner.run_until_stalled();
+        let _ = block_on(running.outcome()).unwrap().unwrap();
+    }
+
+    #[test]
+    fn reads_the_open_entry_again_though_it_changed_during_its_first_reading() {
+        covers!("ARC-047");
+        let mut rig = Rig::new();
+        rig.creates("one");
+        rig.act(Action::OpenActivity);
+        let entry = rig.numbers()[0];
+        let show = Action::Activity(ActivityDeed::Show(entry));
+        rig.front
+            .perform(show, crate::app::layout::LayoutClass::Expanded);
+        // The first reading has ended, with the entry as it was, before the view looks again.
+        rig.spawner.run_until_stalled();
+        undone_elsewhere(&rig, entry);
+        rig.settle();
+        let change = rig.detail().output.change;
+        assert_eq!(change.not_undoable, Some(crate::wire!("already_undone")));
+    }
+
+    #[test]
+    fn shows_what_another_window_did_to_the_open_entry() {
+        covers!("ARC-047", "JOB-140");
+        let mut rig = Rig::new();
+        rig.creates("one");
+        let before = rig.newest();
+        let logged = before.logged(&rig.front.connections).unwrap();
+        assert!(why_not_undone(&before.output.change, before.way).is_none());
+        undone_elsewhere(&rig, logged.entry);
+        // What is pressed before the view has looked again is of an entry that is undone.
+        let commits = rig.commits();
+        rig.ask_log(ActivityDeed::Undo(logged.clone()));
+        rig.agree();
+        assert_eq!(rig.commits(), commits, "it is undone twice");
+        rig.settle();
+        let detail = rig.detail();
+        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        assert_eq!(rig.numbers().len(), 2);
+
+        let engine = rig.engine.by(Caller::Interface);
+        let given = vec![String::from("activity")];
+        let mut running = engine.call_confirming::<Clear>(ClearParams {}, given);
+        rig.spawner.run_until_stalled();
+        let _ = block_on(running.outcome()).unwrap().unwrap();
+        rig.settle();
+        assert!(rig.numbers().is_empty());
+        assert!(rig.front.activity.detail().is_none());
+        let opened = rig.front.activity.opened().unwrap();
+        assert!(matches!(opened.detail, Load::Failed(_)));
+        rig.ask_log(ActivityDeed::Undo(logged));
+        assert!(rig.sheet().is_none());
+        assert_eq!(rig.commits(), commits);
     }
 
     #[test]
@@ -463,5 +593,34 @@ mod the_log {
             assert_eq!(said.contains("left out"), !(values && before_images));
         }
         assert_eq!(picker.save_requests()[0], "firecraft-activity.jsonl");
+    }
+
+    #[test]
+    fn says_so_when_its_file_cannot_be_written_and_can_be_written_again() {
+        covers!("JOB-122");
+        let mut rig = Rig::new();
+        rig.creates("one");
+        let picker = FakeFilePicker::new();
+        rig.front.files = Some(Arc::new(picker.clone()));
+        for step in [FakeFileSink::WRITE, FakeFileSink::FINISH] {
+            let (sink, written) = FakeFileSink::new();
+            let full = Error::new(Category::Internal, error_code!("file.write_failed"));
+            sink.faults().fail_next(step, full);
+            picker.choose_save(Some(sink));
+            rig.ask_log(ActivityDeed::AskExport);
+            rig.front.export_log();
+            rig.settle();
+            assert!(written.get().is_none());
+            let last = rig.front.data.outcomes.last();
+            assert!(matches!(last, Some(Outcome::Failed(_))), "{step}");
+        }
+        let (sink, written) = FakeFileSink::new();
+        picker.choose_save(Some(sink));
+        rig.ask_log(ActivityDeed::AskExport);
+        rig.front.export_log();
+        rig.settle();
+        assert!(written.get().is_some());
+        let last = rig.front.data.outcomes.last();
+        assert!(matches!(last, Some(Outcome::Done(_))));
     }
 }

@@ -1984,6 +1984,85 @@ mod a_change {
         }
     }
 
+    /// An attempt whose answer was lost, and which was then found not to have been made, is not
+    /// mixed up with the next one like it.
+    #[test]
+    fn that_was_tried_again_after_it_was_found_not_made_can_be_undone() {
+        covers!("FS-302", "JOB-260");
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        for applied in [false, true] {
+            let one = deletes(&rig, tab, &["u0000"]);
+            lose(&mut rig, applied, one);
+            let Some(Next::LookUp(number)) = rig.news().last().unwrap().offer.clone() else {
+                panic!("it cannot be looked up");
+            };
+            rig.write(WriteDeed::LookUp(number));
+        }
+        let done = rig.undo_of();
+        rig.write(WriteDeed::Undo(done));
+        rig.agree();
+        assert!(rig.held("users/u0000").is_some());
+
+        // The same of a document that is saved.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        for applied in [false, true] {
+            *rig.network.lost.lock().unwrap() = Some(applied);
+            rig.send(edit);
+            rig.wait();
+            rig.mood(Mood::Answers);
+            rig.write(WriteDeed::Check(edit));
+        }
+        let done = rig.undo_of();
+        rig.write(WriteDeed::Undo(done));
+        rig.agree();
+        assert_eq!(rig.held(ALICE), Some(alice()));
+    }
+
+    #[test]
+    fn that_left_the_newest_hundred_says_so_when_it_is_looked_up() {
+        covers!("FS-302", "JOB-260");
+        let mut rig = Rig::with_users(102);
+        rig.set("behavior.firestore_page_size", 200);
+        rig.settle();
+        let tab = rig.open("users");
+        let first = deletes(&rig, tab, &["u0000"]);
+        lose(&mut rig, true, first);
+        let Some(Next::LookUp(number)) = rig.news().last().unwrap().offer.clone() else {
+            panic!("it cannot be looked up");
+        };
+        for at in 1..102 {
+            let one = deletes(&rig, tab, &[&format!("u{at:04}")]);
+            rig.write(one);
+            rig.agree();
+        }
+        rig.news();
+        rig.write(WriteDeed::LookUp(number));
+        let news = rig.news();
+        let last = news.last().unwrap();
+        assert!(last.text.starts_with("1 document was deleted."));
+        assert!(last.text.contains("newest 100 changes"), "{}", last.text);
+    }
+
+    #[test]
+    fn has_one_question_about_the_last_one() {
+        covers!("FS-302");
+        let (mut rig, lost, _) = one_lost();
+        let shown = rig.sheet().unwrap().number();
+        rig.undo_last();
+        assert_eq!(rig.front.firestore.writing.sheets.len(), 1);
+        assert_eq!(rig.sheet().unwrap().number(), shown, "it says the same");
+        // While the last one is looked up it says another thing, still in one question.
+        rig.ask(Reading::Write(WriteDeed::LookUp(lost)));
+        let undo = rig.last_undo();
+        rig.ask(Reading::Write(undo));
+        assert_eq!(rig.front.firestore.writing.sheets.len(), 1);
+        assert_ne!(rig.sheet().unwrap().number(), shown);
+        assert!(passing(&rig).again);
+    }
+
     /// Deletes the documents of the collection `users` with these IDs.
     fn deletes(rig: &Rig, tab: TabId, ids: &[&str]) -> WriteDeed {
         let spots = ids.iter().map(|id| rig.root().at(format!("users/{id}")));

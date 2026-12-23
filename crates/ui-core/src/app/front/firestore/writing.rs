@@ -792,6 +792,9 @@ pub struct Writing {
     lost: Vec<Lost>,
     looks: Vec<Look>,
     findings: Vec<Finding>,
+    /// The log is asked for its newest entry, since a change was settled as not made: what is
+    /// there by then is of no later change.
+    settling: Vec<Running<ListOutput>>,
     /// No earlier versions are kept, as the settings say.
     pub(in crate::app::front) keeps_none: bool,
     landed: Vec<Landed>,
@@ -1493,7 +1496,20 @@ impl Writing {
     fn pass(&mut self, connections: &Connections, fixed: Option<(u64, String)>) {
         let mut passing = self.passing(connections, fixed);
         passing.number = self.number();
-        self.open_sheet(Sheet::Passing(passing), false);
+        let mut sheets = self.sheets.iter_mut();
+        // There is one last change, and one question about it.
+        let open = sheets.find_map(|sheet| match sheet {
+            Sheet::Passing(open) => Some(open),
+            _ => None,
+        });
+        match open {
+            Some(open) if passing.says(open) => {}
+            Some(open) => {
+                passing.again = true;
+                *open = passing;
+            }
+            None => self.open_sheet(Sheet::Passing(passing), false),
+        }
     }
 
     /// Shows what holds now where the last change cannot be undone, when that is not what is
@@ -2106,6 +2122,7 @@ impl Writing {
         self.follow_making(engine);
         ended |= self.follow_looks(engine);
         self.follow_findings();
+        self.follow_settling();
         for mut sent in std::mem::take(&mut self.sent) {
             let result = loop {
                 match sent.flight.step() {
@@ -2289,6 +2306,7 @@ impl Writing {
                 } else {
                     self.not_made(step);
                 }
+                self.settle(engine);
             }
             self.landed.push(Landed {
                 spot,
@@ -2384,7 +2402,30 @@ impl Writing {
             } else {
                 self.not_made(step);
             }
+            self.settle(engine);
         }
+    }
+
+    /// The entry of a change that was settled without it stays in the log without an outcome. No
+    /// later change takes it for its own.
+    fn settle(&mut self, engine: &Reader) {
+        self.settling.push(engine.call::<List>(ListParams {
+            limit: Some(1),
+            ..ListParams::default()
+        }));
+    }
+
+    fn follow_settling(&mut self) {
+        let mut newest = self.newest;
+        self.settling.retain_mut(|running| {
+            let Some(result) = running.ended() else {
+                return true;
+            };
+            let entries = result.map(|output| output.entries).unwrap_or_default();
+            newest = entries.iter().fold(newest, |it, entry| it.max(entry.entry));
+            false
+        });
+        self.newest = newest;
     }
 
     /// Looks in the log for a change that was found to have been made, so that it can be undone.
@@ -2438,7 +2479,14 @@ impl Writing {
                 .and_then(|step| self.done_mut(step))
                 .map(|done| done.after)
             else {
-                // It is not among the changes that are kept here any more.
+                let text = tr!(
+                    one: "{what} It cannot be undone from here: only the newest change is kept \
+                          at hand for that.",
+                    other: "{what} It cannot be undone from here: only the newest {count} changes \
+                            are kept at hand for that.",
+                    count = KEPT_CHANGES,
+                    what = text
+                );
                 self.say(Status::Success, text);
                 continue;
             };
@@ -2580,6 +2628,7 @@ impl Writing {
         if let Some(way) = way {
             // The change that it was to undo is the last one again, and can be undone once more.
             self.not_made(step);
+            self.settle(engine);
             self.say(Status::Info, way.looked_up());
         } else if there == 0 {
             let text = tr!(
@@ -2590,12 +2639,14 @@ impl Writing {
             self.find(engine, target, (Did::Deleted, Some(step)), paths, text);
         } else if gone == 0 {
             self.not_made(step);
+            self.settle(engine);
             self.say(
                 Status::Info,
                 tr!("Nothing was deleted when it was looked up: the documents are there."),
             );
         } else {
             self.lasts(step, not_told());
+            self.settle(engine);
             self.say(
                 Status::Warning,
                 tr!(

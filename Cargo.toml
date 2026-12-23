@@ -223,7 +223,7 @@ apple-native-keyring-store = { version = "1.0.3", default-features = false, feat
 # `Launcher` hands an address to the default browser, a separate program. The `windows` 0.101
 # that `process-wrap` brings enables only `Win32` foundation, security, I/O, job objects and
 # threading.
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }
 # - macOS: the AppKit bindings, for `NSWorkspace.accessibilityDisplayShouldReduceMotion` (declared
 #   `unsafe` in 0.2, safe from 0.3).
 # License: Zlib OR Apache-2.0 OR MIT. Maintained: madsmtm's repository; no release since 0.3.2 in

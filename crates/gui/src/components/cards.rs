@@ -168,7 +168,7 @@ impl Cards {
     fn card(
         &self,
         row: usize,
-        ringed: bool,
+        (focused, ringed): (bool, bool),
         theme: &Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -211,7 +211,7 @@ impl Cards {
                 .aria_position_in_set(row.saturating_add(1))
                 .aria_size_of_set(self.rows.count())
                 .when(
-                    active,
+                    active && focused,
                     gpui::StatefulInteractiveElement::aria_active_descendant,
                 )
                 .relative()
@@ -319,10 +319,12 @@ impl Render for Cards {
                 uniform_list(
                     "cards-in-view",
                     self.rows.count(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                         let theme = Theme::of(cx);
+                        // Another list can be in view beside this one.
+                        let focus = (this.focus.is_focused(window), ringed);
                         range
-                            .map(|row| this.card(row, ringed, &theme, cx).into_any_element())
+                            .map(|row| this.card(row, focus, &theme, cx).into_any_element())
                             .collect::<Vec<_>>()
                     }),
                 )

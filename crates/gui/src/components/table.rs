@@ -1493,7 +1493,9 @@ impl Draw<'_> {
             return el;
         }
         let theme = &self.theme;
-        el.aria_active_descendant().when(self.focused, |el| {
+        // Two tables can be in view, and only the focused one has a cell the keys act on.
+        el.when(self.focused, |el| {
+            let el = el.aria_active_descendant();
             if self.ringed {
                 el.child(inner_ring(theme, theme.radius_row))
             } else {

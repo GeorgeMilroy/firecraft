@@ -40,6 +40,16 @@
 //! some items keeps the lines already printed, and its error goes to standard error as for any
 //! other command.
 //!
+//! A query prints the line `{"unread": 1}` in the place of a document that FireCraft cannot read.
+//!
+//! ## Documents that cannot be read
+//!
+//! A listing or a query leaves out a document that holds something FireCraft cannot read, and its
+//! result counts them as `unread` (SEC-061). When that number is not 0, standard error says it as
+//! well, as `{"warning": {"code": "firestore.documents_unread", "facts": [{"name": "unread",
+//! "value"}]}}`, so that a script that reads only the documents is not led to think it has them
+//! all. The command succeeded, and the exit code is 0.
+//!
 //! A command that changes documents prints its result as one such line, and, when it is refused
 //! because a document changed or breaks a rule, one line before that error with both versions of
 //! each document or with the rules: they are the project's data, which no error holds.
@@ -335,16 +345,37 @@ async fn run_command(
     watcher: &interrupt::Watcher,
 ) -> u8 {
     match outcome(engine, id, source, confirm, watcher).await {
-        Ok(result) if STREAMED.contains(&id) => {
-            output::out(&compact(&result));
-            0
-        }
         Ok(result) => {
-            output::out_json(&result);
+            if STREAMED.contains(&id) {
+                output::out(&compact(&result));
+            } else {
+                output::out_json(&result);
+            }
+            let unread = unread_of(id, &result);
+            if unread > 0 {
+                output::err(&output::pretty(&output::unread_json(unread)));
+            }
             0
         }
         Err(code) => code,
     }
+}
+
+/// How many documents the result of `id` counts as not readable (SEC-061). Only the commands that
+/// read documents by the page count them; the member `unread` of another command's result is not
+/// about documents.
+fn unread_of(id: &str, result: &Value) -> u64 {
+    let places: &[&str] = match id {
+        "firestore.documents.list" | "firestore.documents.query" | "firestore.queries.run_many" => {
+            &["/unread"]
+        }
+        "firestore.queries.run" => &["/page/unread", "/targets/unread"],
+        _ => &[],
+    };
+    places
+        .iter()
+        .filter_map(|place| result.pointer(place)?.as_u64())
+        .fold(0, u64::saturating_add)
 }
 
 /// The commands whose partial results are printed as they arrive, one JSON line each, before

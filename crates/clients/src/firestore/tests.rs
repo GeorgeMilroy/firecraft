@@ -1043,10 +1043,7 @@ fn every_error_and_debug_form_holds_no_name_or_value() {
             full("elsewhere/secret-doc")
         ),
         r#"{"documents":[],"nextPageToken":7}"#.to_owned(),
-        format!(
-            r#"{{"documents":[{{"name":"{}","createTime":"secret-value"}}]}}"#,
-            full("secret-col/secret-doc")
-        ),
+        r#"{"documents":[{"createTime":"secret-value"}]}"#.to_owned(),
     ] {
         let rig = Rig::new();
         rig.answer(200, &answer);
@@ -1268,15 +1265,17 @@ fn a_member_the_api_may_add_later_is_passed_over_in_every_answer() {
         rig.start_by(),
     ));
     assert!(matches!(outcome, CommitOutcome::Applied(_)), "{outcome:?}");
-    // A value stays strict: a member it does not know is refused with its place.
+    // A value stays strict: a document that holds a member it does not know is not read. It is
+    // counted, and hides no other.
     rig.answer(
         200,
         &format!(
-            r#"{{"documents":[{{"name":"{}","fields":{{"x":{{"integerValue":"1","later":1}}}}}}]}}"#,
-            name("c/a")
+            r#"{{"documents":[{{"name":"{}","fields":{{"x":{{"integerValue":"1","later":1}}}}}},{{"name":"{}","fields":{{}}}}]}}"#,
+            name("c/a"),
+            name("c/b")
         ),
     );
-    let error = rig
+    let page = rig
         .drive(list_documents(
             &rig.retrier(),
             &google(),
@@ -1284,14 +1283,63 @@ fn a_member_the_api_may_add_later_is_passed_over_in_every_answer() {
             page_size(10),
             None,
         ))
-        .unwrap_err();
-    let FirestoreError::Unreadable(unreadable) = &error else {
-        panic!("{error:?}")
+        .unwrap();
+    assert!(matches!(&page.entries[..], [Entry::Found(_)]));
+    assert_eq!((page.unread, page.counts.reads), (1, 2));
+}
+
+/// Only a document that names itself, in the collection asked, is counted in place of being given;
+/// any other refuses the page whole, and what arrived is counted for the meter.
+#[test]
+fn a_document_of_a_listing_that_cannot_be_read_is_counted_only_where_it_belongs() {
+    covers!("SEC-061", "FS-306", "FS-140");
+    let odd = |name: &str| format!(r#"{{"name":{name},"fields":{{"x":{{"later":"secret"}}}}}}"#);
+    let good = |path: &str| format!(r#"{{"name":"{}","fields":{{}}}}"#, name(path));
+    let quoted = |path: &str| format!("\"{}\"", name(path));
+    let list = |documents: &[String]| {
+        let rig = Rig::new();
+        rig.answer(
+            200,
+            &format!(
+                r#"{{"documents":[{}],"nextPageToken":"more"}}"#,
+                documents.join(",")
+            ),
+        );
+        rig.drive(list_documents(
+            &rig.retrier(),
+            &google(),
+            &collection("c"),
+            page_size(10),
+            None,
+        ))
     };
-    assert_eq!(
-        unreadable.place(),
-        [PlaceStep::Entry(0), PlaceStep::Field("x".to_owned())]
-    );
+    for at in 0..3 {
+        let mut documents = vec![good("c/a"), good("c/b"), good("c/c")];
+        documents[at] = odd(&quoted(["c/a", "c/b", "c/c"][at]));
+        let page = list(&documents).unwrap();
+        let paths: Vec<String> = page.entries.iter().map(|it| it.path().format()).collect();
+        let mut expected = vec!["c/a", "c/b", "c/c"];
+        expected.remove(at);
+        assert_eq!(paths, expected);
+        assert_eq!((page.unread, page.counts.reads), (1, 3));
+        // The next page is the token's, whichever document was the last.
+        assert!(page.next.is_some());
+    }
+    for strange in [
+        odd(&quoted("other/a")),
+        odd(&quoted("c/a/c/b")),
+        odd("7"),
+        odd("\"projects/demo-project/databases/other/documents/c/a\""),
+        r#"{"fields":{"x":{"later":"secret"}}}"#.to_owned(),
+    ] {
+        let error = list(&[good("c/a"), strange.clone()]).unwrap_err();
+        let FirestoreError::Unreadable(unreadable) = &error else {
+            panic!("{strange}: {error:?}")
+        };
+        assert_eq!(unreadable.place().first(), Some(&PlaceStep::Entry(1)));
+        assert_eq!(error.counts().reads, 2);
+        assert!(!format!("{error:?}").contains("secret"));
+    }
 }
 
 // ----- the listing of documents ----------------------------------------------------------------

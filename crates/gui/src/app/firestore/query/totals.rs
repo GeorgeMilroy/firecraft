@@ -187,13 +187,13 @@ impl AppView {
             line()
                 .flex_nowrap()
                 .items_start()
-                .child(self.calculated(shown, collection.totals_are_of_the_rows(), theme))
+                .child(self.calculated(shown, collection, theme))
                 .child(hide)
                 .into_any_element(),
         )
     }
 
-    fn calculated(&self, shown: &Calculated, of_the_rows: bool, theme: &Theme) -> AnyElement {
+    fn calculated(&self, shown: &Calculated, collection: &Collection, theme: &Theme) -> AnyElement {
         let c = theme.colors;
         let results = shown.results.iter().enumerate().map(|(at, (name, value))| {
             div()
@@ -211,8 +211,11 @@ impl AppView {
             None => tr!("Of the whole collection"),
         };
         let mut notes = vec![of];
-        if !of_the_rows {
+        if !collection.totals_are_of_the_rows() {
             notes.push(tr!("Not of the query whose documents are shown"));
+        } else if collection.unread() > 0 {
+            // The server knows them, and the rows do not hold them.
+            notes.push(tr!("With the documents that cannot be read here"));
         }
         if !shown.covers.is_empty() {
             let fields = shown.covers.join(", ");

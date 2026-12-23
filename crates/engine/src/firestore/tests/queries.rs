@@ -10,6 +10,8 @@ use firecraft_testkit::standins::firestore::{FirestoreAnswer, FirestoreRequest, 
 use super::*;
 use crate::{Event, Options};
 
+mod unread;
+
 /// The read time the answers carry: one second after the rig's clock starts.
 const T: &str = "2025-12-19T00:00:01Z";
 const T_SHOWN: &str = "2025-12-19T00:00:01.000000Z";

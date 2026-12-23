@@ -5,6 +5,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, columns_json, tab_separated, typed_rows,
@@ -106,6 +107,24 @@ impl AppView {
         })
     }
 
+    /// Copies whole rows, unless they stand for everything and not everything could be read
+    /// (SEC-061): judged now, since a page may have come after the menu opened.
+    fn write_rows(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        rows: &[usize],
+        form: Form,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.front.firestore.refuses_selected(tab) {
+            self.settle(window, cx);
+        } else {
+            self.write_block(tab, way, rows, None, form, cx);
+        }
+    }
+
     fn write_block(
         &self,
         tab: TabId,
@@ -132,8 +151,19 @@ impl AppView {
     }
 
     /// The copy of the keyboard: the active cell, or every column of the selected rows when
-    /// they are several (UX-105). In a text it is the selected lines.
-    pub(in crate::app) fn copy_shown(&self, tab: TabId, typed: bool, cx: &mut Context<Self>) {
+    /// they are several (UX-105). In a text it is the selected lines. What was selected all at once,
+    /// and the folded line that holds a whole text, stand for everything (SEC-061).
+    pub(in crate::app) fn copy_shown(
+        &mut self,
+        tab: TabId,
+        typed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shows_all_selected(tab, cx) && self.front.firestore.refuses_all(tab) {
+            self.settle(window, cx);
+            return;
+        }
         let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
             return;
         };
@@ -190,6 +220,29 @@ impl AppView {
         }
     }
 
+    /// Whether the copy of the keyboard would take everything that `tab` shows.
+    fn shows_all_selected(&self, tab: TabId, cx: &Context<Self>) -> bool {
+        let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
+            return false;
+        };
+        let Some(Surface::Grid(table)) = pane.surface(way) else {
+            return false;
+        };
+        let table = table.read(cx);
+        if table.is_all_selected() {
+            return true;
+        }
+        let Some(Held::Lines(lines)) = pane.held(way) else {
+            return false;
+        };
+        let holds_all = |row: usize| lines.opens_all(row) && lines.open(row) == Some(false);
+        if table.selected().len() > 1 {
+            table.selected().iter().any(|row| holds_all(*row))
+        } else {
+            table.active().row.is_some_and(holds_all)
+        }
+    }
+
     pub(super) fn this_of(&self, tab: TabId) -> Option<firecraft_model::firestore::DatabaseName> {
         let state = &self.front.firestore;
         state
@@ -233,7 +286,7 @@ impl AppView {
             return Vec::new();
         };
         let sorted = collection.sort().filter(|(sorted, _)| sorted == column);
-        let all = collection.more_rows() == More::None;
+        let all = collection.more_rows() == More::None && collection.unread() == 0;
         let sort = |down: Option<bool>| {
             let column = column.to_owned();
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -386,12 +439,13 @@ impl AppView {
             Some(Surface::Grid(table)) => table.read(cx).selected().iter().copied().collect(),
             _ => Vec::new(),
         };
-        let rows = if selected.contains(&row) {
-            selected
-        } else {
-            vec![row]
-        };
+        let selects = selected.contains(&row);
+        let rows = if selects { selected } else { vec![row] };
         let count = rows.len();
+        let state = self.front.firestore.collection(tab);
+        let not_all = state
+            .and_then(Collection::why_not_selected)
+            .filter(|_| way == Way::Table && selects);
         let copies = [
             (tr!("Tab-separated text"), Form::Tabs),
             (tr!("Typed JSON"), Form::Typed),
@@ -400,8 +454,12 @@ impl AppView {
         ]
         .map(|(label, form)| {
             let rows = rows.clone();
-            Deed::does(label, None, move |this, _, cx| {
-                this.write_block(tab, way, &rows, None, form, cx);
+            Deed::does(label, None, move |this, window, cx| {
+                if selects {
+                    this.write_rows(tab, way, &rows, form, window, cx);
+                } else {
+                    this.write_block(tab, way, &rows, None, form, cx);
+                }
             })
             .into()
         });
@@ -412,6 +470,7 @@ impl AppView {
                 Vec::new(),
             )
             .inner(copies.into())
+            .unless(not_all)
             .into(),
         );
         offers
@@ -499,27 +558,34 @@ impl AppView {
         let Some(Held::Lines(lines)) = self.pane(tab).and_then(|pane| pane.held(Way::Json)) else {
             return Vec::new();
         };
-        let mut offers = Vec::new();
-        offers.push(copy_text(
-            if lines.open(row).is_some() {
-                tr!("Copy this part")
-            } else {
-                tr!("Copy the line")
-            },
-            lines.part(row),
-        ));
-        offers.push(
-            Deed::does(tr!("Copy all"), Some(Icon::Copy), move |this, _, cx| {
-                this.copy_json(tab, cx);
-            })
-            .into(),
-        );
-        offers
+        let state = self.front.firestore.collection(tab);
+        let not_all = state.and_then(Collection::why_not_all);
+        let part = if lines.open(row).is_some() {
+            tr!("Copy this part")
+        } else {
+            tr!("Copy the line")
+        };
+        let copies_all = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.copy_json(tab, window, cx);
+        };
+        // The part that the first line opens is the whole text.
+        let part: Offer = if lines.opens_all(row) {
+            Deed::does(part, Some(Icon::Copy), copies_all)
+                .unless(not_all.clone())
+                .into()
+        } else {
+            copy_text(part, lines.part(row))
+        };
+        let all = Deed::does(tr!("Copy all"), Some(Icon::Copy), copies_all).unless(not_all);
+        vec![part, all.into()]
     }
 
-    /// Copies the whole text of the JSON view, as it is written.
-    pub(super) fn copy_json(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        if let Some(json) = self.json_mut(tab) {
+    /// Copies the whole text of the JSON view, as it is written, unless documents of the result
+    /// cannot be read (SEC-061).
+    pub(super) fn copy_json(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.front.firestore.refuses_all(tab) {
+            self.settle(window, cx);
+        } else if let Some(json) = self.json_mut(tab) {
             let text = json.text().to_owned();
             clipboard::write(text, cx).detach();
         }

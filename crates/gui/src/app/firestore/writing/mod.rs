@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::DataView;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
@@ -233,7 +233,7 @@ impl AppView {
         {
             table.update(cx, |table, cx| {
                 let column = table.active().column;
-                table.set_selection([place].into(), cx);
+                table.set_selection([place].into(), false, cx);
                 table.go_to(
                     Place {
                         row: Some(place),
@@ -749,6 +749,9 @@ impl AppView {
         let edited = spot.clone();
         let several = selected.len() > 1;
         let count = selected.len();
+        // Those that were selected all at once stand for everything (SEC-061).
+        let collection = self.front.firestore.collection(tab).filter(|_| several);
+        let not_all = collection.and_then(Collection::why_not_selected);
         let doomed = if several {
             selected
         } else {
@@ -790,6 +793,7 @@ impl AppView {
             .danger()
             .unless(locked)
             .unless(busy)
+            .unless(not_all)
             .into(),
         ]
     }

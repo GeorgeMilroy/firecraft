@@ -65,6 +65,7 @@ pub(super) enum Say {
     Stale,
     Refresh,
     More,
+    Unread,
     Note,
     Type,
     Unsaved,
@@ -84,6 +85,7 @@ impl Say {
             Self::Stale => "stale",
             Self::Refresh => "refresh",
             Self::More => "more",
+            Self::Unread => "unread",
             Self::Note => "note",
             Self::Type => "type",
             Self::Unsaved => "unsaved",
@@ -99,7 +101,10 @@ impl Say {
 
     /// Whether it says that its holder has more than is shown.
     const fn tells_of_more(self) -> bool {
-        matches!(self, Self::Busy | Self::Failed | Self::Again | Self::More)
+        matches!(
+            self,
+            Self::Busy | Self::Failed | Self::Again | Self::More | Self::Unread
+        )
     }
 }
 
@@ -476,6 +481,15 @@ impl AppView {
 
     /// What is below the last item that `spot` holds.
     fn rest(spot: &Spot, id: &str, level: usize, listed: &Listed, items: &mut Items) {
+        if listed.unread() > 0 {
+            let text = tr!(
+                one: "{count} document could not be read here",
+                other: "{count} documents could not be read here",
+                count = listed.unread()
+            );
+            let icon = Icon::TriangleAlert;
+            items.say(Say::Unread, id, level, &text, icon, Tone::Warning);
+        }
         if listed.is_loading() {
             items.busy(id, level, tr!("Loading"));
         }
@@ -511,7 +525,7 @@ impl AppView {
                 Icon::Ellipsis,
                 Stands::Does(read(Reading::More(spot.clone(), None))),
             );
-        } else if listed.is_read() && listed.entries().is_empty() {
+        } else if listed.is_read() && listed.entries().is_empty() && listed.unread() == 0 {
             let text = match spot.kind() {
                 SpotKind::Database => tr!("No collections"),
                 SpotKind::Collection => tr!("No documents"),
@@ -728,7 +742,7 @@ mod tests {
     use firecraft_ui_core::app::front::firestore::spot::Spot;
     use std::collections::HashSet;
 
-    const SAYS: [Say; 12] = [
+    const SAYS: [Say; 13] = [
         Say::Busy,
         Say::Nothing,
         Say::Failed,
@@ -737,6 +751,7 @@ mod tests {
         Say::Stale,
         Say::Refresh,
         Say::More,
+        Say::Unread,
         Say::Note,
         Say::Type,
         Say::Unsaved,

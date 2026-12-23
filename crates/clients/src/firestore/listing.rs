@@ -6,7 +6,9 @@
 //!
 //! With `showMissing`, an entry that holds no field and no time (KC-110, KC-532) is a path without
 //! a document, counted as an estimated read; every other entry is a document, counted as one read
-//! (FS-140, FS-142). An entry outside the collection asked refuses the page whole (FS-306); a
+//! (FS-140, FS-142). An entry outside the collection asked refuses the page whole (FS-306), and so
+//! does one without a name that can be read; a document that names itself and holds what this version
+//! does not know is counted, and the others are given (SEC-061); a
 //! member FireCraft does not know is passed over (SEC-061). A page is refused once it passes
 //! 64 MiB while it arrives (SEC-061). A page is handed on whole or not at all, so one whose body
 //! breaks off is read again from its first byte (ARC-052); the documents it had brought until then
@@ -55,6 +57,8 @@ impl Entry {
 pub struct DocumentsPage {
     /// The entries, in the server's order (KC-465).
     pub entries: Vec<Entry>,
+    /// How many more documents the page holds that this version cannot read (SEC-061).
+    pub unread: u64,
     /// The token of the next page; more exist exactly while one is returned (FS-009).
     pub next: Option<PageToken>,
     /// One read per document, one estimated read per path without a document, those received by
@@ -257,6 +261,7 @@ pub(crate) fn read_page(
         return Err(unreadable(request, text!("not_an_object"), Vec::new()));
     }
     let mut entries = Vec::new();
+    let mut unread = 0_u64;
     let mut counts = Counts::default();
     // The documents and the token are read; any member Google adds later is passed over
     // (SEC-061).
@@ -270,21 +275,33 @@ pub(crate) fn read_page(
         let refused = |error: FirestoreError| error.with_counts(counts);
         entries.reserve(items.len());
         for (index, item) in items.iter().enumerate() {
-            let entry = read_entry(item, database, index, listing).map_err(refused)?;
+            let (path, entry) = match read_entry(item, database, index, listing) {
+                Ok(entry) => (entry.path().clone(), Some(entry)),
+                // One that names itself hides no other (SEC-061).
+                Err(error) => {
+                    let name = item.get("name");
+                    let path = name.and_then(|name| document_path(name, database.name()));
+                    (path.ok_or_else(|| refused(error))?, None)
+                }
+            };
             // An entry outside the collection asked would be shown, and later written, in the
             // wrong place: the page is refused whole (FS-306).
-            if entry.path().parent() != *collection {
+            if path.parent() != *collection {
                 return Err(refused(unreadable(
                     request,
                     text!("name_outside_collection"),
                     vec![PlaceStep::Entry(index)],
                 )));
             }
-            entries.push(entry);
+            match entry {
+                Some(entry) => entries.push(entry),
+                None => unread = unread.saturating_add(1),
+            }
         }
     }
     Ok(DocumentsPage {
         entries,
+        unread,
         next: next_page(request, &answer).map_err(|error| error.with_counts(counts))?,
         counts,
     })

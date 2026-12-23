@@ -12,7 +12,8 @@
 //! - **The checks' refusal** (FS-048): every violation a database of the edition refuses, in one
 //!   error ([`check_violations`]).
 //! - **The cursor of the next page** (FS-044): the last document of a page, handed to the caller
-//!   as text it gives back unchanged ([`write_cursor`], [`read_cursor`]).
+//!   as text it gives back unchanged ([`write_cursor`], [`read_cursor`]); after one that cannot be
+//!   read, only while what the order needs of it could be ([`cursor_after_unread`]).
 //! - **A target** (FS-211): a query moved to another collection or collection group
 //!   ([`retarget`]).
 
@@ -21,9 +22,9 @@ use std::time::Duration;
 
 use firecraft_clients::firestore::{DOCUMENTS_ANSWER_LIMIT, MAX_VALUE_DEPTH};
 use firecraft_model::firestore::query::{
-    ParentSegment, Query, QueryViolation, Target, query_violations,
+    ParentSegment, Query, QueryViolation, Target, cursor_values, query_violations, written_order,
 };
-use firecraft_model::firestore::{DatabaseName, Document, Edition, Timestamp, rest};
+use firecraft_model::firestore::{DatabaseName, Document, Edition, Map, Timestamp, rest};
 use firecraft_model::json::{self, Limits, Style};
 use firecraft_model::{Category, Error, ErrorCode, UtcTime, error_code, text};
 
@@ -310,6 +311,35 @@ pub fn write_cursor(last: &Document, database: &DatabaseName) -> String {
         ("fields".to_owned(), rest::write_fields(&last.fields)),
     ]);
     json::write(&document, Style::Compact)
+}
+
+/// The cursor of the page after `last`, a document of which only a part could be read: with no
+/// value but those that the order of `query` needs, or `None` when one of them is missing. None is
+/// guessed, since a page that began elsewhere would leave documents out, or repeat them, in silence
+/// (FS-044, SEC-061).
+#[must_use]
+pub fn cursor_after_unread(
+    last: &Document,
+    query: &Query,
+    database: &DatabaseName,
+) -> Option<String> {
+    let orders = written_order(query);
+    cursor_values(&orders, last, database).ok()?;
+    let mut fields = Map::new();
+    for order in &orders {
+        if let Some(name) = order.field.segments().first()
+            && let Some(value) = last.fields.get(name)
+        {
+            fields.insert(name.clone(), value.clone());
+        }
+    }
+    let needed = Document {
+        path: last.path.clone(),
+        fields,
+        create_time: None,
+        update_time: None,
+    };
+    Some(write_cursor(&needed, database))
 }
 
 /// The document `text`, a cursor [`write_cursor`] wrote for `database`.

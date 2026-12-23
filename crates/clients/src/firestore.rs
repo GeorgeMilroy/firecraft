@@ -26,7 +26,8 @@
 //!   FS-088, FS-080, FS-091, FS-216), retried only as ARC-053 allows.
 //!
 //! - [`run_query`]: one page of `runQuery` (KC-033, KC-468), sent as the query model prepared
-//!   it, each document handed on as its message is read (FS-052); [`run_aggregation`]: one to
+//!   it, each document handed on as its message is read (FS-052), one that cannot be read as a
+//!   count (SEC-061); [`run_aggregation`]: one to
 //!   five aggregations of `runAggregationQuery` (KC-460), each result typed (FS-047).
 //!
 //! # Addresses
@@ -107,7 +108,7 @@ pub use listing::{
     list_with_missing, list_with_missing_request,
 };
 pub use query::{
-    AGGREGATION_ANSWER_LIMIT, AggregateResult, AggregateValue, Aggregated, PARENT_INVALID,
+    AGGREGATION_ANSWER_LIMIT, AggregateResult, AggregateValue, Aggregated, Arrival, PARENT_INVALID,
     QueryFailure, QueryPage, run_aggregation, run_aggregation_request, run_query,
     run_query_request, structured_query_json,
 };

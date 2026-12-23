@@ -11,12 +11,13 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
 use firecraft_ui_core::data_views::rows::More;
 use firecraft_ui_core::dates;
+use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::super::parts::{empty, say};
+use super::super::parts::{banner, empty, say};
 use super::panes::{Surface, Way};
 use super::tab::{middle, read, strip};
 use crate::components::Use;
@@ -113,6 +114,16 @@ impl AppView {
             };
             parts.push(self.halted_over((id, None), halted, collection.spot(), again, theme, cx));
         }
+        // Over the rows in every view of them, for as long as it holds (UX-161).
+        parts.extend(collection.unread_notice().map(|said| {
+            let notice = banner("unread", Status::Warning, &said, Vec::new(), theme);
+            div()
+                .flex_none()
+                .w_full()
+                .p(theme.space.s)
+                .child(notice)
+                .into_any_element()
+        }));
         parts.extend(self.filter_panel(tab, collection, theme, cx));
         if collection.rows().is_empty() {
             parts.push(self.no_documents(tab, collection, theme, cx));
@@ -203,7 +214,12 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (text, action) = if collection.query().is_some() {
+        let (text, action) = if collection.unread() > 0 {
+            (
+                tr!("None of the documents that were read can be shown here."),
+                None,
+            )
+        } else if collection.query().is_some() {
             (tr!("No document matches the query."), None)
         } else if collection.shows_missing() {
             (tr!("Nothing is stored at this path, nor below it."), None)
@@ -218,9 +234,14 @@ impl AppView {
                 Some(show.into_any_element()),
             )
         };
+        let title = if collection.unread() > 0 {
+            tr!("Nothing to show")
+        } else {
+            tr!("No documents")
+        };
         middle(
             "no-documents",
-            empty(Icon::Inbox, &tr!("No documents"), &text, action, theme),
+            empty(Icon::Inbox, &title, &text, action, theme),
             theme,
         )
     }
@@ -260,8 +281,9 @@ impl AppView {
                     .into_any_element(),
             })
             .filter(|_| self.class != LayoutClass::Compact);
-        let json =
-            (way == Way::Json).then(|| self.json_strip(tab, &collection.looks.json, theme, cx));
+        let not_all = collection.why_not_all();
+        let json = (way == Way::Json)
+            .then(|| self.json_strip(tab, &collection.looks.json, not_all, theme, cx));
         let cell = (way == Way::Table)
             .then(|| self.cell_layer(tab, theme, cx))
             .flatten();
@@ -294,10 +316,12 @@ impl AppView {
     }
 
     /// The line over JSON: that it is for reading only (UX-111), which JSON it is, and folding.
+    /// `not_all` is why the whole text is not copied.
     pub(super) fn json_strip(
         &self,
         tab: TabId,
         json: &JsonViewState,
+        not_all: Option<String>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -347,6 +371,16 @@ impl AppView {
                 this.folded(tab, window, cx);
             }))
         };
+        let copy_all = Button::new("copy-all", tr!("Copy all"))
+            .icon(Icon::Copy)
+            .kind(Kind::Quiet)
+            .height(Height::Compact);
+        let copy_all = match not_all {
+            Some(reason) => copy_all.disabled(reason),
+            None => copy_all.on_click(cx.listener(move |this, _, window, cx| {
+                this.copy_json(tab, window, cx);
+            })),
+        };
         strip("json-bar", theme)
             .border_b(theme.hairline)
             .child(
@@ -357,13 +391,7 @@ impl AppView {
             .child(forms)
             .child(fold("fold-all", tr!("Fold all"), true))
             .child(fold("unfold-all", tr!("Unfold all"), false))
-            .child(
-                Button::new("copy-all", tr!("Copy all"))
-                    .icon(Icon::Copy)
-                    .kind(Kind::Quiet)
-                    .height(Height::Compact)
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_json(tab, cx))),
-            )
+            .child(copy_all)
             .into_any_element()
     }
 
@@ -398,11 +426,14 @@ impl AppView {
             ));
         }
         if collection.sort().is_some() {
-            said.push(if collection.more_rows() == More::None {
-                tr!("Sorted loaded rows")
-            } else {
-                tr!("Loaded rows only are sorted")
-            });
+            said.push(
+                if collection.more_rows() == More::None && collection.unread() == 0 {
+                    tr!("Sorted loaded rows")
+                } else {
+                    tr!("Loaded rows only are sorted")
+                },
+            );
+            said.extend(collection.unread_beside());
             said.extend(collection.sort_notes().iter().cloned());
         }
         let time = |text: &str| self.read_at(text);
@@ -423,13 +454,6 @@ impl AppView {
                 one: "{count} field has no column; the tree and JSON show it",
                 other: "{count} fields have no column; the tree and JSON show them",
                 count = collection.fields_without_column()
-            ));
-        }
-        if collection.unread() > 0 {
-            said.push(tr!(
-                one: "{count} document arrived in a form that cannot be read here",
-                other: "{count} documents arrived in a form that cannot be read here",
-                count = collection.unread()
             ));
         }
         let loading = collection.is_loading();

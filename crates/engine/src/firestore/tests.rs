@@ -1408,8 +1408,10 @@ fn the_documents_of_a_page_that_is_refused_are_counted() {
         document(2, json!({"a": {"newKindValue": 1}})),
         document(3, json!({})),
         missing,
+        // It names another collection, for which the page is refused whole.
+        {"name": "projects/demo-project/databases/(default)/documents/other/x", "fields": {}},
     ]});
-    for (show_missing, exact, estimated) in [(true, 3, 1), (false, 4, 0)] {
+    for (show_missing, exact, estimated) in [(true, 4, 1), (false, 5, 0)] {
         let rig = rig();
         let id = rig.real();
         rig.firestore.answer(
@@ -1426,6 +1428,40 @@ fn the_documents_of_a_page_that_is_refused_are_counted() {
         assert_eq!(figures["exact"]["reads"], exact, "{figures}");
         assert_eq!(figures["estimated"]["reads"], estimated, "{figures}");
     }
+}
+
+#[test]
+fn a_document_that_cannot_be_read_hides_none_of_a_listing() {
+    covers!("SEC-061", "FS-009");
+    let document = |id: &str, fields: Value| {
+        json!({
+            "name": format!("projects/demo-project/databases/(default)/documents/users/{id}"),
+            "fields": fields,
+        })
+    };
+    let page = json!({"documents": [
+        document("a", json!({})),
+        document("b", json!({"x": {"newKindValue": 1}})),
+        document("c", json!({})),
+    ]});
+    let rig = rig();
+    let id = rig.real();
+    rig.firestore.answer(
+        &place("GET", GOOGLE, &format!("{ROOT}/users")),
+        200,
+        &page.to_string(),
+    );
+    let listed = rig
+        .run(
+            "firestore.documents.list",
+            &json!({"connection": id, "collection": "users"}),
+        )
+        .unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(
+        (&listed["unread"], &listed["loaded"]),
+        (&json!(1), &json!(3))
+    );
 }
 
 // The query commands (FS-009 to FS-057, FS-211), on the same rig.

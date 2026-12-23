@@ -101,7 +101,10 @@ impl AppView {
         let count = collection.filtered();
         let clear = Self::clear_filter_button(tab, collection, cx);
         if !filter.open {
-            let said = tr!("Loaded rows only: {shown}", shown = count?);
+            let mut said = tr!("Loaded rows only: {shown}", shown = count?);
+            if let Some(unread) = collection.unread_beside() {
+                said = format!("{said} · {unread}");
+            }
             return Some(
                 strip("filter-line", theme)
                     .border_b(theme.hairline)
@@ -150,6 +153,9 @@ impl AppView {
         } else {
             tr!("Loaded rows only. Nothing is sent, and the server's result may differ.")
         };
+        // Neither the conditions nor the search can say anything of them.
+        let unread = collection.unread_beside();
+        let unread = unread.map(|words| say(&words, Type::Caption, c.warning, theme));
         let missed = collection.filter_misses();
         let missed = (!missed.is_empty()).then(|| {
             let words = tr!(
@@ -205,6 +211,7 @@ impl AppView {
                         .px(theme.space.m)
                         .pb(theme.space.xs)
                         .child(about)
+                        .children(unread)
                         .children(missed),
                 )
                 .child(

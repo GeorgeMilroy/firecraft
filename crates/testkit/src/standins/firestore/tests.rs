@@ -16,7 +16,7 @@ use std::time::Duration;
 use std::ops::ControlFlow;
 
 use firecraft_clients::firestore::{
-    Attribute, CommitOutcome, DataAccess, DatabaseMode, Destination, FirestoreDatabase,
+    Arrival, Attribute, CommitOutcome, DataAccess, DatabaseMode, Destination, FirestoreDatabase,
     FirestoreError, Precondition, Write, batch_get, commit, list_collection_ids, list_databases,
     list_with_missing, run_aggregation, run_query,
 };
@@ -230,7 +230,10 @@ async fn a_stream_that_ends_with_an_error_keeps_the_documents_before_it() {
         &database(),
         &page_request(),
         None,
-        |document| {
+        |arrival| {
+            let Arrival::Document(document) = arrival else {
+                panic!("every document of the answer can be read");
+            };
             seen.push(document.path.format());
             ControlFlow::Continue(())
         },

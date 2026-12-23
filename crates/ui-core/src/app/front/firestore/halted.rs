@@ -44,6 +44,18 @@ impl Halted {
         Self::of(Why::Refused, what, next_step)
     }
 
+    /// The last document of a page cannot be read as far as the next page needs (FS-044).
+    pub(super) fn next_page_unknown() -> Self {
+        let what = tr!("The next page cannot be asked for. What arrived is shown.");
+        let next = tr!(
+            "The page ends with a document whose value in a field that the query orders by cannot \
+             be read here, so it is not known where the next page begins. Order by another field, \
+             or choose Try again once that document has been changed, which reads the documents \
+             from the first page on."
+        );
+        Self::of(Why::Refused, what, next)
+    }
+
     fn of(why: Why, what: String, next_step: String) -> Self {
         Self {
             why,

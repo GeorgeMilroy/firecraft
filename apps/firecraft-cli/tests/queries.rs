@@ -50,6 +50,21 @@ fn message(collection: &str, n: i64, read_time: &str) -> String {
     )
 }
 
+/// The messages of the collection `odd`: of its three documents, the second holds a type of value
+/// that FireCraft does not know.
+fn odd() -> Vec<Value> {
+    let read_time = now();
+    (0..3)
+        .map(|n| {
+            let mut message: Value = serde_json::from_str(&message("odd", n, &read_time)).unwrap();
+            if n == 1 {
+                message["document"]["fields"]["held-field"] = json!({"laterValue": "held-value"});
+            }
+            message
+        })
+        .collect()
+}
+
 /// The answer to a query body: the documents after its cursor, as many as its limit.
 fn query_answer(body: &[u8]) -> String {
     let body: Value = serde_json::from_slice(body).unwrap();
@@ -58,6 +73,9 @@ fn query_answer(body: &[u8]) -> String {
         .as_str()
         .map_or(0, |after| after.parse::<i64>().unwrap().saturating_add(1));
     let collection = query["from"][0]["collectionId"].as_str().unwrap();
+    if collection == "odd" {
+        return Value::Array(odd()).to_string();
+    }
     let limit = query["limit"].as_i64().unwrap_or(DOCUMENTS);
     let read_time = body["readTime"].as_str().map_or_else(now, str::to_owned);
     let messages: Vec<String> = (first..DOCUMENTS.min(first.saturating_add(limit)))
@@ -78,6 +96,12 @@ fn firestore() -> Server {
             Answer::json(200, "Ok", "KC-177")
         } else if path == format!("{ROOT}:runQuery") {
             Answer::json(200, &query_answer(body), "KC-467")
+        } else if path == format!("{ROOT}/odd") {
+            let listed: Vec<Value> = odd()
+                .iter()
+                .map(|message| message["document"].clone())
+                .collect();
+            Answer::json(200, &json!({ "documents": listed }).to_string(), "KC-465")
         } else if path == format!("{ROOT}:runAggregationQuery") {
             Answer::json(
                 200,
@@ -330,4 +354,90 @@ fn an_aggregation_and_a_query_on_several_targets_run_from_the_cli() {
         .map(|line| line["target"].as_u64().unwrap())
         .collect();
     assert_eq!(targets, [[0; 10], [1; 10]].concat());
+}
+
+/// A listing, a query, a run on several targets and a run of a saved query each print the
+/// documents that can be read, count the one that cannot in the result and on standard error, and
+/// succeed. Nothing of that document is printed anywhere.
+#[test]
+fn documents_that_cannot_be_read_are_counted_in_the_result_and_on_standard_error() {
+    covers!(E: "SEC-061");
+    let home = TempDir::new("firecraft-cli-unread").unwrap();
+    let emulator = firestore();
+    let id = connection(home.path(), &emulator);
+    let mut query = users();
+    query["structuredQuery"]["from"][0]["collectionId"] = json!("odd");
+    let ran = |command: &str, params: &Value| {
+        let output = run_with(home.path(), command, params, &[]);
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        let said: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            said,
+            json!({"warning": {
+                "code": "firestore.documents_unread",
+                "facts": [{"name": "unread", "value": 1}],
+            }}),
+            "{command}"
+        );
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            for held in ["held-field", "held-value", "laterValue", "u01"] {
+                assert!(!text.contains(held), "{command}: {held}");
+            }
+        }
+        output
+    };
+
+    let listed: Value = serde_json::from_slice(
+        &ran(
+            "firestore.documents.list",
+            &json!({"connection": id, "collection": "odd", "page_size": 10}),
+        )
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(listed["unread"], 1);
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 2);
+
+    let (parts, page) = lines(&ran(
+        "firestore.documents.query",
+        &json!({"connection": id, "query": query, "page_size": 10}),
+    ));
+    assert_eq!(parts[0]["document"]["path"], "odd/u00");
+    assert_eq!(parts[1], json!({"unread": 1}));
+    assert_eq!(parts[2]["document"]["path"], "odd/u02");
+    assert_eq!((&page["received"], &page["unread"]), (&json!(3), &json!(1)));
+
+    let (_, many) = lines(&ran(
+        "firestore.queries.run_many",
+        &json!({"query": query, "page_size": 10, "targets": [{"connection": id}]}),
+    ));
+    assert_eq!(
+        (&many["documents"], &many["unread"]),
+        (&json!(2), &json!(1))
+    );
+
+    let saved = run_with(
+        home.path(),
+        "firestore.queries.save",
+        &json!({"query": query, "name": "Odd", "scope": "all"}),
+        &[],
+    );
+    let saved: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let (parts, run) = lines(&ran(
+        "firestore.queries.run",
+        &json!({"id": saved["id"], "connection": id}),
+    ));
+    assert_eq!(parts.len(), 3);
+    assert_eq!(run["page"]["unread"], 1);
+
+    // A result that holds every document says nothing.
+    let whole = run_with(
+        home.path(),
+        "firestore.documents.query",
+        &json!({"connection": id, "query": users(), "page_size": 30}),
+        &[],
+    );
+    assert_eq!(lines(&whole).1["unread"], 0);
+    assert!(whole.stderr.is_empty());
 }

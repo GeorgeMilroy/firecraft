@@ -1061,7 +1061,7 @@ impl Writing {
         std::mem::take(&mut self.landed)
     }
 
-    fn say(&mut self, status: Status, text: String) {
+    pub(super) fn say(&mut self, status: Status, text: String) {
         self.news.push(News {
             status,
             text,

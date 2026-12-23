@@ -586,6 +586,11 @@ All notable changes to FireCraft are recorded here. The format follows
   documents since, both versions of each are shown, and the user decides for each of them. When the
   last change cannot be undone, or its answer was lost, FireCraft says so and undoes no earlier one
   in its place; going to an earlier one is a step of its own.
+- A document that holds a value FireCraft does not know no longer hides the others of its page.
+  Collections, queries and the navigator show the others and say how many are left out, and the
+  results of the commands count them as `unread`, which the CLI also says on its error stream.
+  Copying or deleting everything at once is refused while some are left out; rows that you pick
+  are copied and deleted as before.
 
 ### Changed
 

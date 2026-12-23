@@ -17,7 +17,7 @@ use crate::pictures::{first, pictures};
 use crate::rig::{PROJECT, Rig, window};
 
 /// Opens or closes the item `name` with its chevron.
-fn unfold(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn unfold(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let item = stage.node("TreeItem", name);
     let [left, top, _, _] = item.bounds.unwrap();
     let level = u16::try_from(item.level.unwrap()).unwrap();
@@ -67,6 +67,7 @@ fn a_document_named_like_a_line_of_the_navigator_opens_as_itself() {
         "note",
         "nothing",
         "type",
+        "unread",
         "unsaved",
     ];
     let rig = stocked();
@@ -664,42 +665,6 @@ fn the_filter_says_that_it_searches_what_is_loaded() {
         &mut stage,
         "There is more below items that do not match."
     ));
-}
-
-#[test]
-fn a_page_with_a_document_that_cannot_be_read_says_so_and_offers_to_try_again() {
-    covers!(UI: "SEC-061");
-    let rig = stocked();
-    let put = |fields: serde_json::Value| {
-        rig.network.firestore(|firestore| {
-            firestore.put(DEFAULT, "odd/first", json!({}));
-            firestore.put(DEFAULT, "odd/later", fields);
-        });
-    };
-    put(json!({"x": {"laterValue": 1}}));
-    let mut stage = rig.mount(first());
-    collection(&rig, &mut stage, "odd");
-    // What came before it is shown, and not as if it were all.
-    assert_eq!(ids(&mut stage), ["first"]);
-    let why = "this version of FireCraft cannot read";
-    assert!(says(&mut stage, "This page was read only in part"));
-    assert!(says(&mut stage, why));
-    assert!(!says(&mut stage, "all loaded"));
-    unfold(&rig, &mut stage, "odd");
-    let shown = items(&mut stage).join(" | ");
-    assert!(shown.contains("The documents were not listed"), "{shown}");
-    assert!(shown.contains("Try again"), "{shown}");
-
-    put(json!({}));
-    rig.click(&mut stage, "Button", "Try again");
-    assert_eq!(ids(&mut stage), ["first", "later"]);
-    assert!(!says(&mut stage, "This page was read only in part"));
-    rig.click(&mut stage, "TreeItem", "Try again");
-    let shown = items(&mut stage).join(" | ");
-    assert!(
-        !shown.contains("Try again") && !says(&mut stage, why),
-        "{shown}"
-    );
 }
 
 #[test]

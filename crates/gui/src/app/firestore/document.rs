@@ -213,7 +213,7 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .children(json.then(|| self.json_strip(tab, &document.json, theme, cx)))
+            .children(json.then(|| self.json_strip(tab, &document.json, None, theme, cx)))
             .child(div().flex_1().min_h_0().w_full().children(surface))
             .into_any_element()
     }

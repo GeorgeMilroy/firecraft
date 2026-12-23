@@ -16,7 +16,10 @@
 //! **The stream** (FS-052, ARC-036). Each document is delivered as a partial result
 //! `{"document": <Typed JSON>, "partial": <projected>}` (with `"target"` in a run on several
 //! targets) in the order the answer gave them, as soon as its message has arrived and the
-//! invocation has room for it; the result holds the page's facts. A stream that ends with an error after some documents delivers them and finishes with the error in the
+//! invocation has room for it; the result holds the page's facts. A document that names itself and
+//! cannot be read (SEC-061) is delivered as `{"unread": 1}` in its place, and the page's `unread`
+//! counts them; where the next page would start after one whose order value cannot be read, there is
+//! no `next`, and `error` is [`NEXT_PAGE_UNKNOWN`]. A stream that ends with an error after some documents delivers them and finishes with the error in the
 //! result (KC-468). A refusal that FS-051 shows with the server's message and the index the query
 //! may need is delivered as one partial result `{"refusal": …}` before the invocation fails.
 //!
@@ -34,7 +37,7 @@ use std::sync::{Mutex, PoisonError};
 use std::task::Poll;
 
 use firecraft_clients::firestore::{
-    AggregateValue, Counts, FirestoreDatabase, FirestoreError, run_aggregation, run_query,
+    AggregateValue, Arrival, Counts, FirestoreDatabase, FirestoreError, run_aggregation, run_query,
 };
 use firecraft_i18n::key;
 use firecraft_model::firestore::query::{
@@ -56,8 +59,9 @@ use crate::commands::firestore::{read_meta, to_serde, typed};
 use crate::connections::view::Shown;
 use crate::firestore::index::{IndexNeeded, index_needed};
 use crate::firestore::queries::{
-    MAX_TARGETS, ReadAsk, Retarget, check_violations, large_read_allowed, large_read_asked,
-    query_path_key, read_cursor, read_time_usable, retarget, targets_invalid, write_cursor,
+    MAX_TARGETS, ReadAsk, Retarget, check_violations, cursor_after_unread, large_read_allowed,
+    large_read_asked, query_path_key, read_cursor, read_time_usable, retarget, targets_invalid,
+    write_cursor,
 };
 use crate::firestore::{Reach, collection_path, document_path, page_size, reach, record_query_run};
 use crate::invocation::PartialResult;
@@ -336,10 +340,14 @@ fn warnings_more(violations: &[QueryViolation]) -> usize {
 }
 
 /// What one page of a query gave.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
 pub struct PageOutput {
-    /// How many documents this page delivered.
+    /// How many documents this page holds: those delivered, and those of `unread`.
     pub received: u64,
+    /// How many of them this version cannot read (SEC-061): each was delivered as
+    /// `{"unread": 1}` in place of the document. While it is not 0 the result is not all of the
+    /// page.
+    pub unread: u64,
     /// How many documents are loaded with this page: give it back as `loaded` for the next page.
     pub loaded: u64,
     /// More may exist (FS-009, UX-161): the page came back full and the query's limit is not
@@ -347,7 +355,8 @@ pub struct PageOutput {
     /// confirmed large read (PRD-015).
     pub more_may_follow: bool,
     /// What the next page starts after: give it back as `after`, unchanged. `None` when no more
-    /// may follow.
+    /// may follow, and when more may but the last document received cannot be read as far as the
+    /// next page needs, which `error` then says ([`NEXT_PAGE_UNKNOWN`]).
     pub next: Option<String>,
     /// The read time of the query's first page (FS-011): give it back as `read_time`.
     pub first_read_time: Option<String>,
@@ -373,10 +382,29 @@ pub struct PageOutput {
     pub warnings: Vec<WarningView>,
     /// How many more warnings there were than those listed.
     pub warnings_more: usize,
-    /// The stream ended with this error after the documents delivered (KC-468, FS-052): the
-    /// result is incomplete.
+    /// The stream ended with this error after the documents delivered (KC-468, FS-052), or the
+    /// next page cannot be asked for: the result is incomplete.
     pub error: Option<FailureView>,
 }
+
+/// Counts and times only: the cursor holds the name and values of a document (SEC-091).
+impl std::fmt::Debug for PageOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageOutput")
+            .field("received", &self.received)
+            .field("unread", &self.unread)
+            .field("loaded", &self.loaded)
+            .field("more_may_follow", &self.more_may_follow)
+            .field("next", &self.next.is_some())
+            .field("reads", &self.reads)
+            .field("error", &self.error.as_ref().map(|error| error.code))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The next page of a query cannot be asked for (FS-044): the last document received cannot be
+/// read, and what cannot be read of it is a value the query orders by. `Unsupported`.
+pub const NEXT_PAGE_UNKNOWN: ErrorCode = error_code!("firestore.next_page_unknown");
 
 /// A document delivered as a partial result.
 #[derive(Serialize)]
@@ -388,6 +416,16 @@ struct Delivered<'a> {
     document: &'a Value,
     /// It is projected (FS-045).
     partial: bool,
+}
+
+/// A document that cannot be read, delivered in the place of its document (SEC-061).
+#[derive(Serialize)]
+struct DeliveredUnread {
+    /// The target it came from, in a run on several targets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<usize>,
+    /// How many: one.
+    unread: u64,
 }
 
 /// A refusal delivered as a partial result before the invocation fails (FS-051).
@@ -489,6 +527,7 @@ struct PageAsk<'a> {
 fn nothing_read(ask: &PageAsk<'_>) -> PageOutput {
     PageOutput {
         received: 0,
+        unread: 0,
         loaded: ask.loaded,
         more_may_follow: false,
         next: None,
@@ -509,7 +548,7 @@ fn nothing_read(ask: &PageAsk<'_>) -> PageOutput {
 /// The documents of a page that have arrived and wait to be delivered, at most a page of them.
 #[derive(Default)]
 struct Arrived {
-    waiting: VecDeque<Document>,
+    waiting: VecDeque<Arrival>,
     received: u64,
 }
 
@@ -555,8 +594,18 @@ impl PageAsk<'_> {
         );
     }
 
-    /// Delivers `document` without the fields its projection does not show.
-    fn deliver(&self, mut document: Document, hidden_fields: &[FieldPath]) -> PartialResult {
+    /// Delivers a document without the fields its projection does not show, or that there is one
+    /// that cannot be read.
+    fn deliver(&self, arrival: Arrival, hidden_fields: &[FieldPath]) -> PartialResult {
+        let mut document = match arrival {
+            Arrival::Document(document) => document,
+            Arrival::Unread => {
+                return self.context.partial_result(&DeliveredUnread {
+                    target: self.target,
+                    unread: 1,
+                });
+            }
+        };
         for hidden in hidden_fields {
             remove_field(&mut document.fields, hidden.segments());
         }
@@ -606,10 +655,10 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
         ask.database,
         &prepared.request,
         sent_at,
-        |document| {
+        |arrival| {
             let mut arrived = lock(&arrived);
             arrived.received = arrived.received.saturating_add(1);
-            arrived.waiting.push_back(document);
+            arrived.waiting.push_back(arrival);
             // A cancel stops the reading between two documents (ARC-037).
             if context.is_cancelled() {
                 ControlFlow::Break(())
@@ -647,8 +696,8 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
             }
             let next = lock(&arrived).waiting.pop_front();
             match next {
-                Some(document) => {
-                    delivering = Some(ask.deliver(document, &prepared.hidden_fields));
+                Some(arrival) => {
+                    delivering = Some(ask.deliver(arrival, &prepared.hidden_fields));
                 }
                 None if outcome.is_some() => return Poll::Ready(Ok(())),
                 None => return Poll::Pending,
@@ -692,15 +741,27 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
         .is_none_or(|limit| loaded < u64::from(limit));
     let more = within_limit && (page.more_may_follow || (error.is_some() && page.received > 0));
     let first = ask.first_read_time.or(page.read_time);
+    let next = match page.last.as_ref().filter(|_| more) {
+        Some(last) if page.last_unread => cursor_after_unread(last, ask.query, name),
+        Some(last) => Some(write_cursor(last, name)),
+        None => None,
+    };
+    // Why there is no next page, unless the answer ended in an error that says more.
+    let error = error.or_else(|| {
+        (more && next.is_none()).then(|| {
+            FailureView::of(
+                &Error::new(Category::Unsupported, NEXT_PAGE_UNKNOWN),
+                None,
+                None,
+            )
+        })
+    });
     Ok(PageOutput {
         received: page.received,
+        unread: page.unread,
         loaded,
         more_may_follow: more,
-        next: page
-            .last
-            .as_ref()
-            .filter(|_| more)
-            .map(|last| write_cursor(last, name)),
+        next,
         first_read_time: first.map(Timestamp::format_rfc3339),
         read_time: sent_at.or(page.read_time).map(Timestamp::format_rfc3339),
         spans_two_times: ask.first_read_time.is_some() && sent_at.is_none(),
@@ -1244,6 +1305,8 @@ pub struct RunManyOutput {
     pub not_read: usize,
     /// How many documents were delivered in all.
     pub documents: u64,
+    /// How many more were read in all that this version cannot read (SEC-061).
+    pub unread: u64,
 }
 
 /// `firestore.queries.run_many` (FS-211).
@@ -1375,6 +1438,7 @@ impl Command for RunMany {
                 failed: 0,
                 not_read: 0,
                 documents: 0,
+                unread: 0,
             };
             for (number, target) in params.targets.iter().enumerate() {
                 let mut place = TargetPlace {
@@ -1414,7 +1478,10 @@ impl Command for RunMany {
                 match read {
                     Ok(mut read) => {
                         spent = read.received.saturating_add(read.skipped);
-                        output.documents = output.documents.saturating_add(read.received);
+                        output.documents = output
+                            .documents
+                            .saturating_add(read.received.saturating_sub(read.unread));
+                        output.unread = output.unread.saturating_add(read.unread);
                         output.read = output.read.saturating_add(1);
                         read.confirmed_items_reached = page < ask.page && read.more_may_follow;
                         shown.page = Some(read);

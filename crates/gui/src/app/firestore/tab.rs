@@ -99,7 +99,7 @@ impl AppView {
             .flex()
             .flex_col()
             .bg(theme.colors.canvas)
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let copies = if this.is_web() {
                     shortcuts::COPY_JSON_WEB
                 } else {
@@ -107,7 +107,7 @@ impl AppView {
                 };
                 if keys::is(copies, event) {
                     cx.stop_propagation();
-                    this.copy_shown(tab, true, cx);
+                    this.copy_shown(tab, true, window, cx);
                 }
             }))
             .children(body)

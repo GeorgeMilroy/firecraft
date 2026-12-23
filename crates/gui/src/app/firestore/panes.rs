@@ -328,6 +328,7 @@ impl AppView {
                         .filter(|(_, row)| collection.selected().contains(row))
                         .map(|(place, _)| place)
                         .collect();
+                    let all = collection.is_all_selected();
                     let names: Vec<String> = collection
                         .columns()
                         .iter()
@@ -338,7 +339,7 @@ impl AppView {
                         let table = self.grid(
                             tab, way, pane, name, columns, documents, held, seen, window, cx,
                         );
-                        table.update(cx, |table, cx| table.set_selection(selected, cx));
+                        table.update(cx, |table, cx| table.set_selection(selected, all, cx));
                     } else {
                         let lines = card_lines(&names);
                         self.cards(tab, pane, name, lines, documents, held, seen, window, cx);
@@ -801,7 +802,7 @@ impl AppView {
                 }
             }
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
-            Event::Copy => self.copy_shown(tab, false, cx),
+            Event::Copy => self.copy_shown(tab, false, window, cx),
             Event::Menu { row, column, at } => {
                 self.data_menu(tab, way, *row, column, *at, window, cx);
             }
@@ -815,14 +816,14 @@ impl AppView {
             return;
         };
         let table = table.read(cx);
-        let selected = table.selected().clone();
+        let (selected, all) = (table.selected().clone(), table.is_all_selected());
         let current = table
             .active()
             .row
             .filter(|row| selected.contains(row))
             .or_else(|| selected.last().copied());
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
-            collection.select(selected, current);
+            collection.select_as(selected, current, all);
         }
     }
 

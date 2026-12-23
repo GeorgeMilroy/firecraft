@@ -385,6 +385,11 @@ impl Lines {
         self.written(row, true)
     }
 
+    /// Whether `row` opens the whole text, so that its part is all of it.
+    pub(super) fn opens_all(&self, row: usize) -> bool {
+        self.line(row) == Some(0) && self.open(row).is_some()
+    }
+
     fn written(&self, row: usize, whole: bool) -> String {
         let Some(line) = self.line(row) else {
             return String::new();

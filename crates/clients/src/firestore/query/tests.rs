@@ -117,6 +117,22 @@ fn document_message(path: &str, time: &str) -> String {
     )
 }
 
+/// What the caller is told of `arrival`: the path of a document, or that there is one more.
+fn told(arrival: &super::Arrival) -> String {
+    match arrival {
+        super::Arrival::Document(document) => document.path.format(),
+        super::Arrival::Unread => "unread".to_owned(),
+    }
+}
+
+/// A document at `path` with the field `b` = 2 and one that no version knows, `a`.
+fn odd_message(path: &str) -> String {
+    format!(
+        r#"{{"document":{{"name":"{}","fields":{{"a":{{"oops":"secret-value"}},"b":{{"integerValue":"2"}}}}}}}}"#,
+        name(path)
+    )
+}
+
 fn stream(messages: &[String]) -> String {
     format!("[{}]", messages.join(",\n"))
 }
@@ -184,8 +200,8 @@ fn each_document_is_handed_on_in_the_order_of_the_stream_and_the_page_is_counted
             &google(),
             &request,
             None,
-            |document| {
-                seen.push(document.path.format());
+            |arrival| {
+                seen.push(told(&arrival));
                 ControlFlow::Continue(())
             },
         ))
@@ -318,11 +334,9 @@ fn a_document_of_a_query_that_is_refused_is_counted() {
     covers!("FS-140");
     let query = Query::new(Target::collection("c").unwrap());
     let request = page_of(&query, 10, None);
-    let spoiled = format!(
-        r#"{{"document":{{"name":"{}","fields":{{"a":{{"newKindValue":1}}}}}},"readTime":"{T1}"}}"#,
-        name("c/d1")
-    );
-    for refused in [spoiled, document_message("other/d1", T1)] {
+    let nameless =
+        format!(r#"{{"document":{{"fields":{{"a":{{"newKindValue":1}}}}}},"readTime":"{T1}"}}"#);
+    for refused in [nameless, document_message("other/d1", T1)] {
         let rig = Rig::new();
         rig.answer(200, &stream(&[document_message("c/d0", T1), refused]));
         let failure = rig
@@ -437,7 +451,8 @@ fn a_message_the_api_does_not_document_is_refused_with_its_entry_and_never_its_t
         ),
         (
             stream(&[format!(
-                r#"{{"document":{{"name":"{}","fields":{{"a":{{"oops":"secret"}}}}}}}}"#,
+                // Without a name, nothing says which document it is.
+                r#"{{"document":{{"nom":"{}","fields":{{"a":{{"oops":"secret"}}}}}}}}"#,
                 name("c/d0")
             )]),
             "value_unknown_member",
@@ -461,6 +476,161 @@ fn a_message_the_api_does_not_document_is_refused_with_its_entry_and_never_its_t
             Some(PlaceStep::Entry(_))
         ));
     }
+}
+
+/// Reads `messages` as the first page of ten of `query`, and what the caller was told of them.
+fn told_of(
+    query: &Query,
+    messages: &[String],
+) -> (
+    Result<super::QueryPage, Box<super::QueryFailure>>,
+    Vec<String>,
+) {
+    let rig = Rig::new();
+    rig.answer(200, &stream(messages));
+    let mut seen = Vec::new();
+    let result = rig.drive(run_query(
+        &rig.retrier(),
+        &google(),
+        &page_of(query, 10, None),
+        None,
+        |arrival| {
+            seen.push(told(&arrival));
+            ControlFlow::Continue(())
+        },
+    ));
+    (result, seen)
+}
+
+#[test]
+fn a_document_that_cannot_be_read_is_counted_in_its_place_and_hides_no_other() {
+    covers!("SEC-061", "FS-009", "FS-140");
+    for at in 0..10 {
+        let path = |n: usize| format!("c/d{n}");
+        let messages: Vec<String> = (0..10)
+            .map(|n| {
+                if n == at {
+                    odd_message(&path(n))
+                } else {
+                    document_message(&path(n), T1)
+                }
+            })
+            .collect();
+        let (page, seen) = told_of(&all_of_c(), &messages);
+        let page = page.unwrap();
+        let expected: Vec<String> = (0..10)
+            .map(|n| {
+                if n == at {
+                    "unread".to_owned()
+                } else {
+                    path(n)
+                }
+            })
+            .collect();
+        assert_eq!(seen, expected);
+        assert_eq!((page.received, page.unread, page.counts.reads), (10, 1, 10));
+        // All that arrived fills the page, and the next one starts after all of it.
+        assert!(page.more_may_follow);
+        let last = page.last.as_ref().unwrap();
+        assert_eq!(last.path.format(), "c/d9");
+        assert_eq!(page.last_unread, at == 9);
+        // Only what could be read is there to start the next page by.
+        assert_eq!(last.fields.get("a").is_none(), at == 9);
+        assert_eq!(last.fields.get("b").is_some(), at == 9);
+        let shown = format!("{page:?}");
+        assert!(
+            !shown.contains("secret") && !shown.contains("c/d"),
+            "{shown}"
+        );
+    }
+}
+
+/// Only a document of which it is certain that it belongs to the result is counted in place of
+/// being shown; any other refuses the answer at its place, as before.
+#[test]
+fn a_strange_document_that_cannot_be_read_is_refused_and_not_counted() {
+    covers!("SEC-061", "FS-306", "FS-140");
+    let below = |parent: &str| {
+        let segments = parent.split('/').filter(|id| !id.is_empty());
+        Query::new(Target {
+            parent: segments
+                .map(|id| ParentSegment::Id(id.to_owned()))
+                .collect(),
+            collection_id: "c".to_owned(),
+            all_descendants: true,
+        })
+    };
+    let group = below("");
+    let named = |name: &str| {
+        format!(r#"{{"document":{{"name":{name},"fields":{{"a":{{"oops":"secret-value"}}}}}}}}"#)
+    };
+    let cases = [
+        (all_of_c(), odd_message("other/d1")),
+        (all_of_c(), odd_message("c/d1/c/d2")),
+        (all_of_c(), named("7")),
+        (all_of_c(), named("\"c/d1\"")),
+        (
+            all_of_c(),
+            named("\"projects/demo-other/databases/(default)/documents/c/d1\""),
+        ),
+        (
+            all_of_c(),
+            named("\"projects/demo-project/databases/other/documents/c/d1\""),
+        ),
+        (
+            all_of_c(),
+            r#"{"document":{"fields":{"a":{"oops":"secret-value"}}}}"#.to_owned(),
+        ),
+        (all_of_c(), r#"{"document":"secret-value"}"#.to_owned()),
+        (group.clone(), odd_message("a/b/other/d1")),
+        (below("a/b"), odd_message("a/x/c/d1")),
+        (below("a/b"), odd_message("c/d1")),
+    ];
+    for (at, (query, odd)) in cases.into_iter().enumerate() {
+        // The first message is at a place that every one of the queries reads.
+        let (result, seen) = told_of(&query, &[odd]);
+        let failure = result.unwrap_err();
+        assert!(seen.is_empty(), "{at}: {seen:?}");
+        let FirestoreError::Unreadable(unreadable) = &failure.error else {
+            panic!("{at}: {failure:?}");
+        };
+        assert_eq!(unreadable.place().first(), Some(&PlaceStep::Entry(0)));
+        assert_eq!((failure.page.received, failure.page.unread), (0, 0), "{at}");
+        assert_eq!(failure.page.counts.reads, 1, "{at}");
+        assert!(!format!("{failure:?}").contains("secret"), "{at}");
+    }
+    // Where such a query looks, it is counted.
+    for (query, path) in [(group, "c/d1"), (below("a/b"), "a/b/x/y/c/d1")] {
+        let (result, seen) = told_of(&query, &[odd_message(path)]);
+        assert_eq!(
+            (result.unwrap().unread, seen),
+            (1, vec!["unread".to_owned()])
+        );
+    }
+}
+
+#[test]
+fn what_is_kept_of_a_document_that_cannot_be_read_obeys_the_limits_of_a_document() {
+    covers!("SEC-061", "FS-044");
+    let nested = |levels: usize| {
+        let mut value = r#"{"integerValue":"1"}"#.to_owned();
+        for _ in 0..levels {
+            value = format!(r#"{{"mapValue":{{"fields":{{"m":{value}}}}}}}"#);
+        }
+        value
+    };
+    // A document's fields are the first of the 64 levels that are read.
+    let message = format!(
+        r#"{{"document":{{"name":"{}","fields":{{"deep":{},"deeper":{}}}}}}}"#,
+        name("c/d1"),
+        nested(63),
+        nested(64)
+    );
+    let (page, _) = told_of(&all_of_c(), &[message]);
+    let page = page.unwrap();
+    let last = page.last.unwrap();
+    assert!(page.last_unread);
+    assert!(last.fields.get("deep").is_some() && last.fields.get("deeper").is_none());
 }
 
 fn aggregate(alias: Option<&str>, function: AggregationFunction) -> Aggregation {
@@ -718,7 +888,7 @@ fn a_member_the_api_may_add_later_is_passed_over_and_a_value_stays_strict() {
         }))
         .unwrap();
     assert_eq!(page.received, 1);
-    // A value with an unknown member is refused with its place.
+    // A document that holds a value with an unknown member is not read, and is counted.
     rig.answer(
         200,
         &stream(&[format!(
@@ -726,18 +896,13 @@ fn a_member_the_api_may_add_later_is_passed_over_and_a_value_stays_strict() {
             name("c/d0")
         )]),
     );
-    let failure = rig
-        .drive(run_query(&rig.retrier(), &google(), &request, None, |_| {
+    let page = rig
+        .drive(run_query(&rig.retrier(), &google(), &request, None, |it| {
+            assert_eq!(told(&it), "unread");
             ControlFlow::Continue(())
         }))
-        .unwrap_err();
-    let FirestoreError::Unreadable(unreadable) = &failure.error else {
-        panic!("{failure:?}");
-    };
-    assert_eq!(
-        unreadable.place(),
-        [PlaceStep::Entry(0), PlaceStep::Field("a".to_owned())]
-    );
+        .unwrap();
+    assert_eq!((page.received, page.unread), (1, 1));
     // An aggregation's message and result pass over what they do not know.
     let mut query = Query::new(Target::collection("c").unwrap());
     query.aggregations = vec![aggregate(
@@ -815,8 +980,8 @@ fn run_streamed(steps: Vec<Step>, limit: usize, stop_after: Option<usize>) -> Ar
     let mut seen = Vec::new();
     let result = run_advancing(
         &clock,
-        run_query_within(&runner, &google(), &request, None, limit, |document| {
-            seen.push((clock.monotonic(), document.path.format()));
+        run_query_within(&runner, &google(), &request, None, limit, |arrival| {
+            seen.push((clock.monotonic(), told(&arrival)));
             if stop_after.is_some_and(|after| seen.len() >= after) {
                 ControlFlow::Break(())
             } else {

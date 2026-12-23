@@ -55,6 +55,7 @@ use self::writing::{Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
+use crate::status::Status;
 use crate::wire;
 
 /// Who asks before a large read.
@@ -895,6 +896,8 @@ impl Firestore {
             Reading::StopSaving => self.library.saving = None,
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
+            Reading::Write(WriteDeed::Delete(tab, spots))
+                if spots.len() > 1 && self.refuses_selected(tab) => {}
             Reading::Write(deed) => {
                 let mut writing = std::mem::take(&mut self.writing);
                 writing.perform(deed, engine, connections, |tab, spot| self.held(tab, spot));
@@ -902,6 +905,27 @@ impl Firestore {
             }
         }
         false
+    }
+
+    /// Says why nothing is done with the selected rows of `tab`, when they stand for everything and
+    /// not everything could be read (SEC-061). Whether that is so.
+    pub fn refuses_selected(&mut self, tab: TabId) -> bool {
+        let why = self.collection(tab).and_then(Collection::why_not_selected);
+        self.refuses(why)
+    }
+
+    /// The same for what is done with everything that `tab` shows.
+    pub fn refuses_all(&mut self, tab: TabId) -> bool {
+        let why = self.collection(tab).and_then(Collection::why_not_all);
+        self.refuses(why)
+    }
+
+    fn refuses(&mut self, why: Option<String>) -> bool {
+        let refused = why.is_some();
+        if let Some(why) = why {
+            self.writing.say(Status::Warning, why);
+        }
+        refused
     }
 
     /// Saves each of the edits, as the user chose before leaving them. Whether every one could be
@@ -1334,7 +1358,7 @@ mod tests {
 
     use super::collection::DataView;
     use super::document::Found;
-    use super::halted::{Halted, Why};
+    use super::halted::Why;
     use super::spot::{Spot, SpotKind};
     use super::{Asker, Reading, tab_name, words};
     use crate::app::front::{Action, Front, Host};
@@ -1347,6 +1371,7 @@ mod tests {
     mod kept;
     mod library;
     mod queries;
+    mod unread;
     mod writing;
 
     const SECRET: &str = "held-secret";
@@ -2209,38 +2234,25 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_a_document_that_cannot_be_read_says_so_and_leads_on() {
-        covers!("SEC-061", "FS-009");
+    fn documents_that_cannot_be_read_are_counted_over_the_pages() {
+        covers!("FS-009");
         let mut rig = Rig::with_users(120);
-        rig.put("users/u0070", json!({"x": {"laterValue": 1}}));
+        for at in [3, 70] {
+            rig.put(&format!("users/u{at:04}"), json!({"x": {"laterValue": 1}}));
+        }
         let users = rig.root().at("users");
         let tab = rig.open("users");
         rig.read(Reading::Toggle(users.clone()));
         rig.read(Reading::MoreInTab(tab));
         rig.read(Reading::More(users.clone(), None));
-        // A query shows what came before it, and a listing is refused whole; both say why.
-        let says_why = |halted: Option<&Halted>| {
-            let halted = halted.unwrap();
-            assert_eq!(halted.why, Why::Refused);
-            assert!(halted.report.next_step.contains("cannot read"));
-        };
-        assert_eq!(rig.ids(tab).len(), 70);
-        says_why(rig.front.firestore.collection(tab).unwrap().halted());
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!((collection.rows().len(), collection.unread()), (98, 2));
         let listed = rig.front.firestore.listed(&users).unwrap();
-        assert_eq!(listed.entries().len(), 50);
-        says_why(listed.halted());
-        // The page after it does not pass over the document in silence.
-        rig.read(Reading::MoreInTab(tab));
-        assert_eq!(rig.ids(tab).len(), 70);
-        says_why(rig.front.firestore.collection(tab).unwrap().halted());
-
-        rig.put("users/u0070", json!({}));
-        rig.read(Reading::Again(tab));
-        rig.read(Reading::ListAgain(users.clone(), None));
-        assert_eq!((rig.ids(tab).len(), rig.why(tab)), (120, None));
-        assert_eq!(rig.ids(tab)[70], "u0070");
-        let listed = rig.front.firestore.listed(&users).unwrap();
-        assert!(listed.halted().is_none() && listed.entries().len() >= 50);
+        assert_eq!((listed.entries().len(), listed.unread()), (98, 2));
+        // A refresh counts them anew.
+        rig.read(Reading::Refresh(tab));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!((collection.rows().len(), collection.unread()), (98, 2));
     }
 
     #[test]

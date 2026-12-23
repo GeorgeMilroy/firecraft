@@ -35,12 +35,15 @@ struct Pages {
     entries: Vec<Entry>,
     count: usize,
     next: Option<String>,
+    /// How many documents arrived that this version cannot read (SEC-061).
+    unread: u64,
     confirmed: Option<LargeRead>,
 }
 
 impl Pages {
     fn loaded(&self) -> u64 {
-        u64::try_from(self.entries.len()).unwrap_or(u64::MAX)
+        let entries = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
+        entries.saturating_add(self.unread)
     }
 }
 
@@ -162,9 +165,10 @@ impl Listed {
             Reading::Collections(running) => running.ended()?.map(|output| {
                 let found = output.collections.iter();
                 let entries = found.map(|path| self.entry(path, false)).collect();
-                (entries, output.next_page_token)
+                (entries, output.next_page_token, 0)
             }),
             Reading::Documents(running) => running.ended()?.map(|output| {
+                let arrived = output.entries.len();
                 let entries = output.entries.iter().filter_map(|entry| match entry {
                     ListedEntry::Found(document) => {
                         let path = document.get(wire!("path"))?.as_str()?;
@@ -172,7 +176,10 @@ impl Listed {
                     }
                     ListedEntry::Missing(path) => Some(self.entry(path, true)),
                 });
-                (entries.collect(), output.next_page_token)
+                let entries: Vec<Entry> = entries.collect();
+                let lost = u64::try_from(arrived.saturating_sub(entries.len()));
+                let unread = output.unread.saturating_add(lost.unwrap_or(u64::MAX));
+                (entries, output.next_page_token, unread)
             }),
         };
         self.running = None;
@@ -189,9 +196,9 @@ impl Listed {
     fn take(
         &mut self,
         engine: &Reader,
-        result: Result<(Vec<Entry>, Option<String>), Error>,
+        result: Result<(Vec<Entry>, Option<String>, u64), Error>,
     ) -> bool {
-        let (entries, next) = match result {
+        let (entries, next, unread) = match result {
             Ok(page) => page,
             Err(error) => {
                 // Agreeing to a refresh agrees to as many as are there.
@@ -210,6 +217,7 @@ impl Listed {
         let reading = self.reading_mut();
         reading.entries.extend(entries);
         reading.next = next;
+        reading.unread = reading.unread.saturating_add(unread);
         reading.count = reading.count.saturating_add(1);
         let whole = reading.count >= wanted || reading.next.is_none();
         if self.coming.is_some() && !whole {
@@ -310,6 +318,12 @@ impl Listed {
         self.halted.as_ref()
     }
 
+    /// How many documents arrived that this version cannot read.
+    #[must_use]
+    pub const fn unread(&self) -> u64 {
+        self.shown.unread
+    }
+
     /// Whether the server has more: exactly while it gave a token (FS-009).
     #[must_use]
     pub const fn more_exist(&self) -> bool {
@@ -332,6 +346,7 @@ impl std::fmt::Debug for Listed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("listed"))
             .field(wire!("entries"), &self.shown.entries.len())
+            .field(wire!("unread"), &self.shown.unread)
             .field(wire!("more"), &self.shown.next.is_some())
             .field(wire!("loading"), &self.running.is_some())
             .finish_non_exhaustive()

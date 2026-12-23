@@ -15,7 +15,9 @@
 //! and stop between two documents (ARC-037, FS-052). A message that carries an error ends the
 //! stream (KC-468): what arrived before it is kept, and the page reports the error with the
 //! count. An answer whose body breaks off before its first document is asked again (ARC-052);
-//! after one was handed on, never. The page's read time is that of its last message that carries one (FS-011, KC-584),
+//! after one arrived, never. A document that this version cannot read, but whose name it can, hides
+//! no other (SEC-061): it is told as [`Arrival::Unread`] and counted, and the reading goes on. The
+//! page's read time is that of its last message that carries one (FS-011, KC-584),
 //! and the next page starts after its last document (FS-044).
 //!
 //! The meter's reads (FS-140): one per document received, those received before the caller
@@ -47,7 +49,7 @@ use firecraft_model::firestore::query::wire::{
     WireAggregationFunction, WireCursor, WireFilter,
 };
 use firecraft_model::firestore::{
-    CollectionPath, DatabaseName, Document, DocumentPath, FieldPath, Timestamp, Value,
+    CollectionPath, DatabaseName, Document, DocumentPath, FieldPath, Map, Timestamp, Value,
 };
 use firecraft_model::json::{self, Limits, Number, Style};
 use firecraft_model::{Category, Error, ErrorCode, error_code, text};
@@ -55,7 +57,10 @@ use firecraft_ports::{HttpRequest, Method};
 
 use super::address::{Target, address};
 use super::stream::{MessageStream, StreamError, for_each_message};
-use super::wire::{read_document, read_timestamp, read_value, write_timestamp, write_value};
+use super::wire::{
+    document_path, read_document, read_fields, read_timestamp, read_value, write_timestamp,
+    write_value,
+};
 use super::{
     Counts, DOCUMENTS_ANSWER_LIMIT, FirestoreDatabase, FirestoreError, MAX_JSON_DEPTH, PlaceStep,
     StreamEnd, unreadable, unreadable_text, unreadable_value,
@@ -332,19 +337,33 @@ pub fn run_aggregation_request(
 
 // ----- a page of a query -----------------------------------------------------------------------
 
+/// What a message of the answer brought, as the caller is handed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// A document.
+    Document(Document),
+    /// One more document that this version cannot read. Nothing of it is told but that it is there.
+    Unread,
+}
+
 /// What one page of a query gave, as far as its answer went.
 #[derive(Clone, PartialEq, Eq)]
 pub struct QueryPage {
-    /// How many documents were handed on.
+    /// How many documents the page holds, those that could not be read included.
     pub received: u64,
+    /// How many of them this version cannot read (SEC-061): the others are handed on.
+    pub unread: u64,
     /// The read time of the page: that of the last message that carried one (FS-011, KC-584).
     pub read_time: Option<Timestamp>,
     /// Whether more may follow (FS-009): the page came back with as many documents as its
     /// `limit` asked, or the caller stopped it. Whether the query's own limit is reached is the
     /// query model's to say, by preparing no next page.
     pub more_may_follow: bool,
-    /// The last document received: the next page starts after it (FS-044).
+    /// The last document received: the next page starts after it (FS-044). When `last_unread` is
+    /// set, it holds only those of its fields that could be read, and is never to be shown.
     pub last: Option<Document>,
+    /// The last document received is one of those that could not be read.
+    pub last_unread: bool,
     /// The results skipped by the offset, as FS-140 counts them.
     pub skipped: u64,
     /// Whether the caller stopped reading before the answer's end.
@@ -361,9 +380,11 @@ impl fmt::Debug for QueryPage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueryPage")
             .field("received", &self.received)
+            .field("unread", &self.unread)
             .field("read_time", &self.read_time.is_some())
             .field("more_may_follow", &self.more_may_follow)
             .field("last", &self.last.is_some())
+            .field("last_unread", &self.last_unread)
             .field("skipped", &self.skipped)
             .field("stopped", &self.stopped)
             .field("reads_at_least", &self.reads_at_least)
@@ -429,7 +450,7 @@ fn has_several_range_fields(query: &StructuredQuery) -> bool {
 }
 
 /// Reads one page of a query, as `request` (from `query::prepare_page`) asks, at `read_time`
-/// when one is given, handing each document to `each` as its message is read. `each` returns
+/// when one is given, handing each [`Arrival`] to `each` as its message is read. `each` returns
 /// [`ControlFlow::Break`] to stop between two documents; what arrived until then is kept.
 ///
 /// # Errors
@@ -442,7 +463,7 @@ pub async fn run_query(
     database: &FirestoreDatabase,
     request: &RunQueryRequest,
     read_time: Option<Timestamp>,
-    each: impl FnMut(Document) -> ControlFlow<()>,
+    each: impl FnMut(Arrival) -> ControlFlow<()>,
 ) -> Result<QueryPage, Box<QueryFailure>> {
     run_query_within(
         runner,
@@ -463,14 +484,16 @@ pub(crate) async fn run_query_within(
     request: &RunQueryRequest,
     read_time: Option<Timestamp>,
     limit: usize,
-    mut each: impl FnMut(Document) -> ControlFlow<()>,
+    mut each: impl FnMut(Arrival) -> ControlFlow<()>,
 ) -> Result<QueryPage, Box<QueryFailure>> {
     let query = &request.structured_query;
     let empty = QueryPage {
         received: 0,
+        unread: 0,
         read_time: None,
         more_may_follow: false,
         last: None,
+        last_unread: false,
         skipped: 0,
         stopped: false,
         reads_at_least: has_several_range_fields(query),
@@ -533,7 +556,7 @@ struct PageSink<'e, F> {
     failed: Option<FirestoreError>,
 }
 
-impl<F: FnMut(Document) -> ControlFlow<()>> ChunkSink for PageSink<'_, F> {
+impl<F: FnMut(Arrival) -> ControlFlow<()>> ChunkSink for PageSink<'_, F> {
     fn chunk(&mut self, chunk: &[u8]) -> ControlFlow<()> {
         match self.reading.feed(chunk, self.each) {
             Ok(()) if self.reading.page.stopped => ControlFlow::Break(()),
@@ -556,9 +579,7 @@ struct PageReading {
     /// refused included, until [`PageReading::counted`] adds the rest.
     page: QueryPage,
     database: DatabaseName,
-    /// The collection of every document of the answer; `None` for a collection group, whose
-    /// documents come from many (KC-496).
-    collection: Option<CollectionPath>,
+    looked: Looked,
     emulator: bool,
     offset: u64,
     limit: usize,
@@ -578,21 +599,64 @@ fn new_stream(limit: usize) -> MessageStream {
     })
 }
 
-/// The collection whose documents `request` asks for, when it asks for one collection's: every
-/// document of the answer is in it (KC-496, FS-306).
-fn collection_asked(
-    database: &FirestoreDatabase,
-    request: &RunQueryRequest,
-) -> Option<CollectionPath> {
-    let [selector] = request.structured_query.from.as_slice() else {
-        return None;
-    };
-    if selector.all_descendants {
-        return None;
+/// Where a query looks for documents (KC-496, FS-306).
+enum Looked {
+    /// In one collection: every document of the answer is in it.
+    In(CollectionPath),
+    /// In every collection with this ID below `parent`, the database's root when `None`.
+    Group {
+        id: String,
+        parent: Option<DocumentPath>,
+    },
+    /// The request does not say it in a form FireCraft writes.
+    Unknown,
+}
+
+impl Looked {
+    fn of(database: &FirestoreDatabase, request: &RunQueryRequest) -> Self {
+        let [selector] = request.structured_query.from.as_slice() else {
+            return Self::Unknown;
+        };
+        let Ok(parent) = parent_path(database, &request.parent) else {
+            return Self::Unknown;
+        };
+        let id = &selector.collection_id;
+        if selector.all_descendants {
+            return Self::Group {
+                id: id.clone(),
+                parent,
+            };
+        }
+        let collection = match parent {
+            None => CollectionPath::root(id),
+            Some(document) => document.collection(id),
+        };
+        collection.map_or(Self::Unknown, Self::In)
     }
-    match parent_path(database, &request.parent).ok()? {
-        None => CollectionPath::root(&selector.collection_id),
-        Some(document) => document.collection(&selector.collection_id),
+
+    /// Whether a document at `path` may be shown: one of another collection than the one asked
+    /// would be shown, and later written, in the wrong place.
+    fn takes(&self, path: &DocumentPath) -> bool {
+        match self {
+            Self::In(collection) => path.parent() == *collection,
+            Self::Group { .. } | Self::Unknown => true,
+        }
+    }
+
+    /// Whether a document at `path` certainly lies where the query looked. One that cannot be read
+    /// is counted only then: nothing else of it tells that it belongs to the result (SEC-061).
+    fn holds(&self, path: &DocumentPath) -> bool {
+        match self {
+            Self::In(_) => self.takes(path),
+            Self::Group { id, parent } => {
+                let (segments, collection) = (path.segments(), path.parent());
+                collection.segments().last() == Some(id)
+                    && parent
+                        .as_ref()
+                        .is_none_or(|parent| segments.starts_with(parent.segments()))
+            }
+            Self::Unknown => false,
+        }
     }
 }
 
@@ -607,7 +671,7 @@ impl PageReading {
             page,
             database: database.name().clone(),
             emulator: database.destination().is_emulator(),
-            collection: collection_asked(database, request),
+            looked: Looked::of(database, request),
             offset: request.structured_query.offset.map_or(0, u64::from),
             limit,
             before: 0,
@@ -629,7 +693,7 @@ impl PageReading {
     }
 
     /// Starts the reading again for the next attempt, keeping only the count of what this one
-    /// read; false once a document was handed on, which must not be handed on twice.
+    /// read; false once a document arrived, which must not be handed on, or counted, twice.
     fn restart(&mut self) -> bool {
         if self.page.received > 0 {
             return false;
@@ -658,13 +722,13 @@ impl PageReading {
     fn feed(
         &mut self,
         chunk: &[u8],
-        each: &mut impl FnMut(Document) -> ControlFlow<()>,
+        each: &mut impl FnMut(Arrival) -> ControlFlow<()>,
     ) -> Result<(), FirestoreError> {
         let request = Request::FirestoreRunQuery;
         let Self {
             page,
             database,
-            collection,
+            looked,
             emulator,
             begun,
             refused,
@@ -675,15 +739,7 @@ impl PageReading {
         let emulator = *emulator;
         let mut handle = |index: usize, message: json::Value| {
             *refused = index == 0 && message.get("error").is_some();
-            read_message(
-                index,
-                &message,
-                page,
-                database,
-                collection.as_ref(),
-                emulator,
-                each,
-            )
+            read_message(index, &message, page, database, looked, emulator, each)
         };
         match stream.feed(chunk, &mut handle) {
             Ok(()) | Err(StreamError::Each(StopReading::Stopped)) => Ok(()),
@@ -703,6 +759,30 @@ impl PageReading {
     }
 }
 
+/// The path of a document that could not be read, with those of its fields that can, each whole
+/// and under the rules of a document's: enough for the next page to start after it (FS-044), and
+/// never shown as the document. `None` when it does not say which document of `database` it is.
+fn read_in_part(value: &json::Value, database: &DatabaseName) -> Option<Document> {
+    let path = document_path(value.get("name")?, database)?;
+    let members = value.get("fields").and_then(json::Value::as_object);
+    let mut fields = Map::new();
+    for (name, value) in members.into_iter().flatten() {
+        let alone = json::Value::Object(vec![(name.clone(), value.clone())]);
+        if let Some(value) = read_fields(&alone)
+            .ok()
+            .and_then(|read| read.get(name).cloned())
+        {
+            fields.insert(name.clone(), value);
+        }
+    }
+    Some(Document {
+        path,
+        fields,
+        create_time: None,
+        update_time: None,
+    })
+}
+
 /// One message of a query's answer (KC-468): a document, a read time, the results skipped, the
 /// end; an `error` ends the answer as a refusal read by its status; a member FireCraft does not
 /// know is passed over (SEC-061).
@@ -711,9 +791,9 @@ fn read_message(
     message: &json::Value,
     page: &mut QueryPage,
     database: &DatabaseName,
-    collection: Option<&CollectionPath>,
+    looked: &Looked,
     emulator: bool,
-    each: &mut impl FnMut(Document) -> ControlFlow<()>,
+    each: &mut impl FnMut(Arrival) -> ControlFlow<()>,
 ) -> Result<(), StopReading> {
     let request = Request::FirestoreRunQuery;
     let place = || vec![PlaceStep::Entry(index)];
@@ -724,15 +804,21 @@ fn read_message(
         return Err(stream_ended(request, error).into());
     }
     let mut document = None;
+    let mut readable = true;
     for (name, value) in members {
         match name.as_str() {
             "document" => {
                 // It arrived, so it counts, even when it is then refused (FS-140).
                 page.counts.reads = page.counts.reads.saturating_add(1);
-                document = Some(
-                    read_document(value, database)
-                        .map_err(|error| unreadable_value(request, Some(index), error))?,
-                );
+                document = Some(match read_document(value, database) {
+                    Ok(document) => document,
+                    // One that names itself hides no other (SEC-061).
+                    Err(error) => {
+                        readable = false;
+                        read_in_part(value, database)
+                            .ok_or_else(|| unreadable_value(request, Some(index), error))?
+                    }
+                });
             }
             "readTime" => {
                 let time = read_timestamp(value)
@@ -760,14 +846,24 @@ fn read_message(
         }
     }
     if let Some(document) = document {
-        // A document of another collection would be shown, and later written, in the wrong
-        // place.
-        if collection.is_some_and(|asked| document.path.parent() != *asked) {
+        let belongs = if readable {
+            looked.takes(&document.path)
+        } else {
+            looked.holds(&document.path)
+        };
+        if !belongs {
             return Err(unreadable(request, text!("name_outside_collection"), place()).into());
         }
         page.received = page.received.saturating_add(1);
         page.last = Some(document.clone());
-        if each(document).is_break() {
+        page.last_unread = !readable;
+        let arrival = if readable {
+            Arrival::Document(document)
+        } else {
+            page.unread = page.unread.saturating_add(1);
+            Arrival::Unread
+        };
+        if each(arrival).is_break() {
             page.stopped = true;
             return Err(StopReading::Stopped);
         }

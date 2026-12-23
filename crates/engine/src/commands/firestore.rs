@@ -450,10 +450,14 @@ pub enum ListedEntry {
 pub struct DocumentsListOutput {
     /// The entries, in the listing's order (KC-465); a page may hold fewer than asked.
     pub entries: Vec<ListedEntry>,
+    /// How many documents of the page this version cannot read (SEC-061): they are counted in
+    /// `loaded` and are not among the entries. While it is not 0 the entries are not all of the
+    /// page.
+    pub unread: u64,
     /// The page size asked for: less than the call's when a confirmed large read had less left.
     pub page_size: u32,
-    /// How many entries are loaded with this page, paths without a document included: give it
-    /// back as `loaded` for the next page.
+    /// How many entries are loaded with this page, paths without a document and documents that
+    /// cannot be read included: give it back as `loaded` for the next page.
     pub loaded: u64,
     /// The number of items a large read was confirmed for is loaded (PRD-015): more exist, and
     /// reading them needs a larger confirmation.
@@ -550,7 +554,8 @@ impl Command for ListDocuments {
             reach.report(&id, path, &listed.counts);
             let loaded = params
                 .loaded
-                .saturating_add(u64::try_from(listed.entries.len()).unwrap_or(u64::MAX));
+                .saturating_add(u64::try_from(listed.entries.len()).unwrap_or(u64::MAX))
+                .saturating_add(listed.unread);
             let entries = listed
                 .entries
                 .iter()
@@ -562,6 +567,7 @@ impl Command for ListDocuments {
             let next = listed.next;
             Ok(DocumentsListOutput {
                 entries,
+                unread: listed.unread,
                 page_size: size.get(),
                 loaded,
                 confirmed_items_reached: next.is_some()

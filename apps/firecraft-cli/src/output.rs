@@ -37,7 +37,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use firecraft_model::{Error, FactItem, FactValue, must_escape};
 use firecraft_ports::CrashNote;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Set when a write failed for a reason other than a closed pipe.
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -281,6 +281,15 @@ fn wrap(category: &str, code: &str, facts: Value) -> Value {
     let mut outer = Map::new();
     outer.insert(String::from("error"), Value::Object(inner));
     Value::Object(outer)
+}
+
+/// The JSON that says beside a result that `unread` of its documents could not be read (SEC-061).
+/// It holds their number and nothing else of them.
+pub fn unread_json(unread: u64) -> Value {
+    json!({"warning": {
+        "code": "firestore.documents_unread",
+        "facts": [{"name": "unread", "value": unread}],
+    }})
 }
 
 /// `value` as indented JSON.

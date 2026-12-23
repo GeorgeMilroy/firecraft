@@ -364,7 +364,7 @@ impl AppView {
         {
             cx.stop_propagation();
             if !event.is_held {
-                self.copy_shown(tab, true, cx);
+                self.copy_shown(tab, true, window, cx);
             }
             return;
         }

@@ -16,8 +16,8 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use firecraft_clients::firestore::{
-    AggregateResult, AggregateValue, CommitOutcome, Destination, FirestoreDatabase, Precondition,
-    QueryFailure, QueryPage, Write, commit, run_aggregation, run_query,
+    AggregateResult, AggregateValue, Arrival, CommitOutcome, Destination, FirestoreDatabase,
+    Precondition, QueryFailure, QueryPage, Write, commit, run_aggregation, run_query,
 };
 use firecraft_clients::{
     EmulatorAddress, EmulatorHost, EmulatorService, ProjectId, RefusalKind, Retrier, RetryAttempts,
@@ -36,6 +36,14 @@ use firecraft_model::firestore::{
 use firecraft_platform_native::{NativeHttpClient, OsRandom, SystemClock};
 use firecraft_ports::{BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse};
 use firecraft_testkit::emulators::{EmulatorSuite, Service};
+
+/// The document of `arrival`: the emulator serves none that cannot be read.
+fn read_whole(arrival: Arrival) -> Document {
+    match arrival {
+        Arrival::Document(document) => document,
+        Arrival::Unread => panic!("a document of the emulator cannot be read"),
+    }
+}
 
 fn never_cancelled() -> bool {
     false
@@ -152,8 +160,8 @@ impl Emulator {
             &self.database,
             &prepared.request,
             read_time,
-            |found| {
-                documents.push(found);
+            |arrival| {
+                documents.push(read_whole(arrival));
                 ControlFlow::Continue(())
             },
         )
@@ -828,8 +836,8 @@ async fn stopped_in_mid_stream(emulator: &Emulator) {
         &emulator.database,
         &prepared.request,
         None,
-        |found| {
-            seen.push(found.path.format());
+        |arrival| {
+            seen.push(read_whole(arrival).path.format());
             if seen.len() == 2 {
                 ControlFlow::Break(())
             } else {

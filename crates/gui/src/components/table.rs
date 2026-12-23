@@ -546,6 +546,8 @@ pub struct Table {
     /// The active cell is a header only because there were no rows.
     rowless: bool,
     selected: BTreeSet<usize>,
+    /// They were selected all at once, not picked; one that is taken out leaves the others so.
+    all: bool,
     /// Where a range selected with Shift begins.
     anchor: usize,
     resizing: Option<Resizing>,
@@ -586,6 +588,7 @@ impl Table {
             },
             rowless: false,
             selected: BTreeSet::new(),
+            all: false,
             anchor: 0,
             resizing: None,
             frame: Frame::default(),
@@ -679,12 +682,21 @@ impl Table {
         cx.notify();
     }
 
-    /// Selects `rows` as the view asks, which is told of nothing.
-    pub fn set_selection(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
+    /// Selects `rows` as the view asks, which is told of nothing. `all` says that they were
+    /// selected all at once.
+    pub fn set_selection(&mut self, rows: BTreeSet<usize>, all: bool, cx: &mut Context<Self>) {
+        self.all = all;
         if self.selected != rows {
             self.selected = rows;
             cx.notify();
         }
+    }
+
+    /// Whether the selected rows were selected all at once, so that they stand for everything
+    /// there is, and were not picked one by one or as a range.
+    #[must_use]
+    pub fn is_all_selected(&self) -> bool {
+        self.all && !self.selected.is_empty()
     }
 
     #[must_use]
@@ -771,7 +783,7 @@ impl Table {
 
     fn select_only(&mut self, row: usize, cx: &mut Context<Self>) {
         self.anchor = row;
-        self.set_selected(BTreeSet::from([row]), cx);
+        self.set_selected(BTreeSet::from([row]), false, cx);
     }
 
     fn select_range(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -780,7 +792,7 @@ impl Table {
         };
         let (from, to) = (self.anchor.min(last), row.min(last));
         let range: RangeInclusive<usize> = from.min(to)..=from.max(to);
-        self.set_selected(range.collect(), cx);
+        self.set_selected(range.collect(), false, cx);
     }
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -792,12 +804,15 @@ impl Table {
         if !selected.remove(&row) {
             selected.insert(row);
         }
-        self.set_selected(selected, cx);
+        let all = self.is_all_selected();
+        self.set_selected(selected, all, cx);
     }
 
-    fn set_selected(&mut self, selected: BTreeSet<usize>, cx: &mut Context<Self>) {
-        if selected != self.selected {
+    fn set_selected(&mut self, selected: BTreeSet<usize>, all: bool, cx: &mut Context<Self>) {
+        let all = all && !selected.is_empty();
+        if selected != self.selected || all != self.all {
             self.selected = selected;
+            self.all = all;
             cx.emit(Event::Selected);
             cx.notify();
         }
@@ -978,7 +993,7 @@ impl Table {
         let id = self.column_id(column);
         match (event.keystroke.key.as_str(), row) {
             ("a", _) if secondary => {
-                self.set_selected((0..self.rows.count()).collect(), cx);
+                self.set_selected((0..self.rows.count()).collect(), true, cx);
             }
             ("c", _) if secondary && !shift => cx.emit(Event::Copy),
             ("space" | "enter", None) => cx.emit(Event::Sort(id)),

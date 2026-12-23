@@ -27,4 +27,5 @@ mod rig;
 mod say;
 mod settings;
 mod shell;
+mod unread;
 mod vault;

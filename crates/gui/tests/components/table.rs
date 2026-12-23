@@ -492,3 +492,21 @@ fn what_is_read_of_a_table_is_marked() {
             .all(|node| !format!("{node:?}").contains("202e"))
     );
 }
+
+/// What was selected all at once is known apart from the same rows picked as a range, and stays
+/// so when one is taken out: it stands for everything.
+#[test]
+fn what_is_selected_all_at_once_is_known_from_what_is_picked() {
+    covers!(UI: "UX-104");
+    let mut stage = stage(10, 3, &Rc::default());
+    let all =
+        |stage: &mut Stage<Page>| stage.change(|page, _, cx| page.table.read(cx).is_all_selected());
+    stage.press("tab secondary-home shift-secondary-end");
+    assert_eq!((selected(&mut stage).len(), all(&mut stage)), (10, false));
+    stage.press("secondary-a");
+    assert_eq!((selected(&mut stage).len(), all(&mut stage)), (10, true));
+    stage.press("space");
+    assert_eq!((selected(&mut stage).len(), all(&mut stage)), (9, true));
+    stage.press("secondary-home shift-secondary-end");
+    assert!(!all(&mut stage));
+}

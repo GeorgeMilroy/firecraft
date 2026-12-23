@@ -180,8 +180,10 @@ struct Loaded {
     first_read_time: Option<String>,
     read_time: Option<String>,
     spans_two_times: bool,
-    /// How many documents arrived that this version cannot read.
+    /// How many documents of the pages that ended cannot be read by this version.
     unread: u64,
+    /// How many of the page on its way, as far as it is shown.
+    unread_coming: u64,
     confirmed: Option<LargeRead>,
 }
 
@@ -212,6 +214,11 @@ impl Loaded {
             self.first = self.whole;
         }
         self.pages = self.pages.saturating_add(1);
+    }
+
+    /// Whether a part of a page is there whose end is not.
+    fn is_partly_read(&self) -> bool {
+        self.rows.len() > self.whole || self.unread_coming > 0
     }
 
     const fn is_listing(&self) -> bool {
@@ -290,6 +297,8 @@ pub struct Collection {
     /// Counts the changes of the rows and their order.
     revision: u64,
     selected: BTreeSet<usize>,
+    /// The rows were selected all at once, not picked.
+    selected_all: bool,
     current: Option<usize>,
     /// A page was answered.
     read: bool,
@@ -340,6 +349,7 @@ impl std::fmt::Debug for Collection {
             .field(wire!("more"), &self.shown.more)
             .field(wire!("loading"), &self.running.is_some())
             .field(wire!("selected"), &self.selected.len())
+            .field(wire!("unread"), &self.unread())
             .finish_non_exhaustive()
     }
 }
@@ -515,6 +525,7 @@ impl Collection {
             sort_notes: Vec::new(),
             revision: 0,
             selected: BTreeSet::new(),
+            selected_all: false,
             current: None,
             read: false,
             aim: Aim::More,
@@ -641,6 +652,8 @@ impl Collection {
         match self.aim.clone() {
             _ if self.running.is_some() => {}
             Aim::Anew { by, pages, run } => self.read_anew(engine, by, pages, run),
+            // Where the next page begins is not known: only a new first page leads on.
+            Aim::More if self.shown.next.is_none() => self.refresh(engine),
             Aim::More => self.more(engine),
         }
     }
@@ -682,8 +695,9 @@ impl Collection {
 
     /// Ends a read that brought nothing, or not all: what is shown stays, and `how` says so.
     fn halt(&mut self, how: impl FnOnce(String) -> Halted) {
-        let partly = self.coming.take().is_none() && self.shown.rows.len() > self.shown.whole;
+        let partly = self.coming.take().is_none() && self.shown.is_partly_read();
         self.arriving.clear();
+        self.arriving_unread = 0;
         let (listed, read) = (self.shown.is_listing(), self.read);
         let to_listing = |by: &Source| matches!(by, Source::Listing);
         let what = match &self.aim {
@@ -780,7 +794,8 @@ impl Collection {
     /// Takes the rows of a page that was not read to its end out again: it is read anew.
     fn drop_partial_page(&mut self) {
         let whole = self.shown.whole;
-        if self.shown.rows.len() > whole {
+        if self.shown.is_partly_read() {
+            self.shown.unread_coming = 0;
             Arc::make_mut(&mut self.shown.rows).truncate(whole);
             self.selected.retain(|at| *at < whole);
             self.current = self.current.filter(|at| *at < whole);
@@ -842,6 +857,7 @@ impl Collection {
         self.discovery = Discovery::default();
         self.gone.clear();
         self.selected.clear();
+        self.selected_all = false;
         self.current = None;
         self.looks.open.clear();
         // The text of documents that are gone goes with them; the view writes it again.
@@ -851,7 +867,7 @@ impl Collection {
 
     /// Shows what has arrived of the page on its way (FS-052).
     pub(super) fn show_arrived(&mut self) {
-        if self.arriving.is_empty() || !self.streams() {
+        if (self.arriving.is_empty() && self.arriving_unread == 0) || !self.streams() {
             return;
         }
         let anew = self.coming.take();
@@ -862,6 +878,9 @@ impl Collection {
         let arrived = std::mem::take(&mut self.arriving);
         self.shown
             .append(arrived.into_iter().map(|row| (row, false)).collect());
+        // Told with the rows, so that no part of a page is shown as if it were all of it.
+        let unread = std::mem::take(&mut self.arriving_unread);
+        self.shown.unread_coming = self.shown.unread_coming.saturating_add(unread);
         self.show(first);
     }
 
@@ -884,7 +903,8 @@ impl Collection {
         }
     }
 
-    /// A part of a page: `{"document": …}`, or what the server said to a refusal.
+    /// A part of a page: `{"document": …}`, `{"unread": 1}` in the place of one that cannot be read,
+    /// or what the server said to a refusal.
     pub(super) fn take_part(&mut self, part: &str) {
         let Some(json) = part_of(part) else {
             self.arriving_unread = self.arriving_unread.saturating_add(1);
@@ -894,6 +914,7 @@ impl Collection {
             self.refusal = refusal;
             return;
         }
+        // One that is no document counts as one that cannot be read, whatever it is.
         let document = member(&json, wire!("document"))
             .and_then(|json| rows::document(&write(json, Style::Compact), &self.this));
         match document {
@@ -910,7 +931,15 @@ impl Collection {
             Ok(output) => output,
             Err(error) => return self.fail(&error),
         };
-        if let Some(error) = output.error {
+        let unknown = wire!("firestore.next_page_unknown");
+        if output
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == unknown)
+        {
+            // The page is whole: it is shown, and takes the place of what a refresh replaces.
+            self.halted = Some(Halted::next_page_unknown());
+        } else if let Some(error) = output.error {
             self.refusal = Refusal {
                 said: error.message.map(|message| message.shown),
                 index: error.index.as_ref().map(Index::from),
@@ -950,14 +979,16 @@ impl Collection {
             });
         }
         let arrived = std::mem::take(&mut self.arriving);
-        let unread = self.arriving_unread;
+        let unread = std::mem::take(&mut self.arriving_unread);
         let into = self.reading_mut();
         if into.pages == 0 {
             into.first_read_time = output.first_read_time;
         }
         into.append(arrived.into_iter().map(|row| (row, false)).collect());
         into.end_page();
-        into.unread = into.unread.saturating_add(unread);
+        // Each came in its place; the page's own count is never above theirs.
+        let unread = unread.saturating_add(std::mem::take(&mut into.unread_coming));
+        into.unread = into.unread.saturating_add(unread.max(output.unread));
         into.loaded = output.loaded;
         into.next = output.next;
         into.more = if output.more_may_follow {
@@ -985,7 +1016,10 @@ impl Collection {
         let into = self.reading_mut();
         into.append(found);
         into.end_page();
-        into.unread = into.unread.saturating_add(lost);
+        into.unread = into
+            .unread
+            .saturating_add(lost)
+            .saturating_add(output.unread);
         into.loaded = output.loaded;
         into.more = if output.next_page_token.is_some() {
             More::Exist
@@ -1215,8 +1249,19 @@ impl Collection {
 
     /// Selects the rows at `places` of the order shown; `current` is the one the details show.
     pub fn select(&mut self, places: impl IntoIterator<Item = usize>, current: Option<usize>) {
+        self.select_as(places, current, false);
+    }
+
+    /// The same, where `all` says that the rows were not picked but selected all at once.
+    pub fn select_as(
+        &mut self,
+        places: impl IntoIterator<Item = usize>,
+        current: Option<usize>,
+        all: bool,
+    ) {
         let row = |place: usize| self.order.get(place).copied();
         self.selected = places.into_iter().filter_map(row).collect();
+        self.selected_all = all;
         self.current = current.and_then(row);
     }
 
@@ -1291,6 +1336,38 @@ impl Collection {
     #[must_use]
     pub const fn selected(&self) -> &BTreeSet<usize> {
         &self.selected
+    }
+
+    /// Whether the selected rows were selected all at once, not picked.
+    #[must_use]
+    pub fn is_all_selected(&self) -> bool {
+        self.selected_all && !self.selected.is_empty()
+    }
+
+    /// Why nothing is done with everything that is loaded: documents of it cannot be read, and
+    /// would be left out in silence (SEC-061). None while each was read. What is done with rows
+    /// that the user picked goes on.
+    #[must_use]
+    pub fn why_not_all(&self) -> Option<String> {
+        let unread = self.unread();
+        (unread > 0).then(|| {
+            tr!(
+                one: "{count} document of this result cannot be read here, so nothing is done with \
+                      all of it at once. Select the rows you mean in the table, one by one or as a \
+                      range.",
+                other: "{count} documents of this result cannot be read here, so nothing is done \
+                        with all of it at once. Select the rows you mean in the table, one by one \
+                        or as a range.",
+                count = unread
+            )
+        })
+    }
+
+    /// Why nothing is done with the selected rows: they stand for everything
+    /// ([`Collection::why_not_all`]).
+    #[must_use]
+    pub fn why_not_selected(&self) -> Option<String> {
+        self.why_not_all().filter(|_| self.is_all_selected())
     }
 
     /// The document the details show.
@@ -1415,10 +1492,41 @@ impl Collection {
         self.halted.as_ref()
     }
 
-    /// How many documents arrived that could not be read.
+    /// How many documents of what is shown arrived and cannot be read, those of a page that has
+    /// not ended included: wherever the rows are shown, this is said beside them (SEC-061).
     #[must_use]
     pub const fn unread(&self) -> u64 {
-        self.shown.unread
+        self.shown.unread.saturating_add(self.shown.unread_coming)
+    }
+
+    /// That documents cannot be read, how many, and what that means for the rows (UX-161); none
+    /// while each was read.
+    #[must_use]
+    pub fn unread_notice(&self) -> Option<String> {
+        let unread = self.unread();
+        (unread > 0).then(|| {
+            tr!(
+                one: "{count} document of this result is not shown: it holds something that this \
+                      version of FireCraft cannot read.",
+                other: "{count} documents of this result are not shown: they hold something that \
+                        this version of FireCraft cannot read.",
+                count = unread
+            )
+        })
+    }
+
+    /// That the documents that cannot be read are in no filter, search or order of the loaded
+    /// rows; none while each was read.
+    #[must_use]
+    pub fn unread_beside(&self) -> Option<String> {
+        let unread = self.unread();
+        (unread > 0).then(|| {
+            tr!(
+                one: "Not in it: {count} document that cannot be read here",
+                other: "Not in it: {count} documents that cannot be read here",
+                count = unread
+            )
+        })
     }
 
     /// The time the rows are of, as the server wrote it, and the first page's when the rows span
@@ -1461,6 +1569,27 @@ impl Collection {
     #[must_use]
     pub fn count(&self) -> String {
         let count = u64::try_from(self.shown.rows.len()).unwrap_or(u64::MAX);
+        let unread = self.unread();
+        if unread > 0 {
+            let (shown, all) = (count.to_string(), count.saturating_add(unread).to_string());
+            return match self.shown.more {
+                More::None => tr!(
+                    "{shown} of {all} documents shown, all loaded",
+                    shown = shown,
+                    all = all
+                ),
+                More::MayExist => tr!(
+                    "{shown} of {all} loaded documents shown, more may exist",
+                    shown = shown,
+                    all = all
+                ),
+                More::Exist => tr!(
+                    "{shown} of {all} loaded documents shown, more exist",
+                    shown = shown,
+                    all = all
+                ),
+            };
+        }
         match self.shown.more {
             More::None => tr!(
                 one: "{count} document, all loaded",

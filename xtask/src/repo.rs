@@ -100,14 +100,53 @@ pub fn completed() -> Result<Vec<Milestone>, String> {
     parse_completed(&read(MILESTONES)?).map_err(|error| format!("{MILESTONES}: {error}"))
 }
 
-/// Prints problems and turns them into the result of a check.
+/// Prints problems and turns them into the result of a check. They go to standard output, where
+/// `process::CommandsOff` keeps a workflow from reading a command in them.
 pub fn report(check: &str, problems: &[Problem]) -> Result<(), String> {
     for problem in problems {
-        eprintln!("{check}: {problem}");
+        println!("{check}: {problem}");
     }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(format!("{check}: {} problem(s)", problems.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use firecraft_testkit::covers;
+
+    use super::{Problem, report};
+
+    /// Set for the run of the test below that prints.
+    const PRINTS: &str = "XTASK_TEST_PRINTS_PROBLEMS";
+
+    #[test]
+    fn problems_are_printed_where_commands_are_switched_off() {
+        covers!("QA-093");
+        if std::env::var_os(PRINTS).is_some() {
+            let problem = Problem::new("somewhere", 0, "found by the test");
+            assert_eq!(
+                report("check", &[problem]).unwrap_err(),
+                "check: 1 problem(s)"
+            );
+            return;
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "repo::tests::problems_are_printed_where_commands_are_switched_off",
+                "--nocapture",
+            ])
+            .env(PRINTS, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let line = "check: somewhere: found by the test";
+        assert!(String::from_utf8_lossy(&output.stdout).contains(line));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(line));
     }
 }

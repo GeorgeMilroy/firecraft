@@ -23,7 +23,7 @@
 //!
 //! | Code | Meaning |
 //! | --- | --- |
-//! | 0 | The window was closed, or `--self-test` passed (`result=app_frame_read_back`, or `app_frame_drawn` in a build that cannot read a frame back). |
+//! | 0 | The window was closed, or `--self-test` passed: a frame drawn on the graphics adapter was read back, with the marker and the app's own drawing in it (`result=app_frame_read_back`). |
 //! | 1 | The app could not start: the task runtime or the window failed for a reason other than 69. The log says which. |
 //! | 2 | The command line is not valid: the log says what was wrong (an unknown argument, or more than one), never the argument itself. |
 //! | 10 | `--self-test`: no renderer is attached to the window (`result=no_renderer`). |
@@ -33,8 +33,9 @@
 //! | 14 | `--self-test`: no verdict within 60 seconds; the watchdog ended the app (`result=timeout`). |
 //! | 15 | `--self-test`: the window closed before the test decided. |
 //! | 16 | `--self-test`: a check beyond the renderer failed (`self-test system checks`): the test-kit feature is compiled in, the loopback request, or when asked the store or the keychain round trip. The window is not opened. |
+//! | 17 | `--self-test`: this build cannot read a frame back, so nothing it drew was looked at (`result=app_frame_drawn`): `firecraft-gpui` without the feature `gpui-readback`. The window and its renderer were made and frames were laid out; whether the app's own drawing was in them is not known. |
 //! | 69 | No window or graphics adapter is available here (`EX_UNAVAILABLE` of BSD's `sysexits.h`): no display, or no adapter that the renderer can use. |
-//! | 101 | The app panicked (Rust's code for a panic that ends `main`): the log ends with the crash note (version, platform, place in the source). |
+//! | 101 | The app panicked (Rust's code for a panic that ends `main`): the log ends with the crash note (version, platform, place in the source). `firecraft-gpui` on Windows ends with 0xC0000409 instead where the panic comes from inside its event loop, out of which the toolkit cannot unwind; the note is in the log all the same. |
 //!
 //! ## `--self-test`
 //!
@@ -54,7 +55,8 @@
 //! In the window, the engine opens the encrypted store on one of its tasks as the app starts,
 //! in the data folder of spec 004 with the device key in the system keychain. A build with the
 //! test-only `testkit` feature uses the folder `FIRECRAFT_TEST_DATA_DIR` names instead, and no
-//! store without it (see `firecraft_platform_native::store_setup`).
+//! store without it (see `firecraft_platform_native::store_setup`). The log of such a build goes
+//! into that folder too when it is named, and into the usual place when it is not.
 
 pub mod closing;
 pub mod command_line;

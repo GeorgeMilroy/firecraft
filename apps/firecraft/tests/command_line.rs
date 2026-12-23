@@ -17,6 +17,9 @@ use firecraft_testkit::{TempDir, covers};
 /// The app's exit code for a command line that is not valid.
 const USAGE: i32 = 2;
 
+/// The variable that names the data folder of a build with the test-only `testkit` feature.
+const TEST_FOLDER: &str = "FIRECRAFT_TEST_DATA_DIR";
+
 /// The desktop programs of this build, each with how it is called: the one that ships, and the one
 /// that is to replace it where its feature is on.
 const PROGRAMS: &[(&str, &str)] = &[
@@ -40,6 +43,7 @@ fn run(program: &str, args: &[&str]) -> (Option<i32>, String) {
         .env("LOCALAPPDATA", dir)
         .env("HOME", dir)
         .env("XDG_STATE_HOME", dir)
+        .env_remove(TEST_FOLDER)
         .status()
         .expect("the app could not be started");
     let log = find_log(dir)
@@ -63,6 +67,42 @@ fn an_unknown_argument_is_refused_and_the_log_says_why_without_repeating_it() {
         let (code, log) = run(program, &["--self-test", "extra"]);
         assert_eq!(code, Some(USAGE), "{log}");
         assert!(log.contains("reason=more_than_one_argument"), "{log}");
+    }
+}
+
+/// A test build that is given a data folder leaves nothing in the user's own folders, the log
+/// included; any other build does not read the variable, and nothing appears in the folder it
+/// names (LOC-017, ARC-091).
+#[test]
+fn the_log_goes_to_the_trial_folder_in_a_test_build_only() {
+    covers!("ARC-080", "ARC-091");
+    for (program, _) in PROGRAMS {
+        let users = TempDir::new("firecraft-users-folders").unwrap();
+        let trial = TempDir::new("firecraft-trial").unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test starts the app it tests"
+        )]
+        let status = Command::new(program)
+            .arg("--not-an-argument")
+            .env("LOCALAPPDATA", users.path())
+            .env("HOME", users.path())
+            .env("XDG_STATE_HOME", users.path())
+            .env(TEST_FOLDER, trial.path())
+            .status()
+            .expect("the app could not be started");
+        assert_eq!(status.code(), Some(USAGE));
+        let (used, untouched) = if cfg!(feature = "testkit") {
+            (&trial, &users)
+        } else {
+            (&users, &trial)
+        };
+        assert!(find_log(used.path()).is_some(), "{program}: no log");
+        assert_eq!(
+            std::fs::read_dir(untouched.path()).unwrap().count(),
+            0,
+            "{program}: something was left in the other folder"
+        );
     }
 }
 

@@ -60,8 +60,8 @@ gpui_platform_windows = { workspace = true, optional = true }
 gpui_platform_macos = { workspace = true, optional = true }
 
 [features]
-# Test-only (ARC-091): the store and its device key in the folder that FIRECRAFT_TEST_DATA_DIR
-# names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn
+# Test-only (ARC-091): the store, its device key and the log in the folder that
+# FIRECRAFT_TEST_DATA_DIR names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn
 # it on (`--all-features`); no release build does, which `cargo xtask layers` proves.
 testkit = ["firecraft-platform-native/testkit"]
 # Test-only (ARC-091): the keychain item under a test service name (LOC-017), and the hidden

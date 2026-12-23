@@ -613,15 +613,27 @@ impl Drop for RotatingFileSink {
 /// (see [`crate::paths`]).
 pub use crate::paths::Os;
 
-/// The log directory of spec 004, section 3, for this system and user.
+/// The log directory of spec 004, section 3, for this system and user. A build with the test-only
+/// `testkit` feature that is given a data folder logs into `logs` inside it, so that a trial leaves
+/// nothing in the user's own folders ([`crate::store_setup`]); a release build reads no such
+/// variable.
 ///
 /// # Errors
 ///
 /// `Unsupported` with code `log.no_location` when the environment does not say where the user's
 /// folders are.
 pub fn log_directory() -> Result<PathBuf, Error> {
-    log_directory_for(Os::current(), |name| std::env::var_os(name))
+    log_directory_of_this_build(|name| std::env::var_os(name))
         .ok_or_else(|| Error::new(Category::Unsupported, error_code!("log.no_location")))
+}
+
+/// [`log_directory`], from the environment `env` gives.
+fn log_directory_of_this_build(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    #[cfg(feature = "testkit")]
+    if let Some(folder) = crate::store_setup::test_folder(&env) {
+        return Some(folder.join("logs"));
+    }
+    log_directory_for(Os::current(), env)
 }
 
 /// The log directory on `os`, reading environment variables through `env`. A variable that is
@@ -648,13 +660,13 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
 
     use super::{
         Os, ROTATION_RETRY_LINES, RotatingFileSink, RotatingFiles, RotationPolicy, file_name,
-        log_directory_for,
+        log_directory_for, log_directory_of_this_build,
     };
     use firecraft_model::{Level, Record, UtcTime, text};
     use firecraft_ports::fakes::FakeClock;
@@ -1380,5 +1392,49 @@ mod tests {
             log_directory_for(Os::Linux, env(&[("HOME", "relative")])),
             None
         );
+    }
+
+    /// Where this build logs when the test folder is named, and where the user's log is.
+    fn with_the_test_folder(folder: &'static str) -> (Option<PathBuf>, Option<PathBuf>) {
+        let (home, local) = if cfg!(windows) {
+            (r"C:\home\a", r"C:\Users\a\AppData\Local")
+        } else {
+            ("/home/a", "/local")
+        };
+        let env = move |name: &str| match name {
+            "FIRECRAFT_TEST_DATA_DIR" => Some(OsString::from(folder)),
+            "LOCALAPPDATA" => Some(OsString::from(local)),
+            "HOME" => Some(OsString::from(home)),
+            _ => None,
+        };
+        (
+            log_directory_of_this_build(env),
+            log_directory_for(Os::current(), env),
+        )
+    }
+
+    /// A release build reads no test variable, as for the store. Compiled only without the
+    /// `testkit` feature, as a release build is.
+    #[cfg(not(feature = "testkit"))]
+    #[test]
+    fn a_build_without_the_test_feature_logs_in_the_users_folder_whatever_the_variable_says() {
+        covers!("ARC-080", "ARC-091");
+        let folder = if cfg!(windows) { r"C:\trial" } else { "/trial" };
+        let (found, users) = with_the_test_folder(folder);
+        assert!(users.is_some());
+        assert_eq!(found, users);
+    }
+
+    /// A test build that is given a data folder logs there; a relative path counts as none.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_test_build_logs_in_the_test_folder_when_it_is_named() {
+        covers!("ARC-080");
+        let folder = if cfg!(windows) { r"C:\trial" } else { "/trial" };
+        let (found, users) = with_the_test_folder(folder);
+        assert_eq!(found, Some(Path::new(folder).join("logs")));
+        assert_ne!(found, users);
+        let (found, users) = with_the_test_folder("trial");
+        assert_eq!(found, users);
     }
 }

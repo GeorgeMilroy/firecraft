@@ -9,9 +9,10 @@
 //! of the app on the adapter it chose; not that a frame reached the screen, since the window is
 //! hidden, nor that the adapter is a hardware one.
 //!
-//! A build without that feature shows less, and its verdict says so (`app_frame_drawn`): the
-//! window and its renderer were made, and the app laid out and painted its frames for it. What
-//! the adapter would make of them was not looked at.
+//! A build without that feature cannot pass, and its verdict (`app_frame_drawn`) has an exit code
+//! of its own. It shows only that the window and its renderer were made and that frames with the
+//! marker were laid out and painted into the toolkit's list of what to draw. The adapter is not
+//! asked to draw that list, and nobody looks whether the app's own drawing is in it.
 
 use std::cell::Cell;
 use std::rc::Rc;

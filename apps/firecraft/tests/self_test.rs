@@ -179,7 +179,7 @@ fn draws_and_exits(binary: &Path, renderer: &str, adapters: &[&str]) {
             "the app found no display or graphics adapter on this machine (exit code 69), so \
              this test cannot prove that it works here"
         ),
-        // 10 to 16: the self-test's own verdicts, which the log names (see the exit codes in
+        // 10 to 17: the self-test's own verdicts, which the log names (see the exit codes in
         // apps/firecraft/src/lib.rs); 101: the app panicked, and the log ends with the note.
         other => panic!(
             "the self-test of {} failed with {other:?}: {checks}; {verdict}",

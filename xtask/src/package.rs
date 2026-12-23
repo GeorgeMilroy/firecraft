@@ -416,24 +416,73 @@ pub const fn self_test_variables(in_a_workflow: bool) -> Option<(&'static str, &
     }
 }
 
-/// The app's self-test from `program`, as the step `step`: the renderer, the test kit's absence
-/// and a loopback request everywhere, and in a workflow the store and the keychain as well.
-pub fn self_test<'a>(step: &'a str, program: impl AsRef<OsStr>) -> Tool<'a> {
-    let tool = Tool::new(step, program).arg("--self-test");
-    match self_test_variables(crate::annotations::in_a_workflow()) {
-        Some((name, value)) => tool.env(name, value),
-        None => tool,
+/// The verdict of a self-test that read a frame of the app back from the graphics adapter, which
+/// PRD-002 and QA-054 ask for (`apps/firecraft/src/self_test.rs`).
+const READ_BACK: &str = "app_frame_read_back";
+
+/// Runs the app's self-test from `program` in `dir`, as the step `step`: the renderer, the test
+/// kit's absence and a loopback request everywhere, and in a workflow the store and the keychain
+/// as well. The exit code alone is not enough: the app's log has to say that a frame was read back.
+pub fn self_test(step: &str, program: impl AsRef<OsStr>, dir: &Path) -> Result<(), String> {
+    let in_a_workflow = crate::annotations::in_a_workflow();
+    let scratch = fresh_work_dir("self-test-log")?;
+    let mut tool = Tool::new(step, program).arg("--self-test").current_dir(dir);
+    if let Some((name, value)) = self_test_variables(in_a_workflow) {
+        tool = tool.env(name, value);
+    }
+    // The app logs below the folder that these variables name (LOC-005). On a Mac the keychain of
+    // the user's login is found through HOME too, so a runner, where it is asked for, keeps its own.
+    let own_home = (cfg!(target_os = "macos") && in_a_workflow)
+        .then(std::env::home_dir)
+        .flatten();
+    if own_home.is_none() {
+        tool.command
+            .env("LOCALAPPDATA", &scratch)
+            .env("HOME", &scratch)
+            .env("XDG_STATE_HOME", &scratch);
+    }
+    let base = own_home.as_deref().unwrap_or(&scratch);
+    let log = if cfg!(target_os = "macos") {
+        base.join("Library").join("Logs").join("FireCraft")
+    } else {
+        base.join("FireCraft").join("logs")
+    }
+    .join("firecraft.log");
+    let before = std::fs::read(&log).unwrap_or_default();
+    tool.run()?;
+    let after = std::fs::read(&log)
+        .map_err(|error| format!("{step}: the app's log cannot be read: {error}"))?;
+    check_read_back(step, &before, &after)
+}
+
+/// Fails unless what the app added to its log, which held `before` and holds `after`, ends with
+/// the verdict that a frame was read back. A log that does not go on from `before` was begun anew.
+fn check_read_back(step: &str, before: &[u8], after: &[u8]) -> Result<(), String> {
+    let added = String::from_utf8_lossy(after.strip_prefix(before).unwrap_or(after));
+    let verdict = added
+        .lines()
+        .rev()
+        .find(|line| line.contains(" self-test finished "));
+    match verdict {
+        Some(line) if line.trim_end().ends_with(&format!(" result={READ_BACK}")) => Ok(()),
+        Some(line) => Err(format!(
+            "{step}: the self-test read no frame of the app back (PRD-002, QA-054): `{}`",
+            line.trim_end()
+        )),
+        None => Err(format!(
+            "{step}: the app logged no verdict of its self-test"
+        )),
     }
 }
 
 /// What the self-test of an artifact checked, for the notice of a verify step.
 pub fn self_test_scope() -> &'static str {
     if crate::annotations::in_a_workflow() {
-        "the self-test passed (renderer, no test kit, a loopback request, a store in a temporary \
-         folder and a keychain round trip on the self-test's own item)"
+        "the self-test passed (a frame of the app read back from the renderer, no test kit, a \
+         loopback request, a store in a temporary folder and a keychain round trip on the self-test's own item)"
     } else {
-        "the self-test passed (renderer, no test kit, a loopback request; the store and the \
-         keychain are checked only on a runner)"
+        "the self-test passed (a frame of the app read back from the renderer, no test kit, a \
+         loopback request; the store and the keychain are checked only on a runner)"
     }
 }
 
@@ -601,8 +650,8 @@ pub fn artifacts(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Names, SELF_TEST_SYSTEM, check_cli_version, failure, path_search_outcome, redact,
-        self_test_variables, tail, version_of,
+        Names, READ_BACK, SELF_TEST_SYSTEM, check_cli_version, check_read_back, failure,
+        path_search_outcome, redact, self_test_variables, tail, version_of,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
@@ -640,6 +689,42 @@ mod tests {
             other.contains("does not start with `firecraft-cli 1.2.4`"),
             "{other}"
         );
+    }
+
+    /// PRD-002, QA-054: an artifact whose self-test looked at no frame is not verified, whatever
+    /// its exit code, and an earlier run's verdict does not stand in for this one's.
+    #[test]
+    fn an_artifact_is_verified_only_by_a_frame_that_was_read_back() {
+        covers!("PRD-002", "QA-054");
+        let line = |result: &str| {
+            format!("2026-12-23T10:00:00Z INFO self-test finished frames=6 result={result}\n")
+        };
+        let read_back = line(READ_BACK);
+        let check = |before: &str, after: &str| {
+            check_read_back("verify", before.as_bytes(), after.as_bytes())
+        };
+        assert_eq!(check("", &read_back), Ok(()));
+        assert_eq!(check("", &format!("{read_back}INFO closed\r\n")), Ok(()));
+        let error = check("", &line("app_frame_drawn")).unwrap_err();
+        assert!(error.starts_with("verify: "), "{error}");
+        assert!(error.contains("result=app_frame_drawn"), "{error}");
+        // Only what this run added counts, unless the log was begun anew.
+        for added in ["", "INFO started\n"] {
+            let error = check(&read_back, &format!("{read_back}{added}")).unwrap_err();
+            assert!(error.contains("no verdict"), "{error}");
+        }
+        assert!(
+            check(
+                &read_back,
+                &format!("{read_back}{}", line("app_frame_drawn"))
+            )
+            .is_err()
+        );
+        assert_eq!(check("an older log\n", &read_back), Ok(()));
+        // The word is the app's own, and its only one with the exit code of a pass.
+        let app = crate::repo::read("apps/firecraft/src/self_test.rs").unwrap();
+        assert!(app.contains(&format!("Self::Passed => text!(\"{READ_BACK}\")")));
+        assert!(app.contains("Self::Passed => 0,"));
     }
 
     /// QA-054: the self-test of an artifact checks the store and the keychain only on a runner

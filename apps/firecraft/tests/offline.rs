@@ -104,6 +104,7 @@ fn starts_without_a_network(program: &str) {
         .env("TMPDIR", scratch.path())
         // Never the store or the keychain: those are asked for on a runner's packaged app only.
         .env_remove("FIRECRAFT_SELF_TEST_SYSTEM")
+        .env_remove("FIRECRAFT_TEST_DATA_DIR")
         .output()
         .expect("the app could not be started");
     assert!(

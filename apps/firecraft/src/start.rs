@@ -111,8 +111,8 @@ impl Parts {
     }
 }
 
-/// How the process ends once its window has. Some systems end it from within the window's own
-/// loop, which then never returns to [`main`]: the window does there what `main` would do.
+/// How the process ends once its window has. A toolkit may end it from within its own loop, which
+/// then never returns to [`main`]: the window does there what `main` would do.
 #[derive(Clone, Debug)]
 pub struct Ending {
     logger: Logger,

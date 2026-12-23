@@ -19,8 +19,10 @@ pub enum Verdict {
     /// A frame drawn through the renderer was read back, with the marker and the app's own frame
     /// in it.
     Passed,
-    /// The app drew its frames, and this build cannot read one back: its toolkit offers that in
-    /// test builds only. What the frames showed was not looked at.
+    /// Not a pass: this build cannot read a frame back, which its toolkit offers in test builds
+    /// only. The window and its renderer were made, and frames with the marker were laid out and
+    /// painted into the toolkit's own list of what to draw. The adapter was not asked to draw
+    /// them, and whether the app's own drawing was among them was not looked at.
     Drawn,
     /// No renderer is attached to the window.
     NoRenderer,
@@ -54,12 +56,13 @@ impl Verdict {
     #[must_use]
     pub const fn exit_code(self) -> u8 {
         match self {
-            Self::Passed | Self::Drawn => 0,
+            Self::Passed => 0,
             Self::NoRenderer => 10,
             Self::NotReadBack => 11,
             Self::NoMarker => 12,
             Self::NoAppFrame => 13,
             Self::TimedOut => 14,
+            Self::Drawn => 17,
         }
     }
 }
@@ -138,7 +141,7 @@ impl Decision {
 /// where the marker should be. Numbers and words written in the source only (ARC-081).
 fn record(verdict: Verdict, renderer: StaticText, seen: &Seen) -> Record {
     let evidence = seen.evidence;
-    let level = if matches!(verdict, Verdict::Passed | Verdict::Drawn) {
+    let level = if verdict == Verdict::Passed {
         Level::Info
     } else {
         Level::Error
@@ -209,7 +212,7 @@ mod tests {
             ]
         );
         let codes: Vec<u8> = all.iter().map(|v| v.exit_code()).collect();
-        assert_eq!(codes, [0, 0, 10, 11, 12, 13, 14]);
+        assert_eq!(codes, [0, 17, 10, 11, 12, 13, 14]);
         // None of them is a code the app uses for anything else (1, 2, 69, 101).
         assert!(codes.iter().all(|code| ![1, 2, 69, 101].contains(code)));
     }
@@ -247,10 +250,10 @@ mod tests {
             record(Verdict::TimedOut, &Seen::default()),
             "ERROR self-test finished renderer=wgpu result=timeout"
         );
-        // Frames that were drawn and not looked at say no more than that, whatever is known.
+        // Frames that nobody looked at are no pass and say no more than that, whatever is known.
         assert_eq!(
             record(Verdict::Drawn, &seen(evidence)),
-            "INFO self-test finished frames=6 renderer=wgpu backend=dx12 device=software \
+            "ERROR self-test finished frames=6 renderer=wgpu backend=dx12 device=software \
              result=app_frame_drawn"
         );
     }
@@ -268,7 +271,7 @@ mod tests {
             self_test_code(Some(Verdict::TimedOut)),
             self_test_code(None),
         ];
-        assert_eq!(codes, [0, 0, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(codes, [0, 17, 10, 11, 12, 13, 14, 15]);
         // A failed check beyond the renderer (QA-054) has a code of its own too.
         assert_eq!(exit::SYSTEM_CHECK, 16);
         assert!(!codes.contains(&exit::SYSTEM_CHECK));

@@ -19,8 +19,8 @@
 //!   test harness needs the toolkit's test library, but only through an optional dependency,
 //!   behind a feature that only tests turn on; the desktop and browser apps may depend directly
 //!   on `eframe` alone, which starts the application frame, and, while the desktop program on GPUI
-//!   is not released, on the crates of [`UNRELEASED_FRAME`] behind a feature that is off by
-//!   default. No other crate may depend on one,
+//!   is not released, the desktop app alone on the crates of [`UNRELEASED_FRAME`], behind its
+//!   feature of [`UNRELEASED_FEATURES`]. No other crate may depend on one,
 //!   directly or through another crate. The rule covers normal and build dependencies,
 //!   transitively. A direct dev-dependency on an interface library is refused everywhere except
 //!   in `ui`, the two interface apps and the test kit.
@@ -152,8 +152,9 @@ const MODEL: &str = "firecraft-model";
 const APP_FRAME: &str = "eframe";
 
 /// The interface libraries that start the frame of the desktop program on GPUI (ADR-0019), which
-/// an interface app may name as optional dependencies that its default features leave off. Not the
-/// toolkit's own choice of platform (`gpui_platform`): it also names the browser's.
+/// only the app with that program may name, as optional dependencies that nothing but its feature
+/// of [`UNRELEASED_FEATURES`], or a feature that includes it, turns on. Not the toolkit's own
+/// choice of platform (`gpui_platform`): it also names the browser's.
 const UNRELEASED_FRAME: &[&str] = &["gpui", "gpui_platform_macos", "gpui_platform_windows"];
 
 /// Interface libraries (ARC-011): crates that draw an interface, or embed a browser to draw one.
@@ -537,6 +538,9 @@ pub struct Declared {
     pub optional: bool,
     /// Whether the crate's default features turn it on, so that every build has it.
     pub default_on: bool,
+    /// Whether it is optional and every feature that turns it on includes one of
+    /// [`UNRELEASED_FEATURES`], so that only a program which is not released has it.
+    pub unreleased: bool,
     /// The name the manifest uses for it: the package name, or the name it is renamed to.
     pub key: String,
     /// The features the declaration turns on.
@@ -568,11 +572,39 @@ pub struct Defaults {
 /// dependencies they turn on (by manifest name), and the features of dependencies they name
 /// (`x/feature` and `x?/feature`, as `(x, feature)`).
 fn default_closure(package: &Value) -> Defaults {
+    closure(package, "default")
+}
+
+/// Whether some feature of `package` turns on its dependency `key`, and each that does is, or
+/// includes, a feature of [`UNRELEASED_FEATURES`].
+fn only_unreleased(package: &Value, name: &str, key: &str) -> bool {
+    let turning_on: Vec<BTreeSet<String>> = package
+        .get("features")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|features| features.keys())
+        .filter_map(|feature| {
+            let mut turned_on = closure(package, feature);
+            turned_on.own.insert(feature.clone());
+            turned_on
+                .dependencies
+                .contains(key)
+                .then_some(turned_on.own)
+        })
+        .collect();
+    !turning_on.is_empty()
+        && turning_on
+            .iter()
+            .all(|own| own.iter().any(|feature| is_unreleased(name, feature)))
+}
+
+/// What the feature `start` of a package turns on, as [`default_closure`] does for `default`.
+fn closure(package: &Value, start: &str) -> Defaults {
     let features = package.get("features").and_then(Value::as_object);
     let mut enabled = BTreeSet::new();
     let mut forwarded: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = vec![String::from("default")];
+    let mut queue: Vec<String> = vec![start.to_owned()];
     while let Some(feature) = queue.pop() {
         if !seen.insert(feature.clone()) {
             continue;
@@ -655,6 +687,7 @@ impl Graph {
             if !members.contains(id) {
                 continue;
             }
+            let crate_name = name;
             let mut declared = Vec::new();
             let defaults = default_closure(package);
             let by_default = &defaults.dependencies;
@@ -671,6 +704,7 @@ impl Graph {
                     dev: kind == Some("dev"),
                     optional,
                     default_on: optional && by_default.contains(key),
+                    unreleased: optional && only_unreleased(package, crate_name, key),
                     key: key.to_owned(),
                     features: dependency
                         .get("features")
@@ -1317,7 +1351,7 @@ fn external_violation(
             } if dependency.dev
                 || to == APP_FRAME
                 || (UNRELEASED_FRAME.contains(&to)
-                    && dependency.optional
+                    && dependency.unreleased
                     && !dependency.default_on) =>
             {
                 None
@@ -1325,9 +1359,9 @@ fn external_violation(
             Kind::App {
                 interface: true, ..
             } => Some(
-                "an interface app may depend directly only on `eframe`, to start the frame, and on \
-                 `gpui` and its desktop platforms behind a feature that is off by default; the \
-                 interface itself belongs in `firecraft-ui` or `firecraft-gui`",
+                "an interface app may depend directly only on `eframe`, to start the frame, and the \
+                 desktop app on `gpui` and its desktop platforms, where only a feature of \
+                 UNRELEASED_FEATURES turns them on; the interface itself belongs in `firecraft-ui` or `firecraft-gui`",
             ),
             _ => Some(
                 "only `firecraft-ui`, the test kit and the interface apps may use an interface \
@@ -2074,7 +2108,25 @@ mod tests {
             let on = json!({ "default": [format!("dep:{library}")] });
             let found = with_declaration("firecraft", optional.clone(), on);
             assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
-            // The apps only: a layer below the interface may not, optional or not.
+            // A feature that includes the one of the program may turn it on too; another feature,
+            // alone or beside it, may not.
+            let table = |own: Value| json!({ "default": [], "gpui-interface": [format!("dep:{library}")], "own": own });
+            let test_only = table(json!(["gpui-interface", format!("{library}/test-support")]));
+            assert_eq!(
+                with_declaration("firecraft", optional.clone(), test_only),
+                Vec::<String>::new()
+            );
+            for own in [format!("dep:{library}"), format!("{library}/test-support")] {
+                let found = with_declaration("firecraft", optional.clone(), table(json!([own])));
+                assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
+            }
+            // The desktop app only: not the browser app, whatever its feature is called, and no
+            // layer below the interface.
+            let new = json!({ "default": [], "new": [format!("dep:{library}")] });
+            for features in [off.clone(), new] {
+                let found = with_declaration("firecraft-web", optional.clone(), features);
+                assert_single(&found, &format!("firecraft-web -> {library}:"), "ARC-011");
+            }
             assert!(!with_declaration("firecraft-engine", optional, off).is_empty());
         }
         // Their tests may drive the interface.

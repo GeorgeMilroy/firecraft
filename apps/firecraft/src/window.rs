@@ -5,9 +5,11 @@
 //! The close button, and on a Mac Command-W without a tab and Quit of the application menu, ask
 //! about unsaved documents first (UX-365); the program ends with its window. Then, before
 //! anything else goes, the engine writes the names and counts still waiting ([`Closing`]) and the
-//! log is closed. That is done inside the toolkit's notice that the app quits and without
-//! leaving it, because on a Mac, and on Windows when the session ends, the process ends there and
-//! nothing after the event loop runs.
+//! log is closed, and the process ends with its code. All of that is done inside the toolkit's
+//! notice that the app quits, because on a Mac, and on Windows when the session ends, the toolkit
+//! ends the process right after it, with code 0, and nothing after the event loop runs. The notice
+//! is asked for before anything that can fail ([`supervise`]), so that a window that never opened
+//! says why and has its code too.
 //!
 //! The toolkit gives no way to hold up what the system itself ends: on Windows the end of the
 //! session (it answers the system's question with yes), and on a Mac Quit in the Dock's menu and
@@ -42,8 +44,8 @@ use crate::platform::{self, NO_WINDOW};
 use crate::view::{Desktop, system};
 use crate::{menu, reading};
 
-/// How the window ended, for the exit code.
-type Outcome = Rc<RefCell<Result<(), Failure>>>;
+/// What is to be written as the app quits, once there is an engine that has something to write.
+type LastWrites = Rc<RefCell<Option<Closing>>>;
 
 const NO_APP: Failure = Failure {
     cause: text!("app_creation"),
@@ -53,29 +55,47 @@ const NO_APP: Failure = Failure {
 /// Shows the window until it is closed.
 pub fn show(parts: Parts) -> Result<(), Failure> {
     let app = platform::application()?.with_quit_mode(QuitMode::LastWindowClosed);
-    let outcome: Outcome = Rc::new(RefCell::new(Ok(())));
-    let ended = Rc::clone(&outcome);
-    app.run(move |cx| {
-        cx.spawn(async move |cx| {
-            if let Err(failure) = open(parts, &outcome, cx).await {
-                *outcome.borrow_mut() = Err(failure);
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
-    ended.take_result()
+    let ending = parts.ending.clone();
+    let end = move |result| {
+        let code = ending.code(result);
+        ending.close_log();
+        std::process::exit(i32::from(code));
+    };
+    app.run(move |cx| supervise(cx, end, async move |last, cx| open(parts, &last, cx).await));
+    // Reached only if the event loop ends without the notice.
+    Ok(())
 }
 
-/// Takes the result out of the shared cell.
-trait TakeResult {
-    fn take_result(&self) -> Result<(), Failure>;
-}
-
-impl TakeResult for Outcome {
-    fn take_result(&self) -> Result<(), Failure> {
-        std::mem::replace(&mut self.borrow_mut(), Ok(()))
-    }
+/// Runs `work`, which opens the window, and calls `end` inside the notice that the app quits, with
+/// how `work` failed if it did, after the last writes that `work` left. The notice is asked for
+/// before `work` starts, so that no failure of it can come too early to be told.
+///
+/// The writes and `end` run without leaving the notice: work that goes on beside it gets a fifth
+/// of a second from the toolkit.
+fn supervise(
+    cx: &App,
+    end: impl Fn(Result<(), Failure>) + 'static,
+    work: impl AsyncFnOnce(LastWrites, &mut AsyncApp) -> Result<(), Failure> + 'static,
+) {
+    let last = LastWrites::default();
+    let writes = Rc::clone(&last);
+    let failed: Rc<Cell<Option<Failure>>> = Rc::default();
+    let failure = Rc::clone(&failed);
+    cx.on_app_quit(move |_| {
+        if let Some(mut closing) = writes.take() {
+            closing.run(FINISH_WAIT);
+        }
+        end(failure.take().map_or(Ok(()), Err));
+        std::future::ready(())
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        if let Err(failure) = work(last, cx).await {
+            failed.set(Some(failure));
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
 
 /// The graphics interface the toolkit draws with on this system, as Settings names it (ARC-082).
@@ -90,7 +110,9 @@ pub fn points([width, height]: [f32; 2]) -> Size<Pixels> {
 }
 
 /// The window's own properties (UX-007, UX-042). The toolkit takes the smallest size once, when
-/// the window is made, so it does not follow the interface scale.
+/// the window is made, and has no call to change it while the window is open (`gpui` 0.3.0). So it
+/// holds for an interface scale of 100% and does not grow with the scale, which UX-042 asks of the
+/// host: to be settled before this program replaces the one that ships.
 fn options(mode: Mode, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -112,16 +134,15 @@ fn options(mode: Mode, cx: &App) -> WindowOptions {
 }
 
 /// Opens the window over the engine, and in the self-test runs that.
-async fn open(mut parts: Parts, outcome: &Outcome, cx: &mut AsyncApp) -> Result<(), Failure> {
+async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<(), Failure> {
     platform::graphics(cx).await?;
     let wake = Wake::new();
     let (engine, closing) = parts.engine(wake.notify()).map_err(|_| NO_APP)?;
+    last.replace(Some(closing));
     let mode = parts.mode;
     let decision = parts.decision.take();
     let marked = decision.as_ref().map(|_| Rc::new(Cell::new(0)));
     let painted = marked.clone();
-    let ending = parts.ending.clone();
-    let ended = Rc::clone(outcome);
 
     let mut system_motion = SystemMotion::new(parts.logger.clone());
     let read: ReadMotion = Box::new(move || system_motion.reduced());
@@ -154,20 +175,6 @@ async fn open(mut parts: Parts, outcome: &Outcome, cx: &mut AsyncApp) -> Result<
     let opening = cx.update(|cx| {
         firecraft_gui::install(cx).map_err(|_| NO_APP)?;
         cx.set_app_identity(APP_ID, &name());
-        close_with(cx, closing, move || {
-            let result = ended.take_result();
-            if cfg!(target_os = "macos") {
-                // The event loop never returns here.
-                let code = ending.code(result);
-                ending.close_log();
-                std::process::exit(i32::from(code));
-            } else if result.is_ok() {
-                ending.close_log();
-            } else {
-                // `main` has yet to log why.
-                *ended.borrow_mut() = result;
-            }
-        });
         let options = options(mode, cx);
         Ok(cx.open_window(options, move |window, cx| {
             let app = cx.new(|cx| {
@@ -202,28 +209,17 @@ fn renderer(backend: &str, software: bool) -> String {
     format!("gpui, {backend}{kind}")
 }
 
-/// Has the last writes done when the app quits, and `then` whatever comes after them. All of it
-/// runs inside the toolkit's notice, which gives work that goes on beside it a fifth of a second
-/// only.
-fn close_with(cx: &App, mut closing: Closing, then: impl Fn() + 'static) {
-    cx.on_app_quit(move |_| {
-        closing.run(FINISH_WAIT);
-        then();
-        std::future::ready(())
-    })
-    .detach();
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{close_with, options, renderer};
+    use super::{NO_APP, options, renderer, supervise};
     use firecraft_host::closing::Closing;
     use firecraft_host::command_line::Mode;
+    use firecraft_host::start::Failure;
     use firecraft_platform_native::{SystemClock, TokioSpawner};
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
     use firecraft_testkit::covers;
     use gpui::{TestAppContext, WindowBounds, px, size};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -257,10 +253,16 @@ mod tests {
         let seen = Rc::clone(&after);
         let cx = TestAppContext::single();
         cx.update(|cx| {
-            close_with(cx, closing, move || {
+            let end = move |result: Result<(), Failure>| {
+                assert!(result.is_ok());
                 seen.set(Some(written.load(Ordering::SeqCst)));
+            };
+            supervise(cx, end, async move |last, _| {
+                last.replace(Some(closing));
+                Ok(())
             });
         });
+        cx.run_until_parked();
         assert_eq!(after.get(), None);
         cx.quit();
         assert_eq!(
@@ -268,6 +270,41 @@ mod tests {
             Some(true),
             "what follows came before the writes"
         );
+    }
+
+    /// The notice is asked for before the work that can fail, so that a failure which comes before
+    /// there is an engine is told too: on a Mac the process ends with 0 where nobody listens. The
+    /// code and the log line are `the_exit_code_says_how_the_window_ended`.
+    #[test]
+    fn a_failure_before_there_is_an_engine_or_a_window_is_told_as_the_app_quits() {
+        covers!("PRD-002");
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&told);
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let end = move |result: Result<(), Failure>| {
+                seen.borrow_mut().push(result.unwrap_err().cause.as_str());
+            };
+            supervise(cx, end, async |_, _| Err(NO_APP));
+        });
+        cx.run_until_parked();
+        cx.quit();
+        assert_eq!(*told.borrow(), ["app_creation"]);
+    }
+
+    /// An app that is told to quit before its work has even begun still ends through `end`.
+    #[test]
+    fn the_end_is_told_however_early_the_app_quits() {
+        covers!("PRD-002");
+        let told = Rc::new(Cell::new(0_u32));
+        let seen = Rc::clone(&told);
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let end = move |_| seen.set(seen.get().saturating_add(1));
+            supervise(cx, end, async |_, _| std::future::pending().await);
+        });
+        cx.quit();
+        assert_eq!(told.get(), 1);
     }
 
     #[test]

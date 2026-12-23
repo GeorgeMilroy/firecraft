@@ -8,7 +8,8 @@
 //! touches this machine's keychain or the user's data folder (LOC-017): the store lives in the
 //! folder that the variable [`TEST_DATA_VARIABLE`] names, and the device key in a file inside
 //! that folder ([`FileKeychain`]). Without the variable such a build has no store at all; it
-//! never falls back to the user's folder or the system keychain. `cargo xtask layers` proves
+//! never falls back to the user's folder or the system keychain. The log goes into that folder
+//! too when it is named ([`log_directory`](crate::log_directory)). `cargo xtask layers` proves
 //! that no release build has the feature, as it does for the test routing of QA-057.
 //!
 //! [`store_directory`]: crate::store_directory
@@ -26,6 +27,15 @@ use crate::{FileInstanceLock, RedbStore};
 /// feature reads it.
 #[cfg(feature = "testkit")]
 pub const TEST_DATA_VARIABLE: &str = "FIRECRAFT_TEST_DATA_DIR";
+
+/// The data folder that a test build is given through `env`: none without [`TEST_DATA_VARIABLE`],
+/// or with a relative path.
+#[cfg(feature = "testkit")]
+pub(crate) fn test_folder(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    env(TEST_DATA_VARIABLE)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
 
 /// The name of the file that holds the device key in a test build's data folder.
 #[cfg(feature = "testkit")]
@@ -69,10 +79,7 @@ impl StoreSetup {
     pub fn from_environment(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         #[cfg(feature = "testkit")]
         {
-            let folder = env(TEST_DATA_VARIABLE)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute());
-            match folder {
+            match test_folder(env) {
                 Some(folder) => Self {
                     directory: Ok(folder.join("store")),
                     keychain: Keeper::File(folder.join(TEST_KEY_FILE)),

@@ -582,9 +582,7 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
             .map(|(name, bytes)| (format!("{}: {name}", names.dmg()), bytes.as_slice())),
     )?;
     let macos = app.join("Contents").join("MacOS");
-    let tested = super::self_test("verify dmg: self-test", macos.join(EXECUTABLE))
-        .current_dir(&work)
-        .run();
+    let tested = super::self_test("verify dmg: self-test", macos.join(EXECUTABLE), &work);
     // Whatever the self-test's outcome, its keychain item is not left on the runner.
     let left = remove_self_test_item(tested.is_ok());
     tested?;

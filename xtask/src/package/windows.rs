@@ -186,9 +186,7 @@ fn compiler() -> Result<PathBuf, String> {
 /// Runs the app's self-test and the CLI's `--version` from `dir`, as the step `step`.
 fn run_apps(step: &str, dir: &Path, names: &Names) -> Result<(), String> {
     let self_test = format!("{step}: self-test");
-    super::self_test(&self_test, dir.join(format!("{DESKTOP_APP}.exe")))
-        .current_dir(dir)
-        .run()?;
+    super::self_test(&self_test, dir.join(format!("{DESKTOP_APP}.exe")), dir)?;
     let version = format!("{step}: CLI version");
     let output = Tool::new(&version, dir.join(format!("{CLI_APP}.exe")))
         .arg("--version")

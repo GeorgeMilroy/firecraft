@@ -54,6 +54,8 @@ use crate::theme::{Mode, Theme};
 pub struct AppView {
     front: Front,
     system: System,
+    /// What draws the window, as the host names it (ARC-082).
+    renderer: Option<String>,
     mode: Mode,
     /// The layout class of the window as it was last drawn.
     class: LayoutClass,
@@ -185,6 +187,7 @@ impl AppView {
         let mut this = Self {
             front: Front::new(host, notify),
             system,
+            renderer: None,
             mode: mode_of(window.appearance()),
             class: Theme::of(cx).layout(window.viewport_size().width),
             opening_shown: false,
@@ -235,6 +238,17 @@ impl AppView {
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;
         self.dress(cx);
+    }
+
+    /// Tells the view what draws its window, for the diagnostics bundle (ARC-082): only the host
+    /// knows.
+    pub fn set_renderer(&mut self, renderer: String) {
+        self.renderer = Some(renderer);
+    }
+
+    /// Shows what FireCraft is, as the application menu of a Mac asks (UX-007).
+    pub fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.perform(Action::OpenSettings(Some(Section::About)), window, cx);
     }
 
     /// Draws as though the system's own theme were `mode`.

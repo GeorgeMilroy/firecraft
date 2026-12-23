@@ -29,6 +29,7 @@ pub mod stored;
 pub mod suggest;
 pub mod vault;
 pub mod view;
+pub mod window;
 pub mod workspace;
 
 use crate::appearance::{Motion, Pointer};

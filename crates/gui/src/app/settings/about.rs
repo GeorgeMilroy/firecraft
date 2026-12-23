@@ -344,7 +344,7 @@ impl AppView {
             commit: info.map(|info| info.commit),
             platform: self.front.platform,
             system: system(),
-            renderer: Some(wire!("gpui")),
+            renderer: Some(self.renderer.as_deref().unwrap_or(wire!("gpui"))),
             capabilities: &self.front.capabilities,
             verbose: self.front.is_verbose(),
             errors: &view::recent_errors(),

@@ -546,21 +546,6 @@ fn family_row(
     });
 }
 
-/// The words of a picker filter's label key, for the host that shows the picker; the key
-/// itself when it is not one of the interface's.
-#[must_use]
-pub fn filter_label(key: &str) -> String {
-    if key == SETTINGS_FILES.english() {
-        firecraft_i18n::translate(SETTINGS_FILES)
-    } else if key == super::add::KEY_FILES.english() {
-        firecraft_i18n::translate(super::add::KEY_FILES)
-    } else if key == super::add::CLIENT_FILES.english() {
-        firecraft_i18n::translate(super::add::CLIENT_FILES)
-    } else {
-        key.to_owned()
-    }
-}
-
 /// Export and Import, through the file picker (LOC-040).
 fn transfer(ui: &mut Ui, screens: &mut Screens, state: &StoreState) {
     let busy = screens.data.export.running.is_some()

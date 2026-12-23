@@ -253,9 +253,12 @@ fn the_diagnostics_are_copied_without_an_identifier() {
     covers!(UI: "SEC-041");
     let rig = furnished();
     let mut stage = open(&rig, tall(), "About");
+    // What draws the window is the host's to say.
+    stage.change(|view, _, _| view.set_renderer("gpui, Metal".to_owned()));
     rig.click(&mut stage, "Button", "Copy diagnostics");
     let copied = stage.clipboard().expect("something was copied");
     assert!(copied.contains("9.8.7"), "{copied}");
+    assert!(copied.contains("Renderer: gpui, Metal\n"), "{copied}");
     for identifier in [PROJECT, ACCOUNT, "Shop"] {
         assert!(!copied.contains(identifier), "{identifier}");
     }

@@ -28,6 +28,7 @@ pub mod json;
 pub mod json_state;
 pub mod layout;
 pub mod paste;
+mod places;
 pub mod previews;
 pub mod rows;
 pub mod settings;

@@ -8,6 +8,7 @@ use gpui::{
     px, svg,
 };
 
+use super::dialog;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, focus_of, is_ringed, ring};
@@ -65,6 +66,7 @@ pub struct Button {
     look: Look,
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
+    destroys: bool,
 }
 
 impl Button {
@@ -92,6 +94,7 @@ impl Button {
             look: Look::default(),
             focus: None,
             clicked: None,
+            destroys: false,
         }
     }
 
@@ -130,6 +133,13 @@ impl Button {
             shown: Some(label.into()),
             ..self
         }
+    }
+
+    /// It destroys something though it does not look like it. As one of [`Kind::Danger`], it
+    /// takes no press in the first moment of the dialog it is in.
+    #[must_use]
+    pub fn destroys(self, destroys: bool) -> Self {
+        Self { destroys, ..self }
     }
 
     #[must_use]
@@ -441,7 +451,16 @@ impl RenderOnce for Button {
             .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
         if ready {
             let (hover, press) = (paint.hover, paint.press);
+            let destroys = self.destroys || self.kind == Kind::Danger;
             control = control
+                .when(destroys, |el| {
+                    el.capture_any_mouse_down(|_, window, cx| {
+                        if dialog::is_new(window, cx) {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    })
+                })
                 .cursor_pointer()
                 .when(self.look == Look::Live, |el| {
                     el.hover(move |style| style.bg(hover))

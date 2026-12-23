@@ -3,12 +3,18 @@
 //! While a dialog is open Tab goes round inside it, Escape asks to close it, and nothing behind
 //! it takes the pointer. After each frame the focus is looked for, and brought back when it is
 //! anywhere but in the topmost dialog of the window, whatever moved it; so what a dialog opens, a
-//! menu or a list, is drawn as part of its content. When it closes, the focus goes back to what had it before (UX-121). It
-//! never closes by itself (UX-130), nor by a press beside it, which could lose what was entered.
+//! menu or a list, is drawn as part of its content. When it closes, the focus goes back to what
+//! had it before (UX-121). It never closes by itself (UX-130), nor by a press beside it, which
+//! could lose what was entered.
 //!
-//! A press where the pointer was when the dialog opened is taken only after a moment: until then
-//! it is one that was meant for what was there before, such as the button of the question that
-//! this one follows, or its double click.
+//! A press near where the pointer was when the dialog opened is taken only after a moment: until
+//! then it is one that was meant for what was there before, such as the button of the question
+//! that this one follows, or its double click. How far apart the two presses of a double click
+//! can be is a setting of the system, a few points on each side, and a hand moves in between; so
+//! near is a good deal more than that. A button that destroys something takes no press at all in
+//! the first moment, wherever it is: nobody can have read what it says by then ([`is_new`]).
+//! Only presses of the pointer wait. The keyboard and assistive technology begin on the safe
+//! button, and get to the other one on purpose.
 //!
 //! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
 
@@ -62,7 +68,7 @@ impl Since {
         let (now, then) = (press.position, self.pointer);
         let across = f32::from(now.x) - f32::from(then.x);
         let down = f32::from(now.y) - f32::from(then.y);
-        if across.abs() + down.abs() > theme.elsewhere {
+        if across.abs().max(down.abs()) > theme.elsewhere {
             return true;
         }
         let waits = if press.click_count > 1 {
@@ -81,7 +87,13 @@ pub struct Dismissed;
 
 /// The dialogs that are open, in the order they were opened.
 #[derive(Default)]
-struct Opened(Vec<(WindowId, WeakFocusHandle)>);
+struct Opened(Vec<Open>);
+
+struct Open {
+    window: WindowId,
+    focus: WeakFocusHandle,
+    since: Since,
+}
 
 impl Global for Opened {}
 
@@ -89,8 +101,17 @@ impl Opened {
     /// Forgets the dialog with this focus, and those that are gone.
     fn forget(&mut self, gone: &FocusHandle) {
         self.0
-            .retain(|(_, focus)| focus.upgrade().is_some_and(|focus| focus != *gone));
+            .retain(|open| open.focus.upgrade().is_some_and(|focus| focus != *gone));
     }
+}
+
+/// Whether the topmost dialog of the window opened only now, so that a press that destroys
+/// something cannot be meant for it. See the module documentation.
+pub(super) fn is_new(window: &Window, cx: &App) -> bool {
+    let here = window.window_handle().window_id();
+    let opened = cx.try_global::<Opened>();
+    let top = opened.and_then(|opened| opened.0.iter().rev().find(|open| open.window == here));
+    top.is_some_and(|open| (open.since.time)(cx) < Theme::of(cx).dialog_settles)
 }
 
 /// Brings the focus back into the topmost dialog of the window when it is on something else that
@@ -102,10 +123,10 @@ fn hold_focus(window: &mut Window, cx: &mut App) {
         .0
         .iter()
         .rev()
-        .find_map(|(at, focus)| {
-            focus
+        .find_map(|open| {
+            open.focus
                 .upgrade()
-                .filter(|focus| *at == here && focus.is_rendered(window))
+                .filter(|focus| open.window == here && focus.is_rendered(window))
         });
     let Some(top) = top else { return };
     let outside = window
@@ -160,13 +181,17 @@ impl Dialog {
     }
 
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = (window.window_handle().window_id(), self.focus.downgrade());
-        cx.default_global::<Opened>().0.push(opened);
+        let since = Since::now(window, cx);
+        cx.default_global::<Opened>().0.push(Open {
+            window: window.window_handle().window_id(),
+            focus: self.focus.downgrade(),
+            since: since.clone(),
+        });
         // When the control that has the focus goes away, the focus stays in the dialog.
         self._lost = Some(cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.focus, cx);
         }));
-        self.since = Some(Since::now(window, cx));
+        self.since = Some(since);
     }
 
     /// Another dialog takes the place of this one until [`Dialog::show`]. The view does not draw

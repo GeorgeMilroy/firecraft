@@ -583,7 +583,9 @@ All notable changes to FireCraft are recorded here. The format follows
   saved is marked on its tab and asked about before it is left.
 - Firestore documents can be created, duplicated and deleted, one or several selected ones, and the
   last change can be undone from its notice or from the command palette. Where others changed the
-  documents since, both versions of each are shown, and the user decides for each of them.
+  documents since, both versions of each are shown, and the user decides for each of them. When the
+  last change cannot be undone, or its answer was lost, FireCraft says so and undoes no earlier one
+  in its place; going to an earlier one is a step of its own.
 
 ### Changed
 

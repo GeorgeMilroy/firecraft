@@ -611,12 +611,23 @@ impl Rig {
 
     /// Clicks the control of `role` named `name` and lets the engine do what it asks for.
     pub fn click(&self, stage: &mut Stage<AppView>, role: &str, name: &str) {
+        self.read(stage);
         stage.click_on(role, name);
         self.settle(stage);
     }
 
+    /// Lets the time pass that a dialog takes before it takes a press that destroys something.
+    pub fn read(&self, stage: &mut Stage<AppView>) {
+        let tree = stage.tree();
+        let mut nodes = tree.nodes.iter();
+        if nodes.any(|node| node.role == "Dialog" || node.role == "AlertDialog") {
+            stage.advance(std::time::Duration::from_millis(600));
+        }
+    }
+
     /// Clicks the main button of the open dialog, which is its last.
     pub fn confirm(&self, stage: &mut Stage<AppView>) {
+        self.read(stage);
         let tree = stage.tree();
         let dialog = tree
             .nodes

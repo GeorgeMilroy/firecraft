@@ -16,8 +16,9 @@ mod a_change {
     use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::versions::{Decision, Fixed, Pick, Said, Version, said_in};
+    use crate::app::front::firestore::way::Way;
     use crate::app::front::firestore::writing::{
-        Answer, Asks, Did, Done, News, Next, Question, Sheet, What, WriteDeed,
+        Answer, Asks, Did, Done, News, Next, Passing, Question, Sheet, What, WriteDeed,
     };
     use crate::app::front::leaving::Leave;
     use crate::app::workspace::model::TabId;
@@ -694,7 +695,7 @@ mod a_change {
 
     #[test]
     fn that_others_followed_is_read_again_before_the_next_edit() {
-        covers!("FS-082", "ARC-052");
+        covers!("JOB-260", "ARC-052");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1330,7 +1331,7 @@ mod a_change {
 
     #[test]
     fn is_undone_from_where_it_is_reported_and_as_the_last_one() {
-        covers!("SEC-052");
+        covers!("FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1357,7 +1358,7 @@ mod a_change {
 
     #[test]
     fn that_somebody_wrote_over_is_undone_only_after_both_versions_were_shown() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1388,7 +1389,7 @@ mod a_change {
 
     #[test]
     fn that_changed_again_is_shown_again_before_it_is_undone() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1423,7 +1424,7 @@ mod a_change {
 
     #[test]
     fn of_a_document_deleted_since_is_undone_after_that_was_shown() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1447,7 +1448,7 @@ mod a_change {
 
     #[test]
     fn whose_place_is_taken_by_no_map_is_not_undone_and_says_why() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let (mut rig, tab, spot) = Rig::with_alice();
         rig.other_writes(
             ALICE,
@@ -1487,7 +1488,7 @@ mod a_change {
 
     #[test]
     fn that_cannot_be_undone_is_not_sent_without_a_question_that_says_so() {
-        covers!("SEC-052");
+        covers!("FS-161", "SEC-052");
         for off in [false, true] {
             let (mut rig, tab, spot) = Rig::with_alice();
             if off {
@@ -1529,7 +1530,7 @@ mod a_change {
 
     #[test]
     fn whose_warning_was_not_shown_is_asked_about() {
-        covers!("SEC-052");
+        covers!("FS-161", "SEC-052");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.removes(edit, "name");
@@ -1544,7 +1545,7 @@ mod a_change {
 
     #[test]
     fn that_is_made_again_is_the_last_change_and_no_earlier_one_is_undone() {
-        covers!("SEC-052");
+        covers!("FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let there = rig.open("users");
         rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
@@ -1559,9 +1560,13 @@ mod a_change {
         let news = rig.news();
         assert_eq!(news[0].text, "The change was undone.");
         let undone = undo_in(&news[0]).unwrap();
-        assert!(undone.redoes(), "it offers to make the change again");
+        assert_eq!(
+            undone.way(),
+            Way::Redo,
+            "it offers to make the change again"
+        );
         rig.write(WriteDeed::Undo(undone));
-        assert_eq!(rig.question().what, What::Redo);
+        assert_eq!(rig.question().what, What::Back(Way::Redo));
         rig.agree();
         assert_eq!(
             rig.held(ALICE).unwrap()["name"],
@@ -1569,7 +1574,7 @@ mod a_change {
         );
         let news = rig.news();
         assert_eq!(news[0].text, "The change was made again.");
-        assert!(!undo_in(&news[0]).unwrap().redoes(), "it offers to undo it");
+        assert_eq!(undo_in(&news[0]).unwrap().way(), Way::Undo);
         rig.write(WriteDeed::UndoLast);
         rig.agree();
         assert_eq!(rig.held(ALICE), Some(alice()));
@@ -1589,19 +1594,19 @@ mod a_change {
 
     #[test]
     fn is_named_by_its_kind_and_not_by_what_it_is_about() {
-        covers!("SEC-091");
+        covers!("FS-302");
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
         let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
         rig.write(WriteDeed::Delete(tab, two.to_vec()));
         rig.agree();
-        let words = rig.front.firestore.writing.last().unwrap().words();
-        assert_eq!(words, "deleting 2 documents");
+        let words = rig.front.firestore.writing.last().unwrap().words("Shop");
+        assert_eq!(words, "deleting 2 documents in Shop");
     }
 
     #[test]
-    fn that_can_never_be_undone_hides_no_change_before_it() {
-        covers!("SEC-052");
+    fn that_can_never_be_undone_says_so_and_leads_to_the_one_before_it() {
+        covers!("FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let there = rig.open("users");
         rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
@@ -1609,7 +1614,7 @@ mod a_change {
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
         rig.send(edit);
-        let entry = rig.front.firestore.writing.last().unwrap().entry;
+        let entry = rig.front.firestore.writing.last().unwrap().entry().unwrap();
         // It is undone elsewhere, say in the command line.
         let engine = rig.engine.by(firecraft_engine::Caller::Interface);
         let params = firecraft_engine::commands::activity::UndoParams {
@@ -1631,13 +1636,224 @@ mod a_change {
             "nothing else is undone in its place"
         );
         assert_eq!(rig.news().last().unwrap().status, Status::Danger);
-        assert_eq!(
-            rig.front.firestore.writing.last().unwrap().did,
-            Did::Deleted
-        );
+        // It stays the last one, and says why. The earlier one is undone in a step of its own.
+        assert_eq!(rig.front.firestore.writing.last().unwrap().did, Did::Saved);
         rig.write(WriteDeed::UndoLast);
+        let passing = passing(&rig);
+        assert_eq!(passing.skipped.len(), 1);
+        assert_eq!(passing.skipped[0].0.paths, [ALICE]);
+        assert!(passing.skipped[0].1.contains("cannot be undone"));
+        assert_eq!(passing.next.as_ref().unwrap().paths, ["users/bob"]);
+        assert!(!passing.looks_up);
+        assert!(rig.held("users/bob").is_none());
+        rig.answer_sheet(Answer::Yes);
         rig.agree();
         assert!(rig.held("users/bob").is_some());
+    }
+
+    fn passing(rig: &Rig) -> &Passing {
+        match rig.sheet() {
+            Some(Sheet::Passing(passing)) => passing,
+            _ => panic!("it is not said why the last change cannot be undone"),
+        }
+    }
+
+    /// Deletes the documents of the collection `users` with these IDs.
+    fn deletes(rig: &Rig, tab: TabId, ids: &[&str]) -> WriteDeed {
+        let spots = ids.iter().map(|id| rig.root().at(format!("users/{id}")));
+        WriteDeed::Delete(tab, spots.collect())
+    }
+
+    #[test]
+    fn without_an_answer_is_the_last_one_and_no_earlier_one_is_undone_for_it() {
+        covers!("FS-302", "JOB-260");
+        for applied in [true, false] {
+            let mut rig = Rig::with_users(3);
+            let tab = rig.open("users");
+            let first = deletes(&rig, tab, &["u0000"]);
+            rig.write(first);
+            rig.agree();
+            let known = rig.front.firestore.writing.last().unwrap().words("Shop");
+            let second = deletes(&rig, tab, &["u0001"]);
+            lose(&mut rig, applied, second);
+            // The two are told apart by their words.
+            let last = rig.front.firestore.writing.last().unwrap();
+            assert_ne!(last.words("Shop"), known);
+            assert!(last.words("Shop").contains("without an answer"));
+            let commits = rig.commits();
+            rig.write(WriteDeed::UndoLast);
+            rig.agree();
+            assert_eq!(rig.commits(), commits, "{applied}: something was undone");
+            assert!(rig.held("users/u0000").is_none());
+            let shown = passing(&rig);
+            assert!(shown.looks_up);
+            assert_eq!(shown.skipped[0].0.paths, ["users/u0001"]);
+            assert_eq!(shown.next.as_ref().unwrap().paths, ["users/u0000"]);
+            rig.answer_sheet(Answer::No);
+            assert_eq!(rig.commits(), commits);
+            // Looked up from there, the last change is what there is of it.
+            rig.write(WriteDeed::UndoLast);
+            rig.answer_sheet(Answer::Check);
+            assert_eq!(rig.commits(), commits, "looking sends nothing");
+            let last = rig.front.firestore.writing.last().unwrap();
+            assert!(!last.is_unanswered() && last.entry().is_some());
+            let back = if applied { "u0001" } else { "u0000" };
+            assert_eq!(last.paths, [format!("users/{back}")]);
+            rig.write(WriteDeed::UndoLast);
+            rig.agree();
+            assert!(rig.held(&format!("users/{back}")).is_some());
+            assert_eq!(rig.held("users/u0000").is_some(), !applied);
+        }
+    }
+
+    #[test]
+    fn that_is_saved_without_an_answer_is_the_last_one_until_it_is_looked_up() {
+        covers!("FS-302", "JOB-260");
+        for applied in [true, false] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            let there = rig.open("users");
+            let bob = deletes(&rig, there, &["bob"]);
+            rig.write(bob);
+            rig.agree();
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", text("Alicia"));
+            *rig.network.lost.lock().unwrap() = Some(applied);
+            rig.send(edit);
+            rig.wait();
+            rig.mood(Mood::Answers);
+            rig.write(WriteDeed::UndoLast);
+            assert!(rig.held("users/bob").is_none());
+            assert!(passing(&rig).looks_up);
+            rig.answer_sheet(Answer::Check);
+            let last = rig.front.firestore.writing.last().unwrap();
+            assert_eq!(last.did, if applied { Did::Saved } else { Did::Deleted });
+            assert!(last.entry().is_some());
+        }
+    }
+
+    #[test]
+    fn that_is_still_under_way_is_not_passed_over() {
+        covers!("FS-302");
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let first = deletes(&rig, tab, &["u0000"]);
+        rig.write(first);
+        rig.agree();
+        let second = deletes(&rig, tab, &["u0001"]);
+        rig.write(second);
+        let number = rig.sheet().unwrap().number();
+        rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::Yes)));
+        rig.ask(Reading::Write(WriteDeed::UndoLast));
+        rig.settle();
+        assert!(
+            rig.held("users/u0000").is_none(),
+            "an earlier one was undone"
+        );
+        assert!(rig.held("users/u0001").is_none());
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert!(rig.held("users/u0001").is_some());
+    }
+
+    #[test]
+    fn that_cannot_be_made_as_things_are_can_be_passed_over() {
+        covers!("FS-302", "JOB-132");
+        let (mut rig, ..) = Rig::with_alice();
+        let there = rig.open("users");
+        let bob = deletes(&rig, there, &["bob"]);
+        rig.write(bob);
+        rig.agree();
+        in_the_way(&mut rig);
+        assert!(differs(&rig).is_fixed());
+        assert!(rig.front.firestore.writing.can_pass(differs(&rig)));
+        rig.answer_sheet(Answer::Earlier);
+        let shown = passing(&rig);
+        assert_eq!(shown.skipped[0].0.paths, [ALICE]);
+        assert!(shown.skipped[0].1.contains("in its place"));
+        assert_eq!(shown.next.as_ref().unwrap().paths, ["users/bob"]);
+        assert!(rig.held("users/bob").is_none(), "nothing is done yet");
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert!(rig.held("users/bob").is_some());
+    }
+
+    /// Changes a field inside a map of `alice`, lets others put a number in the place of the map,
+    /// and undoes the change.
+    fn in_the_way(rig: &mut Rig) {
+        let city = json!({"mapValue": {"fields": {"city": {"stringValue": "Lisbon"}}}});
+        rig.other_writes(ALICE, json!({"at": city}));
+        let tab = rig.open(ALICE);
+        let spot = rig.root().at(ALICE);
+        rig.act(Action::Firestore(Reading::Refresh(tab)));
+        let edit = rig.edit(tab, &spot);
+        {
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            let drafts = state.drafts().clone();
+            let path = [String::from("at"), String::from("city")];
+            let (place, _) = drafts.borrow().at(&path).unwrap();
+            drafts.borrow_mut().set_draft(&place, text("Porto"));
+        }
+        rig.send(edit);
+        rig.other_writes(ALICE, json!({"at": {"integerValue": "7"}}));
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+    }
+
+    #[test]
+    fn is_undone_in_one_step_though_documents_change_again_in_every_round() {
+        covers!("JOB-132");
+        let (mut rig, _) = thirty();
+        rig.answer_sheet(Answer::More);
+        rig.answer_sheet(Answer::RestoreShown);
+        let commits = rig.commits();
+        for (round, at) in [3, 17, 29].into_iter().enumerate() {
+            let path = format!("users/u{at:04}");
+            let newer = json!({"by": {"stringValue": format!("newer {round}")}});
+            rig.other_writes(&path, newer.clone());
+            rig.answer_sheet(Answer::Yes);
+            rig.agree();
+            // Only that one is asked about again, and all others are still decided.
+            let shown = differs(&rig);
+            let paths: Vec<&str> = shown.all.iter().map(|both| both.path.as_str()).collect();
+            assert_eq!(paths, [path.as_str()], "round {round}");
+            assert_eq!((shown.undecided(), shown.kept()), (1, 29), "round {round}");
+            assert_eq!(rig.held(&path), Some(newer));
+            assert_eq!(rig.commits(), commits);
+            rig.answer_sheet(Answer::Restore(0, true));
+        }
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert!(rig.sheet().is_none(), "it is asked once more");
+        assert_eq!(rig.commits(), commits + 1);
+        for at in 0..30 {
+            assert_eq!(
+                rig.held(&format!("users/u{at:04}")).unwrap().get("by"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn that_was_decided_on_and_changed_later_is_asked_about_again() {
+        covers!("JOB-132", "SEC-052");
+        let (mut rig, _) = thirty();
+        rig.answer_sheet(Answer::More);
+        rig.answer_sheet(Answer::RestoreShown);
+        rig.other_writes("users/u0003", json!({"by": {"stringValue": "newer"}}));
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        // One of those that are decided already is another one by now.
+        let newest = json!({"by": {"stringValue": "newest"}});
+        rig.other_writes("users/u0008", newest.clone());
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert_eq!(rig.held("users/u0008"), Some(newest));
+        let shown = differs(&rig);
+        assert_eq!(shown.all[0].path, "users/u0008");
+        assert_eq!(
+            (shown.all.len(), shown.undecided(), shown.kept()),
+            (1, 1, 29)
+        );
     }
 
     /// Thirty documents that were deleted, and that others wrote anew.
@@ -1668,7 +1884,7 @@ mod a_change {
 
     #[test]
     fn restores_only_versions_that_were_shown_and_decided_on() {
-        covers!("SEC-052");
+        covers!("JOB-132", "SEC-052");
         let others = json!({"by": {"stringValue": "others"}});
         let (mut rig, _) = thirty();
         assert_eq!(differs(&rig).all.len(), 30);
@@ -1704,8 +1920,8 @@ mod a_change {
     }
 
     #[test]
-    fn keeps_the_decisions_on_versions_that_are_still_there() {
-        covers!("SEC-052");
+    fn asks_again_only_about_the_version_that_is_not_there_any_more() {
+        covers!("JOB-132");
         let (mut rig, _) = thirty();
         rig.answer_sheet(Answer::More);
         rig.answer_sheet(Answer::RestoreShown);
@@ -1726,7 +1942,7 @@ mod a_change {
 
     #[test]
     fn that_only_raced_is_tried_again_without_a_decision() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let this = firecraft_model::firestore::DatabaseName::new("demo-project", "(default)");
         let this = this.unwrap();
         let read = |states: &[&str]| {
@@ -1760,7 +1976,7 @@ mod a_change {
 
     #[test]
     fn says_of_each_version_why_it_cannot_be_put_back_and_what_was_decided() {
-        covers!("SEC-052");
+        covers!("JOB-132");
         let this = firecraft_model::firestore::DatabaseName::new("demo-project", "(default)");
         let one = |path: &str, fixed: serde_json::Value, decision: serde_json::Value| {
             json!({"path": path, "before": null, "now": null,
@@ -1798,7 +2014,7 @@ mod a_change {
 
     #[test]
     fn that_was_found_by_looking_it_up_can_be_undone() {
-        covers!("ARC-053");
+        covers!("JOB-260", "FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1817,7 +2033,7 @@ mod a_change {
 
     #[test]
     fn of_which_no_earlier_version_is_kept_says_so_when_it_was_looked_up() {
-        covers!("ARC-053");
+        covers!("JOB-260", "FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         rig.set("undo.capture", false);
         rig.settle();
@@ -1832,11 +2048,16 @@ mod a_change {
         let last = news.last().unwrap();
         assert!(last.offer.is_none());
         assert!(last.text.contains("cannot be undone"), "{}", last.text);
+        // It is the last change nevertheless.
+        assert_eq!(rig.front.firestore.writing.last().unwrap().did, Did::Saved);
+        rig.write(WriteDeed::UndoLast);
+        let why = &passing(&rig).skipped[0].1;
+        assert!(why.contains("no earlier version of it is kept"), "{why}");
     }
 
     #[test]
     fn of_several_without_an_answer_can_be_looked_up() {
-        covers!("ARC-053");
+        covers!("JOB-260");
         for applied in [true, false] {
             let mut rig = Rig::with_users(3);
             let tab = rig.open("users");
@@ -1861,7 +2082,7 @@ mod a_change {
 
     #[test]
     fn an_undo_without_an_answer_can_be_looked_up_and_offered_again() {
-        covers!("ARC-053");
+        covers!("JOB-260", "FS-302");
         let (mut rig, ..) = Rig::with_alice();
         let there = rig.open("users");
         rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
@@ -1885,20 +2106,6 @@ mod a_change {
     #[test]
     fn asks_before_it_reads_much_and_once_more_when_it_knows_more() {
         covers!("PRD-015", "SEC-052");
-        let mut rig = Rig::with_users(3);
-        rig.set("safety.large_read_items", 1);
-        rig.set("undo.capture_items", 1);
-        rig.settle();
-        let tab = rig.open("users");
-        rig.answer_all();
-        while let Some(question) = rig.front.firestore.question(Some(tab)) {
-            rig.read(Reading::Answer(question.asker, true));
-        }
-        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
-        rig.write(WriteDeed::Delete(tab, two.to_vec()));
-        rig.agree();
-        assert!(rig.held("users/u0000").is_none());
-
         // An undo reads what it puts back.
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
@@ -1912,21 +2119,35 @@ mod a_change {
         let question = rig.question();
         assert_eq!(question.asks, Asks::Read);
         assert_eq!(question.reads, Some(2));
-        assert_eq!(question.what, What::Undo);
+        assert_eq!(question.what, What::Back(Way::Undo));
         let lines = question.lines.join(" ");
         assert!(lines.contains("2 reads"), "{lines}");
         assert!(!lines.contains("You can undo it afterwards"), "{lines}");
         assert_eq!(rig.sent(), 0, "nothing is read before the answer");
         rig.answer_sheet(Answer::No);
         assert_eq!(rig.sent(), 0);
+        // That the undo cannot be undone is found when they were read, and is a question of its own.
+        rig.set("undo.capture_items", 1);
+        rig.settle();
+        let commits = rig.commits();
         rig.write(WriteDeed::UndoLast);
-        rig.agree();
+        assert_eq!(rig.question().asks, Asks::Read);
+        assert!(!rig.question().lines.join(" ").contains("cannot be undone"));
+        rig.answer_sheet(Answer::Yes);
+        assert!(rig.sent() > 0);
+        let question = rig.question();
+        assert_ne!(question.asks, Asks::Read, "the same is asked twice");
+        assert!(question.lines.join(" ").contains("cannot be undone"));
+        assert_eq!(rig.commits(), commits, "one answer is taken for both");
+        assert!(rig.held("users/u0000").is_none());
+        rig.answer_sheet(Answer::Yes);
+        assert!(rig.sheet().is_none());
         assert!(rig.held("users/u0000").is_some());
     }
 
     #[test]
     fn that_cannot_be_undone_says_so_before_and_after() {
-        covers!("SEC-052");
+        covers!("FS-161", "FS-302");
         let mut rig = Rig::with_users(3);
         rig.set("undo.capture_items", 1);
         let tab = rig.open("users");
@@ -1947,9 +2168,11 @@ mod a_change {
         assert!(news[0].text.contains("cannot be undone"));
         // It is still the last change, and no earlier one is undone in its place.
         let last = rig.front.firestore.writing.last().unwrap();
-        assert!(last.lasts.is_some());
+        assert!(last.entry().is_none());
         rig.write(WriteDeed::UndoLast);
-        assert!(rig.sheet().is_none());
+        assert!(passing(&rig).skipped[0].1.contains("cannot be undone"));
+        assert!(passing(&rig).next.is_none());
+        rig.answer_sheet(Answer::Yes);
         assert_eq!(rig.commits(), 1);
     }
 

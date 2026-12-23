@@ -21,6 +21,7 @@ use crate::rig::{Rig, window};
 /// Presses twice where `name` is, as a double click does: the second press meets whatever is
 /// there by then.
 fn press_twice(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    rig.read(stage);
     let at = last(stage, "Button", name).middle();
     for count in [1, 2] {
         stage.push(at, MouseButton::Left, Modifiers::none(), count);
@@ -70,7 +71,7 @@ fn one_question_says_that_a_change_cannot_be_undone() {
 
 #[test]
 fn a_double_press_answers_no_question_that_follows() {
-    covers!(UI: "SEC-052", "FS-161", "UX-130");
+    covers!(UI: "SEC-052", "FS-161");
     for setup in windows() {
         let rig = stocked();
         let mut stage = removing(&rig);
@@ -98,15 +99,68 @@ fn a_slow_double_press_answers_no_question_that_follows() {
     let rig = stocked();
     let mut stage = removing(&rig);
     rig.set("undo.capture", false);
+    rig.read(&mut stage);
     let at = last(&mut stage, "Button", "Save").middle();
     for count in [1, 2] {
         stage.push(at, MouseButton::Left, Modifiers::none(), count);
         stage.release(at, MouseButton::Left, Modifiers::none());
         rig.settle(&mut stage);
+        // The first press opened the question, and the second one has not answered it.
+        assert!(says(&mut stage, "This cannot be undone"), "{count}");
         stage.advance(Duration::from_millis(800));
     }
     assert_eq!(rig.network.commits(), 0);
-    assert!(says(&mut stage, "This cannot be undone"));
+}
+
+#[test]
+fn a_double_press_that_moves_answers_no_question_that_follows() {
+    covers!(UI: "SEC-052");
+    for away in [13.0, 24.0] {
+        let rig = stocked();
+        let mut stage = removing(&rig);
+        rig.set("undo.capture", false);
+        rig.read(&mut stage);
+        let mut at = last(&mut stage, "Button", "Save").middle();
+        for count in [1, 2] {
+            stage.push(at, MouseButton::Left, Modifiers::none(), count);
+            stage.release(at, MouseButton::Left, Modifiers::none());
+            rig.settle(&mut stage);
+            // As far as the first moment, and within the time of a slow double click.
+            stage.advance(Duration::from_millis(700));
+            at.0 -= away;
+        }
+        assert_eq!(rig.network.commits(), 0, "{away}");
+        assert!(says(&mut stage, "This cannot be undone"), "{away}");
+    }
+}
+
+#[test]
+fn a_button_that_destroys_takes_no_press_before_it_can_be_read_and_the_keyboard_does_not_wait() {
+    covers!(UI: "SEC-052", "UX-121");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    act(&rig, &mut stage, "ada", "Delete the document…");
+    // The pointer is on the menu entry still, far from the button.
+    let button = last(&mut stage, "Button", "Delete the document");
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert!(held(&rig, "users/ada").is_some(), "it is taken unread");
+    assert!(has(&mut stage, "AlertDialog", "Delete ada?"));
+    stage.advance(Duration::from_millis(600));
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert!(held(&rig, "users/ada").is_none());
+
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    // The safe one takes a press at once, and the keyboard gets to the other at once.
+    let cancel = last(&mut stage, "Button", "Cancel");
+    stage.click(&cancel);
+    rig.settle(&mut stage);
+    assert!(!has(&mut stage, "AlertDialog", "Delete berto?"));
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.press(&mut stage, "tab");
+    rig.press(&mut stage, "enter");
+    assert!(held(&rig, "users/berto").is_none(), "the keyboard waits");
 }
 
 #[test]
@@ -257,7 +311,7 @@ fn read_out(stage: &mut Stage<AppView>) -> String {
 
 #[test]
 fn a_change_at_the_end_of_a_long_text_is_shown() {
-    covers!(UI: "UX-114", "FS-084", "SEC-052");
+    covers!(UI: "UX-114", "SEC-052");
     let rig = stocked();
     let long = "x".repeat(700);
     sets(&rig, "users/ada", "note", &format!("{long}a"));
@@ -309,6 +363,261 @@ fn versions_that_look_alike_are_told_apart_in_words() {
     assert!(shown.contains("Now: U+200B."), "{shown}");
     assert!(shown.contains("36□}, Double"), "{shown}");
     assert!(!shown.contains('\u{200b}'));
+}
+
+/// `rig` with the age of `ada` changed and the change undone, which others then wrote over, and
+/// "Redo" pressed.
+fn redone(rig: &Rig, others: &Value) -> Stage<AppView> {
+    let mut stage = editing(rig, "ada");
+    types(rig, &mut stage, "age", "Value", "37");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    undo(rig, &mut stage);
+    rig.confirm(&mut stage);
+    others_set(rig, "users/ada", others);
+    let redo = last(&mut stage, "Button", "Redo");
+    stage.click(&redo);
+    rig.settle(&mut stage);
+    if has(&mut stage, "Button", "Make it again") {
+        rig.confirm(&mut stage);
+    }
+    stage
+}
+
+#[test]
+fn a_change_that_is_made_again_over_that_of_others_is_not_called_an_undo() {
+    covers!(UI: "FS-302", "UX-162", "UX-114");
+    let rig = stocked();
+    let mut stage = redone(&rig, &json!({"age": {"integerValue": "99"}}));
+    let shown = read_out(&mut stage);
+    assert!(shown.contains("The change was not made again: 1 document"));
+    assert!(shown.contains("As the change made it: 37, Integer. Now: 99, Integer"));
+    for wrong in [
+        "Nothing was undone",
+        "Before the change",
+        "Undo it",
+        "Undoing",
+    ] {
+        assert!(!shown.contains(wrong), "{wrong}");
+    }
+    pictures(&rig, &mut stage, "redo-conflict", true);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.click(&mut stage, "Button", "Make it again all the same");
+    assert!(says(&mut stage, "Make the change of 1 document again?"));
+    rig.click(&mut stage, "Button", "Make it again");
+    assert_eq!(
+        text(&rig, "users/ada", "age"),
+        Some(json!({"integerValue": "37"}))
+    );
+    assert!(says(&mut stage, "The change was made again."));
+}
+
+#[test]
+fn several_that_are_made_again_over_those_of_others_are_not_called_an_undo() {
+    covers!(UI: "FS-302", "UX-162", "UX-114");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select_to(&rig, &mut stage, "berto", "dana");
+    act(&rig, &mut stage, "chidi", "Delete 3 documents…");
+    stage.enter("demo-project");
+    rig.settle(&mut stage);
+    rig.confirm(&mut stage);
+    undo(&rig, &mut stage);
+    for id in ["berto", "chidi"] {
+        sets(&rig, &format!("users/{id}"), "by", "others");
+    }
+    let redo = last(&mut stage, "Button", "Redo");
+    stage.click(&redo);
+    rig.settle(&mut stage);
+    let shown = read_out(&mut stage);
+    for right in [
+        "The change was not made again: 2 documents",
+        "users/berto: as the change made it, and now",
+        "Make the change of berto again all the same",
+        "Make it again for all that are shown",
+        "FireCraft makes a change again whole",
+        "Make it again all the same",
+    ] {
+        assert!(shown.contains(right), "{right}: {shown}");
+    }
+    for wrong in ["ndone", "Put back", "back all the same", "efore the change"] {
+        assert!(!shown.contains(wrong), "{wrong}");
+    }
+    pictures(&rig, &mut stage, "redo-several", true);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.click(&mut stage, "Button", "Make it again for all that are shown");
+    // One of the two changes once more: the other is decided already.
+    sets(&rig, "users/chidi", "by", "others again");
+    rig.click(&mut stage, "Button", "Make it again all the same");
+    if !says(&mut stage, "You decided about") {
+        stage.enter("demo-project");
+        rig.settle(&mut stage);
+        rig.confirm(&mut stage);
+    }
+    let shown = read_out(&mut stage);
+    assert!(
+        says(&mut stage, "You decided about 1 other document already."),
+        "{shown}"
+    );
+    pictures(&rig, &mut stage, "redo-decided", true);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    let commits = rig.network.commits();
+    rig.click(&mut stage, "Button", "Make it again all the same");
+    stage.enter("demo-project");
+    rig.settle(&mut stage);
+    rig.confirm(&mut stage);
+    assert_eq!(rig.network.commits().saturating_sub(commits), 1);
+    for id in ["berto", "chidi", "dana"] {
+        assert!(held(&rig, &format!("users/{id}")).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn a_change_that_cannot_be_undone_as_things_are_leads_to_an_earlier_one() {
+    covers!(UI: "FS-302", "UX-162");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    crate::editing::select(&rig, &mut stage, "ada");
+    rig.click(&mut stage, "Button", "Edit");
+    types(&rig, &mut stage, "address.city", "Value", "Porto");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    others_set(
+        &rig,
+        "users/ada",
+        &json!({"address": {"integerValue": "7"}}),
+    );
+    undo_last(&rig, &mut stage);
+    if has(&mut stage, "Button", "Undo the change") {
+        rig.confirm(&mut stage);
+    }
+    assert!(says(
+        &mut stage,
+        "This change cannot be undone as things are"
+    ));
+    assert!(says(
+        &mut stage,
+        "leads here again until you change something else"
+    ));
+    pictures(&rig, &mut stage, "undo-fixed", true);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.click(&mut stage, "Button", "Go to an earlier change…");
+    let shown = read_out(&mut stage);
+    assert!(shown.contains("saving a document in Shop, live"), "{shown}");
+    assert!(shown.contains("deleting 1 document in Shop, live"));
+    assert!(held(&rig, "users/berto").is_none(), "it is undone unasked");
+    rig.click(&mut stage, "Button", "Undo the earlier change");
+    assert!(held(&rig, "users/berto").is_some());
+    assert_eq!(
+        text(&rig, "users/ada", "address"),
+        Some(json!({"integerValue": "7"}))
+    );
+}
+
+#[test]
+fn a_change_without_an_answer_is_told_apart_and_looked_up_from_the_palette() {
+    covers!(UI: "FS-302", "UX-162");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    act(&rig, &mut stage, "chidi", "Delete the document…");
+    rig.network.loses_the_next_commit(true);
+    rig.click(&mut stage, "Button", "Delete the document");
+    wait(&rig, &mut stage);
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Answers);
+    rig.press(&mut stage, "ctrl-k");
+    stage.enter("undo last");
+    rig.settle(&mut stage);
+    assert!(says(
+        &mut stage,
+        "Undo last change: deleting 1 document in Shop, live, without an answer"
+    ));
+    rig.press(&mut stage, "enter");
+    assert!(
+        held(&rig, "users/berto").is_none(),
+        "an earlier one was undone"
+    );
+    assert!(says(
+        &mut stage,
+        "It is not known what became of the last change"
+    ));
+    pictures(&rig, &mut stage, "undo-unanswered", true);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    let tree = stage.tree();
+    let dialog = tree.nodes.iter().rfind(|node| node.role == "Dialog");
+    let mut nodes = tree.nodes.iter();
+    let look =
+        nodes.rfind(|node| node.name == "Look it up" && tree.is_inside(node, dialog.unwrap()));
+    stage.click(look.unwrap());
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "1 document was deleted."));
+    undo_last(&rig, &mut stage);
+    assert!(held(&rig, "users/chidi").is_some());
+    assert!(held(&rig, "users/berto").is_none());
+}
+
+#[test]
+fn yours_and_now_look_different_where_one_of_them_is_chosen() {
+    covers!(UI: "UX-114", "SEC-052");
+    let rig = stocked();
+    let long = "x".repeat(700);
+    sets(&rig, "users/ada", "note", &format!("a{long}0"));
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "note", "Value", &format!("b{long}1"));
+    sets(&rig, "users/ada", "note", &format!("b{long}2"));
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    let shown = read_out(&mut stage);
+    let of = |name: &str| {
+        let start = format!("{name}: ");
+        let mut lines = shown
+            .lines()
+            .filter(|line| line.contains("x, ") || line.contains("String"));
+        let line = lines.find(|line| line.starts_with(&start) && line.contains("not shown"));
+        line.unwrap_or_else(|| panic!("{name}: {shown}")).to_owned()
+    };
+    assert!(of("Yours").ends_with("x1, String"), "{}", of("Yours"));
+    assert!(of("Now").ends_with("x2, String"), "{}", of("Now"));
+    assert!(
+        says(&mut stage, "Yours and Now first differ at character 702."),
+        "{shown}"
+    );
+    pictures(&rig, &mut stage, "edit-three", true);
+}
+
+#[test]
+fn a_second_place_that_differs_is_said_and_can_be_seen() {
+    covers!(UI: "UX-114", "SEC-052");
+    let rig = stocked();
+    let long = "x".repeat(900);
+    sets(&rig, "users/ada", "note", &format!("a{long}first"));
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "note", "Value", &format!("b{long}other"));
+    rig.press(&mut stage, "ctrl-s");
+    let compared = |stage: &mut Stage<AppView>| {
+        let item = stage.tree().get("ListItem", "Changed: note").clone();
+        item.description
+    };
+    let shown = compared(&mut stage);
+    assert!(shown.contains("They differ in 1 further place that is not shown."));
+    assert!(!shown.contains("first") || !shown.contains("other"));
+    pictures(&rig, &mut stage, "diff-places", true);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Show the next place that differs");
+    let shown = compared(&mut stage);
+    assert!(shown.contains("xfirst, String") && shown.contains("xother, String"));
+    assert!(shown.contains("characters between these are not shown"));
+    assert!(!shown.contains("further place"));
+    assert!(!has(
+        &mut stage,
+        "Button",
+        "Show the next place that differs"
+    ));
 }
 
 /// Thirty documents that were deleted, written anew by others, and are to come back.
@@ -476,9 +785,7 @@ fn a_large_read_is_asked_about_before_the_change() {
     assert!(rig.network.sent().is_empty());
     pictures(&rig, &mut stage, "undo-large-read", true);
     rig.click(&mut stage, "Button", "Go on");
-    if has(&mut stage, "Button", "Undo the change") {
-        rig.confirm(&mut stage);
-    }
+    // They are read, and nothing more is to be asked: what is put back overwrites nothing.
     assert!(held(&rig, "users/berto").is_some());
 }
 

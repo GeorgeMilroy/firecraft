@@ -10,13 +10,15 @@ use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
-use firecraft_ui_core::app::front::firestore::versions::{Both, Fixed, Pick, Side};
+use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
+use firecraft_ui_core::app::front::firestore::way::Way;
 use firecraft_ui_core::app::front::firestore::writing::{
-    Answer, Asks, Differs, Holds, Making, Question, Sheet, Target, What, WriteDeed, in_numbers,
+    Answer, Asks, Differs, Done, Holds, Making, Passing, Question, Sheet, Target, What, WriteDeed,
+    in_numbers,
 };
 use firecraft_ui_core::app::front::leaving::Leave;
 use firecraft_ui_core::data_views::compared::Compared;
-use firecraft_ui_core::data_views::diff::{RecordDiff, diff_fields};
+use firecraft_ui_core::data_views::diff::{ChangeKind, RecordDiff, diff_fields};
 use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -77,12 +79,14 @@ fn mine(over: bool) -> [SharedString; 2] {
     [before.into(), tr!("Your version").into()]
 }
 
-fn undoing() -> [SharedString; 2] {
-    [tr!("Before the change").into(), tr!("Now").into()]
-}
-
 fn theirs() -> [SharedString; 2] {
     [tr!("Before").into(), tr!("Now").into()]
+}
+
+/// Whether something of the document is gone after `diff`.
+fn removes(diff: &RecordDiff) -> bool {
+    let mut changes = diff.changes.iter();
+    changes.any(|change| change.kind == ChangeKind::Removed)
 }
 
 /// How two versions of a document differ.
@@ -99,17 +103,14 @@ fn between(both: &Both) -> RecordDiff {
 /// The versions `both` in the question about `differs`.
 fn compare(both: &Both, differs: &Differs) -> Differences {
     let path = value::inert(&both.path).0;
-    let undoes = differs.undoes.is_some();
-    let title = if both.fixed.is_some() && undoes {
-        tr!("{path}: it cannot be put back", path = path)
-    } else if both.now.is_none() {
-        tr!("{path}: it is not there any more", path = path)
-    } else if undoes {
-        tr!("{path}: before the change, and now", path = path)
-    } else {
-        path
+    let way = differs.undoes.as_ref().map(Done::way);
+    let title = match way {
+        Some(way) if both.fixed.is_some() => way.compares_fixed(&path),
+        _ if both.now.is_none() => tr!("{path}: it is not there any more", path = path),
+        Some(way) => way.compares(&path),
+        None => path,
     };
-    let names = if undoes { undoing() } else { theirs() };
+    let names = way.map_or_else(theirs, |way| way.versions().map(Into::into));
     Differences::new(title, names, between(both), differs.this.clone())
 }
 
@@ -215,6 +216,7 @@ impl AppView {
                 }
             }
             Sheet::Differs(differs) => Self::differs_words(differs),
+            Sheet::Passing(passing) => Self::passing_words(passing),
             Sheet::Making(making) => match &making.holds {
                 Holds::Typed(_) => (
                     tr!(
@@ -258,16 +260,7 @@ impl AppView {
                 other: "Delete {count} documents?",
                 count = count
             ),
-            What::Undo => tr!(
-                one: "Undo the change of {count} document?",
-                other: "Undo the change of {count} documents?",
-                count = count
-            ),
-            What::Redo => tr!(
-                one: "Make the change of {count} document again?",
-                other: "Make the change of {count} documents again?",
-                count = count
-            ),
+            What::Back(way) => way.question(count),
         };
         let text = match question.what {
             What::Overwrite => {
@@ -278,7 +271,7 @@ impl AppView {
         let tone = match question.what {
             _ if question.asks == Asks::Read => Tone::Warning,
             What::Delete | What::Overwrite => Tone::Danger,
-            What::Save | What::Undo | What::Redo => Tone::Warning,
+            What::Save | What::Back(_) => Tone::Warning,
             What::Create | What::Duplicate => Tone::Neutral,
         };
         (title, text, tone)
@@ -286,53 +279,17 @@ impl AppView {
 
     fn differs_words(differs: &Differs) -> (String, String, Tone) {
         let count = differs.all.len();
-        if differs.is_fixed() {
-            let fixed = differs.all.iter().find_map(|both| both.fixed);
-            let why = match fixed {
-                Some(Fixed::NoMap) => tr!(
-                    "A field that the change wrote was inside a map, and others have put another \
-                     value in the place of that map. Undoing would remove what they wrote."
-                ),
-                Some(Fixed::FieldsUnknown) => tr!(
-                    "It is not known which fields the change wrote, so that they cannot be told \
-                     from what others wrote since."
-                ),
-                _ => tr!("One of the documents cannot be put back."),
+        if let Some(way) = differs.undoes.as_ref().map(Done::way) {
+            let (title, text) = if differs.is_fixed() {
+                way.fixed(differs.all.iter().find_map(|both| both.fixed))
+            } else if differs.retries() {
+                way.raced()
+            } else {
+                // Those that were decided about before are other ones now too.
+                let count = count.saturating_add(differs.kept());
+                (tr!("It changed again since"), way.differs(count))
             };
-            return (
-                tr!("This change cannot be undone as things are"),
-                tr!(
-                    "Nothing was undone. {reason} Edit the document by hand if you want the old \
-                     value back.",
-                    reason = why
-                ),
-                Tone::Warning,
-            );
-        }
-        if differs.retries() {
-            return (
-                tr!("Nothing was undone yet"),
-                tr!(
-                    "Something came between while it was being undone, but every document is as \
-                     the change left it, or as it was before. You can try again."
-                ),
-                Tone::Warning,
-            );
-        }
-        if differs.undoes.is_some() {
-            return (
-                tr!("It changed again since"),
-                tr!(
-                    one: "Nothing was undone: {count} document is not as the change left it. \
-                          Undoing it all the same puts back what the change wrote, and loses \
-                          what others wrote there since.",
-                    other: "Nothing was undone: {count} documents are not as the change left \
-                            them. Undoing it all the same puts back what the change wrote, and \
-                            loses what others wrote there since.",
-                    count = count
-                ),
-                Tone::Warning,
-            );
+            return (title, text, Tone::Warning);
         }
         if differs.several {
             return (
@@ -355,6 +312,17 @@ impl AppView {
             ),
             Tone::Warning,
         )
+    }
+
+    fn passing_words(passing: &Passing) -> (String, String, Tone) {
+        let last = passing.skipped.first();
+        let title = if last.is_some_and(|(done, _)| done.is_unanswered()) {
+            tr!("It is not known what became of the last change")
+        } else {
+            tr!("The last change cannot be undone")
+        };
+        let text = tr!("Nothing was undone. No earlier change is undone in its place by itself.");
+        (title, text, Tone::Warning)
     }
 
     /// The controls of the question, what has the focus first, and what is listened to.
@@ -435,6 +403,7 @@ impl AppView {
                 let shown = shown.into_iter().map(|differences| cx.new(|_| differences));
                 inputs.diffs = shown.collect();
             }
+            Sheet::Passing(_) => {}
             Sheet::Making(making) => {
                 let field = cx.new(|cx| {
                     TextField::new(tr!("Document ID"), window, cx)
@@ -624,7 +593,9 @@ impl AppView {
                         tr!("Go on editing")
                     })
                     .into_any_element(),
-                    yes(tr!("Save")).into_any_element(),
+                    yes(tr!("Save"))
+                        .destroys(review.lasts.is_some() || removes(&review.diff))
+                        .into_any_element(),
                 ],
             ),
             Sheet::Question(question) => {
@@ -642,15 +613,73 @@ impl AppView {
                 Self::meanwhile_layer(number, meanwhile, inputs, body, back, theme, cx)
             }
             Sheet::Differs(differs) => {
-                Self::differs_layer(differs, inputs, body, &back, view, theme)
+                let passes = self.front.firestore.writing.can_pass(differs);
+                Self::differs_layer(differs, passes, inputs, body, &back, view, theme)
             }
+            Sheet::Passing(passing) => self.passing_layer(passing, body, &back, view, theme),
             Sheet::Making(making) => self.making_layer(making, inputs, body, cancel, theme, cx),
         }
+    }
+
+    /// The changes that are left as they are, why, and the one that can be undone before them.
+    fn passing_layer(
+        &self,
+        passing: &Passing,
+        body: Div,
+        back: &impl Fn(String) -> Button,
+        view: &WeakEntity<Self>,
+        theme: &Theme,
+    ) -> (Div, Vec<AnyElement>) {
+        let c = theme.colors;
+        let named = |id: (&'static str, usize), done: &Done, why: Option<&str>| {
+            let connection = self.front.connections.get(&done.connection);
+            let place = connection.map_or_else(
+                || tr!("a connection that is not saved any more"),
+                |view| view.name.clone(),
+            );
+            let what = done.words(&place);
+            div()
+                .id(id)
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xxs)
+                .child(say(&what, Type::Button, c.text, theme).w_full())
+                .child(Self::named_paths(&done.paths, theme))
+                .children(why.map(|why| say(why, Type::Small, c.text, theme).w_full()))
+        };
+        let heading = |text: String| say(&text, Type::Caption, c.text_secondary, theme).w_full();
+        let skipped = passing.skipped.iter().enumerate();
+        let skipped = skipped.map(|(at, (done, why))| named(("skipped", at), done, Some(why)));
+        let mut body = body.child(heading(tr!("Stays as it is"))).children(skipped);
+        let mut actions = vec![back(tr!("Close")).into_any_element()];
+        if passing.looks_up {
+            let look = Button::new("look-up", tr!("Look it up")).on_click(answers(
+                view,
+                passing.number,
+                Answer::Check,
+            ));
+            actions.push(look.into_any_element());
+        }
+        if let Some(next) = &passing.next {
+            body = body
+                .child(heading(tr!("Can be undone, and is an earlier change")))
+                .child(named(("next", 0), next, None));
+            let earlier = Button::new("confirm", next.way().earlier())
+                .kind(Look::Danger)
+                .on_click(answers(view, passing.number, Answer::Yes));
+            actions.push(earlier.into_any_element());
+        } else {
+            let none = tr!("There is no earlier change of this session that can be undone.");
+            body = body.child(heading(none));
+        }
+        (body, actions)
     }
 
     /// The documents that are other ones now, each with what the user decides about it.
     fn differs_layer(
         differs: &Differs,
+        passes: bool,
         inputs: &Inputs,
         body: Div,
         back: &impl Fn(String) -> Button,
@@ -659,12 +688,13 @@ impl AppView {
     ) -> (Div, Vec<AnyElement>) {
         let c = theme.colors;
         let number = differs.number;
+        let way = differs.undoes.as_ref().map_or(Way::Undo, Done::way);
         let decides = differs.undoes.is_some() && !differs.is_fixed();
         let each = decides && differs.all.len() > 1;
         let shown = inputs.diffs.iter().enumerate().map(|(at, differences)| {
             let decision = (each && differs.asks(at)).then(|| {
                 let path = differs.all.get(at).map_or("", |both| both.path.as_str());
-                let label = tr!("Put {document} back all the same", document = short(path));
+                let label = way.put(&short(path));
                 let view = view.clone();
                 Toggle::checkbox(("restore", at), label, differs.restores(at)).on_change(
                     move |on, window, cx| {
@@ -704,20 +734,12 @@ impl AppView {
             small("more", label, Answer::More)
         });
         let undecided = differs.undecided();
-        let all = (each && undecided > left).then(|| {
-            let label = tr!("Put back all that are shown");
-            small("restore-shown", label, Answer::RestoreShown)
-        });
-        let waits = (each && undecided > 0).then(|| {
-            let said = tr!(
-                one: "{count} document is not decided. FireCraft undoes a change whole or not at \
-                      all: while one is left as it is, nothing is undone.",
-                other: "{count} documents are not decided. FireCraft undoes a change whole or not \
-                        at all: while one is left as it is, nothing is undone.",
-                count = undecided
-            );
-            say(&said, Type::Small, c.text, theme).w_full()
-        });
+        let all = (each && undecided > left)
+            .then(|| small("restore-shown", way.put_shown(), Answer::RestoreShown));
+        let line = |said: String| say(&said, Type::Small, c.text, theme).w_full();
+        let waits = (each && undecided > 0).then(|| line(way.waits(undecided)));
+        let kept = differs.kept();
+        let kept = (decides && kept > 0).then(|| line(way.decided(kept)));
         let buttons = (more.is_some() || all.is_some()).then(|| {
             div()
                 .w_full()
@@ -729,16 +751,31 @@ impl AppView {
         });
         let body = body
             .child(Self::goes_to(&differs.target, theme))
+            .children(kept)
             .children(shown)
             .children(buttons)
             .children(waits);
-        if differs.several || differs.is_fixed() {
+        if differs.is_fixed() {
+            // It stays the last change, so that it would stand before the earlier ones for good.
+            let stays = tr!(
+                "It stays the last change of this session, so that “Undo last change” leads here \
+                 again until you change something else."
+            );
+            let mut actions = vec![back(tr!("Close")).into_any_element()];
+            if passes {
+                let earlier = Button::new("earlier", tr!("Go to an earlier change…"))
+                    .on_click(answers(view, number, Answer::Earlier));
+                actions.push(earlier.into_any_element());
+            }
+            return (body.child(line(stays)), actions);
+        }
+        if differs.several {
             return (body, vec![back(tr!("Close")).into_any_element()]);
         }
         let label = if differs.retries() {
             tr!("Try again")
         } else if differs.undoes.is_some() {
-            tr!("Undo it all the same")
+            way.anyway()
         } else {
             tr!("Delete the new version")
         };
@@ -775,16 +812,17 @@ impl AppView {
                 other: "Delete {count} documents",
                 count = count
             ),
-            What::Undo => tr!("Undo the change"),
-            What::Redo => tr!("Make it again"),
+            What::Back(way) => way.button(),
         };
         let grave = question.asks != Asks::Read
             && matches!(
                 question.what,
-                What::Delete | What::Overwrite | What::Undo | What::Redo
+                What::Delete | What::Overwrite | What::Back(_)
             );
         let confirm =
             Button::new("confirm", label).kind(if grave { Look::Danger } else { Look::Primary });
+        // A save is asked about when it removes something or cannot be undone.
+        let confirm = confirm.destroys(question.what == What::Save && question.asks != Asks::Read);
         let untyped = question.asks == Asks::Project && question.typed != question.target.project;
         let confirm = if untyped {
             confirm.disabled(tr!("Type the project ID first."))

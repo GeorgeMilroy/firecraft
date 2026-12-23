@@ -15,6 +15,7 @@ use firecraft_ui_core::app::front::firestore::collection::DataView;
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::front::firestore::way::Way as Back;
 use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -443,8 +444,7 @@ impl AppView {
             self.drop_notices(news.undoes, cx);
             let mut toast = Toast::new(tone(news.status), news.text);
             toast = match &news.offer {
-                Some(Next::Undo(done)) if done.redoes() => toast.action(tr!("Redo")),
-                Some(Next::Undo(_)) => toast.action(tr!("Undo")),
+                Some(Next::Undo(done)) => toast.action(done.way().offer()),
                 Some(Next::LookUp(_)) => toast.action(tr!("Look it up")),
                 None => toast,
             };
@@ -882,25 +882,22 @@ impl AppView {
     /// another connection than the one in front.
     pub(in crate::app) fn undo_offer(&self) -> Option<Offer> {
         let done = self.front.firestore.writing.last()?;
-        let spot = Spot::database(&done.connection, &done.database);
         let connection = self.front.connections.get(&done.connection);
-        let lasts = done
-            .lasts
-            .as_ref()
-            .map(|reason| tr!("It cannot be undone: {reason}.", reason = reason.as_str()));
-        Some(
-            Deed::new(
-                tr!(
-                    "Undo last change: {change} in {connection}",
-                    change = done.words(),
-                    connection = connection.map_or("", |view| view.name.as_str())
-                ),
-                Some(Icon::Undo),
-                vec![read(Reading::Write(WriteDeed::UndoLast))],
-            )
-            .unless(self.why_not_written(&spot))
-            .unless(lasts)
-            .into(),
-        )
+        let connection = connection.map_or("", |view| view.name.as_str());
+        let words = done.words(connection);
+        let label = match done.way() {
+            Back::Undo => tr!("Undo last change: {change}", change = words),
+            Back::Redo => tr!(
+                "Undo last change: {change}, which makes it again",
+                change = words
+            ),
+        };
+        let waits = done
+            .is_under_way()
+            .then(|| tr!("It is still under way. Undo it once it has ended."));
+        // One that cannot be undone says why, and leads to an earlier one.
+        let deed = vec![read(Reading::Write(WriteDeed::UndoLast))];
+        let deed = Deed::new(label, Some(Icon::Undo), deed).unless(waits);
+        Some(deed.into())
     }
 }

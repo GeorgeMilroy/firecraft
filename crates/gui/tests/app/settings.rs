@@ -776,6 +776,7 @@ fn a_clearing_that_ends_elsewhere_is_said_there() {
         .iter()
         .rfind(|node| node.role == "Button" && node.name == "Clear settings")
         .unwrap();
+    rig.read(&mut stage);
     // The user goes on before the engine has cleared anything.
     stage.click(button);
     stage.click_on("Button", "Home");

@@ -1,9 +1,12 @@
 //! Versions of one value side by side (UX-114, FS-084): each is shown around the first place
-//! where they differ, with what is left out said in words and more of it on request, so that two
-//! texts never look equal while the values are not.
+//! where any two of them differ, with what is left out said in words and more of it on request,
+//! so that two texts never look equal while the values are not. How many places differ outside
+//! of what is shown is said too, and each can be gone to.
 //!
 //! What cannot be told apart by looking is named: a character that is hidden, a space, a line
 //! break, a letter of another script, the end of the text, and the type.
+
+use std::ops::Range;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, Value};
@@ -11,20 +14,21 @@ use firecraft_model::must_escape;
 
 use super::glyphs::type_name;
 use super::json::value_text;
+use super::places::{Place, common, places};
 
 /// How many characters a text can have and still be shown whole.
 const WHOLE: usize = 600;
-/// How much is shown before and after the first difference in a longer one.
+/// How much is shown before and after a difference in a longer one.
 const BEFORE: usize = 100;
 const AFTER: usize = 300;
 
 /// What is shown of one version.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Excerpt {
-    /// With every hidden character but the line break written as its number.
-    pub text: String,
-    /// How many characters before and after are left out.
-    pub before: usize,
+    /// The parts that are shown, each after how many characters that are not. Every hidden
+    /// character but the line break is written as its number.
+    pub parts: Vec<(usize, String)>,
+    /// How many characters after the last part are left out.
     pub after: usize,
     pub kind: String,
     /// The value is a text without a character.
@@ -35,21 +39,28 @@ pub struct Excerpt {
 impl std::fmt::Debug for Excerpt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(crate::wire!("excerpt"))
-            .field(crate::wire!("before"), &self.before)
+            .field(crate::wire!("parts"), &self.parts.len())
             .field(crate::wire!("after"), &self.after)
             .finish_non_exhaustive()
     }
 }
 
 impl Excerpt {
-    /// What is left out before it, in words.
+    /// What is left out before the part at `at`, in words.
     #[must_use]
-    pub fn left_before(&self) -> Option<String> {
-        (self.before > 0).then(|| {
+    pub fn left_before(&self, at: usize) -> Option<String> {
+        let (before, _) = self.parts.get(at).filter(|(before, _)| *before > 0)?;
+        Some(if at == 0 {
             tr!(
                 one: "{count} character before this is not shown",
                 other: "{count} characters before this are not shown",
-                count = self.before
+                count = *before
+            )
+        } else {
+            tr!(
+                one: "{count} character between these is not shown",
+                other: "{count} characters between these are not shown",
+                count = *before
             )
         })
     }
@@ -68,31 +79,56 @@ impl Excerpt {
     /// All of it in one text, for assistive technology.
     #[must_use]
     pub fn said(&self) -> String {
-        let text = if self.empty {
-            tr!("an empty text")
-        } else {
-            self.text.clone()
-        };
-        let text = tr!("{value}, {kind}", value = text, kind = self.kind.as_str());
-        let parts = [self.left_before(), Some(text), self.left_after()];
-        parts.into_iter().flatten().collect::<Vec<_>>().join(". ")
+        let mut said = Vec::new();
+        let last = self.parts.len().saturating_sub(1);
+        for (at, (_, text)) in self.parts.iter().enumerate() {
+            said.extend(self.left_before(at));
+            let text = if self.empty {
+                tr!("an empty text")
+            } else {
+                text.clone()
+            };
+            said.push(if at == last {
+                tr!("{value}, {kind}", value = text, kind = self.kind.as_str())
+            } else {
+                text
+            });
+        }
+        said.extend(self.left_after());
+        said.join(". ")
     }
 }
 
 /// A value as it is written: a text as it is, any other as Typed JSON, which keeps −0 from 0 and
 /// a whole double from an integer.
 struct Written {
-    text: String,
-    length: usize,
+    text: Vec<char>,
     kind: String,
-    empty: bool,
+}
+
+/// What more is to be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum More {
+    Before,
+    After,
+    /// The next place that differs and is not shown.
+    Place,
+}
+
+/// Where the versions at `a` and `b` differ.
+struct Pair {
+    a: usize,
+    b: usize,
+    places: Vec<Place>,
 }
 
 /// See the module documentation.
 pub struct Compared {
     versions: Vec<Option<Written>>,
-    /// The first place where they differ, in characters; the end of all when they do not.
-    at: usize,
+    /// Each two of them, when one of them is too long to be shown whole.
+    pairs: Vec<Pair>,
+    /// The places that are shown: for each a character of every version.
+    places: Vec<Vec<usize>>,
     /// How much is shown before and after that.
     around: (usize, usize),
     shown: Vec<Option<Excerpt>>,
@@ -136,74 +172,203 @@ fn named(character: Option<char>) -> String {
     }
 }
 
+/// `ranges` in order, with those that meet put together.
+fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|range| range.start);
+    let mut all: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match all.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => all.push(range),
+        }
+    }
+    all
+}
+
+/// Where the character `at` of one text is in the other, by the places where they differ.
+fn across(places: &[Place], at: usize, forward: bool) -> usize {
+    let mut moved = at;
+    for place in places {
+        let (from, to) = if forward {
+            (&place.a, &place.b)
+        } else {
+            (&place.b, &place.a)
+        };
+        if at < from.start {
+            break;
+        }
+        moved = if at < from.end {
+            to.start
+        } else {
+            to.end.saturating_add(at.saturating_sub(from.end))
+        };
+    }
+    moved
+}
+
 impl Compared {
     /// `versions` of one value, each none where there is no such value.
     #[must_use]
     pub fn new(versions: &[Option<&Value>], this: &DatabaseName) -> Self {
         let versions = versions.iter().map(|value| {
-            value.map(|value| {
-                let text = match value {
-                    Value::String(text) => text.clone(),
-                    other => value_text(other, this),
-                };
-                Written {
-                    length: text.chars().count(),
-                    kind: type_name(value.kind()),
-                    empty: text.is_empty(),
-                    text,
-                }
+            value.map(|value| Written {
+                text: match value {
+                    Value::String(text) => text.chars().collect(),
+                    other => value_text(other, this).chars().collect(),
+                },
+                kind: type_name(value.kind()),
             })
         });
         let versions: Vec<_> = versions.collect();
-        let mut there = versions.iter().flatten();
-        let first = there.next();
-        let common = |a: &str, b: &str| {
-            let both = a.chars().zip(b.chars());
-            both.take_while(|(a, b)| a == b).count()
-        };
-        let at = first.map_or(0, |first| {
-            there
-                .filter(|other| other.text != first.text)
-                .map(|other| common(&first.text, &other.text))
-                .min()
-                // Nothing to compare it with, or nothing that differs: it is shown from its start.
-                .unwrap_or(0)
-        });
         let mut compared = Self {
             versions,
-            at,
+            pairs: Vec::new(),
+            places: Vec::new(),
             around: (BEFORE, AFTER),
             shown: Vec::new(),
         };
+        if compared.is_long() {
+            for (a, b) in compared.two() {
+                if let (Some(in_a), Some(in_b)) = (compared.written(a), compared.written(b)) {
+                    let places = places(&in_a.text, &in_b.text);
+                    compared.pairs.push(Pair { a, b, places });
+                }
+            }
+            // Any two that differ look different: the first place of each two is shown.
+            let first = compared.pairs.iter().filter_map(|pair| {
+                let place = pair.places.first()?;
+                Some(compared.everywhere(pair, place.a.start, place.b.start))
+            });
+            compared.places = first.collect();
+        }
+        if compared.places.is_empty() {
+            // Nothing to compare it with, or nothing that differs: it is shown from its start.
+            compared.places.push(vec![0; compared.versions.len()]);
+        }
         compared.cut();
         compared
     }
 
+    fn written(&self, which: usize) -> Option<&Written> {
+        self.versions.get(which)?.as_ref()
+    }
+
+    /// Whether one of them is too long to be shown whole at once.
+    fn is_long(&self) -> bool {
+        let mut there = self.versions.iter().flatten();
+        there.any(|it| it.text.len() > WHOLE)
+    }
+
+    /// Each two of the versions, the last two first: of three these are the ones to choose from.
+    fn two(&self) -> Vec<(usize, usize)> {
+        let count = self.versions.len();
+        let two = (0..count)
+            .rev()
+            .flat_map(|b| (0..b).rev().map(move |a| (a, b)));
+        two.filter(|(a, b)| self.written(*a).is_some() && self.written(*b).is_some())
+            .collect()
+    }
+
+    /// The place that begins at `in_a` and `in_b` of the two versions of `pair`, in every
+    /// version.
+    fn everywhere(&self, pair: &Pair, in_a: usize, in_b: usize) -> Vec<usize> {
+        let of = |which: usize| {
+            if which == pair.a {
+                return in_a;
+            }
+            if which == pair.b {
+                return in_b;
+            }
+            let other = |it: &&Pair| (it.a, it.b) == (pair.a.min(which), pair.a.max(which));
+            self.pairs
+                .iter()
+                .find(other)
+                .map_or(in_a, |it| across(&it.places, in_a, it.a == pair.a))
+        };
+        (0..self.versions.len()).map(of).collect()
+    }
+
+    /// The characters that are shown of the version at `which`.
+    fn ranges(&self, which: usize) -> Vec<Range<usize>> {
+        let length = self.written(which).map_or(0, |it| it.text.len());
+        if length <= WHOLE {
+            return std::iter::once(0..length).collect();
+        }
+        let places = self.places.iter().filter_map(|place| place.get(which));
+        let ranges = places.map(|at| {
+            let start = at.saturating_sub(self.around.0).min(length);
+            start..at.saturating_add(self.around.1).min(length)
+        });
+        joined(ranges.collect())
+    }
+
     fn cut(&mut self) {
-        let start = self.at.saturating_sub(self.around.0);
-        let end = self.at.saturating_add(self.around.1);
-        let shown = self.versions.iter().map(|version| {
-            version.as_ref().map(|it| {
-                let (start, end) = if it.length <= WHOLE {
-                    (0, it.length)
-                } else {
-                    (start.min(it.length), end.min(it.length))
-                };
+        let shown = (0..self.versions.len()).map(|which| {
+            let it = self.written(which)?;
+            let mut end = 0;
+            let mut parts = Vec::new();
+            for range in self.ranges(which) {
                 let mut text = String::new();
-                let part = it.text.chars().skip(start);
-                for character in part.take(end.saturating_sub(start)) {
-                    visible(character, &mut text);
+                for character in it.text.get(range.clone()).unwrap_or_default() {
+                    visible(*character, &mut text);
                 }
-                Excerpt {
-                    text,
-                    before: start,
-                    after: it.length.saturating_sub(end),
-                    kind: it.kind.clone(),
-                    empty: it.empty,
-                }
+                parts.push((range.start.saturating_sub(end), text));
+                end = range.end;
+            }
+            Some(Excerpt {
+                parts,
+                after: it.text.len().saturating_sub(end),
+                kind: it.kind.clone(),
+                empty: it.text.is_empty(),
             })
         });
         self.shown = shown.collect();
+    }
+
+    /// The places where two versions differ and that are not shown whole: each with what is not
+    /// shown of it in the two, and the pair it is of.
+    fn unseen(&self) -> Vec<(&Pair, usize, usize)> {
+        let ranges: Vec<_> = (0..self.versions.len()).map(|it| self.ranges(it)).collect();
+        // The first character of `place` that is not shown, or where it begins when all is.
+        let left = |which: usize, place: &Range<usize>| {
+            let ranges = ranges.get(which).map(Vec::as_slice).unwrap_or_default();
+            let around = ranges.iter().find(|it| {
+                it.start <= place.start
+                    && (place.start < it.end || place.is_empty() && place.start <= it.end)
+            });
+            match around {
+                Some(around) if place.end <= around.end => (place.start, false),
+                Some(around) => (around.end, true),
+                None => (place.start, true),
+            }
+        };
+        let mut unseen = Vec::new();
+        for pair in &self.pairs {
+            for place in &pair.places {
+                let (a, b) = (left(pair.a, &place.a), left(pair.b, &place.b));
+                if a.1 || b.1 {
+                    unseen.push((pair, a.0, b.0));
+                }
+            }
+        }
+        unseen
+    }
+
+    /// How many places differ outside of what is shown. One that several versions differ in
+    /// counts once.
+    #[must_use]
+    pub fn further(&self) -> usize {
+        let unseen = self.unseen().into_iter();
+        let unseen = unseen.map(|(pair, a, b)| self.everywhere(pair, a, b));
+        let mut starts: Vec<usize> = unseen
+            .filter_map(|place| {
+                let first = self.versions.iter().position(Option::is_some)?;
+                place.get(first).copied()
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup_by_key(|at| *at);
+        starts.len()
     }
 
     /// What is shown of the version at `which`.
@@ -216,16 +381,25 @@ impl Compared {
     #[must_use]
     pub fn has_more(&self) -> (bool, bool) {
         let mut shown = self.shown.iter().flatten();
-        let before = shown.clone().any(|it| it.before > 0);
-        (before, shown.any(|it| it.after > 0))
+        let before = shown.clone().any(|it| it.left_before(0).is_some());
+        let after = shown.any(|it| it.after > 0 || it.parts.iter().skip(1).any(|it| it.0 > 0));
+        (before, after)
     }
 
-    /// Shows more of every version, `before` what is shown or after it: each time twice as much.
-    pub fn show_more(&mut self, before: bool) {
-        let side = if before {
-            &mut self.around.0
-        } else {
-            &mut self.around.1
+    /// Shows more of every version: each time twice as much before or after each place, or the
+    /// next place that differs.
+    pub fn show_more(&mut self, more: More) {
+        let side = match more {
+            More::Place => {
+                let unseen = self.unseen().into_iter();
+                let unseen = unseen.map(|(pair, a, b)| self.everywhere(pair, a, b));
+                let next = unseen.min();
+                self.places.extend(next);
+                self.cut();
+                return;
+            }
+            More::Before => &mut self.around.0,
+            More::After => &mut self.around.1,
         };
         *side = side.saturating_mul(2).max(AFTER);
         self.cut();
@@ -235,49 +409,94 @@ impl Compared {
     /// what the versions are called.
     #[must_use]
     pub fn note(&self, names: &[&str]) -> Option<String> {
-        let there: Vec<(&str, &Written)> = names
-            .iter()
-            .zip(&self.versions)
-            .filter_map(|(name, version)| Some((*name, version.as_ref()?)))
-            .collect();
-        let (_, first) = there.first().filter(|_| there.len() > 1)?;
-        if there.iter().all(|(_, it)| it.text == first.text) {
-            if there.iter().all(|(_, it)| it.kind == first.kind) {
-                return None;
-            }
-            let kinds = there
-                .iter()
-                .map(|(name, it)| tr!("{version}: {what}.", version = *name, what = it.kind));
-            let kinds: Vec<String> = kinds.collect();
-            return Some(tr!(
-                "They are written alike, and are of different types. {versions}",
-                versions = kinds.join(" ")
+        let two = self.two();
+        let several = two.len() > 1;
+        let notes = two.into_iter().filter_map(|(a, b)| {
+            let of = |which: usize| Some((*names.get(which)?, self.written(which)?));
+            Self::note_of(of(a)?, of(b)?, several)
+        });
+        let mut notes: Vec<String> = notes.collect();
+        let further = self.further();
+        if further > 0 {
+            notes.push(tr!(
+                one: "They differ in {count} further place that is not shown.",
+                other: "They differ in {count} further places that are not shown.",
+                count = further
             ));
         }
-        let characters: Vec<Option<char>> = there
-            .iter()
-            .map(|(_, it)| it.text.chars().nth(self.at))
-            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    /// The note about two versions. `several` says that there are others beside them, so that it
+    /// says which two it is about, and that they are equal when they are.
+    fn note_of(a: (&str, &Written), b: (&str, &Written), several: bool) -> Option<String> {
+        let ((name_a, in_a), (name_b, in_b)) = (a, b);
+        if in_a.text == in_b.text {
+            if in_a.kind == in_b.kind {
+                return several.then(|| {
+                    tr!(
+                        "{first} and {second} are equal.",
+                        first = name_a,
+                        second = name_b
+                    )
+                });
+            }
+            let kinds = [a, b].map(|(name, it)| {
+                tr!(
+                    "{version}: {what}.",
+                    version = name,
+                    what = it.kind.as_str()
+                )
+            });
+            let kinds = kinds.join(" ");
+            return Some(if several {
+                tr!(
+                    "{first} and {second} are written alike, and are of different types. {versions}",
+                    first = name_a,
+                    second = name_b,
+                    versions = kinds
+                )
+            } else {
+                tr!(
+                    "They are written alike, and are of different types. {versions}",
+                    versions = kinds
+                )
+            });
+        }
+        let at = common(&in_a.text, &in_b.text);
+        let characters = [in_a, in_b].map(|it| it.text.get(at).copied());
         let plain = characters
             .iter()
             .all(|it| it.is_some_and(|it| it.is_ascii_graphic()));
-        let cut = there.iter().any(|(_, it)| it.length > WHOLE);
+        let cut = in_a.text.len().max(in_b.text.len()) > WHOLE;
         if plain && !cut {
             return None;
         }
-        let versions = there.iter().zip(characters).map(|((name, _), character)| {
+        let versions = [name_a, name_b].into_iter().zip(characters);
+        let versions = versions.map(|(name, character)| {
             tr!(
                 "{version}: {what}.",
-                version = *name,
+                version = name,
                 what = named(character)
             )
         });
-        let versions: Vec<String> = versions.collect();
-        Some(tr!(
-            "The first difference is at character {place}. {versions}",
-            place = self.at.saturating_add(1).to_string(),
-            versions = versions.join(" ")
-        ))
+        let versions = versions.collect::<Vec<_>>().join(" ");
+        let place = at.saturating_add(1).to_string();
+        Some(if several {
+            tr!(
+                "{first} and {second} first differ at character {place}. {versions}",
+                first = name_a,
+                second = name_b,
+                place = place,
+                versions = versions
+            )
+        } else {
+            tr!(
+                "The first difference is at character {place}. {versions}",
+                place = place,
+                versions = versions
+            )
+        })
     }
 }
 
@@ -288,13 +507,19 @@ mod tests {
     use firecraft_model::firestore::{DatabaseName, Timestamp, Value};
     use firecraft_testkit::covers;
 
-    use super::{Compared, Excerpt};
+    use super::{Compared, Excerpt, More};
 
     const NAMES: [&str; 2] = ["Old", "New"];
 
     fn compared(a: &Value, b: &Value) -> Compared {
         let this = DatabaseName::new("demo-project", "(default)").unwrap();
         Compared::new(&[Some(a), Some(b)], &this)
+    }
+
+    /// What is shown of one part.
+    fn only(excerpt: &Excerpt) -> &str {
+        assert_eq!(excerpt.parts.len(), 1);
+        &excerpt.parts[0].1
     }
 
     fn text(text: &str) -> Value {
@@ -313,39 +538,39 @@ mod tests {
 
     #[test]
     fn shows_the_place_of_the_first_difference_and_says_what_is_left_out() {
-        covers!("FS-086", "FS-084", "SEC-052");
+        covers!("UX-114", "FS-086", "SEC-052");
         let long = "x".repeat(700);
         let (old, new, note) = both(&text(&format!("{long}a")), &text(&format!("{long}b")));
-        assert!(old.text.ends_with('a') && new.text.ends_with('b'));
-        assert_eq!(old.before, 600);
+        assert!(only(&old).ends_with('a') && only(&new).ends_with('b'));
+        assert_eq!(old.parts[0].0, 600);
         assert_eq!(old.left_after(), None);
-        assert!(old.left_before().unwrap().starts_with("600 characters"));
+        assert!(old.left_before(0).unwrap().starts_with("600 characters"));
         assert!(note.contains("character 701"), "{note}");
         // Both ends of a long text are left out around a change in the middle.
         let around = |middle: &str| text(&format!("{long}{middle}{long}"));
         let (old, new, _) = both(&around("a"), &around("bc"));
-        assert_eq!((old.before, old.after), (600, 401));
-        assert_eq!((new.before, new.after), (600, 402));
+        assert_eq!((old.parts[0].0, old.after), (600, 401));
+        assert_eq!((new.parts[0].0, new.after), (600, 402));
     }
 
     #[test]
     fn shows_all_of_it_when_it_is_asked_for() {
-        covers!("FS-086");
+        covers!("UX-114");
         let long = "x".repeat(5_000);
         let around = |middle: &str| text(&format!("{long}{middle}{long}"));
         let mut compared = compared(&around("a"), &around("b"));
-        for before in [true, false] {
+        for more in [More::Before, More::After] {
             for _ in 0..9 {
-                compared.show_more(before);
+                compared.show_more(more);
             }
         }
         assert_eq!(compared.has_more(), (false, false));
-        assert_eq!(compared.version(0).unwrap().text, format!("{long}a{long}"));
+        assert_eq!(only(compared.version(0).unwrap()), format!("{long}a{long}"));
     }
 
     #[test]
     fn names_what_cannot_be_seen() {
-        covers!("FS-086", "SEC-128");
+        covers!("UX-114", "SEC-128");
         for (a, b, said) in [
             ("ab", "a\u{200b}b", "U+200B"),
             ("a", "a ", "a space (U+0020)"),
@@ -357,11 +582,11 @@ mod tests {
         ] {
             let (_, new, note) = both(&text(a), &text(b));
             assert!(note.contains(said), "{said}: {note}");
-            assert!(!new.text.contains(['\u{200b}', '\u{202e}']));
+            assert!(!only(&new).contains(['\u{200b}', '\u{202e}']));
         }
         // What is written as a hidden character is shown is not one.
         let (old, new, note) = both(&text("⟨U+200B⟩"), &text("\u{200b}"));
-        assert_eq!(old.text, new.text);
+        assert_eq!(old.parts, new.parts);
         assert!(
             note.contains("U+27E8") && note.contains("New: U+200B"),
             "{note}"
@@ -372,9 +597,9 @@ mod tests {
 
     #[test]
     fn tells_types_and_numbers_apart() {
-        covers!("FS-086", "FS-082");
+        covers!("UX-114", "FS-082");
         let (old, new, note) = both(&text("1"), &Value::Integer(1));
-        assert_eq!(old.text, new.text);
+        assert_eq!(old.parts, new.parts);
         assert_ne!(old.kind, new.kind);
         assert!(note.contains("different types"));
         let _ = both(&Value::Integer(1), &Value::Double(1.0));
@@ -388,18 +613,110 @@ mod tests {
             &at("2026-05-04T03:02:01.123456Z"),
             &at("2026-05-04T03:02:01.123457Z"),
         );
-        assert_ne!(old.text, new.text);
+        assert_ne!(old.parts, new.parts);
     }
 
     #[test]
     fn shows_one_version_from_its_start_and_no_data_in_its_debug_form() {
-        covers!("FS-086", "SEC-091");
+        covers!("UX-114", "SEC-091");
         let this = DatabaseName::new("demo-project", "(default)").unwrap();
         let long = text(&format!("start{}", "x".repeat(900)));
         let compared = Compared::new(&[None, Some(&long)], &this);
         assert!(compared.version(0).is_none());
-        assert!(compared.version(1).unwrap().text.starts_with("start"));
+        assert!(only(compared.version(1).unwrap()).starts_with("start"));
         assert_eq!(compared.note(&NAMES), None);
         assert!(!format!("{compared:?}").contains("start"));
+    }
+
+    /// Three versions, and what is said of them.
+    fn three(versions: [&str; 3]) -> (Compared, String) {
+        let this = DatabaseName::new("demo-project", "(default)").unwrap();
+        let versions = versions.map(text);
+        let compared = Compared::new(&versions.each_ref().map(Some), &this);
+        let note = compared.note(&["As it was read", "Yours", "Now"]).unwrap();
+        (compared, note)
+    }
+
+    #[test]
+    fn of_three_versions_any_two_that_differ_look_different() {
+        covers!("UX-114", "SEC-052");
+        let long = "x".repeat(700);
+        let of = |start: &str, end: &str| format!("{start}{long}{end}");
+        let shown = |compared: &Compared, which: usize| -> Vec<String> {
+            let parts = &compared.version(which).unwrap().parts;
+            parts.iter().map(|(_, text)| text.clone()).collect()
+        };
+        // Yours and Now differ only far behind the place where both differ from what was read.
+        let (compared, note) = three([&of("a", "0"), &of("b", "1"), &of("b", "2")]);
+        let all = [0, 1, 2].map(|which| shown(&compared, which));
+        assert!(all[1] != all[2] && all[0] != all[1] && all[0] != all[2]);
+        assert!(all[1][1].ends_with("x1") && all[2][1].ends_with("x2"));
+        assert!(
+            note.contains("Yours and Now first differ at character 702. Yours: “1”"),
+            "{note}"
+        );
+        assert!(note.contains("As it was read and Yours first differ at character 1."));
+        assert_eq!(compared.further(), 0);
+        // What was read and yours differ at the start only, and yours and now at the end only.
+        let (compared, _) = three([&of("a", "1"), &of("b", "1"), &of("b", "2")]);
+        let all = [0, 1, 2].map(|which| shown(&compared, which));
+        assert!(all[1] != all[2] && all[0] != all[1] && all[0] != all[2]);
+        // Two that are equal are said to be.
+        let (compared, note) = three([&of("a", "0"), &of("b", "1"), &of("b", "1")]);
+        assert_eq!(shown(&compared, 1), shown(&compared, 2));
+        assert!(note.contains("Yours and Now are equal."), "{note}");
+        let (_, note) = three(["read", "same", "same"]);
+        assert_eq!(note, "Yours and Now are equal.");
+        // What was put in before the place is not taken for the place itself.
+        let (compared, _) = three([&of("", "0"), &of("much more ", "1"), &of("", "2")]);
+        let ends = [0, 1, 2].map(|which| shown(&compared, which).pop().unwrap());
+        assert!(ends[0].ends_with("x0") && ends[1].ends_with("x1") && ends[2].ends_with("x2"));
+    }
+
+    #[test]
+    fn says_how_many_places_more_differ_and_leads_to_them() {
+        covers!("UX-114", "SEC-052");
+        let numbers = |changed: &[i64]| {
+            let all = (1_000..1_200).map(|number| {
+                let changed = changed.contains(&number);
+                Value::Integer(if changed { 9_999 } else { number })
+            });
+            Value::Array(all.collect())
+        };
+        let mut compared = compared(&numbers(&[]), &numbers(&[1_000, 1_100, 1_199]));
+        let note = compared.note(&NAMES).unwrap();
+        assert!(
+            note.contains("differ in 2 further places that are not shown"),
+            "{note}"
+        );
+        let shows = |compared: &Compared, number: &str| {
+            let parts = &compared.version(0).unwrap().parts;
+            parts.iter().any(|(_, text)| text.contains(number))
+        };
+        assert!(shows(&compared, "1000") && !shows(&compared, "1100"));
+        compared.show_more(More::Place);
+        assert!(shows(&compared, "1100") && !shows(&compared, "1199"));
+        assert!(compared.note(&NAMES).unwrap().contains("1 further place"));
+        compared.show_more(More::Place);
+        assert!(shows(&compared, "1199"));
+        assert_eq!(compared.further(), 0);
+        assert!(!compared.note(&NAMES).unwrap().contains("further"));
+        let said = compared.version(1).unwrap().said();
+        assert!(
+            said.contains("characters between these are not shown"),
+            "{said}"
+        );
+        // A place that is longer than what is shown at once is not taken for shown.
+        let (a, b) = ("a".repeat(5_000), "b".repeat(5_000));
+        let mut long = super::Compared::new(
+            &[Some(&text(&a)), Some(&text(&b))],
+            &DatabaseName::new("demo-project", "(default)").unwrap(),
+        );
+        assert_eq!(long.further(), 1);
+        for _ in 0..20 {
+            long.show_more(More::Place);
+        }
+        assert_eq!(long.further(), 0);
+        assert_eq!(only(long.version(1).unwrap()), b);
     }
 }

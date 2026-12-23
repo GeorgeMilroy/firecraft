@@ -258,7 +258,8 @@ pub struct Theme {
     pub dialog_settles: Duration,
     /// The slowest double click there is.
     pub double_press: Duration,
-    /// How far the pointer has to go to be somewhere else.
+    /// How far the pointer has to go to be somewhere else: the distance within which a system
+    /// takes two presses for a double click, which is at most a few points, with a margin.
     pub elsewhere: f32,
     pub ring: Pixels,
     pub ring_offset: Pixels,
@@ -344,7 +345,7 @@ impl Theme {
             toast_stays: tokens::TOAST_DURATION,
             dialog_settles: Duration::from_millis(600),
             double_press: Duration::from_millis(1_000),
-            elsewhere: 12.0,
+            elsewhere: 24.0,
             ring: long(focus::WIDTH),
             ring_offset: long(focus::OFFSET),
             hairline: px(stroke::HAIRLINE),

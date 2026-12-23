@@ -1,9 +1,9 @@
-//! The versions of one value, each around the first place where they differ, with what is left
-//! out in words and buttons to see it (UX-114, FS-084). What is shown of them is
+//! The versions of one value, each around the places where they differ, with what is left out in
+//! words and buttons to see it (UX-114, FS-084). What is shown of them is
 //! `firecraft_ui_core::data_views::compared`'s.
 
 use firecraft_i18n::tr;
-use firecraft_ui_core::data_views::compared::{Compared, Excerpt};
+use firecraft_ui_core::data_views::compared::{Compared, Excerpt, More};
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Div, Role, SharedString, Window, div};
 
@@ -23,24 +23,29 @@ fn aside(text: &str, theme: &Theme) -> Div {
 /// What is shown of one version, and its type beside it.
 pub(super) fn version(excerpt: &Excerpt, theme: &Theme) -> Div {
     let c = theme.colors;
+    let parts = excerpt.parts.iter().enumerate().map(|(at, (_, text))| {
+        let part = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(excerpt.left_before(at).map(|left| aside(&left, theme)));
+        if excerpt.empty {
+            return part.child(aside(&tr!("an empty text"), theme));
+        }
+        part.children(inert_pieces(text).into_iter().map(|piece| {
+            div()
+                .w_full()
+                .typeset(Type::MonoSmall, theme)
+                .text_color(c.text)
+                .child(piece)
+        }))
+    });
     let text = div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
-        .children(excerpt.left_before().map(|left| aside(&left, theme)))
-        .map(|el| {
-            if excerpt.empty {
-                return el.child(aside(&tr!("an empty text"), theme));
-            }
-            el.children(inert_pieces(&excerpt.text).into_iter().map(|piece| {
-                div()
-                    .w_full()
-                    .typeset(Type::MonoSmall, theme)
-                    .text_color(c.text)
-                    .child(piece)
-            }))
-        })
+        .children(parts)
         .children(excerpt.left_after().map(|left| aside(&left, theme)));
     let kind = div()
         .flex_none()
@@ -57,32 +62,42 @@ pub(super) fn version(excerpt: &Excerpt, theme: &Theme) -> Div {
         .child(kind)
 }
 
+/// What cannot be seen of how the versions differ.
+fn note(compared: &Compared, names: &[SharedString]) -> Option<String> {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    compared.note(&names)
+}
+
 /// What cannot be seen of how the versions differ, and the buttons that show more of them.
-/// `more` shows more before, with `true`, or after.
+/// `more` shows more of them.
 pub(super) fn below<F>(
     compared: &Compared,
     names: &[SharedString],
     theme: &Theme,
-    more: impl Fn(bool) -> F,
+    more: impl Fn(More) -> F,
 ) -> Vec<Div>
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
     let mut below: Vec<Div> = Vec::new();
-    below.extend(compared.note(&names).map(|note| aside(&note, theme)));
+    below.extend(note(compared, names).map(|note| aside(&note, theme)));
     let (before, after) = compared.has_more();
-    let button = |id: &'static str, label: String, back: bool| {
+    let button = |id: &'static str, label: String, what: More| {
         Button::new(id, label)
             .kind(Look::Quiet)
             .height(Height::Compact)
-            .on_click(more(back))
+            .on_click(more(what))
     };
+    let further = compared.further() > 0;
     let buttons = [
-        before.then(|| button("more-before", tr!("Show more before"), true)),
-        after.then(|| button("more-after", tr!("Show more after"), false)),
+        further.then(|| {
+            let label = tr!("Show the next place that differs");
+            button("more-place", label, More::Place)
+        }),
+        before.then(|| button("more-before", tr!("Show more before"), More::Before)),
+        after.then(|| button("more-after", tr!("Show more after"), More::After)),
     ];
-    if before || after {
+    if before || after || further {
         below.push(
             div()
                 .w_full()
@@ -134,14 +149,18 @@ impl Render for Versions {
                 })
         });
         let versions: Vec<_> = versions.collect();
-        let below = below(&self.compared, &self.names, &theme, |before| {
+        let below = below(&self.compared, &self.names, &theme, |more| {
             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.compared.show_more(before);
+                this.compared.show_more(more);
                 cx.notify();
             })
         });
+        // How they differ is read with them, where a side of them is chosen.
+        let said = note(&self.compared, &self.names);
         div()
             .id("versions")
+            .semantics(Role::Group, tr!("The versions"), States::default())
+            .when_some(said, |el, said| el.described(said))
             .w_full()
             .flex()
             .flex_col()

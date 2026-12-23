@@ -22,6 +22,7 @@ mod running;
 mod sending;
 pub mod spot;
 pub mod versions;
+pub mod way;
 pub mod words;
 pub mod writing;
 

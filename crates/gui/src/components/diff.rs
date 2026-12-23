@@ -119,10 +119,10 @@ impl Differences {
         let note = compared.and_then(|compared| compared.note(&names));
         let read: Vec<String> = read.chain(note).collect();
         let below = compared.map(|compared| {
-            below(compared, &self.names, theme, |before| {
+            below(compared, &self.names, theme, |more| {
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(compared) = this.compared.get_mut(at) {
-                        compared.show_more(before);
+                        compared.show_more(more);
                         cx.notify();
                     }
                 })

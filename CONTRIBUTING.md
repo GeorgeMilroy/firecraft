@@ -117,6 +117,7 @@ not run:
 cargo xtask ci              # every required check; a missing tool is reported as "not run"
 cargo xtask ci --strict     # as continuous integration runs it: "not run" fails
 cargo xtask ci --fail-fast  # stop at the first failure
+cargo xtask ci --part tests # one part of it, as one job of continuous integration runs it
 cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
 

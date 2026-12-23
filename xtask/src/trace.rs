@@ -1120,6 +1120,23 @@ pub fn read_reports(age: Age) -> Result<(Option<Results>, Vec<String>), String> 
     Ok((merged, read))
 }
 
+/// The results of the downloaded reports `files` (profile, path) that exist, merged, and the
+/// profiles' own paths ([`junit_path`]) of those read. Another job of the same run wrote them.
+pub fn read_downloaded(files: &[(&str, String)]) -> Result<(Option<Results>, Vec<String>), String> {
+    let mut merged: Option<Results> = None;
+    let mut read = Vec::new();
+    for (profile, path) in files {
+        if !repo::path(path)?.exists() {
+            continue;
+        }
+        let results =
+            junit::parse(&repo::read(path)?).map_err(|error| format!("{path}: {error}"))?;
+        junit::merge(merged.get_or_insert_with(Results::new), results);
+        read.push(junit_path(profile));
+    }
+    Ok((merged, read))
+}
+
 /// Removes every report, so that the trace of an earlier run cannot stand in for this one.
 pub fn remove_reports() -> Result<(), String> {
     for profile in PROFILES {
@@ -1139,7 +1156,7 @@ pub fn run(run_tests: bool, today: Date) -> Result<Ran, String> {
     }
     let fresh: &'static [&'static str] = if run_tests { &[CI_PROFILE] } else { &[] };
     let (results, read) = read_reports(Age::CheckExcept(fresh))?;
-    report(results.as_ref(), &read, today)
+    report(results.as_ref(), &read, std::env::consts::OS, today)
 }
 
 /// Runs the tests with the `ci` profile, which writes the JUnit report. An old report is removed
@@ -1161,9 +1178,14 @@ pub fn run_nextest() -> Result<(), String> {
     ])
 }
 
-/// Builds and writes the matrix from the results given, read from the reports `read`, and
-/// prints the summary. "Not run" when no problem was found but a due requirement is not judged.
-pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<Ran, String> {
+/// Builds and writes the matrix from the results given, read from the reports `read` that were
+/// written on the system `os` (as `std::env::consts::OS` names it), and prints the summary. "Not run" when no problem was found but a due requirement is not judged.
+pub fn report(
+    results: Option<&Results>,
+    read: &[String],
+    os: &str,
+    today: Date,
+) -> Result<Ran, String> {
     let (_, catalog) = repo::catalog()?;
     let completed = repo::completed()?;
     let scan = markers::scan(
@@ -1216,8 +1238,8 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         .into_iter()
         .filter(|profile| !read.contains(&junit_path(profile)))
         .collect();
-    let bound = bound_here(PLATFORM_BOUND, std::env::consts::OS, &completed);
-    let markers = markers_here(&scan, std::env::consts::OS);
+    let bound = bound_here(PLATFORM_BOUND, os, &completed);
+    let markers = markers_here(&scan, os);
     let matrix = build(&Input {
         catalog: &catalog,
         completed: &completed,

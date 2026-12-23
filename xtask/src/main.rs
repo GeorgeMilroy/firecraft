@@ -49,6 +49,7 @@ mod markdown;
 mod markers;
 mod package;
 mod parity;
+mod parts;
 mod paths;
 mod pe;
 mod process;
@@ -80,7 +81,7 @@ const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
-  ci [--strict] [--fail-fast] [--since <revision>]
+  ci [--strict] [--fail-fast] [--since <revision>] [--part <names> [--of <image>]]
                 Run every required check and print a summary (QA-093). It removes the five test
                 reports first, and runs the emulator tests (row `emulators`, as `e2e` below)
                 when cargo-nextest, the Firebase CLI (FIRECRAFT_FIREBASE_CLI or PATH) and java
@@ -96,7 +97,13 @@ Commands:
                 `keychain` below), run only with --strict; a plain run reports them as not
                 run. --strict fails a check that could not run for a missing tool, report or
                 Git history, or XTASK_NO_EMULATORS;
-                --fail-fast stops at the first failure; --since is passed to the secret scan
+                --fail-fast stops at the first failure; --since is passed to the secret scan.
+                --part runs only the rows of the parts named (static, tests, contracts, browser,
+                desktop, joined by `+`), and writes how each ended to target/ci/part.json;
+                continuous integration runs the parts in jobs side by side. Without it every
+                row runs, which is the check before a push. --part trace --of <image> comes
+                after them: it requires that record, and every test report, of every job on
+                that image, downloaded into target/parts, and builds the trace from them
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
   layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
@@ -270,9 +277,12 @@ fn main() -> ExitCode {
     // per check, so that it can print its own annotations at the end.
     let commands_off = (args.first() != Some(&"ci")).then(process::CommandsOff::start);
     let result = match args.as_slice() {
-        ["ci", flags @ ..] => match ci_options(flags) {
-            Some(options) => ci::run(options, today).map(|()| Ran::Passed),
-            None => return usage(),
+        ["ci", flags @ ..] => match ci::options(flags) {
+            Ok(options) => ci::run(options, today).map(|()| Ran::Passed),
+            Err(message) => {
+                eprintln!("error: {message}\n");
+                return usage();
+            }
         },
         ["fmt"] => process::cargo(&["fmt", "--all"]).map(|()| Ran::Passed),
         ["fmt", "--check"] => {
@@ -360,20 +370,6 @@ fn annotate(args: &[&str], outcome: &str, report: &str) {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
-}
-
-fn ci_options(flags: &[&str]) -> Option<ci::Options> {
-    let mut options = ci::Options::default();
-    let mut flags = flags.iter();
-    while let Some(flag) = flags.next() {
-        match *flag {
-            "--strict" => options.strict = true,
-            "--fail-fast" => options.fail_fast = true,
-            "--since" => options.since = Some((*flags.next()?).to_owned()),
-            _ => return None,
-        }
-    }
-    Some(options)
 }
 
 /// The end-to-end tests against the emulators, with nextest's `e2e` profile (QA-058).

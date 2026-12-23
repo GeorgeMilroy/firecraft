@@ -225,8 +225,23 @@ const DESKTOP_PACKAGE: &str = "firecraft";
 /// `apps/firecraft/tests/self_test.rs` reads it, and fails without it.
 pub const DESKTOP_BINARY_ENV: &str = "FIRECRAFT_DESKTOP_BINARY";
 
-/// The `desktop` row of `cargo xtask ci`: the desktop app's self-test (PRD-002) against its
-/// release binary. The binary is the `build paths` row's: the same `cargo build --release` with
+/// The desktop program on GPUI (ADR-0019), which no release holds, and the variable that names
+/// its binary to the same tests.
+pub const UNRELEASED_PROGRAM: &str = "firecraft-gpui";
+pub const UNRELEASED_BINARY_ENV: &str = "FIRECRAFT_GPUI_BINARY";
+
+/// The binaries the `desktop` row tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Desktops {
+    /// The app that ships, from its release build.
+    released: PathBuf,
+    /// [`UNRELEASED_PROGRAM`], from a release build of its own.
+    unreleased: PathBuf,
+}
+
+/// The `desktop` row of `cargo xtask ci`: the self-test (PRD-002) of the desktop app against its
+/// release binary, and that of the program that is to replace it against a binary built the same
+/// way, with the feature by which its toolkit reads a frame back. The app's binary is the `build paths` row's: the same `cargo build --release` with
 /// the same flags, which cargo finds up to date and does not rebuild, so that the row can never
 /// start a binary an earlier run left behind. The tests run with nextest's `desktop` profile,
 /// which writes `target/nextest/desktop/junit.xml`; they must pass, and at least one must have
@@ -237,7 +252,7 @@ pub fn desktop_in_ci() -> Result<Ran, String> {
     let path = trace::junit_path(DESKTOP_PROFILE);
     desktop_row(
         process::cargo_subcommand_installed("nextest"),
-        &release_desktop,
+        &desktops,
         &run_desktop,
         &|| read_optional(&path),
     )
@@ -247,8 +262,8 @@ pub fn desktop_in_ci() -> Result<Ran, String> {
 /// as values, so that its tests start nothing.
 fn desktop_row(
     nextest: bool,
-    build: &dyn Fn() -> Result<PathBuf, String>,
-    run: &dyn Fn(&Path) -> Result<(), String>,
+    build: &dyn Fn() -> Result<Desktops, String>,
+    run: &dyn Fn(&Desktops) -> Result<(), String>,
     read_report: &dyn Fn() -> Result<Option<String>, String>,
 ) -> Result<Ran, String> {
     if !nextest {
@@ -257,8 +272,8 @@ fn desktop_row(
              `desktop` profile of .config/nextest.toml)",
         )));
     }
-    let binary = build()?;
-    run(&binary)?;
+    let binaries = build()?;
+    run(&binaries)?;
     let path = trace::junit_path(DESKTOP_PROFILE);
     match read_report()? {
         Some(xml) => {
@@ -269,6 +284,15 @@ fn desktop_row(
              have run"
         )),
     }
+}
+
+/// Both binaries, each built here.
+fn desktops() -> Result<Desktops, String> {
+    Ok(Desktops {
+        released: release_desktop()?,
+        unreleased: paths::build_unreleased()
+            .map_err(|error| format!("release build of {UNRELEASED_PROGRAM}: {error}"))?,
+    })
 }
 
 /// Builds the desktop app for release as `build paths` does, and returns its binary: the path
@@ -339,8 +363,8 @@ pub fn executable_of(messages: &str, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Runs the self-test with nextest's `desktop` profile against `binary`.
-fn run_desktop(binary: &Path) -> Result<(), String> {
+/// Runs the self-tests with nextest's `desktop` profile against `binaries`.
+fn run_desktop(binaries: &Desktops) -> Result<(), String> {
     process::cargo_with_env(
         &[
             "nextest",
@@ -353,15 +377,18 @@ fn run_desktop(binary: &Path) -> Result<(), String> {
             "--run-ignored",
             "only",
         ],
-        &[(DESKTOP_BINARY_ENV, binary.as_os_str())],
+        &[
+            (DESKTOP_BINARY_ENV, binaries.released.as_os_str()),
+            (UNRELEASED_BINARY_ENV, binaries.unreleased.as_os_str()),
+        ],
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CLI_ENV, NO_EMULATORS_ENV, Probe, check_ran, cli_names, desktop_row, executable_of,
-        java_names, missing_prerequisites, row,
+        CLI_ENV, Desktops, NO_EMULATORS_ENV, Probe, check_ran, cli_names, desktop_row,
+        executable_of, java_names, missing_prerequisites, row,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
@@ -560,10 +587,19 @@ mod tests {
             nextest,
             &|| {
                 built.set(true);
-                build.map(PathBuf::from).map_err(str::to_owned)
+                build
+                    .map(|released| Desktops {
+                        released: PathBuf::from(released),
+                        unreleased: PathBuf::from("target/release/firecraft-gpui"),
+                    })
+                    .map_err(str::to_owned)
             },
-            &|binary| {
-                *started.borrow_mut() = Some(binary.to_path_buf());
+            &|binaries| {
+                assert_eq!(
+                    binaries.unreleased,
+                    PathBuf::from("target/release/firecraft-gpui")
+                );
+                *started.borrow_mut() = Some(binaries.released.clone());
                 outcome.clone()
             },
             &|| Ok(report.map(str::to_owned)),

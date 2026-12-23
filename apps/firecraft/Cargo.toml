@@ -10,17 +10,33 @@ publish.workspace = true
 # On Windows, the build script gives the program its icon and version information.
 build = "build.rs"
 
+# What the two programs below share: everything but their windows.
+[lib]
+name = "firecraft_host"
+path = "src/lib.rs"
+
 [[bin]]
 name = "firecraft"
 path = "src/main.rs"
 
+# The desktop program on GPUI, which replaces the one above once its interface meets the same
+# requirements (ADR-0019). Until then it is built only where its feature is named: no release build
+# and no package holds it, which `cargo xtask layers` proves.
+[[bin]]
+name = "firecraft-gpui"
+path = "src/gpui_main.rs"
+required-features = ["gpui-interface"]
+
 [dependencies]
 eframe.workspace = true
 firecraft-engine.workspace = true
+firecraft-gui = { workspace = true, optional = true }
 firecraft-model.workspace = true
 firecraft-platform-native.workspace = true
 firecraft-ports.workspace = true
 firecraft-ui.workspace = true
+firecraft-ui-core.workspace = true
+gpui = { workspace = true, optional = true }
 # The engine's tasks run on a runtime of their own, beside the window's event loop on the main
 # thread (`rt-multi-thread`), so that no command ever runs on the interface thread (ARC-040).
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
@@ -35,6 +51,14 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 eframe = { workspace = true, features = ["clipboard"] }
 
+# The platforms of `firecraft-gpui`. Not on Linux, which is a desktop platform only from M11: there
+# the program says that it has no window and ends.
+[target.'cfg(windows)'.dependencies]
+gpui_platform_windows = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_macos = { workspace = true, optional = true }
+
 [features]
 # Test-only (ARC-091): the store and its device key in the folder that FIRECRAFT_TEST_DATA_DIR
 # names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn
@@ -46,8 +70,24 @@ testkit = ["firecraft-platform-native/testkit"]
 # program with it; no release build does, which `cargo xtask layers` proves.
 keychain-test = ["firecraft-platform-native/keychain-test"]
 
+# The program `firecraft-gpui` (ADR-0019). Never in a release build while both interfaces exist.
+gpui-interface = [
+  "dep:firecraft-gui",
+  "dep:gpui",
+  "dep:gpui_platform_macos",
+  "dep:gpui_platform_windows",
+]
+# Test-only (ARC-091): the toolkit's own way to read a drawn frame back from the graphics adapter,
+# which it compiles only for tests, so that `firecraft-gpui --self-test` can judge its pixels.
+gpui-readback = [
+  "gpui-interface",
+  "gpui/test-support",
+  "gpui_platform_macos/test-support",
+  "gpui_platform_windows/test-support",
+]
+
 [dev-dependencies]
-firecraft-testkit.workspace = true
+firecraft-testkit = { workspace = true, features = ["gui"] }
 
 [lints]
 workspace = true

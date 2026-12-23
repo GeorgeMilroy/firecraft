@@ -86,15 +86,17 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [profile.e2e.junit]
 path = "junit.xml"
 
-# The desktop app's self-test (apps/firecraft/tests/self_test.rs) needs a display and a graphics
-# adapter, is marked #[ignore], and runs only through the `desktop` row of `cargo xtask ci`, which
-# names the release binary in FIRECRAFT_DESKTOP_BINARY:
+# The self-tests of the desktop programs (apps/firecraft/tests/self_test.rs) need a display and a
+# graphics adapter, are marked #[ignore], and run only through the `desktop` row of `cargo xtask
+# ci`, which names the release binaries in FIRECRAFT_DESKTOP_BINARY and FIRECRAFT_GPUI_BINARY:
 #   cargo nextest run --locked --package firecraft --profile desktop --run-ignored only
-# The app's own watchdog ends it after 60 seconds; nextest ends it after three minutes.
+# Each program's own watchdog ends it after 60 seconds; nextest ends it after three minutes. One at
+# a time: on a runner both write, read and delete the self-test's one keychain item.
 [profile.desktop]
 fail-fast = false
 retries = 0
 default-filter = "package(firecraft) & binary(self_test)"
+test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 [profile.desktop.junit]

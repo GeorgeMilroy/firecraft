@@ -18,7 +18,9 @@
 //! - Interface libraries (ARC-011): `ui` may depend on them; so may the test kit, whose interface
 //!   test harness needs the toolkit's test library, but only through an optional dependency,
 //!   behind a feature that only tests turn on; the desktop and browser apps may depend directly
-//!   on `eframe` alone, which starts the application frame. No other crate may depend on one,
+//!   on `eframe` alone, which starts the application frame, and, while the desktop program on GPUI
+//!   is not released, on the crates of [`UNRELEASED_FRAME`] behind a feature that is off by
+//!   default. No other crate may depend on one,
 //!   directly or through another crate. The rule covers normal and build dependencies,
 //!   transitively. A direct dev-dependency on an interface library is refused everywhere except
 //!   in `ui`, the two interface apps and the test kit.
@@ -50,6 +52,11 @@
 //!   for one package and one target as its build does, to prove that none of those features and
 //!   no `firecraft-testkit` reaches a release build. (`cargo metadata` cannot show this: its
 //!   resolve unifies the features of every workspace member, dev-dependencies included.)
+//! - A program that is not released yet (ARC-091): it needs a feature of [`UNRELEASED_FEATURES`],
+//!   which is held to the same rules as the test-only ones, so that a build or a package without
+//!   that feature does not hold it; every other program of a shipped app must be one of
+//!   [`crate::package::PROGRAMS`] or the app itself. No release build holds the interface or the
+//!   toolkit of such a program ([`UNRELEASED_PACKAGES`]).
 //! - Every workspace crate inherits the workspace lints (`[lints] workspace = true`). Cargo only
 //!   warns when it does not, and the lints then silently stop applying (ARC-002, ARC-004).
 //!
@@ -143,6 +150,11 @@ const MODEL: &str = "firecraft-model";
 
 /// The one interface library the interface apps may name directly: it starts the frame.
 const APP_FRAME: &str = "eframe";
+
+/// The interface libraries that start the frame of the desktop program on GPUI (ADR-0019), which
+/// an interface app may name as optional dependencies that its default features leave off. Not the
+/// toolkit's own choice of platform (`gpui_platform`): it also names the browser's.
+const UNRELEASED_FRAME: &[&str] = &["gpui", "gpui_platform_macos", "gpui_platform_windows"];
 
 /// Interface libraries (ARC-011): crates that draw an interface, or embed a browser to draw one.
 ///
@@ -348,7 +360,16 @@ pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft", "testkit"),
     ("firecraft-engine", "testkit"),
     ("firecraft-gui", "probe"),
+    ("firecraft", "gpui-readback"),
 ];
+
+/// Features that build a program which is not released yet (ARC-091): no release build turns one
+/// on. An entry goes when its program ships.
+pub const UNRELEASED_FEATURES: &[(&str, &str)] = &[("firecraft", "gpui-interface")];
+
+/// The start of the names of the packages that only a program which is not released contains: the
+/// GPUI toolkit, its platforms and its renderers, and the interface drawn with it.
+const UNRELEASED_PACKAGES: &[&str] = &["gpui", "firecraft-gui"];
 
 /// The apps that ship, and the target whose build is proven for each (`all` for every target,
 /// which covers the desktop and the CLI on Windows, macOS and Linux at once).
@@ -424,7 +445,7 @@ pub fn run() -> Result<(), String> {
         println!(
             "layers: {} workspace crates follow ARC-010, ARC-011, ARC-014, ARC-021 and ARC-091 \
              and inherit the workspace lints; the release builds of {} contain no test-only \
-             feature and no test kit",
+             feature, no test kit and no program or interface that is not released",
             graph.members.len(),
             RELEASE_BUILDS
                 .iter()
@@ -615,6 +636,8 @@ pub struct Graph {
     pub forwards: BTreeMap<String, Vec<(String, String, String)>>,
     /// The features turned on in the resolved graph, by package ID.
     pub resolved_features: BTreeMap<String, Vec<String>>,
+    /// The programs of each workspace crate, each with the features it is built only with.
+    pub programs: BTreeMap<String, Vec<(String, Vec<String>)>>,
 }
 
 impl Graph {
@@ -664,6 +687,7 @@ impl Graph {
             graph
                 .forwards
                 .insert(name.to_owned(), forwarded_features(package));
+            graph.programs.insert(name.to_owned(), programs(package));
             graph.members.insert(name.to_owned(), declared);
             graph.member_ids.insert(name.to_owned(), id.to_owned());
             if let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) {
@@ -703,6 +727,33 @@ impl Graph {
     pub fn package_names(&self) -> BTreeSet<&str> {
         self.names.values().map(String::as_str).collect()
     }
+}
+
+/// The names under `key`, a list of texts that may be absent.
+fn texts(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The binary targets of a package, with the features each requires.
+fn programs(package: &Value) -> Vec<(String, Vec<String>)> {
+    package
+        .get("targets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|target| texts(target, "kind").iter().any(|kind| kind == "bin"))
+        .filter_map(|target| {
+            let name = target.get("name").and_then(Value::as_str)?;
+            Some((name.to_owned(), texts(target, "required-features")))
+        })
+        .collect()
 }
 
 /// Every entry `x/feature` or `x?/feature` of a package's features, as (feature, x, feature of x).
@@ -857,6 +908,7 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
         violations.extend(indirect_network_violations(from, graph));
         violations.extend(windows_feature_violations(from, declared, graph));
         violations.extend(test_feature_violations(from, declared, graph));
+        violations.extend(program_violations(from, graph));
     }
     violations.extend(resolved_windows_violations(graph));
     violations
@@ -1086,8 +1138,43 @@ fn tokio_net_violation(from: &str) -> Violation {
     )
 }
 
+fn is_unreleased(package: &str, feature: &str) -> bool {
+    UNRELEASED_FEATURES.contains(&(package, feature))
+}
+
+/// Whether no release build may have the feature: it is for tests only, or its program is not
+/// released.
 fn is_test_only(package: &str, feature: &str) -> bool {
-    TEST_ONLY_FEATURES.contains(&(package, feature))
+    TEST_ONLY_FEATURES.contains(&(package, feature)) || is_unreleased(package, feature)
+}
+
+/// ARC-091: a program of a shipped app that a release build or a package would hold beside the
+/// app's own. `cargo build --package` builds every program whose required features are on, so one
+/// that is not released has to require a feature of [`UNRELEASED_FEATURES`].
+fn program_violations(from: &str, graph: &Graph) -> Vec<Violation> {
+    if !RELEASE_BUILDS.iter().any(|(app, _)| *app == from) {
+        return Vec::new();
+    }
+    graph
+        .programs
+        .get(from)
+        .into_iter()
+        .flatten()
+        .filter(|(program, needs)| {
+            program != from && !needs.iter().any(|feature| is_unreleased(from, feature))
+        })
+        .map(|(program, _)| {
+            violation(
+                from,
+                "",
+                "ARC-091",
+                format!(
+                    "its program `{program}` would be in every release build; a program that is \
+                     not released must require a feature of UNRELEASED_FEATURES"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// ARC-091: a test-only feature turned on by a normal or build dependency, or by a default
@@ -1175,6 +1262,19 @@ pub fn release_violations(app: &str, tree: &str) -> Result<Vec<Violation>, Strin
                 String::from("the release build contains the test kit"),
             ));
         }
+        if UNRELEASED_PACKAGES
+            .iter()
+            .any(|start| name.starts_with(start))
+        {
+            out.push(violation(
+                app,
+                name,
+                "ARC-091",
+                String::from(
+                    "the release build contains a part of an interface that is not released",
+                ),
+            ));
+        }
         for feature in features.split(',').map(str::trim) {
             if is_test_only(name, feature) {
                 out.push(violation(
@@ -1214,12 +1314,20 @@ fn external_violation(
             ),
             Kind::App {
                 interface: true, ..
-            } if dependency.dev || to == APP_FRAME => None,
+            } if dependency.dev
+                || to == APP_FRAME
+                || (UNRELEASED_FRAME.contains(&to)
+                    && dependency.optional
+                    && !dependency.default_on) =>
+            {
+                None
+            }
             Kind::App {
                 interface: true, ..
             } => Some(
-                "an interface app may depend directly only on `eframe`, to start the frame; the \
-                 interface itself belongs in `firecraft-ui`",
+                "an interface app may depend directly only on `eframe`, to start the frame, and on \
+                 `gpui` and its desktop platforms behind a feature that is off by default; the \
+                 interface itself belongs in `firecraft-ui` or `firecraft-gui`",
             ),
             _ => Some(
                 "only `firecraft-ui`, the test kit and the interface apps may use an interface \
@@ -1953,6 +2061,22 @@ mod tests {
             with_edge("firecraft-web", "eframe", false),
             Vec::<String>::new()
         );
+        // The frame of the program that is not released, only where no default build holds it.
+        for library in super::UNRELEASED_FRAME {
+            let found = with_edge("firecraft", library, false);
+            assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
+            let optional = json!({ "name": library, "kind": null, "optional": true });
+            let off = json!({ "default": [], "gpui-interface": [format!("dep:{library}")] });
+            assert_eq!(
+                with_declaration("firecraft", optional.clone(), off.clone()),
+                Vec::<String>::new()
+            );
+            let on = json!({ "default": [format!("dep:{library}")] });
+            let found = with_declaration("firecraft", optional.clone(), on);
+            assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
+            // The apps only: a layer below the interface may not, optional or not.
+            assert!(!with_declaration("firecraft-engine", optional, off).is_empty());
+        }
         // Their tests may drive the interface.
         assert_eq!(
             with_edge("firecraft", "egui_kittest", true),
@@ -2515,6 +2639,62 @@ mod tests {
         // Output that cannot be read is an error, not a pass.
         assert!(release_violations("firecraft", "").is_err());
         assert!(release_violations("firecraft", "firecraft v0.0.1\n").is_err());
+    }
+
+    #[test]
+    fn no_release_build_holds_the_program_that_is_not_released_or_its_interface() {
+        covers!("ARC-091", "ARC-011");
+        let tree = "firecraft v0.0.1 (/work/apps/firecraft)|\n\
+                    firecraft-ui v0.0.1 (/work/crates/ui)|\n\
+                    eframe v0.38.1|wgpu\n";
+        assert_eq!(release_violations("firecraft", tree), Ok(Vec::new()));
+        let on = tree.replace("apps/firecraft)|", "apps/firecraft)|gpui-interface");
+        let found = release_violations("firecraft", &on).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        for package in [
+            "gpui v0.3.0|default",
+            "gpui_platform_windows v0.3.0|d3d11",
+            "gpui_renderer_d3d11 v0.3.0|",
+            "firecraft-gui v0.0.1 (/work/crates/gui)|",
+        ] {
+            let found = release_violations("firecraft", &format!("{tree}{package}\n")).unwrap();
+            assert_eq!(found.len(), 1, "{package}: {found:?}");
+            assert!(found[0].to_string().contains("not released"));
+        }
+
+        // The programs of a shipped app: its own, and another only behind such a feature.
+        let checked = |target: Value| {
+            let mut json = metadata(&legal());
+            let package = json["packages"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|package| package["name"] == "firecraft")
+                .unwrap();
+            package["targets"] = json!([{ "name": "firecraft", "kind": ["bin"] }, target]);
+            messages(&Graph::from_metadata(&json).unwrap())
+        };
+        let needs = |features: Value| {
+            json!({
+                "name": "firecraft-gpui", "kind": ["bin"], "required-features": features
+            })
+        };
+        assert_eq!(
+            checked(needs(json!(["gpui-interface"]))),
+            Vec::<String>::new()
+        );
+        let library = json!({ "name": "firecraft_host", "kind": ["lib"] });
+        assert_eq!(checked(library), Vec::<String>::new());
+        for features in [json!([]), json!(["accent"])] {
+            let found = checked(needs(features));
+            assert_single(&found, "firecraft:", "ARC-091");
+            assert!(found[0].contains("`firecraft-gpui`"), "{found:?}");
+        }
+
+        // What a release builds and packages is named program by program, and that is none.
+        assert_eq!(crate::package::PROGRAMS, ["firecraft", "firecraft-cli"]);
+        let args = crate::paths::release_build_args(None);
+        assert!(!args.iter().any(|arg| arg.contains("feature")), "{args:?}");
     }
 
     /// The names a release build must not hold, each with the test-only feature an item that

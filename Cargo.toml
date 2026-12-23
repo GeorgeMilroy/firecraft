@@ -421,7 +421,8 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "ac
 # finds system fonts on macOS, `wayland` and `x11` are the window systems of Linux and
 # `windows-manifest` embeds a manifest in a program, all of which belong to the desktop app that
 # opens the windows, not to the crate that draws in them. That app also takes the windows
-# themselves (`gpui_platform`), which this entry does not bring.
+# themselves (`gpui_platform_macos` and `gpui_platform_windows` below), which this entry does not
+# bring.
 # License: Apache-2.0. Maintained: the Zed editor's authors, repository zed-industries/gpui; last
 # release 2026-12 (0.3.0). Build time: a build script that sets cfg flags and, with
 # `windows-manifest` only, compiles a resource; procedural macros of its own (`gpui-macros`,
@@ -429,6 +430,21 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "ac
 # contains unsafe code; FireCraft's own crates still forbid it.
 # Renderer: none embedded or bound; it lays out and paints a scene for a platform crate to draw.
 gpui = { version = "=0.3.0", default-features = false }
+# The windows, menus, clipboard and graphics of GPUI on Windows and on macOS, for the desktop app's
+# `firecraft-gpui` only (ADR-0019). They are named one by one, and not through `gpui_platform`,
+# which chooses between them: that crate also names the web's, whose exact version of
+# `unicode-properties` cannot be locked beside the one egui's `epaint` needs. On Windows the
+# default features are Direct3D 11, the only renderer there is, and `gpui`'s defaults, of which
+# `windows-manifest` compiles a manifest; the others concern macOS and Linux. On macOS `font-kit`
+# finds and loads the fonts, for which the toolkit has no other way there.
+# License: Apache-2.0. Maintained: as `gpui`, from the same repository; last release 2026-12.
+# Build time: on Windows the renderer's build script compiles shaders with the SDK's `fxc.exe`, and
+# `gpui`'s the manifest with `rc.exe`; on macOS `cbindgen` writes a header for the Metal shaders,
+# which `xcrun` compiles. For the manifest `embed-resource` brings `vswhom-sys`, which compiles a
+# few files of C++ that find the build tools; they are part of the build script, not of the app.
+# Renderer: none embedded or bound; they draw through Direct3D 11 and Metal.
+gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform_windows = { version = "=0.3.0" }
 # Test-only, for the test kit's harness of the GPUI interface: the text system that shapes and
 # rasterizes the embedded fonts on the CPU, the same one the web and Linux builds use. The graphics
 # half of the crate is compiled but never started: the kit draws the scene itself (see

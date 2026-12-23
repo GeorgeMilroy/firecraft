@@ -417,6 +417,51 @@ pub fn release_build_args(target: Option<&str>) -> Vec<&str> {
     args
 }
 
+/// The arguments of `cargo` for the release build of the desktop program that is not released
+/// ([`crate::e2e::UNRELEASED_PROGRAM`]), with the feature its self-test reads a frame back with.
+/// A build of its own, so that none of its features reaches the programs of
+/// [`release_build_args`].
+pub const UNRELEASED_BUILD_ARGS: &[&str] = &[
+    "build",
+    "--release",
+    "--locked",
+    "--package",
+    crate::package::DESKTOP_APP,
+    "--bin",
+    crate::e2e::UNRELEASED_PROGRAM,
+    "--features",
+    "gpui-readback",
+    "--message-format=json-render-diagnostics",
+];
+
+/// Builds that program for release for this machine, as [`build_programs`] builds those that
+/// ship, and returns its path. Only the `desktop` row of `cargo xtask ci` does.
+pub fn build_unreleased() -> Result<PathBuf, String> {
+    let messages = release_build(UNRELEASED_BUILD_ARGS, None, &[])?;
+    crate::e2e::executable_of(&messages, crate::e2e::UNRELEASED_PROGRAM)
+}
+
+/// Runs the release build `args` for `target`, or for this machine when there is none, with
+/// [`release_env`] and `env` added, and returns cargo's messages.
+fn release_build(
+    args: &[&str],
+    target: Option<&str>,
+    env: &[(&str, &OsStr)],
+) -> Result<String, String> {
+    let machine = Machine::here()?;
+    let release = release_env(&machine, target, &Lookups::here());
+    let mut all_env: Vec<(&str, &OsStr)> = release
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_os_str()))
+        .collect();
+    all_env.extend_from_slice(env);
+    // Cargo's messages name each program it built, so no path under `target` is guessed. Its
+    // diagnostics pass through inside a region where no line is read as a workflow command.
+    let _commands_off = process::CommandsOff::start();
+    let messages = process::cargo_output_with_env(args, &all_env)?;
+    Ok(String::from_utf8_lossy(&messages).into_owned())
+}
+
 /// Builds every program a release ships ([`crate::package::PROGRAMS`]) for release for `target`,
 /// or for this machine when there is none, with [`release_env`] and `env` added, and returns the
 /// path of each program's binary, as cargo reports it, by package. The `build paths` and
@@ -426,24 +471,11 @@ pub fn build_programs(
     target: Option<&str>,
     env: &[(&str, &OsStr)],
 ) -> Result<BTreeMap<&'static str, PathBuf>, String> {
-    let machine = Machine::here()?;
-    let release = release_env(&machine, target, &Lookups::here());
-    let mut all_env: Vec<(&str, &OsStr)> = release
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_os_str()))
-        .collect();
-    all_env.extend_from_slice(env);
     let programs = crate::package::PROGRAMS.join(" and ");
     let on = target.unwrap_or("this machine");
     println!("Building {programs} for release for {on}, build paths remapped (KC-204)");
-    // Cargo's messages name each program it built, so no path under `target` is guessed. Its
-    // diagnostics pass through inside a region where no line is read as a workflow command.
-    let messages = {
-        let _commands_off = process::CommandsOff::start();
-        process::cargo_output_with_env(&release_build_args(target), &all_env)
-    }
-    .map_err(|error| format!("release build for {on}: {error}"))?;
-    let messages = String::from_utf8_lossy(&messages);
+    let messages = release_build(&release_build_args(target), target, env)
+        .map_err(|error| format!("release build for {on}: {error}"))?;
     let mut built = BTreeMap::new();
     for program in crate::package::PROGRAMS {
         let path = crate::e2e::executable_of(&messages, program)

@@ -1,4 +1,4 @@
-//! The desktop app refuses a command line it does not know, and its log says what was wrong
+//! Each desktop program refuses a command line it does not know, and its log says what was wrong
 //! (the release build on Windows has no console to print to). It needs no display: the app stops
 //! before it opens a window.
 
@@ -17,16 +17,24 @@ use firecraft_testkit::{TempDir, covers};
 /// The app's exit code for a command line that is not valid.
 const USAGE: i32 = 2;
 
-/// Runs the app with `args`, its log in a directory of its own, and returns the exit code and
+/// The desktop programs of this build, each with how it is called: the one that ships, and the one
+/// that is to replace it where its feature is on.
+const PROGRAMS: &[(&str, &str)] = &[
+    (env!("CARGO_BIN_EXE_firecraft"), "firecraft"),
+    #[cfg(feature = "gpui-interface")]
+    (env!("CARGO_BIN_EXE_firecraft-gpui"), "firecraft-gpui"),
+];
+
+/// Runs `program` with `args`, its log in a directory of its own, and returns the exit code and
 /// the log's text.
-fn run(args: &[&str]) -> (Option<i32>, String) {
+fn run(program: &str, args: &[&str]) -> (Option<i32>, String) {
     let dir = TempDir::new("firecraft-command-line").unwrap();
     let dir = dir.path();
     #[expect(
         clippy::disallowed_methods,
         reason = "the test starts the app it tests"
     )]
-    let status = Command::new(env!("CARGO_BIN_EXE_firecraft"))
+    let status = Command::new(program)
         .args(args)
         // The log goes to this directory on every platform (LOC-005 locations).
         .env("LOCALAPPDATA", dir)
@@ -43,20 +51,19 @@ fn run(args: &[&str]) -> (Option<i32>, String) {
 #[test]
 fn an_unknown_argument_is_refused_and_the_log_says_why_without_repeating_it() {
     covers!("ARC-080");
-    let (code, log) = run(&["--open=secret-project-42"]);
-    assert_eq!(code, Some(USAGE), "{log}");
-    assert!(
-        log.lines().any(|line| line.contains(
-            "ERROR the command line is not valid reason=unknown_argument usage=firecraft \
-             [--self-test]"
-        )),
-        "{log}"
-    );
-    assert!(!log.contains("secret-project-42"), "{log}");
+    for (program, name) in PROGRAMS {
+        let (code, log) = run(program, &["--open=secret-project-42"]);
+        assert_eq!(code, Some(USAGE), "{log}");
+        let expected = format!(
+            "ERROR the command line is not valid reason=unknown_argument usage={name} [--self-test]"
+        );
+        assert!(log.lines().any(|line| line.ends_with(&expected)), "{log}");
+        assert!(!log.contains("secret-project-42"), "{log}");
 
-    let (code, log) = run(&["--self-test", "extra"]);
-    assert_eq!(code, Some(USAGE), "{log}");
-    assert!(log.contains("reason=more_than_one_argument"), "{log}");
+        let (code, log) = run(program, &["--self-test", "extra"]);
+        assert_eq!(code, Some(USAGE), "{log}");
+        assert!(log.contains("reason=more_than_one_argument"), "{log}");
+    }
 }
 
 /// The current log file below `dir`, wherever the platform puts it.

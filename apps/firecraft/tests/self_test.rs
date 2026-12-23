@@ -3,13 +3,17 @@
 //! with the self-test's marker and the app's own drawing in it, and exits with success
 //! (`--self-test`).
 //!
-//! It needs a display and a graphics adapter, which not every machine that runs the tests has:
-//! the Linux runner of continuous integration has neither a display server nor a Vulkan or
-//! OpenGL driver. It is therefore marked ignored on every platform, so that an ordinary test run
-//! never lists it as passed, and it runs in the `desktop` row of `cargo xtask ci`, which builds
-//! the release binary, names it in `FIRECRAFT_DESKTOP_BINARY` and runs nextest's `desktop`
-//! profile. On Linux that row is "not applicable" until M11 (`PLATFORM_BOUND` in
-//! `xtask/src/trace.rs`); Windows offers its software Direct3D 12 adapter where there is no GPU,
+//! The same is asked of `firecraft-gpui`, the desktop program on the interface that is to replace
+//! it (ADR-0019), against a release build of its own, which no release holds. That build has the
+//! feature `gpui-readback`, without which its toolkit reads no frame back.
+//!
+//! It needs a display and a graphics adapter, which not every machine that runs the tests has: the
+//! Linux runner of continuous integration has neither a display server nor a Vulkan or OpenGL
+//! driver. It is therefore marked ignored on every platform, so that an ordinary test run never
+//! lists it as passed, and it runs in the `desktop` row of `cargo xtask ci`, which builds the
+//! release binaries, names them in `FIRECRAFT_DESKTOP_BINARY` and `FIRECRAFT_GPUI_BINARY` and runs
+//! nextest's `desktop` profile. On Linux that row is "not applicable" until M11 (`PLATFORM_BOUND`
+//! in `xtask/src/trace.rs`); Windows offers its software Direct3D 12 adapter where there is no GPU,
 //! and macOS Metal.
 //!
 //! Where it runs and the app reports that no display or adapter is available (exit code 69), the
@@ -29,7 +33,7 @@
     reason = "a failed unwrap or assertion is how a test reports"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -43,9 +47,25 @@ const UNAVAILABLE: i32 = 69;
 /// slow run failed; nextest ends the test after three minutes (`.config/nextest.toml`).
 const BOUND: Duration = Duration::from_secs(120);
 
-/// The kinds of graphics adapter the app names. A software one is accepted: a runner without a
-/// graphics processor has nothing else.
-const DEVICES: &[&str] = &["integrated", "discrete", "virtual", "software", "other"];
+/// What the app names of its renderer, the graphics interface and the kind of adapter. A software
+/// one is accepted: a runner without a graphics processor has nothing else.
+const WGPU: &[&str] = &[
+    " device=integrated ",
+    " device=discrete ",
+    " device=virtual ",
+    " device=software ",
+    " device=other ",
+];
+
+/// The same for the new interface, whose toolkit does not tell the kind of adapter on a Mac.
+const GPUI: &[&str] = if cfg!(windows) {
+    &[
+        " backend=d3d11 device=software ",
+        " backend=d3d11 device=hardware ",
+    ]
+} else {
+    &[" backend=metal "]
+};
 
 /// The variable that asks the self-test for the store and keychain checks, and its value
 /// (`apps/firecraft/src/system_check.rs`).
@@ -61,17 +81,20 @@ fn on_a_runner() -> bool {
 /// (`CARGO_BIN_EXE_firecraft`) is not the program users run, so it never stands in.
 const BINARY_ENV: &str = "FIRECRAFT_DESKTOP_BINARY";
 
-fn binary() -> PathBuf {
-    let Some(path) = std::env::var_os(BINARY_ENV).filter(|path| !path.is_empty()) else {
+/// The same for the program on the new interface.
+const GPUI_BINARY_ENV: &str = "FIRECRAFT_GPUI_BINARY";
+
+fn binary(variable: &str) -> PathBuf {
+    let Some(path) = std::env::var_os(variable).filter(|path| !path.is_empty()) else {
         panic!(
-            "{BINARY_ENV} is not set: this test runs against the release binary, which the \
+            "{variable} is not set: this test runs against the release binary, which the \
              `desktop` row of `cargo xtask ci` builds and names there"
         );
     };
     let path = PathBuf::from(path);
     assert!(
         path.is_file(),
-        "{BINARY_ENV} names {}, which is not a file",
+        "{variable} names {}, which is not a file",
         path.display()
     );
     path
@@ -82,7 +105,21 @@ fn binary() -> PathBuf {
             documentation)"]
 fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
     covers!(E: "PRD-002", "QA-054");
-    let binary = binary();
+    draws_and_exits(&binary(BINARY_ENV), "wgpu", WGPU);
+}
+
+/// The same proof for the program that is to replace the app, ahead of it. QA-054 is about what is
+/// packaged, and this is not.
+#[test]
+#[ignore = "needs a display and a graphics adapter; run it with --run-ignored only (see the module \
+            documentation)"]
+fn the_program_on_the_new_interface_draws_through_its_renderer_and_exits() {
+    covers!(E: "PRD-002");
+    draws_and_exits(&binary(GPUI_BINARY_ENV), "gpui", GPUI);
+}
+
+/// Runs the self-test of `binary`, which draws with `renderer` on one of `adapters`.
+fn draws_and_exits(binary: &Path, renderer: &str, adapters: &[&str]) {
     // A directory of its own for the app's log, so that the test leaves nothing in the user's
     // profile.
     let scratch = TempDir::new("firecraft-self-test").unwrap();
@@ -98,7 +135,7 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
         clippy::disallowed_methods,
         reason = "the test starts the app it tests"
     )]
-    let mut command = Command::new(&binary);
+    let mut command = Command::new(binary);
     command
         .arg("--self-test")
         // The log goes to the scratch directory on every platform (LOC-005 locations).
@@ -143,7 +180,7 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
              this test cannot prove that it works here"
         ),
         // 10 to 16: the self-test's own verdicts, which the log names (see the exit codes in
-        // apps/firecraft/src/main.rs); 101: the app panicked, and the log ends with the note.
+        // apps/firecraft/src/lib.rs); 101: the app panicked, and the log ends with the note.
         other => panic!(
             "the self-test of {} failed with {other:?}: {checks}; {verdict}",
             binary.display()
@@ -165,10 +202,8 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
     // back from it held the marker and the app's own drawing.
     assert!(
         verdict.contains("INFO self-test finished frames=")
-            && verdict.contains(" renderer=wgpu backend=")
-            && DEVICES
-                .iter()
-                .any(|device| verdict.contains(&format!(" device={device} ")))
+            && verdict.contains(&format!(" renderer={renderer} backend="))
+            && adapters.iter().any(|adapter| verdict.contains(adapter))
             && verdict.contains(" canvas_permille=")
             && verdict.ends_with(" result=app_frame_read_back"),
         "{verdict}"

@@ -1,7 +1,8 @@
 //! # firecraft (desktop app)
 //!
-//! The composition root of the desktop app: it wires the `platform-native` adapters into the
-//! engine and shows the `ui` crate's [`App`] in a native window.
+//! The desktop program that ships: the `ui` crate's [`App`] in a native window. The adapters, the
+//! engine and all that is not its window come from the `firecraft_host` library beside it, whose
+//! documentation has the exit codes, `--self-test` and the store.
 //!
 //! Only this app, `firecraft-cli` and `firecraft-web` may depend on adapters, and only this app
 //! and `firecraft-web` may depend on an interface library, `eframe` (ARC-010, ARC-011). It must
@@ -10,15 +11,6 @@
 //!
 //! ## What it sets up
 //!
-//! - The rotating log of `platform-native` (ARC-080), or the in-memory ring buffer when the log
-//!   directory cannot be opened, and the crash hook of `firecraft-ports` writing to it
-//!   (SEC-043). After the note is written, the panic continues as usual. The log is closed, so
-//!   that what is queued reaches the disk, on every way out: when `main` returns, when a panic
-//!   unwinds out of it (a guard), after the crash note of a panic that ends the process (the
-//!   crash hook), and before the self-test's watchdog ends it.
-//! - A `tokio` runtime with two worker threads for the engine's tasks, so that no command runs on
-//!   the interface thread (ARC-040), and the engine with a notify that asks the window for a
-//!   repaint, so that the window repaints on engine events and never while idle (ARC-043).
 //! - The window: a native title bar and native window controls (UX-007), a minimum size that
 //!   keeps the narrowest layout width of UX-042, and rendering through `wgpu` (ADR-0001), which
 //!   chooses Direct3D 12 or Vulkan on Windows and Metal on macOS.
@@ -42,43 +34,6 @@
 //!   says what following the system means then; a reading that fails after one succeeded keeps
 //!   the last good one. The toolkit does not report the kind of pointer, so the app passes the
 //!   default (fine).
-//!
-//! ## Exit codes
-//!
-//! | Code | Meaning |
-//! | --- | --- |
-//! | 0 | The window was closed, or `--self-test` passed (`result=app_frame_read_back`). |
-//! | 1 | The app could not start: the task runtime or the window failed for a reason other than 69. The log says which. |
-//! | 2 | The command line is not valid: the log says what was wrong (an unknown argument, or more than one), never the argument itself. |
-//! | 10 | `--self-test`: no `wgpu` renderer is attached to the window (`result=no_renderer`). |
-//! | 11 | `--self-test`: the frame was not read back from the adapter in time (`result=not_read_back`). |
-//! | 12 | `--self-test`: the frame read back lacks the marker (`result=no_marker`). |
-//! | 13 | `--self-test`: the frame read back lacks the app's own drawing (`result=no_app_frame`). |
-//! | 14 | `--self-test`: no verdict within 60 seconds; the watchdog ended the app (`result=timeout`). |
-//! | 15 | `--self-test`: the window closed before the test decided. |
-//! | 16 | `--self-test`: a check beyond the renderer failed (`self-test system checks`): the test-kit feature is compiled in, the loopback request, or when asked the store or the keychain round trip. The window is not opened. |
-//! | 69 | No window or graphics adapter is available here (`EX_UNAVAILABLE` of BSD's `sysexits.h`): no display, or no adapter that `wgpu` can use. |
-//! | 101 | The app panicked (Rust's code for a panic that ends `main`): the log ends with the crash note (version, platform, place in the source). |
-//!
-//! ## `--self-test`
-//!
-//! Starts the app as usual with its window hidden, draws a few frames into it through the `wgpu`
-//! renderer, reads one back from the graphics adapter and checks both a marker painted into it
-//! and the app's own drawing (see `self_test.rs` for what that proves), and exits with the code
-//! of its verdict. Before the window opens it checks the rest of QA-054 (`system_check.rs`): that
-//! the test kit is absent (the app's `testkit` feature and the test routing of the desktop adapter
-//! and the ports), a request over loopback through the app's own HTTP adapter,
-//! and, only when continuous integration asks for them through `FIRECRAFT_SELF_TEST_SYSTEM`, a
-//! store of its own in a temporary folder and a keychain round trip on an item of its own
-//! (`self-test/v1`). It never opens the user's store and never builds a key protector: it runs
-//! against the release build, whose store and keychain item are the user's (LOC-017).
-//!
-//! ## The store
-//!
-//! In the window, the engine opens the encrypted store on one of its tasks as the app starts,
-//! in the data folder of spec 004 with the device key in the system keychain. A build with the
-//! test-only `testkit` feature uses the folder `FIRECRAFT_TEST_DATA_DIR` names instead, and no
-//! store without it (see `firecraft_platform_native::store_setup`).
 
 // The app has no console on Windows, in debug builds as in release, so that what is tested is
 // what users run; only the unit tests' own harness keeps one. The app prints nothing: its
@@ -86,238 +41,53 @@
 // tests below unrestricted for the trace, QA-030.)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-mod self_test;
-mod store;
-mod system_check;
+mod wgpu_test;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use firecraft_engine::{About, BuildInfo, Caller, Engine, Notify, Ports, StorePorts, commands};
-use firecraft_model::{Level, MonotonicTime, Record, text};
-use firecraft_platform_native::{
-    PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, SystemMotion, TokioSpawner,
-    capabilities, log_directory,
-};
-use firecraft_ports::{
-    BoxFuture, Clock, LogSink, Logger, RingBufferSink, Spawner, install_crash_hook,
-};
+use firecraft_engine::{Caller, Notify, commands};
+use firecraft_host::closing::{Closing, FINISH_WAIT};
+use firecraft_host::command_line::Mode;
+use firecraft_host::motion::{FollowedMotion, ReadMotion, read_first_off_thread};
+use firecraft_host::start::{self, APP_ID, Failure, Parts, Program};
+use firecraft_model::{MonotonicTime, text};
+use firecraft_platform_native::{PLATFORM, SystemClock, SystemMotion, capabilities};
+use firecraft_ports::Clock;
 use firecraft_ui::app::{self as ui_app, App, Host, System};
-use firecraft_ui::appearance::Motion;
 
-use crate::self_test::{SelfTest, Verdict};
-
-/// The exit codes of the table above. Those of the self-test's verdicts are
-/// [`Verdict::exit_code`].
-mod exit {
-    pub const FAILED: u8 = 1;
-    pub const USAGE: u8 = 2;
-    /// `--self-test`: the window closed before the test decided.
-    pub const NO_VERDICT: u8 = 15;
-    /// `--self-test`: a check beyond the renderer failed.
-    pub const SYSTEM_CHECK: u8 = 16;
-    /// `EX_UNAVAILABLE` of BSD's `sysexits.h`: a service the program needs is not available.
-    pub const UNAVAILABLE: u8 = 69;
-}
-
-/// How the app was asked to run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    /// The usual window.
-    Window,
-    /// `--self-test`.
-    SelfTest,
-}
-
-impl Mode {
-    /// The mode named by the command line, or what is wrong with it.
-    fn from_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, Usage> {
-        let mode = match args.next() {
-            None => Self::Window,
-            Some(arg) if arg == "--self-test" => Self::SelfTest,
-            Some(_) => return Err(Usage::UnknownArgument),
-        };
-        match args.next() {
-            None => Ok(mode),
-            Some(_) => Err(Usage::TooManyArguments),
-        }
-    }
-}
-
-/// What is wrong with a command line that is not valid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Usage {
-    /// The first argument is not `--self-test`.
-    UnknownArgument,
-    /// More than one argument.
-    TooManyArguments,
-}
-
-impl Usage {
-    /// The record that says what was wrong and what is accepted. It never holds the argument:
-    /// the log takes text written in the source only (ARC-081), and the release build on Windows
-    /// has no console to print to, so the log is where the reason goes.
-    fn record(self) -> Record {
-        let reason = match self {
-            Self::UnknownArgument => text!("unknown_argument"),
-            Self::TooManyArguments => text!("more_than_one_argument"),
-        };
-        Record::new(Level::Error, text!("the command line is not valid"))
-            .with_fact(text!("reason"), reason)
-            .with_fact(text!("usage"), text!("firecraft [--self-test]"))
-    }
-}
+use crate::wgpu_test::SelfTest;
 
 fn main() -> ExitCode {
-    #[cfg(feature = "keychain-test")]
-    if let Some(code) = hidden_keychain_command() {
-        return ExitCode::from(code);
-    }
-    let (sink, file) = log_sink();
-    // The crash hook keeps the sink alive, so it is never dropped, and its writer thread would
-    // end with the process before writing what is queued. Closing it waits for that, so the last
-    // records (why the command line was refused, the self-test's verdict, the crash note) reach
-    // the disk: the guard closes it when `main` returns and when a panic unwinds out of `run`.
-    let _close = CloseLog(file.clone());
-    let code = run(sink, file);
-    ExitCode::from(code)
+    start::main(
+        &Program {
+            usage: text!("firecraft [--self-test]"),
+            renderer: text!("wgpu"),
+        },
+        show,
+    )
 }
 
-/// The hidden command of a build with the test-only `keychain-test` feature, before anything
-/// else: no log, no window, only the test item named on the command line (LOC-017, see
-/// `firecraft_platform_native::vault::test_item`). `None` when the command line does not ask for
-/// it. A release build has neither the argument nor this function (ARC-091).
-#[cfg(feature = "keychain-test")]
-fn hidden_keychain_command() -> Option<u8> {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    firecraft_platform_native::vault::test_item::run(&args)
-}
-
-/// Closes the log file, if there is one, when dropped. Closing twice is harmless.
-struct CloseLog(Option<Arc<RotatingFileSink>>);
-
-impl CloseLog {
-    fn close(&self) {
-        if let Some(file) = &self.0 {
-            file.close();
-        }
-    }
-}
-
-impl Drop for CloseLog {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-/// The app, from the log on: returns the exit code. `file` is the log file behind `sink`, if
-/// there is one, so that it can be closed on the ways out that do not return here.
-fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>) -> u8 {
-    let clock = Arc::new(SystemClock::new());
-    let main_thread = std::thread::current().id();
-    let crash_log = CloseLog(file.clone());
-    install_crash_hook(
-        Arc::clone(&sink),
-        clock.clone(),
-        firecraft_model::package_version!(),
-        PLATFORM,
-        // The note is written; the panic then ends the thread as it would have, and on the main
-        // thread the process with it. In that case the log is closed first, so that the note
-        // reaches the disk whatever runs during the unwinding. A panic on another thread (an
-        // engine task, which the runtime catches) leaves the log open for the app that goes on.
-        Box::new(move |_| {
-            if cfg!(panic = "abort") || std::thread::current().id() == main_thread {
-                crash_log.close();
-            }
-        }),
-    );
-    let logger = Logger::new(sink, clock.clone());
-    let mode = match Mode::from_args(std::env::args_os().skip(1)) {
-        Ok(mode) => mode,
-        Err(usage) => {
-            logger.log(usage.record());
-            return exit::USAGE;
-        }
-    };
-    let Ok(runtime) = task_runtime() else {
-        logger.log(Record::new(
-            Level::Error,
-            text!("the task runtime could not start"),
-        ));
-        return exit::FAILED;
-    };
-    let spawner = TokioSpawner::new(runtime.handle().clone());
-    let self_test = (mode == Mode::SelfTest).then(|| SelfTest::new(logger.clone()));
-    let verdict = self_test.as_ref().map(SelfTest::verdict);
-    if let Some(test) = &self_test {
-        let watchdog_log = CloseLog(file);
-        test.watch_deadline(Box::new(move || watchdog_log.close()));
-        // Under the watchdog, so that a hung keychain or socket still ends the test.
-        let asked = system_check::asked(std::env::var_os(system_check::ASK).as_deref());
-        let report = system_check::run(&runtime, &logger, asked);
-        logger.log(report.record());
-        if !report.passed() {
-            return exit::SYSTEM_CHECK;
-        }
-    }
-
-    let store = store_ports(mode, &logger);
-    // Like the store, the network is the window's only: the self-test sends no request.
-    let network = store.as_ref().map(|_| store::network(&logger));
-    let creator_logger = logger.clone();
-    let closing_logger = logger.clone();
-    let mut system_motion = SystemMotion::new(logger.clone());
-    let result = eframe::run_native(
+/// Shows the window until it is closed.
+fn show(mut parts: Parts) -> Result<(), Failure> {
+    let mode = parts.mode;
+    let self_test = parts.decision.take().map(SelfTest::new);
+    let mut system_motion = SystemMotion::new(parts.logger.clone());
+    eframe::run_native(
         &ui_app::product_name(),
         native_options(mode),
         Box::new(move |cc| {
             let read: ReadMotion = Box::new(move || system_motion.reduced());
             let wake = cc.egui_ctx.clone();
             let first = read_first_off_thread(read, move || wake.request_repaint());
+            let clock = Arc::clone(&parts.clock);
             let motion = FollowedMotion::new(first, clock.monotonic());
-            let frame_clock = Arc::clone(&clock);
-            let host_clock: Arc<dyn firecraft_ports::Clock> = clock.clone();
             let ctx = cc.egui_ctx.clone();
             let notify: Arc<dyn Notify> = Arc::new(move || ctx.request_repaint());
-            let registry = commands::registry(About {
-                build: BuildInfo::this_build(),
-                platform: PLATFORM,
-                capabilities: capabilities(),
-            })?;
-            let ports = Ports {
-                spawner: Arc::new(spawner.clone()),
-                clock,
-                logger: creator_logger,
-            };
-            let opens_store = store.is_some();
-            let engine = match network {
-                // Logged by `network`; the connections say why they are unavailable.
-                Some(Err(_)) => Engine::with_network_failure(registry, ports, store, Some(notify)),
-                network => Engine::with_network(
-                    registry,
-                    ports,
-                    store,
-                    network.and_then(Result::ok),
-                    Some(notify),
-                ),
-            };
-            // The days of the usage history follow the system's time zone (ARC-072); told before
-            // the store opens, since the history's writer starts with it.
-            engine.set_time_format(Arc::new(firecraft_platform_native::SystemTimeFormat));
-            let closing = Closing {
-                work: Some(engine.finish()),
-                spawner: Arc::new(spawner.clone()),
-                logger: closing_logger,
-            };
-            if opens_store {
-                // Opened on an engine task, never on the interface thread (ARC-040); the
-                // interface reads the state it ends in from the engine.
-                let open = engine.open_store();
-                let _ = spawner.spawn(Box::pin(async move {
-                    let _ = open.await;
-                }));
+            let (engine, closing) = parts.engine(notify)?;
+            if mode == Mode::Window {
                 // One discovery at start, on loopback only, when **Find emulators at start** is on
                 // (CON-117); the command reads the setting, and Home reads what it found. The CLI
                 // never runs it. The interface starts it, as the user asked in its settings.
@@ -333,7 +103,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 platform: PLATFORM,
                 capabilities: capabilities(),
                 engine,
-                spawner: Arc::new(spawner.clone()),
+                spawner: Arc::new(parts.spawner),
                 files: Some(Arc::new(firecraft_platform_native::NativeFilePicker::new(
                     labels,
                 ))),
@@ -341,7 +111,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 opener: Some(Arc::new(firecraft_platform_native::NativeOpener::new())),
                 // The desktop keeps its data in its own folder: no browser to ask (SEC-077).
                 storage: None,
-                clock: host_clock,
+                clock: clock.clone(),
                 // The system's time zone and clock (ARC-072).
                 time_format: Arc::new(firecraft_platform_native::SystemTimeFormat),
             });
@@ -354,79 +124,18 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
             Ok(Box::new(Desktop {
                 app,
                 self_test,
-                clock: frame_clock,
+                clock,
                 motion,
                 minimized: Minimized::No,
                 closing,
             }))
         }),
-    );
-    // What must be written was written, or given up on, as the window closed ([`Closing`]); the
-    // engine's other tasks are abandoned with it.
-    runtime.shutdown_background();
-    match (result, verdict) {
-        (Err(error), _) => {
-            logger.log(
-                Record::new(Level::Error, text!("the window could not start"))
-                    .with_fact(text!("cause"), start_error(&error)),
-            );
-            if is_unavailable(&error) {
-                exit::UNAVAILABLE
-            } else {
-                exit::FAILED
-            }
-        }
-        (Ok(()), None) => 0,
-        (Ok(()), Some(verdict)) => self_test_code(verdict.get().copied()),
-    }
+    )
+    .map_err(|error| Failure {
+        cause: start_error(&error),
+        unavailable: is_unavailable(&error),
+    })
 }
-
-/// The runtime the engine's tasks run on: two threads, with the drivers the desktop adapters
-/// need. A socket and a wait on the clock (`Clock::sleep`) each need theirs: `tokio` panics when
-/// one is polled on a runtime built without it.
-fn task_runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.worker_threads(2).thread_name("firecraft-engine");
-    firecraft_platform_native::enable_drivers(&mut builder).build()
-}
-
-/// The store's ports for `mode`. The self-test opens no store and builds no key protector: it
-/// runs against release builds, whose store and keychain item are the user's (LOC-017). In the
-/// window, nothing is opened here either: the engine opens the store on a task.
-fn store_ports(mode: Mode, logger: &Logger) -> Option<StorePorts> {
-    match mode {
-        Mode::Window => Some(store::ports(logger.clone())),
-        Mode::SelfTest => None,
-    }
-}
-
-/// The exit code of a self-test that ended with `verdict`, or with none.
-fn self_test_code(verdict: Option<Verdict>) -> u8 {
-    verdict.map_or(exit::NO_VERDICT, Verdict::exit_code)
-}
-
-/// The rotating log in the log directory, or a ring buffer in memory when there is no such
-/// directory or it cannot be opened: the app runs without a log file rather than not at all.
-/// The file sink is returned a second time, so that it can be closed before the process ends.
-fn log_sink() -> (
-    Arc<dyn LogSink + Send + Sync>,
-    Option<Arc<RotatingFileSink>>,
-) {
-    match log_directory().and_then(|dir| RotatingFileSink::open(&dir, RotationPolicy::default())) {
-        Ok(sink) => {
-            let file = Arc::new(sink);
-            (
-                Arc::clone(&file) as Arc<dyn LogSink + Send + Sync>,
-                Some(file),
-            )
-        }
-        Err(_) => (Arc::new(RingBufferSink::default()), None),
-    }
-}
-
-/// The application identifier (PRD-040), by which a Linux desktop matches a window to the app's
-/// desktop entry. Windows and macOS take theirs from the package.
-const APP_ID: &str = "io.github.georgemilroy.firecraft";
 
 /// FireCraft's icon (PRD-043) at 64 by 64 pixels, as the straight-alpha RGBA rows that
 /// `cargo xtask icon --write` renders, so that the app needs no image decoder.
@@ -489,131 +198,6 @@ fn start_error(error: &eframe::Error) -> firecraft_model::StaticText {
         eframe::Error::AppCreation(_) => text!("app_creation"),
         eframe::Error::Winit(_) | eframe::Error::WinitEventLoop(_) => text!("window_system"),
         eframe::Error::Wgpu(_) => text!("graphics"),
-    }
-}
-
-/// How long a reading of the system's reduced-motion setting is used before it is read again.
-const MOTION_READ_INTERVAL: Duration = Duration::from_secs(2);
-
-/// How long the frames wait for the first reading before they take it as failed: a call into the
-/// system that never returns must not leave motion reduced for good with no word of why.
-const FIRST_READING_WAIT: Duration = Duration::from_secs(5);
-
-/// What the frames know of the system's reduced-motion setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Known {
-    /// The first reading has not arrived yet.
-    NotYet,
-    /// The last reading that succeeded: whether the system asks for reduced motion.
-    Read(bool),
-    /// No reading has ever succeeded: the setting cannot be read here.
-    Failed,
-}
-
-/// The first reading of the setting with the reader that made it, sent back by the thread that
-/// made it.
-type FirstReading<R> = std::sync::mpsc::Receiver<(Option<bool>, R)>;
-
-/// Makes the first reading of the setting through `read` on a thread of its own, and calls `wake`
-/// once it is there. On Windows that first reading loads a Windows Runtime class, which took
-/// about 4 ms when measured, as long as a whole frame may take (ARC-040); later readings take
-/// microseconds. If the thread cannot start, the reader is lost with it and the reading reads as
-/// failed.
-fn read_first_off_thread<R>(mut read: R, wake: impl FnOnce() + Send + 'static) -> FirstReading<R>
-where
-    R: FnMut() -> Option<bool> + Send + 'static,
-{
-    let (send, receive) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new()
-        .name("firecraft-motion".to_owned())
-        .spawn(move || {
-            let reading = read();
-            // The interface may be gone already; then nobody needs the answer.
-            if send.send((reading, read)).is_ok() {
-                wake();
-            }
-        });
-    receive
-}
-
-/// The system's reduced-motion setting as the frames see it. The first reading is made off the
-/// interface thread ([`read_first_off_thread`]); until it arrives the frames draw with motion
-/// reduced, so that a user who asked for it never sees motion while the app finds out, and
-/// Settings says nothing about it; once [`FIRST_READING_WAIT`] has passed without it, the
-/// setting reads as never read, as after a failed reading, and the first reading is still taken
-/// when it comes. From then on a frame drawn [`MOTION_READ_INTERVAL`] or more
-/// after the last reading reads it again, on the interface thread, where it takes microseconds.
-/// Reading is a call into the operating system, so it is not made on every frame, and it never
-/// asks for a frame itself: an idle window stays idle (ARC-043). A reading that fails after one
-/// succeeded keeps the last good one: only a setting never read counts as unreadable.
-struct FollowedMotion<R> {
-    /// The first reading, until it arrives.
-    first: Option<FirstReading<R>>,
-    /// When the frames began to wait for the first reading.
-    waited_from: MonotonicTime,
-    /// The reader, once the first reading has brought it back.
-    read: Option<R>,
-    read_at: MonotonicTime,
-    known: Known,
-}
-
-impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
-    /// Waits for `first`, the first reading, without blocking.
-    const fn new(first: FirstReading<R>, now: MonotonicTime) -> Self {
-        Self {
-            first: Some(first),
-            waited_from: now,
-            read: None,
-            read_at: now,
-            known: Known::NotYet,
-        }
-    }
-
-    /// Takes in a reading: a failure changes nothing once a reading has succeeded.
-    const fn accept(&mut self, reading: Option<bool>) {
-        self.known = match (reading, self.known) {
-            (Some(reduced), _) => Known::Read(reduced),
-            (None, Known::Read(reduced)) => Known::Read(reduced),
-            (None, Known::NotYet | Known::Failed) => Known::Failed,
-        };
-    }
-
-    /// The setting for a frame drawn at `now`: reduced while the first reading has not arrived,
-    /// and `None` when it has never been read, or has not arrived [`FIRST_READING_WAIT`] after
-    /// the frames began to wait for it.
-    fn at(&mut self, now: MonotonicTime) -> Option<Motion> {
-        if let Some(first) = &self.first {
-            match first.try_recv() {
-                Ok((reading, read)) => {
-                    self.first = None;
-                    self.read = Some(read);
-                    self.read_at = now;
-                    self.accept(reading);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if self.known == Known::NotYet
-                        && now.saturating_duration_since(self.waited_from) >= FIRST_READING_WAIT
-                    {
-                        self.known = Known::Failed;
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.first = None;
-                    self.known = Known::Failed;
-                }
-            }
-        } else if now.saturating_duration_since(self.read_at) >= MOTION_READ_INTERVAL
-            && let Some(read) = &mut self.read
-        {
-            let reading = read();
-            self.read_at = now;
-            self.accept(reading);
-        }
-        match self.known {
-            Known::NotYet | Known::Read(true) => Some(Motion::Reduced),
-            Known::Read(false) => Some(Motion::Full),
-            Known::Failed => None,
-        }
     }
 }
 
@@ -685,42 +269,6 @@ struct Desktop {
     closing: Closing,
 }
 
-/// How long closing the window waits for the engine's last writes: far longer than they take,
-/// and shorter than the time a system gives a program that is asked to end.
-const FINISH_WAIT: Duration = Duration::from_secs(2);
-
-/// What the app does as its window closes: the engine writes the names and counts still waiting
-/// ([`Engine::finish`], PRD-051, UX-026).
-struct Closing {
-    /// The work, until it was done.
-    work: Option<BoxFuture<'static, ()>>,
-    /// Runs it, beside the interface thread.
-    spawner: Arc<dyn Spawner>,
-    logger: Logger,
-}
-
-impl Closing {
-    /// Does the work, once, and waits for it at most `wait`. It runs as a task and this thread
-    /// only waits for word of its end, so that nothing in it, not even a write that blocks,
-    /// holds the window open for longer.
-    fn run(&mut self, wait: Duration) {
-        let Some(work) = self.work.take() else {
-            return;
-        };
-        let (done, ended) = std::sync::mpsc::channel();
-        let started = self.spawner.spawn(Box::pin(async move {
-            work.await;
-            let _ = done.send(());
-        }));
-        if started.is_err() || ended.recv_timeout(wait).is_err() {
-            self.logger.log(Record::new(
-                Level::Warn,
-                text!("the last names and counts may not have been saved"),
-            ));
-        }
-    }
-}
-
 impl Desktop {
     /// [`follow_minimized`] for the app's window, on macOS; elsewhere the toolkit reads the
     /// window's state itself, and a minimized window may still count as focused there.
@@ -745,9 +293,6 @@ impl Desktop {
         }
     }
 }
-
-/// Reads the system's reduced-motion setting: `platform-native`'s reader in the app.
-type ReadMotion = Box<dyn FnMut() -> Option<bool> + Send>;
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -788,236 +333,14 @@ mod resources;
 )]
 mod tests {
     use super::resources::{Product, read16, read32, resources};
-    use super::{
-        Closing, FINISH_WAIT, FIRST_READING_WAIT, FirstReading, FollowedMotion, MINIMIZE_GRACE,
-        MOTION_READ_INTERVAL, Minimized, Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit,
-        follow_minimized, read_first_off_thread, self_test_code, store_ports, task_runtime,
-    };
+    use super::{MINIMIZE_GRACE, Minimized, WINDOW_ICON, WINDOW_ICON_SIZE, follow_minimized};
     use firecraft_model::MonotonicTime;
-    use firecraft_ports::Clock as _;
     use firecraft_testkit::covers;
-    use firecraft_ui::appearance::Motion;
     use std::cell::Cell;
-    use std::ffi::OsString;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
     use std::time::Duration;
-
-    fn mode(args: &[&str]) -> Result<Mode, Usage> {
-        Mode::from_args(args.iter().map(OsString::from))
-    }
-
-    /// The self-test, which runs against release builds, gets no store and so opens none and
-    /// builds no key protector; the window gets the store's ports, and making them opens
-    /// nothing (LOC-017).
-    #[test]
-    fn the_self_test_has_no_store_and_the_window_opens_none_until_the_engine_does() {
-        covers!("LOC-017");
-        let logger = firecraft_ports::Logger::new(
-            Arc::new(firecraft_ports::RingBufferSink::default()),
-            Arc::new(firecraft_platform_native::SystemClock::new()),
-        );
-        assert!(store_ports(Mode::SelfTest, &logger).is_none());
-        assert!(store_ports(Mode::Window, &logger).is_some());
-    }
-
-    /// Closing does the engine's last writes once and waits for them, and stops waiting for work
-    /// that does not end, whether it only waits or blocks its thread.
-    #[test]
-    fn closing_waits_for_the_last_writes_and_never_for_longer_than_its_bound() {
-        covers!("PRD-051");
-        let runtime = task_runtime().unwrap();
-        let sink = Arc::new(firecraft_ports::RingBufferSink::default());
-        let closing = |work: firecraft_ports::BoxFuture<'static, ()>| Closing {
-            work: Some(work),
-            spawner: Arc::new(firecraft_platform_native::TokioSpawner::new(
-                runtime.handle().clone(),
-            )),
-            logger: firecraft_ports::Logger::new(
-                sink.clone(),
-                Arc::new(firecraft_platform_native::SystemClock::new()),
-            ),
-        };
-        let written = Arc::new(AtomicBool::new(false));
-        let writes = Arc::clone(&written);
-        let mut done = closing(Box::pin(async move {
-            firecraft_platform_native::SystemClock::new()
-                .sleep(Duration::from_millis(20))
-                .await;
-            assert!(!writes.swap(true, Ordering::SeqCst), "done twice");
-        }));
-        done.run(Duration::from_secs(60));
-        assert!(written.load(Ordering::SeqCst), "closed before the end");
-        done.run(Duration::from_secs(60));
-        assert!(sink.entries().is_empty());
-
-        let bound = Duration::from_millis(50);
-        let (release, blocked) = mpsc::channel::<()>();
-        let stuck: [firecraft_ports::BoxFuture<'static, ()>; 2] = [
-            Box::pin(std::future::pending()),
-            Box::pin(async move {
-                let _ = blocked.recv();
-            }),
-        ];
-        for (index, work) in stuck.into_iter().enumerate() {
-            let began = std::time::Instant::now();
-            closing(work).run(bound);
-            assert!(began.elapsed() >= bound);
-            assert!(began.elapsed() < Duration::from_secs(30), "it hung");
-            assert_eq!(sink.entries().len(), index + 1, "it says nothing");
-        }
-        drop(release);
-        assert!(FINISH_WAIT <= Duration::from_secs(2));
-        runtime.shutdown_background();
-    }
-
-    /// A wait on the clock works on the engine's runtime. `tokio` panics when one is polled on
-    /// a runtime built without its timer, which nothing shows until the first command that
-    /// waits; the adapter's own test shows that the same call turns on the I/O driver.
-    #[test]
-    fn the_task_runtime_has_the_adapters_drivers() {
-        covers!("ARC-004");
-        let runtime = task_runtime().unwrap();
-        let clock = firecraft_platform_native::SystemClock::new();
-        runtime.block_on(async move {
-            clock.sleep(Duration::from_millis(1)).await;
-        });
-    }
-
-    #[test]
-    fn the_command_line_names_a_mode_or_says_what_is_wrong() {
-        covers!("ARC-080");
-        assert_eq!(mode(&[]), Ok(Mode::Window));
-        assert_eq!(mode(&["--self-test"]), Ok(Mode::SelfTest));
-        assert_eq!(mode(&["--selftest"]), Err(Usage::UnknownArgument));
-        assert_eq!(mode(&["--self-test", "x"]), Err(Usage::TooManyArguments));
-        assert_eq!(
-            Usage::UnknownArgument.record().to_string(),
-            "ERROR the command line is not valid reason=unknown_argument usage=firecraft \
-             [--self-test]"
-        );
-        assert_eq!(
-            Usage::TooManyArguments.record().to_string(),
-            "ERROR the command line is not valid reason=more_than_one_argument \
-             usage=firecraft [--self-test]"
-        );
-    }
 
     fn at(millis: u64) -> MonotonicTime {
         MonotonicTime::from_nanos(0).saturating_add(Duration::from_millis(millis))
-    }
-
-    /// A first reading that has arrived, of `reading`, with `read` as the reader for later ones.
-    fn arrived<R>(reading: Option<bool>, read: R) -> FirstReading<R> {
-        let (send, receive) = mpsc::channel();
-        send.send((reading, read)).unwrap();
-        receive
-    }
-
-    #[test]
-    fn the_reduced_motion_setting_is_read_at_start_and_again_after_two_seconds_of_frames() {
-        covers!("UX-125", "ARC-043");
-        let system = Cell::new(Some(true));
-        let reads = Cell::new(0_u32);
-        let read = || {
-            reads.set(reads.get() + 1);
-            system.get()
-        };
-        let mut motion = FollowedMotion::new(arrived(Some(true), read), at(0));
-        assert_eq!(motion.at(at(0)), Some(Motion::Reduced));
-        assert_eq!(reads.get(), 0, "the first reading came from elsewhere");
-
-        // A change is not read before two seconds have passed, however many frames are drawn.
-        system.set(Some(false));
-        for millis in [16, 500, 1_999] {
-            assert_eq!(motion.at(at(millis)), Some(Motion::Reduced), "{millis}");
-        }
-        assert_eq!(reads.get(), 0);
-        let interval = u64::try_from(MOTION_READ_INTERVAL.as_millis()).unwrap();
-        assert_eq!(interval, 2_000);
-        assert_eq!(motion.at(at(2_000)), Some(Motion::Full), "read again");
-        assert_eq!(reads.get(), 1);
-        // The next reading waits two seconds from this one.
-        system.set(Some(true));
-        assert_eq!(motion.at(at(3_999)), Some(Motion::Full));
-        assert_eq!(motion.at(at(4_000)), Some(Motion::Reduced));
-        assert_eq!(reads.get(), 2);
-    }
-
-    #[test]
-    fn until_the_first_reading_arrives_motion_is_reduced_and_nothing_is_read_on_the_frame() {
-        covers!("UX-125", "ARC-040");
-        let reads = Cell::new(0_u32);
-        let (send, receive) = mpsc::channel();
-        let mut motion = FollowedMotion::new(receive, at(0));
-        // Not read yet: reduced, not unknown, so that Settings shows no notice, for up to five
-        // seconds, and no frame reads the setting itself.
-        for millis in [0, 16, 2_000, 4_999] {
-            assert_eq!(motion.at(at(millis)), Some(Motion::Reduced), "{millis}");
-        }
-        // It arrives: full motion from the next frame, read again two seconds after it arrived.
-        let read = || {
-            reads.set(reads.get() + 1);
-            Some(true)
-        };
-        send.send((Some(false), read)).unwrap();
-        assert_eq!(motion.at(at(5_016)), Some(Motion::Full));
-        assert_eq!(reads.get(), 0);
-        assert_eq!(motion.at(at(7_015)), Some(Motion::Full));
-        assert_eq!(motion.at(at(7_016)), Some(Motion::Reduced));
-        assert_eq!(reads.get(), 1);
-
-        // Made on a thread of its own: the frame does not wait for it.
-        let (release, wait) = mpsc::channel::<()>();
-        let woken = Arc::new(AtomicBool::new(false));
-        let woke = Arc::clone(&woken);
-        let first = read_first_off_thread(
-            move || {
-                wait.recv().unwrap();
-                Some(false)
-            },
-            move || woke.store(true, Ordering::SeqCst),
-        );
-        let mut motion = FollowedMotion::new(first, at(0));
-        assert_eq!(motion.at(at(16)), Some(Motion::Reduced), "the frame waited");
-        assert!(!woken.load(Ordering::SeqCst));
-        release.send(()).unwrap();
-        // A wake that never comes fails here, rather than holding the test until the runner
-        // ends it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !woken.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the reading thread never woke the frames"
-            );
-            std::thread::yield_now();
-        }
-        assert_eq!(motion.at(at(32)), Some(Motion::Full), "the reading arrived");
-    }
-
-    #[test]
-    fn a_first_reading_that_does_not_arrive_in_five_seconds_reads_as_failed_until_it_comes() {
-        covers!("UX-125");
-        let interval = u64::try_from(FIRST_READING_WAIT.as_millis()).unwrap();
-        assert_eq!(interval, 5_000);
-        let system = Cell::new(Some(true));
-        let (send, receive) = mpsc::channel();
-        let mut motion = FollowedMotion::new(receive, at(1_000));
-        assert_eq!(motion.at(at(5_999)), Some(Motion::Reduced));
-        // A call into the system that hangs: after five seconds Settings says the setting could
-        // not be read, as after a failed reading, rather than keeping motion reduced in silence.
-        assert_eq!(motion.at(at(6_000)), None);
-        assert_eq!(motion.at(at(60_000)), None);
-        // It comes after all: it is taken, and read again two seconds later.
-        send.send((Some(false), || system.get())).unwrap();
-        assert_eq!(motion.at(at(61_000)), Some(Motion::Full));
-        assert_eq!(motion.at(at(63_000)), Some(Motion::Reduced));
-        // A late answer that is a failure leaves the setting unknown.
-        let (send, receive) = mpsc::channel();
-        let mut motion = FollowedMotion::new(receive, at(0));
-        assert_eq!(motion.at(at(5_000)), None);
-        send.send((None, || None)).unwrap();
-        assert_eq!(motion.at(at(6_000)), None);
     }
 
     /// The whole of Command-M on a Mac, as the toolkit reports it: the flag is set at once, the
@@ -1075,55 +398,6 @@ mod tests {
         assert!(!step(false, true, 8_100));
         assert!(!step(true, true, 20_000));
         assert_eq!(state.get(), Minimized::Leaving { since: at(20_000) });
-    }
-
-    #[test]
-    fn a_setting_never_read_is_unknown_and_a_later_failure_keeps_the_last_good_reading() {
-        covers!("UX-125");
-        // Never read: the first reading failed, and the later ones fail too.
-        let mut motion = FollowedMotion::new(arrived(None, || None), at(0));
-        assert_eq!(motion.at(at(0)), None);
-        assert_eq!(motion.at(at(2_000)), None);
-        // The thread that was to read it never sent anything: the same.
-        let (send, receive) = mpsc::channel::<(Option<bool>, fn() -> Option<bool>)>();
-        drop(send);
-        let mut motion = FollowedMotion::new(receive, at(0));
-        assert_eq!(motion.at(at(0)), None);
-        assert_eq!(motion.at(at(2_000)), None);
-        // A first reading that failed, then one that succeeded: that one is used.
-        let system = Cell::new(Some(true));
-        let mut motion = FollowedMotion::new(arrived(None, || system.get()), at(0));
-        assert_eq!(motion.at(at(0)), None);
-        assert_eq!(motion.at(at(2_000)), Some(Motion::Reduced));
-        // A reading that fails after one succeeded keeps it: a user who asked for reduced
-        // motion is not switched to full motion by a failed call.
-        system.set(None);
-        assert_eq!(motion.at(at(4_000)), Some(Motion::Reduced));
-        assert_eq!(motion.at(at(60_000)), Some(Motion::Reduced));
-        system.set(Some(false));
-        assert_eq!(motion.at(at(62_000)), Some(Motion::Full));
-    }
-
-    #[test]
-    fn every_way_the_self_test_ends_has_its_own_exit_code() {
-        covers!("PRD-002", "QA-054");
-        let codes = [
-            self_test_code(Some(Verdict::Passed)),
-            self_test_code(Some(Verdict::NoRenderer)),
-            self_test_code(Some(Verdict::NotReadBack)),
-            self_test_code(Some(Verdict::NoMarker)),
-            self_test_code(Some(Verdict::NoAppFrame)),
-            self_test_code(Some(Verdict::TimedOut)),
-            self_test_code(None),
-        ];
-        assert_eq!(codes, [0, 10, 11, 12, 13, 14, 15]);
-        // A failed check beyond the renderer (QA-054) has a code of its own too.
-        assert_eq!(exit::SYSTEM_CHECK, 16);
-        assert!(!codes.contains(&exit::SYSTEM_CHECK));
-        // None is a code with another meaning in the table.
-        for other in [exit::FAILED, exit::USAGE, exit::UNAVAILABLE, 101] {
-            assert!(!codes.contains(&other), "{other}");
-        }
     }
 
     #[test]

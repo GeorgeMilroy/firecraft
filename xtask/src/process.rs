@@ -443,6 +443,7 @@ mod tests {
             "RUST_BACKTRACE",
             "GITHUB_ACTIONS",
             "FIRECRAFT_DESKTOP_BINARY",
+            "FIRECRAFT_GPUI_BINARY",
             "XTASK_NO_EMULATORS",
             "MY_NEXTEST_RETRIES",
         ] {

@@ -1,4 +1,4 @@
-//! The desktop app's start without a network, in a test build (PRD-017, QA-054): every Google host
+//! The start of each desktop program without a network, in a test build (PRD-017, QA-054): every Google host
 //! of the allow list is routed to a loopback port where nothing listens, as on a machine without
 //! a network, and the egress record of the test build shows what the start sent.
 //!
@@ -31,7 +31,7 @@ use firecraft_ports::egress::FIXED_HOSTS;
 use firecraft_ports::routing::{EgressEntry, ROUTING_VARIABLE, RoutingTable, TestRouting};
 use firecraft_testkit::{TempDir, covers};
 
-/// The app's exit code when a check beyond the renderer failed (`apps/firecraft/src/main.rs`).
+/// The app's exit code when a check beyond the renderer failed (`apps/firecraft/src/lib.rs`).
 const SYSTEM_CHECK: i32 = 16;
 
 /// How long the test waits for the app at most; the checks before the window take a second.
@@ -68,6 +68,18 @@ fn find_log(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 #[test]
 fn without_a_network_the_test_build_refuses_itself_and_asks_no_google_host() {
     covers!(E: "QA-054");
+    starts_without_a_network(env!("CARGO_BIN_EXE_firecraft"));
+}
+
+/// The same for the program that is to replace it, on the same composition.
+#[cfg(feature = "gpui-interface")]
+#[test]
+fn the_program_on_the_new_interface_refuses_itself_and_asks_no_google_host_either() {
+    covers!(E: "QA-054");
+    starts_without_a_network(env!("CARGO_BIN_EXE_firecraft-gpui"));
+}
+
+fn starts_without_a_network(program: &str) {
     let scratch = TempDir::new("firecraft-offline").unwrap();
     let record = scratch.path().join("egress.jsonl");
     let routing = TestRouting {
@@ -80,7 +92,7 @@ fn without_a_network_the_test_build_refuses_itself_and_asks_no_google_host() {
         clippy::disallowed_methods,
         reason = "the test starts the app it tests"
     )]
-    let output = Command::new(env!("CARGO_BIN_EXE_firecraft"))
+    let output = Command::new(program)
         .arg("--self-test")
         .env(ROUTING_VARIABLE, routing)
         // The log and the temporary folder in the scratch directory (LOC-005 locations).

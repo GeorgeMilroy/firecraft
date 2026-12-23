@@ -1,0 +1,521 @@
+//! The columns of a table: the chooser, what a header's menu offers for its column, and the
+//! layout that both change (UX-101, UX-205). The layout is kept by
+//! `firecraft_ui_core::app::front::firestore::columns`.
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, Column, DataView};
+use firecraft_ui_core::app::front::firestore::columns::Arrange;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::glyphs::type_name;
+use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::tokens::data::{COLUMNS_LISTED, COLUMNS_SEARCHED};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Point, Role,
+    ScrollHandle, Subscription, Window, anchored, deferred, div, px,
+};
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{caption, id_of, say};
+use crate::components::button::{Button, Height, Kind};
+use crate::components::field::{self, TextField};
+use crate::components::popup::{self, Opener, list_height, panel, walk};
+use crate::components::scroll::ScrollArea;
+use crate::components::tag::Tone;
+use crate::components::toast::Toast;
+use crate::components::toggle::Toggle;
+use crate::icons::{DataIcon, Draw as _, Icon};
+use crate::keys::{FocusNext, FocusPrevious};
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// The column chooser while it is open.
+pub(in crate::app) struct Open {
+    tab: TabId,
+    /// The panel as a whole, inside of which the focus stays.
+    place: FocusHandle,
+    opener: Opener,
+    /// Finds columns by their names, where there are many.
+    search: Option<Entity<TextField>>,
+    scroll: ScrollHandle,
+    _events: Option<Subscription>,
+}
+
+/// The name of a column as the table's header shows it.
+fn label_of(collection: &Collection, column: &Column) -> String {
+    match (&column.key, collection.is_group()) {
+        (ColumnKey::Id, true) => tr!("Path"),
+        (ColumnKey::Id, false) => tr!("ID"),
+        _ => column.name(),
+    }
+}
+
+impl AppView {
+    /// The column named `name` in the table of `tab`.
+    pub(super) fn column_key(&self, tab: TabId, name: &str) -> Option<ColumnKey> {
+        let collection = self.front.firestore.collection(tab)?;
+        let mut columns = collection.columns().iter();
+        let column = columns.find(|column| column.name() == name)?;
+        Some(column.key.clone())
+    }
+
+    /// Does `how` to the column named `name`.
+    pub(super) fn arrange(
+        &mut self,
+        tab: TabId,
+        name: &str,
+        how: impl FnOnce(ColumnKey) -> Arrange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.column_key(tab, name) {
+            let action = Action::Firestore(Reading::Arrange(tab, how(key)));
+            self.perform(action, window, cx);
+        }
+    }
+
+    /// Says something that is over once it is read.
+    pub(super) fn say_briefly(&self, text: String, window: &Window, cx: &mut Context<Self>) {
+        let toast = Toast::new(Tone::Info, text);
+        let toasts = &self.held.toasts;
+        toasts.update(cx, |toasts, cx| toasts.show(toast, window, cx));
+    }
+
+    /// What a copy of whole rows leaves out; none while no column is hidden.
+    pub(super) fn hidden_from_copy(&self, tab: TabId) -> Option<String> {
+        let collection = self.front.firestore.collection(tab)?;
+        let hidden = collection.hidden_columns();
+        (hidden > 0).then(|| {
+            tr!(
+                one: "The copy is without the {count} column that is hidden.",
+                other: "The copy is without the {count} columns that are hidden.",
+                count = hidden
+            )
+        })
+    }
+
+    // ----- the header's menu --------------------------------------------------------------------
+
+    /// What the menu of a header offers for the place of its column, and the condition on it.
+    pub(super) fn layout_offers(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        column: &str,
+    ) -> Vec<Offer> {
+        let mut columns = collection.columns().iter();
+        let Some(key) = columns.find(|it| it.name() == column).map(|it| &it.key) else {
+            return Vec::new();
+        };
+        let does = |label: String, icon, how: Arrange| {
+            let reading = Reading::Arrange(tab, how);
+            Deed::new(label, icon, vec![Action::Firestore(reading)])
+        };
+        let edition = self.front.firestore.edition_in(tab);
+        let filtered = key.clone();
+        let filter = Deed::does(
+            tr!("Filter by this column"),
+            Some(Icon::Search),
+            move |this, window, cx| {
+                let edition = this.front.firestore.edition_in(tab);
+                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                    // Refused only as the menu said already.
+                    let _ = collection.filter_by(&filtered, edition);
+                }
+                this.settle(window, cx);
+            },
+        )
+        .note(tr!(
+            "Adds a condition to the query. It counts once you run the query."
+        ))
+        .unless(collection.why_not_filtered(key, edition));
+        let step = |left: bool| {
+            let beside = collection.neighbour(key, left);
+            let (label, icon) = if left {
+                (tr!("Move left"), Icon::ChevronLeft)
+            } else {
+                (tr!("Move right"), Icon::ChevronRight)
+            };
+            let why = || {
+                if collection.is_pinned(key) {
+                    tr!("No pinned column is on that side.")
+                } else {
+                    tr!("No column that is not pinned is on that side.")
+                }
+            };
+            does(label, Some(icon), Arrange::Step(key.clone(), left))
+                .unless(beside.is_none().then(why))
+        };
+        let pinned = collection.is_pinned(key);
+        let pin = if pinned {
+            tr!("Unpin")
+        } else {
+            tr!("Pin to the left edge")
+        };
+        let is_id = *key == ColumnKey::Id;
+        let hide = does(
+            tr!("Hide the column"),
+            Some(Icon::EyeOff),
+            Arrange::Hide(key.clone(), true),
+        )
+        .unless(is_id.then(|| tr!("It tells the documents apart, so it stays.")));
+        let mut offers = vec![
+            Offer::Line,
+            filter.into(),
+            Offer::Line,
+            step(true).into(),
+            step(false).into(),
+            does(pin, Some(Icon::Pin), Arrange::Pin(key.clone(), !pinned)).into(),
+        ];
+        if collection.width_of(key).is_some() {
+            let fit = Arrange::Width(key.clone(), None);
+            offers.push(does(tr!("Automatic width"), None, fit).into());
+        }
+        offers.push(hide.into());
+        offers.push(Self::chooser_offer());
+        offers
+    }
+
+    // ----- the chooser --------------------------------------------------------------------------
+
+    pub(super) fn chooser_offer() -> Offer {
+        Deed::does(
+            tr!("Columns…"),
+            Some(Icon::Columns2),
+            |this, window, cx| {
+                this.open_chooser(window, cx);
+            },
+        )
+        .into()
+    }
+
+    pub(super) fn columns_button(
+        &self,
+        collection: &Collection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = Button::new("columns", tr!("Columns"))
+            .icon(Icon::Columns2)
+            .height(Height::Compact)
+            .expanded(self.chooser.is_some());
+        if collection.columns().is_empty() {
+            return button
+                .disabled(tr!("No document is loaded."))
+                .into_any_element();
+        }
+        button
+            .tip(tr!("Shows, hides and orders the columns"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_chooser(window, cx)))
+            .into_any_element()
+    }
+
+    fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, _)) = self.front.firestore_tab() else {
+            return;
+        };
+        let columns = self.front.firestore.collection(tab);
+        let Some(count) = columns.map(|it| it.columns().len()) else {
+            return;
+        };
+        if self.is_covered() {
+            return;
+        }
+        let opener = Opener::remember(window, cx);
+        let place = cx.focus_handle();
+        let search = (count > COLUMNS_SEARCHED).then(|| {
+            cx.new(|cx| {
+                TextField::new(tr!("Find a column"), window, cx)
+                    .placeholder(tr!("Name of a field"))
+                    .label_hidden()
+                    .search()
+                    .compact()
+            })
+        });
+        let events = search.as_ref().map(|search| {
+            cx.subscribe(search, |_, _, event, cx| {
+                if matches!(event, field::Event::Changed) {
+                    cx.notify();
+                }
+            })
+        });
+        let focus = search
+            .as_ref()
+            .map_or_else(|| place.clone(), |search| search.focus_handle(cx));
+        window.focus(&focus, cx);
+        self.chooser = Some(Open {
+            tab,
+            place,
+            opener,
+            search,
+            scroll: ScrollHandle::new(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut open) = self.chooser.take() {
+            open.opener.give_back(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes the chooser when its table is not in front any more.
+    pub(in crate::app) fn sync_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.chooser else {
+            return;
+        };
+        let front = self.front.firestore_tab().map(|(tab, _)| tab);
+        let collection = self.front.firestore.collection(open.tab);
+        let shown = collection.is_some_and(|it| it.looks.view == DataView::Table);
+        if front != Some(open.tab) || !shown {
+            self.close_chooser(window, cx);
+        }
+    }
+
+    /// One column with what can be done to it.
+    fn chooser_row(
+        &self,
+        tab: TabId,
+        collection: &Collection,
+        column: &Column,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let key = &column.key;
+        let name = label_of(collection, column);
+        let id = |what: &'static str| id_of(what, &column.name());
+        let arrange = |how: Arrange| Action::Firestore(Reading::Arrange(tab, how));
+        let hidden = collection.is_hidden(key);
+        let shows = Toggle::checkbox(id("column-shown"), name.clone(), !hidden);
+        let shows = if *key == ColumnKey::Id {
+            shows.disabled(tr!("It tells the documents apart, so it stays."))
+        } else {
+            let key = key.clone();
+            shows.on_change(cx.processor(move |this: &mut Self, on: bool, window, cx| {
+                let how = Reading::Arrange(tab, Arrange::Hide(key.clone(), !on));
+                this.perform(Action::Firestore(how), window, cx);
+            }))
+        };
+        let pinned = collection.is_pinned(key);
+        let small = |id, icon, name: String| {
+            Button::icon_only(id, icon, name)
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+        };
+        let pin = small(
+            id("column-pinned"),
+            Icon::Pin,
+            tr!("Pin {column}", column = name.as_str()),
+        )
+        .pressed(pinned)
+        .on_click(self.on(arrange(Arrange::Pin(key.clone(), !pinned)), cx));
+        let step = |left: bool, cx: &Context<Self>| {
+            let (what, icon, name) = if left {
+                let name = tr!("Move {column} left", column = name.as_str());
+                ("column-left", Icon::ChevronUp, name)
+            } else {
+                let name = tr!("Move {column} right", column = name.as_str());
+                ("column-right", Icon::ChevronDown, name)
+            };
+            let button = small(id(what), icon, name);
+            if collection.neighbour(key, left).is_none() {
+                return button.disabled(if hidden {
+                    tr!("The column is hidden.")
+                } else {
+                    tr!("It is the last one on that side.")
+                });
+            }
+            button.on_click(self.on(arrange(Arrange::Step(key.clone(), left)), cx))
+        };
+        let kind = column.kind.filter(|_| *key != ColumnKey::Id);
+        div()
+            .id(id("column"))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(theme.space.xs)
+            .px(theme.space.m)
+            .child(div().flex_1().min_w_0().overflow_hidden().child(shows))
+            .children(kind.map(|kind| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .child(DataIcon::of(kind).draw(theme.icon_xs, c.text_muted))
+                    .child(say(
+                        &type_name(kind),
+                        Type::Caption,
+                        c.text_secondary,
+                        theme,
+                    ))
+            }))
+            .child(pin)
+            .child(step(true, cx))
+            .child(step(false, cx))
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn chooser_panel(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.chooser.as_ref()?;
+        let collection = self.front.firestore.collection(open.tab)?;
+        let c = theme.colors;
+        let size = window.viewport_size();
+        let title = tr!("Columns");
+        let sought = open.search.as_ref().map(|it| it.read(cx).value().trim());
+        let sought = sought.unwrap_or_default().to_lowercase();
+        let all = collection.all_columns();
+        let found: Vec<&Column> = all
+            .into_iter()
+            .filter(|column| {
+                let label = label_of(collection, column);
+                sought.is_empty() || label.to_lowercase().contains(&sought)
+            })
+            .collect();
+        let more = found.len().saturating_sub(COLUMNS_LISTED);
+        let mut list = div().w_full().flex().flex_col();
+        for column in found.iter().take(COLUMNS_LISTED) {
+            list = list.child(self.chooser_row(open.tab, collection, column, theme, cx));
+        }
+        let note = if found.is_empty() {
+            Some(tr!("No column has this name."))
+        } else {
+            (more > 0).then(|| {
+                tr!(
+                    one: "{count} more column. Type its name to find it.",
+                    other: "{count} more columns. Type a name to find one.",
+                    count = more
+                )
+            })
+        };
+        let close = Button::icon_only("close-columns", Icon::X, tr!("Close"))
+            .kind(Kind::Quiet)
+            .height(Height::Compact)
+            .on_click(cx.listener(|this, _, window, cx| this.close_chooser(window, cx)));
+        let tab = open.tab;
+        let reset = Button::new("reset-columns", tr!("Show as at first"))
+            .kind(Kind::Quiet)
+            .height(Height::Compact);
+        let reset = if collection.is_arranged() {
+            reset.on_click(cx.listener(move |this, _, window, cx| {
+                let how = Reading::Arrange(tab, Arrange::Reset);
+                this.perform(Action::Firestore(how), window, cx);
+            }))
+        } else {
+            reset.disabled(tr!("Nothing was changed."))
+        };
+        let across = tr!("{list}, across", list = title.as_str());
+        let (next, previous) = (open.place.clone(), open.place.clone());
+        let room = f32::from(size.width) - 2.0 * f32::from(theme.space.s);
+        let body =
+            panel(theme)
+                .id("columns-panel")
+                .semantics(
+                    Role::Dialog,
+                    title.clone(),
+                    States {
+                        modal: true,
+                        ..States::default()
+                    },
+                )
+                .track_focus(&open.place)
+                .occlude()
+                .w(px(theme.widths.switcher.min(room)))
+                .flex()
+                .flex_col()
+                .gap(theme.space.s)
+                .py(theme.space.s)
+                .text_color(c.text)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_action(move |_: &FocusNext, window, cx| walk(&next, true, window, cx))
+                .on_action(move |_: &FocusPrevious, window, cx| walk(&previous, false, window, cx))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.close_chooser(window, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pl(theme.space.m)
+                        .pr(theme.space.s)
+                        .child(caption(&title, theme))
+                        .child(close),
+                )
+                .children(
+                    open.search
+                        .clone()
+                        .map(|search| div().px(theme.space.m).child(search)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .max_h(list_height(theme, window))
+                        .child(
+                            ScrollArea::new("columns-scroll", [title.into(), across.into()], list)
+                                .handle(open.scroll.clone())
+                                .down_only(),
+                        ),
+                )
+                .children(note.map(|note| {
+                    say(&note, Type::Caption, c.text_secondary, theme).px(theme.space.m)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(theme.space.xs)
+                        .px(theme.space.m)
+                        .child(say(
+                            &tr!(
+                                "Kept for every collection at the same place, in any document and \
+                             database."
+                            ),
+                            Type::Caption,
+                            c.text_secondary,
+                            theme,
+                        ))
+                        .child(reset),
+                );
+        let layer = div()
+            .id("outside-columns")
+            .w(size.width)
+            .h(size.height)
+            .occlude()
+            .bg(c.backdrop)
+            .flex()
+            .justify_center()
+            .items_start()
+            .p(theme.space.s)
+            .when(
+                self.class != firecraft_ui_core::app::layout::LayoutClass::Compact,
+                |el| el.pt(theme.space.xxxl),
+            )
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_chooser(window, cx);
+            }))
+            .child(body);
+        Some(
+            deferred(anchored().position(Point::default()).child(layer))
+                .with_priority(popup::DIALOG)
+                .into_any_element(),
+        )
+    }
+}

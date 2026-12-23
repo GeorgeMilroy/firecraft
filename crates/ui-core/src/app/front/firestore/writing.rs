@@ -486,6 +486,14 @@ pub struct Question {
     stated: StatedChange,
 }
 
+impl Question {
+    /// The tab whose documents would be deleted; none for any other change.
+    #[must_use]
+    pub fn deletes_in(&self) -> Option<TabId> {
+        self.change.tab.filter(|_| self.what == What::Delete)
+    }
+}
+
 /// What a save would change, before it is sent (UX-114, FS-084).
 pub struct Review {
     pub number: u64,
@@ -972,6 +980,19 @@ impl Writing {
             question.typed = text;
             question.wrong = false;
         }
+    }
+
+    /// Says that something beside the documents went wrong.
+    pub(super) fn warn(&mut self, report: crate::app::view::ErrorReport) {
+        self.say(
+            Status::Warning,
+            tr!(
+                "{what} {next} Code {code}",
+                what = report.message.as_str(),
+                next = report.next_step.as_str(),
+                code = report.detail.as_str()
+            ),
+        );
     }
 
     /// What became of changes since the last call.

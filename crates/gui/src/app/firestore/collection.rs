@@ -176,6 +176,10 @@ impl AppView {
         if collection.looks.view != DataView::Table {
             return controls;
         }
+        // Where there is less room, the menu beside the path offers it alone.
+        if matches!(self.class, LayoutClass::Expanded | LayoutClass::Wide) {
+            controls.push(self.columns_button(collection, cx));
+        }
         controls.push(if compact {
             let as_table = collection.looks.as_table;
             Button::new("as-table", tr!("Show as table"))
@@ -456,6 +460,14 @@ impl AppView {
                 count = collection.fields_without_column()
             ));
         }
+        let hidden = collection.hidden_columns();
+        if hidden > 0 && collection.looks.view == DataView::Table {
+            said.push(tr!(
+                one: "{count} column hidden",
+                other: "{count} columns hidden",
+                count = hidden
+            ));
+        }
         let loading = collection.is_loading();
         let more = (collection.has_next() || loading).then(|| {
             let button = Button::new("load-more", tr!("Load more")).height(Height::Compact);
@@ -516,6 +528,9 @@ impl AppView {
                 )
                 .into(),
             );
+            if collection.looks.view == DataView::Table {
+                offers.push(Self::chooser_offer());
+            }
             if !collection.is_group() {
                 offers.push(
                     Deed::does(

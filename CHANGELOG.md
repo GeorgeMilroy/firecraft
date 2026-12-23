@@ -613,6 +613,12 @@ All notable changes to FireCraft are recorded here. The format follows
   collection view opens a document by its ID, exactly as it is typed.
 - The header of a column sorts on the server too: the order is put into the query that is shown, and
   the first page is read again. The menu says so, and that an index may be needed.
+- The columns of the table can be hidden, pinned, moved and given a width: from a column's header, by
+  dragging it, or in the list of all columns. The arrangement is remembered for every collection of
+  the same pattern on the connection. A copy says how many hidden columns it leaves out, and the
+  question before a deletion that hidden fields go too.
+- Expand value shows a long value whole over the table: text with its line numbers, maps and arrays
+  as JSON that folds, with a button that copies exactly what is stored.
 
 ### Changed
 

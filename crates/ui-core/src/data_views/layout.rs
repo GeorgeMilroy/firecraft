@@ -1,7 +1,6 @@
 //! The columns of a table (FS-022, UX-101, UX-106, UX-200, UX-203): which there are, found from
 //! the loaded rows, and the column layout the user makes of them, as a value the table gives
-//! and takes. Remembering it per resource pattern (`data_views.layouts.save`, the
-//! `saved_views` family) is a later package's; the table only hands it over.
+//! and takes. `app::front::firestore::columns` remembers it for each resource pattern.
 
 use std::collections::HashSet;
 

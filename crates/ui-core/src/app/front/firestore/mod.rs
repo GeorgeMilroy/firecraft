@@ -9,6 +9,7 @@
 pub mod asking;
 mod check;
 pub mod collection;
+pub mod columns;
 pub mod databases;
 pub mod document;
 pub mod drafts;
@@ -44,6 +45,7 @@ use firecraft_model::firestore::{DatabaseName, Edition};
 
 use self::asking::{Asking, Then, ids_in, place_of};
 use self::collection::{Answered, Collection, Kept};
+use self::columns::{Arrange, Layouts};
 use self::databases::Databases;
 use self::document::Document;
 use self::edit::Edit;
@@ -118,6 +120,8 @@ pub enum Reading {
     RunFilter(TabId),
     /// Adds the order by a column, downwards when true, to the query, and runs it (UX-103).
     SortOnServer(TabId, ColumnKey, bool),
+    /// Arranges the columns of a tab's table. Reads no document (UX-101).
+    Arrange(TabId, Arrange),
     /// Has the counts, sums and averages of the query calculated.
     Calculate(TabId),
     CalculateAgain(TabId),
@@ -220,6 +224,8 @@ pub struct Firestore {
     opening: Option<Origin>,
     /// How many times something was asked for.
     questions: u64,
+    /// The remembered layouts of the columns.
+    layouts: Layouts,
 }
 
 impl std::fmt::Debug for Firestore {
@@ -563,6 +569,7 @@ impl Firestore {
             false
         });
         ended |= self.take_in(&reader);
+        self.lay_out(&reader);
         self.judge_everything();
         ended |= self.writing.follow(&reader, connections);
         let mut found = self.writing.take_landed();
@@ -601,6 +608,26 @@ impl Firestore {
             };
         }
         ended
+    }
+
+    /// Gives every table the layout of its pattern, and has remembered what the user changed.
+    fn lay_out(&mut self, engine: &Reader) {
+        let collections = self.tabs.values_mut().filter_map(|content| match content {
+            Content::Collection(collection) => Some(collection),
+            Content::Document(_) => None,
+        });
+        let collections: Vec<_> = collections.map(|it| (it.pattern(), it)).collect();
+        let used = collections.iter().map(|(of, _)| of.clone()).collect();
+        for failed in self.layouts.follow(engine, used) {
+            self.writing.warn(failed);
+        }
+        for (pattern, collection) in collections {
+            if let Some((version, layout)) = self.layouts.get(&pattern)
+                && collection.lacks_layout(&pattern, version)
+            {
+                collection.take_layout(pattern, version, layout.cloned());
+            }
+        }
     }
 
     // ----- asking -------------------------------------------------------------------------------
@@ -874,6 +901,15 @@ impl Firestore {
                     self.begin(engine, Then::Run(tab));
                 }
             }
+            Reading::Arrange(tab, how) => {
+                if let Some(collection) = self.collection(tab)
+                    && let Some(layout) = collection.arranged_as(&how)
+                {
+                    let pattern = collection.pattern();
+                    self.layouts.put(&pattern, layout);
+                    self.lay_out(engine);
+                }
+            }
             Reading::Calculate(tab) => self.begin(engine, Then::Calculate(tab)),
             Reading::CalculateAgain(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
@@ -993,6 +1029,20 @@ impl Firestore {
             tab,
             at: collection.spot().clone(),
             why: collection.why_not_all(),
+        })
+    }
+
+    /// What to know before `question` deletes documents of a table that hides some of their fields.
+    #[must_use]
+    pub fn hidden_note(&self, question: &writing::Question) -> Option<String> {
+        let collection = self.collection(question.deletes_in()?)?;
+        let hidden = collection.hidden_columns();
+        (hidden > 0).then(|| {
+            tr!(
+                one: "The field in the {count} column that is hidden here is deleted too.",
+                other: "The fields in the {count} columns that are hidden here are deleted too.",
+                count = hidden
+            )
         })
     }
 
@@ -1442,7 +1492,7 @@ mod tests {
         About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Ports,
         StorePorts, StoreSource, commands,
     };
-    use firecraft_model::firestore::{Kind, Value};
+    use firecraft_model::firestore::{FieldPath, Kind, Value};
     use firecraft_model::{Error, UtcTime};
     use firecraft_ports::fakes::{
         FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
@@ -1458,6 +1508,7 @@ mod tests {
     use serde_json::json;
 
     use super::collection::DataView;
+    use super::columns::Arrange;
     use super::document::Found;
     use super::halted::Why;
     use super::spot::{Spot, SpotKind};
@@ -1469,6 +1520,7 @@ mod tests {
     use crate::data_views::layout::ColumnKey;
     use crate::data_views::rows::More;
 
+    mod arranging;
     mod going;
     mod kept;
     mod library;
@@ -2481,13 +2533,11 @@ mod tests {
         let first = rig.open(SECRET);
         rig.read(Reading::OpenInNewTab(rig.root().at(&path)));
         assert_eq!(rig.ids(first), [SECRET]);
-        rig.front
-            .firestore
-            .collection_mut(first)
-            .unwrap()
-            .looks
-            .widths
-            .insert(String::from(SECRET), 3.0);
+        let key = ColumnKey::Field(FieldPath::of(SECRET).unwrap());
+        rig.read(Reading::Arrange(
+            first,
+            Arrange::Width(key.clone(), Some(90.0)),
+        ));
         let action = Action::Firestore(Reading::Open(rig.root().at(&path)));
         let forms = [
             format!("{:?}", rig.front.firestore),
@@ -2495,6 +2545,7 @@ mod tests {
             format!("{:?}", rig.front.firestore.listed(&rig.root())),
             format!("{:?}", rig.front.firestore.collection(first).unwrap().looks),
             format!("{action:?}"),
+            format!("{:?}", Reading::Arrange(first, Arrange::Hide(key, true))),
         ];
         for form in forms {
             assert!(!form.contains(SECRET), "{form}");

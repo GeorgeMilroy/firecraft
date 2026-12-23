@@ -7,9 +7,11 @@
 //! in `AppView::settle` and never while it draws, and the words around them.
 
 mod collection;
+pub(super) mod columns;
 mod copy;
 mod database;
 mod document;
+pub(super) mod expanded;
 pub(super) mod going;
 pub(super) mod library;
 mod meter;

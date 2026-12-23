@@ -18,6 +18,12 @@ pub const SHOWN_CHARACTERS: usize = 1_000;
 pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;
 /// The most field columns a table creates from the loaded rows (FS-022).
 pub const FIELD_COLUMNS: usize = 500;
+/// How many columns the column chooser lists at a time, and from how many on it can be searched
+/// (UX-101).
+pub const COLUMNS_LISTED: usize = 100;
+pub const COLUMNS_SEARCHED: usize = 8;
+/// How deep the JSON of a remembered column layout is: a list of columns.
+pub const LAYOUT_JSON_DEPTH: usize = 2;
 /// The most cells one paste may fill (UX-206).
 pub const PASTE_CELLS: usize = 1_000;
 /// How many leading bytes a bytes value shows in hexadecimal (FS-024).

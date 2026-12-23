@@ -19,7 +19,7 @@ use gpui::{Context, Focusable as _, Pixels, Point, Window};
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::panes::{Held, Surface, Way, copied_name};
-use super::show::{NAME, copied};
+use super::show::{NAME, VALUE, copied};
 use crate::clipboard;
 use crate::components::menu::Place;
 use crate::components::table::Rows as _;
@@ -86,7 +86,7 @@ impl AppView {
                 .front
                 .firestore
                 .collection(tab)?
-                .columns()
+                .shown_columns()
                 .iter()
                 .map(|column| column.name())
                 .collect(),
@@ -193,6 +193,9 @@ impl AppView {
                 let form = if typed { Form::Typed } else { Form::Tabs };
                 let column = (!several).then_some(column.as_str());
                 self.write_block(tab, way, &rows, column, form, cx);
+                if several && let Some(note) = self.hidden_from_copy(tab) {
+                    self.say_briefly(note, window, cx);
+                }
             }
             Held::Nodes(nodes) => {
                 let Some(this) = self.this_of(tab) else {
@@ -321,6 +324,7 @@ impl AppView {
             offers.push(Deed::does(tr!("Back to the order as read"), None, sort(None)).into());
         }
         offers.extend(self.server_order_offer(tab, collection, column));
+        offers.extend(self.layout_offers(tab, collection, column));
         if let Some(Held::Documents(documents)) =
             self.pane(tab).and_then(|pane| pane.held(Way::Table))
         {
@@ -455,6 +459,7 @@ impl AppView {
             let absent = value
                 .is_none()
                 .then(|| tr!("The document does not have this field."));
+            offers.push(self.expand_offer(tab, row, column));
             offers.push(
                 Deed::does(
                     tr!("Copy the value"),
@@ -522,16 +527,15 @@ impl AppView {
             })
             .into()
         });
-        offers.push(
-            Deed::new(
-                tr!(one: "Copy {count} row as", other: "Copy {count} rows as", count = count),
-                Some(Icon::Table),
-                Vec::new(),
-            )
-            .inner(copies.into())
-            .unless(not_all)
-            .into(),
+        let mut copy = Deed::new(
+            tr!(one: "Copy {count} row as", other: "Copy {count} rows as", count = count),
+            Some(Icon::Table),
+            Vec::new(),
         );
+        if let Some(note) = self.hidden_from_copy(tab) {
+            copy = copy.note(note);
+        }
+        offers.push(copy.inner(copies.into()).unless(not_all).into());
         offers
     }
 
@@ -575,6 +579,7 @@ impl AppView {
                 offers.extend(self.reference_offer(tab, reference));
                 offers.push(Offer::Line);
             }
+            offers.push(self.expand_offer(tab, row, VALUE));
             if let Some(this) = self.this_of(tab) {
                 let show = self.showing(&this);
                 offers.push(copy_text(tr!("Copy the value"), copied(Some(value), &show)));

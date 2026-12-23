@@ -2,9 +2,10 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::Modifiers;
 
-use crate::firestore::{collection, ids, menu_of, stocked};
+use crate::firestore::{collection, ids, menu_of, select, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::as_json;
 use crate::rig::Rig;
@@ -72,4 +73,181 @@ fn an_order_the_query_cannot_take_says_why() {
     rig.press(&mut stage, "escape");
     let text = stage.node("MultilineTextInput", "Query as JSON");
     assert_eq!(text.value, "{ \"from\": ");
+}
+
+/// A window that shows every column of the users.
+fn wide() -> Setup {
+    Setup::new(1_920.0, 1_080.0)
+}
+
+/// The headers in the order they are drawn, without the types.
+fn headers(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let mut all: Vec<_> = tree.all("ColumnHeader").collect();
+    all.sort_by(|a, b| a.middle().0.total_cmp(&b.middle().0));
+    all.iter().map(|header| header.name.clone()).collect()
+}
+
+fn of_header(rig: &Rig, stage: &mut Stage<AppView>, column: &str, choice: &str) {
+    menu_of(rig, stage, "ColumnHeader", column);
+    rig.click(stage, "MenuItem", choice);
+}
+
+#[test]
+fn a_header_moves_pins_and_hides_its_column() {
+    covers!(UI: "UX-101", "UX-205");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let before = sent(&rig);
+    assert_eq!(headers(&mut stage)[..4], ["ID", "active", "address", "age"]);
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    // Nothing is beside it that is not pinned.
+    assert!(stage.node("MenuItem", "Move left").disabled);
+    pictures(&rig, &mut stage, "column-menu", true);
+    rig.click(&mut stage, "MenuItem", "Move right");
+    assert_eq!(headers(&mut stage)[..4], ["ID", "address", "active", "age"]);
+    of_header(&rig, &mut stage, "age", "Pin to the left edge");
+    assert_eq!(headers(&mut stage)[..4], ["ID", "age", "address", "active"]);
+    of_header(&rig, &mut stage, "address", "Hide the column");
+    assert_eq!(headers(&mut stage)[..3], ["ID", "age", "active"]);
+    assert_says(&mut stage, "1 column hidden");
+    menu_of(&rig, &mut stage, "ColumnHeader", "ID");
+    assert!(stage.node("MenuItem", "Hide the column").disabled);
+    rig.press(&mut stage, "escape");
+    assert_eq!(sent(&rig), before, "nothing was read");
+    // The tab closed and opened again shows them so.
+    rig.press(&mut stage, "secondary-w");
+    assert!(!tabs(&mut stage).iter().any(|tab| tab.contains("users")));
+    rig.click(&mut stage, "TreeItem", "users");
+    assert_eq!(headers(&mut stage)[..3], ["ID", "age", "active"]);
+}
+
+#[test]
+fn a_header_is_dragged_to_another_place_and_its_edge_twice_pressed_fits() {
+    covers!(UI: "UX-101", "UX-201");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let middle = |stage: &mut Stage<AppView>, name: &str, share: f32| {
+        let bounds = stage.node("ColumnHeader", name).bounds.unwrap();
+        let x = bounds[0] + (bounds[2] - bounds[0]) * share;
+        (x, f32::midpoint(bounds[1], bounds[3]))
+    };
+    let from = middle(&mut stage, "active", 0.5);
+    let to = middle(&mut stage, "address", 0.8);
+    stage.drag(from, to);
+    rig.settle(&mut stage);
+    assert_eq!(headers(&mut stage)[..3], ["ID", "address", "active"]);
+    let sorted = stage.node("ColumnHeader", "active").sort.is_some();
+    assert!(!sorted, "a drag is no click");
+    // Back to where it was: no change, and a click after it counts.
+    let from = middle(&mut stage, "active", 0.5);
+    stage.drag(from, (from.0 + 20.0, from.1));
+    rig.settle(&mut stage);
+    assert_eq!(headers(&mut stage)[..3], ["ID", "address", "active"]);
+    rig.click(&mut stage, "ColumnHeader", "active");
+    assert!(stage.node("ColumnHeader", "active").sort.is_some());
+    let width = stage.node("ColumnHeader", "address").width();
+    let edge = stage.node("ColumnHeader", "address").bounds.unwrap()[2] - 3.0;
+    stage.drag((edge, from.1), (edge + 60.0, from.1));
+    rig.settle(&mut stage);
+    let wide = stage.node("ColumnHeader", "address").width();
+    assert!((wide - width - 60.0).abs() < 1.0, "{width} {wide}");
+    let edge = (edge + 60.0, from.1);
+    for clicks in [1, 2] {
+        stage.push(edge, gpui::MouseButton::Left, Modifiers::default(), clicks);
+        stage.release(edge, gpui::MouseButton::Left, Modifiers::default());
+    }
+    rig.settle(&mut stage);
+    let fits = stage.node("ColumnHeader", "address").width();
+    assert!((fits - width).abs() < 1.0, "{width} {fits}");
+}
+
+#[test]
+fn the_chooser_finds_shows_and_orders_columns() {
+    covers!(UI: "UX-101");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Columns");
+    assert!(stage.node("CheckBox", "ID").disabled);
+    rig.click(&mut stage, "CheckBox", "address");
+    rig.click(&mut stage, "Button", "Move age left");
+    rig.click(&mut stage, "Button", "Pin age");
+    pictures(&rig, &mut stage, "columns", false);
+    // The field takes what is typed, since there are more than eight.
+    let search = stage.node("SearchInput", "Find a column");
+    stage.click(&search);
+    stage.enter("TEA");
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let listed: Vec<_> = tree.all("CheckBox").map(|it| it.name.clone()).collect();
+    assert_eq!(listed, ["team"]);
+    rig.press(&mut stage, "escape");
+    assert_eq!(headers(&mut stage)[..3], ["ID", "age", "active"]);
+    of_header(&rig, &mut stage, "age", "Columns…");
+    rig.click(&mut stage, "Button", "Show as at first");
+    rig.press(&mut stage, "escape");
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some("age"), "the focus is back");
+    assert_eq!(headers(&mut stage)[..4], ["ID", "active", "address", "age"]);
+}
+
+#[test]
+fn a_copy_and_a_deletion_say_what_the_table_hides() {
+    covers!(UI: "UX-101", "UX-105");
+    let rig = stocked();
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "users");
+    for name in ["address", "joined", "name", "note", "score", "tags", "team"] {
+        of_header(&rig, &mut stage, name, "Hide the column");
+    }
+    select(&rig, &mut stage, "ada", Modifiers::default());
+    select(&rig, &mut stage, "berto", Modifiers::shift());
+    rig.press(&mut stage, "secondary-c");
+    let copied = stage.clipboard().unwrap();
+    assert_eq!(copied, "ada\ttrue\t36\nberto\tfalse\t41");
+    assert_says(
+        &mut stage,
+        "The copy is without the 7 columns that are hidden.",
+    );
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    let copy = stage.node("MenuItem", "Copy 2 rows as");
+    assert!(
+        copy.description.contains("7 columns"),
+        "{}",
+        copy.description
+    );
+    rig.click(&mut stage, "MenuItem", "Delete 2 documents…");
+    assert_says(
+        &mut stage,
+        "The fields in the 7 columns that are hidden here are deleted too.",
+    );
+    pictures(&rig, &mut stage, "delete-hidden-columns", true);
+}
+
+#[test]
+fn filtering_by_a_column_writes_a_condition_and_runs_nothing() {
+    covers!(UI: "UX-205");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let before = sent(&rig);
+    of_header(&rig, &mut stage, "age", "Filter by this column");
+    let tree = stage.tree();
+    let field = tree.nodes.iter().find(|node| node.value == "age");
+    assert!(field.is_some(), "the condition is in view");
+    assert_eq!(sent(&rig), before);
+}
+
+#[test]
+fn cards_show_the_pinned_columns_first() {
+    covers!(UI: "FS-021");
+    let rig = stocked();
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "users");
+    of_header(&rig, &mut stage, "team", "Pin to the left edge");
+    of_header(&rig, &mut stage, "active", "Hide the column");
+    pictures(&rig, &mut stage, "cards-arranged", true);
 }

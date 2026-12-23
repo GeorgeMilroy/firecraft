@@ -14,6 +14,7 @@ mod changing;
 mod columns;
 mod deciding;
 mod editing;
+mod expanding;
 mod fields;
 mod firestore;
 mod firestore_states;

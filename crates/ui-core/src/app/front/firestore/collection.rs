@@ -2,10 +2,11 @@
 //! ordered by name (FS-006, FS-009, FS-011), or as the query that the user ran, and how the user
 //! looks at them. The documents live here only, and go with the tab (FS-012, SEC-091).
 
+mod arranged;
 mod landing;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -21,6 +22,7 @@ use firecraft_model::firestore::query::{
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Map, Value};
 use firecraft_model::json::{Style, write};
 
+use self::arranged::Arranged;
 use super::halted::{Halted, Why};
 use super::library::{Mark, Origin};
 use super::query::check::collection_at;
@@ -28,7 +30,7 @@ use super::query::fields::{Known, known};
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
 use super::query::local::LocalFilter;
 use super::query::totals::Totals;
-use super::query::{Builder, given, in_short};
+use super::query::{Builder, Mode, given, in_short};
 use super::rows;
 use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
@@ -83,14 +85,12 @@ pub struct Looks {
     pub all_runs: bool,
     /// How many times the user asked for more of the runs than are listed at first.
     pub more_runs: usize,
-    /// The columns' widths that the user set, by the column's name in [`Column::name`].
-    pub widths: HashMap<String, f32>,
     /// The open nodes of the tree.
     pub open: HashSet<NodePath>,
     pub json: JsonViewState,
 }
 
-/// The widths are kept by the names of fields, which are the project's data (SEC-091).
+/// The open nodes are named by fields, which are the project's data (SEC-091).
 impl std::fmt::Debug for Looks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("looks"))
@@ -98,7 +98,6 @@ impl std::fmt::Debug for Looks {
             .field(wire!("as_table"), &self.as_table)
             .field(wire!("details"), &self.details)
             .field(wire!("runs"), &self.runs)
-            .field(wire!("widths"), &self.widths.len())
             .field(wire!("open"), &self.open.len())
             .field(wire!("json"), &self.json)
             .finish()
@@ -291,6 +290,7 @@ pub struct Collection {
     shown: Loaded,
     discovery: Discovery,
     columns: Arc<Vec<Column>>,
+    arranged: Arranged,
     order: Arc<Vec<usize>>,
     /// The rows that the local filter lets through; none while nothing is filtered.
     passes: Option<BTreeSet<usize>>,
@@ -521,6 +521,7 @@ impl Collection {
             shown: Loaded::default(),
             discovery: Discovery::default(),
             columns: Arc::default(),
+            arranged: Arranged::default(),
             order: Arc::default(),
             passes: None,
             sort: Vec::new(),
@@ -1120,6 +1121,7 @@ impl Collection {
             });
         }
         self.columns = Arc::new(columns);
+        self.arrange();
     }
 
     fn reorder(&mut self) {
@@ -1249,6 +1251,45 @@ impl Collection {
         true
     }
 
+    /// Adds a condition on the column `key` to the query that is written, for the user to fill in
+    /// and run (UX-205), or says why it cannot be written there.
+    pub fn filter_by(&mut self, key: &ColumnKey, edition: Edition) -> Result<(), String> {
+        if let Some(why) = self.why_not_filtered(key, edition) {
+            return Err(why);
+        }
+        let (field, kind) = match key {
+            ColumnKey::Id => (DOCUMENT_NAME.to_owned(), None),
+            ColumnKey::Field(path) => {
+                let column = self.columns.iter().find(|column| column.key == *key);
+                (path.format(), column.and_then(|column| column.kind))
+            }
+            ColumnKey::Metadata(_) => return Ok(()),
+        };
+        self.builder.set_mode(Mode::Parts, edition);
+        let this = self.this.clone();
+        self.builder.change(|form| {
+            if let Some(id) = form.add_condition(form.root().id) {
+                form.set_field(id, &field);
+                if let Some(kind) = kind {
+                    form.suggest_kind(id, kind, &this);
+                }
+            }
+        });
+        self.builder.open = true;
+        self.looks.runs = false;
+        Ok(())
+    }
+
+    /// Why no condition on the column `key` can be added to the query that is written.
+    #[must_use]
+    pub fn why_not_filtered(&self, key: &ColumnKey, edition: Edition) -> Option<String> {
+        if matches!(key, ColumnKey::Metadata(_)) {
+            return Some(tr!("A query has no condition on this column."));
+        }
+        let json = self.builder.mode() == Mode::Json;
+        json.then(|| self.builder.held_in(edition)).flatten()
+    }
+
     /// The query that is written, ordered by the column `key` before any order it has, or why it
     /// cannot be run so (UX-103).
     pub fn with_order(
@@ -1366,6 +1407,7 @@ impl Collection {
         &self.order
     }
 
+    /// Every column the loaded rows have, hidden ones included, in the order they were found.
     #[must_use]
     pub const fn columns(&self) -> &Arc<Vec<Column>> {
         &self.columns

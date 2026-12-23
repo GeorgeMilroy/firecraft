@@ -81,6 +81,10 @@ pub struct AppView {
     picker: Option<firestore::picker::Open>,
     /// Go to path, or to a document.
     going: Option<firestore::going::Open>,
+    /// The column chooser.
+    chooser: Option<firestore::columns::Open>,
+    /// A value that is shown whole.
+    expanded: Option<firestore::expanded::Open>,
     /// What the sidebar's tree shows.
     side: side::Side,
     /// The tables and trees of the Firestore tabs.
@@ -208,6 +212,8 @@ impl AppView {
             palette: None,
             picker: None,
             going: None,
+            chooser: None,
+            expanded: None,
             side: side::Side::default(),
             panes: HashMap::new(),
             held,
@@ -301,6 +307,8 @@ impl AppView {
         self.dress(cx);
         self.sync_picker(window, cx);
         self.sync_going(window, cx);
+        self.sync_chooser(window, cx);
+        self.sync_expanded(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
         self.sync_editors(window, cx);
@@ -356,6 +364,8 @@ impl AppView {
             || self.switcher.is_some()
             || self.picker.is_some()
             || self.going.is_some()
+            || self.chooser.is_some()
+            || self.expanded.is_some()
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -279,12 +279,22 @@ impl Column {
 pub enum Event {
     /// A column header was used: sort by the column with this id, or offer how.
     Sort(SharedString),
-    /// The column with this id has this width now.
+    /// The user gave the column with this id this width.
     Resized(SharedString, f32),
+    /// The edge of the column with this id was pressed twice: it is to fit what it shows.
+    Fits(SharedString),
+    /// The header of `column` was dropped at the one of `beside`, on its far side when `after`.
+    Moved {
+        column: SharedString,
+        beside: SharedString,
+        after: bool,
+    },
     /// The selected rows changed.
     Selected,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
+    /// The mark at the end of a value that does not fit was pressed: show it whole.
+    Expand { row: usize, column: SharedString },
     /// Open or close what this row holds.
     Fold(usize),
     /// Copy the selected rows, or the active cell.
@@ -526,6 +536,17 @@ struct Resizing {
     width: f32,
 }
 
+/// A column header that the pointer took hold of.
+#[derive(Clone, Debug)]
+struct Moving {
+    column: SharedString,
+    from: Point<Pixels>,
+    /// Where it would be dropped: beside which column, and whether on its far side. None until
+    /// the pointer has moved far enough to tell it from a click.
+    to: Option<(SharedString, bool)>,
+    moved: bool,
+}
+
 /// See the module documentation.
 pub struct Table {
     name: SharedString,
@@ -551,6 +572,13 @@ pub struct Table {
     /// Where a range selected with Shift begins.
     anchor: usize,
     resizing: Option<Resizing>,
+    /// The headers can be dragged to other places.
+    movable: bool,
+    /// A press on the mark of a cut value asks for the whole of it.
+    expands: bool,
+    moving: Option<Moving>,
+    /// A header was dragged: letting go of it is no click.
+    dropped: bool,
     /// What was laid out last, and where.
     frame: Frame,
     bounds: Bounds<Pixels>,
@@ -591,6 +619,10 @@ impl Table {
             all: false,
             anchor: 0,
             resizing: None,
+            movable: false,
+            expands: false,
+            moving: None,
+            dropped: false,
             frame: Frame::default(),
             bounds: Bounds::default(),
         };
@@ -626,7 +658,20 @@ impl Table {
         self
     }
 
-    /// Selects those of `rows` that exist from the start.
+    /// The user can drag the headers to other places, of which [`Event::Moved`] tells.
+    #[must_use]
+    pub fn movable(mut self) -> Self {
+        self.movable = true;
+        self
+    }
+
+    /// The mark at the end of a cut value can be pressed, of which [`Event::Expand`] tells.
+    #[must_use]
+    pub fn expands(mut self) -> Self {
+        self.expands = true;
+        self
+    }
+
     /// Shows a tree, whose first column opens and closes the rows that hold others.
     #[must_use]
     pub fn tree(mut self) -> Self {
@@ -642,6 +687,7 @@ impl Table {
         self
     }
 
+    /// Selects those of `rows` that exist from the start.
     #[must_use]
     pub fn selected_rows(mut self, rows: impl IntoIterator<Item = usize>) -> Self {
         let count = self.rows.count();
@@ -661,7 +707,22 @@ impl Table {
         cx.notify();
     }
 
-    pub fn set_columns(&mut self, columns: Vec<Column>, cx: &mut Context<Self>) {
+    /// Other columns, or the same ones otherwise. The active cell stays in its column, and an
+    /// edge that is being dragged stays under the pointer.
+    pub fn set_columns(&mut self, mut columns: Vec<Column>, cx: &mut Context<Self>) {
+        let width = |id: &str| {
+            let mut now = self.columns.iter();
+            now.find(|column| column.is(id)).map(|column| column.width)
+        };
+        if let Some(resizing) = &self.resizing
+            && let Some(column) = columns.iter_mut().find(|it| it.is(&resizing.column))
+        {
+            column.width = width(&resizing.column).unwrap_or(column.width);
+        }
+        let active = self.column_id(self.active.column);
+        if let Some(at) = columns.iter().position(|column| column.is(&active)) {
+            self.active.column = at;
+        }
         self.columns = columns;
         self.keep_active();
         cx.notify();
@@ -818,16 +879,71 @@ impl Table {
         }
     }
 
-    fn resize(&mut self, column: &str, width: f32, cx: &mut Context<Self>) {
+    /// Gives the column a width, of which the view is told once the user is done.
+    fn resize(&mut self, column: &str, width: f32, done: bool, cx: &mut Context<Self>) {
         let [narrow, wide] = Theme::of(cx).widths.column;
         if let Some(column) = self.columns.iter_mut().find(|found| found.is(column)) {
             let width = width.clamp(narrow, wide);
             if (column.width - width).abs() > f32::EPSILON {
                 column.width = width;
-                cx.emit(Event::Resized(column.id.clone(), width));
+                if done {
+                    cx.emit(Event::Resized(column.id.clone(), width));
+                }
                 cx.notify();
             }
         }
+    }
+
+    /// Lets go of the edge of a column.
+    fn end_resizing(&mut self, cx: &mut Context<Self>) {
+        let Some(resizing) = self.resizing.take() else {
+            return;
+        };
+        let mut columns = self.columns.iter();
+        if let Some(column) = columns.find(|column| column.is(&resizing.column))
+            && (column.width - resizing.width).abs() > f32::EPSILON
+        {
+            cx.emit(Event::Resized(column.id.clone(), column.width));
+        }
+        cx.notify();
+    }
+
+    /// Follows the pointer with the header it holds.
+    fn drag_header(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let least = f32::from(Theme::of(cx).space.s);
+        let Some(moving) = &self.moving else {
+            return;
+        };
+        let far = (f32::from(at.x) - f32::from(moving.from.x)).abs() > least;
+        if !moving.moved && !far {
+            return;
+        }
+        let x = f64::from(f32::from(at.x) - f32::from(self.bounds.left()));
+        let to = self.frame.column_at(x).and_then(|column| {
+            let middle = self.frame.left(column) + self.frame.column_width(column) / 2.0;
+            let id = self.column_id(column);
+            (id != moving.column).then_some((id, x > middle))
+        });
+        if let Some(moving) = &mut self.moving {
+            moving.moved = true;
+            moving.to = to;
+        }
+        cx.notify();
+    }
+
+    fn drop_header(&mut self, cx: &mut Context<Self>) {
+        let Some(moving) = self.moving.take() else {
+            return;
+        };
+        self.dropped = moving.moved;
+        if let Some((beside, after)) = moving.to {
+            cx.emit(Event::Moved {
+                column: moving.column,
+                beside,
+                after,
+            });
+        }
+        cx.notify();
     }
 
     /// Where the active cell is in the window, as far as the table shows it.
@@ -899,6 +1015,12 @@ impl Table {
         let Place { row, column } = self.active;
         let page = whole((self.frame.height / self.frame.row.max(1.0)).floor()).max(1);
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.moving.take().is_some() {
+            cx.stop_propagation();
+            self.dropped = true;
+            cx.notify();
+            return;
+        }
         if row.is_none() && held.shift && matches!(key, "left" | "right") {
             cx.stop_propagation();
             let width = self.columns.get(column).map_or(0.0, |column| column.width);
@@ -907,7 +1029,7 @@ impl Table {
             } else {
                 width * WIDTH_STEP
             };
-            self.resize(&self.column_id(column), to, cx);
+            self.resize(&self.column_id(column), to, true, cx);
             self.reveal();
             return;
         }
@@ -1026,6 +1148,27 @@ impl Table {
         Some((row, column))
     }
 
+    /// Whether `x`, in the element, is on the mark that ends a value which is wider than its cell.
+    fn is_on_cut(&self, row: usize, column: usize, x: f32, theme: &Theme) -> bool {
+        let Some(shown) = self.columns.get(column).filter(|_| self.expands) else {
+            return false;
+        };
+        let cell = self.rows.cell(row, &shown.id);
+        let size = f32::from(Type::MonoSmall.size(theme));
+        let gap = f32::from(theme.space.s);
+        let icon = f32::from(theme.icon_xs) + gap;
+        let before = if cell.icon.is_some() { icon } else { 0.0 };
+        let after = if cell.mark.is_some() { icon } else { 0.0 };
+        let left = f32::from(near(self.frame.left(column))) + gap + before;
+        let right = f32::from(near(
+            self.frame.left(column) + self.frame.column_width(column),
+        )) - gap
+            - after;
+        // As many characters as are sure not to fit; the others need no count.
+        let fits = whole(f64::from((right - left).max(0.0) / (DIGIT * size)));
+        cell.text.chars().nth(fits).is_some() && (right - 2.0 * DIGIT * size..=right).contains(&x)
+    }
+
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some((row, column)) = self.hit(event.position) else {
@@ -1052,7 +1195,13 @@ impl Table {
             self.toggle(row, cx);
         } else {
             self.select_only(row, cx);
-            if event.click_count == 2 {
+            let x = f32::from(event.position.x) - f32::from(self.bounds.left());
+            if event.click_count == 1 && self.is_on_cut(row, column, x, &Theme::of(cx)) {
+                cx.emit(Event::Expand {
+                    row,
+                    column: self.column_id(column),
+                });
+            } else if event.click_count == 2 {
                 cx.emit(Event::Opened {
                     row,
                     column: self.column_id(column),
@@ -1162,7 +1311,15 @@ impl Draw<'_> {
         let column = self.table.columns.get(at)?;
         let entity = self.entity.clone();
         let menu = self.entity.clone();
+        let held = self.entity.clone();
         let id = column.id.clone();
+        let taken = column.id.clone();
+        let moving = self.table.moving.as_ref().filter(|moving| moving.moved);
+        let carried = moving.is_some_and(|moving| column.is(&moving.column));
+        let landing = moving
+            .and_then(|moving| moving.to.as_ref())
+            .filter(|(beside, _)| column.is(beside))
+            .map(|(_, after)| *after);
         let sorted = column.order.map(|order| match order {
             Order::Rising => (Icon::ArrowUp, SortDirection::Ascending),
             Order::Falling => (Icon::ArrowDown, SortDirection::Descending),
@@ -1185,6 +1342,21 @@ impl Draw<'_> {
             .cursor_pointer()
             .hover(move |style| style.bg(c.hover))
             .active(move |style| style.bg(c.pressed))
+            .when(carried, |el| el.bg(c.pressed))
+            .when(self.table.movable, |el| {
+                el.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    held.update(cx, |table, cx| {
+                        table.dropped = false;
+                        table.moving = Some(Moving {
+                            column: taken.clone(),
+                            from: event.position,
+                            to: None,
+                            moved: false,
+                        });
+                        cx.notify();
+                    });
+                })
+            })
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 menu.update(cx, |table, cx| {
                     window.focus(&table.focus, cx);
@@ -1203,6 +1375,9 @@ impl Draw<'_> {
             })
             .on_click(move |_, window, cx| {
                 entity.update(cx, |table, cx| {
+                    if std::mem::take(&mut table.dropped) {
+                        return;
+                    }
                     window.focus(&table.focus, cx);
                     table.active = Place {
                         row: None,
@@ -1229,7 +1404,17 @@ impl Draw<'_> {
                 )
             })
             .children(sorted.map(|(icon, _)| icon.draw(theme.icon_xs, c.accent)))
-            .child(self.grip(column));
+            .child(self.grip(column))
+            // Where the header that is dragged would go.
+            .children(landing.map(|after| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(theme.stripe)
+                    .bg(c.accent)
+                    .map(|el| if after { el.right_0() } else { el.left_0() })
+            }));
         Some(self.mark(cell, self.is_active(None, at)).into_any_element())
     }
 
@@ -1268,6 +1453,11 @@ impl Draw<'_> {
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 cx.stop_propagation();
                 entity.update(cx, |table, cx| {
+                    if event.click_count == 2 {
+                        table.resizing = None;
+                        cx.emit(Event::Fits(id.clone()));
+                        return;
+                    }
                     table.resizing = Some(Resizing {
                         column: id.clone(),
                         from: f32::from(event.position.x),
@@ -1639,7 +1829,7 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
     .all()
 }
 
-/// Follows the pointer while the edge of a column is dragged.
+/// Follows the pointer while the edge of a column or its header is dragged.
 fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
     let moved = entity.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1647,8 +1837,9 @@ fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
             moved.update(cx, |table, cx| {
                 if let Some(resizing) = table.resizing.clone() {
                     let by = f32::from(event.position.x) - resizing.from;
-                    table.resize(&resizing.column, resizing.width + by, cx);
+                    table.resize(&resizing.column, resizing.width + by, false, cx);
                 }
+                table.drag_header(event.position, cx);
             });
         }
     });
@@ -1656,8 +1847,8 @@ fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
     window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
         if phase.bubble() {
             released.update(cx, |table, cx| {
-                table.resizing = None;
-                cx.notify();
+                table.end_resizing(cx);
+                table.drop_header(cx);
             });
         }
     });
@@ -1714,7 +1905,8 @@ impl Render for Table {
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
                         measured.update(cx, |table, _| table.bounds = bounds);
-                        if measured.read(cx).resizing.is_some() {
+                        let table = measured.read(cx);
+                        if table.resizing.is_some() || table.moving.is_some() {
                             follow_edge(&measured, window);
                         }
                     },

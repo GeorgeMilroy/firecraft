@@ -11,6 +11,7 @@ use firecraft_model::firestore::Reference;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -66,6 +67,8 @@ pub(super) enum Held {
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
     revision: u64,
+    /// Of the columns.
+    arrangement: u64,
     folds: u64,
     form: JsonForm,
     settings: DisplaySettings,
@@ -124,22 +127,22 @@ impl Pane {
 }
 
 /// How wide `characters` are drawn in the face of data.
-fn wide(characters: usize, theme: &Theme) -> f32 {
+pub(super) fn wide(characters: usize, theme: &Theme) -> f32 {
     /// The width of a character of the monospace face, as a part of its size.
     const ADVANCE: f32 = 0.62;
     let count = u16::try_from(characters).unwrap_or(u16::MAX);
     f32::from(count) * ADVANCE * f32::from(Type::MonoSmall.size(theme))
 }
 
-/// The lines of a card, whose title is the first column, the ID (FS-021).
-fn card_lines(names: &[String]) -> Vec<Line> {
-    names
-        .iter()
-        .skip(1)
+/// The lines of a card, whose title is the ID: the pinned columns first (FS-021).
+fn card_lines(collection: &Collection) -> Vec<Line> {
+    let columns = collection.shown_columns().iter();
+    columns
+        .filter(|column| column.key != ColumnKey::Id)
         .take(CARD_FIELDS)
-        .map(|name| Line {
-            id: name.clone().into(),
-            label: name.clone().into(),
+        .map(|column| Line {
+            id: column.name().into(),
+            label: column.name().into(),
         })
         .collect()
 }
@@ -150,7 +153,7 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
     let sides =
         2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
     collection
-        .columns()
+        .shown_columns()
         .iter()
         .map(|column| {
             let name = column.name();
@@ -176,16 +179,14 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
                 0.0
             };
             let width = collection
-                .looks
-                .widths
-                .get(&name)
+                .width_of(&column.key)
                 .map(|width| width * theme.scale)
                 .unwrap_or_else(|| {
                     wide(column.characters, theme).max(wide(head, theme) + arrow) + sides
                 })
                 .clamp(narrow, widest);
             let mut drawn = Column::new(name, label, width).order(order);
-            if is_id {
+            if collection.is_pinned(&column.key) {
                 drawn = drawn.pinned();
             }
             if let (Some(kind), Some(label)) = (column.kind, kind) {
@@ -293,6 +294,7 @@ impl AppView {
     fn seen(&self, revision: u64, pane: &Pane, form: JsonForm, cx: &Context<Self>) -> Seen {
         Seen {
             revision,
+            arrangement: 0,
             folds: pane.folds,
             form,
             settings: self.front.display().0,
@@ -312,7 +314,10 @@ impl AppView {
         let collection = self.front.firestore.collection(tab)?;
         let way = self.way_of(collection);
         let form = collection.looks.json.form;
-        let seen = self.seen(collection.revision(), pane, form, cx);
+        let mut seen = self.seen(collection.revision(), pane, form, cx);
+        if matches!(way, Way::Table | Way::Cards) {
+            seen.arrangement = collection.arrangement();
+        }
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
         if stale {
@@ -336,11 +341,6 @@ impl AppView {
                         .map(|(place, _)| place)
                         .collect();
                     let all = collection.is_all_selected();
-                    let names: Vec<String> = collection
-                        .columns()
-                        .iter()
-                        .map(|column| column.name())
-                        .collect();
                     let held = Held::Documents(documents.clone());
                     if way == Way::Table {
                         let table = self.grid(
@@ -348,7 +348,7 @@ impl AppView {
                         );
                         table.update(cx, |table, cx| table.set_selection(selected, all, cx));
                     } else {
-                        let lines = card_lines(&names);
+                        let lines = card_lines(collection);
                         self.cards(tab, pane, name, lines, documents, held, seen, window, cx);
                     }
                 }
@@ -501,7 +501,7 @@ impl AppView {
             let bars = [tr!("Rows").into(), tr!("Columns").into()];
             let table = Table::new(name, bars, columns, rows, cx);
             match way {
-                Way::Table | Way::Cards => table.numbered(),
+                Way::Table | Way::Cards => table.numbered().movable().expands(),
                 Way::Tree => table.tree(),
                 Way::Json => table.lines().numbered(),
             }
@@ -786,14 +786,31 @@ impl AppView {
         match event {
             Event::Sort(column) => self.sort_by(tab, way, column, window, cx),
             Event::Resized(column, width) => {
-                let scale = Theme::of(cx).scale;
-                if way == Way::Table
-                    && let Some(collection) = self.front.firestore.collection_mut(tab)
-                {
-                    collection
-                        .looks
-                        .widths
-                        .insert(column.to_string(), width / scale);
+                let width = width / Theme::of(cx).scale;
+                if way == Way::Table {
+                    self.arrange(
+                        tab,
+                        column,
+                        |key| Arrange::Width(key, Some(width)),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Event::Fits(column) => {
+                if way == Way::Table {
+                    self.arrange(tab, column, |key| Arrange::Width(key, None), window, cx);
+                }
+            }
+            Event::Moved {
+                column,
+                beside,
+                after,
+            } => {
+                if let Some(beside) = self.column_key(tab, beside) {
+                    let after = *after;
+                    let place = |key| Arrange::Place(key, beside, after);
+                    self.arrange(tab, column, place, window, cx);
                 }
             }
             Event::Selected => {
@@ -809,6 +826,7 @@ impl AppView {
                 }
             }
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
+            Event::Expand { row, column } => self.expand(tab, *row, column, window, cx),
             Event::Copy => self.copy_shown(tab, false, window, cx),
             Event::Menu { row, column, at } => {
                 self.data_menu(tab, way, *row, column, *at, window, cx);
@@ -991,7 +1009,11 @@ fn referred(from: &Spot, reference: &Reference) -> Spot {
     Spot::database(&from.connection, reference.database.database()).at(reference.path.format())
 }
 
-fn input<'a>(source: JsonSource<'a>, revision: u64, show: &'a Showing) -> JsonViewInput<'a> {
+pub(super) fn input<'a>(
+    source: JsonSource<'a>,
+    revision: u64,
+    show: &'a Showing,
+) -> JsonViewInput<'a> {
     JsonViewInput {
         label: "",
         source,

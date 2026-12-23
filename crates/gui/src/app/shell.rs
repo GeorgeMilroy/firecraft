@@ -138,6 +138,8 @@ impl AppView {
             .children(self.switcher_panel(theme, window, cx))
             .children(self.picker_panel(theme, window, cx))
             .children(self.going_panel(theme, window, cx))
+            .children(self.chooser_panel(theme, window, cx))
+            .children(self.expanded_panel(theme, window, cx))
             .children(self.palette_panel(theme, window, cx))
             .children(self.dialog_layer(theme, window, cx))
             .child(self.held.toasts.clone())

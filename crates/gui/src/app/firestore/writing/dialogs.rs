@@ -692,7 +692,10 @@ impl AppView {
                 ],
             ),
             Sheet::Question(question) => {
-                Self::question_layer(question, inputs, body, back(tr!("Cancel")), view, theme)
+                // What the table hides is deleted with the rest.
+                let hidden = self.front.firestore.hidden_note(question);
+                let back = back(tr!("Cancel"));
+                Self::question_layer(question, hidden, inputs, body, back, view, theme)
             }
             Sheet::Meanwhile { edit, target, .. } => {
                 let edit = self.front.firestore.writing.edit(*edit);
@@ -938,6 +941,7 @@ impl AppView {
 
     fn question_layer(
         question: &Question,
+        hidden: Option<String>,
         inputs: &Inputs,
         body: Div,
         back: Button,
@@ -977,11 +981,15 @@ impl AppView {
         } else {
             confirm.on_click(answers(view, question.number, Answer::Yes))
         };
-        let lines = question.lines.iter().enumerate().map(|(at, line)| {
-            say(line, Type::Small, theme.colors.text, theme)
-                .id(("line", at))
-                .w_full()
-        });
+        let lines = hidden
+            .iter()
+            .chain(&question.lines)
+            .enumerate()
+            .map(|(at, line)| {
+                say(line, Type::Small, theme.colors.text, theme)
+                    .id(("line", at))
+                    .w_full()
+            });
         let body = body
             .child(Self::goes_to(&question.target, theme))
             .child(Self::named_paths(&question.paths, theme))

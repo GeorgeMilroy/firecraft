@@ -82,10 +82,15 @@ pub(super) fn whole(path: &str, step: Type, color: Rgba, theme: &Theme) -> State
 /// The last part of a path, or an ID, as a title names it: marked in the same way, and only its
 /// two ends when it is long.
 pub(super) fn short(path: &str) -> String {
+    short_name(path.rsplit('/').next().unwrap_or(path))
+}
+
+/// The name of a field as a title names it: like [`short`], but a slash in it is a part of it.
+pub(super) fn short_name(name: &str) -> String {
     /// How many characters a title has room for, and how many of them are of the end.
     const MOST: usize = 60;
     const END: usize = 15;
-    let name = value::inert(path.rsplit('/').next().unwrap_or(path)).0;
+    let name = value::inert(name).0;
     let length = name.chars().count();
     if length <= MOST {
         return name;

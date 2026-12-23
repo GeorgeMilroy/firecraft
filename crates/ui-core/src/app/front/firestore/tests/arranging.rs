@@ -6,8 +6,10 @@ mod the_layout_of_the_columns {
     use firecraft_engine::commands::data_views::{
         GetLayout, GetLayoutParams, Layout, SaveLayout, SaveLayoutParams,
     };
-    use firecraft_engine::commands::view_state::Service;
+    use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, Service};
     use firecraft_model::firestore::FieldPath;
+    use firecraft_model::{Category, Error, error_code};
+    use firecraft_ports::fakes::FakeKvStore;
     use firecraft_testkit::covers;
     use serde_json::json;
 
@@ -64,6 +66,8 @@ mod the_layout_of_the_columns {
             (rig.drawn(ada), rig.drawn(bo)),
             ("/ a b c".into(), "/ b z".into())
         );
+        let collection = rig.front.firestore.collection(ada).unwrap();
+        assert!(collection.is_pinned(&ColumnKey::Id));
         rig.arrange(ada, Arrange::Step(field("c"), true));
         assert_eq!(rig.drawn(ada), "/ a c b");
         rig.arrange(ada, Arrange::Pin(field("b"), true));
@@ -88,11 +92,7 @@ mod the_layout_of_the_columns {
         assert_eq!(rig.sent(), 0);
         rig.arrange(bo, Arrange::Reset);
         assert_eq!(rig.drawn(bo), "/ b z");
-        assert_eq!(
-            rig.drawn(ada),
-            "/ b a c",
-            "in the order they were set back to"
-        );
+        assert_eq!(rig.drawn(ada), "/ a b c", "each as its rows bring them");
     }
 
     #[test]
@@ -119,42 +119,133 @@ mod the_layout_of_the_columns {
         assert_eq!(rig.drawn(tab), "/ a c `0`");
     }
 
-    #[test]
-    fn what_the_user_does_wins_over_what_is_read_and_the_preview_stays() {
-        covers!("FS-022");
-        let mut rig = Rig::wide("users/ada");
+    /// What is kept of the columns of the users, with a preview beside it.
+    const KEPT: &str = r#"[{"field":"c","placed":true},{"id":true},{"field":"b","hidden":true}]"#;
+
+    fn keep(rig: &Rig) {
         rig.call::<SaveLayout>(SaveLayoutParams {
             service: Service::Firestore,
             pattern: "users".into(),
             layout: Layout {
-                columns: r#"[{"field":"c"},{"id":true}]"#.into(),
+                columns: KEPT.into(),
                 preview: "kept".into(),
             },
         });
-        let tab = rig.open("users");
-        assert_eq!(rig.drawn(tab), "c / a b", "the ID is not pinned there");
-        rig.act(crate::app::front::Action::CloseTab(tab));
-        // Arranged before the layout was read.
-        let spot = rig.root().at("users");
-        rig.ask(Reading::Open(spot));
-        let tab = rig.front.workspace.focused_tab().unwrap().id();
-        rig.front.firestore.layouts.put(
-            "users",
-            crate::data_views::layout::ColumnLayout::automatic(),
-        );
-        rig.settle();
-        assert_eq!(rig.drawn(tab), "/ a b c");
-        let kept = rig.kept("users").unwrap();
-        assert_eq!(kept.preview, "kept");
-        assert!(
-            kept.columns.starts_with(r#"[{"id":true,"pinned":true}"#),
-            "{}",
-            kept.columns
-        );
+    }
+
+    fn fail_reading(rig: &Rig) {
+        let error = Error::new(Category::Internal, error_code!("test.read_failed"));
+        rig.kv.faults().fail_next(FakeKvStore::SCAN, error);
     }
 
     #[test]
-    fn a_layout_that_cannot_be_kept_is_said_and_holds_here() {
+    fn a_change_made_before_the_layout_is_read_is_made_to_what_was_kept() {
+        covers!("FS-022");
+        for (how, drawn) in [
+            (Arrange::Hide(field("a"), true), "c /"),
+            (Arrange::Pin(field("b"), true), "c / a"),
+            (Arrange::Width(field("a"), Some(99.0)), "c / a"),
+            (Arrange::Place(field("a"), field("c"), false), "a c /"),
+        ] {
+            let mut rig = Rig::wide("users/ada");
+            keep(&rig);
+            // The rows are there before what was kept is.
+            fail_reading(&rig);
+            let tab = rig.open("users");
+            assert_eq!(rig.drawn(tab), "/ a b c");
+            rig.arrange(tab, how.clone());
+            assert_eq!(rig.drawn(tab), drawn, "{how:?}");
+            let kept = rig.kept("users").unwrap();
+            assert_eq!(kept.preview, "kept");
+            rig.act(crate::app::front::Action::CloseTab(tab));
+            let tab = rig.open("users");
+            assert_eq!(rig.drawn(tab), drawn, "{how:?} is there again");
+        }
+    }
+
+    #[test]
+    fn a_column_shown_again_stands_where_it_stood() {
+        covers!("FS-022");
+        let mut rig = Rig::wide("users/ada");
+        keep(&rig);
+        let tab = rig.open("users");
+        assert_eq!(rig.drawn(tab), "c / a", "the ID is not pinned there");
+        rig.arrange(tab, Arrange::Hide(field("b"), false));
+        assert_eq!(rig.drawn(tab), "c / b a");
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_read_is_said_and_not_written_over() {
+        covers!("FS-022");
+        let mut rig = Rig::wide("users/ada");
+        keep(&rig);
+        fail_reading(&rig);
+        let tab = rig.open("users");
+        assert_eq!(rig.drawn(tab), "/ a b c");
+        let news = rig.front.firestore.writing.take_news();
+        let said = |text: &str| news.iter().filter(|it| it.text.contains(text)).count();
+        assert_eq!(said("The layout of the columns could not be read"), 1);
+        // A change holds here, and is neither kept nor lost for good.
+        fail_reading(&rig);
+        rig.arrange(tab, Arrange::Width(field("a"), Some(99.0)));
+        let news = rig.front.firestore.writing.take_news();
+        assert!(news.iter().any(|it| it.text.contains("not remembered")));
+        let width = |rig: &Rig| {
+            let collection = rig.front.firestore.collection(tab).unwrap();
+            collection.width_of(&field("a"))
+        };
+        assert_eq!(width(&rig), Some(99.0));
+        assert_eq!(rig.kept("users").unwrap().columns, KEPT);
+        // The next one reads it again, and both are made to it.
+        rig.arrange(tab, Arrange::Pin(field("a"), true));
+        assert_eq!(rig.drawn(tab), "a c /");
+        assert_eq!(width(&rig), Some(99.0));
+        let kept = rig.kept("users").unwrap();
+        assert_eq!(kept.preview, "kept");
+        for part in [r#""b","hidden":true"#, r#""c","placed":true"#, "99"] {
+            assert!(kept.columns.contains(part), "{}", kept.columns);
+        }
+    }
+
+    #[test]
+    fn a_layout_holds_what_differs_and_forgets_the_columns_unseen_longest() {
+        covers!("FS-022");
+        let mut rig = Rig::new();
+        let field_of = |time: usize, at: usize| format!("t{time}n{at:03}{}", "x".repeat(24));
+        let nothing = json!({"nullValue": null});
+        let row = |time: usize| {
+            let names = (0..400).map(|at| (field_of(time, at), nothing.clone()));
+            let all: serde_json::Map<_, _> =
+                names.chain([("a".to_owned(), nothing.clone())]).collect();
+            serde_json::Value::from(all)
+        };
+        rig.put("users/ada", row(0));
+        let tab = rig.open("users");
+        rig.front.firestore.writing.take_news();
+        rig.arrange(tab, Arrange::Hide(field("a"), true));
+        assert_eq!(
+            rig.kept("users").unwrap().columns,
+            r#"[{"field":"a","hidden":true}]"#,
+            "not every name that was ever seen"
+        );
+        // A place is told by all that stand before it, which other rows no longer have.
+        for time in 0..8 {
+            rig.put("users/ada", row(time));
+            rig.read(Reading::Refresh(tab));
+            let last = field(&field_of(time, 399));
+            let before = field(&field_of(time, 398));
+            rig.arrange(tab, Arrange::Place(last, before, false));
+            let news = rig.front.firestore.writing.take_news();
+            assert!(news.is_empty(), "{time}: {}", news[0].text);
+        }
+        let kept = rig.kept("users").unwrap().columns;
+        assert!(kept.len() <= MAX_VIEW_BYTES);
+        assert!(!kept.contains("t0n"), "the oldest went");
+        assert!(kept.contains("t7n399") && kept.contains(r#""a","hidden":true"#));
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_kept_says_why_and_holds_here() {
         covers!("FS-022");
         let mut rig = Rig::new();
         let long = |at: usize| format!("{at:03}{}", "n".repeat(900));
@@ -164,12 +255,19 @@ mod the_layout_of_the_columns {
         rig.put("users/ada", fields.into());
         let tab = rig.open("users");
         rig.front.firestore.writing.take_news();
-        rig.arrange(tab, Arrange::Hide(field(&long(1)), true));
+        for at in 0..60 {
+            rig.arrange(tab, Arrange::Hide(field(&long(at)), true));
+        }
+        assert!(rig.front.firestore.writing.take_news().is_empty());
+        for at in 60..80 {
+            rig.arrange(tab, Arrange::Hide(field(&long(at)), true));
+        }
         let news = rig.front.firestore.writing.take_news();
-        assert_eq!(news.len(), 1);
-        assert!(news[0].text.contains("not remembered"), "{}", news[0].text);
-        assert!(!news[0].text.contains("nnn"));
+        let said = &news.last().unwrap().text;
+        assert!(said.contains("not remembered"), "{said}");
+        assert!(said.contains("longer than 64 KiB"), "{said}");
+        assert!(!said.contains("nnn"));
         let collection = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(collection.hidden_columns(), 1);
+        assert_eq!(collection.hidden_columns(), 80);
     }
 }

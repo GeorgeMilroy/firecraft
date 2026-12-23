@@ -8,7 +8,7 @@ use firecraft_engine::commands::data_views::{
     GetLayout, GetLayoutOutput, GetLayoutParams, Layout, SaveLayout, SaveLayoutOutput,
     SaveLayoutParams,
 };
-use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, Service};
+use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, Service, VIEW_TOO_LARGE};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
 use firecraft_model::json::{Limits, Number, Style, Value, read, write};
@@ -40,6 +40,65 @@ pub enum Arrange {
 /// Widths come from the pointer and from what was read, and are numbers both times.
 impl Eq for Arrange {}
 
+/// A change of the layout, in one table.
+pub(super) struct Arranging {
+    pub how: Arrange,
+    /// The columns that the table has.
+    pub found: Vec<ColumnKey>,
+    /// The layout after it.
+    pub layout: ColumnLayout,
+}
+
+/// `layout` after `how`, in a table with the columns `found`; none when that changes nothing.
+pub(super) fn arranged(
+    layout: &ColumnLayout,
+    how: &Arrange,
+    found: &[ColumnKey],
+) -> Option<ColumnLayout> {
+    let named = match how {
+        Arrange::Hide(key, _) | Arrange::Pin(key, _) | Arrange::Step(key, _) => vec![key],
+        Arrange::Width(key, _) => vec![key],
+        Arrange::Place(key, target, _) => vec![key, target],
+        Arrange::Reset => Vec::new(),
+    };
+    let mut after = layout.over(found);
+    named
+        .into_iter()
+        .for_each(|key| after.ensure(key.clone(), false));
+    let before = after.clone();
+    match how {
+        Arrange::Hide(key, hidden) => after.set_hidden(key, *hidden),
+        Arrange::Pin(key, pinned) => after.set_pinned(key, *pinned),
+        Arrange::Step(key, left) => {
+            after.move_shown(key, *left);
+        }
+        Arrange::Place(key, target, last) => {
+            after.move_to(key, target, *last);
+        }
+        Arrange::Width(key, width) => after.set_width(key, *width),
+        Arrange::Reset => after = ColumnLayout::automatic().over(found),
+    }
+    if after == before {
+        return None;
+    }
+    let there: HashSet<&ColumnKey> = found.iter().collect();
+    for column in &mut after.columns {
+        column.unseen = if there.contains(&column.key) {
+            0
+        } else {
+            column.unseen.saturating_add(1)
+        };
+    }
+    let differing = after.clone().differing();
+    // Left out, a column comes back where the rows bring it, which is to be where it stands.
+    let stands = |layout: &ColumnLayout| {
+        let keys = layout.columns.iter().map(|column| column.key.clone());
+        keys.filter(|key| there.contains(key)).collect::<Vec<_>>()
+    };
+    let same = stands(&differing.over(found)) == stands(&after);
+    Some(if same { differing } else { after })
+}
+
 /// What is remembered for one pattern.
 #[derive(Default)]
 struct Remembered {
@@ -54,6 +113,10 @@ struct Remembered {
     saving: Option<Running<SaveLayoutOutput>>,
     /// The user changed it since it was last sent.
     unsaved: bool,
+    /// What the user changed before it was read, in a table with these columns: it is changed so
+    /// in what was kept, once that is there.
+    changed: Vec<Arrange>,
+    found: Vec<ColumnKey>,
 }
 
 /// The layouts of the patterns that tabs show.
@@ -75,14 +138,17 @@ impl Layouts {
         (of.version > 0).then_some((of.version, of.layout.as_ref()))
     }
 
-    /// Takes over a layout that the user made, to be remembered. Its version.
-    pub(super) fn put(&mut self, pattern: &str, layout: ColumnLayout) -> u64 {
+    /// Takes over a change that the user made, to be remembered.
+    pub(super) fn put(&mut self, pattern: &str, change: Arranging) {
         let version = self.next();
         let of = self.of.entry(pattern.to_owned()).or_default();
         of.version = version;
-        of.layout = Some(layout);
+        of.layout = Some(change.layout);
         of.unsaved = true;
-        version
+        if !of.read {
+            of.changed.push(change.how);
+            of.found = change.found;
+        }
     }
 
     /// Reads and saves what is due for the patterns `used`, and lets go of the others. Why a
@@ -96,21 +162,24 @@ impl Layouts {
                     Ok(output) => {
                         of.read = true;
                         let layout = output.layout;
-                        let columns = layout.as_ref().and_then(|it| from_json(&it.columns));
+                        let mut columns = layout.as_ref().and_then(|it| from_json(&it.columns));
                         of.preview = layout.map_or_else(String::new, |it| it.preview);
-                        // What the user did meanwhile is newer.
-                        if of.version == 0 {
-                            of.layout = columns;
-                            self.versions = self.versions.wrapping_add(1);
-                            of.version = self.versions;
+                        // What the user did meanwhile is newer, of the columns it was done to.
+                        for how in std::mem::take(&mut of.changed) {
+                            let before = columns.take().unwrap_or_else(ColumnLayout::automatic);
+                            columns = arranged(&before, &how, &of.found).or(Some(before));
                         }
+                        of.layout = columns;
+                        self.versions = self.versions.wrapping_add(1);
+                        of.version = self.versions;
                     }
-                    // Saving over what could not be read would lose the preview beside it.
+                    // Nothing is written over what could not be read: it is read again with the
+                    // next change.
                     Err(error) if of.unsaved => {
                         of.unsaved = false;
                         failed.push(not_remembered(&error));
                     }
-                    Err(_) => {}
+                    Err(error) => failed.push(not_read(&error)),
                 }
             }
             if let Some(result) = of.saving.as_mut().and_then(Running::ended) {
@@ -130,7 +199,7 @@ impl Layouts {
                     service: Service::Firestore,
                     pattern: pattern.clone(),
                     layout: Layout {
-                        columns: to_json(layout),
+                        columns: kept(layout, MAX_VIEW_BYTES.saturating_sub(of.preview.len())),
                         preview: of.preview.clone(),
                     },
                 }));
@@ -158,7 +227,25 @@ fn ask(engine: &Reader, pattern: &str) -> Running<GetLayoutOutput> {
 }
 
 fn not_remembered(error: &firecraft_model::Error) -> ErrorReport {
+    if error.code() == VIEW_TOO_LARGE {
+        let what = tr!(
+            "The layout of the columns is not remembered: with all that differs from the usual \
+             one it is longer than 64 KiB. It holds until the tab closes."
+        );
+        return ErrorReport {
+            next_step: tr!("Show more of the hidden columns, or reset the columns."),
+            ..report(error, &what)
+        };
+    }
     let what = tr!("The layout of the columns is not remembered: it holds until the tab closes.");
+    report(error, &what)
+}
+
+fn not_read(error: &firecraft_model::Error) -> ErrorReport {
+    let what = tr!(
+        "The layout of the columns could not be read. Every column is shown, the hidden ones too, \
+         and the layout that is kept stays as it is."
+    );
     report(error, &what)
 }
 
@@ -179,30 +266,61 @@ pub(super) fn pattern(path: &str, group: bool) -> String {
     segments.collect::<Vec<_>>().join("/")
 }
 
-/// The layout as it is kept: the columns in their order, each with what is not as usual.
-fn to_json(layout: &ColumnLayout) -> String {
+/// A column as it is kept, with what is not as usual.
+fn column_json(column: &LayoutColumn) -> Value {
     let flag = |name: &str, on: bool| on.then(|| (name.to_owned(), Value::Bool(true)));
-    let columns = layout.columns.iter().map(|column| {
-        let key = match &column.key {
-            ColumnKey::Id => (wire!("id").to_owned(), Value::Bool(true)),
-            ColumnKey::Field(path) => (wire!("field").to_owned(), Value::String(path.format())),
-            ColumnKey::Metadata(key) => (wire!("metadata").to_owned(), Value::String(key.clone())),
-        };
-        let width = column.width.and_then(|width| {
-            let number = Number::from_f64(f64::from(width.round()))?;
-            Some((wire!("width").to_owned(), Value::Number(number)))
-        });
-        let mut members = vec![key];
-        members.extend(width);
-        members.extend(flag(wire!("hidden"), column.hidden));
-        members.extend(flag(wire!("pinned"), column.pinned));
-        members.extend(flag(wire!("split"), column.split));
-        Value::Object(members)
+    let key = match &column.key {
+        ColumnKey::Id => (wire!("id").to_owned(), Value::Bool(true)),
+        ColumnKey::Field(path) => (wire!("field").to_owned(), Value::String(path.format())),
+        ColumnKey::Metadata(key) => (wire!("metadata").to_owned(), Value::String(key.clone())),
+    };
+    let width = column.width.and_then(|width| {
+        let number = Number::from_f64(f64::from(width.round()))?;
+        Some((wire!("width").to_owned(), Value::Number(number)))
     });
+    let unseen = (column.unseen > 0)
+        .then(|| Number::from_f64(f64::from(column.unseen)))
+        .flatten()
+        .map(|number| (wire!("unseen").to_owned(), Value::Number(number)));
+    let mut members = vec![key];
+    members.extend(width);
+    members.extend(flag(wire!("hidden"), column.hidden));
+    members.extend(flag(wire!("pinned"), column.pinned));
+    members.extend(flag(wire!("split"), column.split));
+    members.extend(flag(wire!("placed"), column.placed));
+    members.extend(unseen);
+    Value::Object(members)
+}
+
+/// The layout as it is kept: the columns in their order. Where it takes more than `room` bytes
+/// it goes without those that the rows had longest ago; those they have stay.
+fn kept(layout: &ColumnLayout, room: usize) -> String {
+    let columns = layout.columns.iter().map(|column| {
+        let json = column_json(column);
+        // With the comma after it.
+        let size = write(&json, Style::Compact).len().saturating_add(1);
+        (column, json, size)
+    });
+    let mut columns: Vec<_> = columns.collect();
+    let sizes = columns.iter().map(|(_, _, size)| *size);
+    // The brackets, less the comma that the last has not.
+    let mut size = sizes.sum::<usize>().saturating_add(1);
+    let mut oldest: Vec<_> = columns.iter().map(|(it, _, size)| (*it, *size)).collect();
+    oldest.sort_by_key(|(column, _)| std::cmp::Reverse(column.unseen));
+    let mut forgotten = HashSet::new();
+    for (column, its) in oldest {
+        if size <= room || column.unseen == 0 {
+            break;
+        }
+        size = size.saturating_sub(its);
+        forgotten.insert(&column.key);
+    }
+    columns.retain(|(column, ..)| !forgotten.contains(&column.key));
+    let columns = columns.into_iter().map(|(_, json, _)| json);
     write(&Value::Array(columns.collect()), Style::Compact)
 }
 
-/// Reads what [`to_json`] wrote. What is not of that form is no layout, and a column that cannot
+/// Reads what [`kept`] wrote. What is not of that form is no layout, and a column that cannot
 /// be told is left out.
 fn from_json(text: &str) -> Option<ColumnLayout> {
     let limits = Limits {
@@ -246,6 +364,13 @@ fn from_json(text: &str) -> Option<ColumnLayout> {
             width,
             pinned: flag(wire!("pinned")),
             split: flag(wire!("split")),
+            placed: flag(wire!("placed")),
+            unseen: column
+                .get(wire!("unseen"))
+                .and_then(Value::as_number)
+                .and_then(Number::as_u64)
+                .and_then(|count| u32::try_from(count).ok())
+                .unwrap_or_default(),
             key,
         });
     }
@@ -272,7 +397,7 @@ mod tests {
         layout.ensure(ColumnKey::Metadata("created".into()), true);
         layout.set_pinned(&ColumnKey::Id, false);
         layout.set_width(&ColumnKey::Id, Some(200.0));
-        let text = to_json(&layout);
+        let text = kept(&layout, MAX_VIEW_BYTES);
         assert_eq!(
             text,
             r#"[{"id":true,"width":200},{"field":"`a.b`"},{"field":"x","hidden":true},{"metadata":"created","hidden":true}]"#

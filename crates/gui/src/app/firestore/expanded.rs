@@ -10,7 +10,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json_state::{JsonSource, JsonViewState, Prepared};
-use firecraft_ui_core::data_views::value::{full_text, inert};
+use firecraft_ui_core::data_views::value::full_text;
 use firecraft_ui_core::tokens::data::LARGE_VALUE_BYTES;
 use gpui::prelude::*;
 use gpui::{
@@ -20,7 +20,7 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::Offer;
-use super::super::parts::{say, short};
+use super::super::parts::{say, short, short_name};
 use super::panes::{Held, Surface, input, wide};
 use super::show::{LINE, Lines, copied};
 use crate::clipboard;
@@ -175,7 +175,7 @@ impl AppView {
         let show = self.showing(&this);
         let title = tr!(
             "{field} of {document}",
-            field = short(&inert(&name).0),
+            field = short_name(&name),
             document = short(document.id())
         );
         let holds = matches!(value, Value::Map(_) | Value::Array(_));

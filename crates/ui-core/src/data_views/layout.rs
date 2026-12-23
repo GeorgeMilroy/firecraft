@@ -2,7 +2,7 @@
 //! the loaded rows, and the column layout the user makes of them, as a value the table gives
 //! and takes. `app::front::firestore::columns` remembers it for each resource pattern.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use firecraft_model::firestore::{FieldPath, Map, Value};
 
@@ -43,6 +43,11 @@ pub struct LayoutColumn {
     pub pinned: bool,
     /// Whether this map column is split into one column per nested field (UX-106).
     pub split: bool,
+    /// Whether the user gave it its place. The others stand where the rows bring them.
+    pub placed: bool,
+    /// How many changes of the layout ago the rows last had it: what a layout that grows too
+    /// long forgets first.
+    pub unseen: u32,
 }
 
 impl LayoutColumn {
@@ -55,7 +60,20 @@ impl LayoutColumn {
             hidden: false,
             pinned: false,
             split: false,
+            placed: false,
+            unseen: 0,
         }
+    }
+
+    /// Whether it is as a new view shows it, wherever it stands.
+    #[must_use]
+    pub fn is_automatic(&self) -> bool {
+        let new = Self {
+            pinned: self.key == ColumnKey::Id,
+            unseen: self.unseen,
+            ..Self::new(self.key.clone())
+        };
+        *self == new
     }
 }
 
@@ -102,6 +120,52 @@ impl ColumnLayout {
                 ..LayoutColumn::new(key)
             });
         }
+    }
+
+    /// The layout of the columns `found`: as they are found when the user gave none a place, and
+    /// else in the order there is, with new ones last (FS-022).
+    #[must_use]
+    pub fn over<'a>(&self, found: impl IntoIterator<Item = &'a ColumnKey>) -> Self {
+        let mut known: Vec<Option<&LayoutColumn>> = self.columns.iter().map(Some).collect();
+        let places: HashMap<&ColumnKey, usize> =
+            (self.columns.iter().map(|column| &column.key).zip(0..)).collect();
+        let mut of_found = Vec::new();
+        let is_placed = self.columns.iter().any(|column| column.placed);
+        for key in found {
+            let there = places.get(key).and_then(|at| known.get_mut(*at));
+            match there {
+                Some(_) if is_placed => {}
+                Some(there) => of_found.extend(there.take().cloned()),
+                None => of_found.push(LayoutColumn {
+                    pinned: *key == ColumnKey::Id,
+                    ..LayoutColumn::new(key.clone())
+                }),
+            }
+        }
+        let kept = known.into_iter().flatten().cloned();
+        let columns = if is_placed {
+            kept.chain(of_found).collect()
+        } else {
+            of_found.into_iter().chain(kept).collect()
+        };
+        Self { columns }
+    }
+
+    /// The layout without what a table shows so by itself.
+    #[must_use]
+    pub fn differing(mut self) -> Self {
+        if self.columns.iter().any(|column| column.placed) {
+            // The others tell where those stand; what comes after the last one tells nothing.
+            let says = |column: &LayoutColumn| {
+                column.placed || column.key == ColumnKey::Id || !column.is_automatic()
+            };
+            let last = self.columns.iter().rposition(says);
+            self.columns
+                .truncate(last.map_or(0, |last| last.saturating_add(1)));
+        } else {
+            self.columns.retain(|column| !column.is_automatic());
+        }
+        self
     }
 
     /// The columns as they are drawn: pinned first, then the rest, each group in the layout's
@@ -184,6 +248,7 @@ impl ColumnLayout {
             self.columns.insert(from.min(self.columns.len()), moved);
             return false;
         };
+        moved.placed = true;
         moved.pinned = self.columns.get(to).is_some_and(|column| column.pinned);
         let place = if after { to.saturating_add(1) } else { to };
         self.columns.insert(place.min(self.columns.len()), moved);

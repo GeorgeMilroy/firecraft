@@ -187,7 +187,7 @@ fn the_chooser_finds_shows_and_orders_columns() {
     rig.press(&mut stage, "escape");
     assert_eq!(headers(&mut stage)[..3], ["ID", "age", "active"]);
     of_header(&rig, &mut stage, "age", "Columns…");
-    rig.click(&mut stage, "Button", "Show as at first");
+    rig.click(&mut stage, "Button", "Reset columns");
     rig.press(&mut stage, "escape");
     let focused = stage.tree().focused().map(|node| node.name.clone());
     assert_eq!(focused.as_deref(), Some("age"), "the focus is back");

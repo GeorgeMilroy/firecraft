@@ -903,10 +903,10 @@ impl Firestore {
             }
             Reading::Arrange(tab, how) => {
                 if let Some(collection) = self.collection(tab)
-                    && let Some(layout) = collection.arranged_as(&how)
+                    && let Some(change) = collection.arranged_as(how)
                 {
                     let pattern = collection.pattern();
-                    self.layouts.put(&pattern, layout);
+                    self.layouts.put(&pattern, change);
                     self.lay_out(engine);
                 }
             }

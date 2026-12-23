@@ -152,3 +152,18 @@ fn a_value_of_the_tree_is_expanded_too() {
     assert!(has(&mut stage, "MenuItem", "Copy ID"));
     assert!(!has(&mut stage, "MenuItem", "Expand value"));
 }
+
+#[test]
+fn the_title_names_a_field_whole_when_it_has_a_slash() {
+    covers!(UI: "UX-107");
+    let rig = with(
+        "n1",
+        json!({"pay/secret": {"stringValue": "long ".repeat(80)}}),
+    );
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "notes");
+    let cell = stage.tree().starting("GridCell", "long ").name.clone();
+    expand(&rig, &mut stage, &cell);
+    let title = stage.tree().all("Dialog").next().unwrap().name.clone();
+    assert_eq!(title, "`pay/secret` of n1");
+}

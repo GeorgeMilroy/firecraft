@@ -404,7 +404,7 @@ impl AppView {
             .height(Height::Compact)
             .on_click(cx.listener(|this, _, window, cx| this.close_chooser(window, cx)));
         let tab = open.tab;
-        let reset = Button::new("reset-columns", tr!("Show as at first"))
+        let reset = Button::new("reset-columns", tr!("Reset columns"))
             .kind(Kind::Quiet)
             .height(Height::Compact);
         let reset = if collection.is_arranged() {
@@ -483,10 +483,7 @@ impl AppView {
                         .gap(theme.space.xs)
                         .px(theme.space.m)
                         .child(say(
-                            &tr!(
-                                "Kept for every collection at the same place, in any document and \
-                             database."
-                            ),
+                            &tr!("Remembered for this collection path, in every database."),
                             Type::Caption,
                             c.text_secondary,
                             theme,

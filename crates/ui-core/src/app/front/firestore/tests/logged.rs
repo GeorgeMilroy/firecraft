@@ -1185,6 +1185,80 @@ mod the_log {
     }
 
     #[test]
+    fn an_earlier_save_that_is_found_made_is_said_once_the_last_one_ended() {
+        covers!("JOB-260");
+        // Whether the last one was applied. It is found in neither state, or not made.
+        for applied in [true, false] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", Draft::String(String::from("Alicia")));
+            let mut sent = rig.held(ALICE).unwrap();
+            sent["name"] = json!({"stringValue": "Alicia"});
+            let eve = json!({"name": {"stringValue": "Eve"}});
+            lost_between(&rig, ALICE, eve.clone());
+            rig.send(edit);
+            waits(&mut rig);
+            rig.answer_sheet(Answer::Overwrite);
+            *rig.network.lost.lock().unwrap() = Some(applied);
+            rig.agree();
+            waits(&mut rig);
+            rig.mood(Mood::Answers);
+            let is_unknown = |rig: &Rig| {
+                let state = rig.front.firestore.writing.edit(edit).unwrap();
+                state.is_unknown()
+            };
+            assert_eq!(is_unknown(&rig), Some(false));
+            // The first of the two is looked up while the editor waits for the last one.
+            rig.other_writes(ALICE, sent);
+            rig.newest();
+            let first = rig.numbers()[1];
+            rig.ask_log(ActivityDeed::Show(first));
+            assert_eq!(looks_up(&mut rig).made, Some(true));
+            assert_eq!(is_unknown(&rig), Some(false), "it does not wait any more");
+            let mallory = json!({"name": {"stringValue": "Mallory"}});
+            rig.other_writes(ALICE, if applied { mallory } else { eve });
+            rig.write(WriteDeed::Check(edit));
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            let said = state.meanwhile().unwrap().words();
+            if applied {
+                assert_eq!(state.was_saved(), None);
+                assert!(
+                    said.contains("An earlier save of the document was made"),
+                    "{said}"
+                );
+            } else {
+                assert_eq!(state.was_saved(), Some(true), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_became_of_the_last_save_is_not_taken_for_an_earlier_one() {
+        covers!("JOB-260");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        lost_between(&rig, ALICE, json!({"name": {"stringValue": "Eve"}}));
+        rig.send(edit);
+        waits(&mut rig);
+        rig.answer_sheet(Answer::Overwrite);
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.agree();
+        waits(&mut rig);
+        rig.mood(Mood::Answers);
+        // The last one is found made in the Activity view, before the editor asks.
+        rig.newest();
+        assert_eq!(looks_up(&mut rig).made, Some(true));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert_eq!(state.is_unknown(), Some(false));
+        rig.other_writes(ALICE, json!({"name": {"stringValue": "Mallory"}}));
+        rig.write(WriteDeed::Check(edit));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        let said = state.meanwhile().unwrap().words();
+        assert!(!said.contains("An earlier save"), "{said}");
+    }
+
+    #[test]
     fn an_error_of_the_store_that_passes_leaves_the_edit_to_be_looked_up_again() {
         covers!("JOB-260", "LOC-015");
         let (mut rig, edit) = saved_and_lost(Draft::String(String::from("Alicia")), true);

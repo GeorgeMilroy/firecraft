@@ -1063,10 +1063,20 @@ impl Writing {
         if let For::Edit(edit, _) = by
             && made == Some(true)
         {
-            let of_it = |done: &&Done| matches!(done.by, For::Edit(it, _) if it == edit);
-            let is_last = self.at_hand().rfind(of_it).map(|done| done.number) == Some(number);
-            if let Some(edit) = self.edit_mut(edit) {
-                edit.save_was_made(is_last);
+            // The save that the editor waits for tells its own end there.
+            let waits = self.edit(edit).and_then(Edit::waits_for);
+            let ended = |done: &&Done| {
+                matches!(done.by, For::Edit(it, _) if it == edit)
+                    && !done.is_under_way()
+                    && (waits.is_none() || done.log != waits)
+            };
+            let last = self.at_hand().rfind(ended).map(|done| done.number);
+            let is_known = self
+                .at_hand()
+                .filter(ended)
+                .any(|done| done.number == number);
+            if let Some(edit) = self.edit_mut(edit).filter(|_| is_known) {
+                edit.save_was_made(last == Some(number));
             }
         }
     }

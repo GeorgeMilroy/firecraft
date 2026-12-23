@@ -367,9 +367,23 @@ impl Edit {
         });
     }
 
-    /// A save of which it was not known was found to be made: the last one, or an earlier one.
+    /// The entry in the log of the save that is not known yet; none when there is no such save.
+    pub(super) const fn waits_for(&self) -> Option<u64> {
+        match self.state {
+            State::Unknown(entry) | State::Checking(entry, _) => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// A save of which it was not known was found to be made: the last one, or an earlier one. A
+    /// save that is under way or waited for is none of them, and what is found is kept for its end.
     pub(super) const fn save_was_made(&mut self, is_last: bool) {
-        if let State::Changed(meanwhile) = &mut self.state {
+        let meanwhile = match (&mut self.state, &mut self.attempt) {
+            (State::Changed(meanwhile), _) => Some(meanwhile),
+            (_, Some(attempt)) => attempt.back.as_mut(),
+            _ => None,
+        };
+        if let Some(meanwhile) = meanwhile {
             if is_last {
                 meanwhile.saved = Some(true);
             } else {

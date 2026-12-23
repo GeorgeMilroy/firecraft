@@ -284,18 +284,12 @@ impl<R: Clone> Confirming<R> {
 /// asked about; the key itself for one without a name here.
 fn unshown_name(key: &str) -> String {
     type Name = (&'static str, fn() -> String);
-    let names: [Name; 7] = [
+    let names: [Name; 5] = [
         (wire!("retention.activity_days"), || {
             tr!("Days the activity log is kept")
         }),
         (wire!("retention.activity_mib"), || {
             tr!("Size of the activity log, in MiB")
-        }),
-        (wire!("undo.capture"), || {
-            tr!("Keep what a change replaces, for Undo")
-        }),
-        (wire!("safety.production_confirm_items"), || {
-            tr!("Documents a change on Production may write before it asks")
         }),
         (wire!("undo.capture_items"), || {
             tr!("Items one change keeps for Undo")

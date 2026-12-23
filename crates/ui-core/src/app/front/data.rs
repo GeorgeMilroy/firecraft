@@ -35,7 +35,7 @@ pub struct Asking<T> {
 }
 
 impl<T> Asking<T> {
-    const fn new(asking: Invocation<T>) -> Self {
+    pub(super) const fn new(asking: Invocation<T>) -> Self {
         Self {
             statement: Load::Loading,
             asking: Some(asking),
@@ -49,7 +49,7 @@ impl<T> Asking<T> {
         }
     }
 
-    fn follow(&mut self) {
+    pub(super) fn follow(&mut self) {
         if let Some(asking) = &mut self.asking
             && let Some(result) = ended(asking)
         {
@@ -161,6 +161,44 @@ impl Data {
     #[must_use]
     pub const fn summary(&self) -> Option<&Load<SummaryOutput>> {
         self.summary.as_ref()
+    }
+
+    /// How many records of `family` are kept; `None` for some that cannot be counted.
+    #[must_use]
+    pub fn records(&self, family: DataFamily) -> Load<Option<u64>> {
+        if self.stale || self.reading.is_some() {
+            return Load::Loading;
+        }
+        match &self.summary {
+            None | Some(Load::Loading) => Load::Loading,
+            Some(Load::Failed(report)) => Load::Failed(report.clone()),
+            Some(Load::Ready(summary)) => Load::Ready(
+                summary
+                    .families
+                    .iter()
+                    .find(|one| one.family == family)
+                    .and_then(|one| match one.records {
+                        0 if one.bytes > 0 => None,
+                        records => Some(records),
+                    }),
+            ),
+        }
+    }
+
+    /// What is saved is read again.
+    pub(super) const fn read_again(&mut self) {
+        self.stale = true;
+    }
+
+    /// Clears `family`, as the user confirmed it with `statement`.
+    pub(super) fn send_clear(
+        &mut self,
+        engine: &Invoker,
+        family: DataFamily,
+        statement: &Statement,
+    ) {
+        let running = engine.call_confirming::<Clear>(ClearParams { family }, statement.given());
+        self.clearing.push((family, running));
     }
 
     #[must_use]
@@ -372,14 +410,13 @@ impl Data {
 
     /// The user confirmed clearing, once it was said what that removes.
     pub fn confirm_clear(&mut self, engine: &Invoker) {
-        if let Some((family, asking)) = &self.clear
+        if let Some((family, asking)) = self
+            .clear
+            .take_if(|(_, asking)| asking.statement.ready().is_some())
             && let Load::Ready(statement) = &asking.statement
         {
             // Only what the question said: the engine refuses when it is something else by now.
-            let params = ClearParams { family: *family };
-            let running = engine.call_confirming::<Clear>(params, statement.given());
-            self.clearing.push((*family, running));
-            self.clear = None;
+            self.send_clear(engine, family, statement);
         }
     }
 

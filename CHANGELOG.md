@@ -601,6 +601,9 @@ All notable changes to FireCraft are recorded here. The format follows
   the loaded ones, from a column header, the menu of the selection or the command palette. What
   becomes of each document is shown before anything is sent, with those left as they are and why;
   all of them are changed together or none is, and the change can be undone as one.
+- Settings: above how many documents a change on a Production connection asks first, and whether
+  what a change replaces is kept for Undo. Turning that off asks whether what is kept already is
+  deleted at once or stays until its entries in the activity log expire.
 
 ### Changed
 

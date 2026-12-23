@@ -76,6 +76,10 @@ pub struct Preferences {
     pub retry_attempts: u32,
     /// Above how many documents a read asks before it goes on (PRD-015).
     pub large_read: u32,
+    /// Above how many items a write on a Production connection asks first (SEC-052).
+    pub production_confirm: u32,
+    /// Whether what a change replaces is kept, so that it can be undone (JOB-136).
+    pub capture: bool,
     /// How long the query history is kept, in days, and how many queries of each database.
     pub query_history_days: u32,
     pub query_history_items: u32,
@@ -86,8 +90,11 @@ pub struct Preferences {
 }
 
 /// The settings the engine gives by their key alone, with the preference that holds each.
-type Numbers = [(&'static str, fn(&mut Preferences) -> &mut u32); 5];
+type Numbers = [(&'static str, fn(&mut Preferences) -> &mut u32); 6];
 const NUMBERS: Numbers = [
+    (wire!("safety.production_confirm_items"), |it| {
+        &mut it.production_confirm
+    }),
     (wire!("network.retry_attempts"), |it| &mut it.retry_attempts),
     (wire!("retention.query_history_days"), |it| {
         &mut it.query_history_days
@@ -102,6 +109,9 @@ const NUMBERS: Numbers = [
         &mut it.usage_history_days
     }),
 ];
+
+/// The setting [`Preferences::capture`] holds.
+const CAPTURE: &str = wire!("undo.capture");
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -161,6 +171,10 @@ impl Preferences {
                 let _ = engine.set(key, &number);
             }
         }
+        let capture = self.capture.into();
+        if engine.get(CAPTURE).is_ok_and(|kept| kept != capture) {
+            let _ = engine.set(CAPTURE, &capture);
+        }
         engine
     }
 
@@ -192,6 +206,12 @@ impl Preferences {
             switcher_grouping: engine.switcher_grouping,
             page_size: engine.firestore_page_size,
             large_read: engine.large_read_items,
+            capture: engine
+                .get(CAPTURE)
+                .ok()
+                .and_then(|value| value.as_bool())
+                .unwrap_or_default(),
+            production_confirm: 0,
             retry_attempts: 0,
             query_history_days: 0,
             query_history_items: 0,

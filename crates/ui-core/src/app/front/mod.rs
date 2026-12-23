@@ -11,6 +11,7 @@
 pub mod accounts;
 pub mod activity;
 pub mod adding;
+pub mod capturing;
 pub mod data;
 pub mod editing;
 pub mod firestore;
@@ -38,6 +39,7 @@ use firecraft_ports::{
 use self::accounts::Accounts;
 use self::activity::{Activity, ActivityDeed};
 use self::adding::Adding;
+use self::capturing::Capturing;
 use self::data::{Data, Reach};
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
 use self::firestore::logged::why_not_read;
@@ -197,6 +199,8 @@ pub struct Front {
     state: StoreState,
     pub settings: EngineStore,
     pub resetting: Resetting,
+    /// What becomes of the undo snapshots once no more are kept.
+    pub capturing: Capturing,
     pub data: Data,
     pub vault: Vault,
     /// The version and the build, for About.
@@ -261,6 +265,7 @@ impl Front {
             capabilities: host.capabilities,
             settings: EngineStore::new(engine.clone()),
             resetting: Resetting::default(),
+            capturing: Capturing::default(),
             data: Data::default(),
             vault: Vault::default(),
             info: None,
@@ -321,6 +326,8 @@ impl Front {
         let _ = self.settings.follow(&state, &changes);
         self.follow_time_zone(zone);
         self.resetting.follow();
+        self.capturing
+            .follow(&self.engine, &self.settings, &mut self.data);
         self.follow_info();
         let in_settings = self.destination == Destination::Settings;
         let erased = self
@@ -971,6 +978,29 @@ impl Front {
             wake: &self.wake,
         };
         self.data.start_log_export(&reach);
+    }
+
+    /// The user confirmed the changes of settings that `shown` says, line by line: they are sent
+    /// when they are still what is asked about, and nothing is missing to send them.
+    pub fn confirm_change(&mut self, shown: &[String]) {
+        let Some(statement) = self
+            .settings
+            .asked()
+            .filter(|statement| statement.lines() == shown)
+        else {
+            return;
+        };
+        if self.settings.asks_to_keep_none() && !self.capturing.agree(&self.data) {
+            return;
+        }
+        self.settings.asked_with(&statement, false);
+        self.settings.asked_with(&statement, true);
+    }
+
+    /// The user leaves the settings that were asked about as they are.
+    pub fn cancel_change(&mut self) {
+        self.settings.cancel_asked();
+        self.capturing.forget();
     }
 
     /// The user confirmed the reset asked about.

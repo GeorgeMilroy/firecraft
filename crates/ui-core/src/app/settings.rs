@@ -1,8 +1,8 @@
 //! The settings as the interface shows them (UX-164): their sections, what each one is called
 //! and says, its value in words, and what a search finds.
 //!
-//! A setting whose effect no version has yet is not here: the size of the saved data, and how long
-//! the activity log and what Undo needs are kept, come with the changes they are about.
+//! The settings of how much the saved data, the activity log and what Undo needs may take, and for
+//! how long, are not here yet.
 
 use std::ops::RangeInclusive;
 
@@ -96,12 +96,13 @@ impl Section {
                 Setting::RetryAttempts,
                 Setting::SwitcherGrouping,
             ],
-            Self::Safety => &[Setting::LargeRead],
+            Self::Safety => &[Setting::LargeRead, Setting::ProductionConfirm],
             Self::Data => &[
                 Setting::QueryHistoryDays,
                 Setting::QueryHistoryItems,
                 Setting::KnownNamesDays,
                 Setting::UsageHistoryDays,
+                Setting::Capture,
             ],
             Self::Privacy | Self::About => &[],
         }
@@ -136,15 +137,18 @@ pub enum Setting {
     RetryAttempts,
     SwitcherGrouping,
     LargeRead,
+    ProductionConfirm,
     QueryHistoryDays,
     QueryHistoryItems,
     KnownNamesDays,
     UsageHistoryDays,
+    /// Whether what a change replaces is kept for Undo (JOB-136).
+    Capture,
 }
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
@@ -158,10 +162,12 @@ impl Setting {
         Self::RetryAttempts,
         Self::SwitcherGrouping,
         Self::LargeRead,
+        Self::ProductionConfirm,
         Self::QueryHistoryDays,
         Self::QueryHistoryItems,
         Self::KnownNamesDays,
         Self::UsageHistoryDays,
+        Self::Capture,
     ];
 
     #[must_use]
@@ -184,6 +190,10 @@ impl Setting {
             Self::QueryHistoryItems => tr!("Queries kept in the history"),
             Self::KnownNamesDays => tr!("Days the names seen are kept"),
             Self::UsageHistoryDays => tr!("Days the usage history is kept"),
+            Self::ProductionConfirm => {
+                tr!("Documents a change on Production may write before it asks")
+            }
+            Self::Capture => tr!("Keep what a change replaces, for Undo"),
         }
     }
 
@@ -215,7 +225,9 @@ impl Setting {
             | Self::QueryHistoryDays
             | Self::QueryHistoryItems
             | Self::KnownNamesDays
-            | Self::UsageHistoryDays => true,
+            | Self::UsageHistoryDays
+            | Self::ProductionConfirm
+            | Self::Capture => true,
         }
     }
 
@@ -279,6 +291,14 @@ impl Setting {
                 "Once a view would bring its total above this many documents, FireCraft asks \
                  before it reads on."
             ),
+            Self::ProductionConfirm => tr!(
+                "On a connection marked Production, FireCraft asks before a change writes more \
+                 documents than this, and says how many. Before it deletes, it always asks."
+            ),
+            Self::Capture => tr!(
+                "What a change replaces or deletes is kept on this device, encrypted, until its \
+                 entry in the activity log expires, so that the change can be undone."
+            ),
             Self::QueryHistoryDays => {
                 tr!("A query you ran is forgotten once it is older than this.")
             }
@@ -312,6 +332,8 @@ impl Setting {
             Self::RetryAttempts => tr!("Reset attempts of a request"),
             Self::SwitcherGrouping => tr!("Reset projects in the switcher"),
             Self::LargeRead => tr!("Reset when FireCraft asks before a read"),
+            Self::ProductionConfirm => tr!("Reset when a change on Production asks"),
+            Self::Capture => tr!("Reset keeping what a change replaces"),
             Self::QueryHistoryDays => tr!("Reset days the query history is kept"),
             Self::QueryHistoryItems => tr!("Reset queries kept in the history"),
             Self::KnownNamesDays => tr!("Reset days the names seen are kept"),
@@ -327,6 +349,7 @@ impl Setting {
             Self::PageSize => firecraft_engine::firestore::PAGE_SIZES,
             Self::RetryAttempts => numbers::ATTEMPTS,
             Self::LargeRead => firecraft_engine::firestore::queries::LARGE_READ_ITEMS,
+            Self::ProductionConfirm => firecraft_engine::safety::PRODUCTION_CONFIRM_ITEMS,
             Self::QueryHistoryDays | Self::KnownNamesDays | Self::UsageHistoryDays => {
                 numbers::KEPT_DAYS
             }
@@ -344,6 +367,7 @@ impl Setting {
             Self::PageSize => preferences.page_size,
             Self::RetryAttempts => preferences.retry_attempts,
             Self::LargeRead => preferences.large_read,
+            Self::ProductionConfirm => preferences.production_confirm,
             Self::QueryHistoryDays => preferences.query_history_days,
             Self::QueryHistoryItems => preferences.query_history_items,
             Self::KnownNamesDays => preferences.known_names_days,
@@ -372,10 +396,30 @@ impl Setting {
             Self::PageSize => preferences.page_size = number,
             Self::RetryAttempts => preferences.retry_attempts = number,
             Self::LargeRead => preferences.large_read = number,
+            Self::ProductionConfirm => preferences.production_confirm = number,
             Self::QueryHistoryDays => preferences.query_history_days = number,
             Self::QueryHistoryItems => preferences.query_history_items = number,
             Self::KnownNamesDays => preferences.known_names_days = number,
             Self::UsageHistoryDays => preferences.usage_history_days = number,
+            _ => {}
+        }
+    }
+
+    /// Whether it is on in `preferences`, when it is one that is on or off.
+    #[must_use]
+    pub const fn is_on(self, preferences: &Preferences) -> Option<bool> {
+        match self {
+            Self::FindEmulators => Some(preferences.find_emulators_at_start),
+            Self::Capture => Some(preferences.capture),
+            _ => None,
+        }
+    }
+
+    /// Turns it on or off in `preferences`; one that is neither stays as it is.
+    pub const fn turn(self, preferences: &mut Preferences, on: bool) {
+        match self {
+            Self::FindEmulators => preferences.find_emulators_at_start = on,
+            Self::Capture => preferences.capture = on,
             _ => {}
         }
     }
@@ -415,7 +459,9 @@ impl Setting {
             Self::Motion => motion_name(preferences.motion),
             Self::TimeZone => time_zone_name(preferences.time_zone),
             Self::Clock => clock_name(preferences.clock),
-            Self::FindEmulators => on_off(preferences.find_emulators_at_start),
+            Self::FindEmulators | Self::Capture => {
+                self.is_on(preferences).map(on_off).unwrap_or_default()
+            }
             Self::SwitcherGrouping => grouping_name(preferences.switcher_grouping),
             number => number
                 .number(preferences)
@@ -437,9 +483,7 @@ impl Setting {
             Self::Motion => preferences.motion == default.motion,
             Self::TimeZone => preferences.time_zone == default.time_zone,
             Self::Clock => preferences.clock == default.clock,
-            Self::FindEmulators => {
-                preferences.find_emulators_at_start == default.find_emulators_at_start
-            }
+            Self::FindEmulators | Self::Capture => self.is_on(preferences) == self.is_on(&default),
             Self::SwitcherGrouping => preferences.switcher_grouping == default.switcher_grouping,
             number => number.number(preferences) == number.number(&default),
         }
@@ -454,8 +498,10 @@ impl Setting {
             Self::Motion => preferences.motion = default.motion,
             Self::TimeZone => preferences.time_zone = default.time_zone,
             Self::Clock => preferences.clock = default.clock,
-            Self::FindEmulators => {
-                preferences.find_emulators_at_start = default.find_emulators_at_start;
+            Self::FindEmulators | Self::Capture => {
+                if let Some(on) = self.is_on(&default) {
+                    self.turn(preferences, on);
+                }
             }
             Self::SwitcherGrouping => preferences.switcher_grouping = default.switcher_grouping,
             number => {
@@ -476,7 +522,7 @@ impl Setting {
             Self::TimeZone => TIME_ZONES.map(time_zone_name).to_vec(),
             Self::Clock => CLOCKS.map(clock_name).to_vec(),
             Self::SwitcherGrouping => GROUPINGS.map(grouping_name).to_vec(),
-            Self::FindEmulators => vec![on_off(true), on_off(false)],
+            Self::FindEmulators | Self::Capture => vec![on_off(true), on_off(false)],
             Self::Scale => vec![
                 tr!("Smaller interface"),
                 tr!("Larger interface"),
@@ -705,14 +751,12 @@ mod tests {
     use super::*;
     use crate::app::kept::{key_of, setting_of};
 
-    /// A setting the engine has and the interface shows nowhere is one of these, which act on
-    /// changes of documents alone, that no screen makes yet, or is changed by its own act.
-    const WITHOUT_EFFECT: [&str; 8] = [
+    /// A setting the engine has and the interface shows nowhere is one of these: a limit of what is
+    /// kept of the changes of documents, or one that is changed by its own act.
+    const WITHOUT_EFFECT: [&str; 6] = [
         "behavior.first_run_completed",
         "retention.activity_days",
         "retention.activity_mib",
-        "safety.production_confirm_items",
-        "undo.capture",
         "undo.capture_items",
         "undo.capture_mib",
         "store.size_limit_mib",

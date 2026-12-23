@@ -25,7 +25,7 @@ fn open(rig: &Rig, stage: &mut Stage<AppView>) {
 }
 
 /// Creates the document `users/{id}` in the first project, as an earlier session did.
-fn creates(rig: &Rig, id: &str, fields: Value) {
+pub fn creates(rig: &Rig, id: &str, fields: Value) {
     let shop = rig.connections();
     let shop = shop.iter().find(|view| view.name == "Shop, live").unwrap();
     rig.call::<CreateDocument>(CreateParams {

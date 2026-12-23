@@ -563,7 +563,7 @@ impl AppView {
             return self.scale_control(&theme, cx).into_any_element();
         }
         // What is left is on or off.
-        let on = preferences.find_emulators_at_start;
+        let on = setting.is_on(preferences).unwrap_or_default();
         let usable = stored::why_fixed(setting, self.front.store_state())
             .map_or(Use::Ready, |why| Use::Disabled(why.into()));
         div()
@@ -580,8 +580,8 @@ impl AppView {
                 Toggle::switch(id_of("switch", &label), label, on)
                     .label_hidden()
                     .usable(usable)
-                    .on_change(cx.processor(|this: &mut Self, on: bool, window, cx| {
-                        this.change_settings(|kept| kept.find_emulators_at_start = on, window, cx);
+                    .on_change(cx.processor(move |this: &mut Self, on: bool, window, cx| {
+                        this.change_settings(|kept| setting.turn(kept, on), window, cx);
                     })),
             )
             .into_any_element()

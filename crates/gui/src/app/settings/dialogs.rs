@@ -5,11 +5,15 @@ use firecraft_engine::Invoker;
 use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::commands::settings::{Choice as Pick, ConnectionImport};
 use firecraft_engine::connections::view::Shown as Outside;
+use firecraft_engine::settings::SettingChange;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::confirming::{Statement as Changes, change_words};
 use firecraft_ui_core::app::data::{
     Statement, clear_action, copy_goes_too, erase_removes, family_clears, import_deletes,
     import_leaves_out, import_skips,
+};
+use firecraft_ui_core::app::front::capturing::{
+    Already, Capturing, follows, import_leaves, kept_now,
 };
 use firecraft_ui_core::app::front::data::{Asking, Review};
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
@@ -18,6 +22,8 @@ use firecraft_ui_core::app::importing::{
     choice_words, confirmation_words, copy_name, environment_of, member_words, method_words,
     needs_words, unusable_words, value_words,
 };
+use firecraft_ui_core::app::kept::setting_of;
+use firecraft_ui_core::app::settings::Setting;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{emulators, vault};
 use firecraft_ui_core::status::Status;
@@ -184,15 +190,77 @@ fn weakening(statement: &Changes, theme: &Theme) -> Vec<AnyElement> {
         .collect()
 }
 
+/// Whether `change` turns off that what a change replaces is kept.
+fn turns_off_capture(change: &SettingChange) -> bool {
+    setting_of(change.key) == Some(Setting::Capture) && change.to.as_bool() == Some(false)
+}
+
 impl AppView {
-    pub(in crate::app) fn change_body(&self, body: Div, theme: &Theme) -> (Div, Button) {
+    pub(in crate::app) fn change_body(
+        &self,
+        body: Div,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (Div, Button) {
         let statement = self.front.settings.asked().unwrap_or_default();
         let confirm = main(tr!(
             one: "Change setting",
             other: "Change {count} settings",
             count = statement.changes.len(),
         ));
-        (body.children(weakening(&statement, theme)), confirm)
+        let body = body.children(weakening(&statement, theme));
+        if !self.front.settings.asks_to_keep_none() {
+            return (body, confirm);
+        }
+        let (capturing, data) = (&self.front.capturing, &self.front.data);
+        let confirm = if capturing.removes(data) {
+            danger(tr!("Change and delete")).icon(Icon::Trash)
+        } else {
+            confirm
+        };
+        let blocked = capturing.blocked(data);
+        (
+            self.keeping_none(body, theme, cx),
+            guarded(confirm, blocked.as_deref()),
+        )
+    }
+
+    /// What turning off the undo snapshots means, and what becomes of those kept (JOB-136).
+    fn keeping_none(&self, body: Div, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (capturing, data) = (&self.front.capturing, &self.front.data);
+        let text = |text: &str| say(text, Type::Small, theme.colors.text, theme);
+        let body = body
+            .child(text(&follows()))
+            .children(kept_now(data).map(|kept| text(&kept)));
+        if !Capturing::chooses(data) {
+            return body;
+        }
+        let items = Already::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(at, already)| Item::new(at.to_string(), already.name()))
+            .collect();
+        let chosen = capturing.chosen();
+        let place = chosen.and_then(|chosen| Already::ALL.iter().position(|one| *one == chosen));
+        let choice = Choice::radios("already", tr!("What is kept already"), items, place)
+            .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
+                if let Some(already) = Already::ALL.get(at) {
+                    this.front.capturing.choose(*already);
+                }
+                cx.notify();
+            }));
+        let body = body
+            .child(choice)
+            .children(chosen.map(|chosen| text(&chosen.says())));
+        match capturing.deletes().filter(|_| capturing.removes(data)) {
+            Some(Load::Ready(statement)) if statement.deletes_copy => {
+                body.child(text(&copy_goes_too()))
+            }
+            Some(Load::Failed(report)) => {
+                body.child(failure("statement", report, Vec::new(), theme))
+            }
+            _ => body,
+        }
     }
 
     pub(in crate::app) fn reset_body(
@@ -406,6 +474,10 @@ impl AppView {
                                 .tone(Tone::Warning)
                                 .icon(Icon::TriangleAlert)
                         })),
+                )
+                .children(
+                    turns_off_capture(change)
+                        .then(|| say(&import_leaves(), Type::Small, c.text_secondary, theme)),
                 )
                 .children(change.weakens.then(|| {
                     let apply = Toggle::checkbox(

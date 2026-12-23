@@ -1,0 +1,236 @@
+//! Settings of what a change does: above how many documents a change on Production asks, and
+//! whether what a change replaces is kept, with what becomes of what is kept already.
+
+use firecraft_engine::commands::activity::{List, ListParams};
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily, Summary, SummaryParams};
+use firecraft_gui::app::AppView;
+use firecraft_ports::fakes::{FakeFileSink, FakeFileSource};
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use serde_json::json;
+
+use crate::activity::creates;
+use crate::fields::is_disabled;
+use crate::firestore::stocked;
+use crate::pictures::pictures;
+use crate::rig::{Rig, window};
+use crate::say::{assert_says, fill, has, says};
+
+const CAPTURE: &str = "Keep what a change replaces, for Undo";
+const ASKS: &str = "Documents a change on Production may write before it asks";
+const KEEP: &str = "Keep them until their entries expire";
+const DELETE: &str = "Delete them at once";
+const CHOOSE: &str = "Choose what becomes of what is kept already.";
+const TWO: &str = "Of the changes made so far, 2 undo snapshots are kept on this device.";
+
+fn tall() -> Setup {
+    window(1_280.0, 4_000.0)
+}
+
+fn opens(rig: &Rig, section: &str) -> Stage<AppView> {
+    let mut stage = rig.mount(tall());
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", section);
+    stage
+}
+
+/// A device where two changes are logged with what they replaced.
+fn changed() -> Rig {
+    let rig = stocked();
+    creates(&rig, "gina", json!({}));
+    creates(&rig, "hugo", json!({}));
+    assert_eq!(snapshots(&rig), 2);
+    rig
+}
+
+fn snapshots(rig: &Rig) -> u64 {
+    let summary = rig.call::<Summary>(SummaryParams {}).unwrap();
+    let kept = summary.families.iter();
+    kept.filter(|one| one.family == DataFamily::UndoSnapshots)
+        .map(|one| one.records)
+        .sum()
+}
+
+fn entries(rig: &Rig) -> usize {
+    let listed = rig.call::<List>(ListParams::default()).unwrap();
+    listed.entries.len()
+}
+
+fn turns(rig: &Rig, stage: &mut Stage<AppView>) {
+    rig.click(stage, "Switch", CAPTURE);
+}
+
+fn no_dialog(stage: &mut Stage<AppView>) -> bool {
+    let tree = stage.tree();
+    tree.all("Dialog").chain(tree.all("AlertDialog")).count() == 0
+}
+
+#[test]
+fn turning_off_what_undo_needs_asks_what_becomes_of_what_is_kept() {
+    covers!(UI: "JOB-136", "SEC-131");
+    let rig = changed();
+    let mut stage = opens(&rig, "Data");
+    turns(&rig, &mut stage);
+    assert_says(&mut stage, &format!("{CAPTURE}: On to Off"));
+    assert_says(&mut stage, "so no new change can be undone.");
+    assert_says(&mut stage, TWO);
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+    // Neither is chosen for the user, and Enter confirms nothing.
+    assert!(is_disabled(&mut stage, "Change setting"));
+    assert_says(&mut stage, CHOOSE);
+    rig.press(&mut stage, "escape");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(
+        (rig.setting("undo.capture"), snapshots(&rig)),
+        (json!(true), 2)
+    );
+
+    // What was chosen in a question that was left is not chosen in the next.
+    turns(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", DELETE);
+    rig.press(&mut stage, "escape");
+    turns(&rig, &mut stage);
+    assert!(is_disabled(&mut stage, "Change setting"));
+    rig.click(&mut stage, "RadioButton", KEEP);
+    assert_says(&mut stage, "can still be undone, until their entries");
+    pictures(&rig, &mut stage, "keeping-stays", true);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Change setting");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(
+        (rig.setting("undo.capture"), snapshots(&rig)),
+        (json!(false), 2)
+    );
+    assert!(!says(&mut stage, "removed."));
+
+    // On again: nothing is asked.
+    turns(&rig, &mut stage);
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("undo.capture"), true);
+}
+
+#[test]
+fn what_is_kept_is_deleted_at_once_only_when_that_was_chosen_and_the_setting_was_saved() {
+    covers!(UI: "JOB-136", "UX-162", "UX-046");
+    let rig = changed();
+    let mut stage = opens(&rig, "Data");
+    turns(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", DELETE);
+    assert_says(&mut stage, "Every undo snapshot is removed");
+    assert_says(&mut stage, "This cannot be undone.");
+    pictures(&rig, &mut stage, "keeping-goes", false);
+    rig.adapt(&mut stage, tall());
+    assert_eq!(snapshots(&rig), 2, "nothing goes before it is confirmed");
+
+    // The setting cannot be saved, so what undo still needs stays.
+    rig.saved.kv.cut_after(0);
+    rig.click(&mut stage, "Button", "Change and delete");
+    rig.saved.kv.restore();
+    rig.settle(&mut stage);
+    assert!(no_dialog(&mut stage));
+    assert_eq!(
+        (rig.setting("undo.capture"), snapshots(&rig)),
+        (json!(true), 2)
+    );
+}
+
+#[test]
+fn what_was_chosen_to_go_is_gone_and_its_entries_stay() {
+    covers!(UI: "JOB-136");
+    let rig = changed();
+    let mut stage = opens(&rig, "Data");
+    turns(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", DELETE);
+    rig.click(&mut stage, "Button", "Change and delete");
+    rig.settle(&mut stage);
+    assert_eq!(
+        (rig.setting("undo.capture"), snapshots(&rig)),
+        (json!(false), 0)
+    );
+    assert_eq!(entries(&rig), 2);
+    assert_says(&mut stage, "Undo snapshots: 2 saved entries removed.");
+    rig.click(&mut stage, "Button", "Activity");
+    assert!(has(&mut stage, "Grid", "Activity"));
+
+    // With nothing kept there is nothing to choose.
+    rig.set("undo.capture", true);
+    let mut stage = opens(&rig, "Data");
+    turns(&rig, &mut stage);
+    assert_says(&mut stage, "Nothing is kept of the changes made so far.");
+    assert!(!has(&mut stage, "RadioButton", DELETE));
+    rig.click(&mut stage, "Button", "Change setting");
+    assert_eq!(rig.setting("undo.capture"), false);
+}
+
+#[test]
+fn an_import_that_turns_it_off_says_that_what_is_kept_stays() {
+    covers!(UI: "JOB-136");
+    let rig = changed();
+    let mut stage = opens(&rig, "Data");
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(&mut stage, "Button", "Export settings");
+    let file = String::from_utf8(contents.get().unwrap()).unwrap();
+    let file = file.replace("\"undo.capture\": true", "\"undo.capture\": false");
+    let source = FakeFileSource::new("laptop.json", file.into_bytes());
+    rig.picker.choose_files(vec![source]);
+    rig.click(&mut stage, "Button", "Import settings");
+    assert_says(&mut stage, &format!("{CAPTURE}: On to Off"));
+    assert_says(&mut stage, "The undo snapshots kept already stay until");
+}
+
+#[test]
+fn when_a_change_on_production_asks_is_a_number_from_1_to_1000() {
+    covers!(UI: "SEC-052", "UX-164", "SEC-131");
+    let key = "safety.production_confirm_items";
+    let rig = Rig::open();
+    let mut stage = opens(&rig, "Safety");
+    assert_eq!(stage.node("TextInput", ASKS).value, "25");
+    for wrong in ["0", "1001", "many"] {
+        fill(&rig, &mut stage, ASKS, wrong);
+        rig.press(&mut stage, "enter");
+        assert_says(&mut stage, "Enter a whole number from 1 to 1000.");
+        assert_eq!(rig.setting(key), 25);
+    }
+    // Asking sooner protects more; asking later is confirmed.
+    fill(&rig, &mut stage, ASKS, "3");
+    rig.press(&mut stage, "enter");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting(key), 3);
+    fill(&rig, &mut stage, ASKS, "1000");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, &format!("{ASKS}: 3 to 1000"));
+    assert!(!has(&mut stage, "RadioButton", KEEP));
+    assert_eq!(rig.setting(key), 3);
+    rig.click(&mut stage, "Button", "Change setting");
+    assert_eq!(rig.setting(key), 1_000);
+    rig.click(
+        &mut stage,
+        "Button",
+        "Reset when a change on Production asks",
+    );
+    assert_eq!(rig.setting(key), 25);
+}
+
+#[test]
+fn the_question_is_answered_with_the_keyboard_and_goes_when_it_is_answered_elsewhere() {
+    covers!(UI: "UX-121", "SEC-131", "JOB-136");
+    let rig = changed();
+    let mut stage = opens(&rig, "Data");
+    turns(&rig, &mut stage);
+    // Cleared by another window while the question is open: there is nothing left to delete, so
+    // what is confirmed deletes nothing.
+    rig.click(&mut stage, "RadioButton", DELETE);
+    let family = DataFamily::UndoSnapshots;
+    rig.call_confirming::<Clear>(ClearParams { family }, "undo_snapshots")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Nothing is kept of the changes made so far.");
+    // The choice that had the focus is gone, so the focus starts over.
+    rig.press(&mut stage, "tab");
+    rig.press(&mut stage, "tab");
+    assert_eq!(stage.tree().focused().unwrap().name, "Change setting");
+    rig.press(&mut stage, "enter");
+    assert_eq!(rig.setting("undo.capture"), false);
+    assert!(!says(&mut stage, "saved entries removed."));
+}

@@ -33,7 +33,7 @@ fn fill(rig: &Rig, stage: &mut Stage<AppView>, name: &str, text: &str) {
     types(rig, stage, text);
 }
 
-fn is_disabled(stage: &mut Stage<AppView>, name: &str) -> bool {
+pub fn is_disabled(stage: &mut Stage<AppView>, name: &str) -> bool {
     stage.tree().get("Button", name).disabled
 }
 

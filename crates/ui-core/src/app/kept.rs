@@ -114,6 +114,22 @@ impl EngineStore {
             .is_some_and(|settings| !settings.data.capture())
     }
 
+    /// Whether the change that waits for the user's answer turns that off, or is among them.
+    #[must_use]
+    pub fn asks_to_keep_none(&self) -> bool {
+        let capture = key_of(Setting::Capture);
+        self.asking.iter().any(|asking| {
+            capture == Some(asking.key) && asking.params.value.as_bool() == Some(false)
+        })
+    }
+
+    /// Whether a change of `setting` is on its way to the engine.
+    #[must_use]
+    pub fn is_changing(&self, setting: Setting) -> bool {
+        let key = key_of(setting);
+        self.writing.iter().any(|write| key == Some(write.key))
+    }
+
     /// Whether the stored settings could not be read, so that the defaults are shown.
     pub const fn unreadable(&self) -> bool {
         self.unreadable
@@ -394,7 +410,9 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
         Setting::Clock => {
             changed.clock = firecraft_engine::settings::ClockFormat::TwentyFourHour;
         }
-        Setting::FindEmulators => changed.find_emulators_at_start = !base.find_emulators_at_start,
+        Setting::FindEmulators | Setting::Capture => {
+            setting.turn(&mut changed, !setting.is_on(&base).unwrap_or_default());
+        }
         Setting::HubPort => changed.emulator_hub_port = base.emulator_hub_port.saturating_sub(1),
         Setting::UiPort => changed.emulator_ui_port = base.emulator_ui_port.saturating_sub(1),
         Setting::SwitcherGrouping => {
@@ -403,6 +421,7 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
         Setting::PageSize
         | Setting::RetryAttempts
         | Setting::LargeRead
+        | Setting::ProductionConfirm
         | Setting::QueryHistoryDays
         | Setting::QueryHistoryItems
         | Setting::KnownNamesDays

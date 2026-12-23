@@ -655,7 +655,7 @@ impl AppView {
             Kind::Settings(_) => front.editing.settings.close(),
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
-            Kind::Change(_) => front.settings.cancel_asked(),
+            Kind::Change(_) => front.cancel_change(),
             Kind::Reset(..) => front.resetting.asked = None,
             Kind::Clear(_) => front.data.clear = None,
             Kind::ExportLog => front.data.log = None,
@@ -703,12 +703,7 @@ impl AppView {
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
             (Kind::Change(shown), _) => {
-                if let Some(statement) = front.settings.asked()
-                    && statement.lines() == *shown
-                {
-                    front.settings.asked_with(&statement, false);
-                    front.settings.asked_with(&statement, true);
-                }
+                front.confirm_change(shown);
             }
             (Kind::Reset(..), _) => front.confirm_reset(),
             (Kind::Clear(_), _) => front.data.confirm_clear(&engine),
@@ -1017,7 +1012,7 @@ impl AppView {
                 )
             }
             Kind::Group(_) => self.group_body(shown, body(), cx),
-            Kind::Change(_) => self.change_body(body(), theme),
+            Kind::Change(_) => self.change_body(body(), theme, cx),
             Kind::Reset(scope, _) => self.reset_body(*scope, body(), theme),
             Kind::Clear(family) => self.clear_body(*family, body(), theme, cx),
             Kind::ExportLog => self.export_body(body(), theme, cx),

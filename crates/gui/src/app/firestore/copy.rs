@@ -313,6 +313,31 @@ impl AppView {
             offers.extend(self.reference_offer(tab, reference));
         }
         offers.push(Offer::Line);
+        let documents = match held {
+            Some(Held::Documents(documents)) => Some(documents),
+            _ => None,
+        };
+        let missing = self
+            .front
+            .firestore
+            .collection(tab)
+            .zip(documents.and_then(|documents| documents.row(row)))
+            .is_some_and(|(collection, (at, _))| collection.missing().contains(&at));
+        if missing {
+            offers.push(self.create_offer(tab, &spot).into());
+        } else {
+            let selected = self.selected_spots(tab, cx);
+            let selected = if way == Way::Table && selected.contains(&spot) {
+                selected
+            } else {
+                Vec::new()
+            };
+            if way == Way::Table {
+                offers.extend(self.cell_offer(tab, row, column));
+            }
+            offers.extend(self.change_offers(tab, &spot, selected));
+        }
+        offers.push(Offer::Line);
         if way == Way::Table {
             let (tabs, typed) = (column.to_owned(), column.to_owned());
             let absent = value
@@ -347,15 +372,6 @@ impl AppView {
             tr!("Copy path"),
             spot.path().unwrap_or_default().to_owned(),
         ));
-        let missing = self
-            .front
-            .firestore
-            .collection(tab)
-            .zip(match held {
-                Some(Held::Documents(documents)) => documents.row(row),
-                _ => None,
-            })
-            .is_some_and(|(collection, (at, _))| collection.missing().contains(&at));
         if !missing {
             offers.push(
                 Deed::does(
@@ -459,6 +475,9 @@ impl AppView {
                 )
                 .into(),
             );
+            offers.push(Offer::Line);
+            offers.extend(self.change_offers(tab, &spot, Vec::new()));
+            offers.push(Offer::Line);
             offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
             offers.push(copy_text(
                 tr!("Copy path"),
@@ -514,7 +533,9 @@ impl AppView {
         let Some(row) = document.row() else {
             return Vec::new();
         };
-        vec![
+        let mut offers = self.change_offers(tab, document.spot(), Vec::new());
+        offers.push(Offer::Line);
+        offers.extend([
             copy_text(
                 tr!("Copy the document as Typed JSON"),
                 fields_text(&row.fields, document.this()),
@@ -523,6 +544,7 @@ impl AppView {
                 tr!("Copy as plain JSON, which loses types"),
                 plain_fields_text(&row.fields, document.this()),
             ),
-        ]
+        ]);
+        offers
     }
 }

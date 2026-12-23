@@ -13,7 +13,9 @@ use firecraft_ui_core::app::front::editing::{
     COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
     colour_place, groups, hosts, takes_quota,
 };
+use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
+use firecraft_ui_core::app::front::leaving::Leave;
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::Deed;
@@ -28,7 +30,7 @@ use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, 
 
 use super::AppView;
 use super::adding::{Inputs, replace_body};
-use super::firestore::library;
+use super::firestore::{library, writing};
 use super::home::guarded;
 use super::parts::{
     banner, environment_tag, facts, failure, id_of, labelled, loading, rows_of, say, titled,
@@ -98,6 +100,10 @@ pub(super) enum Kind {
     Passphrase(Deed),
     /// Naming, deleting or answering for a query that is kept.
     Library(library::Kind),
+    /// A question about changing documents, by its number.
+    Writing(u64),
+    /// What is not saved would be lost.
+    Leaving(u64),
 }
 
 /// What is typed and chosen in the open dialog.
@@ -120,6 +126,7 @@ pub(super) enum Fields {
     Word(Entity<TextField>),
     Passphrase(Passphrase),
     Library(library::Fields),
+    Writing(Box<writing::Inputs>),
 }
 
 pub(super) struct Settings {
@@ -197,6 +204,11 @@ impl AppView {
         // waits for what the user has begun, whose fields would otherwise be lost.
         self.wanted_of_settings()
             .or_else(|| self.wanted_of_library().map(Kind::Library))
+            .or_else(|| self.wanted_of_writing().map(Kind::Writing))
+            .or_else(|| {
+                let leaving = self.front.leaving();
+                leaving.map(|leaving| Kind::Leaving(leaving.number))
+            })
             .or_else(|| {
                 self.large_read()
                     .map(|question| Kind::LargeRead(question.asker))
@@ -248,6 +260,17 @@ impl AppView {
         self.sync_adding(window, cx);
         if let Some(fields) = self.dialog.as_ref().and_then(Shown::of_library) {
             self.sync_library_fields(fields, cx);
+        }
+        if let Some(Fields::Writing(inputs)) = self.dialog.as_ref().map(|shown| &shown.fields) {
+            self.sync_writing_inputs(inputs, cx);
+        }
+    }
+
+    /// The field for the ID of a new document, while it is asked for.
+    pub(super) fn writing_id(&self) -> Option<Entity<TextField>> {
+        match &self.dialog.as_ref()?.fields {
+            Fields::Writing(inputs) => inputs.id(),
+            _ => None,
         }
     }
 
@@ -328,6 +351,12 @@ impl AppView {
                 first = focus.or(first);
                 events.extend(more);
                 Fields::Library(fields)
+            }
+            (Kind::Writing(number), _) => {
+                let (inputs, focus, more) = self.writing_inputs(*number, window, cx);
+                first = focus.or(first);
+                events.extend(more);
+                Fields::Writing(Box::new(inputs))
             }
             _ => Fields::None,
         };
@@ -524,6 +553,8 @@ impl AppView {
             ),
             Kind::Passphrase(deed) => Self::passphrase_words(*deed),
             Kind::Library(kind) => self.library_words(*kind),
+            Kind::Writing(number) => self.writing_words(*number),
+            Kind::Leaving(_) => self.leaving_words(),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -556,6 +587,12 @@ impl AppView {
         match &shown.kind {
             // Done above.
             Kind::Library(_) => {}
+            Kind::Writing(number) => {
+                let deed = WriteDeed::Answer(*number, Answer::No);
+                let action = Action::Firestore(Reading::Write(deed));
+                self.front.perform(action, self.class);
+            }
+            Kind::Leaving(number) => front.answer_leaving(*number, Leave::Stay),
             Kind::Add => front.cancel_adding(),
             Kind::Replace(_) => front.with_adding(|adding, _| adding.keep_credential()),
             Kind::Remove(_) => front.home.cancel_remove(),
@@ -688,6 +725,19 @@ impl AppView {
                     .into_any_element(),
             );
         }
+        let own = match (&shown.kind, &shown.fields) {
+            (Kind::Writing(number), Fields::Writing(inputs)) => {
+                Some(self.writing_layer(*number, inputs, &shown.cancel, theme, cx))
+            }
+            (Kind::Leaving(number), _) => {
+                Some(self.leaving_layer(*number, &shown.cancel, theme, cx))
+            }
+            _ => None,
+        };
+        if let Some((content, actions)) = own {
+            let layer = dialog::layer(&shown.dialog, Some(content.into_any_element()), actions);
+            return Some(layer.width(theme.widths.form).into_any_element());
+        }
         let (content, confirm) = self.dialog_body(shown, theme, cx);
         let kind = shown.kind.clone();
         let actions = vec![
@@ -739,8 +789,8 @@ impl AppView {
         let danger = |label: String| Button::new("confirm", label).kind(Look::Danger);
         let main = |label: String| Button::new("confirm", label).kind(Look::Primary);
         match &shown.kind {
-            // Drawn by `adding`.
-            Kind::Add => (body(), main(String::new())),
+            // Drawn by `adding` and by `writing`.
+            Kind::Add | Kind::Writing(_) | Kind::Leaving(_) => (body(), main(String::new())),
             Kind::Replace(_) => {
                 let stacked = self.class == LayoutClass::Compact;
                 let asked = front.adding.as_ref().and_then(|adding| adding.confirms());

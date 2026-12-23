@@ -51,6 +51,8 @@ pub const FORWARD_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::CloseBr
 /// `Mod+R`, `Alt+R`.
 pub const REFRESH: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::R);
 pub const REFRESH_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::R);
+/// Shows what a save of the document that is edited changes, and asks (UX-105).
+pub const SAVE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::S);
 /// Opens the database picker (CON-114); no default on the web.
 pub const DATABASE_PICKER: Shortcut =
     Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P);

@@ -31,6 +31,7 @@ use gpui::{Context, Entity, FocusHandle, SharedString, Subscription, Window};
 use super::super::AppView;
 use super::query::Inputs;
 use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fields_of};
+use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
 use crate::components::table::{Column, Event, Order, Rows, Table};
@@ -611,6 +612,23 @@ impl AppView {
             return;
         };
         let of = (at, collection.revision());
+        let usable = collection.spot_of(at).map(|spot| {
+            let writing = &self.front.firestore.writing;
+            match self.why_not_written(&spot) {
+                Some(reason) => Use::Disabled(reason.into()),
+                None if writing.is_opening(&spot) || writing.is_changing(&spot) => Use::Busy,
+                None => Use::Ready,
+            }
+        });
+        let begin = self.begin_edit().clone();
+        let offer = |panel: &Entity<Details>, cx: &mut Context<Self>| {
+            if let Some(usable) = usable.clone() {
+                panel.update(cx, |panel, cx| panel.set_edit(&begin, usable, cx));
+            }
+        };
+        if let Some(beside) = &pane.beside {
+            offer(&beside.panel, cx);
+        }
         if pane.beside.as_ref().is_some_and(|beside| beside.of == of) {
             return;
         }
@@ -639,6 +657,7 @@ impl AppView {
         }
         let panel =
             cx.new(|cx| Details::new(title, fields, window, cx).opens(tr!("Open the document")));
+        offer(&panel, cx);
         let shut = cx.subscribe_in(&panel, window, move |this, _, _: &Dismissed, window, cx| {
             this.show_details(tab, false, window, cx);
         });
@@ -697,12 +716,19 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let current = self
+            .front
+            .firestore
+            .collection(tab)
+            .and_then(|collection| collection.spot_of(collection.current()?.0));
         let spot = match event {
-            Opened::Row => self
-                .front
-                .firestore
-                .collection(tab)
-                .and_then(|collection| collection.spot_of(collection.current()?.0)),
+            Opened::Edit => {
+                if let Some(spot) = current {
+                    self.edit_document(tab, spot, window, cx);
+                }
+                return;
+            }
+            Opened::Row => current,
             Opened::Field(at) => self.pane(tab).and_then(|pane| {
                 let links = &pane.beside.as_ref()?.links;
                 Some(referred(&pane.spot, links.get(at)?.as_ref()?))
@@ -768,7 +794,12 @@ impl AppView {
                     self.settle(window, cx);
                 }
             }
-            Event::Opened { row, .. } => self.open_row(tab, way, *row, window, cx),
+            Event::Opened { row, column } => {
+                let in_cell = way == Way::Table && self.edit_cell(tab, *row, column, window, cx);
+                if !in_cell {
+                    self.open_row(tab, way, *row, window, cx);
+                }
+            }
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
             Event::Copy => self.copy_shown(tab, false, cx),
             Event::Menu { row, column, at } => {

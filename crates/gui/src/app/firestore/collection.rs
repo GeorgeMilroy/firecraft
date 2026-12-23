@@ -126,6 +126,7 @@ impl AppView {
         } else {
             parts.push(self.data(tab, collection, theme, cx));
         }
+        parts.extend(self.unseen_edits(tab, theme, cx));
         parts.push(self.foot(tab, collection, theme, cx));
         parts
     }
@@ -241,10 +242,12 @@ impl AppView {
                 Surface::Grid(table) => table.clone().into_any_element(),
                 Surface::Cards(cards) => cards.clone().into_any_element(),
             });
+        let edit = self.edit_in(tab);
         let details = (way == Way::Table && collection.looks.details)
-            .then(|| match pane.and_then(|pane| pane.details()) {
-                Some(details) => details.clone().into_any_element(),
-                None => div()
+            .then(|| match (edit, pane.and_then(|pane| pane.details())) {
+                (Some(edit), _) => self.edit_panel(edit, true, theme, cx),
+                (None, Some(details)) => details.clone().into_any_element(),
+                (None, None) => div()
                     .size_full()
                     .bg(c.surface)
                     .p(theme.space.m)
@@ -259,6 +262,9 @@ impl AppView {
             .filter(|_| self.class != LayoutClass::Compact);
         let json =
             (way == Way::Json).then(|| self.json_strip(tab, &collection.looks.json, theme, cx));
+        let cell = (way == Way::Table)
+            .then(|| self.cell_layer(tab, theme, cx))
+            .flatten();
         div()
             .flex_1()
             .min_h_0()
@@ -266,6 +272,7 @@ impl AppView {
             .flex()
             .flex_col()
             .children(json)
+            .children(cell)
             .child(
                 div()
                     .flex_1()
@@ -457,6 +464,10 @@ impl AppView {
                 say(&said, Type::Caption, ink, theme)
             }))
             .child(div().flex_1())
+            .children((!collection.is_group()).then(|| {
+                self.create_button(tab, collection.spot(), cx)
+                    .kind(Kind::Quiet)
+            }))
             // It is about what is loaded, unlike the query over the documents.
             .child(Self::filter_button(tab, collection, cx))
             .children(stop)
@@ -482,6 +493,7 @@ impl AppView {
                 .into(),
             );
             if !collection.is_group() {
+                offers.push(self.create_offer(tab, collection.spot()).into());
                 offers.push(
                     Deed::new(
                         tr!("Query the collection group with this ID"),

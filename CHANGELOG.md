@@ -576,6 +576,13 @@ All notable changes to FireCraft are recorded here. The format follows
   A change that cannot be undone says so and why before it is made, and has to be confirmed as such
   with `--confirm not_undoable` beside its other confirmation. One that has to read more documents
   than `safety.large_read_items` first asks before it reads them.
+- Firestore documents can be changed: fields of every type are edited, added, renamed, moved and
+  removed at any depth, in the details beside the table, in the document's tab, as Typed JSON and,
+  for single values, in their cells. What a save changes is shown before it is sent. When somebody
+  else changed the document meanwhile, both versions are shown and the user chooses. What is not
+  saved is marked on its tab and asked about before it is left.
+- Firestore documents can be created, duplicated and deleted, one or several selected ones, and the
+  last change can be undone from its notice or from the command palette.
 
 ### Changed
 

@@ -49,8 +49,12 @@ impl AppView {
         let Some(document) = self.front.firestore.document(tab) else {
             return Vec::new();
         };
-        let controls = if document.row().is_some() {
-            vec![Self::sections(tab, document, cx)]
+        let edit = self.edit_in(tab);
+        let controls = if document.row().is_some() && edit.is_none() {
+            vec![
+                Self::sections(tab, document, cx),
+                self.edit_button(tab, spot, cx).into_any_element(),
+            ]
         } else {
             Vec::new()
         };
@@ -69,10 +73,22 @@ impl AppView {
                     .into_any_element(),
             );
         }
+        // What is typed stays in view whatever became of the document.
+        if let Some(edit) = edit {
+            parts.push(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.edit_panel(edit, false, theme, cx))
+                    .into_any_element(),
+            );
+            return parts;
+        }
         match document.found() {
             None => parts.push(self.reading(tab, &tr!("Reading the document"), theme, cx)),
             Some(Found::Missing { gone }) => {
-                parts.push(Self::missing(*gone, theme));
+                parts.push(self.missing(tab, spot, *gone, theme, cx));
                 parts.push(self.below(tab, spot, theme, cx));
             }
             Some(Found::Document(_)) => {
@@ -110,7 +126,15 @@ impl AppView {
             .into_any_element()
     }
 
-    fn missing(gone: bool, theme: &Theme) -> AnyElement {
+    fn missing(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        gone: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let create = self.create_button(tab, spot, cx).into_any_element();
         let (title, text) = if gone {
             (
                 tr!("The document is gone"),
@@ -126,7 +150,7 @@ impl AppView {
         };
         middle(
             "missing",
-            empty(Icon::File, &title, &text, None, theme),
+            empty(Icon::File, &title, &text, Some(create), theme),
             theme,
         )
     }

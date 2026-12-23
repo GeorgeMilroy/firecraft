@@ -2,6 +2,8 @@
 //! ordered by name (FS-006, FS-009, FS-011), or as the query that the user ran, and how the user
 //! looks at them. The documents live here only, and go with the tab (FS-012, SEC-091).
 
+mod landing;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -305,6 +307,10 @@ pub struct Collection {
     /// The last refresh that brought nothing, until one succeeds.
     not_refreshed: Option<Halted>,
     asks: Option<LargeRead>,
+    /// The changes that were made while a page was on its way.
+    patches: Vec<landing::Patch>,
+    /// Where the documents were that were deleted since the rows were read.
+    gone: Vec<(Spot, usize)>,
     /// The fields of the loaded rows, and the revision they are of.
     known: RefCell<Option<(u64, Rc<Vec<Known>>)>>,
 }
@@ -520,6 +526,8 @@ impl Collection {
             halted: None,
             not_refreshed: None,
             asks: None,
+            patches: Vec::new(),
+            gone: Vec::new(),
             known: RefCell::new(None),
         }
     }
@@ -798,6 +806,9 @@ impl Collection {
         if read {
             self.install(engine);
         }
+        if self.running.is_none() && self.patch() {
+            self.show(false);
+        }
         Some(read)
     }
 
@@ -829,6 +840,7 @@ impl Collection {
         self.shown = coming;
         self.not_refreshed = None;
         self.discovery = Discovery::default();
+        self.gone.clear();
         self.selected.clear();
         self.current = None;
         self.looks.open.clear();

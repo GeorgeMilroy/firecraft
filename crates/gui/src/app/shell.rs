@@ -432,14 +432,19 @@ impl AppView {
                         || environment.icon(),
                         |spot| navigator::icon_of(spot.kind()),
                     );
-                    item =
-                        item.icon(icon)
-                            .tone(tone(environment.status()))
-                            .detail(if tab.pinned() {
-                                tr!("{name} · pinned", name = name)
-                            } else {
-                                name
-                            });
+                    let mut detail = if tab.pinned() {
+                        tr!("{name} · pinned", name = name)
+                    } else {
+                        name
+                    };
+                    if tab.unsaved() {
+                        detail = tr!("{name} · unsaved changes", name = detail);
+                    }
+                    item = item
+                        .icon(icon)
+                        .tone(tone(environment.status()))
+                        .detail(detail)
+                        .marked(tab.unsaved());
                 }
                 item
             })

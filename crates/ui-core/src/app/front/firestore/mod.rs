@@ -10,6 +10,8 @@ pub mod asking;
 pub mod collection;
 pub mod databases;
 pub mod document;
+pub mod drafts;
+pub mod edit;
 pub mod halted;
 pub mod library;
 pub mod listed;
@@ -17,8 +19,11 @@ pub mod meter;
 pub mod query;
 pub mod rows;
 mod running;
+mod sending;
 pub mod spot;
+pub mod versions;
 pub mod words;
+pub mod writing;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -37,12 +42,15 @@ use self::asking::{Asking, Then, ids_in, place_of};
 use self::collection::{Answered, Collection, Kept};
 use self::databases::Databases;
 use self::document::Document;
+use self::edit::Edit;
 use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::meter::Meter;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
 use self::spot::{Spot, SpotKind};
+use self::versions::Version;
+use self::writing::{Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
@@ -129,6 +137,8 @@ pub enum Reading {
     ResetMeter(String),
     /// Saves the ID of a database that was typed, after saving failed.
     SaveTyped(Spot),
+    /// What is asked of the documents themselves.
+    Write(WriteDeed),
 }
 
 impl Reading {
@@ -192,6 +202,8 @@ pub struct Firestore {
     pub library: Library,
     /// What a query asks for before it runs.
     pub asking: Option<Asking>,
+    /// The documents that are edited, and the changes on their way.
+    pub writing: Writing,
     /// The saved query that is opened once its place was asked for.
     opening: Option<Origin>,
     /// How many times something was asked for.
@@ -391,12 +403,84 @@ impl Firestore {
         for tab in left {
             self.put_away(tab);
         }
+        self.writing.let_go(workspace);
         self.kept.retain(|(tab, spot), _| {
             workspace.tab(*tab).is_some_and(|tab| {
                 tab.visits()
                     .any(|visit| Spot::of(&visit.place).as_ref() == Some(spot))
             })
         });
+    }
+
+    /// What `tab` holds of the document at `spot`; none when it does not show it.
+    fn held(&self, tab: TabId, spot: &Spot) -> Option<Held> {
+        let edition = self.edition(spot);
+        let (version, partial, this, home) = match self.tabs.get(&tab)? {
+            Content::Document(document) if document.spot() == spot => (
+                document.row().and_then(Version::of_row),
+                false,
+                document.this().clone(),
+                document.spot().clone(),
+            ),
+            Content::Document(_) => return None,
+            Content::Collection(collection) => {
+                let row = (0..collection.rows().len())
+                    .find(|row| collection.spot_of(*row).as_ref() == Some(spot));
+                let row = row.and_then(|row| collection.rows().get(row));
+                if row.is_none() && collection.spot() != spot {
+                    return None;
+                }
+                (
+                    row.and_then(Version::of_row),
+                    collection.is_partial(),
+                    collection.this().clone(),
+                    collection.spot().clone(),
+                )
+            }
+        };
+        Some(Held {
+            version,
+            partial,
+            this,
+            edition,
+            home,
+        })
+    }
+
+    /// Shows a document as a change left it, wherever it is shown.
+    fn land(&mut self, landed: Landed) {
+        let Landed {
+            spot,
+            this,
+            path,
+            now,
+        } = landed;
+        let now = match now {
+            Now::Is(version) => Some(version),
+            Now::Gone => None,
+            Now::Read => {
+                let shown = self.tabs.values().any(|content| match content {
+                    Content::Collection(collection) => collection.knows(&spot, &path),
+                    Content::Document(document) => *document.spot() == spot,
+                });
+                if shown {
+                    self.writing.read_again(spot, this, path);
+                }
+                return;
+            }
+        };
+        for content in self.tabs.values_mut() {
+            match content {
+                Content::Collection(collection) => collection.landed(&spot, &path, now.as_ref()),
+                Content::Document(document) if *document.spot() == spot => {
+                    document.landed(&path, now.as_ref());
+                }
+                Content::Document(_) => {}
+            }
+        }
+        for listed in self.listed.values_mut() {
+            listed.landed(&spot, now.is_some());
+        }
     }
 
     /// Drops what `tab` holds, but for what it keeps of a collection.
@@ -418,7 +502,13 @@ impl Firestore {
     // ----- following ----------------------------------------------------------------------------
 
     /// Takes in what was read, and lets go of what no tab stands for any more.
-    pub(super) fn follow(&mut self, engine: &Invoker, workspace: &Workspace, now: UtcTime) {
+    pub(super) fn follow(
+        &mut self,
+        engine: &Invoker,
+        workspace: &Workspace,
+        connections: &Connections,
+        now: UtcTime,
+    ) {
         self.let_go(workspace);
         let reader = Reader::new(engine, &self.endings);
         // What was cancelled may have read something until then (FS-140).
@@ -470,6 +560,10 @@ impl Firestore {
                 }
                 Content::Document(document) => document.follow().is_some(),
             };
+        }
+        ended |= self.writing.follow(&reader, connections);
+        for landed in self.writing.take_landed() {
+            self.land(landed);
         }
         if ended {
             self.meter.note();
@@ -800,8 +894,25 @@ impl Firestore {
             Reading::StopSaving => self.library.saving = None,
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
+            Reading::Write(deed) => {
+                let mut writing = std::mem::take(&mut self.writing);
+                writing.perform(deed, engine, connections, |tab, spot| self.held(tab, spot));
+                self.writing = writing;
+            }
         }
         false
+    }
+
+    /// Saves each of the edits, as the user chose before leaving them. Whether every one could be
+    /// sent; otherwise none was.
+    pub(super) fn save_edits(
+        &mut self,
+        invoker: &Invoker,
+        connections: &Connections,
+        edits: &[u64],
+    ) -> bool {
+        let engine = Reader::new(invoker, &self.endings);
+        self.writing.save_all(&engine, connections, edits)
     }
 
     // ----- queries that ask, and queries that are kept -------------------------------------------
@@ -1117,7 +1228,10 @@ impl Firestore {
                     answers.wildcards = ids.wildcards;
                 }
                 let edition = self.edition(&spot);
-                let into = self.collection(tab).filter(|it| it.gives_way(edition));
+                let edited = self.writing.edits().iter();
+                let edited = edited.filter(|edit| edit.tab == tab).any(Edit::is_unsaved);
+                let into = self.collection(tab);
+                let into = into.filter(|it| !edited && it.gives_way(edition));
                 (into.map(|_| tab), Some(spot))
             }
             _ => {
@@ -1232,6 +1346,7 @@ mod tests {
     mod kept;
     mod library;
     mod queries;
+    mod writing;
 
     const SECRET: &str = "held-secret";
 
@@ -1244,10 +1359,27 @@ mod tests {
         }
     }
 
+    /// The body of an answer whose connection broke off.
+    struct Broken;
+
+    impl BodyStream for Broken {
+        fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+            Box::pin(async {
+                Err(Error::new(
+                    firecraft_model::Category::Network,
+                    firecraft_model::error_code!("network.connect"),
+                ))
+            })
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Network {
         documents: Arc<Mutex<Documents>>,
         sent: Arc<Mutex<Vec<String>>>,
+        /// What becomes of the next commit, whose answer is lost with everything after it: whether
+        /// it was applied.
+        lost: Arc<Mutex<Option<bool>>>,
         /// How many requests are still answered before the others are refused.
         answers: Arc<Mutex<Option<usize>>>,
     }
@@ -1263,7 +1395,22 @@ mod tests {
                 }
                 *left = left.saturating_sub(1);
             }
-            let (status, body) = documents.answer(url.path(), url.query(), request.body());
+            if Documents::is_commit(url.path())
+                && let Some(applied) = self.lost.lock().unwrap().take()
+            {
+                if applied {
+                    let _ = documents.serve(url.path(), url.query(), request.body());
+                }
+                documents.mood = Mood::Refuses;
+                return Box::pin(async move {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: Vec::new(),
+                        body: Box::new(Broken),
+                    })
+                });
+            }
+            let (status, body) = documents.serve(url.path(), url.query(), request.body());
             let body = Box::new(Body(Some(body.into_bytes())));
             Box::pin(async move {
                 Ok(HttpResponse {
@@ -1306,6 +1453,7 @@ mod tests {
         engine: Engine,
         connection: String,
         kv: FakeKvStore,
+        clock: FakeClock,
     }
 
     impl Rig {
@@ -1357,7 +1505,7 @@ mod tests {
                     files: None,
                     opener: None,
                     storage: None,
-                    clock: Arc::new(clock),
+                    clock: Arc::new(clock.clone()),
                     time_format: Arc::new(FakeTimeFormat::default()),
                     browser: None,
                     not_canonical: None,
@@ -1372,6 +1520,7 @@ mod tests {
                 engine,
                 connection: String::new(),
                 kv,
+                clock,
             };
             rig.call::<Open>(OpenParams {});
             rig.connection = rig
@@ -1458,7 +1607,7 @@ mod tests {
             self.mood(Mood::Answers);
         }
 
-        fn set(&self, key: &str, value: u64) {
+        fn set(&self, key: &str, value: impl Into<serde_json::Value>) {
             let params = SetParams {
                 key: key.to_owned(),
                 value: value.into(),

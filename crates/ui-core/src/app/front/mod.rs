@@ -14,6 +14,7 @@ pub mod data;
 pub mod editing;
 pub mod firestore;
 pub mod home;
+pub mod leaving;
 pub mod overview;
 pub mod palette;
 pub mod settings;
@@ -40,6 +41,7 @@ use self::editing::{CredentialRemoval, Editing, Move, Naming};
 use self::firestore::spot::Spot;
 use self::firestore::{Firestore, Reading};
 use self::home::Home;
+use self::leaving::Leaving;
 use self::overview::Overview;
 use self::palette::Palette;
 use self::settings::{Resetting, Scope};
@@ -225,6 +227,10 @@ pub struct Front {
     reopening: Option<Invocation<OpenOutput>>,
     /// The open **Add connection** dialog.
     pub adding: Option<Box<Adding>>,
+    /// What is asked before documents with unsaved changes are left.
+    leaving: Option<Leaving>,
+    /// The application is to close.
+    quits: bool,
     /// How many of these dialogs were opened.
     dialogs: u64,
     /// Wakes the view once something it waits for outside the engine is there.
@@ -290,6 +296,8 @@ impl Front {
             saved: None,
             reopening: None,
             adding: None,
+            leaving: None,
+            quits: false,
             dialogs: 0,
             wake,
         }
@@ -369,8 +377,12 @@ impl Front {
         }
         self.open_saved();
         self.leave_empty_workspace();
-        self.firestore
-            .follow(&self.engine, &self.workspace, self.clock.now_utc());
+        self.firestore.follow(
+            &self.engine,
+            &self.workspace,
+            &self.connections,
+            self.clock.now_utc(),
+        );
         let opened = self.firestore.follow_library(
             &self.engine,
             &mut self.workspace,
@@ -381,6 +393,8 @@ impl Front {
             self.follow_tab();
         }
         self.palette.follow(&self.engine);
+        self.follow_leaving();
+        self.mark_unsaved();
         self.begin();
     }
 
@@ -718,8 +732,12 @@ impl Front {
 
     /// Does what the user asked, in a window of `class`.
     pub fn perform(&mut self, action: Action, class: LayoutClass) {
+        if self.asks_first(&action, class) {
+            return;
+        }
         let before = self.destination;
         self.act(action, class);
+        self.mark_unsaved();
         if self.destination != before {
             // What was said stays until the user goes on. What ends later is said where they are.
             self.data.forget_outcomes();

@@ -8,6 +8,9 @@
 )]
 
 mod adding;
+mod cells;
+mod changing;
+mod editing;
 mod firestore;
 mod firestore_states;
 mod first;

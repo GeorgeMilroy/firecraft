@@ -31,6 +31,21 @@ use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines};
 use crate::theme::Theme;
 
+/// The types that a value can be given, in the order they are offered.
+pub(super) const EVERY: [Kind; 11] = [
+    Kind::String,
+    Kind::Integer,
+    Kind::Double,
+    Kind::Boolean,
+    Kind::Timestamp,
+    Kind::Reference,
+    Kind::GeoPoint,
+    Kind::Bytes,
+    Kind::Null,
+    Kind::Array,
+    Kind::Map,
+];
+
 /// The user changed the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Changed;
@@ -83,6 +98,12 @@ pub struct ValueEditor {
 }
 
 impl EventEmitter<Changed> for ValueEditor {}
+
+/// The user pressed Enter in a field of the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entered;
+
+impl EventEmitter<Entered> for ValueEditor {}
 
 /// What an empty field of `kind` shows: an example, or that an empty text is one.
 fn example(kind: Kind) -> SharedString {
@@ -170,6 +191,7 @@ impl ValueEditor {
         });
         let events = cx.subscribe_in(&field, window, |this, field, event, _, cx| match event {
             field::Event::Changed => this.gather(cx),
+            field::Event::Submitted => cx.emit(Entered),
             field::Event::TooLong => field.update(cx, |field, cx| {
                 field.set_error(Some(tr!("The text is too long for this field.").into()), cx);
             }),
@@ -223,20 +245,7 @@ impl ValueEditor {
 
     /// The types a value directly in one of `parent` can have.
     fn kinds_in(&self, parent: Kind) -> Vec<Kind> {
-        let every = [
-            Kind::String,
-            Kind::Integer,
-            Kind::Double,
-            Kind::Boolean,
-            Kind::Timestamp,
-            Kind::Reference,
-            Kind::GeoPoint,
-            Kind::Bytes,
-            Kind::Null,
-            Kind::Array,
-            Kind::Map,
-        ];
-        let from = self.allowed.items.as_deref().unwrap_or(&every);
+        let from = self.allowed.items.as_deref().unwrap_or(&EVERY);
         let (level, edition) = (self.allowed.level.saturating_add(1), self.allowed.edition);
         from.iter()
             .copied()

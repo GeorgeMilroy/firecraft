@@ -12,6 +12,7 @@ use super::halted::{Halted, Why};
 use super::rows;
 use super::running::{Reader, Running};
 use super::spot::Spot;
+use super::versions::Version;
 use super::words::GET_PERMISSION;
 use crate::data_views::json_state::JsonViewState;
 use crate::data_views::rows::DataRow;
@@ -187,6 +188,25 @@ impl Document {
                     });
                 }
             },
+        }
+    }
+
+    /// It is `now`, or is not there any more: FireCraft changed it, or read it for another view.
+    /// A read that began before would bring what it was.
+    pub(super) fn landed(&mut self, path: &DocumentPath, now: Option<&Version>) {
+        self.running = None;
+        self.halted = None;
+        self.revision = self.revision.wrapping_add(1);
+        match now {
+            Some(now) => self.found = Some(Found::Document(now.row(path, false))),
+            None => {
+                self.found = Some(Found::Missing { gone: true });
+                self.json = JsonViewState {
+                    form: self.json.form,
+                    ..JsonViewState::default()
+                };
+                self.open.clear();
+            }
         }
     }
 

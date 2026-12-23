@@ -1,0 +1,226 @@
+//! A change on its way to the server. It holds everything it was made of when the user asked for
+//! it: the connection, the database, the document and its version, so that nothing that is opened
+//! or read since can turn it to another place. It is never dropped while it runs.
+
+use firecraft_engine::Given;
+use firecraft_engine::commands::activity::{RestoreAnyway, Undo, UndoOutput, UndoParams};
+use firecraft_engine::commands::firestore_writes::{
+    CreateDocument, CreateParams, DeleteDocument, DeleteOutput, DeleteParams, DeleteSelected,
+    DeleteSelectedParams, DuplicateDocument, DuplicateOutput, DuplicateParams, NamedDocument,
+    UpdateDocument, UpdateParams, ValuesFrom,
+};
+use firecraft_engine::firestore::writes::WriteOutput;
+use firecraft_model::firestore::{DatabaseName, DocumentPath, FieldPath, Map, Timestamp};
+use firecraft_model::json::{Style, write};
+use firecraft_model::typed_json::encode_fields;
+
+use super::running::{Reader, Running, Step};
+use super::spot::Spot;
+use super::versions::{Both, Version, only};
+use crate::data_views::editors::Edited;
+
+/// What a change does.
+#[derive(Clone)]
+pub(super) enum Call {
+    /// Creates a document with these fields.
+    Create(CreateParams, Map),
+    /// Leaves the document with these fields; when it was created is known.
+    Update(UpdateParams, Map, Option<Timestamp>),
+    Duplicate(DuplicateParams),
+    Delete(DeleteParams),
+    DeleteSelected(DeleteSelectedParams),
+    Undo(UndoParams),
+}
+
+/// Fields as the engine takes them: the text keeps what a number of JSON would lose.
+fn as_text(fields: &Map, this: &DatabaseName) -> String {
+    write(&encode_fields(fields, this), Style::Compact)
+}
+
+/// A document in the version the user looked at.
+pub(super) struct Loaded<'a> {
+    pub spot: &'a Spot,
+    pub path: &'a DocumentPath,
+    pub this: &'a DatabaseName,
+    pub version: &'a Version,
+}
+
+impl Loaded<'_> {
+    /// Sends only what was changed, on condition that the document is still in this version.
+    pub(super) fn save(&self, edited: &Edited) -> Call {
+        let fields = only(&edited.fields, &edited.mask);
+        let mask = edited.mask.iter().map(FieldPath::format).collect();
+        self.update(&fields, Some(mask), edited.fields.clone())
+    }
+
+    /// Makes the document hold `fields` and nothing else, on the same condition.
+    pub(super) fn overwrite(&self, fields: &Map) -> Call {
+        self.update(fields, None, fields.clone())
+    }
+
+    fn update(&self, fields: &Map, update_mask: Option<Vec<String>>, after: Map) -> Call {
+        let params = UpdateParams {
+            connection: self.spot.connection.clone(),
+            database: self.spot.database.clone(),
+            path: self.path.format(),
+            update_time: self.version.updated.format_rfc3339(),
+            loaded: Some(self.version.text(self.path, self.this).into()),
+            fields: as_text(fields, self.this).into(),
+            update_mask,
+            values_from: ValuesFrom::Typed,
+        };
+        Call::Update(params, after, self.version.created)
+    }
+}
+
+/// Deletes `documents` of the database at `base`, each in the version that is given. A document
+/// that is only known in part is read whole by the engine.
+pub(super) fn delete(
+    base: &Spot,
+    this: &DatabaseName,
+    documents: &[(DocumentPath, Version, bool)],
+) -> Call {
+    let documents = documents.iter().map(|(path, version, partial)| {
+        let loaded = (!partial).then(|| version.text(path, this).into());
+        NamedDocument {
+            path: path.format(),
+            update_time: version.updated.format_rfc3339(),
+            loaded,
+        }
+    });
+    let mut documents: Vec<NamedDocument> = documents.collect();
+    let (connection, database) = (base.connection.clone(), base.database.clone());
+    if documents.len() == 1
+        && let Some(one) = documents.pop()
+    {
+        return Call::Delete(DeleteParams {
+            connection,
+            database,
+            path: one.path,
+            update_time: one.update_time,
+            loaded: one.loaded,
+        });
+    }
+    Call::DeleteSelected(DeleteSelectedParams {
+        connection,
+        database,
+        documents,
+    })
+}
+
+pub(super) fn create(path: &DocumentPath, at: &Spot, this: &DatabaseName, fields: Map) -> Call {
+    let params = CreateParams {
+        connection: at.connection.clone(),
+        database: at.database.clone(),
+        collection: path.parent().format(),
+        id: Some(path.id().to_owned()),
+        fields: Some(as_text(&fields, this).into()),
+    };
+    Call::Create(params, fields)
+}
+
+pub(super) fn duplicate(of: &Spot, id: &str) -> Call {
+    Call::Duplicate(DuplicateParams {
+        connection: of.connection.clone(),
+        database: of.database.clone(),
+        path: of.path().unwrap_or_default().to_owned(),
+        id: Some(id.to_owned()),
+    })
+}
+
+/// How `activity.undo` is told which documents to restore though they changed since: those the
+/// user was shown, in the versions they were shown in.
+fn restore_anyway(shown: &[Both]) -> Vec<RestoreAnyway> {
+    let shown = shown.iter().map(|both| RestoreAnyway {
+        path: both.path.clone(),
+        update_time: both
+            .now
+            .as_ref()
+            .map(|now| now.updated.format_rfc3339())
+            .into(),
+    });
+    shown.collect()
+}
+
+/// Undoes the change of the activity entry `entry`, and restores `shown` whatever they became.
+pub(super) fn undo(connection: &str, database: &str, entry: u64, shown: &[Both]) -> Call {
+    Call::Undo(UndoParams {
+        connection: connection.to_owned(),
+        database: database.to_owned(),
+        entry,
+        restore_anyway: restore_anyway(shown),
+    })
+}
+
+impl Call {
+    pub(super) fn send(&self, engine: &Reader, given: Given) -> Flight {
+        match self.clone() {
+            Self::Create(params, _) => {
+                Flight::Write(engine.call_given::<CreateDocument>(params, given))
+            }
+            Self::Update(params, ..) => {
+                Flight::Write(engine.call_given::<UpdateDocument>(params, given))
+            }
+            Self::DeleteSelected(params) => {
+                Flight::Write(engine.call_given::<DeleteSelected>(params, given))
+            }
+            Self::Duplicate(params) => {
+                Flight::Duplicate(engine.call_given::<DuplicateDocument>(params, given))
+            }
+            Self::Delete(params) => {
+                Flight::Delete(engine.call_given::<DeleteDocument>(params, given))
+            }
+            Self::Undo(params) => Flight::Undo(engine.call_given::<Undo>(params, given)),
+        }
+    }
+}
+
+/// A change that is under way.
+pub(super) enum Flight {
+    Write(Running<WriteOutput>),
+    Duplicate(Running<DuplicateOutput>),
+    Delete(Running<DeleteOutput>),
+    Undo(Running<UndoOutput>),
+}
+
+/// What a change that was made says of itself.
+pub(super) struct Made {
+    pub change: WriteOutput,
+    /// The document has collections below it, which were left alone.
+    pub below: bool,
+    /// Everything was as before already.
+    pub nothing: bool,
+}
+
+impl Flight {
+    pub(super) fn step(&mut self) -> Option<Step<Made>> {
+        fn as_made<T>(step: Step<T>, made: impl FnOnce(T) -> Made) -> Step<Made> {
+            match step {
+                Step::Part(part) => Step::Part(part),
+                Step::Ended(result) => Step::Ended(result.map(made)),
+            }
+        }
+        Some(match self {
+            Self::Write(running) => as_made(running.step()?, |change| Made {
+                change,
+                below: false,
+                nothing: false,
+            }),
+            Self::Duplicate(running) => as_made(running.step()?, |output| Made {
+                change: output.change,
+                below: output.subcollections_not_copied == Some(true),
+                nothing: false,
+            }),
+            Self::Delete(running) => as_made(running.step()?, |output| Made {
+                change: output.change,
+                below: output.subcollections_stay,
+                nothing: false,
+            }),
+            Self::Undo(running) => as_made(running.step()?, |output| Made {
+                change: output.change,
+                below: false,
+                nothing: output.nothing_to_undo,
+            }),
+        })
+    }
+}

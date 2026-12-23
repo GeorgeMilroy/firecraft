@@ -10,6 +10,7 @@ pub enum Key {
     M,
     P,
     R,
+    S,
     T,
     W,
     Comma,

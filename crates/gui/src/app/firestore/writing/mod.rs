@@ -1,0 +1,845 @@
+//! Changing documents (spec 007, sections 6 and 9): the editor of one, in the details of a table
+//! and in the tab of the document alike; what is offered for a document and for the selected
+//! ones; and the notice of what was done, with its undo. The questions are in [`dialogs`].
+//!
+//! What is typed and what is under way is `firecraft_ui_core::app::front::firestore::writing`'s.
+
+mod cell;
+mod dialogs;
+
+use std::collections::HashMap;
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::DataView;
+use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
+use firecraft_ui_core::app::front::firestore::edit::Edit;
+use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::front::firestore::writing::{Done, WriteDeed, in_numbers, why_not};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::shortcuts;
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Entity, FocusHandle, Focusable as _, Subscription, Window, div};
+
+pub(in crate::app) use self::dialogs::Inputs;
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{banner, failure, id_of, loading, say, tone};
+use super::panes::{Held, Surface, Way};
+use super::tab::{read, strip};
+use crate::components::Use;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::choice::{Choice, Item};
+use crate::components::fields::{self, FieldsEditor};
+use crate::components::table::Place;
+use crate::components::toast::{Acted, Toast, ToastId, Toasts};
+use crate::icons::Icon;
+use crate::keys;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+use gpui::Role;
+
+/// What a press on a button does.
+type Click = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
+
+/// The editor of one edit, wherever it is shown.
+struct Editor {
+    view: Entity<FieldsEditor>,
+    _events: Subscription,
+}
+
+/// What the view keeps itself for the documents that are edited.
+pub(in crate::app) struct Editors {
+    /// By the number of the edit.
+    open: HashMap<u64, Editor>,
+    /// The document that the user asked to edit, whose editor gets the focus.
+    begun: Option<Spot>,
+    /// The edit that was shown last.
+    shown: Option<u64>,
+    /// The button that begins an edit, where the focus goes when one ends.
+    begin: FocusHandle,
+    /// The changes that a notice offers to undo.
+    undo: Vec<(ToastId, Done)>,
+    /// The window is closing.
+    closing: bool,
+    /// The value that is edited in its cell of the table.
+    cell: Option<cell::CellEdit>,
+    /// The edit that was sent from a cell, and the tab of its table.
+    from_cell: Option<(u64, TabId)>,
+    _acted: Subscription,
+}
+
+impl Editors {
+    pub(in crate::app) fn new(
+        toasts: &Entity<Toasts>,
+        window: &Window,
+        cx: &mut Context<AppView>,
+    ) -> Self {
+        let acted = cx.subscribe_in(toasts, window, |this, _, acted: &Acted, window, cx| {
+            let undo = &mut this.editors.undo;
+            if let Some(at) = undo.iter().position(|(id, _)| *id == acted.0) {
+                let (_, done) = undo.remove(at);
+                this.write(WriteDeed::Undo(done), window, cx);
+            }
+        });
+        Self {
+            open: HashMap::new(),
+            begun: None,
+            shown: None,
+            begin: cx.focus_handle().tab_stop(true),
+            undo: Vec::new(),
+            closing: false,
+            cell: None,
+            from_cell: None,
+            _acted: acted,
+        }
+    }
+}
+
+/// Why nothing can be typed in `edit` now.
+fn closed(edit: &Edit) -> Option<String> {
+    if edit.is_open() {
+        None
+    } else if edit.is_saving() {
+        Some(tr!("Wait until it is saved."))
+    } else if edit.meanwhile().is_some() {
+        Some(tr!("The document changed meanwhile. Decide first."))
+    } else {
+        Some(tr!("It is not known yet whether it was saved."))
+    }
+}
+
+/// Why it cannot be saved now, as the button says it.
+fn not_saved(edit: &Edit, verdict: &Verdict) -> Option<String> {
+    closed(edit).or_else(|| {
+        if let Some(fault) = &verdict.fault {
+            Some(fault.said.clone())
+        } else if verdict.edited.is_none() {
+            Some(tr!("Nothing is changed."))
+        } else {
+            None
+        }
+    })
+}
+
+impl AppView {
+    pub(in crate::app) fn write(
+        &mut self,
+        deed: WriteDeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.perform(read(Reading::Write(deed)), window, cx);
+    }
+
+    /// The button that begins an edit, for the panel that draws it.
+    pub(super) const fn begin_edit(&self) -> &FocusHandle {
+        &self.editors.begin
+    }
+
+    /// Why nothing can be written where `spot` is.
+    pub(super) fn why_not_written(&self, spot: &Spot) -> Option<String> {
+        match self.front.connections.get(&spot.connection) {
+            Some(view) => why_not(view, &spot.database),
+            None => Some(tr!("Its connection is not saved any more.")),
+        }
+    }
+
+    /// The document that `tab` shows whole: its own, or the one in the details of a table.
+    pub(super) fn document_in(&self, tab: TabId) -> Option<Spot> {
+        let state = &self.front.firestore;
+        if let Some(document) = state.document(tab) {
+            return Some(document.spot().clone());
+        }
+        let collection = state.collection(tab)?;
+        let beside = self.class != LayoutClass::Compact
+            && self.way_of(collection) == Way::Table
+            && collection.looks.details;
+        let (at, _) = collection.current().filter(|_| beside)?;
+        (!collection.missing().contains(&at))
+            .then(|| collection.spot_of(at))
+            .flatten()
+    }
+
+    /// The edit that `tab` shows.
+    pub(super) fn edit_in(&self, tab: TabId) -> Option<&Edit> {
+        let spot = self.document_in(tab)?;
+        // What is typed in a cell is shown there and nowhere else.
+        let edit = self.front.firestore.writing.edit_at(&spot);
+        edit.filter(|_| !self.is_in_cell(&spot))
+    }
+
+    /// Begins to edit the document at `spot`: beside the table when it is there and there is
+    /// room, else in the tab of the document.
+    pub(super) fn edit_document(
+        &mut self,
+        tab: TabId,
+        spot: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors.begun = Some(spot.clone());
+        self.show_beside(tab, &spot, false, cx);
+        if self.document_in(tab).as_ref() == Some(&spot) {
+            self.write(WriteDeed::Edit(tab, spot), window, cx);
+        } else {
+            // The edit begins once the document was read there.
+            self.perform(read(Reading::Open(spot)), window, cx);
+        }
+    }
+
+    /// Selects the row of the document at `spot` and opens the details beside it, where there is
+    /// room. With `switch` it leaves the tree or the text for the table. Whether it is shown then.
+    fn show_beside(
+        &mut self,
+        tab: TabId,
+        spot: &Spot,
+        switch: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let narrow = self.class == LayoutClass::Compact;
+        let Some(collection) = self.front.firestore.collection_mut(tab) else {
+            return false;
+        };
+        let place = collection
+            .order()
+            .iter()
+            .position(|row| collection.spot_of(*row).as_ref() == Some(spot));
+        let there = switch || collection.looks.view == DataView::Table;
+        let Some(place) = place.filter(|_| there && !narrow) else {
+            return false;
+        };
+        collection.looks.view = DataView::Table;
+        collection.looks.details = true;
+        collection.select([place], Some(place));
+        if let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(Way::Table))
+        {
+            table.update(cx, |table, cx| {
+                let column = table.active().column;
+                table.set_selection([place].into(), cx);
+                table.go_to(
+                    Place {
+                        row: Some(place),
+                        column,
+                    },
+                    cx,
+                );
+            });
+        }
+        true
+    }
+
+    /// Goes to the document of the edit `number`, which `tab` does not show.
+    fn go_to_edit(&mut self, tab: TabId, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = self.front.firestore.writing.edit(number);
+        let Some(spot) = edit.map(|edit| edit.spot().clone()) else {
+            return;
+        };
+        self.editors.begun = Some(spot.clone());
+        if self.show_beside(tab, &spot, true, cx) {
+            self.settle(window, cx);
+        } else {
+            self.perform(read(Reading::OpenInNewTab(spot)), window, cx);
+        }
+    }
+
+    /// Shows what a save of the edit in front would change.
+    pub(in crate::app) fn save_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editors.cell.is_some() {
+            self.save_cell(window, cx);
+            return;
+        }
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        let edit = tab.and_then(|tab| self.edit_in(tab));
+        if let Some(number) = edit.filter(|edit| edit.can_be_saved()).map(|it| it.number) {
+            self.write(WriteDeed::Review(number), window, cx);
+        }
+    }
+
+    /// Whether the tab in front shows an edit, which has the shortcut for saving then.
+    pub(in crate::app) fn is_editing(&self) -> bool {
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        self.editors.cell.is_some() || tab.is_some_and(|tab| self.edit_in(tab).is_some())
+    }
+
+    /// The window is asked to close. Whether it may do so at once.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let may = self.front.may_quit();
+        self.settle(window, cx);
+        may
+    }
+
+    /// Brings the editors in line with the edits, says what was done, and moves the focus into an
+    /// editor that opened and away from one that went.
+    pub(in crate::app) fn sync_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_opened();
+        self.sync_cell(window, cx);
+        let writing = &self.front.firestore.writing;
+        self.editors
+            .open
+            .retain(|number, _| writing.edit(*number).is_some());
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        let edit = tab.and_then(|tab| self.edit_in(tab));
+        let shown = edit.map(|edit| (edit.number, edit.drafts().clone(), closed(edit)));
+        if let Some((number, drafts, closed)) = &shown {
+            let editor = self.editors.open.entry(*number).or_insert_with(|| {
+                let drafts = drafts.clone();
+                let view = cx.new(|cx| FieldsEditor::new(drafts, window, cx));
+                let events = cx.subscribe_in(&view, window, Self::on_fields);
+                Editor {
+                    view,
+                    _events: events,
+                }
+            });
+            editor
+                .view
+                .update(cx, |view, cx| view.sync(closed.clone(), cx));
+        }
+        self.focus_editor(shown.map(|(number, ..)| number), window, cx);
+        self.say_news(window, cx);
+        self.front.mark_unsaved();
+        if self.front.quits() && !self.editors.closing {
+            self.editors.closing = true;
+            window.remove_window();
+        }
+    }
+
+    /// Begins the edit that waited for its document to be read in its own tab.
+    fn begin_opened(&mut self) {
+        let Some(spot) = &self.editors.begun else {
+            return;
+        };
+        let state = &self.front.firestore;
+        let front = self.front.firestore_tab().map(|(tab, _)| tab);
+        let document = front.and_then(|tab| Some((tab, state.document(tab)?)));
+        if let Some((tab, document)) = document
+            && document.spot() == spot
+            && document.row().is_some()
+            && state.writing.edit_at(spot).is_none()
+            && !state.writing.is_opening(spot)
+        {
+            let deed = WriteDeed::Edit(tab, spot.clone());
+            self.front.perform(read(Reading::Write(deed)), self.class);
+        }
+    }
+
+    /// Whether the document that is to be edited is still being read in the tab in front.
+    fn is_awaited(&self, spot: &Spot) -> bool {
+        let state = &self.front.firestore;
+        let front = self.front.firestore_tab().map(|(tab, _)| tab);
+        let document = front.and_then(|tab| state.document(tab));
+        state.writing.is_opening(spot)
+            || document.is_some_and(|it| it.spot() == spot && it.found().is_none())
+    }
+
+    fn focus_editor(&mut self, shown: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let writing = &self.front.firestore.writing;
+        let begun = self.editors.begun.as_ref();
+        let ready = begun.and_then(|spot| writing.edit_at(spot).map(|edit| edit.number));
+        if ready.is_some() && ready == shown {
+            self.editors.begun = None;
+            if let Some(editor) = shown.and_then(|number| self.editors.open.get(&number)) {
+                editor
+                    .view
+                    .clone()
+                    .update(cx, |view, cx| view.begin(window, cx));
+            }
+        } else if begun.is_some_and(|spot| ready.is_none() && !self.is_awaited(spot)) {
+            // It is not opened for editing after all.
+            self.editors.begun = None;
+        }
+        // What had the focus went with the editor.
+        let ended = self
+            .editors
+            .shown
+            .is_some_and(|number| writing.edit(number).is_none());
+        if ended && self.dialog.is_none() {
+            let table = self
+                .editors
+                .from_cell
+                .take()
+                .filter(|(number, _)| Some(*number) == self.editors.shown)
+                .and_then(|(_, tab)| Some(self.table_of(tab)?.focus_handle(cx)));
+            window.focus(table.as_ref().unwrap_or(&self.editors.begin), cx);
+        }
+        if !ended || self.dialog.is_none() {
+            self.editors.shown = shown;
+        }
+    }
+
+    fn on_fields(
+        &mut self,
+        view: &Entity<FieldsEditor>,
+        event: &fields::Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            fields::Event::Changed => {
+                self.front.mark_unsaved();
+                cx.notify();
+            }
+            fields::Event::Follow(reference) => {
+                let mut editors = self.editors.open.iter();
+                let number = editors
+                    .find(|(_, editor)| editor.view == *view)
+                    .map(|(number, _)| *number);
+                let edit = number.and_then(|number| self.front.firestore.writing.edit(number));
+                if let Some(edit) = edit {
+                    let from =
+                        Spot::database(&edit.spot().connection, reference.database.database());
+                    // The edit stays where it is.
+                    let spot = from.at(reference.path.format());
+                    self.perform(read(Reading::OpenInNewTab(spot)), window, cx);
+                }
+            }
+        }
+    }
+
+    fn say_news(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for news in self.front.firestore.writing.take_news() {
+            let mut toast = Toast::new(tone(news.status), news.text);
+            if let Some((_, again)) = &news.undo {
+                toast = toast.action(if *again { tr!("Redo") } else { tr!("Undo") });
+            }
+            let id = self
+                .held
+                .toasts
+                .update(cx, |toasts, cx| toasts.show(toast, window, cx));
+            if let Some((done, _)) = news.undo {
+                self.editors.undo.push((id, done));
+            }
+        }
+    }
+
+    // ----- drawing ------------------------------------------------------------------------------
+
+    /// The button that begins to edit the document at `spot`.
+    pub(super) fn edit_button(&self, tab: TabId, spot: &Spot, cx: &mut Context<Self>) -> Button {
+        let button = Button::new("edit-document", tr!("Edit"))
+            .icon(Icon::Pencil)
+            .height(Height::Compact)
+            .focus(self.editors.begin.clone());
+        if let Some(reason) = self.why_not_written(spot) {
+            return button.disabled(reason);
+        }
+        let writing = &self.front.firestore.writing;
+        if writing.is_opening(spot) || writing.is_changing(spot) {
+            return button.usable(Use::Busy);
+        }
+        let spot = spot.clone();
+        button.on_click(cx.listener(move |this, _, window, cx| {
+            this.edit_document(tab, spot.clone(), window, cx);
+        }))
+    }
+
+    /// The edit of the document that `tab` shows: what can be done with it, how it stands, and
+    /// its fields.
+    pub(super) fn edit_panel(
+        &self,
+        edit: &Edit,
+        beside: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let verdict = edit.verdict();
+        let number = edit.number;
+        let fields = self.editors.open.get(&number).map(|it| it.view.clone());
+        let deed = |deed: WriteDeed, cx: &Context<Self>| -> Click {
+            Box::new(self.on::<gpui::ClickEvent>(read(Reading::Write(deed)), cx))
+        };
+        let save = Button::new("save", tr!("Save…"))
+            .kind(Kind::Primary)
+            .height(Height::Compact)
+            .tip(tr!("Shows what is changed before anything is sent"))
+            .shortcut(keys::shown(shortcuts::SAVE));
+        let save = if edit.is_saving() {
+            save.usable(Use::Busy)
+        } else {
+            match not_saved(edit, &verdict) {
+                Some(reason) => save.disabled(reason),
+                None => save.on_click(deed(WriteDeed::Review(number), cx)),
+            }
+        };
+        let changed = edit.is_unsaved();
+        let leave = Button::new(
+            "leave-edit",
+            if changed {
+                tr!("Discard…")
+            } else {
+                tr!("Close the editor")
+            },
+        )
+        .height(Height::Compact);
+        let leave = if edit.is_saving() {
+            leave.disabled(tr!("Wait until it is saved."))
+        } else if changed {
+            leave.on_click(cx.listener(move |this, _, window, cx| {
+                this.front.ask_discard(number);
+                this.settle(window, cx);
+            }))
+        } else {
+            leave.on_click(deed(WriteDeed::Discard(number), cx))
+        };
+        let form = edit.drafts().borrow().form();
+        let forms = Choice::segments(
+            "edit-as",
+            tr!("Edit as"),
+            vec![
+                Item::new("fields", tr!("Fields")).icon(Icon::ListTree),
+                Item::new("json", tr!("JSON")).icon(Icon::Braces),
+            ],
+            usize::from(form == Form::Json),
+        );
+        let forms = fields.clone().map(|fields| {
+            forms.on_choose(cx.processor(move |_: &mut Self, at: usize, window, cx| {
+                let form = if at == 0 { Form::Fields } else { Form::Json };
+                fields.update(cx, |fields, cx| fields.switch(form, window, cx));
+            }))
+        });
+        let forms = forms.filter(|_| edit.is_open());
+        let title = tr!("Editing {document}", document = edit.spot().id());
+        let count = verdict
+            .edited
+            .as_ref()
+            .map(|edited| in_numbers(&edited.diff))
+            .filter(|_| edit.is_open());
+        let state = count.unwrap_or_else(|| {
+            if changed {
+                tr!("Not saved")
+            } else {
+                tr!("Nothing is changed")
+            }
+        });
+        let size = verdict.size.filter(|size| size.warn).map(|size| {
+            tr!(
+                "{percent}% of the size a document can have",
+                percent = size.percent()
+            )
+        });
+        let bar = strip("edit-bar", theme)
+            .semantics(Role::Toolbar, title.clone(), States::default())
+            .border_b(theme.hairline)
+            .when(beside, |el| {
+                el.child(say(&title, Type::Button, c.text, theme).w_full().truncate())
+            })
+            .child(save)
+            .child(leave)
+            .children(forms)
+            .child(say(
+                &state,
+                Type::Caption,
+                if changed { c.warning } else { c.text_secondary },
+                theme,
+            ))
+            .children(size.map(|said| say(&said, Type::Caption, c.warning, theme)));
+        div()
+            .id("editing")
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(c.canvas)
+            .child(bar)
+            .children(self.edit_notes(edit, &verdict, theme, cx))
+            .children(fields.map(|fields| div().flex_1().min_h_0().w_full().child(fields)))
+            .into_any_element()
+    }
+
+    /// What keeps an edit from being saved, or what became of saving it.
+    fn edit_notes(
+        &self,
+        edit: &Edit,
+        verdict: &Verdict,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let number = edit.number;
+        let press = |id: &'static str, label: String, deed: WriteDeed, cx: &mut Context<Self>| {
+            Button::new(id, label)
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::Write(deed)), cx))
+                .into_any_element()
+        };
+        let mut notes: Vec<AnyElement> = Vec::new();
+        if edit.is_saving() {
+            notes.push(loading("saving", &tr!("Saving the document"), theme).into_any_element());
+        }
+        let unknown = edit.is_unknown();
+        let actions = match unknown {
+            Some(false) => vec![press(
+                "check",
+                tr!("Read it to find out"),
+                WriteDeed::Check(number),
+                cx,
+            )],
+            _ => Vec::new(),
+        };
+        if let Some(problem) = edit.problem() {
+            notes.push(failure("not-saved", problem, actions, theme).into_any_element());
+        } else if unknown.is_some() {
+            let said = tr!("It is not known whether the document was saved.");
+            notes
+                .push(banner("unknown", Status::Warning, &said, actions, theme).into_any_element());
+        }
+        if unknown == Some(true) {
+            notes.push(loading("checking", &tr!("Reading the document"), theme).into_any_element());
+        }
+        if let Some(meanwhile) = edit.meanwhile() {
+            let said = if meanwhile.now.is_some() {
+                tr!(
+                    "The document was changed by someone else after it was read. Nothing was \
+                     saved; what you typed is kept."
+                )
+            } else {
+                tr!(
+                    "The document was deleted by someone else after it was read. Nothing was \
+                     saved; what you typed is kept."
+                )
+            };
+            let look = press(
+                "resolve",
+                tr!("Compare and decide"),
+                WriteDeed::Resolve(number),
+                cx,
+            );
+            notes.push(
+                banner("meanwhile", Status::Warning, &said, vec![look], theme).into_any_element(),
+            );
+        }
+        // JSON says at its text what is wrong.
+        let form = edit.drafts().borrow().form();
+        if let Some(fault) = verdict
+            .fault
+            .as_ref()
+            .filter(|_| edit.is_open() && form == Form::Fields)
+        {
+            let said = tr!(
+                "It cannot be saved yet. {reason}",
+                reason = fault.said.as_str()
+            );
+            notes.push(
+                banner("fault", Status::Warning, &said, Vec::new(), theme).into_any_element(),
+            );
+        }
+        (!notes.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.s)
+                .p(theme.space.s)
+                .children(notes)
+                .into_any_element()
+        })
+    }
+
+    /// The edits of `tab` with unsaved changes that it does not show now.
+    pub(super) fn unseen_edits(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown = self.edit_in(tab).map(|edit| edit.number);
+        let edits = self.front.firestore.writing.edits().iter();
+        let edits = edits.filter(|edit| {
+            edit.tab == tab
+                && Some(edit.number) != shown
+                && edit.is_unsaved()
+                && !self.is_in_cell(edit.spot())
+        });
+        let buttons: Vec<AnyElement> = edits
+            .map(|edit| {
+                let number = edit.number;
+                Button::new(
+                    id_of("unsaved", &number.to_string()),
+                    tr!("Go on editing {document}", document = edit.spot().id()),
+                )
+                .shown(tr!("Go on editing"))
+                .icon(Icon::Pencil)
+                .height(Height::Compact)
+                .fits()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_edit(tab, number, window, cx);
+                }))
+                .into_any_element()
+            })
+            .collect();
+        (!buttons.is_empty()).then(|| {
+            let said = tr!(
+                one: "A document with changes that are not saved is not shown now.",
+                other: "{count} documents with changes that are not saved are not shown now.",
+                count = buttons.len()
+            );
+            strip("unseen-edits", theme)
+                .border_t(theme.hairline)
+                .child(say(&said, Type::Caption, theme.colors.warning, theme))
+                .children(buttons)
+                .into_any_element()
+        })
+    }
+
+    // ----- what is offered ----------------------------------------------------------------------
+
+    /// What can be done to the document at `spot`, and to `selected` when they are several.
+    pub(super) fn change_offers(&self, tab: TabId, spot: &Spot, selected: Vec<Spot>) -> Vec<Offer> {
+        let locked = self.why_not_written(spot);
+        let busy = self
+            .front
+            .firestore
+            .writing
+            .is_changing(spot)
+            .then(|| tr!("A change of it is under way."));
+        let edited = spot.clone();
+        let several = selected.len() > 1;
+        let count = selected.len();
+        let doomed = if several {
+            selected
+        } else {
+            vec![spot.clone()]
+        };
+        let delete = if several {
+            tr!(
+                one: "Delete {count} document…",
+                other: "Delete {count} documents…",
+                count = count
+            )
+        } else {
+            tr!("Delete the document…")
+        };
+        vec![
+            Deed::does(
+                tr!("Edit the document"),
+                Some(Icon::Pencil),
+                move |this, window, cx| this.edit_document(tab, edited.clone(), window, cx),
+            )
+            .unless(locked.clone())
+            .unless(busy.clone())
+            .into(),
+            Deed::new(
+                tr!("Duplicate the document…"),
+                Some(Icon::Copy),
+                vec![read(Reading::Write(WriteDeed::Duplicate(
+                    tab,
+                    spot.clone(),
+                )))],
+            )
+            .unless(locked.clone())
+            .into(),
+            Deed::new(
+                delete,
+                Some(Icon::Trash),
+                vec![read(Reading::Write(WriteDeed::Delete(tab, doomed)))],
+            )
+            .danger()
+            .unless(locked)
+            .unless(busy)
+            .into(),
+        ]
+    }
+
+    /// Creating a document where `spot` is: in a collection, or at the path of a document that is
+    /// not there.
+    pub(super) fn create_offer(&self, tab: TabId, spot: &Spot) -> Deed {
+        Deed::new(
+            tr!("Create a document…"),
+            Some(Icon::Plus),
+            vec![read(Reading::Write(WriteDeed::Create(tab, spot.clone())))],
+        )
+        .unless(self.why_not_written(spot))
+    }
+
+    pub(super) fn create_button(&self, tab: TabId, spot: &Spot, cx: &mut Context<Self>) -> Button {
+        let button = Button::new("create-document", tr!("Create a document"))
+            .icon(Icon::Plus)
+            .height(Height::Compact);
+        match self.why_not_written(spot) {
+            Some(reason) => button.disabled(reason),
+            None => {
+                let deed = WriteDeed::Create(tab, spot.clone());
+                button.on_click(self.on(read(Reading::Write(deed)), cx))
+            }
+        }
+    }
+
+    /// The documents that are selected in the table of `tab`, without the paths at which there is
+    /// none.
+    pub(super) fn selected_spots(&self, tab: TabId, cx: &gpui::App) -> Vec<Spot> {
+        let Some((collection, pane)) = self.front.firestore.collection(tab).zip(self.pane(tab))
+        else {
+            return Vec::new();
+        };
+        let (Some(Surface::Grid(table)), Some(Held::Documents(documents))) =
+            (pane.surface(Way::Table), pane.held(Way::Table))
+        else {
+            return Vec::new();
+        };
+        let selected = table.read(cx).selected().iter();
+        selected
+            .filter_map(|row| Some(documents.row(*row)?.0))
+            .filter(|at| !collection.missing().contains(at))
+            .filter_map(|at| collection.spot_of(at))
+            .collect()
+    }
+
+    /// What the palette offers to do to the documents of the tab in front, and undoing.
+    pub(in crate::app) fn writing_offers(&self, cx: &gpui::App) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        if let Some((tab, spot)) = self.front.firestore_tab() {
+            let state = &self.front.firestore;
+            let current = state
+                .collection(tab)
+                .and_then(|collection| {
+                    let (at, _) = collection.current()?;
+                    (!collection.missing().contains(&at)).then(|| collection.spot_of(at))?
+                })
+                .or_else(|| {
+                    let document = state.document(tab)?;
+                    document.row().map(|_| document.spot().clone())
+                });
+            if self.edit_in(tab).is_some() {
+                offers.push(
+                    Deed::does(
+                        tr!("Save the document…"),
+                        Some(Icon::Check),
+                        |this, window, cx| {
+                            this.save_shown(window, cx);
+                        },
+                    )
+                    .shortcut(Some(keys::shown(shortcuts::SAVE)))
+                    .into(),
+                );
+            }
+            if let Some(current) = current {
+                let selected = self.selected_spots(tab, cx);
+                offers.extend(self.change_offers(tab, &current, selected));
+            }
+            let creates = state.collection(tab).is_some_and(|it| !it.is_group());
+            if creates && spot.kind() == SpotKind::Collection {
+                offers.push(self.create_offer(tab, &spot).into());
+            }
+        }
+        offers
+    }
+
+    /// Undoing the last change, wherever the user is.
+    pub(in crate::app) fn undo_offer(&self) -> Option<Offer> {
+        let done = self.front.firestore.writing.last()?;
+        let spot = Spot::database(&done.connection, &done.database);
+        Some(
+            Deed::new(
+                tr!("Undo last change"),
+                Some(Icon::Undo),
+                vec![read(Reading::Write(WriteDeed::UndoLast))],
+            )
+            .unless(self.why_not_written(&spot))
+            .into(),
+        )
+    }
+}

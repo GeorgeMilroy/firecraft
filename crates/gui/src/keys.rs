@@ -117,6 +117,7 @@ fn named(key: Key) -> (&'static str, String) {
         Key::M => same("m"),
         Key::P => same("p"),
         Key::R => same("r"),
+        Key::S => same("s"),
         Key::T => same("t"),
         Key::W => same("w"),
         Key::Comma => same(","),

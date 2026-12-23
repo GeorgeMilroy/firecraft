@@ -224,6 +224,39 @@ impl Listed {
         true
     }
 
+    /// The document at `spot` is there now, or not any more: nothing is listed again for it.
+    pub(super) fn landed(&mut self, spot: &Spot, there: bool) {
+        if !self.read || self.parent.kind() != SpotKind::Collection {
+            return;
+        }
+        let entries = &mut self.shown.entries;
+        let at = entries.iter().position(|entry| entry.spot == *spot);
+        match (at, there) {
+            (Some(at), true) => {
+                if let Some(entry) = entries.get_mut(at) {
+                    entry.missing = false;
+                }
+            }
+            (Some(at), false) => {
+                entries.remove(at);
+            }
+            (None, true) if spot.trail().iter().rev().nth(1) == Some(&self.parent) => {
+                let id = spot.id().as_bytes();
+                let after = entries.iter().position(|it| it.spot.id().as_bytes() > id);
+                // It may come with the next page.
+                if after.is_none() && self.shown.next.is_some() {
+                    return;
+                }
+                let entry = Entry {
+                    spot: spot.clone(),
+                    missing: false,
+                };
+                entries.insert(after.unwrap_or(entries.len()), entry);
+            }
+            _ => {}
+        }
+    }
+
     /// Stops the page on its way.
     pub(super) fn stop(&mut self) {
         if self.running.take().is_some() {

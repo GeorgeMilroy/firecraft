@@ -133,19 +133,19 @@ impl AppView {
     }
 
     /// Everything the palette can offer now.
-    fn palette_entries(&self) -> Vec<Entry<Does>> {
+    fn palette_entries(&self, cx: &gpui::App) -> Vec<Entry<Does>> {
         let mut all = Collected {
             entries: Vec::new(),
             ids: HashSet::new(),
         };
-        self.offer_commands(&mut all);
+        self.offer_commands(&mut all, cx);
         self.offer_places(&mut all);
         self.offer_kept(&mut all);
         self.offer_utilities(&mut all);
         all.entries
     }
 
-    fn offer_commands(&self, all: &mut Collected) {
+    fn offer_commands(&self, all: &mut Collected, cx: &gpui::App) {
         let front = &self.front;
         let mut offers = vec![
             Deed::new(
@@ -157,6 +157,7 @@ impl AppView {
             .into(),
         ];
         offers.extend(self.place_offers());
+        offers.extend(self.undo_offer());
         all.offers(Group::Commands, wire!("app"), "", offers);
         let Some(view) = front.shown() else {
             return;
@@ -186,7 +187,8 @@ impl AppView {
         offers.extend(self.connection_offers(&view.id).into_iter().skip(1));
         all.offers(Group::Commands, wire!("connection"), &view.name, offers);
         if let Some(tab) = front.workspace.focused_tab().map(|tab| tab.id()) {
-            let mut offers = self.reading_offers();
+            let mut offers = self.writing_offers(cx);
+            offers.extend(self.reading_offers());
             offers.extend(self.tab_offers(tab));
             let title = front.tab_title(tab);
             all.offers(Group::Commands, wire!("tab"), &title, offers);
@@ -458,7 +460,7 @@ impl AppView {
     /// What the words and the scope of the open palette find.
     fn palette_found(&self, open: &Palette, cx: &gpui::App) -> Vec<palette::Group> {
         let scope = open.scope().and_then(|at| Group::ALL.get(at)).copied();
-        let entries = self.palette_entries();
+        let entries = self.palette_entries(cx);
         components(self.front.palette.found(entries, open.words(cx), scope))
     }
 
@@ -473,7 +475,7 @@ impl AppView {
                 mark: group.mark(),
             })
             .to_vec();
-        let found = components(self.front.palette.found(self.palette_entries(), "", None));
+        let found = components(self.front.palette.found(self.palette_entries(cx), "", None));
         let opener = Opener::remember(window, cx);
         let palette =
             cx.new(|cx| Palette::new(tr!("Search or run a command"), scopes, found, window, cx));
@@ -512,7 +514,7 @@ impl AppView {
 
     fn choose_in_palette(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self
-            .palette_entries()
+            .palette_entries(cx)
             .into_iter()
             .find(|entry| entry.id == id);
         let Some(chosen) = chosen else {

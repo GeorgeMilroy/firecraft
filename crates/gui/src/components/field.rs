@@ -426,6 +426,12 @@ impl TextField {
     }
 
     /// Marks the text as one that cannot be accepted, and says why below (UX-129).
+    /// Names it anew, where what it is of was renamed.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.label = label.into();
+        cx.notify();
+    }
+
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         self.error = error;
         cx.notify();

@@ -7,6 +7,8 @@ use gpui::{App, Div, FocusHandle, Pixels, Window, div, px};
 use super::tooltip;
 use crate::theme::Theme;
 
+/// The editor of a cell, which a dialog opens over.
+pub(crate) const CELL: usize = 5;
 pub(crate) const DIALOG: usize = 10;
 pub(crate) const MENU: usize = 20;
 pub(crate) const TOAST: usize = 30;

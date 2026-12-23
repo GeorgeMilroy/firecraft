@@ -32,6 +32,7 @@ pub struct Item {
     tone: Tone,
     detail: Option<SharedString>,
     pinned: bool,
+    marked: bool,
     usable: Use,
     look: Look,
 }
@@ -47,6 +48,7 @@ impl Item {
             tone: Tone::default(),
             detail: None,
             pinned: false,
+            marked: false,
             usable: Use::default(),
             look: Look::default(),
         }
@@ -80,6 +82,12 @@ impl Item {
     #[must_use]
     pub fn pinned(self, pinned: bool) -> Self {
         Self { pinned, ..self }
+    }
+
+    /// A tab with a dot beside its label. The detail has to say what the dot means.
+    #[must_use]
+    pub fn marked(self, marked: bool) -> Self {
+        Self { marked, ..self }
     }
 
     /// What the tooltip says: why the item cannot be chosen, or else its detail.
@@ -535,6 +543,13 @@ impl Group {
                 item.pinned
                     .then(|| Icon::Pin.draw(theme.icon_xs, c.text_muted)),
             )
+            .children(item.marked.then(|| {
+                div()
+                    .flex_none()
+                    .size(px(theme.widths.dot[0]))
+                    .rounded_full()
+                    .bg(c.warning)
+            }))
             .children(cross)
             .when(ringed, |el| {
                 el.child(inner_ring(theme, theme.radius_control))

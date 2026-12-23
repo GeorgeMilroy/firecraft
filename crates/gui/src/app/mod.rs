@@ -78,6 +78,8 @@ pub struct AppView {
     panes: HashMap<TabId, firestore::panes::Pane>,
     /// What the view keeps for the runs and the saved queries.
     held: firestore::library::Held,
+    /// The editors of the documents that are edited.
+    editors: firestore::writing::Editors,
     search: Entity<TextField>,
     /// The sidebar's filter.
     filter: Entity<TextField>,
@@ -161,6 +163,13 @@ impl AppView {
                 this.settle(window, cx);
             }
         });
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let may = view.update(cx, |this, cx| this.may_close(window, cx));
+            may.unwrap_or(true)
+        });
+        let held = firestore::library::Held::new(cx);
+        let editors = firestore::writing::Editors::new(&held.toasts, window, cx);
         let notify = wake.notify();
         let woken = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -188,7 +197,8 @@ impl AppView {
             picker: None,
             side: side::Side::default(),
             panes: HashMap::new(),
-            held: firestore::library::Held::new(cx),
+            held,
+            editors,
             search,
             filter,
             rows: Rows::default(),
@@ -268,11 +278,16 @@ impl AppView {
         self.sync_picker(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
+        self.sync_editors(window, cx);
         self.sync_settings_page(window, cx);
         self.sync_lock(window, cx);
         self.sync_palette(cx);
         self.sync_dialog(window, cx);
         self.sync_library(window, cx);
+        let sheet = self.dialog.is_some() && self.class == LayoutClass::Compact;
+        self.held
+            .toasts
+            .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
         cx.notify();
     }
 
@@ -347,6 +362,13 @@ impl AppView {
             cx.stop_propagation();
             if !event.is_held {
                 self.copy_shown(tab, true, cx);
+            }
+            return;
+        }
+        if keys::is(shortcuts::SAVE, event) && self.is_editing() {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.save_shown(window, cx);
             }
             return;
         }

@@ -815,7 +815,23 @@ impl Table {
         }
     }
 
-    /// Where the menu of the active cell opens: below it.
+    /// Where the active cell is in the window, as far as the table shows it.
+    #[must_use]
+    pub fn active_bounds(&self) -> Bounds<Pixels> {
+        let below = self.below_active();
+        let height = near(self.frame.row);
+        let last = self.active.column.saturating_add(1);
+        let left = self.frame.left(self.active.column).max(0.0);
+        let right = left.max(self.frame.edge(last) - self.frame.edge(self.active.column) + left);
+        Bounds {
+            origin: point(
+                below.x,
+                near(f64::from(f32::from(below.y)) - self.frame.row),
+            ),
+            size: gpui::size(near(right.min(self.frame.width) - left), height),
+        }
+    }
+
     /// The place below the active cell or header, where its menu opens.
     #[must_use]
     pub fn below_active(&self) -> Point<Pixels> {

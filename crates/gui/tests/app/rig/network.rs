@@ -8,7 +8,7 @@ use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::{
     BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
 };
-use firecraft_testkit::documents::Documents;
+use firecraft_testkit::documents::{Documents, Mood};
 
 use super::{ADDRESS, Gate, OTHER_PROJECT, PROJECT, PROJECT_NAME};
 
@@ -45,6 +45,9 @@ struct State {
     hub: bool,
     /// The project's Firestore, and the emulator's.
     documents: [Documents; 2],
+    /// What becomes of the next commit, whose answer is lost with everything after it: whether it
+    /// was applied.
+    lost: Option<bool>,
     sent: Vec<String>,
     ever: Vec<String>,
 }
@@ -63,6 +66,16 @@ impl BodyStream for Body {
     fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
         Box::pin(async move { Ok(chunk) })
+    }
+}
+
+/// An answer that breaks off.
+struct Broken;
+
+impl BodyStream for Broken {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let broken = Error::new(Category::Network, error_code!("network.connect"));
+        Box::pin(async move { Err(broken) })
     }
 }
 
@@ -117,6 +130,7 @@ impl Network {
                 emulators: Vec::new(),
                 hub: false,
                 documents: [Documents::new(), Documents::new()],
+                lost: None,
                 sent: Vec::new(),
                 ever: Vec::new(),
             })),
@@ -175,6 +189,20 @@ impl Network {
     /// Changes what the Firestore emulator holds.
     pub fn emulated(&self, change: impl FnOnce(&mut Documents)) {
         change(&mut self.state.lock().unwrap().documents[1]);
+    }
+
+    /// The answer to the next commit is lost, and nothing is answered after it until the
+    /// documents' mood changes. With `applied` the commit takes effect.
+    pub fn loses_the_next_commit(&self, applied: bool) {
+        self.state.lock().unwrap().lost = Some(applied);
+    }
+
+    /// How many commits were sent.
+    pub fn commits(&self) -> usize {
+        let sent = self.ever_sent();
+        sent.iter()
+            .filter(|sent| Documents::is_commit(sent))
+            .count()
     }
 
     fn reply(&self, request: &HttpRequest) -> Result<HttpResponse, Error> {
@@ -253,6 +281,19 @@ impl Network {
                     ));
                 }
                 if host == "firestore.googleapis.com" {
+                    if Documents::is_commit(&path)
+                        && let Some(applied) = state.lost.take()
+                    {
+                        if applied {
+                            state.documents[0].serve(&path, url.query(), request.body());
+                        }
+                        state.documents[0].mood = Mood::Refuses;
+                        return Ok(HttpResponse {
+                            status: 200,
+                            headers: Vec::new(),
+                            body: Box::new(Broken),
+                        });
+                    }
                     let (status, body) =
                         state.documents[0].serve(&path, url.query(), request.body());
                     return Ok(response(status, &body));

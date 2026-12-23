@@ -4,7 +4,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use firecraft_engine::{CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Invocation, Invoker};
+use firecraft_engine::{
+    CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Given, Invocation, Invoker,
+};
 use firecraft_model::{Category, Error, FactValue};
 
 use crate::app::following::ended;
@@ -66,6 +68,15 @@ impl Reader {
         confirmed: Option<LargeRead>,
     ) -> Running<C::Output> {
         let given: Vec<String> = confirmed.iter().map(|read| read.text()).collect();
+        self.follows(self.engine.call_confirming::<C>(params, given))
+    }
+
+    /// Asks with the user's confirmation of exactly what they were shown.
+    pub(super) fn call_given<C: Command>(
+        &self,
+        params: C::Params,
+        given: Given,
+    ) -> Running<C::Output> {
         self.follows(self.engine.call_confirming::<C>(params, given))
     }
 

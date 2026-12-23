@@ -74,6 +74,8 @@ pub struct Toasts {
     /// The one under the pointer.
     hovered: Option<ToastId>,
     in_place: bool,
+    /// Those that offer something are not drawn for now.
+    held_back: bool,
     focus: FocusHandle,
 }
 
@@ -88,6 +90,7 @@ impl Toasts {
             next: 0,
             hovered: None,
             in_place: false,
+            held_back: false,
             focus: cx.focus_handle(),
         }
     }
@@ -97,6 +100,15 @@ impl Toasts {
     pub fn in_place(mut self) -> Self {
         self.in_place = true;
         self
+    }
+
+    /// Whether the toasts that offer something wait, while a dialog takes the whole window: they
+    /// would lie over its buttons, and lead away from its question.
+    pub fn hold_back(&mut self, held_back: bool, cx: &mut Context<Self>) {
+        if self.held_back != held_back {
+            self.held_back = held_back;
+            cx.notify();
+        }
     }
 
     /// Shows `toast`.
@@ -238,6 +250,7 @@ impl Render for Toasts {
         let cards: Vec<_> = self
             .shown
             .iter()
+            .filter(|(_, toast)| !self.held_back || toast.action.is_none())
             .map(|(id, toast)| self.card(*id, toast, &theme, cx))
             .collect();
         if cards.is_empty() {

@@ -183,6 +183,12 @@ impl Select {
         cx.notify();
     }
 
+    /// Names it anew, where what it is of was renamed.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.label = label.into();
+        cx.notify();
+    }
+
     pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         self.error = error;
         cx.notify();
@@ -350,6 +356,7 @@ impl Select {
                 .aria_size_of_set(count)
                 .when_some(second.clone(), |el, text| el.described(text))
                 .when(current, |el| el.aria_active_descendant())
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(theme.space.s)
@@ -393,6 +400,16 @@ impl Select {
                     el.child(Icon::Check.draw(theme.icon_s, c.accent))
                 }))
         });
+        // A sentence under an option needs more room than a narrow control has.
+        let explains = self
+            .options
+            .iter()
+            .any(|option| option.usable.reason().is_some() || option.detail.is_some());
+        let width = if explains {
+            self.bounds.size.width.max(px(theme.widths.menu))
+        } else {
+            self.bounds.size.width
+        };
         let panel = popup::panel(theme)
             .id("list")
             .semantics(Role::ListBox, spoken(&self.label), States::default())
@@ -407,7 +424,7 @@ impl Select {
                 }),
             )
             .occlude()
-            .w(self.bounds.size.width)
+            .w(width)
             .child(
                 div()
                     .id("options")

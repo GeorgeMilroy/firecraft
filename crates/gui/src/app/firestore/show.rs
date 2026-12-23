@@ -139,6 +139,14 @@ impl Documents {
         Some((at, self.rows.get(at)?))
     }
 
+    pub(super) fn key(&self, name: &str) -> Option<&ColumnKey> {
+        self.columns.get(name).map(|(key, _)| key)
+    }
+
+    pub(super) const fn this(&self) -> &DatabaseName {
+        &self.show.this
+    }
+
     /// The value of the document at `place` in the column `name`; its ID as text.
     pub(super) fn value(&self, place: usize, name: &str) -> Option<Value> {
         let (_, row) = self.row(place)?;

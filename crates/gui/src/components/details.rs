@@ -12,7 +12,8 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Subscription, Window, div,
 };
 
-use super::button::{Button, Height};
+use super::Use;
+use super::button::{Button, Height, Kind};
 use super::field::{self, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
@@ -32,6 +33,8 @@ pub struct Dismissed;
 pub enum Opened {
     /// The row itself, in a view of its own.
     Row,
+    /// The row, to be edited.
+    Edit,
     /// What the field at this place refers to.
     Field(usize),
 }
@@ -169,6 +172,8 @@ pub struct Details {
     fields: Vec<Field>,
     /// The name of the button that opens the row itself.
     open: Option<SharedString>,
+    /// The button that edits the row, and whether it can be edited now.
+    edit: Option<(FocusHandle, Use)>,
     filter: Entity<TextField>,
     /// The fields that fit the filter, in their order.
     fits: Vec<usize>,
@@ -208,6 +213,7 @@ impl Details {
             fits: (0..fields.len()).collect(),
             fields,
             open: None,
+            edit: None,
             filter,
             links: HashMap::new(),
             column: cx.new(|_| Column::default()),
@@ -330,6 +336,15 @@ impl Details {
         }
     }
 
+    /// Offers to edit the row with a button that takes `focus`, while `usable` lets it.
+    pub fn set_edit(&mut self, focus: &FocusHandle, usable: Use, cx: &mut Context<Self>) {
+        let edit = Some((focus.clone(), usable));
+        if self.edit != edit {
+            self.edit = edit;
+            cx.notify();
+        }
+    }
+
     /// Shows the same row again, whose fields may have changed. What is in view and what has the
     /// focus stay.
     pub fn renew(&mut self, fields: Vec<Field>, cx: &mut Context<Self>) {
@@ -402,6 +417,15 @@ impl Render for Details {
                             .typeset(Type::Button, &theme)
                             .child(inert(&self.title)),
                     )
+                    .children(self.edit.clone().map(|(focus, usable)| {
+                        Button::new("edit-row", tr!("Edit"))
+                            .icon(Icon::Pencil)
+                            .kind(Kind::Quiet)
+                            .height(Height::Compact)
+                            .focus(focus)
+                            .usable(usable)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Opened::Edit)))
+                    }))
                     .children(self.open.clone().map(|open| {
                         Button::icon_only("open-row", Icon::ExternalLink, open)
                             .height(Height::Compact)

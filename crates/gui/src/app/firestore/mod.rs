@@ -18,3 +18,4 @@ pub(super) mod picker;
 mod query;
 mod show;
 mod tab;
+pub(super) mod writing;

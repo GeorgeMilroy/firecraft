@@ -1145,8 +1145,7 @@ fn merge_downloaded(
         let Some(xml) = text(path)? else {
             continue;
         };
-        let results =
-            junit::parse(&xml).map_err(|error| format!("{path}: {}", printable(&error)))?;
+        let results = junit::parse(&xml).map_err(|error| format!("{path}: {error}"))?;
         junit::merge(merged.get_or_insert_with(Results::new), results);
         read.push(junit_path(profile));
     }

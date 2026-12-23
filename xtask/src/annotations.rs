@@ -70,6 +70,24 @@ pub fn is_diagnostic(line: &str) -> bool {
         || line.contains("FAILED")
 }
 
+/// `text` with nothing in it that a workflow would read as a command. Why a command did not pass
+/// can quote what another program, a test or a downloaded file wrote, and is printed where commands
+/// are read again. Line ends stay, but for a carriage return alone; a line that is a command is
+/// shown behind a bar.
+pub fn inert(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\\r");
+    let lines = text.split('\n').map(|line| {
+        // The older form of a command counts anywhere in a line.
+        let line = line.replace("##[", "# #[");
+        if line.trim_start().starts_with("::") {
+            format!("| {line}")
+        } else {
+            line
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// How many lines after a panic line are kept with it: they hold the assertion and its values.
 const AFTER_A_PANIC: usize = 6;
 
@@ -324,10 +342,24 @@ fn failed_tests_in(read: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String
 #[cfg(test)]
 mod tests {
     use super::{
-        Kept, build, command, failed_tests_in, for_command, is_diagnostic, is_record,
+        Kept, build, command, failed_tests_in, for_command, inert, is_diagnostic, is_record,
         notice_command, strip_ansi,
     };
     use firecraft_testkit::covers;
+
+    #[test]
+    fn why_a_command_did_not_pass_holds_no_workflow_command() {
+        covers!("QA-093");
+        let shown = inert(
+            "error: setup failed\nlast lines of the log:\r\n  ::error::q\n::stop-commands::x\n\
+             a\r::notice::r\nb ##[error]s\nC:\\work: it's `std::fs`",
+        );
+        assert_eq!(
+            shown,
+            "error: setup failed\nlast lines of the log:\n|   ::error::q\n| ::stop-commands::x\n\
+             a\\r::notice::r\nb # #[error]s\nC:\\work: it's `std::fs`"
+        );
+    }
 
     #[test]
     fn color_sequences_are_removed_before_a_line_is_judged() {

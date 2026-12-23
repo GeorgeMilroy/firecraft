@@ -343,12 +343,12 @@ fn main() -> ExitCode {
         Ok(Ran::Passed) => ExitCode::SUCCESS,
         Ok(Ran::NotRun(reason)) => {
             // Exit code 3 tells a caller that the check is incomplete, which is not a pass.
-            eprintln!("not run: {reason}");
+            eprintln!("{}", annotations::inert(&format!("not run: {reason}")));
             annotate(&args, "did not run", &reason);
             ExitCode::from(3)
         }
         Err(message) => {
-            eprintln!("error: {message}");
+            eprintln!("{}", annotations::inert(&format!("error: {message}")));
             annotate(&args, "failed", &message);
             ExitCode::FAILURE
         }

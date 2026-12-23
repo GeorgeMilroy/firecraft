@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::yaml::printable;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Passed,
@@ -40,10 +42,8 @@ fn tags(xml: &str) -> Result<Vec<Tag<'_>>, String> {
             rest.find(end)
                 .and_then(|at| at.checked_add(end.len()))
                 .ok_or_else(|| {
-                    format!(
-                        "unterminated `{}`",
-                        rest.chars().take(20).collect::<String>()
-                    )
+                    let start: String = rest.chars().take(20).collect();
+                    format!("unterminated `{}`", printable(&start))
                 })
         };
         let consumed = if rest.starts_with("<!--") {
@@ -192,6 +192,8 @@ pub fn failures(xml: &str) -> Vec<(String, String)> {
 /// The report must be complete: a run that was killed or ran out of disk can leave a file cut
 /// off after a whole test case, which would otherwise pass with part of the results. So the root
 /// element must be closed, and the number of tests it declares must be the number of cases read.
+///
+/// Another program wrote the report, and what is quoted of it in an error is shown escaped.
 pub fn parse(xml: &str) -> Result<Results, String> {
     let mut results = Results::new();
     let mut suite: Option<String> = None;
@@ -434,6 +436,15 @@ not the first test&apos;s text
         assert!(parse("<testsuite name=\"x\"><testcase name=\"y\">").is_err());
         assert!(parse("<testcase name=\"y\"/>").is_err());
         assert!(parse("<testsuite name=\"x\"><!-- open").is_err());
+    }
+
+    #[test]
+    fn what_an_error_quotes_of_a_report_starts_no_line() {
+        covers!("QA-030", "QA-093");
+        let error = parse("<testsuites\n::error::q\r::notice::r").unwrap_err();
+        assert_eq!(error, r"unterminated `<testsuites\n::error:`");
+        let error = parse("<testsuites tests=\"1&#10;::error::q\">").unwrap_err();
+        assert!(!error.contains('\n'), "{error:?}");
     }
 
     #[test]

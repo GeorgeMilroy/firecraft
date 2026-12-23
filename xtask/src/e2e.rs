@@ -505,6 +505,11 @@ mod tests {
                 "{error}"
             );
         }
+        // What is quoted of a broken report starts no line of its own.
+        let broken = "<testsuites\n::error::q";
+        let error = check_ran("r.xml", broken, "emulator test", "e2e").unwrap_err();
+        assert!(error.starts_with(r"r.xml: unterminated `<testsuites\n::"));
+        assert!(!error.contains('\n'), "{error:?}");
     }
 
     #[test]

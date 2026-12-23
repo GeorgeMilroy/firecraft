@@ -109,6 +109,23 @@ mod the_order_of_the_server {
     }
 
     #[test]
+    fn the_same_order_asked_for_again_ends_the_one_of_the_loaded_rows() {
+        covers!("FS-050");
+        let mut rig = Rig::with_users(5);
+        let tab = rig.open("users");
+        rig.read(Reading::SortOnServer(tab, field("n"), true));
+        let served = rig.ids(tab);
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.sort_loaded(Some(("n", false)));
+        assert_ne!(rig.ids(tab), served);
+        rig.read(Reading::SortOnServer(tab, field("n"), true));
+        assert_eq!(rig.ids(tab), served);
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.sort(), None);
+        assert_eq!(collection.server_sort(), Some(("n".into(), true)));
+    }
+
+    #[test]
     fn a_query_that_starts_at_values_keeps_its_order() {
         covers!("FS-050");
         let mut rig = Rig::with_users(3);

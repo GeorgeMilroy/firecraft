@@ -124,6 +124,57 @@ mod the_way_to_a_path {
     }
 
     #[test]
+    fn a_whole_name_is_read_as_its_path_or_refused_without_a_request() {
+        covers!("FS-007");
+        let mut rig = Rig::with_names();
+        let root = rig.root();
+        let shop = Spot::database(&rig.connection, "shop");
+        let own = "projects/demo-project/databases";
+        for (typed, spot) in [
+            ("(default)/documents/users/ada", root.at("users/ada")),
+            ("(default)/documents/users", root.at("users")),
+            ("(default)/documents", root.clone()),
+            ("shop/documents/wares/1", shop.at("wares/1")),
+        ] {
+            assert_eq!(rig.typed(&format!("{own}/{typed}")), Typed::Opens(spot));
+        }
+        for (typed, why) in [
+            (
+                "projects/demo-other/databases/(default)/documents/users/ada",
+                "This is a name in the project demo-other, and the connection is one of \
+                 demo-project.",
+            ),
+            (
+                &format!("{own}/cellar/documents/users/ada"),
+                "This is a name in the database cellar, which is not known",
+            ),
+            (&format!("{own}/shop/documents/"), "Segment 6 is empty."),
+            (&format!("{own}/shop/documents/wares/."), "Segment 7, “.”"),
+        ] {
+            let said = rig.refused(typed);
+            assert!(said.starts_with(why), "{typed}: {said}");
+            assert!(said.ends_with("navigation.path_invalid"), "{said}");
+        }
+        // What only begins like one is a path as any other.
+        for path in ["projects", "projects/x", "projects/x/databases/y"] {
+            assert_eq!(rig.typed(path), Typed::Opens(root.at(path)));
+        }
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn what_was_typed_is_in_no_debug_form() {
+        covers!("SEC-091");
+        let mut rig = Rig::with_names();
+        for typed in ["users/__private__", "users/private", "stage/private", ""] {
+            let read = rig.typed(typed);
+            assert!(!format!("{read:?}").contains("private"), "{read:?}");
+        }
+        let said = rig.refused("users/__private__");
+        assert!(said.contains("private"), "the user is told");
+    }
+
+    #[test]
     fn a_path_that_breaks_a_rule_names_the_segment_and_the_rule() {
         covers!("FS-007");
         let mut rig = Rig::with_names();
@@ -135,6 +186,9 @@ mod the_way_to_a_path {
             ("__x__/a", "Segment 1, “__x__”"),
             // Counted as they were typed, the database first.
             ("shop/wares/.", "Segment 3, “.”"),
+            // A slash at the end begins a segment, after a database as after any other.
+            ("shop/", "Segment 2 is empty."),
+            ("stage/", "Segment 2 is empty."),
         ] {
             let why = rig.refused(path);
             assert!(why.starts_with(segment), "{path}: {why}");

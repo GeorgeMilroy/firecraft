@@ -57,7 +57,7 @@ impl std::fmt::Debug for Completion {
 }
 
 /// What the typed text names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Typed {
     /// Nothing is typed.
     Nothing,
@@ -68,6 +68,20 @@ pub enum Typed {
     Either(Vec<Spot>),
     /// The rule it breaks, in words.
     Refused(String),
+}
+
+/// Which it is, only: the places, and the part of the path that a refusal quotes, are the
+/// project's data (SEC-091).
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Nothing => wire!("nothing"),
+            Self::Waits => wire!("waits"),
+            Self::Opens(_) => wire!("opens"),
+            Self::Either(_) => wire!("either"),
+            Self::Refused(_) => wire!("refused"),
+        })
+    }
 }
 
 /// See the module documentation.
@@ -140,6 +154,56 @@ fn with_code(why: &str) -> String {
     tr!("{why} Code {code}", why = why, code = PATH_INVALID.as_str())
 }
 
+/// A whole name as the interfaces of Firestore write it, which other tools show and copy:
+/// `projects/{project}/databases/{database}/documents/{path}`.
+struct WholeName<'a> {
+    project: &'a str,
+    database: &'a str,
+    /// None when it ends with `documents`: the database is meant.
+    path: Option<&'a str>,
+}
+
+impl<'a> WholeName<'a> {
+    fn of(typed: &'a str) -> Option<Self> {
+        let below = |text: &'a str, word: &str| -> Option<(&'a str, &'a str)> {
+            text.strip_prefix(word)?.strip_prefix('/')?.split_once('/')
+        };
+        let (project, rest) = below(typed, wire!("projects"))?;
+        let (database, rest) = below(rest, wire!("databases"))?;
+        let path = rest.strip_prefix(wire!("documents"))?;
+        let path = match path.strip_prefix('/') {
+            None if path.is_empty() => None,
+            path => Some(path?),
+        };
+        Some(Self {
+            project,
+            database,
+            path,
+        })
+    }
+}
+
+/// The place that `path`, the end of what was `typed`, names in `database`. The segments of a
+/// refusal are counted as they were typed.
+fn read_end(
+    typed: &str,
+    path: Option<&str>,
+    database: &Spot,
+    project: &str,
+) -> Result<Spot, PathError> {
+    let Some(path) = path else {
+        return Ok(database.clone());
+    };
+    read(path, database, project).map_err(|mut error| {
+        if error.segment > 0 {
+            let before = typed.get(..typed.len().saturating_sub(path.len()));
+            let before = before.unwrap_or_default().matches('/').count();
+            error.segment = error.segment.saturating_add(before);
+        }
+        error
+    })
+}
+
 /// The place that `path` names in `database`.
 fn read(path: &str, database: &Spot, project: &str) -> Result<Spot, PathError> {
     let parsed = AnyPath::parse(path)?;
@@ -204,6 +268,10 @@ impl Going {
         };
         let here = spot.database.clone();
         let typed = self.typed.clone();
+        if let Some(whole) = WholeName::of(&typed) {
+            // Whether the connection has the database that it names.
+            self.ask(engine, None, whole.database);
+        }
         let (first, rest) = typed.split_once('/').unwrap_or((&typed, ""));
         self.ask(engine, Some(&here), &typed);
         self.ask(engine, None, first);
@@ -286,7 +354,13 @@ impl Going {
                 answer(within_limits(&spot.below(&self.typed), project))
             }
             Base::Path { spot, project } => {
-                let (first, rest) = self.typed.split_once('/').unwrap_or((&self.typed, ""));
+                if let Some(whole) = WholeName::of(&self.typed) {
+                    return self.reads_whole(&whole, spot, project, databases);
+                }
+                let (first, rest) = match self.typed.split_once('/') {
+                    Some((first, rest)) => (first, Some(rest)),
+                    None => (self.typed.as_str(), None),
+                };
                 let asked = (None, first.to_owned());
                 if !self.is_database(first, databases) {
                     if !first.is_empty() && !self.answers.contains_key(&asked) {
@@ -295,17 +369,7 @@ impl Going {
                     return answer(read(&self.typed, spot, project));
                 }
                 let database = Spot::database(&spot.connection, first);
-                let there = if rest.is_empty() {
-                    Ok(database)
-                } else {
-                    // The segments are counted as they were typed, the database first.
-                    read(rest, &database, project).map_err(|mut error| {
-                        if error.segment > 0 {
-                            error.segment = error.segment.saturating_add(1);
-                        }
-                        error
-                    })
-                };
+                let there = read_end(&self.typed, rest, &database, project);
                 match self.is_root(first, &spot.database) {
                     None => Typed::Waits,
                     Some(false) => answer(there),
@@ -313,11 +377,46 @@ impl Going {
                         let here = read(&self.typed, spot, project);
                         match (here, there) {
                             (Err(error), Err(_)) => Typed::Refused(refused(&self.typed, error)),
-                            (here, there) => Typed::Either(here.into_iter().chain(there).collect()),
+                            (Ok(one), Err(_)) | (Err(_), Ok(one)) => Typed::Opens(one),
+                            (Ok(here), Ok(there)) => Typed::Either(vec![here, there]),
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Reads a whole name (FS-007): one of the project and of a database of the connection is
+    /// the path that it ends with, and another is refused. Nothing is asked of the server for it.
+    fn reads_whole(
+        &self,
+        whole: &WholeName<'_>,
+        spot: &Spot,
+        project: &str,
+        databases: &BTreeSet<String>,
+    ) -> Typed {
+        let cut = |id: &str| inert(&id.chars().take(NAMED_SEGMENT).collect::<String>()).0;
+        if whole.project != project {
+            return Typed::Refused(with_code(&tr!(
+                "This is a name in the project {other}, and the connection is one of {project}.",
+                other = cut(whole.project),
+                project = project
+            )));
+        }
+        if whole.database != spot.database && !self.is_database(whole.database, databases) {
+            let asked = (None, whole.database.to_owned());
+            if !whole.database.is_empty() && !self.answers.contains_key(&asked) {
+                return Typed::Waits;
+            }
+            return Typed::Refused(with_code(&tr!(
+                "This is a name in the database {database}, which is not known of this connection.",
+                database = cut(whole.database)
+            )));
+        }
+        let database = Spot::database(&spot.connection, whole.database);
+        match read_end(&self.typed, whole.path, &database, project) {
+            Ok(spot) => Typed::Opens(spot),
+            Err(error) => Typed::Refused(refused(&self.typed, error)),
         }
     }
 

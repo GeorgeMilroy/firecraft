@@ -1346,6 +1346,9 @@ impl Collection {
         self.builder.put(&query);
         self.builder.open = true;
         self.looks.runs = false;
+        // The rows are to stand as the server gives them, whether or not it was asked for the
+        // same order before.
+        self.sort_loaded(None);
         true
     }
 

@@ -112,7 +112,7 @@ impl AppView {
             let text = TextField::new(label, window, cx)
                 .placeholder(example)
                 .hint(hint);
-            if is_path { text.mono() } else { text }
+            if is_path { text.mono().exact() } else { text }
         });
         let offered: Rc<RefCell<Vec<Suggestion>>> = Rc::default();
         let known = offered.clone();
@@ -127,13 +127,14 @@ impl AppView {
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             Event::Changed => this.type_going(cx),
             Event::Submitted => this.go(window, cx),
-            Event::TooLong => {
-                if let Some(open) = &this.going {
-                    open.text.update(cx, |text, cx| {
-                        text.set_error(Some(tr!("The text is too long for a path.").into()), cx);
-                    });
-                }
-            }
+            Event::TooLong => this.refuse_text(tr!("The text is too long for a path."), cx),
+            Event::Lines => this.refuse_text(
+                tr!(
+                    "What was pasted holds a line break, which a path or an ID in one line cannot \
+                     show. It was not taken."
+                ),
+                cx,
+            ),
             Event::Taken | Event::CopyRefused => {}
         });
         let focus = text.focus_handle(cx);
@@ -171,6 +172,15 @@ impl AppView {
         self.front.type_going(&typed);
         self.offer_names(cx);
         cx.notify();
+    }
+
+    /// Says why a text was not taken into the field, which holds what it held.
+    fn refuse_text(&self, why: String, cx: &mut Context<Self>) {
+        if let Some(open) = &self.going {
+            open.field.update(cx, SuggestField::close);
+            open.text
+                .update(cx, |text, cx| text.set_error(Some(why.into()), cx));
+        }
     }
 
     /// Offers what completes the text now.
@@ -235,13 +245,8 @@ impl AppView {
                 self.open_gone_to(spot, window, cx);
                 return;
             }
-            // The user chooses: neither is opened for them.
-            Typed::Either(_) => {
-                if let Some(first) = open.rows.first() {
-                    window.focus(&first, cx);
-                }
-                return;
-            }
+            // The user chooses: neither is opened for them, however often they press Enter.
+            Typed::Either(_) => tr!("Choose below which of the two you mean."),
             Typed::Nothing if self.front.going().is_some_and(|it| it.is_document()) => {
                 tr!("Type the ID of a document.")
             }

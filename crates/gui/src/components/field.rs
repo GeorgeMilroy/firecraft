@@ -148,6 +148,9 @@ pub enum Event {
     Blurred,
     /// A paste would have made the text longer than the field takes; nothing was changed.
     TooLong,
+    /// The text held a character that ends a line, which an [exact](TextField::exact) field does
+    /// not take; nothing was changed.
+    Lines,
     /// The browser refused to copy.
     CopyRefused,
 }
@@ -207,6 +210,7 @@ pub struct TextField {
     masked: bool,
     reveal: Option<(SharedString, SharedString)>,
     revealed: bool,
+    exact: bool,
     limit: usize,
 
     text: String,
@@ -267,6 +271,7 @@ impl TextField {
             masked: false,
             reveal: None,
             revealed: false,
+            exact: false,
             limit: LIMIT,
             text: String::new(),
             selected: 0..0,
@@ -346,6 +351,14 @@ impl TextField {
         self.masked = true;
         self.reveal = reveal;
         self.text = String::with_capacity(self.limit);
+        self
+    }
+
+    /// Takes a text as it is or not at all, for one that names something: with another character
+    /// in place of a line break it would name something else.
+    #[must_use]
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
         self
     }
 
@@ -734,6 +747,9 @@ impl TextField {
     }
 
     fn paste_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.refuses(text, cx) {
+            return;
+        }
         self.marked = None;
         let range = self.selected.clone();
         if self.masked {
@@ -763,6 +779,15 @@ impl TextField {
         })
         .detach();
         true
+    }
+
+    /// Whether `text` is refused because it does not stand in one line, which the view is told.
+    fn refuses(&self, text: &str, cx: &mut Context<Self>) -> bool {
+        let refused = self.exact && text.contains(ends_line);
+        if refused {
+            cx.emit(Event::Lines);
+        }
+        refused
     }
 
     /// `text` as this field takes it.
@@ -829,6 +854,14 @@ impl Drop for TextField {
 fn wipe(text: &mut String) {
     let mut bytes = std::mem::take(text).into_bytes();
     erase(&mut bytes);
+}
+
+/// Whether a line ends at `character`, by the rules of Unicode.
+const fn ends_line(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// `text` with its line breaks made spaces, as a field of one line takes it.
@@ -982,6 +1015,9 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses(new, cx) {
+            return;
+        }
         let range = range
             .map(|range| self.range_of_utf16(&range))
             .or_else(|| self.marked.clone())
@@ -1012,6 +1048,9 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses(new, cx) {
+            return;
+        }
         let range = range
             .map(|range| self.range_of_utf16(&range))
             .or_else(|| self.marked.clone())

@@ -104,11 +104,22 @@ fn a_path_that_can_be_read_in_two_ways_waits_for_the_choice() {
     ] {
         assert!(has(&mut stage, "Button", way), "{way}");
     }
-    rig.press(&mut stage, "enter");
-    assert!(is_open(&mut stage), "neither is opened");
+    // However often Enter is pressed, neither is opened, nor by the button.
+    rig.press(&mut stage, "enter enter");
+    let says_so = |stage: &mut Stage<AppView>| {
+        let field = stage.node("TextInput", "Path");
+        assert!(is_open(stage), "neither is opened");
+        assert!(field.description.contains("Choose below which"));
+        let focused = stage.tree().focused().map(|node| node.id.clone());
+        assert_eq!(focused, Some(field.id));
+    };
+    says_so(&mut stage);
+    types(&rig, &mut stage, "reports/weekly");
+    rig.click(&mut stage, "Button", "Open");
+    says_so(&mut stage);
     assert_eq!(sent(&rig), before);
-    // Enter leads to the first of them, and Down to the other.
-    rig.press(&mut stage, "down");
+    // Down leads to the first of them, and to the other.
+    rig.press(&mut stage, "down down");
     rig.press(&mut stage, "enter");
     assert!(!is_open(&mut stage));
     assert_eq!(ids(&mut stage), ["1"]);
@@ -140,6 +151,78 @@ fn a_path_that_breaks_a_rule_is_refused_under_the_field() {
     rig.press(&mut stage, "escape");
     assert!(!is_open(&mut stage));
     assert_eq!(tabs(&mut stage), open);
+}
+
+#[test]
+fn a_text_of_several_lines_is_refused_and_names_no_other_document() {
+    covers!(UI: "FS-007", "FS-200");
+    let (rig, mut stage) = listed();
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "orders/a b", json!({})));
+    let before = sent(&rig);
+    rig.press(&mut stage, "secondary-p");
+    types(&rig, &mut stage, "orders/");
+    let pastes = |stage: &mut Stage<AppView>, field: &str, held: &str| {
+        for text in [
+            "a\nb",
+            "a\r\nb",
+            "ada\n",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\u{b}b",
+        ] {
+            stage.set_clipboard(text);
+            rig.press(stage, "secondary-v");
+            let node = stage.node("TextInput", field);
+            assert_eq!(node.value, held, "{text:?}");
+            assert!(node.description.contains("holds a line break"));
+        }
+    };
+    pastes(&mut stage, "Path", "orders/");
+    pictures(&rig, &mut stage, "going-lines", true);
+    // What is typed next is taken, and the reason goes.
+    stage.enter("a");
+    rig.settle(&mut stage);
+    let field = stage.node("TextInput", "Path");
+    assert_eq!(field.value, "orders/a");
+    assert!(!field.description.contains("line break"));
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "TreeItem", "orders");
+    let listed = sent(&rig);
+    assert_eq!(listed, before.saturating_add(1));
+    rig.click(&mut stage, "Button", "Actions for orders");
+    rig.click(&mut stage, "MenuItem", "Go to a document");
+    pastes(&mut stage, "Document ID", "");
+    rig.press(&mut stage, "enter");
+    assert!(has(&mut stage, "Dialog", "Go to a document"));
+    assert_eq!(sent(&rig), listed);
+}
+
+#[test]
+fn a_whole_name_that_was_pasted_opens_its_path() {
+    covers!(UI: "FS-007");
+    let (rig, mut stage) = listed();
+    rig.press(&mut stage, "secondary-p");
+    let before = sent(&rig);
+    types(
+        &rig,
+        &mut stage,
+        "projects/demo-other/databases/(default)/documents/users/ada",
+    );
+    rig.press(&mut stage, "enter");
+    let field = stage.node("TextInput", "Path");
+    let why = "a name in the project demo-other";
+    assert!(field.description.contains(why), "{}", field.description);
+    pictures(&rig, &mut stage, "going-other-project", true);
+    assert_eq!(sent(&rig), before);
+    types(
+        &rig,
+        &mut stage,
+        "projects/demo-project/databases/(default)/documents/users/ada",
+    );
+    rig.press(&mut stage, "enter");
+    assert!(!is_open(&mut stage));
+    assert!(has(&mut stage, "Heading", "ada"));
 }
 
 #[test]

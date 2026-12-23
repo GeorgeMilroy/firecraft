@@ -42,6 +42,8 @@ pub enum Event {
     Submitted,
     /// A paste was longer than the field takes.
     TooLong,
+    /// What was pasted does not stand in one line, and the field takes it so or not at all.
+    Lines,
     CopyRefused,
 }
 
@@ -86,6 +88,7 @@ impl SuggestField {
                 cx.notify();
             }
             field::Event::TooLong => cx.emit(Event::TooLong),
+            field::Event::Lines => cx.emit(Event::Lines),
             field::Event::CopyRefused => cx.emit(Event::CopyRefused),
         });
         Self {

@@ -610,7 +610,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Go to path: `Ctrl+P` (`Cmd+P` on macOS) or the command palette opens a collection, a document or a
   database by its path, with suggestions from the names already seen. Where a path can be read in
   two ways both are offered, and a path that breaks a rule of Firestore is refused with the rule. A
-  collection view opens a document by its ID, exactly as it is typed.
+  collection view opens a document by its ID, exactly as it is typed. The full resource name of a
+  document or a collection is read as its path when it is of the connection's own project.
 - The header of a column sorts on the server too: the order is put into the query that is shown, and
   the first page is read again. The menu says so, and that an index may be needed.
 - The columns of the table can be hidden, pinned, moved and given a width: from a column's header, by

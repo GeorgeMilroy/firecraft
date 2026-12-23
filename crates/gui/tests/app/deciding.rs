@@ -7,7 +7,7 @@ use std::time::Duration;
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
@@ -506,8 +506,8 @@ fn a_change_that_cannot_be_undone_as_things_are_leads_to_an_earlier_one() {
     rig.adapt(&mut stage, window(1_280.0, 3_000.0));
     rig.click(&mut stage, "Button", "Go to an earlier change…");
     let shown = read_out(&mut stage);
-    assert!(shown.contains("saving a document in Shop, live"), "{shown}");
-    assert!(shown.contains("deleting 1 document in Shop, live"));
+    assert!(shown.contains("saving a document"), "{shown}");
+    assert!(shown.contains("deleting 1 document"));
     assert!(held(&rig, "users/berto").is_none(), "it is undone unasked");
     rig.click(&mut stage, "Button", "Undo the earlier change");
     assert!(held(&rig, "users/berto").is_some());
@@ -517,19 +517,135 @@ fn a_change_that_cannot_be_undone_as_things_are_leads_to_an_earlier_one() {
     );
 }
 
+/// `berto` was deleted, and then `chidi`, whose answer was lost.
+fn one_lost(rig: &Rig) -> Stage<AppView> {
+    let mut stage = beside(rig, "ada");
+    act(rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    act(rig, &mut stage, "chidi", "Delete the document…");
+    rig.network.loses_the_next_commit(true);
+    rig.click(&mut stage, "Button", "Delete the document");
+    wait(rig, &mut stage);
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Answers);
+    stage
+}
+
+/// The first button `name` outside of the dialog: the one of a notice.
+fn in_notice(stage: &mut Stage<AppView>, name: &str) -> Node {
+    let tree = stage.tree();
+    let dialog = tree.nodes.iter().rfind(|node| node.role == "Dialog");
+    let mut nodes = tree.nodes.iter();
+    let node = nodes.find(|node| {
+        let inside = dialog.is_some_and(|dialog| tree.is_inside(node, dialog));
+        node.role == "Button" && node.name == name && !inside
+    });
+    node.unwrap_or_else(|| panic!("no notice has {name}"))
+        .clone()
+}
+
+#[test]
+fn the_earlier_change_is_undone_only_while_it_is_the_one_that_is_named() {
+    covers!(UI: "FS-302", "SEC-052", "UX-162");
+    let rig = stocked();
+    let mut stage = one_lost(&rig);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    undo_last(&rig, &mut stage);
+    let shown = read_out(&mut stage);
+    // Both changes say where they went.
+    let place = "Project demo-project, database (default)";
+    assert_eq!(shown.matches(place).count(), 2, "{shown}");
+    assert!(shown.matches("Production").count() >= 2, "{shown}");
+    let earlier = last(&mut stage, "Button", "Undo the earlier change");
+    rig.read(&mut stage);
+    let look = in_notice(&mut stage, "Look it up");
+    let commits = rig.network.commits();
+    stage.click(&look);
+    rig.settle(&mut stage);
+    stage.click(&earlier);
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), commits);
+    for id in ["berto", "chidi"] {
+        assert!(held(&rig, &format!("users/{id}")).is_none(), "{id}");
+    }
+    assert!(says(&mut stage, "The last change can be undone now"));
+    assert!(says(&mut stage, "Something changed while this was open"));
+    assert!(!has(&mut stage, "Button", "Undo the earlier change"));
+    pictures(&rig, &mut stage, "undo-again", true);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Undo the change");
+    assert!(held(&rig, "users/chidi").is_some());
+    assert!(held(&rig, "users/berto").is_none());
+}
+
+#[test]
+fn many_changes_that_cannot_be_undone_are_counted_and_not_all_listed() {
+    covers!(UI: "FS-302");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        for at in 0..23 {
+            firestore.put(DEFAULT, &format!("many/m{at:02}"), json!({}));
+        }
+    });
+    rig.set("undo.capture", false);
+    let mut stage = rig.mount(window(1_280.0, 6_000.0));
+    collection(&rig, &mut stage, "many");
+    for at in 0..23 {
+        act(
+            &rig,
+            &mut stage,
+            &format!("m{at:02}"),
+            "Delete the document…",
+        );
+        rig.confirm(&mut stage);
+    }
+    assert!(held(&rig, "many/m22").is_none());
+    undo_last(&rig, &mut stage);
+    let shown = read_out(&mut stage);
+    assert!(
+        shown.contains("many/m22") && shown.contains("many/m03"),
+        "{shown}"
+    );
+    assert!(!shown.contains("many/m02"), "{shown}");
+    assert!(shown.contains("and 3 more changes that cannot be undone"));
+    assert!(shown.contains("There is no earlier change that can be undone from here."));
+}
+
+#[test]
+fn an_earlier_change_that_cannot_be_undone_is_not_called_the_last_one() {
+    covers!(UI: "FS-302");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "address.city", "Value", "Porto");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    others_set(
+        &rig,
+        "users/ada",
+        &json!({"address": {"integerValue": "7"}}),
+    );
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    let undo = in_notice(&mut stage, "Undo");
+    stage.click(&undo);
+    rig.settle(&mut stage);
+    if has(&mut stage, "Button", "Undo the change") {
+        rig.confirm(&mut stage);
+    }
+    let shown = read_out(&mut stage);
+    assert!(
+        shown.contains("This change cannot be undone as things are"),
+        "{shown}"
+    );
+    assert!(!shown.contains("It stays the last change"), "{shown}");
+    assert!(!has(&mut stage, "Button", "Go to an earlier change…"));
+}
+
 #[test]
 fn a_change_without_an_answer_is_told_apart_and_looked_up_from_the_palette() {
     covers!(UI: "FS-302", "UX-162");
     let rig = stocked();
-    let mut stage = beside(&rig, "ada");
-    act(&rig, &mut stage, "berto", "Delete the document…");
-    rig.click(&mut stage, "Button", "Delete the document");
-    act(&rig, &mut stage, "chidi", "Delete the document…");
-    rig.network.loses_the_next_commit(true);
-    rig.click(&mut stage, "Button", "Delete the document");
-    wait(&rig, &mut stage);
-    rig.network
-        .firestore(|firestore| firestore.mood = Mood::Answers);
+    let mut stage = one_lost(&rig);
     rig.press(&mut stage, "ctrl-k");
     stage.enter("undo last");
     rig.settle(&mut stage);

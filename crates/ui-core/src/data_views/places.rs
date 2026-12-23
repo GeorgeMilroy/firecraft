@@ -4,12 +4,9 @@
 
 use std::ops::Range;
 
-/// Places with no more equal characters between them than this are one.
-const JOINED: usize = 8;
-/// The longest edit script that is looked for.
-const EDITS: usize = 200;
-/// How many characters are compared for it at most.
-const WORK: usize = 2_000_000;
+use crate::tokens::data::{
+    PLACES_DIAGONAL_STEP, PLACES_DIAGONALS, PLACES_EDITS, PLACES_JOINED, PLACES_WORK,
+};
 
 /// The ranges in both texts, in characters, where they differ; one of the two may be empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,8 +20,8 @@ pub(super) fn common(a: &[char], b: &[char]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
-/// Every place where `a` and `b` differ, in order. The first begins at the first difference and
-/// the last ends at the last one.
+/// Every place where `a` and `b` differ, in order: one for all when telling them apart is too much
+/// work. The first begins at the first difference and the last ends at the last one.
 pub(super) fn places(a: &[char], b: &[char]) -> Vec<Place> {
     let start = common(a, b);
     let (rest_a, rest_b) = (
@@ -56,7 +53,7 @@ pub(super) fn places(a: &[char], b: &[char]) -> Vec<Place> {
                 b: start.saturating_add(at_b)..start.saturating_add(run_b),
             };
             match found.last_mut() {
-                Some(last) if place.a.start.saturating_sub(last.a.end) <= JOINED => {
+                Some(last) if place.a.start.saturating_sub(last.a.end) <= PLACES_JOINED => {
                     last.a.end = place.a.end;
                     last.b.end = place.b.end;
                 }
@@ -74,11 +71,11 @@ pub(super) fn places(a: &[char], b: &[char]) -> Vec<Place> {
 fn alike(a: &[char], b: &[char]) -> Option<Vec<(usize, usize, usize)>> {
     // `reach` holds, for each diagonal k = x − y, the furthest x that was reached on it. It is
     // kept as it was before each step, to find the way back.
-    let width = EDITS.saturating_mul(2).saturating_add(3);
-    let of = |k: isize| usize::try_from(k.saturating_add_unsigned(EDITS).saturating_add(1)).ok();
+    let of =
+        |k: isize| usize::try_from(k.saturating_add_unsigned(PLACES_EDITS).saturating_add(1)).ok();
     let get = |reach: &[usize], k: isize| of(k).and_then(|at| reach.get(at).copied()).unwrap_or(0);
-    let limit = a.len().saturating_add(b.len()).min(EDITS);
-    let mut reach = vec![0_usize; width];
+    let limit = a.len().saturating_add(b.len()).min(PLACES_EDITS);
+    let mut reach = vec![0_usize; PLACES_DIAGONALS];
     let mut before = Vec::new();
     let mut work = 0_usize;
     let mut done = false;
@@ -111,9 +108,9 @@ fn alike(a: &[char], b: &[char]) -> Option<Vec<(usize, usize, usize)>> {
                 done = true;
                 break 'steps;
             }
-            k = k.saturating_add(2);
+            k = k.saturating_add(PLACES_DIAGONAL_STEP);
         }
-        if work > WORK {
+        if work > PLACES_WORK {
             return None;
         }
     }

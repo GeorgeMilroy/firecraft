@@ -13,8 +13,8 @@ use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
 use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
 use firecraft_ui_core::app::front::firestore::way::Way;
 use firecraft_ui_core::app::front::firestore::writing::{
-    Answer, Asks, Differs, Done, Holds, Making, Passing, Question, Sheet, Target, What, WriteDeed,
-    in_numbers,
+    Answer, Asks, Differs, Done, Holds, Making, Named, Passing, Question, Sheet, Target, What,
+    WriteDeed, in_numbers,
 };
 use firecraft_ui_core::app::front::leaving::Leave;
 use firecraft_ui_core::data_views::compared::Compared;
@@ -49,6 +49,8 @@ use crate::theme::Theme;
 
 /// How many documents are named in one question.
 const NAMED: usize = 10;
+/// How many changes are named that are passed over for an earlier one.
+const PASSED: usize = 20;
 
 /// What the open question keeps while it is open.
 #[derive(Default)]
@@ -315,13 +317,25 @@ impl AppView {
     }
 
     fn passing_words(passing: &Passing) -> (String, String, Tone) {
-        let last = passing.skipped.first();
-        let title = if last.is_some_and(|(done, _)| done.is_unanswered()) {
-            tr!("It is not known what became of the last change")
-        } else {
-            tr!("The last change cannot be undone")
+        let last = passing.skipped.first().map(|(last, _)| &last.done);
+        let title = match (last, &passing.next) {
+            (Some(last), _) if last.is_unanswered() => {
+                tr!("It is not known what became of the last change")
+            }
+            (Some(last), _) if last.is_under_way() => tr!("The last change is still under way"),
+            (Some(_), _) => tr!("The last change cannot be undone"),
+            (None, Some(next)) => next.done.way().can_now(),
+            (None, None) => tr!("There is no change to undo any more"),
         };
-        let text = tr!("Nothing was undone. No earlier change is undone in its place by itself.");
+        let text = if passing.again {
+            // An earlier one may have been undone from its notice meanwhile.
+            tr!(
+                "Something changed while this was open: this is how it is now. Nothing was undone \
+                 from here."
+            )
+        } else {
+            tr!("Nothing was undone. No earlier change is undone in its place by itself.")
+        };
         (title, text, Tone::Warning)
     }
 
@@ -366,7 +380,7 @@ impl AppView {
                         move |this, field, event, window, cx| match event {
                             field::Event::Changed => {
                                 let text = field.read(cx).value().to_owned();
-                                this.front.firestore.writing.type_project(text);
+                                this.front.firestore.writing.type_project(number, text);
                                 this.settle(window, cx);
                             }
                             field::Event::Submitted => {
@@ -416,7 +430,8 @@ impl AppView {
                     move |this, field, event, window, cx| match event {
                         field::Event::Changed => {
                             let text = field.read(cx).value().to_owned();
-                            if let Some(making) = this.front.firestore.writing.making_mut() {
+                            let writing = &mut this.front.firestore.writing;
+                            if let Some(making) = writing.making_mut(number) {
                                 making.set_id(text);
                             }
                             this.settle(window, cx);
@@ -613,17 +628,21 @@ impl AppView {
                 Self::meanwhile_layer(number, meanwhile, inputs, body, back, theme, cx)
             }
             Sheet::Differs(differs) => {
-                let passes = self.front.firestore.writing.can_pass(differs);
-                Self::differs_layer(differs, passes, inputs, body, &back, view, theme)
+                let writing = &self.front.firestore.writing;
+                let passes = writing.can_pass(differs);
+                let last = differs
+                    .undoes
+                    .as_ref()
+                    .is_some_and(|it| writing.is_last(it));
+                Self::differs_layer(differs, (last, passes), inputs, body, &back, view, theme)
             }
-            Sheet::Passing(passing) => self.passing_layer(passing, body, &back, view, theme),
+            Sheet::Passing(passing) => Self::passing_layer(passing, body, &back, view, theme),
             Sheet::Making(making) => self.making_layer(making, inputs, body, cancel, theme, cx),
         }
     }
 
     /// The changes that are left as they are, why, and the one that can be undone before them.
     fn passing_layer(
-        &self,
         passing: &Passing,
         body: Div,
         back: &impl Fn(String) -> Button,
@@ -631,27 +650,42 @@ impl AppView {
         theme: &Theme,
     ) -> (Div, Vec<AnyElement>) {
         let c = theme.colors;
-        let named = |id: (&'static str, usize), done: &Done, why: Option<&str>| {
-            let connection = self.front.connections.get(&done.connection);
-            let place = connection.map_or_else(
-                || tr!("a connection that is not saved any more"),
-                |view| view.name.clone(),
+        let named = |id: (&'static str, usize), named: &Named, why: Option<&str>| {
+            let place = named.target.as_ref().map_or_else(
+                || {
+                    let gone = tr!("A connection that is not saved any more");
+                    div().child(say(&gone, Type::Small, c.text, theme))
+                },
+                |target| Self::goes_to(target, theme),
             );
-            let what = done.words(&place);
             div()
                 .id(id)
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(theme.space.xxs)
-                .child(say(&what, Type::Button, c.text, theme).w_full())
-                .child(Self::named_paths(&done.paths, theme))
+                .child(say(&named.done.what(), Type::Button, c.text, theme).w_full())
+                .child(place)
+                .child(Self::named_paths(&named.done.paths, theme))
                 .children(why.map(|why| say(why, Type::Small, c.text, theme).w_full()))
         };
         let heading = |text: String| say(&text, Type::Caption, c.text_secondary, theme).w_full();
-        let skipped = passing.skipped.iter().enumerate();
-        let skipped = skipped.map(|(at, (done, why))| named(("skipped", at), done, Some(why)));
-        let mut body = body.child(heading(tr!("Stays as it is"))).children(skipped);
+        let skipped = passing.skipped.iter().enumerate().take(PASSED);
+        let skipped = skipped.map(|(at, (it, why))| named(("skipped", at), it, Some(why)));
+        let more = passing.skipped.len().saturating_sub(PASSED);
+        let more = (more > 0).then(|| {
+            let said = tr!(
+                one: "and {count} more change that cannot be undone. The log keeps them all.",
+                other: "and {count} more changes that cannot be undone. The log keeps them all.",
+                count = more
+            );
+            say(&said, Type::Small, c.text, theme).w_full()
+        });
+        let passes = !passing.skipped.is_empty();
+        let mut body = body
+            .children(passes.then(|| heading(tr!("Stays as it is"))))
+            .children(skipped)
+            .children(more);
         let mut actions = vec![back(tr!("Close")).into_any_element()];
         if passing.looks_up {
             let look = Button::new("look-up", tr!("Look it up")).on_click(answers(
@@ -662,15 +696,29 @@ impl AppView {
             actions.push(look.into_any_element());
         }
         if let Some(next) = &passing.next {
+            let (said, label) = if passes {
+                (
+                    tr!("Can be undone, and is an earlier change"),
+                    next.done.way().earlier(),
+                )
+            } else {
+                (tr!("Can be undone"), next.done.way().button())
+            };
             body = body
-                .child(heading(tr!("Can be undone, and is an earlier change")))
+                .child(heading(said))
                 .child(named(("next", 0), next, None));
-            let earlier = Button::new("confirm", next.way().earlier())
-                .kind(Look::Danger)
-                .on_click(answers(view, passing.number, Answer::Yes));
-            actions.push(earlier.into_any_element());
+            let undo = Button::new("confirm", label).kind(Look::Danger);
+            let undo = if passing.waits() {
+                undo.disabled(tr!("Wait until the last change has ended."))
+            } else {
+                undo.on_click(answers(view, passing.number, Answer::Yes))
+            };
+            actions.push(undo.into_any_element());
         } else {
-            let none = tr!("There is no earlier change of this session that can be undone.");
+            let none = tr!(
+                "There is no earlier change that can be undone from here. The log keeps every \
+                 change."
+            );
             body = body.child(heading(none));
         }
         (body, actions)
@@ -679,7 +727,7 @@ impl AppView {
     /// The documents that are other ones now, each with what the user decides about it.
     fn differs_layer(
         differs: &Differs,
-        passes: bool,
+        (last, passes): (bool, bool),
         inputs: &Inputs,
         body: Div,
         back: &impl Fn(String) -> Button,
@@ -757,17 +805,17 @@ impl AppView {
             .children(waits);
         if differs.is_fixed() {
             // It stays the last change, so that it would stand before the earlier ones for good.
-            let stays = tr!(
+            let stays = last.then(|| line(tr!(
                 "It stays the last change of this session, so that “Undo last change” leads here \
                  again until you change something else."
-            );
+            )));
             let mut actions = vec![back(tr!("Close")).into_any_element()];
             if passes {
                 let earlier = Button::new("earlier", tr!("Go to an earlier change…"))
                     .on_click(answers(view, number, Answer::Earlier));
                 actions.push(earlier.into_any_element());
             }
-            return (body.child(line(stays)), actions);
+            return (body.children(stays), actions);
         }
         if differs.several {
             return (body, vec![back(tr!("Close")).into_any_element()]);

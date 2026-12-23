@@ -88,7 +88,7 @@ where
             .height(Height::Compact)
             .on_click(more(what))
     };
-    let further = compared.further() > 0;
+    let further = compared.differs_further();
     let buttons = [
         further.then(|| {
             let label = tr!("Show the next place that differs");

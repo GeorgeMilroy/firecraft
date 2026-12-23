@@ -228,3 +228,29 @@ pub const WIDE_FIELD_WIDTH: f32 = 360.0;
 pub const KNOWN_FIELDS: usize = 2_000;
 /// How many of them are offered at a time.
 pub const OFFERED_FIELDS: usize = 8;
+
+// ----- Changing documents (UX-114, FS-302, JOB-132, JOB-260) ------------------------------------
+
+/// How many documents are read at a time after an undo.
+pub const READ_AGAIN_AT_A_TIME: usize = 8;
+/// How many documents are compared in a question before more are asked for.
+pub const COMPARED_DOCUMENTS: usize = 20;
+/// How many entries of the log are looked through for a change whose outcome was not known.
+pub const LOOKED_THROUGH_ENTRIES: usize = 50;
+/// How many of the newest changes of the session can be undone from here (FS-302).
+pub const KEPT_CHANGES: usize = 100;
+/// How many characters a text can have and still be compared whole.
+pub const COMPARED_WHOLE: usize = 600;
+/// How much of a longer one is shown before, and after, a place that differs, in characters.
+pub const COMPARED_BEFORE: usize = 100;
+pub const COMPARED_AFTER: usize = 300;
+/// Places that differ with no more equal characters between them than this are one.
+pub const PLACES_JOINED: usize = 8;
+/// The longest edit script that is looked for to tell places apart, in characters.
+pub const PLACES_EDITS: usize = 200;
+/// How many characters are compared for it at most.
+pub const PLACES_WORK: usize = 2_000_000;
+/// The diagonals that such a script can reach, with one more on each side.
+pub const PLACES_DIAGONALS: usize = PLACES_EDITS * 2 + 3;
+/// The diagonals that one step of it can reach are this far apart.
+pub const PLACES_DIAGONAL_STEP: isize = 2;

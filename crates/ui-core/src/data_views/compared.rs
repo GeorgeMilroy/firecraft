@@ -15,12 +15,7 @@ use firecraft_model::must_escape;
 use super::glyphs::type_name;
 use super::json::value_text;
 use super::places::{Place, common, places};
-
-/// How many characters a text can have and still be shown whole.
-const WHOLE: usize = 600;
-/// How much is shown before and after a difference in a longer one.
-const BEFORE: usize = 100;
-const AFTER: usize = 300;
+use crate::tokens::data::{COMPARED_AFTER, COMPARED_BEFORE, COMPARED_WHOLE, UNICODE_ESCAPE_DIGITS};
 
 /// What is shown of one version.
 #[derive(Clone, PartialEq, Eq)]
@@ -142,10 +137,19 @@ impl std::fmt::Debug for Compared {
     }
 }
 
+/// The number of `character` as Unicode writes it.
+fn code_point(character: char) -> String {
+    let number = u32::from(character);
+    let digits = format!("{number:0width$X}", width = UNICODE_ESCAPE_DIGITS);
+    tr!("U+{digits}", digits = digits)
+}
+
 /// `character` as it can be seen.
 fn visible(character: char, out: &mut String) {
     if character != '\n' && must_escape(character) {
-        out.push_str(&format!("⟨U+{:04X}⟩", u32::from(character)));
+        out.push('⟨');
+        out.push_str(&code_point(character));
+        out.push('⟩');
     } else {
         out.push(character);
     }
@@ -156,7 +160,7 @@ fn named(character: Option<char>) -> String {
     let Some(character) = character else {
         return tr!("the end");
     };
-    let number = format!("U+{:04X}", u32::from(character));
+    let number = code_point(character);
     match character {
         '\n' => tr!("a line break ({number})", number = number),
         ' ' => tr!("a space ({number})", number = number),
@@ -224,7 +228,7 @@ impl Compared {
             versions,
             pairs: Vec::new(),
             places: Vec::new(),
-            around: (BEFORE, AFTER),
+            around: (COMPARED_BEFORE, COMPARED_AFTER),
             shown: Vec::new(),
         };
         if compared.is_long() {
@@ -256,7 +260,7 @@ impl Compared {
     /// Whether one of them is too long to be shown whole at once.
     fn is_long(&self) -> bool {
         let mut there = self.versions.iter().flatten();
-        there.any(|it| it.text.len() > WHOLE)
+        there.any(|it| it.text.len() > COMPARED_WHOLE)
     }
 
     /// Each two of the versions, the last two first: of three these are the ones to choose from.
@@ -291,7 +295,7 @@ impl Compared {
     /// The characters that are shown of the version at `which`.
     fn ranges(&self, which: usize) -> Vec<Range<usize>> {
         let length = self.written(which).map_or(0, |it| it.text.len());
-        if length <= WHOLE {
+        if length <= COMPARED_WHOLE {
             return std::iter::once(0..length).collect();
         }
         let places = self.places.iter().filter_map(|place| place.get(which));
@@ -354,21 +358,25 @@ impl Compared {
         unseen
     }
 
-    /// How many places differ outside of what is shown. One that several versions differ in
-    /// counts once.
+    /// Whether the versions differ outside of what is shown too.
     #[must_use]
-    pub fn further(&self) -> usize {
-        let unseen = self.unseen().into_iter();
-        let unseen = unseen.map(|(pair, a, b)| self.everywhere(pair, a, b));
-        let mut starts: Vec<usize> = unseen
-            .filter_map(|place| {
-                let first = self.versions.iter().position(Option::is_some)?;
-                place.get(first).copied()
-            })
-            .collect();
-        starts.sort_unstable();
-        starts.dedup_by_key(|at| *at);
-        starts.len()
+    pub fn differs_further(&self) -> bool {
+        !self.unseen().is_empty()
+    }
+
+    /// How many places those are; none when they cannot be counted: while a part of one is shown,
+    /// as it is of the one place for all where the comparison gave up telling them apart, and
+    /// among three versions, in which one place can be another for each two.
+    fn further(&self) -> Option<usize> {
+        let [pair] = self.pairs.as_slice() else {
+            return None;
+        };
+        let unseen = self.unseen();
+        let mut whole = unseen.iter().map(|(_, a, b)| {
+            let mut places = pair.places.iter();
+            places.any(|place| (place.a.start, place.b.start) == (*a, *b))
+        });
+        whole.all(|whole| whole).then_some(unseen.len())
     }
 
     /// What is shown of the version at `which`.
@@ -401,7 +409,7 @@ impl Compared {
             More::Before => &mut self.around.0,
             More::After => &mut self.around.1,
         };
-        *side = side.saturating_mul(2).max(AFTER);
+        *side = side.saturating_add(*side).max(COMPARED_AFTER);
         self.cut();
     }
 
@@ -416,13 +424,14 @@ impl Compared {
             Self::note_of(of(a)?, of(b)?, several)
         });
         let mut notes: Vec<String> = notes.collect();
-        let further = self.further();
-        if further > 0 {
-            notes.push(tr!(
+        match self.further() {
+            _ if !self.differs_further() => {}
+            Some(count) => notes.push(tr!(
                 one: "They differ in {count} further place that is not shown.",
                 other: "They differ in {count} further places that are not shown.",
-                count = further
-            ));
+                count = count
+            )),
+            None => notes.push(tr!("They differ in more places that are not shown.")),
         }
         (!notes.is_empty()).then(|| notes.join(" "))
     }
@@ -468,7 +477,7 @@ impl Compared {
         let plain = characters
             .iter()
             .all(|it| it.is_some_and(|it| it.is_ascii_graphic()));
-        let cut = in_a.text.len().max(in_b.text.len()) > WHOLE;
+        let cut = in_a.text.len().max(in_b.text.len()) > COMPARED_WHOLE;
         if plain && !cut {
             return None;
         }
@@ -656,7 +665,7 @@ mod tests {
             "{note}"
         );
         assert!(note.contains("As it was read and Yours first differ at character 1."));
-        assert_eq!(compared.further(), 0);
+        assert!(!compared.differs_further());
         // What was read and yours differ at the start only, and yours and now at the end only.
         let (compared, _) = three([&of("a", "1"), &of("b", "1"), &of("b", "2")]);
         let all = [0, 1, 2].map(|which| shown(&compared, which));
@@ -671,6 +680,32 @@ mod tests {
         let (compared, _) = three([&of("", "0"), &of("much more ", "1"), &of("", "2")]);
         let ends = [0, 1, 2].map(|which| shown(&compared, which).pop().unwrap());
         assert!(ends[0].ends_with("x0") && ends[1].ends_with("x1") && ends[2].ends_with("x2"));
+    }
+
+    #[test]
+    fn says_no_number_of_places_that_were_not_counted() {
+        covers!("UX-114");
+        let this = DatabaseName::new("demo-project", "(default)").unwrap();
+        let gap = "equal characters ".repeat(2);
+        let of = |mark: &str, count: usize| text(&format!("{gap}{mark}").repeat(count));
+        let counted = compared(&of("abc", 60), &of("xyz", 60));
+        let note = counted.note(&NAMES).unwrap();
+        // Sixty of three edits for each side are more than are looked for, twenty are not.
+        assert!(note.contains("in more places that are not shown"), "{note}");
+        assert!(!note.contains("further place"), "{note}");
+        let counted = compared(&of("abc", 20), &of("xyz", 20));
+        let note = counted.note(&NAMES).unwrap();
+        let shown = counted.version(0).unwrap().parts[0]
+            .1
+            .matches("abc")
+            .count();
+        let said = format!("in {} further places", 20_usize.saturating_sub(shown));
+        assert!(note.contains(&said), "{said}: {note}");
+        // Of three versions one place can be another for each two.
+        let three = [of("abc", 20), of("xyz", 20), of("uvw", 20)];
+        let three = Compared::new(&three.each_ref().map(Some), &this);
+        let note = three.note(&["One", "Two", "Three"]).unwrap();
+        assert!(note.contains("in more places that are not shown"), "{note}");
     }
 
     #[test]
@@ -699,7 +734,7 @@ mod tests {
         assert!(compared.note(&NAMES).unwrap().contains("1 further place"));
         compared.show_more(More::Place);
         assert!(shows(&compared, "1199"));
-        assert_eq!(compared.further(), 0);
+        assert!(!compared.differs_further());
         assert!(!compared.note(&NAMES).unwrap().contains("further"));
         let said = compared.version(1).unwrap().said();
         assert!(
@@ -712,11 +747,12 @@ mod tests {
             &[Some(&text(&a)), Some(&text(&b))],
             &DatabaseName::new("demo-project", "(default)").unwrap(),
         );
-        assert_eq!(long.further(), 1);
+        assert!(long.differs_further());
+        assert!(long.note(&NAMES).unwrap().contains("in more places"));
         for _ in 0..20 {
             long.show_more(More::Place);
         }
-        assert_eq!(long.further(), 0);
+        assert!(!long.differs_further());
         assert_eq!(only(long.version(1).unwrap()), b);
     }
 }

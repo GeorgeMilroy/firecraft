@@ -896,7 +896,7 @@ impl AppView {
             .is_under_way()
             .then(|| tr!("It is still under way. Undo it once it has ended."));
         // One that cannot be undone says why, and leads to an earlier one.
-        let deed = vec![read(Reading::Write(WriteDeed::UndoLast))];
+        let deed = vec![read(Reading::Write(WriteDeed::UndoLast(done.clone())))];
         let deed = Deed::new(label, Some(Icon::Undo), deed).unless(waits);
         Some(deed.into())
     }

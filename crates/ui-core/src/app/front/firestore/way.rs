@@ -126,15 +126,45 @@ impl Way {
         }
     }
 
+    /// The change is not what it was when this was offered.
+    #[must_use]
+    pub fn another(self) -> String {
+        match self {
+            Self::Undo => tr!(
+                "The change is not what it was when undoing it was offered. Look at what is \
+                 offered now."
+            ),
+            Self::Redo => tr!(
+                "The change is not what it was when making it again was offered. Look at what is \
+                 offered now."
+            ),
+        }
+    }
+
+    /// The title once the last change can be undone after all.
+    #[must_use]
+    pub fn can_now(self) -> String {
+        match self {
+            Self::Undo => tr!("The last change can be undone now"),
+            Self::Redo => tr!("The last change can be made again now"),
+        }
+    }
+
     /// There was nothing left to do.
     #[must_use]
     pub fn was_done(self) -> String {
         match self {
             Self::Undo => {
-                tr!("Nothing had to be undone: everything is as it was before the change.")
+                tr!(
+                    "Nothing had to be undone: what the change wrote is as it was before it \
+                     already."
+                )
             }
             Self::Redo => {
-                tr!("Nothing had to be made again: everything is as the change left it.")
+                tr!(
+                    "Nothing had to be made again: what the undo put back is as the change had \
+                     made it already."
+                )
             }
         }
     }
@@ -293,15 +323,16 @@ impl Way {
             Self::Undo => (
                 tr!("Nothing was undone yet"),
                 tr!(
-                    "Something came between while it was being undone, but every document is as \
-                     the change left it, or as it was before. You can try again."
+                    "Something came between while it was being undone, but in every document what \
+                     the change wrote is as it left it, or as it was before. You can try again."
                 ),
             ),
             Self::Redo => (
                 tr!("The change was not made again yet"),
                 tr!(
-                    "Something came between while it was being made again, but every document is \
-                     as the undo left it, or as the change had made it. You can try again."
+                    "Something came between while it was being made again, but in every document \
+                     what the undo put back is as it left it, or as the change had made it. You \
+                     can try again."
                 ),
             ),
         }

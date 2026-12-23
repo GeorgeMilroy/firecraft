@@ -76,8 +76,8 @@
 //!     that no check can be moved before what it checks or after what it guards; the
 //!     keys of a step ([`STEP_KEYS`]: no `working-directory`, and `timeout-minutes` only where
 //!     [`STEP_EXTRA_KEYS`] lists it); every `if:` with its place
-//!     ([`CONDITIONS`]: `if: always()` on the required-checks job, on the jobs of `checks.yml`
-//!     that wait for the gate's and on the uploads of the gate's reports, and the listed step
+//!     ([`CONDITIONS`]: `if: always()` on the required-checks job, on the job of `checks.yml`
+//!     that builds the trace and on the uploads of the gate's reports, and the listed step
 //!     conditions); every action each file uses and the inputs it is given ([`USES`]); the
 //!     environment variables each file sets ([`ENV`]); the exact matrices of `checks.yml`
 //!     (`parts::JOBS` and [`CHECKS_MATRIX`], nothing beside them); every script outside `checks.yml`, the
@@ -599,20 +599,7 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("checks.yml", "web", WEB_JOB),
-    (
-        "checks.yml",
-        "web-safari",
-        &[
-            "name",
-            "needs",
-            "if",
-            "runs-on",
-            "timeout-minutes",
-            "permissions",
-            "env",
-            "steps",
-        ],
-    ),
+    ("checks.yml", "web-safari", WEB_JOB),
     ("package.yml", "web", PACKAGE_JOB),
     ("package.yml", "windows", PACKAGE_JOB),
     ("package.yml", "macos", PACKAGE_JOB),
@@ -1004,8 +991,6 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
     ("checks.yml", "trace", Condition::Job, "always()"),
     ("checks.yml", "trace", Condition::Upload, "always()"),
     ("checks.yml", "web", Condition::Upload, "always()"),
-    // It waits for the gate's jobs on macOS to free their runners, not for their result.
-    ("checks.yml", "web-safari", Condition::Job, "always()"),
     ("checks.yml", "web-safari", Condition::Upload, "always()"),
     // A skipped required check would count as passed (QA-090).
     ("pr.yml", "required", Condition::Job, "always()"),
@@ -1061,8 +1046,10 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
 pub const USES: &[(&str, &str, &[&str])] = &[
     ("checks.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("checks.yml", "actions/upload-artifact", UPLOAD_INPUTS),
-    // Of this run only (no `run-id`, `repository` or `github-token`), each artifact in a folder
-    // of its own name (no `merge-multiple`), which `parts::judge` holds to the jobs' names.
+    // Of this run only (no `run-id`, `repository` or `github-token`). Several artifacts come each
+    // in a folder of its own name (no `merge-multiple`); a single one comes without a folder,
+    // straight into `path`. `parts::judge` reads both, and holds the folders' names and the job
+    // that each artifact's record names to the jobs of the system.
     (
         "checks.yml",
         "actions/download-artifact",
@@ -2039,10 +2026,7 @@ pub const JOB_VALUES: &[JobValues] = &[
         ..step_job("checks.yml", "trace", "ubuntu-24.04", "15")
     },
     step_job("checks.yml", "web", "ubuntu-24.04", "45"),
-    JobValues {
-        needs: &["ci"],
-        ..step_job("checks.yml", "web-safari", "macos-15", "45")
-    },
+    step_job("checks.yml", "web-safari", "macos-15", "45"),
     // package.yml.
     JobValues {
         outputs: DIGESTS_OUTPUT,

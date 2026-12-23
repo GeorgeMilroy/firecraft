@@ -1991,7 +1991,7 @@ fn the_real_files_follow_every_rule() {
 
 #[test]
 fn the_safari_job_runs_only_its_listed_command_on_its_pinned_image() {
-    covers!("QA-053", "QA-030", "QA-091", "SEC-083");
+    covers!("QA-053", "QA-030", "QA-090", "QA-091", "SEC-083");
     let job = "  web-safari:\n";
     assert!(REAL_CHECKS.contains(job));
     let (_, safari) = REAL_CHECKS.split_once(job).unwrap();
@@ -2025,6 +2025,17 @@ fn the_safari_job_runs_only_its_listed_command_on_its_pinned_image() {
             "    name: web (safari, macos-15)\n    container: evil/cargo:latest\n",
             "the job `web-safari` may not have `container`",
         ),
+        // It waits for no other job, and nothing can skip it.
+        (
+            "    name: web (safari, macos-15)\n",
+            "    name: web (safari, macos-15)\n    needs: ci\n",
+            "the job `web-safari` may not have `needs`",
+        ),
+        (
+            "    name: web (safari, macos-15)\n",
+            "    name: web (safari, macos-15)\n    if: always()\n",
+            "the job `web-safari` may not have `if`",
+        ),
         (
             "    runs-on: macos-15\n    timeout-minutes: 45\n",
             "    runs-on: macos-latest\n    timeout-minutes: 45\n",
@@ -2043,6 +2054,16 @@ fn the_safari_job_runs_only_its_listed_command_on_its_pinned_image() {
             "{to:?}: expected {finding:?}, found {found:#?}"
         );
     }
+    // The required check waits for the workflow this job is in, whatever its result.
+    let needs = "    needs: [checks, codeql, title, cross-pr]\n";
+    let without = edit(REAL_PR, needs, "    needs: [codeql, title, cross-pr]\n");
+    let found = every("pr.yml", &without);
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("does not need the job `checks`")),
+        "{found:#?}"
+    );
 }
 
 /// A change to one of the real files, and a finding it must now yield.

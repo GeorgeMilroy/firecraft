@@ -158,8 +158,10 @@ jobs:
     # that system. It reads only what this run uploaded, by the system's name, and `cargo xtask`
     # accepts exactly the artifacts of the system's jobs. It runs whatever became of them, so that
     # a job that failed, was cancelled or got no machine fails here by name rather than leaving
-    # this job skipped. On Linux for every system: it starts no program that was built, and
-    # runners of macOS are few.
+    # this job skipped. When jobs are run again, one that uploads nothing this time is judged by
+    # what it uploaded in an earlier attempt of the same run, on the same commit: running only the
+    # failed jobs again needs that, and the job that did not succeed still fails the run. On Linux
+    # for every system: it starts no program that was built, and runners of macOS are few.
     name: trace (${{ matrix.os }})
     needs: ci
     if: always()
@@ -189,6 +191,8 @@ jobs:
         run: rustup toolchain install
 
       - name: Download what the jobs of this system uploaded
+        # Several artifacts come each in a folder of its name, a single one without a folder;
+        # `cargo xtask` reads both, and each artifact's record says which job it is of.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ci-report-${{ matrix.os }}-*
@@ -278,12 +282,11 @@ jobs:
     # cannot be carried out in Safari; the smoke command leaves it out by name and a notice says
     # so. A notice also records the browser's version, its user agent and whether it made a
     # WebGL 2 context. Its report is uploaded but not traced, as the Firefox job's is. Without the
-    # driver the smoke command exits with "not run" (code 3), which fails this job. It starts after
-    # the `ci` jobs, whatever became of them: runners of macOS are few, a job that gets none fails,
-    # and so no more of them are asked for at once than when one job ran every check on macOS.
+    # driver the smoke command exits with "not run" (code 3), which fails this job. It runs beside
+    # the `ci` jobs and waits for none of them, so its proof does not depend on theirs, and the
+    # whole ends with the slowest job. That asks for three runners of macOS at once, for a shorter
+    # time than when one job ran every check there; a job that gets none fails.
     name: web (safari, macos-15)
-    needs: ci
-    if: always()
     runs-on: macos-15
     timeout-minutes: 45
     permissions:

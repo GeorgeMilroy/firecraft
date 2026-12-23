@@ -31,9 +31,9 @@ use serde_json::Value;
 use crate::command::{Command, Context};
 use crate::firestore::writes::{
     Change, DOCUMENT_CHANGED, DOCUMENT_DELETED, DOCUMENT_NOT_FOUND, Item, MISSING, Parameters,
-    Plan, Reading, Wanted, WriteOutput, check, check_count, check_once, list_json, load,
-    load_to_delete, may_read, named_database, reach_to_write, read, read_fields, read_one, send,
-    text_json, unloaded,
+    Plan, Reading, UPDATE_MASK, Wanted, WriteOutput, check, check_count, check_once, list_json,
+    load, load_to_delete, may_read, named_database, reach_to_write, read, read_fields, read_one,
+    send, text_json, unloaded,
 };
 use crate::firestore::{Reach, collection_path, document_path, masks, path_key};
 use crate::safety::NamedResource;
@@ -381,7 +381,7 @@ impl Command for UpdateDocument {
                 .with("update_time", text_json(&params.update_time))
                 .with("valuesFrom", text_json(params.values_from.name()));
             if mask.is_some() {
-                parameters = parameters.with("updateMask", list_json(&paths));
+                parameters = parameters.with(UPDATE_MASK, list_json(&paths));
             }
             let parameters = parameters
                 .with_values("fields", encode_fields(&fields, database.name()))

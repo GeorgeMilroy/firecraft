@@ -7,6 +7,7 @@
     reason = "test code: a failed unwrap is the report"
 )]
 
+mod activity;
 mod adding;
 mod cells;
 mod changing;

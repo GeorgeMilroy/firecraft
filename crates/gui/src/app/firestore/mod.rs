@@ -17,5 +17,5 @@ pub(super) mod panes;
 pub(super) mod picker;
 mod query;
 mod show;
-mod tab;
+pub(super) mod tab;
 pub(super) mod writing;

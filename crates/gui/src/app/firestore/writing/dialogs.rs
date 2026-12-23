@@ -7,6 +7,7 @@
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
@@ -675,8 +676,8 @@ impl AppView {
         let more = passing.skipped.len().saturating_sub(PASSED);
         let more = (more > 0).then(|| {
             let said = tr!(
-                one: "and {count} more change that cannot be undone. The log keeps them all.",
-                other: "and {count} more changes that cannot be undone. The log keeps them all.",
+                one: "and {count} more change that cannot be undone. Activity lists them all.",
+                other: "and {count} more changes that cannot be undone. Activity lists them all.",
                 count = more
             );
             say(&said, Type::Small, c.text, theme).w_full()
@@ -687,6 +688,20 @@ impl AppView {
             .children(skipped)
             .children(more);
         let mut actions = vec![back(tr!("Close")).into_any_element()];
+        let number = passing.number;
+        let view_of = view.clone();
+        // The question is answered with no, and the log is shown.
+        let log =
+            Button::new("open-activity", tr!("Open Activity")).on_click(move |_, window, cx| {
+                // The view may be gone with its window.
+                let _ = view_of.update(cx, |this, cx| {
+                    if this.sheet_of(number).is_some() {
+                        this.answer_sheet(number, Answer::No, window, cx);
+                        this.perform(Action::OpenActivity, window, cx);
+                    }
+                });
+            });
+        actions.push(log.into_any_element());
         if passing.looks_up {
             let look = Button::new("look-up", tr!("Look it up")).on_click(answers(
                 view,
@@ -716,8 +731,8 @@ impl AppView {
             actions.push(undo.into_any_element());
         } else {
             let none = tr!(
-                "There is no earlier change that can be undone from here. The log keeps every \
-                 change."
+                "There is no earlier change that can be undone from here. Activity lists every \
+                 change that the log keeps."
             );
             body = body.child(heading(none));
         }

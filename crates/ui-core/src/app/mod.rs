@@ -11,6 +11,7 @@ pub mod connections;
 pub mod data;
 pub mod diagnostics;
 pub mod emulators;
+pub mod exporting_log;
 pub mod following;
 pub mod front;
 pub mod google;

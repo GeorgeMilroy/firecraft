@@ -26,12 +26,12 @@ use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
 use crate::theme::Theme;
 
-pub(super) fn read(reading: Reading) -> Action {
+pub(in crate::app) fn read(reading: Reading) -> Action {
     Action::Firestore(reading)
 }
 
 /// A line under or over the data with what is known of it.
-pub(super) fn strip(id: &'static str, theme: &Theme) -> Stateful<Div> {
+pub(in crate::app) fn strip(id: &'static str, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -47,7 +47,11 @@ pub(super) fn strip(id: &'static str, theme: &Theme) -> Stateful<Div> {
 }
 
 /// The place in the middle of a tab, for what it says instead of data.
-pub(super) fn middle(id: &'static str, content: impl IntoElement, theme: &Theme) -> AnyElement {
+pub(in crate::app) fn middle(
+    id: &'static str,
+    content: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()

@@ -9,6 +9,7 @@
 //! with that crate.
 
 pub mod accounts;
+pub mod activity;
 pub mod adding;
 pub mod data;
 pub mod editing;
@@ -28,16 +29,18 @@ use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::connections::google::ServiceName;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::settings::SwitcherGrouping;
-use firecraft_engine::{Invocation, Invoker, Notify, StoreState};
+use firecraft_engine::{Changes, Invocation, Invoker, Notify, StoreState};
 use firecraft_i18n::tr;
 use firecraft_ports::{
     CapabilityReport, Clock, FilePicker, LocalTimeFormat, Opener, PlatformKind, Spawner, Url,
 };
 
 use self::accounts::Accounts;
+use self::activity::{Activity, ActivityDeed};
 use self::adding::Adding;
 use self::data::{Data, Reach};
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
+use self::firestore::logged::why_not_read;
 use self::firestore::spot::Spot;
 use self::firestore::{Firestore, Reading};
 use self::home::Home;
@@ -174,6 +177,8 @@ pub enum Action {
     SupplyClient(String),
     GrantAccess(String, ServiceName),
     Firestore(Reading),
+    OpenActivity,
+    Activity(ActivityDeed),
 }
 
 /// See the module documentation.
@@ -217,6 +222,7 @@ pub struct Front {
     pub emulators: Emulators,
     pub overview: Overview,
     pub firestore: Firestore,
+    pub activity: Activity,
     pub workspace: Workspace,
     pub destination: Destination,
     pub sides: PerClass<Sides>,
@@ -284,6 +290,7 @@ impl Front {
             emulators: Emulators::default(),
             overview: Overview::default(),
             firestore: Firestore::default(),
+            activity: Activity::default(),
             workspace: Workspace::new(),
             destination: Destination::Start,
             sides: PerClass {
@@ -392,6 +399,13 @@ impl Front {
         if opened {
             self.follow_tab();
         }
+        self.activity.follow(
+            &self.engine,
+            (&state, &changes),
+            &self.connections,
+            self.clock.now_utc(),
+            self.destination == Destination::Activity,
+        );
         self.palette.follow(&self.engine);
         self.follow_leaving();
         self.mark_unsaved();
@@ -832,6 +846,11 @@ impl Front {
                 self.perform_adding(action);
             }
             Action::Firestore(reading) => self.read_firestore(reading, class),
+            Action::OpenActivity => {
+                self.go(Destination::Activity, class);
+                self.follow_activity();
+            }
+            Action::Activity(deed) => self.perform_on_activity(deed),
             Action::TestConnection(id)
             | Action::CancelTest(id)
             | Action::ConnectionSettings(id)
@@ -893,6 +912,65 @@ impl Front {
             Action::LeaveFirstStart => self.leave_first_start(),
             _ => {}
         }
+    }
+
+    /// Reads what the Activity view shows, when that is not here yet.
+    fn follow_activity(&mut self) {
+        self.activity.follow(
+            &self.engine,
+            (&self.state, &Changes::default()),
+            &self.connections,
+            self.clock.now_utc(),
+            self.destination == Destination::Activity,
+        );
+    }
+
+    fn perform_on_activity(&mut self, deed: ActivityDeed) {
+        match deed {
+            ActivityDeed::Filter(filters) => self.activity.filter(filters),
+            ActivityDeed::More => {
+                let now = self.clock.now_utc();
+                self.activity.read_more(&self.engine, now);
+            }
+            ActivityDeed::ReadAgain => self.activity.read_again(),
+            ActivityDeed::Show(entry) => self.activity.show(&self.engine, entry),
+            ActivityDeed::Leave => self.activity.leave(),
+            // Only what is shown is undone: another change of the same entry is shown first.
+            ActivityDeed::Undo(logged) => {
+                if logged.undoable && self.activity.holds(&logged) {
+                    self.firestore
+                        .undo_logged(&self.engine, &self.connections, &logged);
+                } else {
+                    self.firestore.writing.is_another(logged.way);
+                }
+            }
+            ActivityDeed::LookUp(logged) => {
+                let detail = self
+                    .activity
+                    .detail()
+                    .filter(|_| self.activity.holds(&logged));
+                let view = self.connections.get(&logged.connection);
+                if let Some(detail) = detail
+                    && why_not_read(view, &logged).is_none()
+                {
+                    self.firestore
+                        .look_up_logged(&self.engine, logged, &detail.output);
+                }
+            }
+            ActivityDeed::AskExport => self.data.ask_log_export(),
+        }
+        self.follow_activity();
+    }
+
+    /// The user chose what the file of the log is to hold.
+    pub fn export_log(&mut self) {
+        let reach = Reach {
+            engine: &self.engine,
+            spawner: &self.spawner,
+            files: self.files.as_ref(),
+            wake: &self.wake,
+        };
+        self.data.start_log_export(&reach);
     }
 
     /// The user confirmed the reset asked about.

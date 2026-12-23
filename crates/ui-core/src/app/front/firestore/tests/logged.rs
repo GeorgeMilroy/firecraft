@@ -1,0 +1,382 @@
+//! The log of the changes as the Activity view shows it, and what is done from there.
+
+#[cfg(test)]
+mod the_log {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use firecraft_engine::Caller;
+    use firecraft_engine::commands::activity::{ExportParams, OutcomeName};
+    use firecraft_engine::commands::connections::{Remove, RemoveParams};
+    use firecraft_engine::commands::firestore_writes::{CreateDocument, CreateParams};
+    use firecraft_model::firestore::{DatabaseName, Value};
+    use firecraft_ports::fakes::{FakeFilePicker, FakeFileSink};
+    use firecraft_testkit::covers;
+    use serde_json::json;
+
+    use super::super::{Action, Mood, Rig, SECRET};
+    use crate::app::front::activity::{
+        ActivityDeed, Detail, Filters, Listed, Period, settles_at, title, why_not_undone,
+    };
+    use crate::app::front::firestore::logged::{Found, Logged, Told, parts};
+    use crate::app::front::firestore::way::Way;
+    use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
+    use crate::app::front::home::Outcome;
+    use crate::app::view::Load;
+    use crate::data_views::editors::Draft;
+    use crate::status::Status;
+
+    const ALICE: &str = "users/alice";
+
+    impl Rig {
+        fn ask_log(&mut self, deed: ActivityDeed) {
+            self.act(Action::Activity(deed));
+        }
+
+        fn listed(&self) -> &Listed {
+            let list = self.front.activity.list().unwrap();
+            list.ready().expect("the log is not there")
+        }
+
+        fn numbers(&self) -> Vec<u64> {
+            self.listed().entries.iter().map(|it| it.entry).collect()
+        }
+
+        /// Opens the newest entry.
+        fn newest(&mut self) -> Detail {
+            self.act(Action::OpenActivity);
+            let entry = self.numbers()[0];
+            self.ask_log(ActivityDeed::Show(entry));
+            self.detail()
+        }
+
+        fn detail(&self) -> Detail {
+            let detail = self.front.activity.detail();
+            detail.expect("the entry is not there").clone()
+        }
+
+        fn creates(&mut self, id: &str) {
+            let params = CreateParams {
+                connection: self.connection.clone(),
+                database: String::from("(default)"),
+                collection: String::from("users"),
+                id: Some(id.to_owned()),
+                fields: Some(json!({"n": 1})),
+            };
+            let _ = self.call::<CreateDocument>(params);
+        }
+
+        /// Saves another name in the document that is open.
+        fn renames(&mut self, name: &str) {
+            let spot = self.root().at(ALICE);
+            let tab = self.open(ALICE);
+            let edit = self.edit(tab, &spot);
+            self.types(edit, "name", Draft::String(name.to_owned()));
+            self.send(edit);
+        }
+
+        fn removes_connection(&mut self) {
+            let engine = self.engine.by(Caller::Interface);
+            let connection = self.connection.clone();
+            let _running = engine
+                .call_confirming::<Remove>(RemoveParams { connection }, vec![String::from("Here")]);
+            self.settle();
+        }
+
+        fn filtered(&mut self, change: impl FnOnce(&mut Filters)) -> Vec<u64> {
+            let mut filters = Filters::default();
+            change(&mut filters);
+            self.ask_log(ActivityDeed::Filter(filters));
+            self.numbers()
+        }
+    }
+
+    fn name_of(rig: &Rig) -> serde_json::Value {
+        rig.held(ALICE).unwrap()["name"]["stringValue"].clone()
+    }
+
+    fn this() -> DatabaseName {
+        DatabaseName::new("demo-project", "(default)").unwrap()
+    }
+
+    #[test]
+    fn is_read_a_page_at_a_time_and_again_as_far_as_it_was() {
+        covers!("JOB-123", "ARC-047");
+        let mut rig = Rig::new();
+        for at in 0..130 {
+            rig.creates(&format!("u{at:04}"));
+        }
+        assert!(rig.front.activity.list().is_none(), "nobody asked for it");
+        rig.act(Action::OpenActivity);
+        let first = rig.numbers();
+        assert_eq!((first.len(), rig.listed().total), (100, 130));
+        assert!(first.is_sorted_by(|a, b| a > b), "the newest is not first");
+        rig.ask_log(ActivityDeed::More);
+        assert_eq!(rig.numbers().len(), 130);
+        assert!(!rig.listed().has_more());
+        // A change that is made while the log is shown is there, with all that was read.
+        rig.creates("last");
+        rig.settle();
+        assert_eq!(rig.numbers().len(), 131);
+        assert_eq!(rig.listed().entries[0].targets, ["users/last"]);
+        assert_eq!(rig.sent(), 131, "reading the log is no request");
+    }
+
+    #[test]
+    fn shows_only_what_was_asked_for_last() {
+        covers!("ARC-047", "SEC-091");
+        let mut rig = Rig::new();
+        rig.creates("one");
+        rig.clock.advance(Duration::from_hours(48));
+        rig.creates(SECRET);
+        rig.act(Action::OpenActivity);
+        let all = rig.numbers();
+        assert_eq!(rig.filtered(|it| it.period = Period::Day), all[..1]);
+        assert_eq!(rig.filtered(|it| it.period = Period::Week), all);
+        assert_eq!(
+            rig.filtered(|it| it.search = String::from("USERS/ON")),
+            all[1..]
+        );
+        assert_eq!(rig.filtered(|it| it.service = Some("firestore")), all);
+        let failed = rig.filtered(|it| it.outcome = Some(OutcomeName::Failed));
+        assert!(failed.is_empty());
+        let here = rig.connection.clone();
+        assert_eq!(rig.filtered(|it| it.connection = Some(here)), all);
+        // Two searches, one right after the other: the answer to the first reaches nothing.
+        for search in ["one", SECRET] {
+            let filters = Filters {
+                search: search.to_owned(),
+                ..Filters::default()
+            };
+            let deed = Action::Activity(ActivityDeed::Filter(filters));
+            rig.front
+                .perform(deed, crate::app::layout::LayoutClass::Expanded);
+        }
+        rig.settle();
+        assert_eq!(rig.numbers(), all[..1]);
+        assert!(!format!("{:?}", rig.front.activity).contains(SECRET));
+        assert!(!format!("{:?}", rig.front.activity.list()).contains(SECRET));
+        let long = "x".repeat(300);
+        rig.ask_log(ActivityDeed::Filter(Filters {
+            search: long,
+            ..Filters::default()
+        }));
+        assert!(matches!(rig.front.activity.list(), Some(Load::Failed(_))));
+    }
+
+    #[test]
+    fn undoes_a_change_and_makes_it_again_in_the_same_way_as_everywhere() {
+        covers!("FS-302", "JOB-140");
+        let (mut rig, _, _) = Rig::with_alice();
+        rig.renames("Alicia");
+        let detail = rig.newest();
+        assert_eq!(detail.way, Way::Undo);
+        let logged = detail.logged().unwrap();
+        let undo = |logged| ActivityDeed::Undo(logged);
+        rig.ask_log(undo(logged.clone()));
+        rig.agree();
+        assert_eq!(name_of(&rig), "Alice");
+        // It is the change of this session, which cannot be undone twice.
+        assert!(!rig.front.firestore.writing.last().unwrap().paths.is_empty());
+        let detail = rig.detail();
+        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        rig.news();
+        let commits = rig.commits();
+        rig.ask_log(undo(logged));
+        assert_eq!(
+            rig.commits(),
+            commits,
+            "it is not what it was when it was shown"
+        );
+        assert_eq!(rig.news().last().unwrap().status, Status::Warning);
+        // The undo of the undo makes the change again, and the undo of that takes it back.
+        for (way, name) in [(Way::Redo, "Alicia"), (Way::Undo, "Alice")] {
+            let detail = rig.newest();
+            assert_eq!(detail.way, way);
+            rig.ask_log(undo(detail.logged().unwrap()));
+            rig.agree();
+            assert_eq!(name_of(&rig), name);
+        }
+    }
+
+    #[test]
+    fn undoes_a_change_of_an_earlier_session_with_the_same_questions() {
+        covers!("FS-302", "JOB-132");
+        let mut rig = Rig::new();
+        rig.creates("alice");
+        assert!(rig.front.firestore.writing.last().is_none());
+        rig.other_writes(ALICE, json!({"n": {"integerValue": "2"}}));
+        let logged = rig.newest().logged().unwrap();
+        rig.ask_log(ActivityDeed::Undo(logged.clone()));
+        rig.agree();
+        let Some(Sheet::Differs(differs)) = rig.sheet() else {
+            panic!("both versions are not shown");
+        };
+        assert_eq!(differs.all[0].path, ALICE);
+        // A second press asks nothing more.
+        rig.ask_log(ActivityDeed::Undo(logged));
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert_eq!(rig.held(ALICE), None);
+        assert!(rig.sheet().is_none());
+        // Its undo is the last change of this session now.
+        let last = rig.front.firestore.writing.last().unwrap().clone();
+        assert_eq!(last.way(), Way::Redo);
+        rig.write(WriteDeed::UndoLast(last));
+        rig.agree();
+        assert!(rig.held(ALICE).is_some());
+    }
+
+    #[test]
+    fn says_what_a_change_did_and_what_is_not_kept_of_it() {
+        covers!("SEC-091", "FS-161");
+        let (mut rig, _, _) = Rig::with_alice();
+        rig.renames("Alicia");
+        let detail = rig.newest();
+        let paths = [ALICE.to_owned()];
+        let [part] = &parts(&detail.output, &this(), &paths)[..] else {
+            panic!("one document was changed");
+        };
+        let name = |kept: &Told| match kept {
+            Told::Is(Some(fields)) => fields.get("name").cloned(),
+            _ => None,
+        };
+        assert_eq!(name(&part.before), Some(Value::String("Alice".into())));
+        assert_eq!(name(&part.after), Some(Value::String("Alicia".into())));
+        assert!(!format!("{part:?} {detail:?}").contains("Alicia"));
+
+        rig.set("undo.capture", false);
+        rig.creates("carol");
+        let detail = rig.newest();
+        let parts = parts(&detail.output, &this(), &[String::from("users/carol")]);
+        assert_eq!(
+            (&parts[0].before, &parts[0].after),
+            (&Told::Not, &Told::Not)
+        );
+        let why = why_not_undone(&detail.output.change, detail.way).unwrap();
+        assert!(why.contains("no earlier versions were kept"), "{why}");
+        assert_eq!(title(&detail.output.change), "Create a document");
+    }
+
+    #[test]
+    fn keeps_the_changes_of_a_connection_that_was_removed() {
+        covers!("JOB-140");
+        let mut rig = Rig::new();
+        rig.creates("alice");
+        let before = rig.newest();
+        let logged = before.logged().unwrap();
+        rig.removes_connection();
+        let detail = rig.detail();
+        assert!(!detail.output.change.connection_saved);
+        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        let gone: Vec<_> = rig.front.activity.gone().collect();
+        assert_eq!(gone, [(&*rig.connection, "Here")]);
+        let sent = rig.sent();
+        rig.ask_log(ActivityDeed::Undo(logged.clone()));
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(
+            rig.sent(),
+            sent,
+            "nothing goes through a connection that is gone"
+        );
+        assert!(rig.sheet().is_none());
+    }
+
+    /// Creates a document whose answer is lost, and gives its entry.
+    fn lost(applied: bool) -> (Rig, Logged) {
+        let mut rig = Rig::new();
+        *rig.network.lost.lock().unwrap() = Some(applied);
+        let engine = rig.engine.by(Caller::Interface);
+        let _running = engine.call::<CreateDocument>(CreateParams {
+            connection: rig.connection.clone(),
+            database: String::from("(default)"),
+            collection: String::from("users"),
+            id: Some(String::from("alice")),
+            fields: Some(json!({"n": 1})),
+        });
+        rig.settle();
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        let detail = rig.newest();
+        assert_eq!(detail.output.change.outcome, OutcomeName::Unknown);
+        let logged = detail.logged().unwrap();
+        (rig, logged)
+    }
+
+    #[test]
+    fn tells_what_became_of_a_change_without_an_answer_when_it_is_looked_up() {
+        covers!("JOB-260", "JOB-132");
+        for applied in [true, false] {
+            let (mut rig, logged) = lost(applied);
+            let entry = rig.detail().output.change;
+            let settles = settles_at(&entry, rig.front.now());
+            assert!(settles.is_some(), "it is not said how long to wait");
+            rig.ask_log(ActivityDeed::LookUp(logged));
+            let looking = rig.front.firestore.looking.as_ref().unwrap();
+            let expected = if applied {
+                Found {
+                    left: 1,
+                    ..Found::default()
+                }
+            } else {
+                Found {
+                    before: 1,
+                    ..Found::default()
+                }
+            };
+            assert_eq!(looking.found(), Some(expected));
+            assert_eq!(settles_at(&entry, settles.unwrap()), None);
+        }
+        let (mut rig, logged) = lost(true);
+        rig.other_writes(ALICE, json!({"n": {"integerValue": "7"}}));
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        let looking = rig.front.firestore.looking.as_ref().unwrap();
+        assert_eq!(
+            looking.found(),
+            Some(Found {
+                other: 1,
+                ..Found::default()
+            })
+        );
+        assert!(
+            looking
+                .found()
+                .unwrap()
+                .words()
+                .contains("Others changed them")
+        );
+    }
+
+    #[test]
+    fn is_written_to_a_file_with_only_what_was_asked_for() {
+        covers!("JOB-122");
+        let (mut rig, _, _) = Rig::with_alice();
+        rig.renames("Alicia");
+        let picker = FakeFilePicker::new();
+        rig.front.files = Some(Arc::new(picker.clone()));
+        for (values, before_images) in [(false, false), (true, false), (false, true)] {
+            let (sink, written) = FakeFileSink::new();
+            picker.choose_save(Some(sink));
+            rig.ask_log(ActivityDeed::AskExport);
+            assert_eq!(rig.front.data.log, Some(ExportParams::default()));
+            rig.front.data.log = Some(ExportParams {
+                values,
+                before_images,
+            });
+            rig.front.export_log();
+            rig.settle();
+            let text = String::from_utf8(written.get().unwrap()).unwrap();
+            assert!(text.starts_with(r#"{"firecraft":"activity""#));
+            assert_eq!(text.contains("Alicia"), values);
+            assert_eq!(text.contains("9007199254740993"), before_images);
+            let Some(Outcome::Done(said)) = rig.front.data.outcomes.last() else {
+                panic!("it is not said that it was written");
+            };
+            assert_eq!(said.contains("left out"), !(values && before_images));
+        }
+        assert_eq!(picker.save_requests()[0], "firecraft-activity.jsonl");
+    }
+}

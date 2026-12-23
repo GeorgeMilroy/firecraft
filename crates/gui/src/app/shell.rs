@@ -310,6 +310,17 @@ impl AppView {
                 .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
                 .child(self.firestore_view(tab, &spot, theme, window, cx));
         }
+        if let Some(pane) = self
+            .activity
+            .as_ref()
+            .filter(|_| self.front.destination == Destination::Activity)
+        {
+            let notice = self.store_notice(theme, cx);
+            return self
+                .workspace_region(theme, cx)
+                .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
+                .child(self.activity_view(pane, theme, cx));
+        }
         let (key, content) = match self.front.destination {
             Destination::Overview => {
                 let id = self
@@ -324,6 +335,8 @@ impl AppView {
             Destination::Start if self.front.is_first_start() => {
                 (SharedString::from("first"), self.first_start(theme, cx))
             }
+            // Drawn above, over the whole workspace, as soon as its pane is there.
+            Destination::Activity => (SharedString::from("activity"), div().into_any_element()),
             Destination::Start => (SharedString::default(), self.home(theme, window, cx)),
             Destination::Settings => {
                 // Each section begins at its top.

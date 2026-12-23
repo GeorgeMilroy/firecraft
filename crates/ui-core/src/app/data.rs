@@ -655,6 +655,8 @@ pub const SETTINGS_FILES: firecraft_i18n::Key = firecraft_i18n::key!("FireCraft 
 pub fn filter_label(key: &str) -> String {
     if key == SETTINGS_FILES.english() {
         firecraft_i18n::translate(SETTINGS_FILES)
+    } else if key == super::exporting_log::LOG_FILES.english() {
+        firecraft_i18n::translate(super::exporting_log::LOG_FILES)
     } else if key == super::add::KEY_FILES.english() {
         firecraft_i18n::translate(super::add::KEY_FILES)
     } else if key == super::add::google::CLIENT_FILES.english() {

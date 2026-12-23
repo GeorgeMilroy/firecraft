@@ -213,7 +213,7 @@ pub(super) fn value_at<'a>(map: &'a Map, path: &FieldPath) -> Option<&'a Value> 
 }
 
 /// Sets the value at `path`, making the maps above it, or removes it.
-fn set_at(map: &mut Map, path: &[String], value: Option<Value>) {
+pub(super) fn set_at(map: &mut Map, path: &[String], value: Option<Value>) {
     let Some((first, rest)) = path.split_first() else {
         return;
     };

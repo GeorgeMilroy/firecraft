@@ -318,8 +318,10 @@ impl Parameters {
     }
 }
 
+/// The member of an entry's parameters that names the fields of an edit.
+pub const UPDATE_MASK: &str = "updateMask";
 /// The members of an entry's parameters that stand for the values not kept (JOB-120).
-pub(crate) const FIELD_COUNT: &str = "fieldCount";
+pub const FIELD_COUNT: &str = "fieldCount";
 /// See [`FIELD_COUNT`].
 pub(crate) const FIELD_PATHS: &str = "fieldPaths";
 

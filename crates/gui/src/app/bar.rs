@@ -8,7 +8,7 @@ use firecraft_ui_core::app::connections::Lock;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
-use firecraft_ui_core::app::shell::Region;
+use firecraft_ui_core::app::shell::{Destination, Region};
 use firecraft_ui_core::app::{connections, emulators};
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
@@ -93,6 +93,12 @@ impl AppView {
             .children(toggle)
             .child(home)
             .child(middle)
+            .children((self.class != LayoutClass::Compact).then(|| {
+                Button::icon_only("activity", Icon::FileText, tr!("Activity"))
+                    .height(Height::Compact)
+                    .place(self.front.destination == Destination::Activity)
+                    .on_click(self.on(Action::OpenActivity, cx))
+            }))
             .child(self.palette_button(cx))
             .child(
                 Button::icon_only("menu", Icon::Menu, tr!("Menu"))
@@ -266,6 +272,12 @@ impl AppView {
             .then(|| tr!("No tab was closed in this session."));
         vec![
             Deed::new(tr!("Home"), Some(Icon::House), vec![Action::GoHome]).into(),
+            Deed::new(
+                tr!("Activity"),
+                Some(Icon::FileText),
+                vec![Action::OpenActivity],
+            )
+            .into(),
             Deed::new(
                 tr!("Find emulators"),
                 Some(Icon::Search),

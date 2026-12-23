@@ -237,6 +237,20 @@ pub const READ_AGAIN_AT_A_TIME: usize = 8;
 pub const COMPARED_DOCUMENTS: usize = 20;
 /// How many entries of the log are looked through for a change whose outcome was not known.
 pub const LOOKED_THROUGH_ENTRIES: usize = 50;
+/// How many entries of the log are read at a time, and at most when it is read again (JOB-121).
+pub const ACTIVITY_PAGE: usize = 100;
+pub const ACTIVITY_PAGE_MOST: usize = 200;
+/// The longest text that a path is searched for, in characters.
+pub const ACTIVITY_SEARCH: usize = 256;
+/// The unit of the times that are listed alone.
+pub const ACTIVITY_DAY: std::time::Duration = std::time::Duration::from_hours(24);
+/// The days of the times that are listed alone, beside one.
+pub const ACTIVITY_WEEK_DAYS: u32 = 7;
+pub const ACTIVITY_MONTH_DAYS: u32 = 30;
+/// How many characters of a document are shown as the log keeps it.
+pub const KEPT_TEXT: usize = 6_000;
+/// How many undoes in a row are followed to tell what undoing one is.
+pub const UNDOES_FOLLOWED: usize = 100;
 /// How many of the newest changes of the session can be undone from here (FS-302).
 pub const KEPT_CHANGES: usize = 100;
 /// How many characters a text can have and still be compared whole.

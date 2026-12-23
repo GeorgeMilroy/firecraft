@@ -591,6 +591,12 @@ All notable changes to FireCraft are recorded here. The format follows
   results of the commands count them as `unread`, which the CLI also says on its error stream.
   Copying or deleting everything at once is refused while some are left out; rows that you pick
   are copied and deleted as before.
+- Activity: the log of every change FireCraft made to a project, opened from the top bar, the menu
+  or the command palette. It is searched by document path and narrowed down by connection, service,
+  outcome and time; an entry opens to what it did to each document, what became of it and whether it
+  can be undone, and undoes it or makes it again. An entry without an answer can be looked up. The
+  log is exported to a file, without values and earlier versions unless you ask for them, and
+  cleared after a confirmation.
 
 ### Changed
 

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use firecraft_engine::commands::activity::ExportParams as ActivityExport;
 use firecraft_engine::commands::data::{
     Clear, ClearOutput, ClearParams, DataFamily, EraseAll, EraseOutput, EraseParams, Summary,
     SummaryOutput, SummaryParams,
@@ -22,6 +23,7 @@ use crate::app::data::{
     Chosen, Mailbox, Statement, cleared, exported, failure, file_refusal, import_blocked,
     import_changes, imported, read_import, statement, suggested_name, write_export,
 };
+use crate::app::exporting_log::{Exported, write_log};
 use crate::app::following::{all_ended, ended};
 use crate::app::importing::Picks;
 use crate::app::view::{self, Load};
@@ -144,6 +146,9 @@ pub struct Data {
     pub review: Option<Box<Review>>,
     importing: Vec<(String, Invocation<ImportOutput>)>,
     exporting: Option<Mailbox<Result<Option<usize>, Error>>>,
+    /// What the file of the activity log is to hold, while that is asked.
+    pub log: Option<ActivityExport>,
+    exporting_log: Option<Mailbox<Result<Option<Exported>, Error>>>,
     pub outcomes: Vec<Outcome>,
     /// The last import touched connections, which Home lists with what each needs (LOC-041).
     pub imported_connections: bool,
@@ -314,6 +319,14 @@ impl Data {
                 Err(error) => Outcome::Failed(file_refusal(&error, &name)),
             });
         }
+        if let Some(result) = self.exporting_log.as_ref().and_then(Mailbox::take) {
+            self.exporting_log = None;
+            match result {
+                Ok(Some(exported)) => self.outcomes.push(Outcome::Done(exported.words())),
+                Ok(None) => {}
+                Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+            }
+        }
         if let Some(result) = self.exporting.as_ref().and_then(Mailbox::take) {
             self.exporting = None;
             match result {
@@ -407,6 +420,40 @@ impl Data {
         }));
         match task {
             Ok(()) => self.exporting = Some(mailbox),
+            Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+        }
+    }
+
+    /// Asks what the file of the activity log is to hold. Neither values nor earlier versions,
+    /// unless the user says so (JOB-122).
+    pub(super) fn ask_log_export(&mut self) {
+        if !self.is_exporting_log() {
+            self.forget_outcomes();
+            self.log = Some(ActivityExport::default());
+        }
+    }
+
+    #[must_use]
+    pub const fn is_exporting_log(&self) -> bool {
+        self.exporting_log.is_some()
+    }
+
+    pub(super) fn start_log_export(&mut self, reach: &Reach<'_>) {
+        let Some(asked) = self.log.take() else {
+            return;
+        };
+        let Some(picker) = reach.files.cloned() else {
+            return;
+        };
+        let mailbox = Mailbox::new();
+        let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
+        let engine = reach.engine.clone();
+        let task = reach.spawner.spawn(Box::pin(async move {
+            answer.put(write_log(&*picker, &engine, asked).await);
+            wake.notify();
+        }));
+        match task {
+            Ok(()) => self.exporting_log = Some(mailbox),
             Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
         }
     }

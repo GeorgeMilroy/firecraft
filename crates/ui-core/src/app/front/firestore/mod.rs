@@ -15,6 +15,7 @@ pub mod edit;
 pub mod halted;
 pub mod library;
 pub mod listed;
+pub mod logged;
 pub mod meter;
 pub mod query;
 pub mod rows;
@@ -29,6 +30,7 @@ pub mod writing;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use firecraft_engine::commands::activity::GetOutput;
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
@@ -46,6 +48,7 @@ use self::document::Document;
 use self::edit::Edit;
 use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
+use self::logged::{Logged, Looking};
 use self::meter::Meter;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
@@ -206,6 +209,8 @@ pub struct Firestore {
     pub asking: Option<Asking>,
     /// The documents that are edited, and the changes on their way.
     pub writing: Writing,
+    /// The documents of a change of the log that were read last, to find out what became of it.
+    pub looking: Option<Looking>,
     /// The saved query that is opened once its place was asked for.
     opening: Option<Origin>,
     /// How many times something was asked for.
@@ -565,7 +570,11 @@ impl Firestore {
         }
         self.judge_everything();
         ended |= self.writing.follow(&reader, connections);
-        for landed in self.writing.take_landed() {
+        let mut found = self.writing.take_landed();
+        if let Some(looking) = &mut self.looking {
+            ended |= looking.follow(&reader, &mut found);
+        }
+        for landed in found {
             self.land(landed);
         }
         if ended {
@@ -575,6 +584,23 @@ impl Firestore {
     }
 
     // ----- asking -------------------------------------------------------------------------------
+
+    /// Undoes a change of the log as it was shown (JOB-121).
+    pub(super) fn undo_logged(
+        &mut self,
+        invoker: &Invoker,
+        connections: &Connections,
+        logged: &Logged,
+    ) {
+        let engine = Reader::new(invoker, &self.endings);
+        self.writing.undo_logged(&engine, connections, logged);
+    }
+
+    /// Reads the documents of a change of the log, to find out what became of it.
+    pub(super) fn look_up_logged(&mut self, invoker: &Invoker, logged: Logged, detail: &GetOutput) {
+        let engine = Reader::new(invoker, &self.endings);
+        self.looking = Looking::begin(&engine, logged, detail);
+    }
 
     fn list_databases(&mut self, engine: &Reader, connection: &str) {
         self.databases
@@ -1400,6 +1426,7 @@ mod tests {
 
     mod kept;
     mod library;
+    mod logged;
     mod queries;
     mod unread;
     mod writing;

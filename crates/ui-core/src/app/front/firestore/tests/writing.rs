@@ -52,7 +52,7 @@ mod a_change {
 
     impl Rig {
         /// A rig with two documents, and the tab of the first of them.
-        fn with_alice() -> (Self, TabId, Spot) {
+        pub(in super::super) fn with_alice() -> (Self, TabId, Spot) {
             let mut rig = Self::new();
             rig.put(ALICE, alice());
             rig.put("users/bob", json!({"name": {"stringValue": "Bob"}}));
@@ -62,7 +62,7 @@ mod a_change {
             (rig, tab, spot)
         }
 
-        fn write(&mut self, deed: WriteDeed) {
+        pub(in super::super) fn write(&mut self, deed: WriteDeed) {
             self.read(Reading::Write(deed));
         }
 
@@ -77,7 +77,7 @@ mod a_change {
         }
 
         /// Opens the document for editing, and gives the number of the edit.
-        fn edit(&mut self, tab: TabId, spot: &Spot) -> u64 {
+        pub(in super::super) fn edit(&mut self, tab: TabId, spot: &Spot) -> u64 {
             self.write(WriteDeed::Edit(tab, spot.clone()));
             self.front.firestore.writing.edit_at(spot).unwrap().number
         }
@@ -96,7 +96,7 @@ mod a_change {
         }
 
         /// Types `draft` in the field `name` at the top of the document.
-        fn types(&mut self, edit: u64, name: &str, draft: Draft) {
+        pub(in super::super) fn types(&mut self, edit: u64, name: &str, draft: Draft) {
             let edit = self.front.firestore.writing.edit(edit).unwrap();
             let mut drafts = edit.drafts().borrow_mut();
             let at = drafts.entries().iter().position(|it| it.name == name);
@@ -114,18 +114,18 @@ mod a_change {
             self.front.firestore.writing.sheets.last_mut()
         }
 
-        fn sheet(&self) -> Option<&Sheet> {
+        pub(in super::super) fn sheet(&self) -> Option<&Sheet> {
             self.front.firestore.writing.sheet()
         }
 
-        fn question(&self) -> &Question {
+        pub(in super::super) fn question(&self) -> &Question {
             match self.sheet() {
                 Some(Sheet::Question(question)) => question,
                 _ => panic!("no question is open"),
             }
         }
 
-        fn answer_sheet(&mut self, answer: Answer) {
+        pub(in super::super) fn answer_sheet(&mut self, answer: Answer) {
             let number = self.sheet().expect("nothing is asked").number();
             self.write(WriteDeed::Answer(number, answer));
         }
@@ -139,36 +139,36 @@ mod a_change {
         }
 
         /// Agrees to each question that the engine asks.
-        fn agree(&mut self) {
+        pub(in super::super) fn agree(&mut self) {
             while matches!(self.sheet(), Some(Sheet::Question(_))) {
                 self.answer_sheet(Answer::Yes);
             }
         }
 
         /// Looks at what a save changes, and agrees.
-        fn send(&mut self, edit: u64) {
+        pub(in super::super) fn send(&mut self, edit: u64) {
             self.write(WriteDeed::Review(edit));
             assert!(matches!(self.sheet(), Some(Sheet::Review(_))));
             self.answer_sheet(Answer::Yes);
         }
 
-        fn held(&self, path: &str) -> Option<serde_json::Value> {
+        pub(in super::super) fn held(&self, path: &str) -> Option<serde_json::Value> {
             let documents = self.network.documents.lock().unwrap();
             documents.fields("(default)", path).cloned()
         }
 
         /// Another client writes the document.
-        fn other_writes(&self, path: &str, fields: serde_json::Value) {
+        pub(in super::super) fn other_writes(&self, path: &str, fields: serde_json::Value) {
             let mut documents = self.network.documents.lock().unwrap();
             documents.change("(default)", path, fields);
         }
 
-        fn commits(&self) -> usize {
+        pub(in super::super) fn commits(&self) -> usize {
             let sent = self.network.sent.lock().unwrap();
             sent.iter().filter(|path| path.ends_with(":commit")).count()
         }
 
-        fn news(&mut self) -> Vec<News> {
+        pub(in super::super) fn news(&mut self) -> Vec<News> {
             self.front.firestore.writing.take_news()
         }
 
@@ -2044,6 +2044,7 @@ mod a_change {
         let last = news.last().unwrap();
         assert!(last.text.starts_with("1 document was deleted."));
         assert!(last.text.contains("newest 100 changes"), "{}", last.text);
+        assert_eq!(last.offer, Some(Next::Activity));
     }
 
     #[test]

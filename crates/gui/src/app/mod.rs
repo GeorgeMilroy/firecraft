@@ -5,6 +5,7 @@
 //! engine while it draws: every command starts in [`AppView::perform`] or in [`AppView::follow`]
 //! (ARC-040).
 
+mod activity;
 mod adding;
 mod bar;
 mod dialogs;
@@ -68,6 +69,8 @@ pub struct AppView {
     under: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
     settings: Option<settings::Page>,
+    /// What the Activity view keeps while it is shown.
+    activity: Option<activity::Pane>,
     /// The unlock screen, in place of all else.
     lock: Option<locked::Lock>,
     /// Whether the first start shows the whole privacy statement.
@@ -197,6 +200,7 @@ impl AppView {
             under: None,
             switcher: None,
             settings: None,
+            activity: None,
             lock: None,
             whole_statement: false,
             palette: None,
@@ -297,6 +301,7 @@ impl AppView {
         self.sync_panes(window, cx);
         self.sync_editors(window, cx);
         self.sync_settings_page(window, cx);
+        self.sync_activity(window, cx);
         self.sync_lock(window, cx);
         self.sync_palette(cx);
         self.sync_dialog(window, cx);

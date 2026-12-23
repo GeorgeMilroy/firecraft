@@ -1313,7 +1313,10 @@ fn workspace(
                 }
                 match destination {
                     Destination::Start => screens.start(ui),
-                    Destination::Overview => super::overview::none_open(ui),
+                    // This interface has no view of the log.
+                    Destination::Overview | Destination::Activity => {
+                        super::overview::none_open(ui);
+                    }
                     Destination::Settings => screens.settings(ui),
                 }
             });

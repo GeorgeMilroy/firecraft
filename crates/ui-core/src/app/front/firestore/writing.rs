@@ -27,6 +27,7 @@ use firecraft_model::{Error, FactItem, FactValue};
 use super::drafts::{Drafts, Form, Shared};
 use super::edit::{Edit, Planned, State};
 use super::is_emulator;
+use super::logged::Logged;
 use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
@@ -251,6 +252,8 @@ pub enum Next {
     Undo(Done),
     /// What became of the change with this number can be looked up.
     LookUp(u64),
+    /// It stands in the Activity view, and is undone from there alone.
+    Activity,
 }
 
 /// Where a change goes, as a question names it.
@@ -787,6 +790,8 @@ pub struct Writing {
     pub(super) sheets: Vec<Sheet>,
     news: Vec<News>,
     done: Vec<Done>,
+    /// The changes of the log, of other sessions too, that are being undone.
+    logged: Vec<Done>,
     /// The newest entry of the log that is known here.
     newest: u64,
     lost: Vec<Lost>,
@@ -969,6 +974,7 @@ impl Writing {
         match next {
             Next::Undo(done) => self.done.contains(done) && !self.is_undoing(done.number),
             Next::LookUp(number) => self.lost.iter().any(|lost| lost.number == *number),
+            Next::Activity => true,
         }
     }
 
@@ -983,6 +989,7 @@ impl Writing {
     /// The change `number` was not made.
     fn not_made(&mut self, number: u64) {
         self.done.retain(|done| done.number != number);
+        self.logged.retain(|done| done.number != number);
     }
 
     fn lasts(&mut self, number: u64, reason: String) {
@@ -1061,6 +1068,12 @@ impl Writing {
             _ => None,
         });
         sent.chain(asks)
+    }
+
+    /// Whether the change of the entry `entry` of the log is being undone, or it is asked about.
+    #[must_use]
+    pub fn is_undoing_entry(&self, entry: u64) -> bool {
+        self.undone_now().any(|done| done.entry() == Some(entry))
     }
 
     /// Whether an undo was begun whose end is not said yet: what earlier ones said is over then.
@@ -1454,8 +1467,41 @@ impl Writing {
         }
     }
 
+    /// Undoes a change of the log, in the same way as one of this session.
+    pub(super) fn undo_logged(
+        &mut self,
+        engine: &Reader,
+        connections: &Connections,
+        logged: &Logged,
+    ) {
+        let is = |done: &&Done| {
+            done.entry() == Some(logged.entry)
+                && done.connection == logged.connection
+                && done.database == logged.database
+        };
+        let known = self.done.iter().chain(&self.logged).find(is).cloned();
+        let done = known.unwrap_or_else(|| {
+            let done = Done {
+                number: self.number(),
+                connection: logged.connection.clone(),
+                database: logged.database.clone(),
+                did: match logged.way {
+                    Way::Undo => Did::MadeAgain,
+                    Way::Redo => Did::Undone,
+                },
+                paths: logged.paths.clone(),
+                stands: Stands::Entry(logged.entry),
+                by: For::Alone,
+                after: self.newest,
+            };
+            self.logged.push(done.clone());
+            done
+        });
+        self.undo(engine, connections, &done, Vec::new());
+    }
+
     /// Says that a change is not what it was when it was offered to undo it.
-    fn is_another(&mut self, way: Way) {
+    pub(in crate::app::front) fn is_another(&mut self, way: Way) {
         let text = format!("{} {}", way.not_done(), way.another());
         self.say(Status::Warning, text);
     }
@@ -1606,7 +1652,8 @@ impl Writing {
         if self.is_undoing(done.number) {
             return;
         }
-        let Some(entry) = done.entry().filter(|_| self.done.contains(done)) else {
+        let known = self.done.contains(done) || self.logged.contains(done);
+        let Some(entry) = done.entry().filter(|_| known) else {
             self.is_another(done.way());
             return;
         };
@@ -2178,6 +2225,8 @@ impl Writing {
             self.reading.push((spot, this, path, running));
         }
         self.forget_oldest();
+        let undone: Vec<u64> = self.undone_now().map(|done| done.number).collect();
+        self.logged.retain(|done| undone.contains(&done.number));
         self.renew(connections);
         ended
     }
@@ -2487,7 +2536,12 @@ impl Writing {
                     count = KEPT_CHANGES,
                     what = text
                 );
-                self.say(Status::Success, text);
+                self.news.push(News {
+                    status: Status::Success,
+                    text,
+                    offer: Some(Next::Activity),
+                    undoes: false,
+                });
                 continue;
             };
             // Its own entry is later than any that was known when it was sent, and is none that

@@ -10,6 +10,7 @@ mod dialogs;
 use std::collections::HashMap;
 
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
@@ -95,6 +96,7 @@ impl Editors {
                     Some(Next::LookUp(number)) => {
                         this.write(WriteDeed::LookUp(number), window, cx);
                     }
+                    Some(Next::Activity) => this.perform(Action::OpenActivity, window, cx),
                     None => {}
                 }
             }
@@ -446,6 +448,7 @@ impl AppView {
             toast = match &news.offer {
                 Some(Next::Undo(done)) => toast.action(done.way().offer()),
                 Some(Next::LookUp(_)) => toast.action(tr!("Look it up")),
+                Some(Next::Activity) => toast.action(tr!("Open Activity")),
                 None => toast,
             };
             let id = self

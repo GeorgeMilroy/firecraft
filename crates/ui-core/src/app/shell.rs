@@ -16,6 +16,8 @@ pub enum Destination {
     Overview,
     /// Settings, About among its sections (UX-164).
     Settings,
+    /// The log of the changes made to remote data (JOB-121).
+    Activity,
 }
 
 /// One side region: whether it is open, and how wide.

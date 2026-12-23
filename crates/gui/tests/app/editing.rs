@@ -620,6 +620,15 @@ fn a_read_only_connection_offers_no_change_and_says_why() {
             "{name}: {item:?}"
         );
     }
+    rig.press(&mut stage, "escape");
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    let item = stage
+        .tree()
+        .starting("MenuItem", "In the 7 loaded documents");
+    assert!(
+        item.disabled && item.description.contains("read-only"),
+        "{item:?}"
+    );
     assert_eq!(rig.network.commits(), 0);
 }
 

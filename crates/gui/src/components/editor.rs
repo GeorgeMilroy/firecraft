@@ -32,7 +32,7 @@ use crate::text::{Type, Typeset as _, inert_lines};
 use crate::theme::Theme;
 
 /// The types that a value can be given, in the order they are offered.
-pub(super) const EVERY: [Kind; 11] = [
+pub(crate) const EVERY: [Kind; 11] = [
     Kind::String,
     Kind::Integer,
     Kind::Double,

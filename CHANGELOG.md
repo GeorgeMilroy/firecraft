@@ -597,6 +597,10 @@ All notable changes to FireCraft are recorded here. The format follows
   can be undone, and undoes it or makes it again. An entry without an answer can be looked up. The
   log is exported to a file, without values and earlier versions unless you ask for them, and
   cleared after a confirmation.
+- A field can be added, renamed or removed in several Firestore documents at once, the selected or
+  the loaded ones, from a column header, the menu of the selection or the command palette. What
+  becomes of each document is shown before anything is sent, with those left as they are and why;
+  all of them are changed together or none is, and the change can be undone as one.
 
 ### Changed
 

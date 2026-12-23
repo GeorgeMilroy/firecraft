@@ -16,6 +16,7 @@ pub mod halted;
 pub mod library;
 pub mod listed;
 pub mod logged;
+pub mod many;
 pub mod meter;
 pub mod query;
 pub mod rows;
@@ -431,9 +432,12 @@ impl Firestore {
             ),
             Content::Document(_) => return None,
             Content::Collection(collection) => {
-                let row = (0..collection.rows().len())
-                    .find(|row| collection.spot_of(*row).as_ref() == Some(spot));
-                let row = row.and_then(|row| collection.rows().get(row));
+                // Most rows are told apart by their ID, without the path of each being made.
+                let path = spot.path().unwrap_or_default();
+                let rows = collection.rows().iter().enumerate();
+                let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
+                let row = rows.find(|(at, _)| collection.spot_of(*at).as_ref() == Some(spot));
+                let row = row.map(|(_, row)| row);
                 if row.is_none() && collection.spot() != spot {
                     return None;
                 }
@@ -1427,6 +1431,7 @@ mod tests {
     mod kept;
     mod library;
     mod logged;
+    mod many;
     mod queries;
     mod unread;
     mod writing;

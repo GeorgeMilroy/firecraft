@@ -267,7 +267,7 @@ impl AppView {
         }
         if let Some(mut shown) = self.dialog.take() {
             if let Fields::Writing(inputs) = &mut shown.fields {
-                self.sync_writing_inputs(inputs, cx);
+                self.sync_writing_inputs(inputs, window, cx);
             }
             self.dialog = Some(shown);
         }

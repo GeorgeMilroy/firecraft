@@ -6,6 +6,7 @@
 
 mod cell;
 mod dialogs;
+mod many;
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
+use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::way::Way as Back;
 use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
@@ -752,6 +754,9 @@ impl AppView {
         let edited = spot.clone();
         let several = selected.len() > 1;
         let count = selected.len();
+        let field = several
+            .then(|| self.field_offer(tab, Among::Selected, &selected, None))
+            .flatten();
         let doomed = if several {
             selected
         } else {
@@ -771,7 +776,7 @@ impl AppView {
         } else {
             tr!("Delete the document…")
         };
-        vec![
+        let mut offers: Vec<Offer> = vec![
             Deed::does(
                 tr!("Edit the document"),
                 Some(Icon::Pencil),
@@ -790,6 +795,9 @@ impl AppView {
             )
             .unless(locked.clone())
             .into(),
+        ];
+        offers.extend(field);
+        offers.push(
             Deed::new(
                 delete,
                 Some(Icon::Trash),
@@ -800,7 +808,8 @@ impl AppView {
             .unless(busy)
             .unless(not_all)
             .into(),
-        ]
+        );
+        offers
     }
 
     /// Creating a document where `spot` is: in a collection, or at the path of a document that is
@@ -879,6 +888,8 @@ impl AppView {
                 let selected = self.selected_spots(tab, cx);
                 offers.extend(self.change_offers(tab, &current, selected));
             }
+            let loaded = self.loaded_spots(tab);
+            offers.extend(self.field_offer(tab, Among::Loaded, &loaded, None));
             let creates = state.collection(tab).is_some_and(|it| !it.is_group());
             if creates && spot.kind() == SpotKind::Collection {
                 offers.push(self.create_offer(tab, &spot).into());

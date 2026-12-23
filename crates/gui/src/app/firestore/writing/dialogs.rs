@@ -11,6 +11,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
+use firecraft_ui_core::app::front::firestore::many::Doing;
 use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
 use firecraft_ui_core::app::front::firestore::way::Way;
 use firecraft_ui_core::app::front::firestore::writing::{
@@ -64,6 +65,8 @@ pub(in crate::app) struct Inputs {
     diffs: Vec<Entity<Differences>>,
     /// The versions of each field that the user changed in a document that others changed.
     sides: Vec<Entity<Versions>>,
+    /// Those of a change of a field in several documents.
+    many: Option<super::many::Inputs>,
 }
 
 impl Inputs {
@@ -129,7 +132,7 @@ fn versions_of(side: &Side, this: &DatabaseName) -> Versions {
 }
 
 /// A press that gives `answer` to the question `number`.
-fn answers(
+pub(super) fn answers(
     view: &WeakEntity<AppView>,
     number: u64,
     answer: Answer,
@@ -219,6 +222,7 @@ impl AppView {
                 }
             }
             Sheet::Differs(differs) => Self::differs_words(differs),
+            Sheet::Many(many) => super::many::words(many),
             Sheet::Passing(passing) => Self::passing_words(passing),
             Sheet::Making(making) => match &making.holds {
                 Holds::Typed(_) => (
@@ -263,6 +267,7 @@ impl AppView {
                 other: "Delete {count} documents?",
                 count = count
             ),
+            What::Field(doing) => super::many::question_words(doing, count),
             What::Back(way) => way.question(count),
         };
         let text = match question.what {
@@ -273,7 +278,8 @@ impl AppView {
         };
         let tone = match question.what {
             _ if question.asks == Asks::Read => Tone::Warning,
-            What::Delete | What::Overwrite => Tone::Danger,
+            What::Field(Doing::Add) => Tone::Neutral,
+            What::Delete | What::Overwrite | What::Field(_) => Tone::Danger,
             What::Save | What::Back(_) => Tone::Warning,
             What::Create | What::Duplicate => Tone::Neutral,
         };
@@ -293,6 +299,19 @@ impl AppView {
                 (tr!("It changed again since"), way.differs(count))
             };
             return (title, text, Tone::Warning);
+        }
+        if differs.field.is_some() {
+            return (
+                tr!("Nothing was changed"),
+                tr!(
+                    one: "{count} of the documents changed after it was read. Refresh the \
+                          collection, look at it, then begin again.",
+                    other: "{count} of the documents changed after they were read. Refresh the \
+                            collection, look at them, then begin again.",
+                    count = count
+                ),
+                Tone::Warning,
+            );
         }
         if differs.several {
             return (
@@ -419,6 +438,12 @@ impl AppView {
                 inputs.diffs = shown.collect();
             }
             Sheet::Passing(_) => {}
+            Sheet::Many(many) => {
+                let (many, focus, more) = self.many_inputs(many, window, cx);
+                first = focus;
+                events.extend(more);
+                inputs.many = Some(many);
+            }
             Sheet::Making(making) => {
                 let field = cx.new(|cx| {
                     TextField::new(tr!("Document ID"), window, cx)
@@ -463,13 +488,23 @@ impl AppView {
 
     /// Shows in the fields what the state says of them, and lets nothing be typed while it is
     /// sent.
-    pub(in crate::app) fn sync_writing_inputs(&self, inputs: &mut Inputs, cx: &mut Context<Self>) {
+    pub(in crate::app) fn sync_writing_inputs(
+        &self,
+        inputs: &mut Inputs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.front.firestore.writing.sheet() {
             Some(Sheet::Differs(differs)) => {
                 let shown = differs.all.iter().take(differs.shown);
                 for both in shown.skip(inputs.diffs.len()) {
                     let differences = compare(both, differs);
                     inputs.diffs.push(cx.new(|_| differences));
+                }
+            }
+            Some(Sheet::Many(many)) => {
+                if let Some(inputs) = &mut inputs.many {
+                    Self::sync_many_inputs(many, inputs, window, cx);
                 }
             }
             Some(Sheet::Question(question)) => {
@@ -512,7 +547,7 @@ impl AppView {
     // ----- drawing ------------------------------------------------------------------------------
 
     /// Where a change goes: the connection, its environment, the project and the database.
-    fn goes_to(target: &Target, theme: &Theme) -> Div {
+    pub(super) fn goes_to(target: &Target, theme: &Theme) -> Div {
         let c = theme.colors;
         let place = tr!(
             "Project {project}, database {database}",
@@ -539,7 +574,7 @@ impl AppView {
     }
 
     /// The documents that a question is about, by their paths.
-    fn named_paths(paths: &[String], theme: &Theme) -> Div {
+    pub(super) fn named_paths(paths: &[String], theme: &Theme) -> Div {
         let c = theme.colors;
         let more = paths.len().saturating_sub(NAMED);
         div()
@@ -638,6 +673,10 @@ impl AppView {
                 Self::differs_layer(differs, (last, passes), inputs, body, &back, view, theme)
             }
             Sheet::Passing(passing) => Self::passing_layer(passing, body, &back, view, theme),
+            Sheet::Many(many) => match &inputs.many {
+                Some(inputs) => Self::many_layer(many, inputs, body, cancel, theme, cx),
+                None => (body, vec![back(tr!("Close")).into_any_element()]),
+            },
             Sheet::Making(making) => self.making_layer(making, inputs, body, cancel, theme, cx),
         }
     }
@@ -875,12 +914,16 @@ impl AppView {
                 other: "Delete {count} documents",
                 count = count
             ),
+            What::Field(doing) => super::many::button_words(doing, count),
             What::Back(way) => way.button(),
         };
         let grave = question.asks != Asks::Read
             && matches!(
                 question.what,
-                What::Delete | What::Overwrite | What::Back(_)
+                What::Delete
+                    | What::Overwrite
+                    | What::Back(_)
+                    | What::Field(Doing::Rename | Doing::Remove)
             );
         let confirm =
             Button::new("confirm", label).kind(if grave { Look::Danger } else { Look::Primary });

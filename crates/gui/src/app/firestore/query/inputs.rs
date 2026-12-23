@@ -130,7 +130,7 @@ impl Inputs {
 }
 
 /// What completes a field path among `known`.
-fn source(known: Rc<Vec<Known>>) -> Source {
+pub(in crate::app::firestore) fn source(known: Rc<Vec<Known>>) -> Source {
     Rc::new(move |typed| {
         completions(&known, typed)
             .into_iter()

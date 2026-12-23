@@ -4,7 +4,7 @@
 
 mod asked;
 mod filter;
-mod inputs;
+pub(super) mod inputs;
 mod totals;
 
 use firecraft_i18n::tr;

@@ -2,18 +2,21 @@
 //! it: the connection, the database, the document and its version, so that nothing that is opened
 //! or read since can turn it to another place. It is never dropped while it runs.
 
+use std::rc::Rc;
+
 use firecraft_engine::Given;
 use firecraft_engine::commands::activity::{RestoreAnyway, Undo, UndoOutput, UndoParams};
 use firecraft_engine::commands::firestore_writes::{
-    CreateDocument, CreateParams, DeleteDocument, DeleteOutput, DeleteParams, DeleteSelected,
-    DeleteSelectedParams, DuplicateDocument, DuplicateOutput, DuplicateParams, NamedDocument,
-    UpdateDocument, UpdateParams, ValuesFrom,
+    ChangedDocument, CreateDocument, CreateParams, DeleteDocument, DeleteOutput, DeleteParams,
+    DeleteSelected, DeleteSelectedParams, DuplicateDocument, DuplicateOutput, DuplicateParams,
+    NamedDocument, UpdateDocument, UpdateMany, UpdateManyParams, UpdateParams, ValuesFrom,
 };
 use firecraft_engine::firestore::writes::WriteOutput;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, FieldPath, Map, Timestamp};
 use firecraft_model::json::{Style, write};
 use firecraft_model::typed_json::encode_fields;
 
+use super::many::{After, Many, Step as FieldStep};
 use super::running::{Reader, Running, Step};
 use super::spot::Spot;
 use super::versions::{Both, Version, only};
@@ -29,6 +32,8 @@ pub(super) enum Call {
     Duplicate(DuplicateParams),
     Delete(DeleteParams),
     DeleteSelected(DeleteSelectedParams),
+    /// Changes a field of several documents, which leaves them as they are told.
+    UpdateMany(UpdateManyParams, Rc<Vec<After>>),
     Undo(UndoParams),
 }
 
@@ -108,6 +113,25 @@ pub(super) fn delete(
     })
 }
 
+/// Makes `step` in the documents of `many`, each in the version that was shown. Those that it
+/// leaves as they are go with it, so that the log counts them.
+pub(super) fn update_many(many: &Many, step: &FieldStep) -> Option<Call> {
+    let documents = many.documents.iter().map(|one| ChangedDocument {
+        path: one.path.format(),
+        update_time: one.version.updated.format_rfc3339(),
+        loaded: Some(one.version.text(&one.path, &many.this).into()),
+        change: None,
+    });
+    let params = UpdateManyParams {
+        connection: many.base.connection.clone(),
+        database: many.base.database.clone(),
+        documents: documents.collect(),
+        change: Some(step.change(&many.this)?),
+        values_from: ValuesFrom::Typed,
+    };
+    Some(Call::UpdateMany(params, many.after(step)))
+}
+
 pub(super) fn create(path: &DocumentPath, at: &Spot, this: &DatabaseName, fields: Map) -> Call {
     let params = CreateParams {
         connection: at.connection.clone(),
@@ -169,6 +193,9 @@ impl Call {
             }
             Self::Delete(params) => {
                 Flight::Delete(engine.call_given::<DeleteDocument>(params, given))
+            }
+            Self::UpdateMany(params, _) => {
+                Flight::Write(engine.call_given::<UpdateMany>(params, given))
             }
             Self::Undo(params) => Flight::Undo(engine.call_given::<Undo>(params, given)),
         }

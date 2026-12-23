@@ -13,6 +13,7 @@ mod cells;
 mod changing;
 mod deciding;
 mod editing;
+mod fields;
 mod firestore;
 mod firestore_states;
 mod first;

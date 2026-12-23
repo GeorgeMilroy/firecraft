@@ -6,11 +6,13 @@ use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, columns_json, tab_separated, typed_rows,
 };
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
+use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::shortcuts;
 use gpui::{Context, Focusable as _, Pixels, Point, Window};
 
@@ -266,7 +268,7 @@ impl AppView {
             (Way::Table | Way::Cards, Some(row)) => self.document_offers(tab, way, row, column, cx),
             (Way::Tree, Some(row)) => self.node_offers(tab, row),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
-            (Way::Table, None) => self.header_offers(tab, column),
+            (Way::Table, None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
         };
         if offers.is_empty() {
@@ -280,7 +282,7 @@ impl AppView {
         self.open_menu(name, offers, Place::At(at), window, cx);
     }
 
-    fn header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+    fn header_offers(&self, tab: TabId, column: &str, cx: &Context<Self>) -> Vec<Offer> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
@@ -326,6 +328,19 @@ impl AppView {
                 tr!("Copy the field path"),
                 copied_name(column, documents),
             ));
+            // The ID and the times are no fields.
+            if let Some((ColumnKey::Field(_), _)) = documents.columns.get(column) {
+                let selected = self.selected_spots(tab, cx);
+                let several = selected.len() > 1;
+                let loaded = self.loaded_spots(tab);
+                offers.push(Offer::Line);
+                offers.extend(
+                    several
+                        .then(|| self.field_offer(tab, Among::Selected, &selected, Some(column)))
+                        .flatten(),
+                );
+                offers.extend(self.field_offer(tab, Among::Loaded, &loaded, Some(column)));
+            }
         }
         offers
     }

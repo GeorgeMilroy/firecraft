@@ -1,0 +1,631 @@
+//! Adding, renaming or removing a field in several documents (FS-218): the dialog that shows what
+//! becomes of each of them before anything is sent, and where it is offered.
+
+use std::rc::Rc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::FieldPath;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::many::{
+    Among, Block, Doing, Many, Part, Skip, Wish, too_many,
+};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::status::Status;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable as _, Role, SharedString,
+    Subscription, WeakEntity, Window,
+};
+
+use super::super::super::AppView;
+use super::super::super::offers::{Deed, Offer};
+use super::super::super::parts::{banner, failure, loading, say};
+use super::super::query::inputs::source;
+use super::super::tab::read;
+use super::dialogs::answers;
+use crate::components::Use;
+use crate::components::button::{Button, Height, Kind as Look};
+use crate::components::diff::Differences;
+use crate::components::editor::{self, Allowed, EVERY, ValueEditor};
+use crate::components::field::{self, TextField};
+use crate::components::suggest::{self, SuggestField};
+use crate::components::tag::Tone;
+use crate::components::toggle::Toggle;
+use crate::icons::Icon;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// The controls of the dialog.
+pub(super) struct Inputs {
+    field: Entity<SuggestField>,
+    to: Option<Entity<TextField>>,
+    value: Option<Entity<ValueEditor>>,
+    /// What is changed in each of the documents that are shown.
+    diffs: Vec<Entity<Differences>>,
+    /// The revision that `diffs` are of.
+    of: u64,
+}
+
+/// What a value of the field may be.
+fn allowed(many: &Many) -> Allowed {
+    let path = FieldPath::parse(many.field().trim()).ok();
+    let above = path.map_or(0, |path| path.segments().len().saturating_sub(1));
+    Allowed {
+        this: many.this.clone(),
+        edition: many.edition,
+        kinds: EVERY.to_vec(),
+        items: None,
+        level: above,
+    }
+}
+
+fn skip_words(why: Skip, count: usize) -> String {
+    match why {
+        Skip::Has => tr!(
+            one: "{count} has the field already",
+            other: "{count} have the field already",
+            count = count
+        ),
+        Skip::Same => tr!(
+            one: "{count} has the field with this very value",
+            other: "{count} have the field with this very value",
+            count = count
+        ),
+        Skip::Lacks => tr!(
+            one: "{count} does not have the field",
+            other: "{count} do not have the field",
+            count = count
+        ),
+        Skip::Taken => tr!(
+            one: "{count} has a field of the new name",
+            other: "{count} have a field of the new name",
+            count = count
+        ),
+    }
+}
+
+fn block_words(why: Block, count: usize) -> String {
+    match why {
+        Block::NoMap => tr!(
+            one: "{count} document holds a value above the field that is no map. Choose the \
+                  documents without it, or another field.",
+            other: "{count} documents hold a value above the field that is no map. Choose the \
+                    documents without them, or another field.",
+            count = count
+        ),
+        Block::ReadOnly => tr!(
+            one: "{count} document holds a value there that FireCraft does not write, such as a \
+                  vector. Choose the documents without it.",
+            other: "{count} documents hold a value there that FireCraft does not write, such as a \
+                    vector. Choose the documents without them.",
+            count = count
+        ),
+        Block::Changed => tr!(
+            one: "{count} document was changed by others since it was loaded. Refresh the \
+                  collection, look at it, then begin again.",
+            other: "{count} documents were changed by others since they were loaded. Refresh the \
+                    collection, look at them, then begin again.",
+            count = count
+        ),
+        Block::Gone => tr!(
+            one: "{count} document is not there any more. Refresh the collection, then begin \
+                  again.",
+            other: "{count} documents are not there any more. Refresh the collection, then begin \
+                    again.",
+            count = count
+        ),
+    }
+}
+
+/// What the main button says, for `count` documents.
+pub(super) fn button_words(doing: Doing, count: usize) -> String {
+    match doing {
+        Doing::Add => tr!(
+            one: "Add it to {count} document",
+            other: "Add it to {count} documents",
+            count = count
+        ),
+        Doing::Rename => tr!(
+            one: "Rename it in {count} document",
+            other: "Rename it in {count} documents",
+            count = count
+        ),
+        Doing::Remove => tr!(
+            one: "Remove it from {count} document",
+            other: "Remove it from {count} documents",
+            count = count
+        ),
+    }
+}
+
+/// The question about `count` documents.
+pub(super) fn question_words(doing: Doing, count: usize) -> String {
+    match doing {
+        Doing::Add => tr!(
+            one: "Add a field to {count} document?",
+            other: "Add a field to {count} documents?",
+            count = count
+        ),
+        Doing::Rename => tr!(
+            one: "Rename a field in {count} document?",
+            other: "Rename a field in {count} documents?",
+            count = count
+        ),
+        Doing::Remove => tr!(
+            one: "Remove a field from {count} document?",
+            other: "Remove a field from {count} documents?",
+            count = count
+        ),
+    }
+}
+
+/// The title of the dialog, and which documents it is about.
+pub(super) fn words(many: &Many) -> (String, String, Tone) {
+    let title = match many.doing {
+        Doing::Add => tr!("Add a field"),
+        Doing::Rename => tr!("Rename a field"),
+        Doing::Remove => tr!("Remove a field"),
+    };
+    let count = many.count();
+    let about = match many.among {
+        Among::Selected => tr!(
+            one: "In the {count} selected document. Nothing is sent before you agree below.",
+            other: "In the {count} selected documents. Nothing is sent before you agree below.",
+            count = count
+        ),
+        Among::Loaded => tr!(
+            one: "In the {count} loaded document. Nothing is sent before you agree below.",
+            other: "In the {count} loaded documents, and in none that is not loaded. Nothing is \
+                    sent before you agree below.",
+            count = count
+        ),
+    };
+    let tone = if many.doing == Doing::Add {
+        Tone::Neutral
+    } else {
+        Tone::Warning
+    };
+    (title, about, tone)
+}
+
+impl AppView {
+    /// Changes what is typed in the dialog `number`, while it is the open question.
+    fn change_many(
+        &mut self,
+        number: u64,
+        change: impl FnOnce(&mut Many),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(many) = self.front.firestore.writing.many_mut(number) {
+            change(many);
+        }
+        self.settle(window, cx);
+    }
+
+    /// The controls of the dialog, and what has the focus first. Enter in a field sends nothing.
+    pub(super) fn many_inputs(
+        &self,
+        many: &Many,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Inputs, Option<FocusHandle>, Vec<Subscription>) {
+        let number = many.number;
+        let mut events = Vec::new();
+        let known = self.front.firestore.collection(many.tab());
+        let known = known.map_or_else(Rc::default, Collection::known_fields);
+        let field = cx.new(|cx| {
+            TextField::new(tr!("Field"), window, cx)
+                .mono()
+                .text(many.field().to_owned())
+        });
+        let field = cx.new(|cx| {
+            let list = tr!("Fields of the loaded documents");
+            SuggestField::new(field, list, source(known), cx)
+        });
+        events.push(
+            cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
+                if *event == suggest::Event::Changed {
+                    let text = field.read(cx).field().read(cx).value().to_owned();
+                    this.change_many(number, |many| many.set_field(text), window, cx);
+                }
+            }),
+        );
+        let to = (many.doing == Doing::Rename).then(|| {
+            let to = cx.new(|cx| TextField::new(tr!("New name"), window, cx).mono());
+            events.push(
+                cx.subscribe_in(&to, window, move |this, to, event, window, cx| {
+                    if matches!(event, field::Event::Changed) {
+                        let text = to.read(cx).value().to_owned();
+                        this.change_many(number, |many| many.set_to(text), window, cx);
+                    }
+                }),
+            );
+            to
+        });
+        let value = (many.doing == Doing::Add).then(|| {
+            let (draft, allowed) = (many.draft().clone(), allowed(many));
+            let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));
+            events.push(cx.subscribe_in(
+                &value,
+                window,
+                move |this, value, _: &editor::Changed, window, cx| {
+                    let draft = value.read(cx).draft().clone();
+                    this.change_many(number, |many| many.set_draft(draft), window, cx);
+                },
+            ));
+            value
+        });
+        let first = if many.field().is_empty() {
+            Some(field.focus_handle(cx))
+        } else {
+            let to = to.as_ref().map(|to| to.focus_handle(cx));
+            to.or_else(|| value.as_ref().map(|value| value.focus_handle(cx)))
+        };
+        let inputs = Inputs {
+            field,
+            to,
+            value,
+            diffs: Vec::new(),
+            of: 0,
+        };
+        (inputs, first, events)
+    }
+
+    /// Shows what is wrong at its field and what becomes of the documents.
+    pub(super) fn sync_many_inputs(
+        many: &Many,
+        inputs: &mut Inputs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wrong = |part: Part, text: &str| -> Option<SharedString> {
+            let fault = many.plan.fault.as_ref();
+            let fault = fault.filter(|(at, _)| *at == part && !text.trim().is_empty());
+            fault.map(|(_, said)| said.clone().into())
+        };
+        let usable = || {
+            if many.is_sending() {
+                Use::Disabled(tr!("Wait until it is answered.").into())
+            } else {
+                Use::Ready
+            }
+        };
+        let error = wrong(Part::Field, many.field());
+        let field = inputs.field.read(cx).field().clone();
+        field.update(cx, |field, cx| {
+            field.set_error(error, cx);
+            field.set_usable(usable(), cx);
+        });
+        if let Some(to) = &inputs.to {
+            let error = wrong(Part::To, many.to());
+            to.update(cx, |to, cx| {
+                to.set_error(error, cx);
+                to.set_usable(usable(), cx);
+            });
+        }
+        if let Some(value) = &inputs.value {
+            // While it is sent, what is typed is not taken over, and not shown either.
+            let allowed = allowed(many);
+            value.update(cx, |value, cx| {
+                value.set(many.draft(), allowed, window, cx);
+            });
+        }
+        if inputs.of != many.revision {
+            inputs.of = many.revision;
+            inputs.diffs.clear();
+        }
+        let changed = many.plan.changed.iter().take(many.shown);
+        for at in changed.skip(inputs.diffs.len()) {
+            if let Some(diff) = many.diff(*at) {
+                let title = inert(&many.path(*at)).0;
+                let this = many.this.clone();
+                let names = [tr!("Now").into(), tr!("After it").into()];
+                inputs
+                    .diffs
+                    .push(cx.new(|_| Differences::new(title, names, diff, this)));
+            }
+        }
+    }
+
+    /// What is typed, and what becomes of the documents by it.
+    pub(super) fn many_layer(
+        many: &Many,
+        inputs: &Inputs,
+        body: Div,
+        cancel: &FocusHandle,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (Div, Vec<AnyElement>) {
+        let c = theme.colors;
+        let number = many.number;
+        let view = &cx.entity().downgrade();
+        let line = |said: String| say(&said, Type::Small, c.text, theme).w_full();
+        let overwrite = (many.doing == Doing::Add).then(|| {
+            let label = tr!("Replace the value where the field is there already");
+            let toggle = Toggle::checkbox("overwrite", label, many.overwrites());
+            let view = view.clone();
+            toggle.on_change(move |on, window, cx| {
+                // The view may be gone with its window.
+                let _ = view.update(cx, |this, cx| {
+                    this.change_many(number, |many| many.set_overwrite(on), window, cx);
+                });
+            })
+        });
+        let fault = many.plan.fault.as_ref();
+        // The editor of a value says itself why a text is no value of its type.
+        let value_fault = fault.filter(|(part, _)| *part == Part::Value);
+        let value_fault =
+            value_fault.map(|(_, said)| say(said, Type::Caption, c.danger, theme).w_full());
+        let problem = many
+            .problem
+            .as_ref()
+            .map(|problem| failure("not-changed", problem, Vec::new(), theme));
+        let lasts = many.lasts.as_ref().map(|reason| {
+            let said = tr!(
+                "This cannot be undone: {reason}. The values that are replaced or removed are \
+                 lost.",
+                reason = reason.as_str()
+            );
+            banner("lasts", Status::Warning, &said, Vec::new(), theme)
+        });
+        let body = body
+            .child(Self::goes_to(&many.target, theme))
+            .children(problem)
+            .child(inputs.field.clone())
+            .children(inputs.to.clone())
+            .children(inputs.value.clone())
+            .children(value_fault)
+            .children(overwrite)
+            .children(lasts)
+            .children(Self::reading_whole(many, view, theme));
+        let judged = fault.is_none() && many.to_read() == 0;
+        let body = body.children(Self::blocked(many, theme));
+        let sends = judged && many.plan.blocked.is_empty() && !many.plan.changed.is_empty();
+        let undo = (sends && many.lasts.is_none()).then(|| {
+            line(tr!(
+                "You can undo it afterwards. If that turns out not to be possible, FireCraft \
+                 asks again before it changes anything."
+            ))
+        });
+        let becomes = (judged && many.plan.blocked.is_empty())
+            .then(|| Self::becomes(many, inputs, view, theme));
+        let back = Button::new("cancel", tr!("Cancel")).focus(cancel.clone());
+        let back = if many.is_sending() {
+            back.disabled(tr!("Wait until it is answered."))
+        } else {
+            back.on_click(answers(view, number, Answer::No))
+        };
+        let label = if many.plan.changed.is_empty() {
+            match many.doing {
+                Doing::Add => tr!("Add the field"),
+                Doing::Rename => tr!("Rename the field"),
+                Doing::Remove => tr!("Remove the field"),
+            }
+        } else {
+            button_words(many.doing, many.plan.changed.len())
+        };
+        let confirm = Button::new("confirm", label).kind(if many.destroys() {
+            Look::Danger
+        } else {
+            Look::Primary
+        });
+        let confirm = if many.is_sending() {
+            confirm.usable(Use::Busy)
+        } else if let Some(why) = many.why_not() {
+            confirm.disabled(why)
+        } else {
+            confirm.on_click(answers(view, number, Answer::Change(many.revision)))
+        };
+        (
+            body.children(undo).children(becomes),
+            vec![back.into_any_element(), confirm.into_any_element()],
+        )
+    }
+
+    /// Reading the documents whole, when only a part of them was loaded.
+    fn reading_whole(many: &Many, view: &WeakEntity<Self>, theme: &Theme) -> Option<AnyElement> {
+        let count = many.to_read();
+        if many.is_reading() {
+            let said = tr!("Reading the documents whole");
+            return Some(loading("reading", &said, theme).into_any_element());
+        }
+        (count > 0).then(|| {
+            let said = if many.target.emulator {
+                tr!(
+                    one: "Only some fields of {count} document were loaded. It is read whole \
+                          first, to show what becomes of it.",
+                    other: "Only some fields of {count} documents were loaded. They are read \
+                            whole first, to show what becomes of them.",
+                    count = count
+                )
+            } else {
+                tr!(
+                    one: "Only some fields of {count} document were loaded. It is read whole \
+                          first, to show what becomes of it. That is billed.",
+                    other: "Only some fields of {count} documents were loaded. They are read \
+                            whole first, to show what becomes of them. That is billed.",
+                    count = count
+                )
+            };
+            let label = tr!(
+                one: "Make {count} read",
+                other: "Make {count} reads",
+                count = count
+            );
+            let button = Button::new("read-whole", label)
+                .height(Height::Compact)
+                .on_click(answers(view, many.number, Answer::ReadWhole));
+            let actions = vec![button.into_any_element()];
+            banner("partial", Status::Info, &said, actions, theme).into_any_element()
+        })
+    }
+
+    /// The documents that keep the change from being made.
+    fn blocked(many: &Many, theme: &Theme) -> Vec<Div> {
+        let blocked = many.plan.blocked.iter().enumerate();
+        let blocked = blocked.map(|(at, (why, all))| {
+            let said = block_words(*why, all.len());
+            gpui::div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .child(banner(
+                    ("blocked", at),
+                    Status::Danger,
+                    &said,
+                    Vec::new(),
+                    theme,
+                ))
+                .child(Self::named_paths(&many.paths(all), theme))
+        });
+        blocked.collect()
+    }
+
+    /// The documents that are changed, with what is changed in each, and those that are not.
+    fn becomes(
+        many: &Many,
+        inputs: &Inputs,
+        view: &WeakEntity<Self>,
+        theme: &Theme,
+    ) -> gpui::Stateful<Div> {
+        let c = theme.colors;
+        let changed = many.plan.changed.len();
+        let heading = if changed == 0 {
+            tr!("No document is changed")
+        } else {
+            tr!(
+                one: "{count} document is changed",
+                other: "{count} documents are changed",
+                count = changed
+            )
+        };
+        let skipped: usize = many.plan.skipped.iter().map(|(_, all)| all.len()).sum();
+        let left_alone = (skipped > 0).then(|| {
+            let said = tr!(
+                one: "{count} is left as it is",
+                other: "{count} are left as they are",
+                count = skipped
+            );
+            say(&said, Type::Button, c.text, theme).w_full()
+        });
+        let groups = many.plan.skipped.iter().map(|(why, all)| {
+            let said = skip_words(*why, all.len());
+            gpui::div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xxs)
+                .child(say(&said, Type::Small, c.text, theme).w_full())
+                .child(Self::named_paths(&many.paths(all), theme))
+        });
+        let more = changed.saturating_sub(many.shown);
+        let more = (more > 0).then(|| {
+            let label = tr!(
+                one: "Show the {count} document that is left",
+                other: "Show more of the {count} documents that are left",
+                count = more
+            );
+            Button::new("more", label)
+                .height(Height::Compact)
+                .on_click(answers(view, many.number, Answer::More))
+        });
+        gpui::div()
+            .id("becomes")
+            .semantics(Role::Group, tr!("What becomes of them"), States::default())
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(theme.space.s)
+            .child(say(&heading, Type::Button, c.text, theme).w_full())
+            .children(left_alone)
+            .children(groups)
+            .children(inputs.diffs.clone())
+            .children(more)
+    }
+
+    // ----- where it is offered ------------------------------------------------------------------
+
+    /// The changes of a field in the documents at `spots`, in a menu of their own. `field` is the
+    /// one that the menu is of.
+    pub(in crate::app::firestore) fn field_offer(
+        &self,
+        tab: TabId,
+        among: Among,
+        spots: &[Spot],
+        field: Option<&str>,
+    ) -> Option<Offer> {
+        let count = spots.len();
+        let first = spots.first()?;
+        let writing = &self.front.firestore.writing;
+        let too_many = too_many(count);
+        // What cannot be chosen names no documents.
+        let named = if too_many.is_some() { &[] } else { spots };
+        let busy = named.iter().any(|spot| writing.is_changing(spot));
+        let busy = busy.then(|| tr!("A change of them is under way."));
+        let offer = |doing: Doing, label: String, icon: Icon| {
+            let wish = Wish {
+                doing,
+                among,
+                field: field.unwrap_or_default().to_owned(),
+                spots: named.to_vec(),
+            };
+            let deed = read(Reading::Write(WriteDeed::ChangeMany(tab, wish)));
+            Deed::new(label, Some(icon), vec![deed])
+        };
+        let inner = if field.is_some() {
+            [
+                tr!("Add this field where it is missing…"),
+                tr!("Rename this field…"),
+                tr!("Remove this field…"),
+            ]
+        } else {
+            [
+                tr!("Add a field…"),
+                tr!("Rename a field…"),
+                tr!("Remove a field…"),
+            ]
+        };
+        let [add, rename, remove] = inner;
+        let menu = match among {
+            Among::Selected => tr!(
+                one: "In the {count} selected document",
+                other: "In the {count} selected documents",
+                count = count
+            ),
+            Among::Loaded => tr!(
+                one: "In the {count} loaded document",
+                other: "In the {count} loaded documents",
+                count = count
+            ),
+        };
+        let inner = vec![
+            offer(Doing::Add, add, Icon::Plus).into(),
+            offer(Doing::Rename, rename, Icon::Pencil).into(),
+            offer(Doing::Remove, remove, Icon::Trash).danger().into(),
+        ];
+        let deed = Deed::new(menu, Some(Icon::ListTree), Vec::new())
+            .unless(self.why_not_written(first))
+            .unless(too_many)
+            .unless(busy);
+        Some(deed.inner(inner).into())
+    }
+
+    /// The documents that are loaded in `tab`, in the order they are shown, without the paths at
+    /// which there is none.
+    pub(in crate::app::firestore) fn loaded_spots(&self, tab: TabId) -> Vec<Spot> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
+        };
+        let order = collection.order().iter();
+        let there = order.filter(|at| !collection.missing().contains(at));
+        there.filter_map(|at| collection.spot_of(*at)).collect()
+    }
+}

@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use firecraft_engine::commands::activity::{List, ListOutput, ListParams, OutcomeName};
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
+use firecraft_engine::commands::firestore_writes::{FieldChange, UpdateManyParams};
 use firecraft_engine::commands::utilities::{Generate, GenerateOutput, GenerateParams, Kind as Id};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::firestore::undo;
@@ -28,6 +29,7 @@ use super::drafts::{Drafts, Form, Shared};
 use super::edit::{Edit, Planned, State};
 use super::is_emulator;
 use super::logged::Logged;
+use super::many::{Doing, Many, Opened, Wish, too_many};
 use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
@@ -64,6 +66,8 @@ pub enum WriteDeed {
     Duplicate(TabId, Spot),
     /// Asks before the documents are deleted, each in the version that the tab shows.
     Delete(TabId, Vec<Spot>),
+    /// Shows what changing a field does to each of several documents, and asks.
+    ChangeMany(TabId, Wish),
     Undo(Done),
     /// Undoes the newest change of this session, which may be an undo. When that cannot be
     /// undone, it says why, and undoes no earlier one in its place. It names the change that was
@@ -97,6 +101,10 @@ pub enum Answer {
     NewId,
     /// Reads the documents to find out what became of the change.
     Check,
+    /// Changes the field in the documents as they were shown under this revision.
+    Change(u64),
+    /// Reads the documents whole of which only a part is known.
+    ReadWhole,
     /// Goes on to an earlier change, since this one cannot be undone.
     Earlier,
 }
@@ -108,6 +116,8 @@ pub enum Did {
     Created,
     Duplicated,
     Deleted,
+    /// A field was changed in several documents.
+    Changed(Doing),
     Undone,
     /// A change that had been undone was made again.
     MadeAgain,
@@ -222,6 +232,21 @@ impl Done {
                 other: "deleting {count} documents",
                 count = count
             ),
+            Did::Changed(Doing::Add) => tr!(
+                one: "adding a field to {count} document",
+                other: "adding a field to {count} documents",
+                count = count
+            ),
+            Did::Changed(Doing::Rename) => tr!(
+                one: "renaming a field in {count} document",
+                other: "renaming a field in {count} documents",
+                count = count
+            ),
+            Did::Changed(Doing::Remove) => tr!(
+                one: "removing a field from {count} document",
+                other: "removing a field from {count} documents",
+                count = count
+            ),
             Did::Undone => tr!("undoing a change"),
             Did::MadeAgain => tr!("making a change again"),
         }
@@ -268,7 +293,7 @@ pub struct Target {
 }
 
 impl Target {
-    fn of(view: &ConnectionView, database: &str) -> Self {
+    pub(super) fn of(view: &ConnectionView, database: &str) -> Self {
         Self {
             connection: view.id.clone(),
             name: view.name.clone(),
@@ -336,6 +361,8 @@ enum For {
     Edit(u64, Seen),
     /// The dialog in which a document is created.
     Making(u64),
+    /// The dialog in which a field of several documents is changed.
+    Many(u64, Doing),
     /// Nothing that is open.
     Alone,
 }
@@ -391,6 +418,7 @@ impl Change {
             (Call::Duplicate(_), _) => Did::Duplicated,
             (Call::Update(..), _) => Did::Saved,
             (Call::Delete(_) | Call::DeleteSelected(_), _) => Did::Deleted,
+            (Call::UpdateMany(params, _), _) => Did::Changed(doing_of(params)),
             (Call::Undo(_), Some(Way::Redo)) => Did::MadeAgain,
             (Call::Undo(_), _) => Did::Undone,
         }
@@ -425,6 +453,8 @@ pub enum What {
     Create,
     Duplicate,
     Delete,
+    /// A field of several documents.
+    Field(Doing),
     /// An undo, or making a change again.
     Back(Way),
 }
@@ -476,6 +506,8 @@ pub struct Differs {
     pub undoes: Option<Done>,
     /// A deletion of several documents, of which none was deleted.
     pub several: bool,
+    /// What was to be done to a field of them, when they were not to be deleted.
+    pub field: Option<Doing>,
     /// How many of them are shown, from the first.
     pub shown: usize,
     /// Which the user decided to put back, after seeing both versions (JOB-132).
@@ -700,6 +732,7 @@ pub enum Sheet {
     },
     Differs(Differs),
     Making(Box<Making>),
+    Many(Box<Many>),
     Passing(Passing),
 }
 
@@ -712,6 +745,7 @@ impl Sheet {
             Self::Meanwhile { number, .. } => *number,
             Self::Differs(differs) => differs.number,
             Self::Making(making) => making.number,
+            Self::Many(many) => many.number,
             Self::Passing(passing) => passing.number,
         }
     }
@@ -765,9 +799,12 @@ struct Look {
     lost: Lost,
     left: VecDeque<String>,
     running: Vec<(String, Running<GetOutput>)>,
-    /// How many of them are there, and how many are not.
+    /// How many of them are there, and how many are not. Of a change of a field: how many are as
+    /// they were to be, and how many are as they were.
     there: usize,
     gone: usize,
+    /// Those that tell neither, since they are not as they were and not as they were to be.
+    others: usize,
 }
 
 /// A change was found to have been made. Its entry in the log is looked for, so that it can be
@@ -831,7 +868,7 @@ impl std::fmt::Debug for Writing {
     }
 }
 
-fn get(engine: &Reader, spot: &Spot) -> Running<GetOutput> {
+pub(super) fn get(engine: &Reader, spot: &Spot) -> Running<GetOutput> {
     engine.call::<GetDocument>(GetParams {
         connection: spot.connection.clone(),
         database: Some(spot.database.clone()),
@@ -840,7 +877,7 @@ fn get(engine: &Reader, spot: &Spot) -> Running<GetOutput> {
 }
 
 /// The document of an answer; an error when it cannot be read here.
-fn version_in(output: &GetOutput, this: &DatabaseName) -> Result<Option<Version>, ()> {
+pub(super) fn version_in(output: &GetOutput, this: &DatabaseName) -> Result<Option<Version>, ()> {
     let Some(json) = &output.document else {
         return Ok(None);
     };
@@ -941,6 +978,14 @@ impl Writing {
         }
     }
 
+    /// The dialog `number` about a field of several documents, when it is the open question.
+    pub fn many_mut(&mut self, number: u64) -> Option<&mut Many> {
+        match self.sheet_mut(number)? {
+            Sheet::Many(many) => Some(many),
+            _ => None,
+        }
+    }
+
     /// Takes over the project's ID as it is typed for the question `number`, while it is open.
     pub fn type_project(&mut self, number: u64, text: String) {
         if let Some(Sheet::Question(question)) = self.sheet_mut(number) {
@@ -1015,7 +1060,7 @@ impl Writing {
         match done.by {
             For::Edit(number, _) => self.edit(number)?.is_unknown(),
             For::Making(_) => None,
-            For::Alone => {
+            For::Many(..) | For::Alone => {
                 let mut lost = self.lost.iter();
                 lost.any(|it| it.change.step == step).then_some(false)
             }
@@ -1169,6 +1214,7 @@ impl Writing {
             WriteDeed::Delete(tab, spots) => {
                 self.delete(engine, connections, tab, &spots, (all, held));
             }
+            WriteDeed::ChangeMany(tab, wish) => self.change_many(connections, tab, &wish, held),
             WriteDeed::Undo(done) => self.undo(engine, connections, &done, Vec::new()),
             WriteDeed::UndoLast(done) => self.undo_last(engine, connections, &done),
             WriteDeed::LookUp(number) => self.look_up(engine, number),
@@ -1446,6 +1492,147 @@ impl Writing {
             step: 0,
         };
         self.send(engine, change, Given::default());
+    }
+
+    /// Opens the dialog in which a field of the documents is changed. Nothing is read or sent.
+    fn change_many(
+        &mut self,
+        connections: &Connections,
+        tab: TabId,
+        wish: &Wish,
+        held: impl Fn(TabId, &Spot) -> Option<Held>,
+    ) {
+        let Some(first) = wish.spots.first() else {
+            return;
+        };
+        let Some(target) = Self::target(connections, &first.connection, &first.database) else {
+            return;
+        };
+        let refused = too_many(wish.spots.len()).or_else(|| self.why_not_many(&wish.spots));
+        if let Some(why) = refused {
+            self.say(Status::Warning, why);
+            return;
+        }
+        let mut documents = Vec::with_capacity(wish.spots.len());
+        let mut known = None;
+        for spot in &wish.spots {
+            let same = spot.connection == first.connection && spot.database == first.database;
+            let of = held(tab, spot).filter(|_| same);
+            let Some((mut held, path)) = of.zip(path_of(spot)) else {
+                return;
+            };
+            let Some(version) = held.version.take() else {
+                return;
+            };
+            documents.push((path, version, held.partial));
+            known = Some(held);
+        }
+        let Some(known) = known else {
+            return;
+        };
+        let opened = Opened {
+            number: self.number(),
+            target,
+            tab,
+            base: Spot::database(&first.connection, &first.database),
+            lasts: self.keeps_none.then(|| reason_words(wire!("capture_off"))),
+        };
+        let many = Many::new(opened, wish, &known, documents);
+        self.open_sheet(Sheet::Many(Box::new(many)), true);
+    }
+
+    /// Why a field of the documents at `spots` is not changed now.
+    fn why_not_many(&self, spots: &[Spot]) -> Option<String> {
+        if spots.iter().any(|spot| self.is_changing(spot)) {
+            return Some(tr!(
+                "A change is under way in one of the documents. Try again once it has ended."
+            ));
+        }
+        let unsaved = |spot: &Spot| self.edit_at(spot).is_some_and(Edit::is_unsaved);
+        spots.iter().any(unsaved).then(|| {
+            tr!("One of the documents has changes that are not saved. Save or discard them first.")
+        })
+    }
+
+    /// What the user chose where a field of several documents is changed.
+    fn answer_many(
+        &mut self,
+        engine: &Reader,
+        connections: &Connections,
+        number: u64,
+        answer: Answer,
+    ) {
+        let Some(many) = self.many_mut(number) else {
+            return;
+        };
+        let revision = match answer {
+            // What is under way is waited for.
+            Answer::No => {
+                if !many.is_sending() {
+                    self.sheets.pop();
+                }
+                return;
+            }
+            Answer::More => {
+                many.show_more();
+                return;
+            }
+            Answer::ReadWhole => {
+                let engine = engine.in_tab(tab_name(many.tab));
+                many.read_whole(&engine);
+                return;
+            }
+            Answer::Change(revision) => revision,
+            _ => return,
+        };
+        if !many.target.holds(connections) {
+            many.problem = Some(said(tr!(
+                "Nothing was changed: the connection is not what it was when this was opened. \
+                 Close this and begin again."
+            )));
+            return;
+        }
+        let spots = many.documents.iter();
+        let spots: Vec<Spot> = spots.map(|one| many.base.at(one.path.format())).collect();
+        if let Some(why) = self.why_not_many(&spots) {
+            if let Some(many) = self.many_mut(number) {
+                many.problem = Some(said(why));
+            }
+            return;
+        }
+        let Some(many) = self.many_mut(number) else {
+            return;
+        };
+        let Some((paths, step)) = many.send(revision) else {
+            return;
+        };
+        let Some(call) = sending::update_many(many, &step) else {
+            many.not_made(Some(said(tr!(
+                "Nothing was changed: the value could not be written down to be sent."
+            ))));
+            return;
+        };
+        let change = Change {
+            paths,
+            call,
+            target: many.target.clone(),
+            this: many.this.clone(),
+            by: For::Many(number, many.doing),
+            tab: Some(many.tab),
+            diff: None,
+            undoes: None,
+            decided: Vec::new(),
+            all: None,
+            step: 0,
+        };
+        self.send(engine, change, Given::default());
+    }
+
+    fn many_of(&mut self, number: u64) -> Option<&mut Many> {
+        self.sheets.iter_mut().find_map(|sheet| match sheet {
+            Sheet::Many(many) if many.number == number => Some(&mut **many),
+            _ => None,
+        })
     }
 
     /// Undoes the change `offered`, which was the last one.
@@ -1801,6 +1988,10 @@ impl Writing {
             self.answer_making(engine, connections, number, answer);
             return;
         }
+        if let Sheet::Many(_) = sheet {
+            self.answer_many(engine, connections, number, answer);
+            return;
+        }
         if let Sheet::Passing(_) = sheet {
             self.answer_passing(engine, connections, answer);
             return;
@@ -1865,7 +2056,7 @@ impl Writing {
             Sheet::Meanwhile { target, .. } => target,
             Sheet::Differs(differs) => &differs.target,
             Sheet::Making(making) => &making.target,
-            Sheet::Passing(_) => return,
+            Sheet::Many(_) | Sheet::Passing(_) => return,
         };
         let sends = !matches!(answer, Answer::No | Answer::Discard);
         if sends && !target.holds(connections) {
@@ -1957,7 +2148,7 @@ impl Writing {
                 };
                 self.send(engine, change, Given::default());
             }
-            Sheet::Making(_) | Sheet::Passing(_) => {}
+            Sheet::Making(_) | Sheet::Many(_) | Sheet::Passing(_) => {}
         }
     }
 
@@ -2125,6 +2316,8 @@ impl Writing {
             | Answer::Restore(..)
             | Answer::RestoreShown
             | Answer::Earlier
+            | Answer::Change(_)
+            | Answer::ReadWhole
             | Answer::More => return,
         };
         self.send(engine, change, Given::default());
@@ -2151,6 +2344,11 @@ impl Writing {
                     making.problem = problem;
                 }
             }
+            For::Many(number, _) => {
+                if let Some(many) = self.many_of(number) {
+                    many.not_made(problem);
+                }
+            }
             For::Alone => {
                 if let Some(report) = problem {
                     let text = format!("{} {}", report.message, report.next_step);
@@ -2167,6 +2365,7 @@ impl Writing {
         let mut ended = self.follow_openings();
         ended |= self.follow_checks(engine);
         self.follow_making(engine);
+        ended |= self.follow_many(engine);
         ended |= self.follow_looks(engine);
         self.follow_findings();
         self.follow_settling();
@@ -2367,6 +2566,17 @@ impl Writing {
         ended
     }
 
+    fn follow_many(&mut self, engine: &Reader) -> bool {
+        let mut read = false;
+        for sheet in &mut self.sheets {
+            if let Sheet::Many(many) = sheet {
+                let engine = engine.in_tab(tab_name(many.tab));
+                read |= many.follow(&engine);
+            }
+        }
+        read
+    }
+
     fn follow_making(&mut self, engine: &Reader) {
         let mut landed = None;
         let mut created = None;
@@ -2522,6 +2732,7 @@ impl Writing {
                 Did::Created => wire!("firestore.documents.create"),
                 Did::Duplicated => wire!("firestore.documents.duplicate"),
                 Did::Deleted => wire!("firestore.documents.delete"),
+                Did::Changed(_) => wire!("firestore.documents.update_many"),
                 Did::Undone | Did::MadeAgain => wire!("activity.undo"),
             };
             let Some(after) = step
@@ -2611,6 +2822,7 @@ impl Writing {
             running: Vec::new(),
             there: 0,
             gone: 0,
+            others: 0,
         };
         look.read_on(engine);
         self.looks.push(look);
@@ -2634,7 +2846,17 @@ impl Writing {
                 let (target, this) = (&look.lost.change.target, &look.lost.change.this);
                 match result.map(|output| version_in(&output, this)) {
                     Ok(Ok(now)) => {
-                        if now.is_some() {
+                        if let Call::UpdateMany(_, after) = &look.lost.change.call {
+                            let after = after.iter().find(|after| after.path == path);
+                            let stands = match after.zip(now.as_ref()) {
+                                Some((after, now)) if now.updated == after.on.updated => {
+                                    &mut look.gone
+                                }
+                                Some((after, now)) if now.fields == after.fields => &mut look.there,
+                                _ => &mut look.others,
+                            };
+                            *stands = stands.saturating_add(1);
+                        } else if now.is_some() {
                             look.there = look.there.saturating_add(1);
                         } else {
                             look.gone = look.gone.saturating_add(1);
@@ -2670,13 +2892,18 @@ impl Writing {
 
     fn found_out(&mut self, engine: &Reader, look: Look) {
         let Look {
-            lost, there, gone, ..
+            lost,
+            there,
+            gone,
+            others,
+            ..
         } = look;
         let way = lost.change.way();
         let Change {
             target,
             paths,
             step,
+            by,
             ..
         } = lost.change;
         if let Some(way) = way {
@@ -2684,6 +2911,44 @@ impl Writing {
             self.not_made(step);
             self.settle(engine);
             self.say(Status::Info, way.looked_up());
+        } else if let For::Many(_, doing) = by {
+            // They are changed all or none: one that is what it was tells of all of them.
+            if gone > 0 {
+                self.not_made(step);
+                self.settle(engine);
+                self.say(
+                    Status::Info,
+                    tr!(
+                        "Nothing was changed when it was looked up: the documents are as they were."
+                    ),
+                );
+            } else if others == 0 {
+                let text = tr!(
+                    one: "{count} document was changed.",
+                    other: "{count} documents were changed.",
+                    count = there
+                );
+                self.find(
+                    engine,
+                    target,
+                    (Did::Changed(doing), Some(step)),
+                    paths,
+                    text,
+                );
+            } else {
+                self.lasts(step, not_told());
+                self.settle(engine);
+                self.say(
+                    Status::Warning,
+                    tr!(
+                        one: "{count} of the documents was changed by others since, so that they \
+                              do not tell whether the change was made. Look at them.",
+                        other: "{count} of the documents were changed by others since, so that \
+                                they do not tell whether the change was made. Look at them.",
+                        count = others
+                    ),
+                );
+            }
         } else if there == 0 {
             let text = tr!(
                 one: "{count} document was deleted.",
@@ -2763,17 +3028,33 @@ impl Writing {
                     created: *created,
                     updated,
                 }),
+                (Some(Ok(updated)), Call::UpdateMany(_, after)) => {
+                    let after = after.iter().find(|after| after.path == written.path);
+                    after.map_or(Now::Read, |after| {
+                        Now::Is(Version {
+                            fields: after.fields.clone(),
+                            created: after.on.created,
+                            updated,
+                        })
+                    })
+                }
                 _ => Now::Read,
             };
             self.land(&target, &this, &written.path, now);
         }
         match by {
             For::Edit(number, _) => self.edits.retain(|edit| edit.number != number),
-            For::Making(number) => self.sheets.retain(|sheet| sheet.number() != number),
+            For::Making(number) | For::Many(number, _) => {
+                self.sheets.retain(|sheet| sheet.number() != number);
+            }
             For::Alone => {}
         }
-        // What could be read into the views goes with the documents that were deleted.
-        if matches!(call, Call::Delete(_) | Call::DeleteSelected(_)) {
+        // What could be read into the views goes with the documents that were deleted, and an
+        // editor in which nothing was typed holds what a changed document was.
+        if matches!(
+            call,
+            Call::Delete(_) | Call::DeleteSelected(_) | Call::UpdateMany(..)
+        ) {
             let gone = &paths;
             self.edits.retain(|edit| {
                 let spot = edit.spot();
@@ -2800,6 +3081,23 @@ impl Writing {
                 other: "{count} documents were deleted.",
                 count = count
             ),
+            Call::UpdateMany(..) => {
+                let changed = tr!(
+                    one: "{count} document was changed.",
+                    other: "{count} documents were changed.",
+                    count = count
+                );
+                if output.skipped == 0 {
+                    changed
+                } else {
+                    let left = tr!(
+                        one: "{count} was left as it is.",
+                        other: "{count} were left as they are.",
+                        count = output.skipped
+                    );
+                    format!("{changed} {left}")
+                }
+            }
             Call::Undo(_) if made.nothing => way.unwrap_or(Way::Undo).was_done(),
             Call::Undo(_) => way.unwrap_or(Way::Undo).done(),
         };
@@ -2902,6 +3200,7 @@ impl Writing {
                 this: change.this,
                 undoes: Some(done),
                 several: false,
+                field: None,
                 tab: None,
                 all_of: None,
             });
@@ -2909,6 +3208,25 @@ impl Writing {
             return;
         }
         match change.by {
+            // What was shown is not what there is any more: it is begun again on what is read anew.
+            For::Many(number, doing) if !differing.is_empty() => {
+                self.sheets.retain(|sheet| sheet.number() != number);
+                let sheet = Sheet::Differs(Differs {
+                    number: self.number(),
+                    target: change.target,
+                    several: true,
+                    field: Some(doing),
+                    restores: Vec::new(),
+                    kept: Vec::new(),
+                    shown: COMPARED_DOCUMENTS.min(differing.len()),
+                    all: differing,
+                    this: change.this,
+                    undoes: None,
+                    tab: change.tab,
+                    all_of: None,
+                });
+                self.open_sheet(sheet, false);
+            }
             For::Edit(number, _)
                 if (code == DOCUMENT_CHANGED || code == DOCUMENT_EXISTS)
                     && !differing.is_empty() =>
@@ -2949,6 +3267,7 @@ impl Writing {
                     number: self.number(),
                     target: change.target,
                     several: matches!(change.call, Call::DeleteSelected(_)),
+                    field: None,
                     restores: Vec::new(),
                     kept: Vec::new(),
                     shown: COMPARED_DOCUMENTS.min(differing.len()),
@@ -2996,6 +3315,11 @@ impl Writing {
                     making.state = Step3::Unknown;
                     making.problem = Some(report);
                 }
+            }
+            For::Many(number, _) => {
+                self.sheets.retain(|sheet| sheet.number() != number);
+                let text = tr!("It is not known whether anything was changed: no answer came.");
+                self.lose(change, text);
             }
             For::Alone => {
                 let text = change.way().map_or_else(
@@ -3105,7 +3429,38 @@ impl Writing {
             self.send(engine, change, Given::of(confirm, vec![stated]));
             return;
         }
+        // What was shown for each document is the confirmation of their count. A question about
+        // another number of them is about something that was not shown.
+        if let For::Many(number, _) = change.by {
+            let shown = u64::try_from(change.paths.len()).unwrap_or(u64::MAX);
+            let agreed = match asks {
+                Asks::Item => shown == 1,
+                Asks::Count(count) => count == shown,
+                Asks::Project | Asks::Read => true,
+            };
+            if !agreed {
+                let report = said(tr!(
+                    "Nothing was changed: the documents are not what was shown. Close this, \
+                     refresh the collection and begin again."
+                ));
+                self.give_back(change.by, Some(report));
+                return;
+            }
+            let lasts = self
+                .many_of(number)
+                .is_some_and(|many| many.lasts.is_some());
+            let known = reason.is_none() || (lasts && reason == Some(wire!("capture_off")));
+            if matches!(asks, Asks::Item | Asks::Count(_))
+                && known
+                && reads.is_none()
+                && !covered(wire!("other_principal"))
+            {
+                self.send(engine, change, Given::of(confirm, vec![stated]));
+                return;
+            }
+        }
         let what = match &change.call {
+            Call::UpdateMany(params, _) => What::Field(doing_of(params)),
             Call::Create(..) => What::Create,
             Call::Update(params, ..) if params.update_mask.is_none() => What::Overwrite,
             Call::Update(..) => What::Save,
@@ -3114,6 +3469,9 @@ impl Writing {
             Call::Undo(_) => What::Back(change.way().unwrap_or(Way::Undo)),
         };
         let mut lines = Vec::new();
+        if let Call::UpdateMany(params, _) = &change.call {
+            lines.extend(params.change.as_ref().map(field_words));
+        }
         match error.fact(wire!("subcollections_stay")) {
             Some(FactValue::Flag(true)) => lines.push(tr!(
                 "It has collections below it. They are not deleted, and can then be reached only \
@@ -3171,7 +3529,9 @@ impl Writing {
             (None, _) => tr!("You can undo it afterwards."),
         });
         let over = match change.by {
-            For::Making(number) => self.sheets.last().is_some_and(|it| it.number() == number),
+            For::Making(number) | For::Many(number, _) => {
+                self.sheets.last().is_some_and(|it| it.number() == number)
+            }
             _ => false,
         };
         let question = Question {
@@ -3191,6 +3551,41 @@ impl Writing {
             stated,
         };
         self.open_sheet(Sheet::Question(Box::new(question)), over);
+    }
+}
+
+fn doing_of(params: &UpdateManyParams) -> Doing {
+    match params.change {
+        Some(FieldChange::Rename { .. }) => Doing::Rename,
+        Some(FieldChange::Remove { .. }) => Doing::Remove,
+        Some(FieldChange::Add { .. }) | None => Doing::Add,
+    }
+}
+
+/// What a change does, with the field as it is written.
+fn field_words(change: &FieldChange) -> String {
+    let inert = |text: &str| crate::data_views::value::inert(text).0;
+    match change {
+        FieldChange::Add {
+            field,
+            overwrite: true,
+            ..
+        } => tr!(
+            "The field {field} gets the value you entered, also where it has another.",
+            field = inert(field)
+        ),
+        FieldChange::Add { field, .. } => {
+            tr!("The field {field} is added.", field = inert(field))
+        }
+        FieldChange::Rename { field, to } => tr!(
+            "The field {field} becomes {name}.",
+            field = inert(field),
+            name = inert(to)
+        ),
+        FieldChange::Remove { field } => tr!(
+            "The field {field} is removed with what it holds.",
+            field = inert(field)
+        ),
     }
 }
 
@@ -3225,6 +3620,10 @@ fn why(change: &Change, error: &Error, fields: &[String]) -> ErrorReport {
         Call::Delete(_) | Call::DeleteSelected(_) => (
             tr!("Nothing was deleted."),
             wire!("datastore.entities.delete"),
+        ),
+        Call::UpdateMany(..) => (
+            tr!("Nothing was changed."),
+            wire!("datastore.entities.update"),
         ),
         Call::Undo(_) => (
             change.way().unwrap_or(Way::Undo).not_done(),

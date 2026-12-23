@@ -43,6 +43,7 @@ const fn key(key: Key) -> egui::Key {
         Key::M => egui::Key::M,
         Key::P => egui::Key::P,
         Key::R => egui::Key::R,
+        Key::S => egui::Key::S,
         Key::T => egui::Key::T,
         Key::W => egui::Key::W,
         Key::Comma => egui::Key::Comma,

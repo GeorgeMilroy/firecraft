@@ -21,6 +21,7 @@ use firecraft_model::{Category, Error, ErrorCode, StaticText, text};
 use firecraft_store::Store;
 use firecraft_store::activity::{self, ActivityEntry, Counts, Intended, Outcome};
 use firecraft_store::errors::RECORD_UNREADABLE;
+use firecraft_store::records::Environment;
 
 use super::queries::{ReadAsk, large_read_allowed, large_read_asked};
 use super::undo::{
@@ -159,6 +160,8 @@ impl After {
 /// What the change of an entry wrote: of each document its fields, or `None` for the whole of it.
 struct Wrote<'a> {
     project: &'a str,
+    /// An emulator holds other documents than the project whose ID it is given (JOB-140).
+    emulated: bool,
     database: Option<&'a str>,
     documents: BTreeMap<&'a str, Option<&'a [String]>>,
 }
@@ -168,6 +171,7 @@ impl<'a> Wrote<'a> {
         let intended = entry.intended.iter();
         Self {
             project: &entry.project_id,
+            emulated: is_emulated(entry),
             database: entry.database_id.as_deref(),
             documents: intended
                 .map(|it: &Intended| (it.path.as_str(), it.mask.as_deref()))
@@ -178,7 +182,10 @@ impl<'a> Wrote<'a> {
     /// Whether `other` wrote a part of the same, through whatever connection. One that does not say
     /// which fields it wrote may have written each.
     fn meets(&self, other: &ActivityEntry) -> bool {
-        if other.project_id != self.project || other.database_id.as_deref() != self.database {
+        if other.project_id != self.project
+            || is_emulated(other) != self.emulated
+            || other.database_id.as_deref() != self.database
+        {
             return false;
         }
         if other.intended.is_empty() {
@@ -195,6 +202,10 @@ impl<'a> Wrote<'a> {
             })
         })
     }
+}
+
+fn is_emulated(entry: &ActivityEntry) -> bool {
+    entry.environment == Environment::Local
 }
 
 /// Whether a path of the one mask is the same as one of the other, above it or below it. A path that

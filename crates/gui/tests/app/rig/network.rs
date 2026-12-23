@@ -48,6 +48,9 @@ struct State {
     /// What becomes of the next commit, whose answer is lost with everything after it: whether it
     /// was applied.
     lost: Option<bool>,
+    /// What others write right after the commit whose answer is lost, when what comes after it is
+    /// answered: the path and the fields.
+    between: Option<(String, serde_json::Value)>,
     sent: Vec<String>,
     ever: Vec<String>,
 }
@@ -131,6 +134,7 @@ impl Network {
                 hub: false,
                 documents: [Documents::new(), Documents::new()],
                 lost: None,
+                between: None,
                 sent: Vec::new(),
                 ever: Vec::new(),
             })),
@@ -195,6 +199,14 @@ impl Network {
     /// documents' mood changes. With `applied` the commit takes effect.
     pub fn loses_the_next_commit(&self, applied: bool) {
         self.state.lock().unwrap().lost = Some(applied);
+    }
+
+    /// The next commit takes effect and its answer is lost, and others write the document at `path`
+    /// before it is read.
+    pub fn loses_the_next_commit_to(&self, path: &str, fields: serde_json::Value) {
+        let mut state = self.state.lock().unwrap();
+        state.lost = Some(true);
+        state.between = Some((path.to_owned(), fields));
     }
 
     /// How many commits were sent.
@@ -287,7 +299,12 @@ impl Network {
                         if applied {
                             state.documents[0].serve(&path, url.query(), request.body());
                         }
-                        state.documents[0].mood = Mood::Refuses;
+                        match state.between.take() {
+                            Some((path, fields)) => {
+                                state.documents[0].change("(default)", &path, fields);
+                            }
+                            None => state.documents[0].mood = Mood::Refuses,
+                        }
                         return Ok(HttpResponse {
                             status: 200,
                             headers: Vec::new(),

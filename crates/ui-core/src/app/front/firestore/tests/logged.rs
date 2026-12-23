@@ -23,9 +23,10 @@ mod the_log {
         ActivityDeed, Detail, Filters, Listed, Period, outcome_words, settles_at, title, today,
         why_not_looked_up, why_not_undone,
     };
+    use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
     use crate::app::front::firestore::way::Way;
-    use crate::app::front::firestore::writing::{Answer, Next, Sheet, WriteDeed};
+    use crate::app::front::firestore::writing::{Answer, Holds, Next, Sheet, WriteDeed};
     use crate::app::front::home::Outcome;
     use crate::app::view::Load;
     use crate::data_views::editors::Draft;
@@ -105,12 +106,9 @@ mod the_log {
         DatabaseName::new("demo-project", "(default)").unwrap()
     }
 
-    // What the list and the open entry show is JOB-121, which the tests of the window prove. The
-    // two below hold when they are read, which no requirement states.
-
     #[test]
     fn is_read_a_page_at_a_time_and_again_as_far_as_it_was() {
-        covers!("JOB-120");
+        covers!("JOB-121");
         let mut rig = Rig::new();
         for at in 0..130 {
             rig.creates(&format!("u{at:04}"));
@@ -188,6 +186,7 @@ mod the_log {
 
     #[test]
     fn is_searched_once_when_typing_pauses_and_read_once_for_changes_made_together() {
+        covers!("JOB-121");
         let mut rig = Rig::new();
         rig.creates("one");
         rig.creates("two");
@@ -261,6 +260,7 @@ mod the_log {
 
     #[test]
     fn reads_the_open_entry_again_though_it_changed_during_its_first_reading() {
+        covers!("JOB-121");
         let mut rig = Rig::new();
         rig.creates("one");
         rig.act(Action::OpenActivity);
@@ -757,6 +757,7 @@ mod the_log {
             };
             let meanwhile = state.meanwhile().unwrap();
             let words = meanwhile.words();
+            assert_eq!(said.text, words, "it is said in two ways");
             assert!(words.contains("was saved"), "{words}");
             assert!(!words.contains("Nothing was saved"), "{words}");
             rig.write(WriteDeed::Resolve(edit));
@@ -764,9 +765,206 @@ mod the_log {
         }
     }
 
+    /// The save of Alice under the name `name`, whose answer was lost with everything after it, and
+    /// its editor. It was `applied` or not.
+    fn saved_and_lost(name: Draft, applied: bool) -> (Rig, u64) {
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", name);
+        *rig.network.lost.lock().unwrap() = Some(applied);
+        rig.send(edit);
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        (rig, edit)
+    }
+
+    /// Makes every entry of the log one that cannot be read.
+    fn damages_the_log(rig: &Rig) {
+        let records = Table::new("records");
+        for (key, mut value) in rig.kv.entries(records) {
+            if key.starts_with(b"activity/") {
+                *value.last_mut().unwrap() ^= 1;
+                rig.kv.tamper(records, key, value);
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_whose_entry_cannot_be_read_is_told_by_its_document() {
+        covers!("JOB-260", "LOC-015");
+        let name = || Draft::String(String::from("Alicia"));
+        // It was saved.
+        let (mut rig, edit) = saved_and_lost(name(), true);
+        damages_the_log(&rig);
+        rig.news();
+        rig.write(WriteDeed::Check(edit));
+        assert!(rig.front.firestore.writing.edit(edit).is_none());
+        let news = rig.news();
+        let said = &news.last().unwrap().text;
+        assert!(said.contains("it holds your changes"), "{said}");
+        assert!(said.contains("is gone or cannot be read"), "{said}");
+        // It was not: it can be typed in and saved again.
+        let (mut rig, edit) = saved_and_lost(name(), false);
+        damages_the_log(&rig);
+        rig.write(WriteDeed::Check(edit));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert!(state.is_open(), "nothing is left but to discard it");
+        // Somebody wrote over it: it is compared.
+        let (mut rig, edit) = saved_and_lost(name(), true);
+        damages_the_log(&rig);
+        let mut now = rig.held(ALICE).unwrap();
+        now["name"] = json!({"stringValue": "Eve"});
+        rig.other_writes(ALICE, now);
+        rig.write(WriteDeed::Check(edit));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert_eq!(state.meanwhile().unwrap().saved, None);
+    }
+
+    #[test]
+    fn a_zero_that_comes_back_without_its_sign_was_changed_by_nobody() {
+        covers!("JOB-262", "JOB-260");
+        // Whether the log tells of the save.
+        for logged in [true, false] {
+            let (mut rig, edit) = saved_and_lost(Draft::Double(String::from("-0")), true);
+            if !logged {
+                damages_the_log(&rig);
+            }
+            let mut now = rig.held(ALICE).unwrap();
+            now["name"] = json!({"doubleValue": 0.0});
+            rig.other_writes(ALICE, now);
+            rig.write(WriteDeed::Check(edit));
+            assert!(rig.front.firestore.writing.edit(edit).is_none(), "{logged}");
+        }
+        // A new document that the log does not tell of.
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+        let Some(Sheet::Making(making)) = rig.sheet() else {
+            panic!("no document is created");
+        };
+        let (number, path) = (making.number, format!("users/{}", making.id));
+        if let Holds::Typed(drafts) = &making.holds {
+            let mut drafts = drafts.borrow_mut();
+            drafts.switch(Form::Json).unwrap();
+            drafts.set_text(String::from(r#"{"n": {"$double": "-0"}}"#));
+        }
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.write(WriteDeed::Answer(number, Answer::Yes));
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(20));
+            rig.settle();
+        }
+        rig.mood(Mood::Answers);
+        damages_the_log(&rig);
+        rig.other_writes(&path, json!({"n": {"doubleValue": 0.0}}));
+        rig.write(WriteDeed::Answer(number, Answer::Check));
+        assert!(rig.sheet().is_none(), "it is taken for another's");
+        // Another number is a change.
+        let (mut rig, edit) = saved_and_lost(Draft::Double(String::from("-0")), true);
+        let mut now = rig.held(ALICE).unwrap();
+        now["name"] = json!({"doubleValue": 0.5});
+        rig.other_writes(ALICE, now.clone());
+        rig.write(WriteDeed::Check(edit));
+        let sides = |rig: &Rig| {
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            let sides = &state.meanwhile().unwrap().sides;
+            sides.iter().map(|side| side.both).collect::<Vec<_>>()
+        };
+        assert_eq!(sides(&rig), [true]);
+        // Once the others wrote the same zero, there is nothing to choose between.
+        now["name"] = json!({"doubleValue": 0.0});
+        rig.other_writes(ALICE, now);
+        rig.write(WriteDeed::Resolve(edit));
+        rig.answer_sheet(Answer::Overwrite);
+        rig.agree();
+        assert_eq!(sides(&rig), [false]);
+    }
+
+    #[test]
+    fn an_earlier_save_that_was_made_is_still_said_after_a_later_one_was_refused() {
+        covers!("JOB-260");
+        // Whether it is known that the first was made.
+        for known in [true, false] {
+            let name = Draft::String(String::from("Alicia"));
+            let (mut rig, edit) = saved_and_lost(name, true);
+            rig.newest();
+            if known {
+                assert_eq!(looks_up(&mut rig).made, Some(true));
+            }
+            let mut now = rig.held(ALICE).unwrap();
+            now["name"] = json!({"stringValue": "Eve"});
+            rig.other_writes(ALICE, now.clone());
+            rig.write(WriteDeed::Check(edit));
+            rig.write(WriteDeed::Resolve(edit));
+            rig.answer_sheet(Answer::Overwrite);
+            now["name"] = json!({"stringValue": "Mallory"});
+            rig.other_writes(ALICE, now);
+            rig.agree();
+            let Some(Sheet::Meanwhile { .. }) = rig.sheet() else {
+                panic!("it was written over unseen");
+            };
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            assert_eq!(state.was_saved(), known.then_some(true));
+            let said = state.meanwhile().unwrap().question();
+            assert!(!said.contains("Nothing was saved"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_change_without_an_answer_that_others_wrote_over_is_not_said_to_be_not_made() {
+        covers!("JOB-260");
+        // An edit.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let between = |rig: &Rig| {
+            let now = json!({"name": {"stringValue": "Eve"}});
+            *rig.network.lost.lock().unwrap() = Some(true);
+            *rig.network.between.lock().unwrap() = Some((ALICE.to_owned(), now));
+        };
+        let waits = |rig: &mut Rig| {
+            for _ in 0..3 {
+                rig.clock.advance(Duration::from_secs(20));
+                rig.settle();
+            }
+        };
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", Draft::String(String::from("Alicia")));
+        between(&rig);
+        rig.send(edit);
+        waits(&mut rig);
+        assert!(matches!(rig.sheet(), Some(Sheet::Meanwhile { .. })));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert_eq!(state.was_saved(), None);
+        assert!(rig.front.firestore.writing.last().is_some(), "it is lost");
+        assert_eq!(rig.newest().output.change.outcome, OutcomeName::Unknown);
+
+        // A deletion.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        between(&rig);
+        rig.agree();
+        waits(&mut rig);
+        let Some(Sheet::Differs(differs)) = rig.sheet() else {
+            panic!("it is not said");
+        };
+        assert!(differs.unsure);
+        // One that was refused with an answer was not made.
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        rig.other_writes(ALICE, json!({"name": {"stringValue": "Eve"}}));
+        rig.agree();
+        let Some(Sheet::Differs(differs)) = rig.sheet() else {
+            panic!("it is not said");
+        };
+        assert!(!differs.unsure);
+        assert!(rig.front.firestore.writing.last().is_none());
+    }
+
     #[test]
     fn says_how_many_there_are_only_as_far_as_that_is_known() {
-        covers!("JOB-120", "LOC-015");
+        covers!("LOC-015");
         let mut rig = Rig::new();
         for at in 0..400 {
             rig.creates(&format!("u{at:04}"));

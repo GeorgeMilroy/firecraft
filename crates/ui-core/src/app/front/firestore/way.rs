@@ -316,6 +316,40 @@ impl Way {
         }
     }
 
+    /// The title when no answer came, and the documents do not tell whether it was done.
+    #[must_use]
+    pub fn unsure(self) -> String {
+        match self {
+            Self::Undo => tr!("It is not known whether the change was undone"),
+            Self::Redo => tr!("It is not known whether the change was made again"),
+        }
+    }
+
+    /// `count` documents are other ones after no answer came.
+    #[must_use]
+    pub fn differs_unsure(self, count: usize) -> String {
+        match self {
+            Self::Undo => tr!(
+                one: "No answer came, and {count} document is neither as the change left it nor as \
+                      it was before. Undoing it all the same puts back what the change wrote, and \
+                      loses what others wrote there since.",
+                other: "No answer came, and {count} documents are neither as the change left them \
+                        nor as they were before. Undoing it all the same puts back what the \
+                        change wrote, and loses what others wrote there since.",
+                count = count
+            ),
+            Self::Redo => tr!(
+                one: "No answer came, and {count} document is neither as the undo left it nor as \
+                      the change had made it. Making it again all the same writes what the change \
+                      wrote, and loses what others wrote there since.",
+                other: "No answer came, and {count} documents are neither as the undo left them \
+                        nor as the change had made them. Making it again all the same writes what \
+                        the change wrote, and loses what others wrote there since.",
+                count = count
+            ),
+        }
+    }
+
     /// The title and the text when it only has to be tried again.
     #[must_use]
     pub fn raced(self) -> (String, String) {
@@ -338,9 +372,15 @@ impl Way {
         }
     }
 
-    /// The title and the text when it cannot be done, whatever the user decides.
+    /// The title and the text when it cannot be done, whatever the user decides. With `unsure` no
+    /// answer came, so that some of it may have been done.
     #[must_use]
-    pub fn fixed(self, why: Option<Fixed>) -> (String, String) {
+    pub fn fixed(self, why: Option<Fixed>, unsure: bool) -> (String, String) {
+        let so_far = if unsure {
+            format!("{}.", self.unsure())
+        } else {
+            self.not_done()
+        };
         match self {
             Self::Undo => {
                 let why = match why {
@@ -358,8 +398,9 @@ impl Way {
                 (
                     tr!("This change cannot be undone as things are"),
                     tr!(
-                        "Nothing was undone. {reason} Edit the document by hand if you want the \
-                         old value back.",
+                        "{so_far} {reason} Edit the document by hand if you want the old value \
+                         back.",
+                        so_far = so_far,
                         reason = why
                     ),
                 )
@@ -380,8 +421,9 @@ impl Way {
                 (
                     tr!("This change cannot be made again as things are"),
                     tr!(
-                        "The change was not made again. {reason} Edit the document by hand if you \
-                         want what the change wrote.",
+                        "{so_far} {reason} Edit the document by hand if you want what the change \
+                         wrote.",
+                        so_far = so_far,
                         reason = why
                     ),
                 )

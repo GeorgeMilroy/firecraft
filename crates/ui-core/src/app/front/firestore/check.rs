@@ -90,11 +90,22 @@ pub(super) fn failed(error: &Error, what: &str) -> ErrorReport {
     report
 }
 
+/// Whether the log cannot tell of an entry, for `error`, though its document can be read: the entry
+/// is gone, or it or the saved data cannot be read.
+fn is_of_the_log(error: &Error) -> bool {
+    let code = error.code();
+    code == undo::ENTRY_NOT_FOUND
+        || code == undo::UNDO_SNAPSHOT_MISMATCH
+        || code.as_str().split('.').next() == Some(wire!("store"))
+}
+
 /// Why it can never be looked up; none when it may be, later.
 pub(super) fn never(error: &Error) -> Option<String> {
     let code = error.code();
     if code == undo::ENTRY_NOT_FOUND {
         Some(tr!("its entry is not in the activity log any more"))
+    } else if code.as_str() == wire!("store.record.unreadable") {
+        Some(tr!("its entry in the activity log cannot be read"))
     } else if code == undo::UNDO_TARGET_CHANGED {
         Some(tr!(
             "the connection does not reach what it reached when it was made"
@@ -113,7 +124,7 @@ pub(super) struct Checked {
     /// What the log says: made, not made, or neither.
     pub told: Told,
     pub now: Option<Version>,
-    /// What the log found; none when it holds no such entry.
+    /// What the log found; none when it holds no such entry, or none that can be read.
     pub output: Option<LookUpOutput>,
 }
 
@@ -172,8 +183,7 @@ impl Check {
                         Err(()) => Err(None),
                     })
                 }
-                // The log was cleared: the document can be read all the same.
-                Err(error) if error.code() == undo::ENTRY_NOT_FOUND => {
+                Err(error) if is_of_the_log(&error) => {
                     *self = read(None);
                     None
                 }

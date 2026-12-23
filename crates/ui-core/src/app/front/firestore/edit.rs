@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
+use firecraft_model::typed_json::HashRule;
 
 use super::check::Check;
 use super::drafts::{Drafts, Shared, Verdict};
@@ -39,7 +40,7 @@ pub struct Meanwhile {
     /// The version there is now; none when the document was deleted.
     pub now: Option<Version>,
     pub sides: Vec<Side>,
-    /// Whether what is typed was saved before that; none when it is not known.
+    /// Whether what is typed was saved before that, by any save of it; none when it is not known.
     pub saved: Option<bool>,
 }
 
@@ -57,8 +58,7 @@ impl Meanwhile {
                  what you typed is kept."
             ),
             (Some(true), true) => tr!(
-                "The document was saved, and changed by someone else since: it does not hold all \
-                 that you typed. What you typed is kept."
+                "The document was saved, and changed by someone else since. What you typed is kept."
             ),
             (Some(true), false) => tr!(
                 "The document was saved, and deleted by someone else since. What you typed is kept."
@@ -72,6 +72,17 @@ impl Meanwhile {
                  was saved. What you typed is kept."
             ),
         }
+    }
+
+    /// The same where the user decides, and what there is to decide.
+    #[must_use]
+    pub fn question(&self) -> String {
+        let next = if self.now.is_some() {
+            tr!("Choose what the document is to be.")
+        } else {
+            tr!("You can create the document again with your version, or let it go.")
+        };
+        format!("{} {next}", self.words())
     }
 
     /// Whether every field that both sides changed was chosen for.
@@ -232,6 +243,16 @@ impl Edit {
         }
     }
 
+    /// Whether what is typed was saved; none when it is not known, or not yet.
+    #[must_use]
+    pub const fn was_saved(&self) -> Option<bool> {
+        match &self.state {
+            State::Open => Some(false),
+            State::Saving | State::Unknown(_) | State::Checking(..) => None,
+            State::Changed(meanwhile) => meanwhile.saved,
+        }
+    }
+
     /// What the document became meanwhile, when a save was refused for it.
     #[must_use]
     pub const fn meanwhile(&self) -> Option<&Meanwhile> {
@@ -280,7 +301,7 @@ impl Edit {
         if now.map(|now| now.updated) == attempt.on {
             return Some(false);
         }
-        now.is_some_and(|now| now.fields == attempt.sent)
+        now.is_some_and(|now| HashRule::CURRENT.same_fields(&now.fields, &attempt.sent))
             .then_some(true)
     }
 
@@ -291,11 +312,14 @@ impl Edit {
             return false;
         };
         let written = sides(&self.opened.fields, &attempt.sent, &now.fields);
-        written.iter().all(|side| side.mine == side.theirs)
+        let same =
+            |side: &Side| HashRule::CURRENT.same_value(side.mine.as_ref(), side.theirs.as_ref());
+        written.iter().all(same)
     }
 
     /// The document is `now` in place of the version that was opened, and what is typed was `saved`
-    /// before that or not. A choice stays where both sides are what it was made on.
+    /// before that or not. A choice stays where both sides are what it was made on, and so does what
+    /// became of an earlier save: a later one that was refused takes nothing back.
     pub(super) fn changed_to(&mut self, now: Option<Version>, saved: Option<bool>) {
         let before = match (
             std::mem::replace(&mut self.state, State::Open),
@@ -310,6 +334,11 @@ impl Edit {
             .as_ref()
             .map(|now| sides(&self.opened.fields, mine, &now.fields))
             .unwrap_or_default();
+        let saved = match before.as_ref().map(|before| before.saved) {
+            Some(Some(true)) => Some(true),
+            Some(None) if saved == Some(false) => None,
+            _ => saved,
+        };
         let chosen = before.map(|before| before.sides).unwrap_or_default();
         for side in sides.iter_mut().filter(|side| side.both) {
             let same = chosen.iter().find(|it| {

@@ -23,11 +23,12 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::{
     DEFAULT_DATABASE_ID, DatabaseName, DocumentPath, Edition, IdRule, Map, Timestamp, check_id,
 };
+use firecraft_model::typed_json::HashRule;
 use firecraft_model::{Error, FactItem, FactValue};
 
 use super::check::{self, Check, Checked, Told};
 use super::drafts::{Drafts, Form, Shared};
-use super::edit::{Edit, Planned, State};
+use super::edit::{Edit, Meanwhile, Planned, State};
 use super::is_emulator;
 use super::logged::{Found, Logged};
 use super::many::{Doing, Many, Opened, Wish, too_many};
@@ -508,10 +509,12 @@ pub struct Differs {
     pub this: DatabaseName,
     /// The change that is to be undone; none for a deletion.
     pub undoes: Option<Done>,
-    /// A deletion of several documents, of which none was deleted.
+    /// It is of several documents, of which none was deleted unless it is [`Self::unsure`].
     pub several: bool,
     /// What was to be done to a field of them, when they were not to be deleted.
     pub field: Option<Doing>,
+    /// No answer came, and the documents do not tell whether it was done.
+    pub unsure: bool,
     /// How many of them are shown, from the first.
     pub shown: usize,
     /// Which the user decided to put back, after seeing both versions (JOB-132).
@@ -700,6 +703,12 @@ impl Making {
     #[must_use]
     pub const fn is_open(&self) -> bool {
         matches!(self.state, Step3::Open)
+    }
+
+    /// Whether it was sent, whatever became of that.
+    #[must_use]
+    pub const fn was_sent(&self) -> bool {
+        self.sent.is_some()
     }
 
     /// Whether the user typed something that would be lost.
@@ -2233,7 +2242,7 @@ impl Writing {
                     self.edits.retain(|edit| edit.number != number);
                     self.say(
                         Status::Info,
-                        tr!("Nothing was saved: the document holds what you chose already."),
+                        tr!("Nothing had to be saved: the document holds what you chose already."),
                     );
                 }
                 Err(why) => {
@@ -2618,10 +2627,7 @@ impl Writing {
                 // What was typed is not there any more, and stays here.
                 Some(true) => {
                     edit.changed_to(now.clone(), made);
-                    let text = tr!(
-                        "The document was saved, and somebody changed it since: it does not hold \
-                         all that you typed. Your changes are still in the editor, to compare."
-                    );
+                    let text = edit.meanwhile().map(Meanwhile::words).unwrap_or_default();
                     self.found_made(step, output.as_ref(), text);
                 }
                 Some(false) if edit.is_as_opened(now.as_ref()) => {
@@ -2720,7 +2726,10 @@ impl Writing {
         let made = match (told, &now) {
             (Told::Made, _) => Some(true),
             (Told::NotMade, _) | (Told::Nothing, None) => Some(false),
-            (Told::Nothing, Some(now)) => (mine.as_ref() == Some(&now.fields)).then_some(true),
+            (Told::Nothing, Some(now)) => {
+                let same = |mine: &Map| HashRule::CURRENT.same_fields(mine, &now.fields);
+                mine.as_ref().is_some_and(same).then_some(true)
+            }
             (Told::Neither, _) => None,
         };
         let this = making.this.clone();
@@ -2732,10 +2741,7 @@ impl Writing {
             }
             (_, Some(_)) => {
                 making.state = Step3::Open;
-                let text = tr!(
-                    "There is a document with this ID now. It may be the one you sent, or \
-                     another's: open it to see."
-                );
+                let text = may_be_yours();
                 making.problem = Some(said(check::with_unkept(text, output.as_ref())));
                 making.exists = Some(spot.clone());
             }
@@ -3091,10 +3097,17 @@ impl Writing {
             refused,
             ..
         } = sent;
-        if error.code() == OUTCOME_UNKNOWN {
+        // No answer came, and the documents were read since: they are neither as before nor as the
+        // change would have left them (JOB-260).
+        let unsure = error.fact(wire!("settled")) == Some(FactValue::Flag(true));
+        let unknown = error.code() == OUTCOME_UNKNOWN || (unsure && differing.is_empty());
+        if unknown || unsure {
             if let Some(done) = self.done_mut(change.step) {
                 done.stands = Stands::Unanswered;
                 done.log = Some(entry_named(error));
+            }
+            if !unknown {
+                self.learn(change.step, None, None);
             }
         } else {
             self.forget(change.step);
@@ -3109,7 +3122,7 @@ impl Writing {
             self.land(&change.target, &change.this, &both.path, now);
         }
         let code = error.code();
-        if code == OUTCOME_UNKNOWN {
+        if unknown {
             self.unknown(change, error);
             return;
         }
@@ -3153,6 +3166,7 @@ impl Writing {
                 undoes: Some(done),
                 several: false,
                 field: None,
+                unsure,
                 tab: None,
                 all_of: None,
             });
@@ -3168,6 +3182,7 @@ impl Writing {
                     target: change.target,
                     several: true,
                     field: Some(doing),
+                    unsure,
                     restores: Vec::new(),
                     kept: Vec::new(),
                     shown: COMPARED_DOCUMENTS.min(differing.len()),
@@ -3185,7 +3200,7 @@ impl Writing {
             {
                 let now = differing.into_iter().next().and_then(|both| both.now);
                 if let Some(edit) = self.edit_mut(number) {
-                    edit.changed_to(now, Some(false));
+                    edit.changed_to(now, (!unsure).then_some(false));
                     let _ = connections;
                     let sheet = Sheet::Meanwhile {
                         number: self.number(),
@@ -3198,7 +3213,11 @@ impl Writing {
             For::Making(number) if code == DOCUMENT_EXISTS => {
                 if let Some(making) = self.making_of(number) {
                     making.state = Step3::Open;
-                    making.wrong_id = Some(tr!("A document with this ID exists already."));
+                    if unsure {
+                        making.problem = Some(said(may_be_yours()));
+                    } else {
+                        making.wrong_id = Some(tr!("A document with this ID exists already."));
+                    }
                     making.exists.clone_from(&making.sent);
                 }
             }
@@ -3212,7 +3231,7 @@ impl Writing {
                 );
             }
             For::Alone if code == DOCUMENT_CHANGED && !differing.is_empty() => {
-                if self.is_not_all(&change) {
+                if !unsure && self.is_not_all(&change) {
                     return;
                 }
                 let sheet = Sheet::Differs(Differs {
@@ -3220,6 +3239,7 @@ impl Writing {
                     target: change.target,
                     several: matches!(change.call, Call::DeleteSelected(_)),
                     field: None,
+                    unsure,
                     restores: Vec::new(),
                     kept: Vec::new(),
                     shown: COMPARED_DOCUMENTS.min(differing.len()),
@@ -3575,9 +3595,20 @@ fn entry_named(error: &Error) -> u64 {
     }
 }
 
+/// What is said of a document with the ID of one whose creation got no answer.
+fn may_be_yours() -> String {
+    tr!(
+        "There is a document with this ID now. It may be the one you sent, or another's: open it \
+         to see."
+    )
+}
+
 /// Why a change that was found to be made cannot be undone.
 fn why_lasts(output: Option<&LookUpOutput>) -> String {
-    let Some(entry) = output.and_then(|output| output.change.as_ref()) else {
+    let Some(output) = output else {
+        return tr!("its entry in the activity log is gone or cannot be read");
+    };
+    let Some(entry) = output.change.as_ref() else {
         return tr!("its entry is not in the activity log any more");
     };
     if entry.not_undoable == Some(wire!("already_undone")) {

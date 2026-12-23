@@ -195,31 +195,18 @@ impl AppView {
             Sheet::Meanwhile { edit, .. } => {
                 let edit = self.front.firestore.writing.edit(*edit);
                 let name = edit.map_or_else(String::new, |edit| short(edit.spot().id()));
-                let there = edit
-                    .and_then(Edit::meanwhile)
-                    .is_some_and(|meanwhile| meanwhile.now.is_some());
-                if there {
-                    (
-                        tr!("{document} changed while you edited it", document = name),
-                        tr!(
-                            "Someone else saved it after it was read. Nothing of yours was sent. \
-                             Choose what the document is to be."
-                        ),
-                        Tone::Warning,
-                    )
+                let Some(meanwhile) = edit.and_then(Edit::meanwhile) else {
+                    return Default::default();
+                };
+                let title = if meanwhile.now.is_some() {
+                    tr!("{document} changed while you edited it", document = name)
                 } else {
-                    (
-                        tr!(
-                            "{document} was deleted while you edited it",
-                            document = name
-                        ),
-                        tr!(
-                            "Nothing of yours was sent. You can create the document again with \
-                             your version, or let it go."
-                        ),
-                        Tone::Warning,
+                    tr!(
+                        "{document} was deleted while you edited it",
+                        document = name
                     )
-                }
+                };
+                (title, meanwhile.question(), Tone::Warning)
             }
             Sheet::Differs(differs) => Self::differs_words(differs),
             Sheet::Many(many) => super::many::words(many),
@@ -290,15 +277,26 @@ impl AppView {
         let count = differs.all.len();
         if let Some(way) = differs.undoes.as_ref().map(Done::way) {
             let (title, text) = if differs.is_fixed() {
-                way.fixed(differs.all.iter().find_map(|both| both.fixed))
+                {
+                    let why = differs.all.iter().find_map(|both| both.fixed);
+                    way.fixed(why, differs.unsure)
+                }
             } else if differs.retries() {
-                way.raced()
+                let (title, text) = way.raced();
+                let unsure = differs.unsure.then(|| way.unsure());
+                (unsure.unwrap_or(title), text)
+            } else if differs.unsure {
+                let count = count.saturating_add(differs.kept());
+                (way.unsure(), way.differs_unsure(count))
             } else {
                 // Those that were decided about before are other ones now too.
                 let count = count.saturating_add(differs.kept());
                 (tr!("It changed again since"), way.differs(count))
             };
             return (title, text, Tone::Warning);
+        }
+        if differs.unsure {
+            return Self::unsure_words(differs, count);
         }
         if differs.field.is_some() {
             return (
@@ -332,6 +330,43 @@ impl AppView {
                 "Nothing was deleted: the document is not the one you were looking at any more. \
                  This is what became of it."
             ),
+            Tone::Warning,
+        )
+    }
+
+    /// The same when no answer came, and the documents do not tell whether it was done.
+    fn unsure_words(differs: &Differs, count: usize) -> (String, String, Tone) {
+        if differs.field.is_some() {
+            return (
+                tr!("It is not known whether anything was changed"),
+                tr!(
+                    one: "No answer came, and {count} of the documents is not as the change would \
+                          have left it. Refresh the collection, look at it, then begin again.",
+                    other: "No answer came, and {count} of the documents are not as the change \
+                            would have left them. Refresh the collection, look at them, then \
+                            begin again.",
+                    count = count
+                ),
+                Tone::Warning,
+            );
+        }
+        let text = if differs.several {
+            tr!(
+                one: "No answer came, and {count} of the documents is there now. Refresh the \
+                      collection, look at it, then delete again.",
+                other: "No answer came, and {count} of the documents are there now. Refresh the \
+                        collection, look at them, then delete again.",
+                count = count
+            )
+        } else {
+            tr!(
+                "No answer came, and the document that is there is not the one you were looking \
+                 at any more. This is what became of it."
+            )
+        };
+        (
+            tr!("It is not known whether anything was deleted"),
+            text,
             Tone::Warning,
         )
     }
@@ -419,11 +454,16 @@ impl AppView {
                     && let Some(Meanwhile {
                         now: Some(now),
                         sides,
-                        ..
+                        saved,
                     }) = edit.meanwhile()
                 {
                     let diff = diff_fields(Some(&edit.opened().fields), Some(&now.fields));
-                    let title = tr!("What others changed");
+                    // What was saved, or may have been, is a part of it.
+                    let title = if *saved == Some(false) {
+                        tr!("What others changed")
+                    } else {
+                        tr!("What changed since it was read")
+                    };
                     differ(title, theirs(), &diff, &edit.this());
                     let sides = sides.iter().map(|side| versions_of(side, &edit.this()));
                     let sides: Vec<Versions> = sides.collect();
@@ -1117,6 +1157,8 @@ impl AppView {
                     "It is not known whether the document was created. Close this all the same? \
                      What you typed is dropped."
                 )
+            } else if making.was_sent() {
+                tr!("Drop what you typed? Nothing more is sent.")
             } else {
                 tr!("Drop what you typed? No document is created.")
             };
@@ -1225,7 +1267,7 @@ impl AppView {
         if leaving.drops() {
             return (
                 tr!("Discard your changes?"),
-                tr!("What you typed is not saved, and cannot be brought back."),
+                self.front.what_drops(),
                 Tone::Danger,
             );
         }

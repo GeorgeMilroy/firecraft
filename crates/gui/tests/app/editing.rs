@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use firecraft_engine::commands::activity::{List, ListParams, LookUp, LookUpParams};
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
@@ -433,6 +434,185 @@ fn a_document_deleted_by_others_is_created_again_or_let_go() {
         }
         assert!(!is_unsaved(&mut stage, "users"));
     }
+}
+
+/// What became of a save that others came between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fate {
+    /// The document was another one before it was sent.
+    Refused,
+    /// Its answer was lost; the log knows by now that it was made.
+    Made,
+    /// Its answer was lost, and the document does not tell.
+    Unknown,
+}
+
+/// The answer to a save of `ada` was lost, others changed the document or deleted it, and the save
+/// ended as `fate` says. The dialog for deciding is open.
+fn decides(rig: &Rig, fate: Fate, deleted: bool) -> Stage<AppView> {
+    let mut stage = in_its_tab(rig);
+    types(rig, &mut stage, "name", "Value", "Mine");
+    let others = || {
+        if deleted {
+            rig.network
+                .firestore(|firestore| firestore.remove(DEFAULT, "users/ada"));
+        } else {
+            others_set(rig, "users/ada", &json!({"name": {"stringValue": "Eve"}}));
+        }
+    };
+    if fate == Fate::Refused {
+        others();
+    } else {
+        rig.network.loses_the_next_commit(true);
+    }
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    if fate != Fate::Refused {
+        wait(rig, &mut stage);
+        assert!(says(&mut stage, "Not known whether it is saved"));
+        rig.network
+            .firestore(|firestore| firestore.mood = Mood::Answers);
+        if fate == Fate::Made {
+            let connection = rig.connections().first().unwrap().id.clone();
+            let listed = rig.call::<List>(ListParams::default()).unwrap();
+            let params = LookUpParams {
+                connection,
+                database: String::from("(default)"),
+                entry: listed.entries.first().unwrap().entry,
+            };
+            assert_eq!(rig.call::<LookUp>(params).unwrap().made, Some(true));
+        }
+        others();
+        rig.click(&mut stage, "Button", "Read it to find out");
+        rig.click(&mut stage, "Button", "Compare and decide");
+    }
+    stage
+}
+
+#[test]
+fn deciding_about_a_document_says_what_became_of_this_save() {
+    covers!(UI: "FS-088");
+    let nothing = "Nothing was saved";
+    for (fate, deleted, said) in [
+        (Fate::Refused, false, nothing),
+        (Fate::Refused, true, nothing),
+        (
+            Fate::Made,
+            false,
+            "The document was saved, and changed by someone else since.",
+        ),
+        (
+            Fate::Made,
+            true,
+            "The document was saved, and deleted by someone else since.",
+        ),
+        (
+            Fate::Unknown,
+            false,
+            "it is not known whether what you typed was saved",
+        ),
+        (
+            Fate::Unknown,
+            true,
+            "it is not known whether what you typed was saved",
+        ),
+    ] {
+        let rig = stocked();
+        let mut stage = decides(&rig, fate, deleted);
+        let title = if deleted {
+            "ada was deleted while you edited it"
+        } else {
+            "ada changed while you edited it"
+        };
+        let tree = stage.tree();
+        let dialog = tree.get("Dialog", title);
+        let inside = tree
+            .nodes
+            .iter()
+            .filter(|node| tree.is_inside(node, dialog));
+        let mut words = dialog.description.clone();
+        for node in inside {
+            words.push_str(&node.name);
+            words.push_str(&node.value);
+        }
+        assert!(words.contains(said), "{fate:?} {deleted}: {words}");
+        assert_eq!(words.contains(nothing), fate == Fate::Refused, "{words}");
+        assert!(!words.contains("was sent"), "{words}");
+        if !deleted {
+            let title = "What others changed";
+            assert_eq!(words.contains(title), fate == Fate::Refused, "{words}");
+        }
+        // The editor below says the same, and so does the question whether to drop it.
+        rig.press(&mut stage, "escape");
+        assert!(says(&mut stage, said), "{fate:?} {deleted}");
+        let label = "Waits for your choice";
+        assert_eq!(says(&mut stage, label), fate != Fate::Refused);
+        rig.click(&mut stage, "Button", "Discard…");
+        assert!(has(&mut stage, "AlertDialog", "Discard your changes?"));
+        let lost = says(&mut stage, "What you typed is not saved");
+        assert_eq!(lost, fate == Fate::Refused, "{fate:?} {deleted}");
+        let kept = says(&mut stage, "What was saved of it already is not taken back");
+        assert_eq!(kept, fate != Fate::Refused, "{fate:?} {deleted}");
+    }
+}
+
+#[test]
+fn a_change_without_an_answer_is_not_said_to_be_not_made() {
+    covers!(UI: "FS-088", "FS-302");
+    let theirs = json!({"name": {"stringValue": "Eve"}});
+    // A save.
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "name", "Value", "Mine");
+    rig.network
+        .loses_the_next_commit_to("users/ada", theirs.clone());
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    wait(&rig, &mut stage);
+    assert!(has(&mut stage, "Dialog", "ada changed while you edited it"));
+    assert!(!says(&mut stage, "Nothing was saved"));
+    assert!(says(&mut stage, "it is not known whether"));
+    // A deletion.
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    crate::changing::act(&rig, &mut stage, "ada", "Delete the document…");
+    rig.network
+        .loses_the_next_commit_to("users/ada", theirs.clone());
+    rig.click(&mut stage, "Button", "Delete the document");
+    wait(&rig, &mut stage);
+    let title = "It is not known whether anything was deleted";
+    assert!(has(&mut stage, "Dialog", title));
+    assert!(!says(&mut stage, "Nothing was deleted"));
+    // An undo.
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "name", "Value", "Mine");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    crate::changing::undo(&rig, &mut stage);
+    rig.network
+        .loses_the_next_commit_to("users/ada", theirs.clone());
+    rig.confirm(&mut stage);
+    wait(&rig, &mut stage);
+    let title = "It is not known whether the change was undone";
+    assert!(has(&mut stage, "Dialog", title));
+    assert!(!says(&mut stage, "Nothing was undone"));
+    // A new document, whose ID another one has now.
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    rig.click(&mut stage, "Button", "Create a document");
+    let id = last(&mut stage, "TextInput", "Document ID").value;
+    choose(&rig, &mut stage, "Add a field of this type", "String");
+    stage.enter("name");
+    rig.settle(&mut stage);
+    rig.network
+        .loses_the_next_commit_to(&format!("users/{id}"), theirs);
+    rig.confirm(&mut stage);
+    wait(&rig, &mut stage);
+    assert!(says(&mut stage, "It may be the one you sent"));
+    rig.press(&mut stage, "escape");
+    assert!(says(&mut stage, "Nothing more is sent"));
+    assert!(!says(&mut stage, "No document is created"));
 }
 
 #[test]

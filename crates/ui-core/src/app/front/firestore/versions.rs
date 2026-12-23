@@ -6,7 +6,7 @@ use firecraft_model::firestore::{
 };
 use firecraft_model::json::Style;
 use firecraft_model::json::{Value as Json, write};
-use firecraft_model::typed_json::write_document;
+use firecraft_model::typed_json::{HashRule, write_document};
 
 use super::query::index::{member, part_of};
 use super::rows;
@@ -194,7 +194,7 @@ pub struct Side {
     pub before: Option<Value>,
     pub mine: Option<Value>,
     pub theirs: Option<Value>,
-    /// Both sides changed it, and not to the same.
+    /// Both sides changed it, and not to the same as the server keeps it (JOB-262).
     pub both: bool,
     /// The user's choice for one that both changed.
     pub pick: Option<Pick>,
@@ -256,7 +256,8 @@ pub(super) fn sides(opened: &Map, mine: &Map, now: &Map) -> Vec<Side> {
     let changed = update_mask(&diff_fields(Some(opened), Some(mine)).changes);
     let sides = changed.into_iter().map(|path| {
         let (mine, now) = (value_at(mine, &path), value_at(now, &path));
-        let both = mine != now && theirs.iter().any(|other| overlap(&path, other));
+        let same = HashRule::CURRENT.same_value(mine, now);
+        let both = !same && theirs.iter().any(|other| overlap(&path, other));
         Side {
             before: value_at(opened, &path).cloned(),
             mine: mine.cloned(),

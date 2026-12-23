@@ -80,7 +80,7 @@ pub(super) fn grown(project: &Project, more: usize) {
 
 #[test]
 fn how_many_there_are_is_said_to_be_a_limit_until_the_whole_log_was_read() {
-    covers!("JOB-120", "LOC-015");
+    covers!("LOC-015");
     let project = project();
     let params = project.edit("users/bob", &json!({"nick": "Robbie"}), &["nick"]);
     project.change(UPDATE, &params, None).ok();
@@ -108,7 +108,7 @@ fn how_many_there_are_is_said_to_be_a_limit_until_the_whole_log_was_read() {
 
 #[test]
 fn a_page_of_a_long_log_reads_no_further_back_than_it_must() {
-    covers!("JOB-120");
+    covers!("JOB-121");
     let project = project();
     let params = project.edit("users/bob", &json!({"nick": "Robbie"}), &["nick"]);
     let first = project.change(UPDATE, &params, None).ok()["entry"].clone();

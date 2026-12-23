@@ -103,6 +103,21 @@ impl Front {
             .collect()
     }
 
+    /// What goes with the changes that the user asked to drop.
+    #[must_use]
+    pub fn what_drops(&self) -> String {
+        let edits = self.leaving.iter().flat_map(|leaving| &leaving.edits);
+        let mut edits = edits.filter_map(|number| self.firestore.writing.edit(*number));
+        if edits.all(|edit| edit.was_saved() == Some(false)) {
+            tr!("What you typed is not saved, and cannot be brought back.")
+        } else {
+            tr!(
+                "What you typed goes from here, and cannot be brought back. What was saved of it \
+                 already is not taken back."
+            )
+        }
+    }
+
     /// Whether a save under way is only waited for.
     #[must_use]
     pub fn only_waits(&self) -> bool {

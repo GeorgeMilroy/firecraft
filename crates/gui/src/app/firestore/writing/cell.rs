@@ -327,7 +327,12 @@ impl AppView {
                     .child(save)
                     .child(cancel)
                     .when(changed, |el| {
-                        el.child(say(&tr!("Not saved"), Type::Caption, c.warning, theme))
+                        el.child(say(
+                            &super::not_all_saved(edit),
+                            Type::Caption,
+                            c.warning,
+                            theme,
+                        ))
                     }),
             );
         let outside = div()

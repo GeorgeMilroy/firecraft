@@ -130,6 +130,17 @@ fn closed(edit: &Edit) -> Option<String> {
     }
 }
 
+/// That what is typed is not all saved, as far as that is known.
+fn not_all_saved(edit: &Edit) -> String {
+    if edit.is_unknown().is_some() {
+        tr!("Not known whether it is saved")
+    } else if edit.meanwhile().is_some() && edit.was_saved() != Some(false) {
+        tr!("Waits for your choice")
+    } else {
+        tr!("Not saved")
+    }
+}
+
 /// Why it cannot be saved now, as the button says it.
 fn not_saved(edit: &Edit, verdict: &Verdict) -> Option<String> {
     closed(edit).or_else(|| {
@@ -562,7 +573,7 @@ impl AppView {
             .filter(|_| edit.is_open());
         let state = count.unwrap_or_else(|| {
             if changed {
-                tr!("Not saved")
+                not_all_saved(edit)
             } else {
                 tr!("Nothing is changed")
             }

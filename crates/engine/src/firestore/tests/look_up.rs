@@ -5,6 +5,7 @@
 use firecraft_ports::fakes::FakeKvStore;
 use firecraft_ports::kv::{KvEntry, Table};
 use firecraft_store::activity::{Activity, Outcome, SnapshotsRemoved};
+use firecraft_store::records::Environment;
 use firecraft_store::{Change, RecordKey};
 use firecraft_testkit::documents::Mood;
 
@@ -342,6 +343,30 @@ fn what_a_later_change_can_have_put_back_is_not_said_to_be_never_made() {
 }
 
 #[test]
+fn a_change_on_an_emulator_puts_nothing_back_in_the_project_whose_id_it_has() {
+    covers!("JOB-260", "JOB-140");
+    for emulated in [false, true] {
+        let project = project();
+        let params = project.edit(ALICE, &json!({"age": 41}), &["age"]);
+        let entry = project.lost(true, UPDATE, &params, None);
+        let params = project.edit(ALICE, &json!({"age": 40}), &["age"]);
+        let after = project.change(UPDATE, &params, None).ok()["entry"].clone();
+        if emulated {
+            let after = after.as_u64().unwrap();
+            project.rewrite(after, |entry| entry.environment = Environment::Local);
+        }
+        let output = project.look_up(entry).ok().clone();
+        let open = if emulated {
+            Value::Null
+        } else {
+            json!("written_since")
+        };
+        assert_eq!(output["open"], open, "{emulated}");
+        assert_eq!(output["settled"], emulated);
+    }
+}
+
+#[test]
 fn a_later_entry_that_does_not_tell_what_it_wrote_leaves_the_outcome_open() {
     covers!("JOB-260", "LOC-015");
     let lost = || {
@@ -434,7 +459,7 @@ fn what_was_read_is_told_though_the_log_cannot_take_it() {
 
 #[test]
 fn a_look_up_and_an_undo_read_only_what_comes_after_their_entry() {
-    covers!("JOB-120");
+    covers!("JOB-260");
     let project = project();
     let before = project.source.kv.entries(RECORDS);
     let params = project.edit(BOB, &json!({"nick": "B"}), &["nick"]);

@@ -66,6 +66,23 @@ impl HashRule {
         }
     }
 
+    /// Whether the fields are the same under this rule: what is typed and what is read back of it,
+    /// where nobody changed it between.
+    #[must_use]
+    pub fn same_fields(self, one: &Map, other: &Map) -> bool {
+        match self {
+            Self::One => positive_zero_fields(one) == positive_zero_fields(other),
+        }
+    }
+
+    /// [`Self::same_fields`] of one value, or of a field that is not there.
+    #[must_use]
+    pub fn same_value(self, one: Option<&Value>, other: Option<&Value>) -> bool {
+        match self {
+            Self::One => one.map(positive_zeros) == other.map(positive_zeros),
+        }
+    }
+
     /// The bytes to hash for `value` under this rule.
     #[must_use]
     pub fn value_bytes(self, value: &Value, this: &DatabaseName) -> Vec<u8> {

@@ -197,6 +197,29 @@ fn a_document_changed_by_others_keeps_all_of_them_from_being_changed() {
 }
 
 #[test]
+fn a_change_of_many_without_an_answer_is_not_said_to_be_not_made() {
+    covers!(UI: "FS-218");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    from_header(&rig, &mut stage, "active", "Remove this field…");
+    let mut theirs = held(&rig, "users/dana").unwrap();
+    theirs["active"] = json!({"stringValue": "Eve"});
+    rig.network.loses_the_next_commit_to("users/dana", theirs);
+    rig.click(&mut stage, "Button", "Remove it from 6 documents");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Remove it from 6 documents");
+    wait(&rig, &mut stage);
+    let title = "It is not known whether anything was changed";
+    assert!(has(&mut stage, "Dialog", title));
+    assert!(says(
+        &mut stage,
+        "1 of the documents is not as the change would have left it"
+    ));
+    assert!(!says(&mut stage, "Nothing was changed"));
+}
+
+#[test]
 fn documents_known_in_part_are_read_whole_when_the_user_agrees() {
     covers!(UI: "FS-218");
     let rig = stocked();

@@ -677,6 +677,9 @@ All notable changes to FireCraft are recorded here. The format follows
   `read_to_end` is true; until then they are the most and the least there can be.
 - The CLI has `activity.look_up`, which finds out what became of a change without an answer. It
   says what it read also when the log cannot take the outcome.
+- The dialogs about a document that others changed say what became of your own change: made, not
+  made, or not known. They no longer say that nothing was sent, saved, deleted or undone when no
+  answer came. A save can be looked up in its editor also when its entry in the log cannot be read.
 
 ### Fixed
 

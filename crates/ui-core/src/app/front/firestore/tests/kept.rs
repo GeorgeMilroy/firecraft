@@ -121,3 +121,36 @@ mod left_and_come_back_to {
         assert_eq!(rig.ids(tab).len(), 20);
     }
 }
+
+#[cfg(test)]
+mod a_setting_that_protects {
+    use firecraft_testkit::covers;
+
+    use super::super::Rig;
+    use crate::app::preferences::PreferenceStore;
+    use crate::app::settings::Setting;
+
+    #[test]
+    fn is_changed_only_by_a_press_on_what_is_asked_about() {
+        covers!("SEC-131");
+        let mut rig = Rig::new();
+        let mut wanted = *rig.front.settings.shown();
+        wanted.production_confirm = 100;
+        rig.front.settings.save(&wanted);
+        rig.settle();
+        let asked = rig.front.settings.asked().unwrap();
+        rig.front.confirm_change(&["Other: On to Off".to_owned()]);
+        rig.settle();
+        assert!(rig.front.settings.asked().is_some());
+        rig.front.confirm_change(&asked.lines());
+        rig.settle();
+        assert!(rig.front.settings.asked().is_none());
+        assert!(
+            rig.front
+                .settings
+                .refusal(Setting::ProductionConfirm)
+                .is_none()
+        );
+        assert_eq!(rig.front.settings.shown().production_confirm, 100);
+    }
+}

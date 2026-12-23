@@ -592,6 +592,13 @@ impl Rig {
         }
     }
 
+    /// Lets the view look at the engine, as another event makes it do, while what was asked of the
+    /// engine is still on its way.
+    pub fn looks(&self, stage: &mut Stage<AppView>) {
+        self.wake.notify().notify();
+        stage.settle();
+    }
+
     /// Runs the engine and the view while a key is derived, whose progress is drawn first.
     pub fn derive(&self, stage: &mut Stage<AppView>) {
         for _ in 0..12 {

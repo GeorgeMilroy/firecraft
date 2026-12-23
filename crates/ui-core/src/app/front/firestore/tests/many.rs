@@ -307,6 +307,63 @@ mod a_field {
     }
 
     #[test]
+    fn is_not_changed_in_another_number_of_documents_than_was_shown() {
+        covers!("SEC-052");
+        // Two are changed and one was shown, then one is changed and two were shown.
+        for (field, shown) in [("age", vec![0]), ("only", vec![0, 1])] {
+            let (mut rig, tab) = Rig::with_people();
+            rig.put("users/bob", json!({"only": {"booleanValue": true}}));
+            rig.read(Reading::Refresh(tab));
+            rig.changes(tab, Doing::Remove, field);
+            rig.many().plan.changed = shown;
+            rig.presses();
+            let problem = rig.many().problem.clone().unwrap();
+            assert!(
+                problem.message.contains("not what was shown"),
+                "{}",
+                problem.message
+            );
+            assert_eq!(rig.commits(), 0, "{field}");
+        }
+    }
+
+    #[test]
+    fn is_not_changed_beside_changes_that_are_not_saved() {
+        covers!("JOB-261");
+        let (mut rig, tab) = Rig::with_people();
+        let spot = rig.root().at("users/eva");
+        rig.changes(tab, Doing::Remove, "age");
+        // It is edited in another tab after the dialog was opened.
+        let other = rig.open("users/eva");
+        let edit = rig.edit(other, &spot);
+        rig.types(edit, "name", text("Evelyn"));
+        rig.forget();
+        rig.presses();
+        let problem = rig.many().problem.clone().unwrap();
+        assert!(problem.message.contains("not saved"), "{}", problem.message);
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn is_not_changed_through_a_connection_that_is_another_by_now() {
+        covers!("SEC-052");
+        let (mut rig, tab) = Rig::with_people();
+        rig.changes(tab, Doing::Remove, "age");
+        rig.change_connection(Some("There"), None);
+        rig.forget();
+        rig.presses();
+        let problem = rig.many().problem.clone().unwrap();
+        assert!(
+            problem
+                .message
+                .contains("the connection is not what it was"),
+            "{}",
+            problem.message
+        );
+        assert_eq!(rig.commits(), 0);
+    }
+
+    #[test]
     fn is_changed_in_none_when_one_is_another_version_than_was_shown() {
         covers!("JOB-261");
         let (mut rig, tab) = Rig::with_people();

@@ -4,7 +4,8 @@
 use firecraft_engine::commands::activity::{List, ListParams};
 use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily, Summary, SummaryParams};
 use firecraft_gui::app::AppView;
-use firecraft_ports::fakes::{FakeFileSink, FakeFileSource};
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKvStore};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
@@ -123,10 +124,10 @@ fn what_is_kept_is_deleted_at_once_only_when_that_was_chosen_and_the_setting_was
     assert_eq!(snapshots(&rig), 2, "nothing goes before it is confirmed");
 
     // The setting cannot be saved, so what undo still needs stays.
-    rig.saved.kv.cut_after(0);
+    // Everything after it could be: nothing but the refusal keeps them.
+    let broken = Error::new(Category::Internal, error_code!("store.write_failed"));
+    rig.saved.kv.faults().fail_next(FakeKvStore::WRITE, broken);
     rig.click(&mut stage, "Button", "Change and delete");
-    rig.saved.kv.restore();
-    rig.settle(&mut stage);
     assert!(no_dialog(&mut stage));
     assert_eq!(
         (rig.setting("undo.capture"), snapshots(&rig)),
@@ -141,7 +142,11 @@ fn what_was_chosen_to_go_is_gone_and_its_entries_stay() {
     let mut stage = opens(&rig, "Data");
     turns(&rig, &mut stage);
     rig.click(&mut stage, "RadioButton", DELETE);
-    rig.click(&mut stage, "Button", "Change and delete");
+    // The window looks at the engine while the setting is still on its way.
+    rig.read(&mut stage);
+    stage.click_on("Button", "Change and delete");
+    rig.looks(&mut stage);
+    assert_eq!(snapshots(&rig), 2);
     rig.settle(&mut stage);
     assert_eq!(
         (rig.setting("undo.capture"), snapshots(&rig)),

@@ -191,7 +191,11 @@ mod a_change {
             self.change_connection(None, Some(read_only));
         }
 
-        fn change_connection(&mut self, name: Option<&str>, read_only: Option<bool>) {
+        pub(in super::super) fn change_connection(
+            &mut self,
+            name: Option<&str>,
+            read_only: Option<bool>,
+        ) {
             let params = UpdateParams {
                 connection: self.connection.clone(),
                 name: name.map(str::to_owned),

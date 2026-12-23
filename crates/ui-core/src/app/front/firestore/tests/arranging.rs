@@ -136,8 +136,7 @@ mod the_layout_of_the_columns {
         rig.act(crate::app::front::Action::CloseTab(tab));
         // Arranged before the layout was read.
         let spot = rig.root().at("users");
-        let action = crate::app::front::Action::Firestore(Reading::Open(spot));
-        rig.act(action);
+        rig.ask(Reading::Open(spot));
         let tab = rig.front.workspace.focused_tab().unwrap().id();
         rig.front.firestore.layouts.put(
             "users",

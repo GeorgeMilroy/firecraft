@@ -31,6 +31,7 @@ pub mod paste;
 mod places;
 pub mod previews;
 pub mod rows;
+pub mod search;
 pub mod settings;
 pub mod tree_nodes;
 pub mod value;

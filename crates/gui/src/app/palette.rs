@@ -215,7 +215,8 @@ impl AppView {
         } else {
             shortcuts::REFRESH
         };
-        let mut offers = vec![
+        let mut offers: Vec<Offer> = self.find_offer().into_iter().collect();
+        offers.push(
             Deed::new(
                 refresh,
                 Some(Icon::RefreshCw),
@@ -223,7 +224,7 @@ impl AppView {
             )
             .shortcut(Some(keys::shown(refresh_keys)))
             .into(),
-        ];
+        );
         if tab.can_go_back() {
             let back = vec![Action::Firestore(Reading::Back(id))];
             offers.push(Deed::new(tr!("Go back in the tab"), Some(Icon::ChevronLeft), back).into());

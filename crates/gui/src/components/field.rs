@@ -452,6 +452,12 @@ impl TextField {
         }
     }
 
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.text.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }

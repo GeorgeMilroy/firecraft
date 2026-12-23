@@ -65,7 +65,7 @@ pub(super) enum Held {
 
 /// What a view was last brought in line with.
 #[derive(Clone, Debug, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     revision: u64,
     /// Of the columns.
     arrangement: u64,
@@ -75,6 +75,18 @@ struct Seen {
     /// The size of the interface, which the widths of the columns follow.
     scale: f32,
     compact: bool,
+}
+
+impl Seen {
+    /// It without what changes no text: the folds, and how large it is drawn.
+    pub(super) fn of_text(&self) -> Self {
+        Self {
+            folds: 0,
+            scale: 1.0,
+            compact: false,
+            ..self.clone()
+        }
+    }
 }
 
 struct Kept {
@@ -121,6 +133,10 @@ impl Pane {
         self.kept.get(&way).map(|kept| &kept.held)
     }
 
+    pub(super) fn seen(&self, way: Way) -> Option<&Seen> {
+        self.kept.get(&way).map(|kept| &kept.seen)
+    }
+
     pub(super) fn details(&self) -> Option<&Entity<Details>> {
         self.beside.as_ref().map(|beside| &beside.panel)
     }
@@ -135,7 +151,7 @@ pub(super) fn wide(characters: usize, theme: &Theme) -> f32 {
 }
 
 /// The lines of a card, whose title is the ID: the pinned columns first (FS-021).
-fn card_lines(collection: &Collection) -> Vec<Line> {
+pub(super) fn card_lines(collection: &Collection) -> Vec<Line> {
     let columns = collection.shown_columns().iter();
     columns
         .filter(|column| column.key != ColumnKey::Id)

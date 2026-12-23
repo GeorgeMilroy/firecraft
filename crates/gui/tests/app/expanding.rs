@@ -59,6 +59,8 @@ fn a_map_is_shown_whole_folds_and_is_copied() {
     assert_eq!(stage.tree().all("Dialog").count(), 0);
     assert_eq!(rig.network.sent().len(), before, "nothing was read");
     // The focus is in the table again, at the cell.
+    let owner = stage.tree().focus_owner().unwrap().name.clone();
+    assert_eq!(owner, "Documents of users");
     let focused = stage.tree().focused().unwrap().name.clone();
     assert!(focused.starts_with("{city:"), "{focused}");
 }

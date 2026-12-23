@@ -619,6 +619,10 @@ All notable changes to FireCraft are recorded here. The format follows
   question before a deletion that hidden fields go too.
 - Expand value shows a long value whole over the table: text with its line numbers, maps and arrays
   as JSON that folds, with a button that copies exactly what is stored.
+- Find (`Ctrl+F`, `Cmd+F` on macOS) searches everything that is loaded in the table, the tree, the JSON
+  view or the details panel, without a read: it frames the matches, says which of how many is the
+  current one, and steps through them with `F3` and `Shift+F3`. The current match stays on its cell
+  when more rows come or the order changes.
 
 ### Changed
 

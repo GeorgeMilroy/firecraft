@@ -147,6 +147,19 @@ impl Documents {
         &self.show.this
     }
 
+    /// The text of the cell at `place` in the column `name`, uncut.
+    pub(super) fn text(&self, place: usize, name: &str) -> Option<String> {
+        let (_, row) = self.row(place)?;
+        match &self.columns.get(name)?.0 {
+            ColumnKey::Id => Some(show_id(&row.id, &self.show.settings).text),
+            ColumnKey::Field(path) => {
+                let value = value_at(&row.fields, path)?;
+                Some(value::display_text(Some(value), &self.show.context()))
+            }
+            ColumnKey::Metadata(_) => None,
+        }
+    }
+
     /// The value of the document at `place` in the column `name`; its ID as text.
     pub(super) fn value(&self, place: usize, name: &str) -> Option<Value> {
         let (_, row) = self.row(place)?;
@@ -184,11 +197,16 @@ pub(super) const NAME: &str = "name";
 pub(super) const KIND: &str = "kind";
 pub(super) const VALUE: &str = "value";
 
+/// Takes a node: its steps below its document, its name and its value.
+type Visit<'a> = dyn FnMut(&[Step], &str, Option<&str>) + 'a;
+
 /// Documents, or the fields of one, as a tree (UX-110).
 pub(super) struct Nodes {
     rows: Arc<Vec<DataRow>>,
     missing: Arc<BTreeSet<usize>>,
     flats: Vec<Flat>,
+    /// The documents that the local filter lets through; none while nothing is filtered.
+    passes: Option<BTreeSet<usize>>,
     /// The nodes that are open.
     open: HashSet<NodePath>,
     /// The tree shows one document, whose fields are at the top.
@@ -216,6 +234,7 @@ impl Nodes {
             rows,
             missing,
             flats: Vec::new(),
+            passes: None,
             open,
             alone,
             show,
@@ -238,7 +257,53 @@ impl Nodes {
                 _ => true,
             });
         }
+        self.passes = passes.cloned();
         self
+    }
+
+    /// Everything that the document at `at` holds and that is a row of the tree when all is open,
+    /// each with its name and, unless it holds others, its value. What it holds counts there.
+    pub(super) fn each_of(&self, at: usize, visit: &mut Visit<'_>) {
+        let Some(row) = self.rows.get(at..=at) else {
+            return;
+        };
+        if self
+            .passes
+            .as_ref()
+            .is_some_and(|passes| !passes.contains(&at))
+        {
+            return;
+        }
+        let input = TreeInput {
+            rows: row,
+            ..self.input()
+        };
+        for flat in tree_nodes::nodes(&input, None) {
+            let steps = flat.path.steps();
+            let below = steps.get(1..).unwrap_or_default();
+            if below.is_empty() && self.alone {
+                continue;
+            }
+            let node = tree_nodes::resolve(&input, steps);
+            let name = tree_nodes::name_of(&flat, node.as_ref(), &input);
+            let value = match node {
+                Some(Node::Value(Value::Map(_) | Value::Array(_))) => None,
+                Some(Node::Value(value)) => {
+                    Some(value::display_text(Some(value), &self.show.context()))
+                }
+                _ => None,
+            };
+            visit(below, &name, value.as_deref());
+        }
+    }
+
+    /// The row of the node at `path`, when it is not in a closed one.
+    pub(super) fn place(&self, path: &NodePath) -> Option<usize> {
+        self.flats.iter().position(|flat| flat.path == *path)
+    }
+
+    pub(super) fn documents(&self) -> &[DataRow] {
+        &self.rows
     }
 
     fn input(&self) -> TreeInput<'_> {
@@ -388,6 +453,15 @@ impl Lines {
     /// Whether `row` opens the whole text, so that its part is all of it.
     pub(super) fn opens_all(&self, row: usize) -> bool {
         self.line(row) == Some(0) && self.open(row).is_some()
+    }
+
+    pub(super) fn lines(&self) -> usize {
+        self.prepared.outline.len()
+    }
+
+    /// A line of the text as it is drawn, folded away or not.
+    pub(super) fn drawn(&self, line: usize) -> String {
+        inert_json(self.prepared.outline.line(&self.prepared.text, line))
     }
 
     fn written(&self, row: usize, whole: bool) -> String {

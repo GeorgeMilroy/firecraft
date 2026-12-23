@@ -16,6 +16,7 @@ mod deciding;
 mod editing;
 mod expanding;
 mod fields;
+mod finding;
 mod firestore;
 mod firestore_states;
 mod first;

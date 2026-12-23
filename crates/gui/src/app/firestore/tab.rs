@@ -113,6 +113,9 @@ impl AppView {
                     cx.stop_propagation();
                     this.copy_shown(tab, true, window, cx);
                 }
+                if event.keystroke.key == "escape" && this.close_finding(window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .children(body)
             .into_any_element()

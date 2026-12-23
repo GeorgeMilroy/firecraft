@@ -93,6 +93,7 @@ impl AppView {
             }
             Some(Found::Document(_)) => {
                 parts.extend(self.near_limit(spot, document, theme));
+                parts.extend(self.find_bar(theme, cx));
                 parts.push(match document.section {
                     Section::Metadata => self.document_facts(spot, document, theme),
                     Section::Fields | Section::Json => self.document_data(tab, document, theme, cx),

@@ -1,0 +1,269 @@
+//! Find in what is loaded: the table, the cards, the tree, the JSON and the details.
+
+use std::time::Duration;
+
+use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Pointer;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+use serde_json::json;
+
+use crate::firestore::{DEFAULT, collection, ids, menu_of, stocked};
+use crate::pictures::{first, pictures};
+use crate::rig::Rig;
+use crate::say::{assert_says, fill, has, says};
+use crate::shell::{WIDTHS, is_sound, is_walked, windows};
+
+/// Opens Find with the keyboard and types `text`.
+fn find(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    rig.press(stage, "secondary-f");
+    assert!(stage.tree().focused().unwrap().role.ends_with("Input"));
+    stage.enter(text);
+    rig.settle(stage);
+}
+
+fn position(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    let bar = tree.all("Search").next().unwrap().clone();
+    let mut inside = tree.all("Status").filter(|node| tree.is_inside(node, &bar));
+    inside.next().unwrap().name.clone()
+}
+
+/// The cells that say that they are the current match.
+fn current(stage: &mut Stage<AppView>, role: &str) -> Vec<String> {
+    let tree = stage.tree();
+    let cells = tree.all(role);
+    cells
+        .filter(|cell| cell.description.contains("Current match"))
+        .map(|cell| cell.name.clone())
+        .collect()
+}
+
+#[test]
+fn the_cells_of_the_table_are_stepped_through_without_a_read() {
+    covers!(UI: "UX-108", "UX-315");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let ada = stage.node("GridCell", "ada");
+    stage.click(&ada);
+    let before = rig.network.sent().len();
+    find(&rig, &mut stage, " exam");
+    assert_eq!(position(&mut stage), "1 of 6");
+    assert_says(&mut stage, "Searches loaded content only");
+    pictures(&rig, &mut stage, "find-table", false);
+    let name = |stage: &mut Stage<AppView>| current(stage, "GridCell").join(" ");
+    rig.press(&mut stage, "enter");
+    assert_eq!(position(&mut stage), "2 of 6");
+    assert!(name(&mut stage).starts_with("Berto"));
+    rig.press(&mut stage, "f3 f3");
+    assert_eq!(position(&mut stage), "4 of 6");
+    rig.press(&mut stage, "shift-f3 shift-enter");
+    assert_eq!(position(&mut stage), "2 of 6");
+    rig.press(&mut stage, "shift-f3 shift-f3");
+    assert_eq!(position(&mut stage), "6 of 6", "round and round");
+    // What is selected is not what is found, and it is still shown so.
+    let selected = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let rows = tree.all("Row").filter(|row| row.selected == Some(true));
+        rows.map(|row| row.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(selected(&mut stage), ["ada"]);
+    rig.click(&mut stage, "Button", "Match case");
+    assert_eq!(position(&mut stage), "No matches");
+    assert!(stage.node("Button", "Next match").disabled);
+    rig.click(&mut stage, "Button", "Match case");
+    // Escape leaves nothing marked, and the table has the focus, at the match.
+    rig.press(&mut stage, "f3 escape");
+    assert_eq!(stage.tree().all("Search").count(), 0);
+    assert!(current(&mut stage, "GridCell").is_empty());
+    let owner = stage.tree().focus_owner().unwrap().name.clone();
+    assert_eq!(owner, "Documents of users");
+    let focused = stage.tree().focused().unwrap().name.clone();
+    assert!(focused.ends_with("Example"), "{focused}");
+    assert_eq!(selected(&mut stage), ["ada"]);
+    assert_eq!(rig.network.sent().len(), before);
+}
+
+#[test]
+fn the_current_match_stays_on_its_cell_when_rows_come_and_the_order_changes() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    // Far below what is drawn.
+    find(&rig, &mut stage, "0045");
+    assert_eq!(position(&mut stage), "1 of 1");
+    assert_eq!(current(&mut stage, "GridCell"), ["0045"]);
+    fill(&rig, &mut stage, "Find", "004");
+    rig.press(&mut stage, "f3 f3");
+    assert_eq!(position(&mut stage), "3 of 11");
+    assert_eq!(current(&mut stage, "GridCell"), ["0041"]);
+    rig.click(&mut stage, "Button", "Load more");
+    assert!(
+        ids(&mut stage).contains(&"0041".to_owned()),
+        "the view stays"
+    );
+    assert_eq!(current(&mut stage, "GridCell"), ["0041"]);
+    menu_of(&rig, &mut stage, "ColumnHeader", "ID");
+    let tree = stage.tree();
+    let falling = tree
+        .all("MenuItem")
+        .find(|item| item.name.ends_with("falling"))
+        .unwrap()
+        .clone();
+    stage.click(&falling);
+    rig.settle(&mut stage);
+    let at = position(&mut stage);
+    assert_ne!(at, "3 of 11", "it has another place now");
+    assert!(!at.starts_with("1 of"), "{at}");
+    rig.press(&mut stage, "f3 shift-f3");
+    assert_eq!(current(&mut stage, "GridCell"), ["0041"]);
+}
+
+#[test]
+fn the_tree_is_searched_in_closed_nodes_which_open() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    find(&rig, &mut stage, "lisbon");
+    assert_eq!(position(&mut stage), "1 of 6");
+    let found = current(&mut stage, "GridCell");
+    assert!(found.len() == 1 && found[0].contains("Lisbon"), "{found:?}");
+    pictures(&rig, &mut stage, "find-tree", true);
+    rig.press(&mut stage, "f3");
+    assert_eq!(position(&mut stage), "2 of 6");
+    assert_eq!(current(&mut stage, "GridCell").len(), 1);
+    // A name counts too, once for each document.
+    fill(&rig, &mut stage, "Find", "address");
+    assert_eq!(position(&mut stage), "1 of 6");
+}
+
+#[test]
+fn each_occurrence_in_the_json_is_framed_and_folds_open() {
+    covers!(UI: "UX-108", "UX-111");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "RadioButton", "JSON");
+    rig.click(&mut stage, "Button", "Fold all");
+    find(&rig, &mut stage, "lisbon");
+    assert_eq!(position(&mut stage), "1 of 6");
+    let found = current(&mut stage, "GridCell");
+    assert!(
+        found.len() == 1 && found[0].contains("\"Lisbon\""),
+        "{found:?}"
+    );
+    fill(&rig, &mut stage, "Find", "e");
+    pictures(&rig, &mut stage, "find-json", true);
+    // Another view of the same tab is searched for the same text.
+    rig.click(&mut stage, "RadioButton", "Table");
+    assert!(position(&mut stage).starts_with("1 of "));
+}
+
+#[test]
+fn the_details_are_searched_when_they_have_the_focus() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let ada = stage.node("GridCell", "ada");
+    stage.click(&ada);
+    rig.click(&mut stage, "Button", "Details");
+    let filter = stage
+        .tree()
+        .nodes
+        .iter()
+        .find(|node| node.name == "Filter fields and values" && node.role.ends_with("Input"))
+        .unwrap()
+        .clone();
+    stage.click(&filter);
+    find(&rig, &mut stage, "ada");
+    assert_eq!(position(&mut stage), "1 of 1");
+    assert_says(&mut stage, "Searches the fields in the details");
+    assert_eq!(current(&mut stage, "Label"), ["name"]);
+    assert!(current(&mut stage, "GridCell").is_empty());
+    pictures(&rig, &mut stage, "find-details", true);
+    // The details' own filter leaves less to search.
+    fill(&rig, &mut stage, "Filter fields and values", "active");
+    assert_eq!(position(&mut stage), "No matches");
+    rig.press(&mut stage, "escape");
+    assert_eq!(stage.tree().all("Search").count(), 0);
+}
+
+#[test]
+fn hidden_columns_are_not_searched_and_that_is_said() {
+    covers!(UI: "UX-108", "UX-101");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    find(&rig, &mut stage, "lisbon");
+    assert_eq!(position(&mut stage), "1 of 6");
+    assert!(!says(&mut stage, "hidden column"));
+    menu_of(&rig, &mut stage, "ColumnHeader", "address");
+    rig.click(&mut stage, "MenuItem", "Hide the column");
+    assert_eq!(position(&mut stage), "No matches");
+    assert_says(&mut stage, "1 hidden column is not searched");
+}
+
+#[test]
+fn a_large_result_is_searched_between_frames() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    rig.network.firestore(|documents| {
+        for at in 0..6 {
+            let text = format!("{} needle", "hay ".repeat(60_000));
+            let fields = json!({"text": {"stringValue": text}});
+            documents.put(DEFAULT, &format!("notes/n{at}"), fields);
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "notes");
+    find(&rig, &mut stage, "needle");
+    // Whatever the clock did, a slice is not all of it before time passes.
+    let early = position(&mut stage);
+    for _ in 0..20 {
+        stage.advance(Duration::from_millis(2));
+    }
+    assert_eq!(position(&mut stage), "1 of 6");
+    assert_ne!(early, "1 of 6", "it was not all done at once");
+    // Closing it ends it, and another text begins again.
+    fill(&rig, &mut stage, "Find", "hay");
+    rig.press(&mut stage, "escape");
+    assert_eq!(stage.tree().all("Search").count(), 0);
+}
+
+#[test]
+fn a_document_is_searched_and_the_menu_offers_it() {
+    covers!(UI: "UX-108");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    rig.click(&mut stage, "MenuItem", "Open the document");
+    find(&rig, &mut stage, "lisbon");
+    assert_eq!(position(&mut stage), "1 of 1");
+    assert_eq!(current(&mut stage, "GridCell").len(), 1);
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Search", "Find"));
+    // What is known of the document besides its data is no such view.
+    rig.click(&mut stage, "RadioButton", "Metadata");
+    rig.press(&mut stage, "secondary-f");
+    assert!(!has(&mut stage, "Search", "Find"));
+}
+
+#[test]
+fn it_speaks_and_can_be_walked_in_every_window() {
+    covers!(UI: "UX-044", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    find(&rig, &mut stage, "a");
+    for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+        rig.adapt(&mut stage, setup);
+        is_sound("find", setup, &mut stage);
+    }
+    is_walked("find", WIDTHS[3], &mut stage);
+}

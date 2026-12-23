@@ -56,6 +56,7 @@ impl AppView {
             self.going = None;
             self.chooser = None;
             self.expanded = None;
+            self.finding = None;
             self.lock = Some(Lock {
                 passphrase,
                 failures: self.front.vault.failures,

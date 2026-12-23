@@ -85,6 +85,8 @@ pub struct AppView {
     chooser: Option<firestore::columns::Open>,
     /// A value that is shown whole.
     expanded: Option<firestore::expanded::Open>,
+    /// The find bar.
+    finding: Option<firestore::finding::Open>,
     /// What the sidebar's tree shows.
     side: side::Side,
     /// The tables and trees of the Firestore tabs.
@@ -214,6 +216,7 @@ impl AppView {
             going: None,
             chooser: None,
             expanded: None,
+            finding: None,
             side: side::Side::default(),
             panes: HashMap::new(),
             held,
@@ -311,6 +314,7 @@ impl AppView {
         self.sync_expanded(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
+        self.sync_finding(window, cx);
         self.sync_editors(window, cx);
         self.sync_settings_page(window, cx);
         self.sync_activity(window, cx);
@@ -412,6 +416,10 @@ impl AppView {
             if !event.is_held {
                 self.copy_shown(tab, true, window, cx);
             }
+            return;
+        }
+        if self.finds_with(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if keys::is(shortcuts::SAVE, event) && self.is_editing() {

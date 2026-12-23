@@ -5,11 +5,12 @@
 //! Only the fields in view are built, and beside them those whose button Tab goes to next.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Role,
-    ScrollHandle, SharedString, Stateful, Subscription, Window, div,
+    ScrollHandle, SharedString, Stateful, Subscription, Window, div, px,
 };
 
 use super::Use;
@@ -17,12 +18,14 @@ use super::button::{Button, Height, Kind};
 use super::field::{self, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
+use super::table::frame_around;
 use super::value::{Value, json};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines};
 use crate::theme::Theme;
 use firecraft_i18n::tr;
+use firecraft_ui_core::data_views::search::Found;
 
 /// The user closed the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,9 +101,11 @@ impl Field {
             .any(|text| text.to_lowercase().contains(wanted))
     }
 
+    /// `found` says whether its name, and its value, holds a match of Find.
     fn draw(
         &self,
         at: usize,
+        found: [Found; 2],
         link: Option<FocusHandle>,
         theme: &Theme,
         cx: &Context<Details>,
@@ -110,7 +115,11 @@ impl Field {
             .id(("field", at))
             .relative()
             .semantics(Role::Label, self.name.clone(), States::default())
-            .described(self.kind.clone())
+            .described(if found.contains(&Found::Current) {
+                tr!("Current match. {about}", about = self.kind.as_ref()).into()
+            } else {
+                self.kind.clone()
+            })
             .valued(self.text.clone())
             .w_full()
             .flex()
@@ -122,6 +131,8 @@ impl Field {
             .border_color(c.border)
             .child(
                 div()
+                    .relative()
+                    .children(frame_around(found[0], theme))
                     .w_full()
                     .flex()
                     .items_center()
@@ -144,13 +155,15 @@ impl Field {
             )
             .child(
                 div()
+                    .relative()
+                    .children(frame_around(found[1], theme))
                     .w_full()
                     .typeset(Type::MonoSmall, theme)
                     .text_color(self.value.map_or(c.text, |value| value.ink(&c)))
                     .when(self.value == Some(Value::Null), Styled::italic)
                     .map(|el| match self.value {
-                        Some(_) => el.child(inert_lines(&self.text)),
-                        None => el.child(json(&self.text, theme)),
+                        Some(_) => el.child(div().relative().child(inert_lines(&self.text))),
+                        None => el.child(div().relative().child(json(&self.text, theme))),
                     }),
             )
             .children(self.link.clone().zip(link).map(|(link, focus)| {
@@ -166,8 +179,13 @@ impl Field {
     }
 }
 
+/// Says whether the name and the value of a field hold a match of Find.
+pub type Finds = Rc<dyn Fn(usize) -> [Found; 2]>;
+
 /// See the module documentation.
 pub struct Details {
+    /// The panel as a whole.
+    place: FocusHandle,
     title: SharedString,
     fields: Vec<Field>,
     /// The name of the button that opens the row itself.
@@ -181,6 +199,10 @@ pub struct Details {
     links: HashMap<usize, FocusHandle>,
     column: Entity<Column<usize>>,
     scroll: ScrollHandle,
+    /// Counts the changes of the fields that are shown.
+    version: u64,
+    /// What Find found in the name and the value of a field, by its place among those shown.
+    found: Option<Finds>,
     _filtered: Subscription,
 }
 
@@ -209,6 +231,7 @@ impl Details {
             }
         });
         Self {
+            place: cx.focus_handle(),
             title: title.into(),
             fits: (0..fields.len()).collect(),
             fields,
@@ -218,11 +241,72 @@ impl Details {
             links: HashMap::new(),
             column: cx.new(|_| Column::default()),
             scroll: ScrollHandle::new(),
+            version: 0,
+            found: None,
             _filtered: filtered,
         }
     }
 
+    /// Whether something in the panel has the focus.
+    #[must_use]
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.place.contains_focused(window, cx)
+    }
+
+    /// Counts the changes of what [`Self::texts`] gives.
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The names and the values of the fields that are shown.
+    #[must_use]
+    pub fn texts(&self) -> Vec<[SharedString; 2]> {
+        let fields = self.fits.iter().filter_map(|at| self.fields.get(*at));
+        fields
+            .map(|field| [field.name.clone(), field.text.clone()])
+            .collect()
+    }
+
+    /// Frames what Find found, or nothing any more.
+    pub fn set_found(&mut self, found: Option<Finds>, cx: &mut Context<Self>) {
+        self.found = found;
+        cx.notify();
+    }
+
+    /// Brings the field at `place` among those shown into view.
+    pub fn go_to(&mut self, place: usize, cx: &mut Context<Self>) {
+        let assumed = Self::assumed(&Theme::of(cx));
+        let column = self.column.read(cx);
+        let high = |at: &usize| column.height(at).unwrap_or(assumed);
+        let before: f32 = self.fits.iter().take(place).map(high).sum();
+        let own = self.fits.get(place).map_or(assumed, high);
+        let now = self.scroll.offset();
+        let (from, view) = (
+            -f32::from(now.y),
+            f32::from(self.scroll.bounds().size.height),
+        );
+        if before < from || before + own > from + view {
+            let most = f32::from(self.scroll.max_offset().y);
+            self.scroll
+                .set_offset(gpui::point(now.x, px(-before.min(most))));
+        }
+        cx.notify();
+    }
+
+    /// The height of a field whose value takes one line: its name, the value and the room around
+    /// them.
+    fn assumed(theme: &Theme) -> f32 {
+        let line = |step: Type| f32::from(step.size(theme)) * theme.line_height;
+        line(Type::Button)
+            + line(Type::MonoSmall)
+            + f32::from(theme.space.xs)
+            + 2.0 * f32::from(theme.space.s)
+            + f32::from(theme.hairline)
+    }
+
     fn sift(&mut self, cx: &App) {
+        self.version = self.version.wrapping_add(1);
         let wanted = self.filter.read(cx).value().trim().to_lowercase();
         let fields = self.fields.iter().enumerate();
         self.fits = fields
@@ -268,13 +352,7 @@ impl Details {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let column = self.column.read(cx);
-        // Its name, one line of value and the room around them.
-        let line = |step: Type| f32::from(step.size(theme)) * theme.line_height;
-        let assumed = line(Type::Button)
-            + line(Type::MonoSmall)
-            + f32::from(theme.space.xs)
-            + 2.0 * f32::from(theme.space.s)
-            + f32::from(theme.hairline);
+        let assumed = Self::assumed(theme);
         let high = |place: usize| {
             let at = self.fits.get(place);
             at.and_then(|at| column.height(at)).unwrap_or(assumed)
@@ -313,9 +391,13 @@ impl Details {
                 if let Some(link) = &link {
                     links.insert(at, link.clone());
                 }
+                let found = self
+                    .found
+                    .as_ref()
+                    .map_or_else(Default::default, |found| found(place));
                 Some(
                     field
-                        .draw(at, link, theme, cx)
+                        .draw(at, found, link, theme, cx)
                         .aria_position_in_set(place.saturating_add(1))
                         .aria_size_of_set(count)
                         .child(inview::gauge(&self.column, &self.scroll, at, high))
@@ -393,6 +475,7 @@ impl Render for Details {
         let none = self.fits.is_empty();
         div()
             .id("details")
+            .track_focus(&self.place)
             .semantics(Role::Complementary, self.title.clone(), States::default())
             .size_full()
             .flex()

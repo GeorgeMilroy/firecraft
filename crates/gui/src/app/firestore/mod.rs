@@ -12,6 +12,7 @@ mod copy;
 mod database;
 mod document;
 pub(super) mod expanded;
+pub(super) mod finding;
 pub(super) mod going;
 pub(super) mod library;
 mod meter;

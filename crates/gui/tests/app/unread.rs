@@ -465,3 +465,20 @@ fn a_question_about_everything_that_a_later_page_overtakes_says_so_and_sends_not
     assert!(!says(&mut stage, "Type the project ID"));
     assert_eq!(rig.network.commits(), 0);
 }
+
+#[test]
+fn a_search_says_that_they_are_not_in_it() {
+    covers!(UI: "SEC-061", "FS-053", "UX-108");
+    let rig = with_unread();
+    for view in ["Table", "Tree", "JSON"] {
+        let mut stage = users(&rig, view);
+        rig.press(&mut stage, "secondary-f");
+        stage.enter("held");
+        rig.settle(&mut stage);
+        assert!(says(&mut stage, "No matches"), "{view}");
+        assert!(
+            says(&mut stage, "Not in it: 1 document that cannot be read here"),
+            "{view}"
+        );
+    }
+}

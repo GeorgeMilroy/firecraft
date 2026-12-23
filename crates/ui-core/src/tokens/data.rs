@@ -278,3 +278,18 @@ pub const PLACES_DIAGONALS: usize = PLACES_EDITS * 2 + 3;
 pub const PLACES_DIAGONAL_STEP: isize = 2;
 /// How many characters of a refused segment of a path are named.
 pub const NAMED_SEGMENT: usize = 40;
+
+// ----- Find (UX-108) ---------------------------------------------------------------------------
+
+/// How much text is searched at a time, in bytes, before the interface goes on.
+pub const FIND_SLICE_BYTES: usize = 128 * 1024;
+/// What it costs to write one short text, counted as so many bytes of a long one.
+pub const FIND_PART_BYTES: usize = 32;
+/// How many matches are kept.
+pub const FIND_MATCHES: usize = 1_000_000;
+/// The longest text that is searched for, in characters.
+pub const FIND_TEXT: usize = 1_000;
+/// How long the interface has for itself between two slices.
+pub const FIND_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+/// The most matches of one line that are framed one by one; with more the line is framed.
+pub const FIND_FRAMES: usize = 100;

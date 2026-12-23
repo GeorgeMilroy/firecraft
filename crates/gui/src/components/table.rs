@@ -28,6 +28,10 @@ use super::spinner::spinner;
 use super::tooltip::{Tip, attach};
 use super::value::Value;
 use super::{Look, Use, inner_ring, is_ringed};
+use firecraft_i18n::tr;
+use firecraft_ui_core::data_views::search::Found;
+use firecraft_ui_core::tokens::data::FIND_FRAMES;
+
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -179,6 +183,35 @@ pub trait Rows {
     fn open(&self, _row: usize) -> Option<bool> {
         None
     }
+}
+
+/// What Find found in the rows (UX-108).
+pub trait Finds {
+    /// Whether the cell of `row` in the column with the id `column` holds a match.
+    fn cell(&self, row: usize, column: &str) -> Found;
+    /// Where the matches are in the text of `row`, and which is the current one. Only of the
+    /// [lines](Table::lines) of a text.
+    fn ranges(&self, _row: usize) -> Vec<(Range<usize>, Found)> {
+        Vec::new()
+    }
+}
+
+/// The frame of a match, over the ground of what holds it. The current one's is stronger.
+pub(super) fn frame(found: Found, theme: &Theme) -> Option<Div> {
+    let c = theme.colors;
+    let (width, ink) = match found {
+        Found::No => return None,
+        Found::Match => (theme.hairline, c.warning),
+        Found::Current => (theme.mark, c.accent),
+    };
+    let frame = div().absolute().inset_0().rounded(theme.radius_row);
+    Some(frame.bg(c.selected).border(width).border_color(ink))
+}
+
+/// The [`frame`] around a text that has no room of its own: a little wider than it.
+pub(super) fn frame_around(found: Found, theme: &Theme) -> Option<Div> {
+    let out = px(-f32::from(theme.space.xs));
+    frame(found, theme).map(|frame| frame.left(out).right(out))
 }
 
 /// The order the rows have by a column.
@@ -527,6 +560,17 @@ fn near(number: f64) -> Pixels {
     px(number as f32)
 }
 
+/// The nearest offset to `offset` that has what is between `from` and `to` in view.
+fn toward(offset: f64, from: f64, to: f64, view: f64) -> f64 {
+    if from < offset || to - from > view {
+        from
+    } else if to > offset + view {
+        to - view
+    } else {
+        offset
+    }
+}
+
 /// A column whose edge is dragged: where the pointer took it, and its width then.
 #[derive(Clone, Debug)]
 struct Resizing {
@@ -576,6 +620,7 @@ pub struct Table {
     movable: bool,
     /// A press on the mark of a cut value asks for the whole of it.
     expands: bool,
+    found: Option<Rc<dyn Finds>>,
     moving: Option<Moving>,
     /// A header was dragged: letting go of it is no click.
     dropped: bool,
@@ -621,6 +666,7 @@ impl Table {
             resizing: None,
             movable: false,
             expands: false,
+            found: None,
             moving: None,
             dropped: false,
             frame: Frame::default(),
@@ -737,6 +783,12 @@ impl Table {
         cx.notify();
     }
 
+    /// Frames what Find found, or nothing any more.
+    pub fn set_found(&mut self, found: Option<Rc<dyn Finds>>, cx: &mut Context<Self>) {
+        self.found = found;
+        cx.notify();
+    }
+
     /// Whether rows are being loaded.
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.usable = if busy { Use::Busy } else { Use::Ready };
@@ -800,18 +852,19 @@ impl Table {
         self.active.column = self.active.column.min(self.columns.len().saturating_sub(1));
     }
 
+    /// Brings the part of the active cell between `from` and `to`, in points from its left edge,
+    /// into view.
+    pub fn go_along(&mut self, from: f32, to: f32, cx: &mut Context<Self>) {
+        let frame = &self.frame;
+        let left = frame.edge(self.active.column) - frame.held();
+        let (from, to) = (left + f64::from(from), left + f64::from(to));
+        self.offset.0 = toward(self.offset.0, from, to, frame.across.view);
+        cx.notify();
+    }
+
     /// Scrolls so that the active cell is in view.
     fn reveal(&mut self) {
         let frame = &self.frame;
-        let toward = |offset: f64, from: f64, to: f64, view: f64| {
-            if from < offset || to - from > view {
-                from
-            } else if to > offset + view {
-                to - view
-            } else {
-                offset
-            }
-        };
         if let Some(row) = self.active.row {
             let top = to_f64(row) * frame.row;
             self.offset.1 = toward(self.offset.1, top, top + frame.row, frame.height);
@@ -1512,6 +1565,24 @@ impl Draw<'_> {
             Type::MonoSmall
         };
         let name = cell.spoken.clone().unwrap_or_else(|| inert(&cell.text));
+        let finds = self.table.found.as_ref();
+        let ranges = finds.map(|finds| finds.ranges(row)).unwrap_or_default();
+        // A text that is not drawn as it is has its parts elsewhere.
+        let apart = ranges.len() <= FIND_FRAMES && inert(&cell.text) == cell.text;
+        let found = match finds {
+            None => Found::No,
+            Some(finds) if ranges.is_empty() => finds.cell(row, &column.id),
+            Some(_) if apart => Found::No,
+            Some(_) if ranges.iter().any(|(_, found)| *found == Found::Current) => Found::Current,
+            Some(_) => Found::Match,
+        };
+        let is_current =
+            found == Found::Current || ranges.iter().any(|(_, found)| *found == Found::Current);
+        let text = if apart && !ranges.is_empty() {
+            self.pieces(&cell, &ranges)
+        } else {
+            self.text(&cell)
+        };
         let drawn = self
             .slot(at)
             .id(column.id.clone())
@@ -1520,6 +1591,7 @@ impl Draw<'_> {
             .aria_column_index(at)
             .typeset(step, theme)
             .text_color(ink)
+            .children(frame(found, theme))
             .when(
                 cell.manner == Manner::Data(Value::Number) && !self.table.tree,
                 Styled::justify_end,
@@ -1532,9 +1604,16 @@ impl Draw<'_> {
                 cell.icon
                     .map(|icon| glyph(icon, theme.icon_xs, c.text_muted)),
             )
-            .child(div().min_w_0().truncate().child(self.text(&cell)))
+            .child(div().relative().min_w_0().truncate().child(text))
             .children(cell.mark.map(|mark| glyph(mark, theme.icon_xs, c.warning)))
-            .when_some(cell.tip.clone(), |el, tip| el.described(tip));
+            .map(|el| match (cell.tip.clone(), is_current) {
+                (Some(tip), true) => {
+                    el.described(tr!("Current match. {about}", about = tip.as_ref()))
+                }
+                (None, true) => el.described(tr!("Current match")),
+                (Some(tip), false) => el.described(tip),
+                (None, false) => el,
+            });
         let active = self.is_active(Some(row), at);
         let shown = active && self.ringed && cell.tip.is_some();
         let drawn = attach(drawn, cell.tip.map(Tip::new), shown, theme);
@@ -1548,11 +1627,16 @@ impl Draw<'_> {
         if cell.inks.is_empty() || shown != cell.text {
             return shown.into_any_element();
         }
+        self.inked(&cell.text, &cell.inks, 0..cell.text.len())
+    }
+
+    /// The part `of` a text, in the inks of the whole.
+    fn inked(&self, text: &str, inks: &[(Range<usize>, Ink)], of: Range<usize>) -> AnyElement {
         let c = self.theme.colors;
-        let marks: Vec<_> = cell
-            .inks
+        let marks: Vec<_> = inks
             .iter()
-            .map(|(range, ink)| {
+            .filter_map(|(range, ink)| {
+                let (from, to) = (range.start.max(of.start), range.end.min(of.end));
                 let color = match ink {
                     Ink::Data(value) => value.ink(&c),
                     Ink::Quiet => c.text_muted,
@@ -1561,12 +1645,38 @@ impl Draw<'_> {
                     color: Some(color.into()),
                     ..HighlightStyle::default()
                 };
-                (range.clone(), style)
+                let from_here = from.checked_sub(of.start)?..to.checked_sub(of.start)?;
+                (from < to).then_some((from_here, style))
             })
             .collect();
-        StyledText::new(shown)
+        let part = text.get(of).unwrap_or_default().to_owned();
+        StyledText::new(part)
             .with_highlights(marks)
             .into_any_element()
+    }
+
+    /// The text of `cell` in one line, with the matches of Find framed.
+    fn pieces(&self, cell: &Cell, ranges: &[(Range<usize>, Found)]) -> AnyElement {
+        let mut line = div().flex().whitespace_nowrap();
+        let mut from = 0;
+        let piece = |of: Range<usize>, found: Found| {
+            let text = self.inked(&cell.text, &cell.inks, of);
+            let piece = div().relative().flex_none();
+            piece
+                .children(frame(found, &self.theme))
+                .child(div().relative().child(text))
+        };
+        for (range, found) in ranges {
+            if from < range.start {
+                line = line.child(piece(from..range.start, Found::No));
+            }
+            line = line.child(piece(range.clone(), *found));
+            from = range.end;
+        }
+        if from < cell.text.len() {
+            line = line.child(piece(from..cell.text.len(), Found::No));
+        }
+        line.into_any_element()
     }
 
     /// The indent of `row` in a tree, and the chevron that opens and closes it.

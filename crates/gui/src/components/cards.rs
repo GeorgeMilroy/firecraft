@@ -13,8 +13,11 @@ use gpui::{
 };
 
 use super::choice::asks_for_menu;
-use super::table::{Cell, Rows};
+use super::table::{Cell, Finds, Rows, frame_around};
 use super::{Look, inner_ring, is_ringed};
+use firecraft_i18n::tr;
+use firecraft_ui_core::data_views::search::Found;
+
 use crate::icons::draw_glyph;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -48,6 +51,7 @@ pub struct Cards {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     active: usize,
+    found: Option<Rc<dyn Finds>>,
 }
 
 impl EventEmitter<Event> for Cards {}
@@ -69,6 +73,7 @@ impl Cards {
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             active: 0,
+            found: None,
         }
     }
 
@@ -77,6 +82,25 @@ impl Cards {
         self.lines = lines;
         self.rows = rows;
         cx.notify();
+    }
+
+    /// Frames what Find found, or nothing any more.
+    pub fn set_found(&mut self, found: Option<Rc<dyn Finds>>, cx: &mut Context<Self>) {
+        self.found = found;
+        cx.notify();
+    }
+
+    /// Makes the card of `row` active and brings it into view.
+    pub fn go_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.active = row.min(self.rows.count().saturating_sub(1));
+        self.scroll
+            .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn found(&self, row: usize, column: &str) -> Found {
+        let finds = self.found.as_ref();
+        finds.map_or(Found::No, |finds| finds.cell(row, column))
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -121,13 +145,19 @@ impl Cards {
     ) -> impl IntoElement {
         let c = theme.colors;
         let title = self.rows.cell(row, &self.title);
-        let cells: Vec<(SharedString, Cell)> = self
+        let cells: Vec<(SharedString, Cell, Found)> = self
             .lines
             .iter()
-            .map(|line| (line.label.clone(), self.rows.cell(row, &line.id)))
+            .map(|line| {
+                let cell = self.rows.cell(row, &line.id);
+                (line.label.clone(), cell, self.found(row, &line.id))
+            })
             .collect();
+        let titled = self.found(row, &self.title);
+        let is_current =
+            titled == Found::Current || cells.iter().any(|(_, _, found)| *found == Found::Current);
         let mut name = title.said().to_string();
-        for (label, cell) in &cells {
+        for (label, cell, _) in &cells {
             name.push_str(", ");
             name.push_str(label);
             name.push_str(": ");
@@ -138,6 +168,7 @@ impl Cards {
             div()
                 .id(("card", row))
                 .semantics(Role::ListItem, spoken(&name), States::default())
+                .when(is_current, |el| el.described(tr!("Current match")))
                 .aria_position_in_set(row.saturating_add(1))
                 .aria_size_of_set(self.rows.count())
                 .when(
@@ -174,14 +205,23 @@ impl Cards {
                 )
                 .child(
                     div()
+                        .relative()
                         .w_full()
-                        .truncate()
-                        .typeset(Type::Mono, theme)
-                        .text_color(c.text)
-                        .child(inert(&title.clone().shown())),
+                        .children(frame_around(titled, theme))
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .truncate()
+                                .typeset(Type::Mono, theme)
+                                .text_color(c.text)
+                                .child(inert(&title.clone().shown())),
+                        ),
                 )
-                .children(cells.into_iter().map(|(label, cell)| {
+                .children(cells.into_iter().map(|(label, cell, found)| {
                     div()
+                        .relative()
+                        .children(frame_around(found, theme))
                         .w_full()
                         .flex()
                         .items_center()

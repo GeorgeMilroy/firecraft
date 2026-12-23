@@ -124,6 +124,7 @@ impl AppView {
                 .into_any_element()
         }));
         parts.extend(self.filter_panel(tab, collection, theme, cx));
+        parts.extend(self.find_bar(theme, cx));
         if collection.rows().is_empty() {
             parts.push(self.no_documents(tab, collection, theme, cx));
         } else if collection.order().is_empty() {
@@ -552,6 +553,7 @@ impl AppView {
             }
             offers.push(Offer::Line);
         }
+        offers.extend(self.find_offer());
         offers.extend(self.whole_document_offers(tab));
         if !offers.is_empty() && !matches!(offers.last(), Some(Offer::Line)) {
             offers.push(Offer::Line);

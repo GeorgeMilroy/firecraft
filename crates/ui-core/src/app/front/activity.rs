@@ -156,7 +156,7 @@ pub(super) struct Timing<'a> {
 
 /// Why the log is not read again at once.
 #[derive(Default)]
-enum Wait {
+pub(super) enum Wait {
     #[default]
     None,
     /// More may come within this time.
@@ -167,7 +167,7 @@ enum Wait {
 
 impl Wait {
     /// Whether the log can be read now. A time that was to begin begins.
-    fn is_over(&mut self, timing: Timing<'_>) -> bool {
+    pub(super) fn is_over(&mut self, timing: Timing<'_>) -> bool {
         if let Self::Begins(time) = *self {
             let over = Arc::new(AtomicBool::new(false));
             let (says, wake) = (Arc::clone(&over), Arc::clone(timing.wake));

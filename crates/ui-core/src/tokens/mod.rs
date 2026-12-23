@@ -292,6 +292,19 @@ pub mod workspace {
     /// The widest a workspace tab's title is drawn before it is cut short, in points; its
     /// accessible name stays whole.
     pub const TAB_TITLE_MAX: f32 = 200.0;
+    /// The least time between two saves of the open tabs (UX-024).
+    pub const SESSION_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+    /// How the record of the open tabs writes the ratio of a split: in ten-thousandths.
+    pub const RATIO_WHOLE: f32 = 10_000.0;
+    /// How many of the newest runs of a database are looked through for one that just ran.
+    pub const RUNS_LOOKED_THROUGH: usize = 10;
+    /// How often a run is looked for that is not in the history: it is written beside the
+    /// request.
+    pub const RUN_LOOKUPS: u8 = 3;
+    /// The most tabs that are restored, and the longest path of one in bytes: more than any
+    /// that a user opens, and a bound for a record that is damaged.
+    pub const RESTORED_TABS: usize = 500;
+    pub const RESTORED_TEXT: usize = 8_192;
     /// The most characters a custom tab title keeps (UX-307).
     pub const TITLE_CHARACTERS: usize = 120;
 }

@@ -584,6 +584,19 @@ pub(super) struct Found {
     pub run: bool,
 }
 
+/// What was given to a run, as the history keeps it.
+pub(super) fn answers_of(kept: query_history::AnswersView) -> Answers {
+    let values = kept.values.iter().filter_map(|(name, text)| {
+        let json = super::query::index::part_of(text)?;
+        let value = firecraft_model::firestore::rest::read_value(&json).ok()?;
+        Some((name.clone(), value))
+    });
+    Answers {
+        values: values.collect(),
+        wildcards: kept.wildcards,
+    }
+}
+
 enum Fetch {
     Run(Invocation<query_history::GetOutput>),
     Saved(Invocation<saved_queries::GetOutput>),
@@ -861,18 +874,7 @@ impl Library {
         // The tab is of that database.
         let named = query.database.take();
         Some(Found {
-            answers: answers.map(|answers| Answers {
-                values: answers
-                    .values
-                    .iter()
-                    .filter_map(|(name, text)| {
-                        let json = super::query::index::part_of(text)?;
-                        let value = firecraft_model::firestore::rest::read_value(&json).ok()?;
-                        Some((name.clone(), value))
-                    })
-                    .collect(),
-                wildcards: answers.wildcards,
-            }),
+            answers: answers.map(answers_of),
             origin: origin.map(|(id, name)| Origin {
                 id,
                 name,

@@ -52,11 +52,25 @@ impl PaneId {
     pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
+
+    /// Its number, by which a view tells the panes apart.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 /// A split of the layout, for the life of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SplitId(u64);
+
+impl SplitId {
+    /// Its number, by which a view tells the splits apart.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
 
 /// The type of a tab (UX-306), by the name the session keeps: lower-case words joined by dots,
 /// such as `connection.overview`.
@@ -580,6 +594,8 @@ pub enum Target {
 /// A tab that was closed, as **Recently closed** lists it (UX-308).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Closed {
+    /// The number it had: what was kept for it beside the model is found by it.
+    pub tab: TabId,
     /// The pane it was in, and its place there.
     pub pane: PaneId,
     pub index: usize,
@@ -824,6 +840,7 @@ impl Workspace {
         self.closed.insert(
             0,
             Closed {
+                tab,
                 pane,
                 index,
                 visit: taken.visit,
@@ -1063,6 +1080,19 @@ impl Workspace {
         match self.tab_mut(tab) {
             Some(kept) if kept.visit.place.connection != connection => {
                 kept.visit.place.connection = connection.to_owned();
+                kept.loaded = false;
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
+    /// Shows the same path of `tab` in another database of its connection, not loaded: what a
+    /// tab offers whose connection is not known to have its database (UX-309).
+    pub fn change_database(&mut self, tab: TabId, database: &str) -> bool {
+        match self.tab_mut(tab) {
+            Some(kept) if kept.visit.place.database.as_deref() != Some(database) => {
+                kept.visit.place.database = Some(database.to_owned());
                 kept.loaded = false;
                 true
             }

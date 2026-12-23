@@ -29,6 +29,10 @@ pub const MINIMIZE_WINDOW: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::M);
 /// tab claims the key first.
 pub const CLOSE_WINDOW: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::W);
 
+/// Opens a tab after the focused one (UX-020); on the web, where the browser keeps `Mod+T`,
+/// `Alt+T`.
+pub const NEW_TAB: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::T);
+pub const NEW_TAB_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::T);
 /// Closes the focused tab (UX-021); on the web, where the browser keeps `Mod+W`, `Alt+W`.
 pub const CLOSE_TAB: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::W);
 pub const CLOSE_TAB_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::W);

@@ -27,7 +27,7 @@ mod left_and_come_back_to {
     }
 
     impl Rig {
-        fn clear_history(&mut self) {
+        pub(in super::super) fn clear_history(&mut self) {
             let engine = self.engine.by(Caller::Interface);
             let params = query_history::ClearParams { connection: None };
             let given = vec![String::from("query_history")];

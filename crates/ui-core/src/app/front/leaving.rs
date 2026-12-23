@@ -164,19 +164,30 @@ impl Front {
         };
         match action {
             Action::CloseTab(tab)
+            | Action::SetConnection(tab, _)
+            | Action::SetDatabase(tab, _)
             | Action::Firestore(
                 Reading::Refresh(tab)
+                | Reading::Clear(tab)
                 | Reading::Run(tab)
                 | Reading::RunFilter(tab)
                 | Reading::SortOnServer(tab, ..)
                 | Reading::Load(tab)
                 | Reading::ShowMissing(tab, _)
-                | Reading::Again(tab)
-                | Reading::Back(tab)
-                | Reading::Forward(tab),
+                | Reading::Again(tab),
             ) => vec![*tab],
-            Action::CloseOtherTabs(tab) => self.workspace.others(*tab),
-            Action::CloseTabsToTheRight(tab) => self.workspace.to_the_right(*tab),
+            // Where there is nowhere to go, nothing is left.
+            Action::Firestore(Reading::Back(tab)) => {
+                let tab = self.workspace.tab(*tab);
+                let tab = tab.filter(|tab| tab.can_go_back());
+                tab.map(|tab| tab.id()).into_iter().collect()
+            }
+            Action::Firestore(Reading::Forward(tab)) => {
+                let tab = self.workspace.tab(*tab);
+                let tab = tab.filter(|tab| tab.can_go_forward());
+                tab.map(|tab| tab.id()).into_iter().collect()
+            }
+            Action::CloseTabs(tabs) => tabs.clone(),
             Action::Firestore(Reading::Open(spot) | Reading::OpenTyped(spot)) => replaced(spot),
             Action::RemoveConnection(id) => of(id),
             Action::EraseAllData => {
@@ -233,8 +244,12 @@ impl Front {
     /// The user closes the application. Whether it may close at once; otherwise it is asked, and
     /// [`Front::quits`] says when it may.
     pub fn may_quit(&mut self) -> bool {
-        if self.quits || !self.has_unsaved() {
+        if self.quits {
             return true;
+        }
+        if !self.has_unsaved() {
+            // The open tabs are saved first, which takes a moment and no answer.
+            return !self.save_session_last();
         }
         let edits = self.edits_of(None);
         let new = self.firestore.writing.is_making();
@@ -259,7 +274,7 @@ impl Front {
             // Only what is on its way is left, and the user does not wait for it.
             Leave::Discard if only_waits && leaving.quits() => {
                 self.leaving = None;
-                self.quits = true;
+                self.quits = !self.save_session_last();
             }
             Leave::Discard => {
                 let edits = leaving.edits.clone();
@@ -296,6 +311,8 @@ impl Front {
 
     /// Goes on with what was asked for once nothing would be lost by it.
     pub(super) fn follow_leaving(&mut self) {
+        // The app was asked to close, and only waited for its tabs to be saved.
+        self.quits |= self.is_session_closed();
         let writing = &self.firestore.writing;
         let Some(leaving) = &mut self.leaving else {
             return;
@@ -321,7 +338,7 @@ impl Front {
             match leaving.after {
                 _ if !leaving.waits => {}
                 After::Nothing => {}
-                After::Quit => self.quits = true,
+                After::Quit => self.quits = !self.save_session_last(),
                 After::Act(action, class) => self.perform(*action, class),
             }
         } else if leaving.waits && !left.iter().any(|edit| edit.is_saving()) {

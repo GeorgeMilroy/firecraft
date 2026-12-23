@@ -926,9 +926,9 @@ mod a_change {
             Action::CloseTab(tab),
             Action::Firestore(Reading::Refresh(tab)),
             Action::Firestore(Reading::Open(other)),
-            Action::Firestore(Reading::Back(tab)),
-            Action::Firestore(Reading::Forward(tab)),
             Action::Firestore(Reading::Load(tab)),
+            Action::Firestore(Reading::Clear(tab)),
+            Action::SetDatabase(tab, String::from("reports")),
             Action::RemoveConnection(rig.connection.clone()),
             Action::EraseAllData,
         ] {

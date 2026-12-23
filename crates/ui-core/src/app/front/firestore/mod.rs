@@ -21,6 +21,7 @@ pub mod logged;
 pub mod many;
 pub mod meter;
 pub mod query;
+pub mod remember;
 pub mod rows;
 mod running;
 mod sending;
@@ -53,6 +54,7 @@ use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::logged::{Logged, Looking};
 use self::meter::Meter;
+use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
 use self::spot::{Spot, SpotKind};
@@ -107,6 +109,8 @@ pub enum Reading {
     StopListing(Spot),
     /// Reads what a tab that is not loaded shows.
     Load(TabId),
+    /// Lets go of what a tab has read, and keeps its query and its view (UX-311).
+    Clear(TabId),
     Refresh(TabId),
     MoreInTab(TabId),
     /// Asks once more for a read that was refused, stopped or not agreed to.
@@ -203,6 +207,8 @@ pub struct Firestore {
     /// What each tab keeps of the collections in its history, but the one it shows. In memory
     /// only, and for as long as the tab can go back to them.
     kept: HashMap<(TabId, Spot), Kept>,
+    /// What the session keeps of the queries, and what came back of them.
+    remembered: Remembered,
     /// Databases opened by a typed ID that is not saved yet.
     typed: HashSet<Spot>,
     saving: Vec<(Spot, Running<ResourceOutput>)>,
@@ -421,11 +427,16 @@ impl Firestore {
             self.put_away(tab);
         }
         self.writing.let_go(workspace);
+        self.remembered.let_go(workspace);
+        let closed = workspace.closed();
         self.kept.retain(|(tab, spot), _| {
-            workspace.tab(*tab).is_some_and(|tab| {
-                tab.visits()
-                    .any(|visit| Spot::of(&visit.place).as_ref() == Some(spot))
-            })
+            let shows = |place| Spot::of(place).as_ref() == Some(spot);
+            // A tab that is reopened has its query and view again (UX-308).
+            let mut closed = closed.iter().filter(|closed| closed.tab == *tab);
+            closed.any(|closed| shows(&closed.visit.place))
+                || workspace
+                    .tab(*tab)
+                    .is_some_and(|tab| tab.visits().any(|visit| shows(&visit.place)))
         });
     }
 
@@ -530,6 +541,7 @@ impl Firestore {
         now: UtcTime,
     ) {
         self.let_go(workspace);
+        self.follow_restored(connections);
         let reader = Reader::new(engine, &self.endings);
         // What was cancelled may have read something until then (FS-140).
         let mut ended = self.endings.ended();
@@ -733,6 +745,7 @@ impl Firestore {
             return;
         };
         self.put_away(tab);
+        self.remembered.was_loaded(tab);
         workspace.set_loaded(tab, true);
         let in_tab = engine.in_tab(tab_name(tab));
         let content = match spot.kind() {
@@ -866,7 +879,17 @@ impl Firestore {
                     listed.stop();
                 }
             }
+            Reading::Clear(tab) => {
+                if self.tabs.contains_key(&tab) {
+                    self.put_away(tab);
+                    workspace.set_loaded(tab, false);
+                }
+            }
             Reading::Load(tab) => {
+                // What it reads is said, and not known yet.
+                if self.remembered.is_coming(tab) {
+                    return false;
+                }
                 if let Some(project) = project_of(workspace, tab) {
                     self.load(engine, workspace, tab, &project, true);
                 }
@@ -1527,7 +1550,9 @@ mod tests {
     mod logged;
     mod many;
     mod queries;
+    mod session;
     mod sorting;
+    mod tabs;
     mod unread;
     mod writing;
 
@@ -1623,7 +1648,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Source(FakeKvStore);
+    struct Source(FakeKvStore, FakeKeyProtector);
 
     impl StoreSource for Source {
         fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
@@ -1636,7 +1661,7 @@ mod tests {
         }
 
         fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
-            Ok(Arc::new(FakeKeyProtector::new()))
+            Ok(Arc::new(self.1.clone()))
         }
     }
 
@@ -1653,15 +1678,49 @@ mod tests {
         engine: Engine,
         connection: String,
         kv: FakeKvStore,
+        keys: FakeKeyProtector,
         clock: FakeClock,
     }
 
     impl Rig {
         fn new() -> Self {
+            let mut rig = Self::over(
+                Network::default(),
+                FakeKvStore::default(),
+                FakeKeyProtector::new(),
+            );
+            rig.connection = rig.add_emulator("demo-project", "Here");
+            rig.settle();
+            rig.act(Action::OpenConnection(rig.connection.clone()));
+            rig.forget();
+            rig
+        }
+
+        /// Saves a connection to emulators, which is not opened. Gives its ID.
+        fn add_emulator(&self, project: &str, name: &str) -> String {
+            self.call::<AddEmulator>(AddEmulatorParams {
+                project_id: Some(project.to_owned()),
+                name: Some(name.to_owned()),
+                firestore: Some(String::from("127.0.0.1:8080")),
+                ..Default::default()
+            })
+            .connection
+            .unwrap()
+            .id
+        }
+
+        /// The app started again over what this one saved.
+        fn started_again(&self) -> Self {
+            let mut rig = Self::over(self.network.clone(), self.kv.clone(), self.keys.clone());
+            rig.connection.clone_from(&self.connection);
+            rig.forget();
+            rig.settle();
+            rig
+        }
+
+        fn over(network: Network, kv: FakeKvStore, keys: FakeKeyProtector) -> Self {
             let spawner = FakeSpawner::new();
             let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
-            let network = Network::default();
-            let kv = FakeKvStore::default();
             let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
             let engine = Engine::with_network(
                 commands::registry(About {
@@ -1680,7 +1739,7 @@ mod tests {
                     logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
                 },
                 Some(StorePorts {
-                    source: Arc::new(Source(kv.clone())),
+                    source: Arc::new(Source(kv.clone(), keys.clone())),
                     random: Arc::new(FakeRandom::with_seed(3)),
                     clock: Arc::new(clock.clone()),
                     fencing: Fencing::Exclusive,
@@ -1713,29 +1772,17 @@ mod tests {
                 },
                 Arc::new(Quiet),
             );
-            let mut rig = Self {
+            let rig = Self {
                 front,
                 spawner,
                 network,
                 engine,
                 connection: String::new(),
                 kv,
+                keys,
                 clock,
             };
             rig.call::<Open>(OpenParams {});
-            rig.connection = rig
-                .call::<AddEmulator>(AddEmulatorParams {
-                    project_id: Some(String::from("demo-project")),
-                    name: Some(String::from("Here")),
-                    firestore: Some(String::from("127.0.0.1:8080")),
-                    ..Default::default()
-                })
-                .connection
-                .unwrap()
-                .id;
-            rig.settle();
-            rig.act(Action::OpenConnection(rig.connection.clone()));
-            rig.forget();
             rig
         }
 
@@ -1783,7 +1830,10 @@ mod tests {
             let pauses = [ACTIVITY_TYPING, ACTIVITY_CHANGES, between];
             let clock = self.clock.clone();
             let next = || clock.nearest_sleeper();
-            while let Some(left) = next().filter(|left| pauses.contains(left)) {
+            // So is the pause before the open tabs are saved.
+            while let Some(left) = next().filter(|left| {
+                pauses.contains(left) || self.front.session.due_in(self.front.now()) == Some(*left)
+            }) {
                 clock.advance(left);
                 self.follow();
             }

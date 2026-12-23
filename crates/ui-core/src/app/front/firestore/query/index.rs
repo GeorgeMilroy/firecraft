@@ -83,7 +83,7 @@ pub(in crate::app::front::firestore) fn member<'a>(json: &'a Json, name: &str) -
         .map(|(_, value)| value)
 }
 
-fn text<'a>(json: &'a Json, name: &str) -> Option<&'a str> {
+pub(in crate::app::front::firestore) fn text<'a>(json: &'a Json, name: &str) -> Option<&'a str> {
     match member(json, name)? {
         Json::String(text) => Some(text),
         _ => None,

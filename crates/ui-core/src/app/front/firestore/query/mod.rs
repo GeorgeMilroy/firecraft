@@ -47,6 +47,7 @@ pub enum Mode {
 type Kept = Option<(u64, Edition, Rc<Checked>)>;
 
 /// See the module documentation.
+#[derive(Clone)]
 pub struct Builder {
     spot: Spot,
     this: DatabaseName,
@@ -100,6 +101,46 @@ impl Builder {
             local: true,
             ..Self::new(spot, this)
         }
+    }
+
+    pub(super) const fn spot(&self) -> &Spot {
+        &self.spot
+    }
+
+    /// One for the same collection, with nothing written.
+    pub(super) fn emptied(&self) -> Self {
+        Self::new(self.spot.clone(), self.this.clone())
+    }
+
+    /// What is written, for the collection at `spot` of the database `this`: a reference to a
+    /// document of the old database names the one of the new. Cursors are places among the old
+    /// documents, and are dropped (UX-309).
+    pub(super) fn moved(mut self, spot: &Spot, this: &DatabaseName) -> Self {
+        let text = match self.mode {
+            Mode::Parts => None,
+            Mode::Json => read_text(&self.text, &self.this).ok(),
+        };
+        // The parts write references relative to their database, and JSON in full.
+        let parts = text.filter(|query| {
+            query.database.is_none() && elsewhere(query, &self.spot).is_none() && !asks_where(query)
+        });
+        if let Some(query) = parts {
+            let mut form = Self::new(spot.clone(), this.clone());
+            form.form = Form::of(&query, &self.this, 0);
+            form.form.start_at = None;
+            form.form.end_at = None;
+            if let Some(query) = &form.checked(Edition::Enterprise).query {
+                self.text = inert_json(&write_query(query, Style::Indented));
+            }
+        }
+        self.form.start_at = None;
+        self.form.end_at = None;
+        self.spot = spot.clone();
+        self.this = this.clone();
+        self.replaced = self.replaced.wrapping_add(1);
+        self.checked = RefCell::default();
+        self.changed();
+        self
     }
 
     #[must_use]

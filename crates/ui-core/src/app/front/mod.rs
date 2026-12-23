@@ -20,7 +20,9 @@ pub mod home;
 pub mod leaving;
 pub mod overview;
 pub mod palette;
+pub mod session;
 pub mod settings;
+pub mod tabs;
 pub mod vault;
 
 use std::sync::Arc;
@@ -51,7 +53,9 @@ use self::home::Home;
 use self::leaving::Leaving;
 use self::overview::Overview;
 use self::palette::Palette;
+use self::session::Keeper;
 use self::settings::{Resetting, Scope};
+use self::tabs::{Opens, TabQuestion};
 use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
@@ -66,7 +70,7 @@ use super::settings::{Section, Setting};
 use super::shell::{Destination, Sides, Which, overlays};
 use super::suggest::{Chosen, Suggestions};
 use super::view::{self, Load};
-use super::workspace::model::{Place, TabId, Visit, Workspace};
+use super::workspace::model::{Area, Direction, PaneId, Place, TabId, Visit, Workspace};
 use crate::appearance::Appearance;
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::value::inert;
@@ -134,8 +138,29 @@ pub enum Action {
     CloseTab(TabId),
     CloseOtherTabs(TabId),
     CloseTabsToTheRight(TabId),
+    /// Closes these tabs, which were named when it was asked.
+    CloseTabs(Vec<TabId>),
+    /// Opens a tab for the database in front, which reads nothing.
+    NewTab,
+    NewTabAt(Spot),
+    DuplicateTab(TabId),
+    /// Asks for the title of a tab.
+    RenameTab(TabId),
+    UseAutomaticTitle(TabId),
+    /// Asks which connection a tab is to show.
+    ChangeConnection(TabId),
+    SetConnection(TabId, String),
+    SetDatabase(TabId, String),
     MoveTabLeft(TabId),
     MoveTabRight(TabId),
+    /// Moves a tab before the one at this place of a pane.
+    MoveTab(TabId, PaneId, usize),
+    MoveTabToNextPane(TabId),
+    /// Shows a duplicate of a tab in a new pane beside its own.
+    Split(TabId, Direction),
+    NextPane,
+    PreviousPane,
+    ShowPane(PaneId),
     PinTab(TabId),
     UnpinTab(TabId),
     NextTab,
@@ -232,6 +257,12 @@ pub struct Front {
     pub firestore: Firestore,
     pub activity: Activity,
     pub workspace: Workspace,
+    /// The open tabs as they are saved.
+    pub session: Keeper,
+    /// How large the place of the panes is.
+    area: Area,
+    tab_question: Option<TabQuestion>,
+    opens: Option<Opens>,
     pub destination: Destination,
     pub sides: PerClass<Sides>,
     /// The connection in use: the one opened last.
@@ -302,6 +333,10 @@ impl Front {
             firestore: Firestore::default(),
             activity: Activity::default(),
             workspace: Workspace::new(),
+            session: Keeper::default(),
+            area: Area::new(0.0, 0.0, 0.0, 0.0),
+            tab_question: None,
+            opens: None,
             destination: Destination::Start,
             sides: PerClass {
                 compact: Sides::new(false, false),
@@ -426,6 +461,8 @@ impl Front {
         self.follow_going();
         self.follow_leaving();
         self.mark_unsaved();
+        self.follow_session(&state, &changes);
+        self.follow_tab_question();
         self.begin();
         if self.firestore.is_behind() {
             self.wake.notify();
@@ -649,17 +686,8 @@ impl Front {
         let Some(tab) = self.workspace.tab(tab) else {
             return String::new();
         };
-        tab.custom_title().map_or_else(
-            || {
-                if let Some(spot) = Spot::of(&tab.visit().place) {
-                    return inert(spot.id()).0;
-                }
-                self.connections
-                    .get(&tab.visit().place.connection)
-                    .map_or_else(|| tr!("Connection"), |view| view.name.clone())
-            },
-            str::to_owned,
-        )
+        tab.custom_title()
+            .map_or_else(|| self.title_of(&tab.visit().place), |title| inert(title).0)
     }
 
     fn go(&mut self, destination: Destination, class: LayoutClass) {
@@ -718,11 +746,14 @@ impl Front {
         let shown = self
             .workspace
             .focused_tab()
-            .map(|tab| tab.visit().place.connection.clone());
-        if let Some(id) = shown {
+            .map(|tab| (tab.visit().place.connection.clone(), tab.loaded()));
+        if let Some((id, loaded)) = shown {
             if self.active.as_ref() != Some(&id) {
                 self.active = Some(id.clone());
-                self.check_emulators(&id);
+                // A tab that is not loaded asks nothing of anybody (UX-024).
+                if loaded {
+                    self.check_emulators(&id);
+                }
             }
             self.destination = Destination::Overview;
         }
@@ -766,6 +797,7 @@ impl Front {
 
     /// Does what the user asked, in a window of `class`.
     pub fn perform(&mut self, action: Action, class: LayoutClass) {
+        let action = self.with_its_tabs(action);
         if self.asks_first(&action, class) {
             return;
         }
@@ -773,6 +805,7 @@ impl Front {
         self.firestore.writing.keeps_none = self.settings.keeps_no_versions();
         self.act(action, class);
         self.mark_unsaved();
+        self.note_session();
         if self.destination != before {
             // What was said stays until the user goes on. What ends later is said where they are.
             self.data.forget_outcomes();
@@ -816,7 +849,22 @@ impl Front {
             | Action::PreviousTab
             | Action::GoToTab(_)
             | Action::GoToLastTab
-            | Action::ReopenTab(_) => self.perform_on_tabs(&action),
+            | Action::ReopenTab(_)
+            | Action::CloseTabs(_)
+            | Action::NewTab
+            | Action::NewTabAt(_)
+            | Action::DuplicateTab(_)
+            | Action::RenameTab(_)
+            | Action::UseAutomaticTitle(_)
+            | Action::ChangeConnection(_)
+            | Action::SetConnection(..)
+            | Action::SetDatabase(..)
+            | Action::MoveTab(..)
+            | Action::MoveTabToNextPane(_)
+            | Action::Split(..)
+            | Action::NextPane
+            | Action::PreviousPane
+            | Action::ShowPane(_) => self.perform_on_tabs(action, class),
             Action::ZoomIn => self.zoom(Appearance::zoom_in),
             Action::ZoomOut => self.zoom(Appearance::zoom_out),
             Action::ZoomReset => self.zoom(Appearance::reset_zoom),
@@ -1072,38 +1120,6 @@ impl Front {
         self.firestore_tab()
             .filter(|(_, spot)| spot.connection == view.id)
             .map_or_else(|| view.default_database.clone(), |(_, spot)| spot.database)
-    }
-
-    fn perform_on_tabs(&mut self, action: &Action) {
-        let workspace = &mut self.workspace;
-        let _ = match *action {
-            Action::ShowTab(tab) => workspace.focus(tab),
-            Action::MoveTabLeft(tab) => workspace.move_by(tab, true),
-            Action::MoveTabRight(tab) => workspace.move_by(tab, false),
-            Action::PinTab(tab) => workspace.set_pinned(tab, true),
-            Action::UnpinTab(tab) => workspace.set_pinned(tab, false),
-            Action::NextTab => workspace.cycle_tab(false),
-            Action::PreviousTab => workspace.cycle_tab(true),
-            Action::GoToTab(number) => workspace.go_to_tab(Some(number)),
-            Action::GoToLastTab => workspace.go_to_tab(None),
-            Action::ReopenTab(place) => workspace.reopen(place).is_some(),
-            Action::CloseTab(tab) => {
-                self.close_tabs(vec![tab]);
-                return;
-            }
-            Action::CloseOtherTabs(tab) => {
-                let tabs = workspace.others(tab);
-                self.close_tabs(tabs);
-                return;
-            }
-            Action::CloseTabsToTheRight(tab) => {
-                let tabs = workspace.to_the_right(tab);
-                self.close_tabs(tabs);
-                return;
-            }
-            _ => return,
-        };
-        self.follow_tab();
     }
 
     fn perform_on_connection(&mut self, action: Action) {

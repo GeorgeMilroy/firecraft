@@ -169,16 +169,18 @@ enum Aim {
 
 /// What a tab keeps of a collection that it went away from: the query as it was written, the one
 /// that was run, and the view; never a document (UX-023, FS-012).
+#[derive(Clone)]
 pub(super) struct Kept {
     builder: Builder,
     opened: Opened,
     by: Source,
     view: DataView,
     as_table: bool,
+    details: bool,
 }
 
 /// How the query that is written came here, and what was answered to it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Opened {
     /// The saved query it was opened from or saved as.
     origin: Option<Origin>,
@@ -298,12 +300,157 @@ impl Kept {
         }
     }
 
+    /// What is kept for the collection at `spot` in place of what a restarted tab showed: a query
+    /// as the history has it, or none, and the view (UX-024).
+    pub(super) fn restored(
+        spot: &Spot,
+        this: &DatabaseName,
+        query: Option<(Query, Answers)>,
+        (view, as_table): (DataView, bool),
+    ) -> Self {
+        let mut builder = Builder::new(spot.clone(), this.clone());
+        let mut opened = Opened::default();
+        let by = match query {
+            Some((query, answers)) => {
+                builder.put(&query);
+                opened.answered = Some(Answered::new(&query, answers.clone()));
+                Source::Query(Arc::new(Asked { query, answers }))
+            }
+            None => plain_at(spot),
+        };
+        Self {
+            builder,
+            opened,
+            by,
+            view,
+            as_table,
+            details: false,
+        }
+    }
+
+    /// The same for the collection at `spot` of another connection or database: what was written
+    /// means the documents there. What was answered, the saved query that it came from and its
+    /// cursors belong to the old place and stay behind, and a query that needs an answer is only
+    /// written (UX-309).
+    pub(super) fn moved(self, spot: &Spot, this: &DatabaseName) -> Self {
+        let by = match &self.by {
+            Source::Query(asked) if !asked.query.needs_answers() => {
+                let mut ran = self.builder.emptied();
+                ran.put(&asked.query);
+                let ran = ran.moved(spot, this);
+                let checked = ran.checked(Edition::Enterprise);
+                checked.query.as_ref().map(|query| {
+                    Source::Query(Arc::new(Asked {
+                        query: rows_of(query),
+                        answers: Answers::default(),
+                    }))
+                })
+            }
+            _ => None,
+        };
+        Self {
+            builder: self.builder.moved(spot, this),
+            opened: Opened::default(),
+            by: by.unwrap_or_else(|| plain_at(spot)),
+            ..self
+        }
+    }
+
+    /// The query that was run here last, and how the written one stands to it.
+    pub(super) fn ran(&self) -> Ran {
+        Ran::of(&self.builder, &self.by, &plain_at(self.builder.spot()))
+    }
+
+    pub(super) const fn looks(&self) -> (DataView, bool) {
+        (self.view, self.as_table)
+    }
+
     /// What the query that was run asks, in a few words; none for the whole collection.
     pub(super) fn in_short(&self) -> Option<String> {
         match &self.by {
             Source::Listing => None,
             Source::Query(asked) => in_short(&asked.query),
         }
+    }
+}
+
+/// The whole collection at `spot`, by its names.
+fn plain_at(spot: &Spot) -> Source {
+    collection_at(spot).map_or(Source::Listing, |target| {
+        Source::Query(Arc::new(Asked {
+            query: Query::new(target),
+            answers: Answers::default(),
+        }))
+    })
+}
+
+/// What a tab was last asked to read by its query, for the session (UX-024).
+#[derive(Clone, Default)]
+pub(super) struct Ran {
+    /// None for the whole collection.
+    query: Option<Arc<Asked>>,
+    /// Something is written, and it is not what was run.
+    pub edited: bool,
+}
+
+impl PartialEq for Ran {
+    /// Which run it is counts, not what it asks: the same query that is run again is another
+    /// entry of the history once something else was run between.
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.query, &other.query) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        same && self.edited == other.edited
+    }
+}
+
+impl Ran {
+    fn of(builder: &Builder, by: &Source, plain: &Source) -> Self {
+        let query = match by {
+            Source::Query(asked) if by != plain => Some(Arc::clone(asked)),
+            _ => None,
+        };
+        // The limits of an edition decide whether it can run, not what it asks.
+        let written = builder.checked(Edition::Enterprise);
+        let written = written.query.as_ref().map(rows_of);
+        let asks = |asked: &Arc<Asked>| Some(rows_of(&asked.query)) == written;
+        let edited = match (&query, plain) {
+            (Some(asked), _) => !asks(asked),
+            (None, Source::Query(asked)) => !builder.is_blank() && !asks(asked),
+            (None, Source::Listing) => !builder.is_blank(),
+        };
+        Self { query, edited }
+    }
+
+    #[must_use]
+    pub(super) const fn is_query(&self) -> bool {
+        self.query.is_some()
+    }
+
+    /// Whether `other` is the same run, whatever is written by now.
+    pub(super) fn is_run_of(&self, other: &Self) -> bool {
+        match (&self.query, &other.query) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+
+    /// Whether `query` is what was run.
+    pub(super) fn is(&self, query: &Query) -> bool {
+        self.query
+            .as_ref()
+            .is_some_and(|asked| rows_of(&asked.query) == rows_of(query))
+    }
+}
+
+/// What of `query` decides which documents are read: what is calculated is asked for apart, and
+/// the tab is of its database.
+fn rows_of(query: &Query) -> Query {
+    Query {
+        aggregations: Vec::new(),
+        database: None,
+        ..query.clone()
     }
 }
 
@@ -344,6 +491,7 @@ impl Collection {
         collection.opened = kept.opened;
         collection.looks.view = kept.view;
         collection.looks.as_table = kept.as_table;
+        collection.looks.details = kept.details;
         let plain = collection.plain();
         let by = if again { kept.by } else { plain.clone() };
         let run = by != plain && matches!(by, Source::Query(_));
@@ -353,23 +501,34 @@ impl Collection {
 
     /// What there is to keep of it when the tab goes elsewhere; none when nothing was written
     /// or chosen here.
-    pub(super) fn leave(self) -> Option<Kept> {
-        let plain = self.plain();
-        let by = match self.aim {
-            // It was asked for, and has not answered yet.
-            Aim::Anew { by, run: true, .. } => by,
-            _ if self.read => self.shown.by,
-            _ => plain.clone(),
-        };
-        let looks = (self.looks.view, self.looks.as_table);
-        let anything = by != plain || !self.builder.is_blank() || looks != Default::default();
-        anything.then_some(Kept {
-            builder: self.builder,
-            opened: self.opened,
+    pub(super) fn leave(&self) -> Option<Kept> {
+        let by = self.asked_by();
+        let looks = &self.looks;
+        let looked = (looks.view, looks.as_table, looks.details) != Default::default();
+        let anything = by != self.plain() || !self.builder.is_blank() || looked;
+        anything.then(|| Kept {
+            builder: self.builder.clone(),
+            opened: self.opened.clone(),
             by,
-            view: looks.0,
-            as_table: looks.1,
+            view: looks.view,
+            as_table: looks.as_table,
+            details: looks.details,
         })
+    }
+
+    /// What its rows are read by, or are asked for by.
+    fn asked_by(&self) -> Source {
+        match &self.aim {
+            // It was asked for, and has not answered yet.
+            Aim::Anew { by, run: true, .. } => by.clone(),
+            _ if self.read => self.shown.by.clone(),
+            _ => self.plain(),
+        }
+    }
+
+    /// The query that was run here last, and how the written one stands to it.
+    pub(super) fn ran(&self) -> Ran {
+        Ran::of(&self.builder, &self.asked_by(), &self.plain())
     }
 
     /// The tab for the collection at `spot` that shows `query` in place of it, run.
@@ -514,12 +673,7 @@ impl Collection {
 
     /// The whole collection, by its names.
     fn plain(&self) -> Source {
-        collection_at(&self.spot).map_or(Source::Listing, |target| {
-            Source::Query(Arc::new(Asked {
-                query: Query::new(target),
-                answers: Answers::default(),
-            }))
-        })
+        plain_at(&self.spot)
     }
 
     /// Reads as many pages again as are there, from a new first one (FS-012). What is shown

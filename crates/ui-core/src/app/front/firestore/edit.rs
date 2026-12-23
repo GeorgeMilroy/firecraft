@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use firecraft_engine::commands::firestore::GetOutput;
-use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition};
+use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
 
 use super::drafts::{Drafts, Shared, Verdict};
 use super::running::Running;
@@ -16,6 +16,7 @@ use super::versions::{Pick, Side, Version, merged, sides};
 use super::writing::Target;
 use crate::app::view::ErrorReport;
 use crate::app::workspace::model::TabId;
+use crate::data_views::editors::Edited;
 use crate::wire;
 
 /// Where an edit is.
@@ -55,6 +56,23 @@ impl Meanwhile {
     }
 }
 
+/// A save that was sent and has not succeeded yet.
+struct Attempt {
+    /// The whole document as it is meant to be.
+    sent: Map,
+    /// The version it was sent on; none when the document was not there.
+    on: Option<Timestamp>,
+    /// What the user had to decide on before. Until the save has succeeded it is not decided:
+    /// whatever else ends it brings this back.
+    back: Option<Meanwhile>,
+}
+
+/// What a save sends: the changed fields, on the version they were compared with.
+pub(super) struct Planned {
+    pub on: Version,
+    pub edited: Edited,
+}
+
 /// See the module documentation.
 pub struct Edit {
     pub number: u64,
@@ -69,6 +87,7 @@ pub struct Edit {
     pub(super) opened: Version,
     drafts: Shared,
     pub(super) state: State,
+    attempt: Option<Attempt>,
     /// Why the last save was refused.
     pub(super) problem: Option<ErrorReport>,
 }
@@ -105,6 +124,7 @@ impl Edit {
             opened,
             drafts: Rc::new(RefCell::new(drafts)),
             state: State::Open,
+            attempt: None,
             problem: None,
         }
     }
@@ -196,34 +216,97 @@ impl Edit {
         }
     }
 
-    /// The document is `now` in place of the version that was opened.
+    /// A save of `sent` on the version `on` is on its way.
+    pub(super) fn attempts(&mut self, sent: Map, on: Option<Timestamp>) {
+        let back = match std::mem::replace(&mut self.state, State::Saving) {
+            State::Changed(meanwhile) => Some(meanwhile),
+            _ => None,
+        };
+        self.attempt = Some(Attempt { sent, on, back });
+        self.problem = None;
+    }
+
+    /// The save did not happen, for `problem` if it is known: everything is as before it, and
+    /// what was not decided then is not decided now.
+    pub(super) fn not_saved(&mut self, problem: Option<ErrorReport>) {
+        let back = self.attempt.take().and_then(|attempt| attempt.back);
+        self.state = back.map_or(State::Open, State::Changed);
+        self.problem = problem;
+    }
+
+    /// Whether `now`, which was read after a save without an answer, is what was sent (JOB-260);
+    /// none when it is neither that nor the version it was sent on.
+    pub(super) fn arrived(&self, now: Option<&Version>) -> Option<bool> {
+        let attempt = self.attempt.as_ref()?;
+        if now.map(|now| now.updated) == attempt.on {
+            return Some(false);
+        }
+        now.is_some_and(|now| now.fields == attempt.sent)
+            .then_some(true)
+    }
+
+    /// The document is `now` in place of the version that was opened. A choice stays where both
+    /// sides are what it was made on.
     pub(super) fn changed_to(&mut self, now: Option<Version>) {
+        let before = match (
+            std::mem::replace(&mut self.state, State::Open),
+            self.attempt.take(),
+        ) {
+            (State::Changed(meanwhile), _) => Some(meanwhile),
+            (_, attempt) => attempt.and_then(|attempt| attempt.back),
+        };
         let verdict = self.verdict();
         let mine = verdict.fields.as_ref().unwrap_or(&self.opened.fields);
-        let sides = now
+        let mut sides = now
             .as_ref()
             .map(|now| sides(&self.opened.fields, mine, &now.fields))
             .unwrap_or_default();
+        let chosen = before.map(|before| before.sides).unwrap_or_default();
+        for side in sides.iter_mut().filter(|side| side.both) {
+            let same = chosen.iter().find(|it| {
+                it.path == side.path && it.mine == side.mine && it.theirs == side.theirs
+            });
+            side.pick = same.and_then(|it| it.pick);
+        }
         self.problem = None;
         self.state = State::Changed(Meanwhile { now, sides });
     }
 
-    /// Goes on from the version there is now with the user's changes, field by field. Nothing is
-    /// sent. Whether every choice was made.
-    pub(super) fn merge(&mut self) -> bool {
-        let State::Changed(meanwhile) = &self.state else {
-            return false;
-        };
-        let Some(now) = meanwhile.now.clone() else {
-            return false;
-        };
-        let Some(fields) = merged(&now.fields, &meanwhile.sides) else {
-            return false;
-        };
-        self.drafts.borrow_mut().rebase(now.fields.clone(), &fields);
-        self.opened = now;
-        self.state = State::Open;
-        true
+    /// What a save sends of what is typed; none when it cannot be saved as it is.
+    pub(super) fn planned(&self) -> Option<Planned> {
+        let verdict = self.verdict();
+        let edited = verdict.edited.clone().filter(|_| self.can_be_saved())?;
+        Some(Planned {
+            on: self.opened.clone(),
+            edited,
+        })
+    }
+
+    /// The user's changes on the version there is now, field by field as they chose. The edit
+    /// stays as it is until that is saved. None while a choice is missing.
+    ///
+    /// # Errors
+    ///
+    /// Why the document cannot be saved like that.
+    pub(super) fn merging(&self) -> Option<Result<Option<Planned>, String>> {
+        let meanwhile = self.meanwhile()?;
+        let now = meanwhile.now.as_ref()?;
+        let fields = merged(&now.fields, &meanwhile.sides)?;
+        let held = self.drafts.borrow();
+        let verdict = Drafts::verdict_of(
+            now.fields.clone(),
+            &fields,
+            self.path.clone(),
+            held.this().clone(),
+            held.edition(),
+        );
+        if let Some(fault) = &verdict.fault {
+            return Some(Err(fault.said.clone()));
+        }
+        Some(Ok(verdict.edited.clone().map(|edited| Planned {
+            on: now.clone(),
+            edited,
+        })))
     }
 
     pub(super) const fn loaded<'a>(

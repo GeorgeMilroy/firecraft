@@ -7,6 +7,7 @@ use gpui::{AnyElement, Div, ElementId, Pixels, Rgba, Role, SharedString, Statefu
 
 use firecraft_ui_core::app::shell::Region;
 use firecraft_ui_core::app::view::ErrorReport;
+use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::{Environment, Status};
 
 use crate::components::form;
@@ -14,7 +15,7 @@ use crate::components::spinner::spinner;
 use crate::components::tag::{Tag, Tone};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, capitals, inert_lines, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert_lines, inert_pieces, spoken};
 use crate::theme::Theme;
 
 /// A place `by` further on.
@@ -58,6 +59,40 @@ pub(super) fn say(text: &str, step: Type, color: Rgba, theme: &Theme) -> Statefu
     words(text, step, color, theme)
         .id(id_of("said", text))
         .semantics(Role::Label, spoken(text), States::default())
+}
+
+/// The whole of an ID or a path, however long, on lines of its own. Whoever makes a document
+/// chooses its ID: a line break in it is marked, as every other hidden character is.
+pub(super) fn whole(path: &str, step: Type, color: Rgba, theme: &Theme) -> Stateful<Div> {
+    let path = value::inert(path).0;
+    div()
+        .w_full()
+        .min_w_0()
+        .typeset(step, theme)
+        .text_color(color)
+        .children(
+            inert_pieces(&path)
+                .into_iter()
+                .map(|piece| div().w_full().child(piece)),
+        )
+        .id(id_of("path", &path))
+        .semantics(Role::Label, path, States::default())
+}
+
+/// The last part of a path, or an ID, as a title names it: marked in the same way, and only its
+/// two ends when it is long.
+pub(super) fn short(path: &str) -> String {
+    /// How many characters a title has room for, and how many of them are of the end.
+    const MOST: usize = 60;
+    const END: usize = 15;
+    let name = value::inert(path.rsplit('/').next().unwrap_or(path)).0;
+    let length = name.chars().count();
+    if length <= MOST {
+        return name;
+    }
+    let start = name.chars().take(MOST.saturating_sub(END));
+    let end = name.chars().skip(length.saturating_sub(END));
+    start.chain(['…']).chain(end).collect()
 }
 
 pub(super) fn heading(text: &str, step: Type, theme: &Theme) -> Stateful<Div> {

@@ -72,7 +72,7 @@ pub fn select(rig: &Rig, stage: &mut Stage<AppView>, id: &str) {
 }
 
 /// The same with the document being edited.
-fn editing(rig: &Rig, id: &str) -> Stage<AppView> {
+pub fn editing(rig: &Rig, id: &str) -> Stage<AppView> {
     let mut stage = beside(rig, id);
     rig.click(&mut stage, "Button", "Edit");
     stage

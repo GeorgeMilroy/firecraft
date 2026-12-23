@@ -62,6 +62,8 @@ pub struct AppView {
     opening: Option<Task<()>>,
     menu: Option<OpenMenu>,
     dialog: Option<dialogs::Shown>,
+    /// The dialog that the question before the window closes took the place of.
+    under: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
     settings: Option<settings::Page>,
     /// The unlock screen, in place of all else.
@@ -189,6 +191,7 @@ impl AppView {
             opening: None,
             menu: None,
             dialog: None,
+            under: None,
             switcher: None,
             settings: None,
             lock: None,

@@ -105,6 +105,15 @@ impl EngineStore {
         self.kept.is_some() || !readable(&self.state)
     }
 
+    /// Whether the user turned off that earlier versions are kept, so that no change can be
+    /// undone (JOB-136). False where that is not known: the engine says it then.
+    #[must_use]
+    pub fn keeps_no_versions(&self) -> bool {
+        self.kept
+            .as_ref()
+            .is_some_and(|settings| !settings.data.capture())
+    }
+
     /// Whether the stored settings could not be read, so that the defaults are shown.
     pub const fn unreadable(&self) -> bool {
         self.unreadable

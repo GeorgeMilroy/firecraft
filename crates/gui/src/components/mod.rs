@@ -12,6 +12,7 @@
 pub mod button;
 pub mod cards;
 pub mod choice;
+pub mod compared;
 pub mod details;
 pub mod dialog;
 pub mod diff;

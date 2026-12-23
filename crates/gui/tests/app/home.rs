@@ -1,6 +1,8 @@
 //! Home: what it lists, how it is searched, and what can be done with a connection and an
 //! account.
 
+use std::time::Duration;
+
 use firecraft_engine::commands::connections::Update;
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
@@ -251,6 +253,7 @@ fn a_change_that_weakens_a_protection_is_asked_about() {
     rig.press(&mut stage, "escape");
     assert!(!says(&mut stage, "Read-only: On to Off"));
     assert!(rig.connections()[0].read_only);
+    stage.advance(Duration::from_millis(600));
     rig.click(&mut stage, "Button", "Save");
     rig.confirm(&mut stage);
     assert!(!rig.connections()[0].read_only);

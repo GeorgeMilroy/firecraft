@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use super::super::super::AppView;
-use super::super::super::parts::say;
+use super::super::super::parts::{say, short};
 use super::super::panes::{Held, Surface, Way};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::editor::{Allowed, Changed, Entered, ValueEditor};
@@ -265,7 +265,7 @@ impl AppView {
         let name = tr!(
             "{field} of {document}",
             field = field,
-            document = edit.spot().id()
+            document = short(edit.spot().id())
         );
         let changed = edit.is_unsaved();
         let save = Button::new("save-cell", tr!("Save…"))

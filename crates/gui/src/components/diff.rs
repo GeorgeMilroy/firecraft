@@ -1,30 +1,27 @@
 //! What two versions of a record differ in, field by field (UX-114): each difference with its
-//! mark, its path and the value on both sides. Next and Previous go from one to the next.
+//! mark, its path and the value on both sides, around the place where they differ. Next and Previous go from one to the next.
 
 use std::ops::Range;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_model::firestore::DatabaseName;
+use firecraft_ui_core::data_views::compared::{Compared, Excerpt};
 use firecraft_ui_core::data_views::diff::{Change, ChangeKind, RecordDiff};
 use firecraft_ui_core::data_views::diff_state::{Content, DiffState};
-use firecraft_ui_core::data_views::glyphs::type_name;
-use firecraft_ui_core::data_views::json::value_text;
 use firecraft_ui_core::data_views::value::inert;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Rgba, Role, SharedString, Window, div};
+use gpui::{AnyElement, ClickEvent, Context, Div, Rgba, Role, SharedString, Window, div};
 
 use super::button::{Button, Height, Kind as Look};
+use super::compared::{below, version};
 use super::{inner_ring, reveal};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, inert_lines};
+use crate::text::{Type, Typeset as _, inert_pieces};
 use crate::theme::Theme;
 
 /// How many differences are drawn before the rest is asked for.
 const AT_ONCE: usize = 100;
-/// How much of a value is shown.
-const SHOWN: usize = 600;
-
 /// See the module documentation.
 pub struct Differences {
     title: SharedString,
@@ -33,26 +30,8 @@ pub struct Differences {
     state: DiffState,
     this: DatabaseName,
     drawn: usize,
-}
-
-/// `value` with its type, as it is written: a whole double keeps its point.
-fn written(value: &Value, this: &DatabaseName) -> String {
-    let text = match value {
-        Value::String(text) if text.is_empty() => tr!("an empty text"),
-        Value::String(text) => text.clone(),
-        other => value_text(other, this),
-    };
-    let count = text.chars().count();
-    if count <= SHOWN {
-        return text;
-    }
-    let start: String = text.chars().take(SHOWN).collect();
-    tr!(
-        one: "{start}… and {count} more character",
-        other: "{start}… and {count} more characters",
-        count = count.saturating_sub(SHOWN),
-        start = start
-    )
+    /// The values of the differences that were drawn.
+    compared: Vec<Compared>,
 }
 
 impl Differences {
@@ -64,13 +43,27 @@ impl Differences {
         diff: RecordDiff,
         this: DatabaseName,
     ) -> Self {
-        Self {
+        let mut differences = Self {
             title: title.into(),
             names,
             state: DiffState::of(Content::Record(diff)),
             this,
             drawn: AT_ONCE,
-        }
+            compared: Vec::new(),
+        };
+        differences.compare();
+        differences
+    }
+
+    /// Compares the values of the differences that are drawn.
+    fn compare(&mut self) {
+        let changes = self.state.record().map(|diff| diff.changes.as_slice());
+        let drawn = changes.unwrap_or_default().iter().take(self.drawn);
+        let new = drawn.skip(self.compared.len()).map(|change| {
+            Compared::new(&[change.before.as_ref(), change.after.as_ref()], &self.this)
+        });
+        let new: Vec<Compared> = new.collect();
+        self.compared.extend(new);
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -80,30 +73,16 @@ impl Differences {
             self.state.previous();
         }
         self.drawn = self.drawn.max(self.state.current().saturating_add(1));
+        self.compare();
         cx.notify();
     }
 
-    fn side(&self, which: usize, value: Option<&Value>, ink: Rgba, theme: &Theme) -> Div {
-        let c = theme.colors;
+    fn side(which: usize, excerpt: &Excerpt, ink: Rgba, theme: &Theme) -> Div {
         let mark = if which == 0 {
             ChangeKind::Removed.mark()
         } else {
             ChangeKind::Added.mark()
         };
-        let value = value.map(|value| {
-            let kind = div()
-                .flex_none()
-                .typeset(Type::Caption, theme)
-                .text_color(c.text_muted)
-                .child(type_name(value.kind()));
-            let text = div()
-                .flex_1()
-                .min_w_0()
-                .typeset(Type::MonoSmall, theme)
-                .text_color(c.text)
-                .child(inert_lines(&written(value, &self.this)));
-            [text, kind]
-        });
         div()
             .w_full()
             .flex()
@@ -116,10 +95,10 @@ impl Differences {
                     .text_color(ink)
                     .child(mark.to_string()),
             )
-            .children(value.into_iter().flatten())
+            .child(version(excerpt, theme))
     }
 
-    fn row(&self, at: usize, change: &Change, theme: &Theme) -> AnyElement {
+    fn row(&self, at: usize, change: &Change, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors;
         let ink = match change.kind {
             ChangeKind::Added => c.success,
@@ -127,20 +106,28 @@ impl Differences {
             ChangeKind::Changed => c.warning,
         };
         let current = self.state.current() == at && self.state.count() > 1;
-        let sides = [(0, change.before.as_ref()), (1, change.after.as_ref())];
-        let read: Vec<String> = sides
-            .iter()
-            .filter_map(|(which, value)| {
-                let name = self.names.get(*which)?;
-                let value = (*value)?;
-                Some(tr!(
-                    "{version}: {value}, {kind}",
-                    version = name.as_ref(),
-                    value = written(value, &self.this),
-                    kind = type_name(value.kind())
-                ))
+        let compared = self.compared.get(at);
+        let sides = [0, 1].map(|which| (which, compared.and_then(|it| it.version(which))));
+        let names: Vec<&str> = self.names.iter().map(AsRef::as_ref).collect();
+        let read = sides.iter().filter_map(|(which, excerpt)| {
+            Some(tr!(
+                "{version}: {value}",
+                version = *names.get(*which)?,
+                value = (*excerpt)?.said()
+            ))
+        });
+        let note = compared.and_then(|compared| compared.note(&names));
+        let read: Vec<String> = read.chain(note).collect();
+        let below = compared.map(|compared| {
+            below(compared, &self.names, theme, |before| {
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(compared) = this.compared.get_mut(at) {
+                        compared.show_more(before);
+                        cx.notify();
+                    }
+                })
             })
-            .collect();
+        });
         let path = inert(&change.path.text()).0;
         div()
             .id(("difference", at))
@@ -180,19 +167,20 @@ impl Differences {
                             .flex_1()
                             .min_w_0()
                             .text_color(c.text)
-                            .child(inert_lines(&path)),
+                            .children(inert_pieces(&path)),
                     ),
             )
             .child(
-                div().w_full().flex().flex_col().pl(theme.space.l).children(
-                    sides
-                        .into_iter()
-                        .filter(|(_, value)| value.is_some())
-                        .map(|(which, value)| {
-                            let ink = if which == 0 { c.danger } else { c.success };
-                            self.side(which, value, ink, theme)
-                        }),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .pl(theme.space.l)
+                    .children(sides.into_iter().filter_map(|(which, excerpt)| {
+                        let ink = if which == 0 { c.danger } else { c.success };
+                        Some(Self::side(which, excerpt?, ink, theme))
+                    }))
+                    .children(below.unwrap_or_default()),
             )
             .when(current && self.state.reveal, |el| {
                 el.child(inner_ring(theme, theme.radius_control))
@@ -249,7 +237,7 @@ impl Render for Differences {
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .map(|(at, change)| self.row(at, change, &theme))
+            .map(|(at, change)| self.row(at, change, &theme, cx))
             .collect();
         self.state.reveal = false;
         let left = self.state.count().saturating_sub(self.drawn);
@@ -263,6 +251,7 @@ impl Render for Differences {
                 .height(Height::Compact)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.drawn = this.drawn.saturating_add(AT_ONCE);
+                    this.compare();
                     cx.notify();
                 })),
             )
@@ -300,7 +289,7 @@ impl Render for Differences {
                             .min_w_0()
                             .typeset(Type::Button, &theme)
                             .text_color(c.text)
-                            .child(inert_lines(&self.title)),
+                            .children(inert_pieces(&self.title)),
                     )
                     .children(self.steps(&theme, cx)),
             )

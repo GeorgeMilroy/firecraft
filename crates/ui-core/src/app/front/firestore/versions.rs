@@ -82,9 +82,34 @@ pub struct Both {
     pub before: Option<Version>,
     /// The version there is now; none when there is no document.
     pub now: Option<Version>,
-    /// Undoing cannot put it back, whatever the user decides: a field that the change wrote is
-    /// inside a value now that holds no fields.
-    pub is_fixed: bool,
+    /// Why undoing cannot put it back, whatever the user decides.
+    pub fixed: Option<Fixed>,
+    /// How what the user decided stands to the version there is now.
+    pub decision: Decision,
+    /// Others changed it since, so that undoing needs a decision. When none did, the same undo
+    /// can be tried again.
+    pub changed: bool,
+}
+
+/// Why a document cannot be put back (JOB-133).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixed {
+    /// A field that the change wrote is inside a value now that holds no fields.
+    NoMap,
+    /// It is not known which fields the change wrote.
+    FieldsUnknown,
+    /// A reason that this version does not know.
+    Other,
+}
+
+/// See [`Both::decision`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Decision {
+    #[default]
+    None,
+    /// It was made on a version that is not there any more.
+    Stale,
+    Current,
 }
 
 impl std::fmt::Debug for Both {
@@ -125,8 +150,23 @@ pub(super) fn said_in(part: &str, this: &DatabaseName) -> Option<Said> {
                 path: text(json, wire!("path"))?.to_owned(),
                 before: version(json, wire!("before")),
                 now: version(json, wire!("now")),
-                is_fixed: member(json, wire!("not_restorable"))
-                    .is_some_and(|why| !matches!(why, Json::Null)),
+                fixed: member(json, wire!("not_restorable")).and_then(|why| match why {
+                    Json::Null => None,
+                    Json::String(why) if why == wire!("parent_not_a_map") => Some(Fixed::NoMap),
+                    Json::String(why) if why == wire!("fields_not_recorded") => {
+                        Some(Fixed::FieldsUnknown)
+                    }
+                    _ => Some(Fixed::Other),
+                }),
+                changed: !matches!(
+                    text(json, wire!("state")),
+                    Some(it) if it == wire!("as_left") || it == wire!("as_before")
+                ),
+                decision: match text(json, wire!("decision")) {
+                    Some(it) if it == wire!("current") => Decision::Current,
+                    Some(it) if it == wire!("stale") => Decision::Stale,
+                    _ => Decision::None,
+                },
             })
         });
         return Some(Said::Differing(all.collect()));

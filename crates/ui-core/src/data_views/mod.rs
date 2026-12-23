@@ -14,7 +14,9 @@
 //! - [`editors`] and [`editor_ops`]: the drafts of the typed editors, and the changes made to
 //!   them (UX-113, FS-081 to FS-085).
 //! - [`diff`] and [`diff_state`]: the comparison of two versions, and its rows (UX-114).
+//! - [`compared`]: the versions of one value around the place where they differ.
 
+pub mod compared;
 pub mod copy;
 pub mod diff;
 pub mod diff_state;

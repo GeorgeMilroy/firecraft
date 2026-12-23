@@ -15,7 +15,7 @@ use firecraft_ui_core::app::front::editing::{
 };
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
-use firecraft_ui_core::app::front::leaving::Leave;
+use firecraft_ui_core::app::front::leaving::{Leave, Leaving};
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::Deed;
@@ -161,6 +161,12 @@ impl AppView {
     /// The dialog the state asks for.
     fn wanted(&self) -> Option<Kind> {
         let front = &self.front;
+        // The window waits for the answer, whatever else is open. What was sent before it closes
+        // may ask something first.
+        if let Some(leaving) = front.leaving().filter(|leaving| leaving.quits()) {
+            let asks = self.wanted_of_writing().filter(|_| leaving.waits);
+            return Some(asks.map_or(Kind::Leaving(leaving.number), Kind::Writing));
+        }
         if let Some(adding) = &front.adding {
             return Some(
                 adding
@@ -246,14 +252,7 @@ impl AppView {
         let wanted = self.wanted();
         let shown = self.dialog.as_ref().map(|shown| shown.kind.clone());
         if wanted != shown {
-            // The old one gives the focus back first, so that the new one finds what opened it.
-            let old = self.dialog.take().map(|old| {
-                old.dialog.update(cx, |dialog, cx| dialog.close(window, cx));
-                old.fields
-            });
-            if let Some(kind) = wanted {
-                self.open_dialog(kind, old, window, cx);
-            }
+            self.change_dialog(wanted, window, cx);
         }
         self.sync_settings(cx);
         self.sync_passphrase(cx);
@@ -261,8 +260,55 @@ impl AppView {
         if let Some(fields) = self.dialog.as_ref().and_then(Shown::of_library) {
             self.sync_library_fields(fields, cx);
         }
-        if let Some(Fields::Writing(inputs)) = self.dialog.as_ref().map(|shown| &shown.fields) {
-            self.sync_writing_inputs(inputs, cx);
+        if let Some(mut shown) = self.dialog.take() {
+            if let Fields::Writing(inputs) = &mut shown.fields {
+                self.sync_writing_inputs(inputs, cx);
+            }
+            self.dialog = Some(shown);
+        }
+    }
+
+    fn change_dialog(&mut self, wanted: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
+        let quits = self.front.leaving().is_some_and(Leaving::quits);
+        let is_leaving = matches!(wanted, Some(Kind::Leaving(_)));
+        let covered = (quits && is_leaving && self.under.is_none())
+            .then(|| {
+                self.dialog
+                    .take_if(|shown| !matches!(shown.kind, Kind::Leaving(_)))
+            })
+            .flatten();
+        if let Some(shown) = covered {
+            // What is typed there is not lost by asking.
+            shown
+                .dialog
+                .update(cx, |dialog, cx| dialog.hide(window, cx));
+            self.under = Some(shown);
+        }
+        // The old one gives the focus back first, so that the new one finds what opened it.
+        let close = |shown: Shown, window: &mut Window, cx: &mut Context<Self>| {
+            shown
+                .dialog
+                .update(cx, |dialog, cx| dialog.close(window, cx));
+            shown.fields
+        };
+        let mut old = self.dialog.take().map(|old| close(old, window, cx));
+        if let Some(under) = self.under.take() {
+            if wanted.as_ref() == Some(&under.kind) {
+                under
+                    .dialog
+                    .update(cx, |dialog, cx| dialog.show(window, cx));
+                self.dialog = Some(under);
+                cx.notify();
+                return;
+            }
+            if quits {
+                self.under = Some(under);
+            } else {
+                old = Some(close(under, window, cx));
+            }
+        }
+        if let Some(kind) = wanted {
+            self.open_dialog(kind, old, window, cx);
         }
     }
 

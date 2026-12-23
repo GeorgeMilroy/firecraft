@@ -63,6 +63,12 @@ impl Collection {
         now: Option<&Version>,
     ) {
         let at = self.place_of(spot);
+        // A read that began before the last change brings what the document was.
+        let held = at.and_then(|at| self.shown.rows.get(at));
+        let held = held.and_then(written);
+        if now.is_some_and(|now| held.is_some_and(|held| held > now.updated)) {
+            return;
+        }
         if self.running.is_some() || self.coming.is_some() {
             let row = at.and_then(|at| self.shown.rows.get(at));
             self.patches.push(Patch {

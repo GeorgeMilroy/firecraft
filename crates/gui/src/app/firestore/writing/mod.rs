@@ -15,7 +15,7 @@ use firecraft_ui_core::app::front::firestore::collection::DataView;
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
-use firecraft_ui_core::app::front::firestore::writing::{Done, WriteDeed, in_numbers, why_not};
+use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
@@ -26,7 +26,7 @@ use gpui::{AnyElement, Context, Entity, FocusHandle, Focusable as _, Subscriptio
 pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::super::parts::{banner, failure, id_of, loading, say, tone};
+use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
 use super::panes::{Held, Surface, Way};
 use super::tab::{read, strip};
 use crate::components::Use;
@@ -51,6 +51,14 @@ struct Editor {
     _events: Subscription,
 }
 
+/// A notice of a change.
+struct Notice {
+    id: ToastId,
+    offer: Option<Next>,
+    /// It says what became of undoing something.
+    undoes: bool,
+}
+
 /// What the view keeps itself for the documents that are edited.
 pub(in crate::app) struct Editors {
     /// By the number of the edit.
@@ -61,8 +69,8 @@ pub(in crate::app) struct Editors {
     shown: Option<u64>,
     /// The button that begins an edit, where the focus goes when one ends.
     begin: FocusHandle,
-    /// The changes that a notice offers to undo.
-    undo: Vec<(ToastId, Done)>,
+    /// The notices of changes that may still be shown.
+    notices: Vec<Notice>,
     /// The window is closing.
     closing: bool,
     /// The value that is edited in its cell of the table.
@@ -79,10 +87,15 @@ impl Editors {
         cx: &mut Context<AppView>,
     ) -> Self {
         let acted = cx.subscribe_in(toasts, window, |this, _, acted: &Acted, window, cx| {
-            let undo = &mut this.editors.undo;
-            if let Some(at) = undo.iter().position(|(id, _)| *id == acted.0) {
-                let (_, done) = undo.remove(at);
-                this.write(WriteDeed::Undo(done), window, cx);
+            let notices = &mut this.editors.notices;
+            if let Some(at) = notices.iter().position(|notice| notice.id == acted.0) {
+                match notices.remove(at).offer {
+                    Some(Next::Undo(done)) => this.write(WriteDeed::Undo(done), window, cx),
+                    Some(Next::LookUp(number)) => {
+                        this.write(WriteDeed::LookUp(number), window, cx);
+                    }
+                    None => {}
+                }
             }
         });
         Self {
@@ -90,7 +103,7 @@ impl Editors {
             begun: None,
             shown: None,
             begin: cx.focus_handle().tab_stop(true),
-            undo: Vec::new(),
+            notices: Vec::new(),
             closing: false,
             cell: None,
             from_cell: None,
@@ -399,18 +412,52 @@ impl AppView {
         }
     }
 
-    fn say_news(&mut self, window: &Window, cx: &mut Context<Self>) {
-        for news in self.front.firestore.writing.take_news() {
-            let mut toast = Toast::new(tone(news.status), news.text);
-            if let Some((_, again)) = &news.undo {
-                toast = toast.action(if *again { tr!("Redo") } else { tr!("Undo") });
+    /// Takes away the notices that hold no longer: of a change that is being undone or was, and
+    /// what became of an earlier undo once another begins.
+    fn drop_notices(&mut self, undoes: bool, cx: &mut Context<Self>) {
+        let writing = &self.front.firestore.writing;
+        let mut over = Vec::new();
+        self.editors.notices.retain(|notice| {
+            let offered = notice
+                .offer
+                .as_ref()
+                .is_none_or(|offer| writing.offers(offer));
+            let stays = offered && !(undoes && notice.undoes);
+            if !stays {
+                over.push(notice.id);
             }
+            stays
+        });
+        if !over.is_empty() {
+            self.held.toasts.update(cx, |toasts, cx| {
+                for id in over {
+                    toasts.dismiss(id, cx);
+                }
+            });
+        }
+    }
+
+    fn say_news(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.drop_notices(self.front.firestore.writing.undoes(), cx);
+        for news in self.front.firestore.writing.take_news() {
+            self.drop_notices(news.undoes, cx);
+            let mut toast = Toast::new(tone(news.status), news.text);
+            toast = match &news.offer {
+                Some(Next::Undo(done)) if done.redoes() => toast.action(tr!("Redo")),
+                Some(Next::Undo(_)) => toast.action(tr!("Undo")),
+                Some(Next::LookUp(_)) => toast.action(tr!("Look it up")),
+                None => toast,
+            };
             let id = self
                 .held
                 .toasts
                 .update(cx, |toasts, cx| toasts.show(toast, window, cx));
-            if let Some((done, _)) = news.undo {
-                self.editors.undo.push((id, done));
+            if news.offer.is_some() || news.undoes {
+                self.editors.notices.push(Notice {
+                    id,
+                    offer: news.offer,
+                    undoes: news.undoes,
+                });
             }
         }
     }
@@ -502,7 +549,7 @@ impl AppView {
             }))
         });
         let forms = forms.filter(|_| edit.is_open());
-        let title = tr!("Editing {document}", document = edit.spot().id());
+        let title = tr!("Editing {document}", document = short(edit.spot().id()));
         let count = verdict
             .edited
             .as_ref()
@@ -659,7 +706,10 @@ impl AppView {
                 let number = edit.number;
                 Button::new(
                     id_of("unsaved", &number.to_string()),
-                    tr!("Go on editing {document}", document = edit.spot().id()),
+                    tr!(
+                        "Go on editing {document}",
+                        document = short(edit.spot().id())
+                    ),
                 )
                 .shown(tr!("Go on editing"))
                 .icon(Icon::Pencil)
@@ -828,17 +878,28 @@ impl AppView {
         offers
     }
 
-    /// Undoing the last change, wherever the user is.
+    /// Undoing the last change, wherever the user is: what it was and where, since that may be
+    /// another connection than the one in front.
     pub(in crate::app) fn undo_offer(&self) -> Option<Offer> {
         let done = self.front.firestore.writing.last()?;
         let spot = Spot::database(&done.connection, &done.database);
+        let connection = self.front.connections.get(&done.connection);
+        let lasts = done
+            .lasts
+            .as_ref()
+            .map(|reason| tr!("It cannot be undone: {reason}.", reason = reason.as_str()));
         Some(
             Deed::new(
-                tr!("Undo last change"),
+                tr!(
+                    "Undo last change: {change} in {connection}",
+                    change = done.words(),
+                    connection = connection.map_or("", |view| view.name.as_str())
+                ),
                 Some(Icon::Undo),
                 vec![read(Reading::Write(WriteDeed::UndoLast))],
             )
             .unless(self.why_not_written(&spot))
+            .unless(lasts)
             .into(),
         )
     }

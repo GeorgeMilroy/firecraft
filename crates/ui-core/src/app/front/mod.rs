@@ -736,6 +736,7 @@ impl Front {
             return;
         }
         let before = self.destination;
+        self.firestore.writing.keeps_none = self.settings.keeps_no_versions();
         self.act(action, class);
         self.mark_unsaved();
         if self.destination != before {

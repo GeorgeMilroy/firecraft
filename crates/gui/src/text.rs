@@ -159,6 +159,20 @@ pub fn inert_lines(text: &str) -> SharedString {
     clean(text, true)
 }
 
+/// All of `text`, however long, in pieces that are drawn one below the other. Line breaks stay.
+pub fn inert_pieces(text: &str) -> Vec<SharedString> {
+    let mut pieces = Vec::new();
+    let mut piece = String::new();
+    for (index, c) in text.chars().enumerate() {
+        if index > 0 && index.is_multiple_of(SHOWN_CHARACTERS) {
+            pieces.push(clean(&std::mem::take(&mut piece), true));
+        }
+        piece.push(c);
+    }
+    pieces.push(clean(&piece, true));
+    pieces
+}
+
 fn clean(text: &str, lines: bool) -> SharedString {
     let mut shown = String::with_capacity(text.len().min(SHOWN_CHARACTERS));
     for (index, c) in text.chars().enumerate() {
@@ -187,7 +201,7 @@ pub fn spoken(text: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHOWN_CHARACTERS, inert, inert_lines, spoken};
+    use super::{SHOWN_CHARACTERS, inert, inert_lines, inert_pieces, spoken};
     use firecraft_testkit::covers;
 
     #[test]
@@ -202,5 +216,15 @@ mod tests {
         assert_eq!(spoken(&long).len(), long.len());
         let exact = "x".repeat(SHOWN_CHARACTERS);
         assert_eq!(inert(&exact).as_ref(), exact);
+    }
+
+    #[test]
+    fn a_long_text_can_be_drawn_whole() {
+        covers!("SEC-128");
+        let long = format!("{}\u{202e}end", "x".repeat(SHOWN_CHARACTERS * 2));
+        let pieces = inert_pieces(&long);
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces.concat(), long.replace('\u{202e}', "□"));
+        assert_eq!(inert_pieces("").len(), 1);
     }
 }

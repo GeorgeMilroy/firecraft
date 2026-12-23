@@ -10,6 +10,7 @@
 mod adding;
 mod cells;
 mod changing;
+mod deciding;
 mod editing;
 mod firestore;
 mod firestore_states;

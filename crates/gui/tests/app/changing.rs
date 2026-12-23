@@ -14,7 +14,7 @@ use crate::querying::{choose, last};
 use crate::rig::{PROJECT, Rig, window};
 
 /// Selects the rows from `first` to `last` of the table.
-fn select_to(rig: &Rig, stage: &mut Stage<AppView>, first: &str, last: &str) {
+pub fn select_to(rig: &Rig, stage: &mut Stage<AppView>, first: &str, last: &str) {
     select(rig, stage, first);
     let row = stage.tree().starting("GridCell", last);
     let shift = Modifiers {
@@ -25,13 +25,13 @@ fn select_to(rig: &Rig, stage: &mut Stage<AppView>, first: &str, last: &str) {
     rig.settle(stage);
 }
 
-fn act(rig: &Rig, stage: &mut Stage<AppView>, on: &str, offer: &str) {
+pub fn act(rig: &Rig, stage: &mut Stage<AppView>, on: &str, offer: &str) {
     menu_of(rig, stage, "GridCell", on);
     rig.click(stage, "MenuItem", offer);
 }
 
 /// Presses the undo of the notice that came last.
-fn undo(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn undo(rig: &Rig, stage: &mut Stage<AppView>) {
     let undo = last(stage, "Button", "Undo");
     stage.click(&undo);
     rig.settle(stage);

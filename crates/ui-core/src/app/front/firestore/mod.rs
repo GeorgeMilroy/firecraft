@@ -1380,6 +1380,11 @@ mod tests {
         /// What becomes of the next commit, whose answer is lost with everything after it: whether
         /// it was applied.
         lost: Arc<Mutex<Option<bool>>>,
+        /// What another client writes right after the commit whose answer is lost, when what comes
+        /// after it is answered: the path and the fields.
+        between: Arc<Mutex<Option<(String, serde_json::Value)>>>,
+        /// The text that every request is answered with in place of its answer.
+        instead: Arc<Mutex<Option<String>>>,
         /// How many requests are still answered before the others are refused.
         answers: Arc<Mutex<Option<usize>>>,
     }
@@ -1395,13 +1400,25 @@ mod tests {
                 }
                 *left = left.saturating_sub(1);
             }
+            if let Some(text) = self.instead.lock().unwrap().clone() {
+                return Box::pin(async move {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: Vec::new(),
+                        body: Box::new(Body(Some(text.into_bytes()))),
+                    })
+                });
+            }
             if Documents::is_commit(url.path())
                 && let Some(applied) = self.lost.lock().unwrap().take()
             {
                 if applied {
                     let _ = documents.serve(url.path(), url.query(), request.body());
                 }
-                documents.mood = Mood::Refuses;
+                match self.between.lock().unwrap().take() {
+                    Some((path, fields)) => documents.change("(default)", &path, fields),
+                    None => documents.mood = Mood::Refuses,
+                }
                 return Box::pin(async move {
                     Ok(HttpResponse {
                         status: 200,

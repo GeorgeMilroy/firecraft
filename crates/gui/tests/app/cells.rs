@@ -1,5 +1,7 @@
 //! Values edited in their cells of the table.
 
+use std::time::Duration;
+
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
@@ -66,6 +68,8 @@ fn a_value_is_edited_in_its_cell_with_the_keyboard() {
         assert_eq!(value(&mut stage, "age of ada").value, age);
         assert_eq!(focused(&mut stage), "Value");
         rig.press(&mut stage, commit);
+        // The pointer is where it pressed the last time.
+        stage.advance(Duration::from_millis(600));
         rig.click(&mut stage, "Button", "Save");
         assert_eq!(
             held(&rig, "users/ada").unwrap()["age"],

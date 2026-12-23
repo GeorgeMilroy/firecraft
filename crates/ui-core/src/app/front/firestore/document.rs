@@ -194,6 +194,10 @@ impl Document {
     /// It is `now`, or is not there any more: FireCraft changed it, or read it for another view.
     /// A read that began before would bring what it was.
     pub(super) fn landed(&mut self, path: &DocumentPath, now: Option<&Version>) {
+        let held = self.row().and_then(Version::of_row);
+        if now.is_some_and(|now| held.is_some_and(|held| held.updated > now.updated)) {
+            return;
+        }
         self.running = None;
         self.halted = None;
         self.revision = self.revision.wrapping_add(1);

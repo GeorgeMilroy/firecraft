@@ -15,9 +15,9 @@ mod a_change {
     use super::super::{Action, Mood, Reading, Rig};
     use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::spot::Spot;
-    use crate::app::front::firestore::versions::Pick;
+    use crate::app::front::firestore::versions::{Decision, Fixed, Pick, Said, Version, said_in};
     use crate::app::front::firestore::writing::{
-        Answer, Asks, Done, News, Question, Sheet, What, WriteDeed,
+        Answer, Asks, Did, Done, News, Next, Question, Sheet, What, WriteDeed,
     };
     use crate::app::front::leaving::Leave;
     use crate::app::workspace::model::TabId;
@@ -30,6 +30,13 @@ mod a_change {
 
     fn text(text: &str) -> Draft {
         Draft::String(text.to_owned())
+    }
+
+    fn undo_in(news: &News) -> Option<Done> {
+        match &news.offer {
+            Some(Next::Undo(done)) => Some(done.clone()),
+            _ => None,
+        }
     }
 
     fn alice() -> serde_json::Value {
@@ -64,6 +71,19 @@ mod a_change {
             self.front.firestore.writing.edit_at(spot).unwrap().number
         }
 
+        /// Removes the field `name` at the top of the document.
+        fn removes(&mut self, edit: u64, name: &str) {
+            let state = self.front.firestore.writing.edit(edit).unwrap();
+            let drafts = state.drafts().clone();
+            let at = drafts
+                .borrow()
+                .entries()
+                .iter()
+                .position(|it| it.name == name);
+            drafts.borrow_mut().change(Op::Remove(vec![at.unwrap()]));
+            self.front.mark_unsaved();
+        }
+
         /// Types `draft` in the field `name` at the top of the document.
         fn types(&mut self, edit: u64, name: &str, draft: Draft) {
             let edit = self.front.firestore.writing.edit(edit).unwrap();
@@ -72,6 +92,10 @@ mod a_change {
             drafts.set_draft(&[at.unwrap()], draft);
             drop(drafts);
             self.front.mark_unsaved();
+        }
+
+        fn sheet_mut(&mut self) -> Option<&mut Sheet> {
+            self.front.firestore.writing.sheets.last_mut()
         }
 
         fn sheet(&self) -> Option<&Sheet> {
@@ -134,7 +158,7 @@ mod a_change {
 
         fn undo_of(&mut self) -> Done {
             let news = self.news();
-            news.last().unwrap().undo.clone().unwrap().0
+            undo_in(news.last().unwrap()).unwrap()
         }
 
         fn rows(&self, tab: TabId) -> Vec<String> {
@@ -188,7 +212,6 @@ mod a_change {
         assert!(!rig.unsaved(tab));
         rig.types(edit, "name", text("Alicia"));
         assert!(rig.unsaved(tab));
-        // Another client changes another field, which a save would lose if it sent the whole.
         rig.send(edit);
         assert_eq!(rig.commits(), 1);
         assert_eq!(rig.sent(), 1, "nothing is read after a save");
@@ -206,7 +229,7 @@ mod a_change {
         let news = rig.news();
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].status, Status::Success);
-        assert!(news[0].undo.is_some());
+        assert!(undo_in(&news[0]).is_some());
         assert!(!news[0].text.contains("alice") && !news[0].text.contains("Alicia"));
     }
 
@@ -365,11 +388,225 @@ mod a_change {
             Some(&name)
         );
         assert!(rig.unsaved(tab));
-        rig.send(edit);
-        // Removing what the other client wrote was shown.
+        assert_eq!(
+            state
+                .meanwhile()
+                .unwrap()
+                .now
+                .as_ref()
+                .unwrap()
+                .fields
+                .len(),
+            1
+        );
+        // It still waits for a choice, and cannot be saved as any edit is.
+        rig.write(WriteDeed::Review(edit));
+        assert!(rig.sheet().is_none());
+        rig.write(WriteDeed::Resolve(edit));
+        rig.answer_sheet(Answer::Overwrite);
+        rig.agree();
         let mut mine = alice();
         mine["name"] = json!({"stringValue": "Mine"});
         assert_eq!(rig.held(ALICE), Some(mine));
+    }
+
+    /// An edit of the name, whose document another client gave another age and note meanwhile.
+    fn in_conflict() -> (Rig, TabId, u64, serde_json::Value) {
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.other_writes(ALICE, aged("36"));
+        rig.act(Action::Firestore(Reading::Refresh(tab)));
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Mine"));
+        let theirs = aged("99");
+        rig.other_writes(ALICE, theirs.clone());
+        rig.send(edit);
+        assert!(matches!(rig.sheet(), Some(Sheet::Meanwhile { .. })));
+        (rig, tab, edit, theirs)
+    }
+
+    fn aged(age: &str) -> serde_json::Value {
+        json!({"name": {"stringValue": "Alice"}, "age": {"integerValue": age}})
+    }
+
+    /// Leaves the tab with **Save**, and finds that nothing is sent over the newer version.
+    fn leaves_nothing_over(rig: &mut Rig, tab: TabId, edit: u64, theirs: &serde_json::Value) {
+        while rig.sheet().is_some() {
+            rig.answer_sheet(Answer::No);
+        }
+        let commits = rig.commits();
+        for action in [
+            Action::CloseTab(tab),
+            Action::Firestore(Reading::Refresh(tab)),
+        ] {
+            rig.act(action);
+            let number = rig.front.leaving().expect("nothing is asked").number;
+            assert!(rig.front.why_not_saved().is_some());
+            rig.front.answer_leaving(number, Leave::Save);
+            rig.settle();
+            if rig.front.leaving().is_some() {
+                rig.front.answer_leaving(number, Leave::Stay);
+            }
+        }
+        assert!(!rig.front.may_quit());
+        let number = rig.front.leaving().unwrap().number;
+        rig.front.answer_leaving(number, Leave::Save);
+        rig.settle();
+        assert!(!rig.front.quits());
+        rig.front.answer_leaving(number, Leave::Stay);
+        rig.write(WriteDeed::Review(edit));
+        assert!(rig.sheet().is_none(), "it can be saved like any edit");
+        assert_eq!(rig.commits(), commits);
+        assert_eq!(rig.held(ALICE).as_ref(), Some(theirs));
+        assert!(rig.unsaved(tab));
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert!(state.meanwhile().is_some(), "the conflict is forgotten");
+        assert!(!state.can_be_saved());
+        // It is decided from where it was left.
+        rig.write(WriteDeed::Resolve(edit));
+        rig.answer_sheet(Answer::Overwrite);
+        rig.agree();
+        assert_eq!(
+            rig.held(ALICE).unwrap()["age"],
+            json!({"integerValue": "36"})
+        );
+        assert!(!rig.unsaved(tab));
+    }
+
+    #[test]
+    fn an_overwrite_that_was_cancelled_is_not_sent_by_leaving_with_save() {
+        covers!("SEC-052", "UX-365");
+        let (mut rig, tab, edit, theirs) = in_conflict();
+        rig.answer_sheet(Answer::Overwrite);
+        assert_eq!(rig.question().what, What::Overwrite);
+        rig.answer_sheet(Answer::No);
+        leaves_nothing_over(&mut rig, tab, edit, &theirs);
+    }
+
+    #[test]
+    fn an_overwrite_that_failed_is_not_sent_by_leaving_with_save() {
+        covers!("SEC-052", "UX-365");
+        let (mut rig, tab, edit, theirs) = in_conflict();
+        rig.answer_sheet(Answer::Overwrite);
+        rig.mood(Mood::Refuses);
+        rig.agree();
+        rig.wait();
+        rig.mood(Mood::Answers);
+        let state = rig.front.firestore.writing.edit(edit).unwrap();
+        assert!(state.problem().is_some(), "why it failed is not said");
+        leaves_nothing_over(&mut rig, tab, edit, &theirs);
+
+        // The same when the connection was made read-only between the question and the answer.
+        let (mut rig, tab, edit, theirs) = in_conflict();
+        rig.answer_sheet(Answer::Overwrite);
+        rig.mark_read_only(true);
+        rig.answer_sheet(Answer::Yes);
+        rig.mark_read_only(false);
+        leaves_nothing_over(&mut rig, tab, edit, &theirs);
+    }
+
+    #[test]
+    fn an_overwrite_of_a_version_that_changed_again_waits_for_another_decision() {
+        covers!("SEC-052");
+        let (mut rig, tab, edit, _) = in_conflict();
+        rig.answer_sheet(Answer::Overwrite);
+        let later = aged("100");
+        rig.other_writes(ALICE, later.clone());
+        rig.agree();
+        assert!(matches!(rig.sheet(), Some(Sheet::Meanwhile { .. })));
+        leaves_nothing_over(&mut rig, tab, edit, &later);
+    }
+
+    #[test]
+    fn an_overwrite_without_an_answer_is_looked_up_before_anything_else() {
+        covers!("ARC-052", "SEC-052");
+        for applied in [true, false] {
+            let (mut rig, tab, edit, theirs) = in_conflict();
+            rig.answer_sheet(Answer::Overwrite);
+            *rig.network.lost.lock().unwrap() = Some(applied);
+            rig.agree();
+            rig.wait();
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            assert_eq!(state.is_unknown(), Some(false));
+            rig.write(WriteDeed::Resolve(edit));
+            assert!(rig.sheet().is_none(), "it is decided on again unread");
+            rig.mood(Mood::Answers);
+            rig.write(WriteDeed::Check(edit));
+            if applied {
+                assert!(rig.front.firestore.writing.edit(edit).is_none());
+                assert_eq!(
+                    rig.held(ALICE).unwrap()["age"],
+                    json!({"integerValue": "36"})
+                );
+            } else {
+                let state = rig.front.firestore.writing.edit(edit).unwrap();
+                let problem = state.problem().unwrap();
+                assert!(problem.message.contains("was not saved"));
+                leaves_nothing_over(&mut rig, tab, edit, &theirs);
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_that_was_not_sent_leaves_the_choices_as_they_were() {
+        covers!("SEC-052");
+        for refused in [false, true] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", text("Mine"));
+            rig.types(edit, "big", Draft::Integer("5".into()));
+            let mut theirs = alice();
+            theirs["name"] = json!({"stringValue": "Theirs"});
+            theirs["big"] = json!({"integerValue": "6"});
+            rig.other_writes(ALICE, theirs.clone());
+            rig.send(edit);
+            rig.answer_sheet(Answer::Take(0, Pick::Mine));
+            rig.answer_sheet(Answer::Take(1, Pick::Theirs));
+            rig.answer_sheet(Answer::Yes);
+            let Some(Sheet::Review(review)) = rig.sheet() else {
+                panic!("the merged changes are not shown");
+            };
+            assert!(review.merges);
+            if refused {
+                rig.mood(Mood::Refuses);
+                rig.answer_sheet(Answer::Yes);
+                rig.wait();
+                rig.mood(Mood::Answers);
+            } else {
+                rig.answer_sheet(Answer::No);
+            }
+            rig.act(Action::CloseTab(tab));
+            let number = rig.front.leaving().unwrap().number;
+            rig.front.answer_leaving(number, Leave::Save);
+            rig.settle();
+            assert_eq!(rig.held(ALICE), Some(theirs));
+            rig.front.answer_leaving(number, Leave::Stay);
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            let picks = state.meanwhile().unwrap().sides.iter().map(|it| it.pick);
+            let picks: Vec<_> = picks.collect();
+            assert_eq!(picks, [Some(Pick::Mine), Some(Pick::Theirs)]);
+            let mine = state.verdict().fields.clone().unwrap();
+            assert_eq!(mine.get("name"), Some(&Value::String("Mine".into())));
+        }
+    }
+
+    #[test]
+    fn a_merge_that_leaves_nothing_of_the_users_is_not_sent() {
+        covers!("FS-086");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Mine"));
+        let mut theirs = alice();
+        theirs["name"] = json!({"stringValue": "Theirs"});
+        rig.other_writes(ALICE, theirs.clone());
+        rig.send(edit);
+        let commits = rig.commits();
+        rig.answer_sheet(Answer::Take(0, Pick::Theirs));
+        rig.answer_sheet(Answer::Yes);
+        assert!(rig.sheet().is_none());
+        assert_eq!(rig.commits(), commits);
+        assert!(rig.front.firestore.writing.edit(edit).is_none());
+        assert_eq!(rig.news()[0].status, Status::Info);
+        assert!(!rig.unsaved(tab));
     }
 
     #[test]
@@ -452,6 +689,48 @@ mod a_change {
                 assert!(state.unwrap().problem().is_some());
                 assert!(rig.unsaved(tab));
             }
+        }
+    }
+
+    #[test]
+    fn that_others_followed_is_read_again_before_the_next_edit() {
+        covers!("FS-082", "ARC-052");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        // The save is applied and its answer lost, and another client adds a field.
+        let mut theirs = alice();
+        theirs["name"] = json!({"stringValue": "Alicia"});
+        theirs["email"] = json!({"stringValue": "alice@example.com"});
+        *rig.network.lost.lock().unwrap() = Some(true);
+        *rig.network.between.lock().unwrap() = Some((ALICE.to_owned(), theirs.clone()));
+        rig.send(edit);
+        rig.wait();
+        assert!(rig.front.firestore.writing.edit_at(&spot).is_none());
+        assert_eq!(rig.news().last().unwrap().status, Status::Success);
+        let row = rig.front.firestore.document(tab).unwrap().row().unwrap();
+        assert!(row.fields.get("email").is_some(), "it was not read again");
+        // The next edit is of the version that there is, so that nothing is in its way.
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Ali"));
+        rig.send(edit);
+        assert!(rig.front.firestore.writing.edit_at(&spot).is_none());
+        theirs["name"] = json!({"stringValue": "Ali"});
+        assert_eq!(rig.held(ALICE), Some(theirs));
+    }
+
+    #[test]
+    fn whose_answer_cannot_be_read_is_an_error_and_no_question() {
+        covers!("ARC-052");
+        for instead in ["<html>no</html>", "{\"name\": \"pro"] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            rig.write(WriteDeed::Delete(tab, vec![spot]));
+            *rig.network.instead.lock().unwrap() = Some(instead.to_owned());
+            rig.answer_sheet(Answer::Yes);
+            rig.wait();
+            assert!(rig.sheet().is_none(), "{instead}");
+            assert_eq!(rig.news().last().unwrap().status, Status::Danger);
+            assert!(rig.held(ALICE).is_some());
         }
     }
 
@@ -765,7 +1044,136 @@ mod a_change {
         assert!(rig.sheet().is_none());
         assert_eq!(rig.held("users/u0000a"), Some(json!({})));
         assert_eq!(rig.rows(tab), ["u0000", "u0000a", "u0001"]);
-        assert!(rig.news().iter().any(|news| news.undo.is_some()));
+        assert!(rig.news().iter().any(|news| undo_in(news).is_some()));
+    }
+
+    #[test]
+    fn has_the_id_that_was_sent_until_it_is_known_what_became_of_it() {
+        covers!("FS-080", "ARC-052");
+        for applied in [true, false] {
+            let mut rig = Rig::with_users(1);
+            let tab = rig.open("users");
+            rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+            let making = rig.front.firestore.writing.making_mut().unwrap();
+            let (number, first) = (making.number, making.id.clone());
+            *rig.network.lost.lock().unwrap() = Some(applied);
+            // The answer to the second press is there before the new ID is.
+            rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::NewId)));
+            rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::Yes)));
+            rig.settle();
+            let making = rig.front.firestore.writing.making_mut().unwrap();
+            assert_eq!(making.id, first);
+            making.set_id(String::from("other"));
+            assert_eq!(making.id, first, "it is changed while it is being created");
+            rig.wait();
+            let making = rig.front.firestore.writing.making_mut().unwrap();
+            assert_eq!(making.is_unknown(), Some(false));
+            making.set_id(String::from("other"));
+            assert_eq!(making.id, first);
+            rig.write(WriteDeed::Answer(number, Answer::NewId));
+            assert_eq!(rig.front.firestore.writing.making_mut().unwrap().id, first);
+            rig.mood(Mood::Answers);
+            rig.write(WriteDeed::Answer(number, Answer::Check));
+            assert_eq!(rig.held(&format!("users/{first}")).is_some(), applied);
+            if applied {
+                assert!(rig.sheet().is_none(), "it is offered again");
+                assert_eq!(rig.rows(tab).len(), 2);
+                assert_eq!(rig.undo_of().did, Did::Created);
+            } else {
+                let making = rig.front.firestore.writing.making_mut().unwrap();
+                assert!(making.is_open());
+                assert!(!making.holds_typed(), "the ID counts as typed");
+                making.set_id(String::from("other"));
+                assert_eq!(making.id, "other");
+            }
+        }
+    }
+
+    #[test]
+    fn gives_another_id_in_the_place_of_one_that_was_typed() {
+        covers!("FS-080");
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+        let making = rig.front.firestore.writing.making_mut().unwrap();
+        making.set_id(String::from("custom"));
+        rig.answer_sheet(Answer::NewId);
+        let making = rig.front.firestore.writing.making_mut().unwrap();
+        assert_ne!(making.id, "custom");
+        assert_eq!(making.id.len(), 20);
+        // What is typed while it is on its way stays.
+        let number = making.number;
+        rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::NewId)));
+        let making = rig.front.firestore.writing.making_mut().unwrap();
+        making.set_id(String::from("later"));
+        rig.settle();
+        assert_eq!(
+            rig.front.firestore.writing.making_mut().unwrap().id,
+            "later"
+        );
+    }
+
+    #[test]
+    fn is_not_asked_about_once_it_was_created() {
+        covers!("UX-365");
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+        let making = rig.front.firestore.writing.making_mut().unwrap();
+        making.set_id(String::from("custom"));
+        assert!(!rig.front.may_quit());
+        assert!(rig.front.leaving().unwrap().new);
+        rig.answer_sheet(Answer::Yes);
+        assert!(rig.held("users/custom").is_some());
+        assert!(rig.front.leaving().is_none(), "nothing is unsaved");
+        assert!(!rig.front.quits(), "it closes without an answer");
+    }
+
+    #[test]
+    fn marks_every_tab_that_shows_what_is_not_saved() {
+        covers!("UX-365");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.read(Reading::OpenInNewTab(spot.clone()));
+        let tabs = rig.front.workspace.tabs();
+        let mut other = tabs.iter().map(|it| it.id()).filter(|id| *id != tab);
+        let other = other
+            .find(|id| rig.front.firestore.document(*id).is_some())
+            .unwrap();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        assert!(rig.unsaved(tab));
+        assert!(rig.unsaved(other), "it shows the same edit");
+        rig.send(edit);
+        assert!(!rig.unsaved(tab) && !rig.unsaved(other));
+    }
+
+    #[test]
+    fn is_not_taken_back_by_an_older_version_that_arrives_late() {
+        covers!("FS-012", "ARC-047");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.other_writes(ALICE, alice());
+        rig.act(Action::Firestore(Reading::Refresh(tab)));
+        rig.read(Reading::OpenInNewTab(rig.root().at("users")));
+        let tabs = rig.front.workspace.tabs();
+        let mut there = tabs.iter().map(|it| it.id());
+        let there = there
+            .find(|id| rig.front.firestore.collection(*id).is_some())
+            .unwrap();
+        let old = rig.front.firestore.document(tab).unwrap().row().unwrap();
+        let old = Version::of_row(old).unwrap();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        rig.clock.advance(Duration::from_secs(1));
+        rig.send(edit);
+        let path = firecraft_model::firestore::DocumentPath::from_text(ALICE).unwrap();
+        let name = |fields: &firecraft_model::firestore::Map| fields.get("name").cloned();
+        let new = Some(Value::String("Alicia".into()));
+        let of = rig.front.firestore.collection_mut(there).unwrap();
+        of.landed(&spot, &path, Some(&old));
+        assert_eq!(name(&of.rows()[0].fields), new);
+        let of = rig.front.firestore.document_mut(tab).unwrap();
+        of.landed(&path, Some(&old));
+        assert_eq!(name(&of.row().unwrap().fields), new);
     }
 
     #[test]
@@ -922,7 +1330,7 @@ mod a_change {
 
     #[test]
     fn is_undone_from_where_it_is_reported_and_as_the_last_one() {
-        covers!("FS-140");
+        covers!("SEC-052");
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -933,7 +1341,9 @@ mod a_change {
         assert_eq!(rig.held(ALICE), Some(alice()));
         let row = rig.front.firestore.document(tab).unwrap().row().unwrap();
         assert_eq!(row.fields.get("name"), Some(&Value::String("Alice".into())));
-        assert!(rig.front.firestore.writing.last().is_none());
+        let last = rig.front.firestore.writing.last().unwrap();
+        assert_eq!(last.did, Did::Undone);
+        assert_eq!(last.paths, [ALICE]);
 
         let bob = rig.root().at("users/bob");
         let there = rig.open("users");
@@ -966,6 +1376,7 @@ mod a_change {
         assert_eq!(rig.held(ALICE), Some(theirs));
         rig.write(WriteDeed::UndoLast);
         rig.agree();
+        rig.answer_sheet(Answer::RestoreShown);
         rig.answer_sheet(Answer::Yes);
         rig.agree();
         // What the change wrote is as it was before, and nothing else is touched.
@@ -989,6 +1400,7 @@ mod a_change {
         // The decision is on the version shown, and there is another one by now.
         let third = json!({"name": {"stringValue": "Third"}});
         rig.other_writes(ALICE, third.clone());
+        rig.answer_sheet(Answer::Restore(0, true));
         rig.answer_sheet(Answer::Yes);
         rig.agree();
         assert_eq!(rig.held(ALICE), Some(third));
@@ -997,6 +1409,10 @@ mod a_change {
         };
         let now = differs.all[0].now.as_ref().unwrap();
         assert_eq!(now.fields.get("name"), Some(&Value::String("Third".into())));
+        // It is another version than the one that was decided on, and waits for a decision.
+        assert_eq!(differs.all[0].decision, Decision::Stale);
+        assert_eq!(differs.undecided(), 1);
+        rig.answer_sheet(Answer::Restore(0, true));
         rig.answer_sheet(Answer::Yes);
         rig.agree();
         assert_eq!(
@@ -1023,6 +1439,7 @@ mod a_change {
             panic!("that it is gone is not shown");
         };
         assert!(differs.all[0].now.is_none());
+        rig.answer_sheet(Answer::RestoreShown);
         rig.answer_sheet(Answer::Yes);
         rig.agree();
         assert_eq!(rig.held(ALICE), Some(alice()));
@@ -1060,6 +1477,7 @@ mod a_change {
             panic!("the versions are not shown");
         };
         assert!(differs.is_fixed());
+        assert_eq!(differs.all[0].fixed, Some(Fixed::NoMap));
         let commits = rig.commits();
         rig.answer_sheet(Answer::Yes);
         assert!(rig.sheet().is_none());
@@ -1070,44 +1488,440 @@ mod a_change {
     #[test]
     fn that_cannot_be_undone_is_not_sent_without_a_question_that_says_so() {
         covers!("SEC-052");
-        // A removal that undo is turned off for is confirmed by its document, a change that is too
-        // large for it by the number of them.
-        for removes in [false, true] {
+        for off in [false, true] {
             let (mut rig, tab, spot) = Rig::with_alice();
-            if removes {
+            if off {
                 rig.set("undo.capture", false);
             } else {
                 rig.set("undo.capture_mib", 1);
             }
+            rig.settle();
             // As it is kept, every quote takes two characters.
             let long = "\"".repeat(600_000);
             let long = json!({"name": {"stringValue": "Alice"}, "note": {"stringValue": long}});
             rig.other_writes(ALICE, long);
             rig.act(Action::Firestore(Reading::Refresh(tab)));
             let edit = rig.edit(tab, &spot);
-            if removes {
-                let state = rig.front.firestore.writing.edit(edit).unwrap();
-                let drafts = state.drafts().clone();
-                let at = drafts
-                    .borrow()
-                    .entries()
-                    .iter()
-                    .position(|it| it.name == "name");
-                drafts.borrow_mut().change(Op::Remove(vec![at.unwrap()]));
-                rig.front.mark_unsaved();
+            if off {
+                rig.removes(edit, "name");
             } else {
                 rig.types(edit, "name", text("Alicia"));
             }
-            rig.send(edit);
-            // The review of the difference is not enough here.
-            let question = rig.question();
-            assert_eq!(question.asks == Asks::Item, removes);
-            let mut lines = question.lines.iter();
-            assert!(lines.any(|line| line.contains("cannot be undone")));
-            assert_eq!(rig.commits(), 0);
+            rig.write(WriteDeed::Review(edit));
+            let Some(Sheet::Review(review)) = rig.sheet() else {
+                panic!("what is changed is not shown");
+            };
+            // What is known beforehand is said where the change is agreed to, once.
+            assert_eq!(review.lasts.is_some(), off);
             rig.answer_sheet(Answer::Yes);
-            assert_eq!(rig.commits(), 1, "one question is enough");
+            if !off {
+                // That it is too large is known only now: the difference is not enough here.
+                let question = rig.question();
+                let mut lines = question.lines.iter();
+                assert!(lines.any(|line| line.contains("cannot be undone")));
+                assert_eq!(rig.commits(), 0);
+                rig.answer_sheet(Answer::Yes);
+            }
+            assert!(rig.sheet().is_none(), "one word about it is enough");
+            assert_eq!(rig.commits(), 1);
         }
+    }
+
+    #[test]
+    fn whose_warning_was_not_shown_is_asked_about() {
+        covers!("SEC-052");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.removes(edit, "name");
+        rig.write(WriteDeed::Review(edit));
+        // It is switched off elsewhere while the difference is shown.
+        rig.set("undo.capture", false);
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), 0);
+        let mut lines = rig.question().lines.iter();
+        assert!(lines.any(|line| line.contains("cannot be undone")));
+    }
+
+    #[test]
+    fn that_is_made_again_is_the_last_change_and_no_earlier_one_is_undone() {
+        covers!("SEC-052");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let there = rig.open("users");
+        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+        rig.agree();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        rig.send(edit);
+        let done = rig.undo_of();
+        assert_eq!(done.did, Did::Saved);
+        rig.write(WriteDeed::Undo(done));
+        rig.agree();
+        let news = rig.news();
+        assert_eq!(news[0].text, "The change was undone.");
+        let undone = undo_in(&news[0]).unwrap();
+        assert!(undone.redoes(), "it offers to make the change again");
+        rig.write(WriteDeed::Undo(undone));
+        assert_eq!(rig.question().what, What::Redo);
+        rig.agree();
+        assert_eq!(
+            rig.held(ALICE).unwrap()["name"],
+            json!({"stringValue": "Alicia"})
+        );
+        let news = rig.news();
+        assert_eq!(news[0].text, "The change was made again.");
+        assert!(!undo_in(&news[0]).unwrap().redoes(), "it offers to undo it");
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert_eq!(rig.held(ALICE), Some(alice()));
+        assert!(
+            rig.held("users/bob").is_none(),
+            "an earlier change was undone"
+        );
+        // The undo is the last change now, whatever was made before it.
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert_eq!(
+            rig.held(ALICE).unwrap()["name"],
+            json!({"stringValue": "Alicia"})
+        );
+        assert!(rig.held("users/bob").is_none());
+    }
+
+    #[test]
+    fn is_named_by_its_kind_and_not_by_what_it_is_about() {
+        covers!("SEC-091");
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.agree();
+        let words = rig.front.firestore.writing.last().unwrap().words();
+        assert_eq!(words, "deleting 2 documents");
+    }
+
+    #[test]
+    fn that_can_never_be_undone_hides_no_change_before_it() {
+        covers!("SEC-052");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let there = rig.open("users");
+        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+        rig.agree();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        rig.send(edit);
+        let entry = rig.front.firestore.writing.last().unwrap().entry;
+        // It is undone elsewhere, say in the command line.
+        let engine = rig.engine.by(firecraft_engine::Caller::Interface);
+        let params = firecraft_engine::commands::activity::UndoParams {
+            connection: rig.connection.clone(),
+            database: String::from("(default)"),
+            entry,
+            restore_anyway: Vec::new(),
+        };
+        let mut running = engine.call_confirming::<firecraft_engine::commands::activity::Undo>(
+            params,
+            vec![ALICE.to_owned()],
+        );
+        rig.spawner.run_until_stalled();
+        let _ = block_on(running.outcome()).unwrap().unwrap();
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert!(
+            rig.held("users/bob").is_none(),
+            "nothing else is undone in its place"
+        );
+        assert_eq!(rig.news().last().unwrap().status, Status::Danger);
+        assert_eq!(
+            rig.front.firestore.writing.last().unwrap().did,
+            Did::Deleted
+        );
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert!(rig.held("users/bob").is_some());
+    }
+
+    /// Thirty documents that were deleted, and that others wrote anew.
+    fn thirty() -> (Rig, TabId) {
+        let mut rig = Rig::with_users(30);
+        let tab = rig.open("users");
+        let of = |at: usize| rig.root().at(format!("users/u{at:04}"));
+        let all: Vec<Spot> = (0..30).map(of).collect();
+        rig.write(WriteDeed::Delete(tab, all));
+        rig.agree();
+        for at in 0..30 {
+            rig.other_writes(
+                &format!("users/u{at:04}"),
+                json!({"by": {"stringValue": "others"}}),
+            );
+        }
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        (rig, tab)
+    }
+
+    fn differs(rig: &Rig) -> &crate::app::front::firestore::writing::Differs {
+        match rig.sheet() {
+            Some(Sheet::Differs(differs)) => differs,
+            _ => panic!("the versions are not shown"),
+        }
+    }
+
+    #[test]
+    fn restores_only_versions_that_were_shown_and_decided_on() {
+        covers!("SEC-052");
+        let others = json!({"by": {"stringValue": "others"}});
+        let (mut rig, _) = thirty();
+        assert_eq!(differs(&rig).all.len(), 30);
+        assert_eq!(differs(&rig).shown, 20);
+        let commits = rig.commits();
+        // Nothing is decided yet, and one that is not shown cannot be.
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), commits);
+        rig.answer_sheet(Answer::Restore(25, true));
+        assert!(!differs(&rig).restores(25));
+        rig.answer_sheet(Answer::RestoreShown);
+        assert_eq!(differs(&rig).undecided(), 10);
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), commits, "ten were never shown");
+        assert_eq!(rig.held("users/u0029"), Some(others.clone()));
+        rig.answer_sheet(Answer::More);
+        assert_eq!(differs(&rig).shown, 30);
+        assert_eq!(differs(&rig).undecided(), 10, "showing decides nothing");
+        rig.answer_sheet(Answer::RestoreShown);
+        // One of them is to stay as the others left it: then nothing is put back.
+        rig.answer_sheet(Answer::Restore(7, false));
+        assert_eq!(differs(&rig).undecided(), 1);
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), commits);
+        rig.answer_sheet(Answer::Restore(7, true));
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert_eq!(rig.held("users/u0029").unwrap().get("by"), None);
+        assert_eq!(
+            rig.held("users/u0000").unwrap()["n"],
+            json!({"integerValue": "30"})
+        );
+    }
+
+    #[test]
+    fn keeps_the_decisions_on_versions_that_are_still_there() {
+        covers!("SEC-052");
+        let (mut rig, _) = thirty();
+        rig.answer_sheet(Answer::More);
+        rig.answer_sheet(Answer::RestoreShown);
+        let newer = json!({"by": {"stringValue": "newer"}});
+        rig.other_writes("users/u0003", newer.clone());
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert_eq!(rig.held("users/u0003"), Some(newer));
+        let differs = differs(&rig);
+        let stale = differs
+            .all
+            .iter()
+            .filter(|it| it.decision == Decision::Stale);
+        let stale: Vec<&str> = stale.map(|both| both.path.as_str()).collect();
+        assert_eq!(stale, ["users/u0003"]);
+        assert_eq!(differs.undecided(), 1);
+    }
+
+    #[test]
+    fn that_only_raced_is_tried_again_without_a_decision() {
+        covers!("SEC-052");
+        let this = firecraft_model::firestore::DatabaseName::new("demo-project", "(default)");
+        let this = this.unwrap();
+        let read = |states: &[&str]| {
+            let versions = states.iter().enumerate().map(|(at, state)| {
+                json!({"path": format!("users/u{at}"), "before": null, "now": null,
+                    "not_restorable": null, "decision": "none", "state": state})
+            });
+            let part = json!({"versions": versions.collect::<Vec<_>>()});
+            match said_in(&part.to_string(), &this) {
+                Some(Said::Differing(all)) => all,
+                _ => panic!("the versions are not read"),
+            }
+        };
+        let (mut rig, _) = thirty();
+        let Some(Sheet::Differs(sheet)) = rig.sheet_mut() else {
+            panic!("the versions are not shown");
+        };
+        assert!(!sheet.retries());
+        sheet.all = read(&["changed", "as_left"]);
+        assert!(!sheet.retries());
+        assert!(sheet.asks(0) && !sheet.asks(1));
+        sheet.all = read(&["as_left", "as_before"]);
+        assert!(sheet.retries());
+        assert_eq!(sheet.undecided(), 0);
+        // The same undo is sent again: it names no version, and finds the documents of others.
+        rig.answer_sheet(Answer::Yes);
+        rig.agree();
+        assert_eq!(differs(&rig).all.len(), 30);
+        assert_eq!(differs(&rig).undecided(), 30);
+    }
+
+    #[test]
+    fn says_of_each_version_why_it_cannot_be_put_back_and_what_was_decided() {
+        covers!("SEC-052");
+        let this = firecraft_model::firestore::DatabaseName::new("demo-project", "(default)");
+        let one = |path: &str, fixed: serde_json::Value, decision: serde_json::Value| {
+            json!({"path": path, "before": null, "now": null,
+                "not_restorable": fixed, "decision": decision, "state": "changed"})
+        };
+        let part = json!({"versions": [
+            one("a/1", json!(null), json!(null)),
+            one("a/2", json!("parent_not_a_map"), json!("none")),
+            one("a/3", json!("fields_not_recorded"), json!("stale")),
+            one("a/4", json!("another_reason"), json!("current")),
+        ]});
+        let Some(Said::Differing(all)) = said_in(&part.to_string(), &this.unwrap()) else {
+            panic!("the versions are not read");
+        };
+        let read: Vec<_> = all.iter().map(|it| (it.fixed, it.decision)).collect();
+        assert_eq!(
+            read,
+            [
+                (None, Decision::None),
+                (Some(Fixed::NoMap), Decision::None),
+                (Some(Fixed::FieldsUnknown), Decision::Stale),
+                (Some(Fixed::Other), Decision::Current),
+            ]
+        );
+    }
+
+    /// Loses the answer to the next commit, and waits until the engine gives up.
+    fn lose(rig: &mut Rig, applied: bool, deed: WriteDeed) {
+        *rig.network.lost.lock().unwrap() = Some(applied);
+        rig.write(deed);
+        rig.agree();
+        rig.wait();
+        rig.mood(Mood::Answers);
+    }
+
+    #[test]
+    fn that_was_found_by_looking_it_up_can_be_undone() {
+        covers!("ARC-053");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.send(edit);
+        rig.wait();
+        rig.mood(Mood::Answers);
+        rig.write(WriteDeed::Check(edit));
+        let done = rig.undo_of();
+        assert_eq!(done.did, Did::Saved);
+        assert_eq!(rig.front.firestore.writing.last(), Some(&done));
+        rig.write(WriteDeed::Undo(done));
+        rig.agree();
+        assert_eq!(rig.held(ALICE), Some(alice()));
+    }
+
+    #[test]
+    fn of_which_no_earlier_version_is_kept_says_so_when_it_was_looked_up() {
+        covers!("ARC-053");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.set("undo.capture", false);
+        rig.settle();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.send(edit);
+        rig.wait();
+        rig.mood(Mood::Answers);
+        rig.write(WriteDeed::Check(edit));
+        let news = rig.news();
+        let last = news.last().unwrap();
+        assert!(last.offer.is_none());
+        assert!(last.text.contains("cannot be undone"), "{}", last.text);
+    }
+
+    #[test]
+    fn of_several_without_an_answer_can_be_looked_up() {
+        covers!("ARC-053");
+        for applied in [true, false] {
+            let mut rig = Rig::with_users(3);
+            let tab = rig.open("users");
+            let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+            lose(&mut rig, applied, WriteDeed::Delete(tab, two.to_vec()));
+            let commits = rig.commits();
+            let news = rig.news();
+            let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
+                panic!("it cannot be looked up");
+            };
+            rig.write(WriteDeed::LookUp(number));
+            assert_eq!(rig.commits(), commits, "looking sends nothing");
+            let news = rig.news();
+            assert_eq!(undo_in(news.last().unwrap()).is_some(), applied);
+            assert_eq!(rig.rows(tab).len(), if applied { 1 } else { 3 });
+            // An answer is given once.
+            let sent = rig.sent();
+            rig.write(WriteDeed::LookUp(number));
+            assert_eq!(rig.sent(), sent);
+        }
+    }
+
+    #[test]
+    fn an_undo_without_an_answer_can_be_looked_up_and_offered_again() {
+        covers!("ARC-053");
+        let (mut rig, ..) = Rig::with_alice();
+        let there = rig.open("users");
+        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+        rig.agree();
+        lose(&mut rig, true, WriteDeed::UndoLast);
+        let news = rig.news();
+        let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
+            panic!("it cannot be looked up");
+        };
+        rig.write(WriteDeed::LookUp(number));
+        assert_eq!(rig.news().last().unwrap().status, Status::Info);
+        assert_eq!(
+            rig.front.firestore.writing.last().unwrap().did,
+            Did::Deleted
+        );
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert!(rig.held("users/bob").is_some());
+    }
+
+    #[test]
+    fn asks_before_it_reads_much_and_once_more_when_it_knows_more() {
+        covers!("PRD-015", "SEC-052");
+        let mut rig = Rig::with_users(3);
+        rig.set("safety.large_read_items", 1);
+        rig.set("undo.capture_items", 1);
+        rig.settle();
+        let tab = rig.open("users");
+        rig.answer_all();
+        while let Some(question) = rig.front.firestore.question(Some(tab)) {
+            rig.read(Reading::Answer(question.asker, true));
+        }
+        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.agree();
+        assert!(rig.held("users/u0000").is_none());
+
+        // An undo reads what it puts back.
+        let mut rig = Rig::with_users(3);
+        let tab = rig.open("users");
+        let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
+        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.agree();
+        rig.set("safety.large_read_items", 1);
+        rig.settle();
+        rig.forget();
+        rig.write(WriteDeed::UndoLast);
+        let question = rig.question();
+        assert_eq!(question.asks, Asks::Read);
+        assert_eq!(question.reads, Some(2));
+        assert_eq!(question.what, What::Undo);
+        let lines = question.lines.join(" ");
+        assert!(lines.contains("2 reads"), "{lines}");
+        assert!(!lines.contains("You can undo it afterwards"), "{lines}");
+        assert_eq!(rig.sent(), 0, "nothing is read before the answer");
+        rig.answer_sheet(Answer::No);
+        assert_eq!(rig.sent(), 0);
+        rig.write(WriteDeed::UndoLast);
+        rig.agree();
+        assert!(rig.held("users/u0000").is_some());
     }
 
     #[test]
@@ -1129,9 +1943,14 @@ mod a_change {
             "{asked:?}"
         );
         let news = rig.news();
-        assert!(news[0].undo.is_none());
+        assert!(news[0].offer.is_none());
         assert!(news[0].text.contains("cannot be undone"));
-        assert!(rig.front.firestore.writing.last().is_none());
+        // It is still the last change, and no earlier one is undone in its place.
+        let last = rig.front.firestore.writing.last().unwrap();
+        assert!(last.lasts.is_some());
+        rig.write(WriteDeed::UndoLast);
+        assert!(rig.sheet().is_none());
+        assert_eq!(rig.commits(), 1);
     }
 
     #[test]

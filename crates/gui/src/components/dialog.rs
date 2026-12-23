@@ -6,15 +6,21 @@
 //! menu or a list, is drawn as part of its content. When it closes, the focus goes back to what had it before (UX-121). It
 //! never closes by itself (UX-130), nor by a press beside it, which could lose what was entered.
 //!
+//! A press where the pointer was when the dialog opened is taken only after a moment: until then
+//! it is one that was meant for what was there before, such as the button of the question that
+//! this one follows, or its double click.
+//!
 //! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, Role, ScrollHandle,
-    SharedString, Subscription, WeakFocusHandle, Window, WindowId, anchored, deferred, div, px,
+    ExternalPaths, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, MouseDownEvent,
+    Pixels, Point, Role, ScrollHandle, SharedString, Subscription, WeakFocusHandle, Window,
+    WindowId, anchored, deferred, div, px,
 };
 
 use super::popup::{self, Opener};
@@ -28,6 +34,45 @@ use crate::text::{Type, Typeset as _, inert_lines, spoken};
 use crate::theme::Theme;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::layout::LayoutClass;
+
+/// When a dialog opened, and where the pointer was then.
+#[derive(Clone)]
+struct Since {
+    /// How long ago it opened.
+    time: Rc<dyn Fn(&App) -> Duration>,
+    pointer: Point<Pixels>,
+}
+
+impl Since {
+    fn now(window: &Window, cx: &App) -> Self {
+        let opened = cx.background_executor().now();
+        let time = move |cx: &App| {
+            let now = cx.background_executor().now();
+            now.saturating_duration_since(opened)
+        };
+        Self {
+            time: Rc::new(time),
+            pointer: window.mouse_position(),
+        }
+    }
+
+    /// Whether `press` was meant for this dialog.
+    fn takes(&self, press: &MouseDownEvent, cx: &App) -> bool {
+        let theme = Theme::of(cx);
+        let (now, then) = (press.position, self.pointer);
+        let across = f32::from(now.x) - f32::from(then.x);
+        let down = f32::from(now.y) - f32::from(then.y);
+        if across.abs() + down.abs() > theme.elsewhere {
+            return true;
+        }
+        let waits = if press.click_count > 1 {
+            theme.double_press
+        } else {
+            theme.dialog_settles
+        };
+        (self.time)(cx) >= waits
+    }
+}
 
 /// The user asked to close the dialog, with Escape. The view decides: it calls
 /// [`Dialog::close`] and drops the dialog, or keeps it.
@@ -79,6 +124,9 @@ pub struct Dialog {
     focus: FocusHandle,
     opener: Opener,
     scroll: ScrollHandle,
+    since: Option<Since>,
+    /// What had the focus when it was hidden.
+    left: Option<FocusHandle>,
     _lost: Option<Subscription>,
 }
 
@@ -96,21 +144,44 @@ impl Dialog {
         let opener = Opener::remember(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let opened = (window.window_handle().window_id(), focus.downgrade());
-        cx.default_global::<Opened>().0.push(opened);
-        // When the control that has the focus goes away, the focus stays in the dialog.
-        let lost = cx.on_focus_lost(window, |this, window, cx| {
-            window.focus(&this.focus, cx);
-        });
-        Self {
+        let mut dialog = Self {
             title: title.into(),
             text: text.into(),
             tone: Tone::Neutral,
             focus,
             opener,
             scroll: ScrollHandle::new(),
-            _lost: Some(lost),
-        }
+            since: None,
+            left: None,
+            _lost: None,
+        };
+        dialog.begin(window, cx);
+        dialog
+    }
+
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = (window.window_handle().window_id(), self.focus.downgrade());
+        cx.default_global::<Opened>().0.push(opened);
+        // When the control that has the focus goes away, the focus stays in the dialog.
+        self._lost = Some(cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.focus, cx);
+        }));
+        self.since = Some(Since::now(window, cx));
+    }
+
+    /// Another dialog takes the place of this one until [`Dialog::show`]. The view does not draw
+    /// it meanwhile, and keeps what is typed in it.
+    pub fn hide(&mut self, window: &Window, cx: &mut App) {
+        cx.default_global::<Opened>().forget(&self.focus);
+        self._lost = None;
+        self.left = window.focused(cx);
+    }
+
+    /// Goes on with a dialog that was hidden, where the focus was.
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin(window, cx);
+        let focus = self.left.take().unwrap_or_else(|| self.focus.clone());
+        window.focus(&focus, cx);
     }
 
     /// A dialog that is only shown, for the gallery: it does not take the focus. It is drawn
@@ -127,6 +198,8 @@ impl Dialog {
             focus: cx.focus_handle(),
             opener: Opener::default(),
             scroll: ScrollHandle::new(),
+            since: None,
+            left: None,
             _lost: None,
         }
     }
@@ -237,6 +310,7 @@ impl RenderOnce for Layer {
         let previous = self.dialog.clone();
         let escape = self.dialog.clone();
         let id = ElementId::from(("dialog", self.dialog.entity_id()));
+        let since = state.since.clone();
         let (on_card, beside) = (self.dropped.clone(), self.dropped);
         let accent = c.accent;
         let card = div()
@@ -261,6 +335,14 @@ impl RenderOnce for Layer {
                 el.described(state.text.clone())
             })
             .track_focus(&state.focus)
+            .when_some(since, |el, since| {
+                el.capture_any_mouse_down(move |press, window, cx| {
+                    if !since.takes(press, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .when(!self.in_place, |el| {
                 el.on_action(move |_: &FocusNext, window, cx| {
                     next.update(cx, |dialog, cx| {

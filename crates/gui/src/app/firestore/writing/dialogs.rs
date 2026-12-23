@@ -6,18 +6,18 @@
 //! question took its place answers nothing.
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
-use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
+use firecraft_ui_core::app::front::firestore::versions::{Both, Fixed, Pick, Side};
 use firecraft_ui_core::app::front::firestore::writing::{
     Answer, Asks, Differs, Holds, Making, Question, Sheet, Target, What, WriteDeed, in_numbers,
 };
 use firecraft_ui_core::app::front::leaving::Leave;
+use firecraft_ui_core::data_views::compared::Compared;
 use firecraft_ui_core::data_views::diff::{RecordDiff, diff_fields};
-use firecraft_ui_core::data_views::json::value_text;
-use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{
@@ -26,24 +26,25 @@ use gpui::{
 };
 
 use super::super::super::AppView;
-use super::super::super::parts::{banner, environment_tag, facts, failure, id_of, loading, say};
+use super::super::super::parts::{
+    banner, environment_tag, failure, id_of, loading, say, short, whole,
+};
 use super::super::tab::read;
 use super::Click;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
+use crate::components::compared::Versions;
 use crate::components::diff::Differences;
 use crate::components::field::{self, TextField};
 use crate::components::fields::{self, FieldsEditor};
 use crate::components::tag::Tone;
+use crate::components::toggle::Toggle;
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
-use firecraft_ui_core::app::layout::LayoutClass;
 
-/// How many documents are compared in one question.
-const COMPARED: usize = 20;
 /// How many documents are named in one question.
 const NAMED: usize = 10;
 
@@ -56,6 +57,8 @@ pub(in crate::app) struct Inputs {
     id: Option<Entity<TextField>>,
     fields: Option<Entity<FieldsEditor>>,
     diffs: Vec<Entity<Differences>>,
+    /// The versions of each field that the user changed in a document that others changed.
+    sides: Vec<Entity<Versions>>,
 }
 
 impl Inputs {
@@ -64,9 +67,14 @@ impl Inputs {
     }
 }
 
-/// The names of the two versions: as it was read, and as the user has it.
-fn mine() -> [SharedString; 2] {
-    [tr!("As it was read").into(), tr!("Your version").into()]
+/// The names of the two versions: the one that a change is made on, and the user's.
+fn mine(over: bool) -> [SharedString; 2] {
+    let before = if over {
+        tr!("As it is now")
+    } else {
+        tr!("As it was read")
+    };
+    [before.into(), tr!("Your version").into()]
 }
 
 fn undoing() -> [SharedString; 2] {
@@ -88,28 +96,32 @@ fn between(both: &Both) -> RecordDiff {
     diff_fields(before.as_ref(), now.as_ref())
 }
 
-fn last_of(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+/// The versions `both` in the question about `differs`.
+fn compare(both: &Both, differs: &Differs) -> Differences {
+    let path = value::inert(&both.path).0;
+    let undoes = differs.undoes.is_some();
+    let title = if both.fixed.is_some() && undoes {
+        tr!("{path}: it cannot be put back", path = path)
+    } else if both.now.is_none() {
+        tr!("{path}: it is not there any more", path = path)
+    } else if undoes {
+        tr!("{path}: before the change, and now", path = path)
+    } else {
+        path
+    };
+    let names = if undoes { undoing() } else { theirs() };
+    Differences::new(title, names, between(both), differs.this.clone())
 }
 
-fn shown_value(value: Option<&Value>, this: &DatabaseName) -> String {
-    /// How much of a value is shown.
-    const SHOWN: usize = 400;
-    let Some(value) = value else {
-        return tr!("no such field");
-    };
-    let text = match value {
-        Value::String(text) if text.is_empty() => tr!("an empty text"),
-        Value::String(text) => text.clone(),
-        other => value_text(other, this),
-    };
-    let kind = firecraft_ui_core::data_views::glyphs::type_name(value.kind());
-    let cut = text.chars().count() > SHOWN;
-    let mut start: String = text.chars().take(SHOWN).collect();
-    if cut {
-        start.push('…');
+/// What became of a field that the user changed.
+fn versions_of(side: &Side, this: &DatabaseName) -> Versions {
+    let mut names = vec![tr!("As it was read").into(), tr!("Yours").into()];
+    let mut values = vec![side.before.as_ref(), side.mine.as_ref()];
+    if side.both {
+        names.push(tr!("Now").into());
+        values.push(side.theirs.as_ref());
     }
-    tr!("{value} ({kind})", value = start, kind = kind)
+    Versions::new(names, Compared::new(&values, this))
 }
 
 /// A press that gives `answer` to the question `number`.
@@ -165,7 +177,7 @@ impl AppView {
         };
         match sheet {
             Sheet::Review(review) => (
-                tr!("Save {document}?", document = last_of(&review.path)),
+                tr!("Save {document}?", document = short(&review.path)),
                 tr!(
                     "This is what is sent: {numbers}.",
                     numbers = in_numbers(&review.diff)
@@ -175,7 +187,7 @@ impl AppView {
             Sheet::Question(question) => Self::question_words(question),
             Sheet::Meanwhile { edit, .. } => {
                 let edit = self.front.firestore.writing.edit(*edit);
-                let name = edit.map_or("", |edit| edit.spot().id());
+                let name = edit.map_or_else(String::new, |edit| short(edit.spot().id()));
                 let there = edit
                     .and_then(Edit::meanwhile)
                     .is_some_and(|meanwhile| meanwhile.now.is_some());
@@ -207,13 +219,13 @@ impl AppView {
                 Holds::Typed(_) => (
                     tr!(
                         "Create a document in {collection}",
-                        collection = making.at.id()
+                        collection = short(making.at.id())
                     ),
                     String::new(),
                     Tone::Neutral,
                 ),
                 Holds::CopyOf(of) => (
-                    tr!("Duplicate {document}", document = of.id()),
+                    tr!("Duplicate {document}", document = short(of.id())),
                     tr!(
                         "Its fields are read again and written to a new document beside it. \
                          Collections below it are not copied."
@@ -226,8 +238,16 @@ impl AppView {
 
     fn question_words(question: &Question) -> (String, String, Tone) {
         let count = question.paths.len();
-        let name = question.paths.first().map_or("", |path| last_of(path));
+        let name = question
+            .paths
+            .first()
+            .map_or_else(String::new, |path| short(path));
         let title = match question.what {
+            _ if question.asks == Asks::Read => tr!(
+                one: "Make {count} read first?",
+                other: "Make {count} reads first?",
+                count = question.reads.unwrap_or_default()
+            ),
             What::Save => tr!("Save {document}?", document = name),
             What::Overwrite => tr!("Overwrite {document}?", document = name),
             What::Create => tr!("Create {document}?", document = name),
@@ -243,6 +263,11 @@ impl AppView {
                 other: "Undo the change of {count} documents?",
                 count = count
             ),
+            What::Redo => tr!(
+                one: "Make the change of {count} document again?",
+                other: "Make the change of {count} documents again?",
+                count = count
+            ),
         };
         let text = match question.what {
             What::Overwrite => {
@@ -251,8 +276,9 @@ impl AppView {
             _ => String::new(),
         };
         let tone = match question.what {
+            _ if question.asks == Asks::Read => Tone::Warning,
             What::Delete | What::Overwrite => Tone::Danger,
-            What::Save | What::Undo => Tone::Warning,
+            What::Save | What::Undo | What::Redo => Tone::Warning,
             What::Create | What::Duplicate => Tone::Neutral,
         };
         (title, text, tone)
@@ -261,12 +287,34 @@ impl AppView {
     fn differs_words(differs: &Differs) -> (String, String, Tone) {
         let count = differs.all.len();
         if differs.is_fixed() {
+            let fixed = differs.all.iter().find_map(|both| both.fixed);
+            let why = match fixed {
+                Some(Fixed::NoMap) => tr!(
+                    "A field that the change wrote was inside a map, and others have put another \
+                     value in the place of that map. Undoing would remove what they wrote."
+                ),
+                Some(Fixed::FieldsUnknown) => tr!(
+                    "It is not known which fields the change wrote, so that they cannot be told \
+                     from what others wrote since."
+                ),
+                _ => tr!("One of the documents cannot be put back."),
+            };
             return (
-                tr!("This change cannot be undone any more"),
+                tr!("This change cannot be undone as things are"),
                 tr!(
-                    "Nothing was undone. A field that the change wrote was inside a map, and \
-                     others have put another value in the place of that map. Undoing would remove \
-                     what they wrote. Edit the document by hand if you want the old value back."
+                    "Nothing was undone. {reason} Edit the document by hand if you want the old \
+                     value back.",
+                    reason = why
+                ),
+                Tone::Warning,
+            );
+        }
+        if differs.retries() {
+            return (
+                tr!("Nothing was undone yet"),
+                tr!(
+                    "Something came between while it was being undone, but every document is as \
+                     the change left it, or as it was before. You can try again."
                 ),
                 Tone::Warning,
             );
@@ -322,7 +370,7 @@ impl AppView {
         let Some(sheet) = self.sheet_of(number) else {
             return (inputs, first, events);
         };
-        let mut compare = |title: String, names, diff: &RecordDiff, this: &DatabaseName| {
+        let mut differ = |title: String, names, diff: &RecordDiff, this: &DatabaseName| {
             let (diff, this) = (diff.clone(), this.clone());
             inputs
                 .diffs
@@ -330,11 +378,13 @@ impl AppView {
         };
         match sheet {
             Sheet::Review(review) => {
-                compare(tr!("What is changed"), mine(), &review.diff, &review.this);
+                let names = mine(review.merges);
+                differ(tr!("What is changed"), names, &review.diff, &review.this);
             }
             Sheet::Question(question) => {
                 if let Some(diff) = &question.diff {
-                    compare(tr!("What is changed"), mine(), diff, &question.this);
+                    let names = mine(question.what == What::Overwrite);
+                    differ(tr!("What is changed"), names, diff, &question.this);
                 }
                 if question.asks == Asks::Project {
                     let label = tr!(
@@ -364,34 +414,26 @@ impl AppView {
             Sheet::Meanwhile { edit, .. } => {
                 let edit = self.front.firestore.writing.edit(*edit);
                 if let Some(edit) = edit
-                    && let Some(Meanwhile { now: Some(now), .. }) = edit.meanwhile()
+                    && let Some(Meanwhile {
+                        now: Some(now),
+                        sides,
+                    }) = edit.meanwhile()
                 {
                     let diff = diff_fields(Some(&edit.opened().fields), Some(&now.fields));
                     let title = tr!("What others changed");
-                    compare(title, theirs(), &diff, &edit.this());
+                    differ(title, theirs(), &diff, &edit.this());
+                    let sides = sides.iter().map(|side| versions_of(side, &edit.this()));
+                    let sides: Vec<Versions> = sides.collect();
+                    let sides = sides.into_iter().map(|versions| cx.new(|_| versions));
+                    inputs.sides = sides.collect();
                 }
             }
             Sheet::Differs(differs) => {
-                for both in differs.all.iter().take(COMPARED) {
-                    let title = if both.is_fixed {
-                        tr!("{path}: it cannot be put back", path = both.path.as_str())
-                    } else if both.now.is_some() && differs.undoes.is_some() {
-                        tr!(
-                            "{path}: before the change, and now",
-                            path = both.path.as_str()
-                        )
-                    } else if both.now.is_some() {
-                        both.path.clone()
-                    } else {
-                        tr!(
-                            "{path}: it is not there any more",
-                            path = both.path.as_str()
-                        )
-                    };
-                    let undoes = differs.undoes.is_some();
-                    let names = if undoes { undoing() } else { theirs() };
-                    compare(title, names, &between(both), &differs.this);
-                }
+                let shown = differs.all.iter().take(differs.shown);
+                let shown = shown.map(|both| compare(both, differs));
+                let shown: Vec<Differences> = shown.collect();
+                let shown = shown.into_iter().map(|differences| cx.new(|_| differences));
+                inputs.diffs = shown.collect();
             }
             Sheet::Making(making) => {
                 let field = cx.new(|cx| {
@@ -436,8 +478,15 @@ impl AppView {
 
     /// Shows in the fields what the state says of them, and lets nothing be typed while it is
     /// sent.
-    pub(in crate::app) fn sync_writing_inputs(&self, inputs: &Inputs, cx: &mut Context<Self>) {
+    pub(in crate::app) fn sync_writing_inputs(&self, inputs: &mut Inputs, cx: &mut Context<Self>) {
         match self.front.firestore.writing.sheet() {
+            Some(Sheet::Differs(differs)) => {
+                let shown = differs.all.iter().take(differs.shown);
+                for both in shown.skip(inputs.diffs.len()) {
+                    let differences = compare(both, differs);
+                    inputs.diffs.push(cx.new(|_| differences));
+                }
+            }
             Some(Sheet::Question(question)) => {
                 if let Some(field) = &inputs.project {
                     let wrong = question
@@ -517,7 +566,7 @@ impl AppView {
                 paths
                     .iter()
                     .take(NAMED)
-                    .map(|path| say(path, Type::MonoSmall, c.text, theme).w_full()),
+                    .map(|path| whole(path, Type::MonoSmall, c.text, theme)),
             )
             .when(more > 0, |el| {
                 let said = tr!(one: "and {count} more", other: "and {count} more", count = more);
@@ -559,9 +608,22 @@ impl AppView {
             Sheet::Review(review) => (
                 body.child(Self::goes_to(&review.target, theme))
                     .child(Self::named_paths(std::slice::from_ref(&review.path), theme))
+                    .children(review.lasts.as_ref().map(|reason| {
+                        let said = tr!(
+                            "This cannot be undone: {reason}. The values that are replaced or \
+                             removed are lost.",
+                            reason = reason.as_str()
+                        );
+                        banner("lasts", Status::Warning, &said, Vec::new(), theme)
+                    }))
                     .children(diffs),
                 vec![
-                    back(tr!("Go on editing")).into_any_element(),
+                    back(if review.merges {
+                        tr!("Decide later")
+                    } else {
+                        tr!("Go on editing")
+                    })
+                    .into_any_element(),
                     yes(tr!("Save")).into_any_element(),
                 ],
             ),
@@ -577,41 +639,120 @@ impl AppView {
                 let body = body
                     .child(Self::goes_to(target, theme))
                     .child(Self::named_paths(&[edit.path().format()], theme));
-                self.meanwhile_layer(number, edit, meanwhile, inputs, body, back, theme, cx)
+                Self::meanwhile_layer(number, meanwhile, inputs, body, back, theme, cx)
             }
             Sheet::Differs(differs) => {
-                let left = differs.all.len().saturating_sub(COMPARED);
-                let body = body
-                    .child(Self::goes_to(&differs.target, theme))
-                    .children(diffs)
-                    .when(left > 0, |el| {
-                        let said =
-                            tr!(one: "and {count} more", other: "and {count} more", count = left);
-                        el.child(say(
-                            &said,
-                            Type::Caption,
-                            theme.colors.text_secondary,
-                            theme,
-                        ))
-                    });
-                if differs.several || differs.is_fixed() {
-                    return (body, vec![back(tr!("Close")).into_any_element()]);
-                }
-                let label = if differs.undoes.is_some() {
-                    tr!("Undo it all the same")
-                } else {
-                    tr!("Delete the new version")
-                };
-                (
-                    body,
-                    vec![
-                        back(tr!("Leave it as it is")).into_any_element(),
-                        yes(label).kind(Look::Danger).into_any_element(),
-                    ],
-                )
+                Self::differs_layer(differs, inputs, body, &back, view, theme)
             }
             Sheet::Making(making) => self.making_layer(making, inputs, body, cancel, theme, cx),
         }
+    }
+
+    /// The documents that are other ones now, each with what the user decides about it.
+    fn differs_layer(
+        differs: &Differs,
+        inputs: &Inputs,
+        body: Div,
+        back: &impl Fn(String) -> Button,
+        view: &WeakEntity<Self>,
+        theme: &Theme,
+    ) -> (Div, Vec<AnyElement>) {
+        let c = theme.colors;
+        let number = differs.number;
+        let decides = differs.undoes.is_some() && !differs.is_fixed();
+        let each = decides && differs.all.len() > 1;
+        let shown = inputs.diffs.iter().enumerate().map(|(at, differences)| {
+            let decision = (each && differs.asks(at)).then(|| {
+                let path = differs.all.get(at).map_or("", |both| both.path.as_str());
+                let label = tr!("Put {document} back all the same", document = short(path));
+                let view = view.clone();
+                Toggle::checkbox(("restore", at), label, differs.restores(at)).on_change(
+                    move |on, window, cx| {
+                        // The view may be gone with its window.
+                        let _ = view.update(cx, |this, cx| {
+                            this.answer_sheet(number, Answer::Restore(at, on), window, cx);
+                        });
+                    },
+                )
+            });
+            let stale = differs.is_stale(at).then(|| {
+                let said = tr!("It changed again after you decided. Decide once more.");
+                say(&said, Type::Caption, c.warning, theme)
+            });
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme.space.xs)
+                .child(differences.clone())
+                .children(stale)
+                .children(decision)
+        });
+        let left = differs.all.len().saturating_sub(differs.shown);
+        let small = |id: &'static str, label: String, answer: Answer| {
+            Button::new(id, label)
+                .height(Height::Compact)
+                .on_click(answers(view, number, answer))
+        };
+        let more = (left > 0).then(|| {
+            let label = tr!(
+                one: "Show the {count} document that is left",
+                other: "Show more of the {count} documents that are left",
+                count = left
+            );
+            small("more", label, Answer::More)
+        });
+        let undecided = differs.undecided();
+        let all = (each && undecided > left).then(|| {
+            let label = tr!("Put back all that are shown");
+            small("restore-shown", label, Answer::RestoreShown)
+        });
+        let waits = (each && undecided > 0).then(|| {
+            let said = tr!(
+                one: "{count} document is not decided. FireCraft undoes a change whole or not at \
+                      all: while one is left as it is, nothing is undone.",
+                other: "{count} documents are not decided. FireCraft undoes a change whole or not \
+                        at all: while one is left as it is, nothing is undone.",
+                count = undecided
+            );
+            say(&said, Type::Small, c.text, theme).w_full()
+        });
+        let buttons = (more.is_some() || all.is_some()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space.s)
+                .children(more)
+                .children(all)
+        });
+        let body = body
+            .child(Self::goes_to(&differs.target, theme))
+            .children(shown)
+            .children(buttons)
+            .children(waits);
+        if differs.several || differs.is_fixed() {
+            return (body, vec![back(tr!("Close")).into_any_element()]);
+        }
+        let label = if differs.retries() {
+            tr!("Try again")
+        } else if differs.undoes.is_some() {
+            tr!("Undo it all the same")
+        } else {
+            tr!("Delete the new version")
+        };
+        let confirm = Button::new("confirm", label).kind(Look::Danger);
+        let confirm = if each && undecided > 0 {
+            confirm.disabled(tr!("Decide about every document first."))
+        } else {
+            confirm.on_click(answers(view, number, Answer::Yes))
+        };
+        let actions = vec![
+            back(tr!("Leave it as it is")).into_any_element(),
+            confirm.into_any_element(),
+        ];
+        (body, actions)
     }
 
     fn question_layer(
@@ -624,6 +765,7 @@ impl AppView {
     ) -> (Div, Vec<AnyElement>) {
         let count = question.paths.len();
         let label = match question.what {
+            _ if question.asks == Asks::Read => tr!("Go on"),
             What::Save => tr!("Save"),
             What::Overwrite => tr!("Overwrite"),
             What::Create | What::Duplicate => tr!("Create"),
@@ -634,8 +776,13 @@ impl AppView {
                 count = count
             ),
             What::Undo => tr!("Undo the change"),
+            What::Redo => tr!("Make it again"),
         };
-        let grave = matches!(question.what, What::Delete | What::Overwrite | What::Undo);
+        let grave = question.asks != Asks::Read
+            && matches!(
+                question.what,
+                What::Delete | What::Overwrite | What::Undo | What::Redo
+            );
         let confirm =
             Button::new("confirm", label).kind(if grave { Look::Danger } else { Look::Primary });
         let untyped = question.asks == Asks::Project && question.typed != question.target.project;
@@ -663,9 +810,7 @@ impl AppView {
 
     #[allow(clippy::too_many_arguments, reason = "the parts of one question")]
     fn meanwhile_layer(
-        &self,
         number: u64,
-        edit: &Edit,
         meanwhile: &Meanwhile,
         inputs: &Inputs,
         body: Div,
@@ -687,10 +832,9 @@ impl AppView {
             let actions = [later, discard, again].map(IntoElement::into_any_element);
             return (body, actions.into());
         }
-        let this = edit.this();
         let sides = meanwhile.sides.iter().enumerate();
         let sides: Vec<AnyElement> = sides
-            .map(|(at, side)| self.side(number, at, side, &this, theme, cx))
+            .map(|(at, side)| Self::side(number, at, side, inputs.sides.get(at), theme, cx))
             .collect();
         let overwrite = Button::new("overwrite", tr!("Overwrite with mine"))
             .kind(Look::Danger)
@@ -721,35 +865,15 @@ impl AppView {
 
     /// A field that the user changed, beside what became of it meanwhile.
     fn side(
-        &self,
         number: u64,
         at: usize,
         side: &Side,
-        this: &DatabaseName,
+        versions: Option<&Entity<Versions>>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
-        let path = inert(&side.path.format()).0;
-        let mut rows = vec![
-            (
-                tr!("As it was read"),
-                shown_value(side.before.as_ref(), this),
-                Type::MonoSmall,
-            ),
-            (
-                tr!("Yours"),
-                shown_value(side.mine.as_ref(), this),
-                Type::MonoSmall,
-            ),
-        ];
-        if side.both {
-            rows.push((
-                tr!("Now"),
-                shown_value(side.theirs.as_ref(), this),
-                Type::MonoSmall,
-            ));
-        }
+        let path = value::inert(&side.path.format()).0;
         let choice = if side.both {
             let chosen = side.pick.map(|pick| usize::from(pick == Pick::Theirs));
             let items = vec![
@@ -778,7 +902,6 @@ impl AppView {
             )
             .into_any_element()
         };
-        let stacked = self.class == LayoutClass::Compact;
         div()
             .id(id_of("side", &at.to_string()))
             .semantics(Role::Group, path.clone(), States::default())
@@ -787,7 +910,7 @@ impl AppView {
             .flex_col()
             .gap(theme.space.xs)
             .child(say(&path, Type::Mono, c.text, theme))
-            .child(facts(&rows, stacked, theme))
+            .children(versions.cloned())
             .child(choice)
             .into_any_element()
     }
@@ -873,7 +996,7 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::OpenInNewTab(spot)), cx))
         });
-        let at = making.at.path().unwrap_or_default().to_owned();
+        let at = value::inert(making.at.path().unwrap_or_default()).0;
         let id = div()
             .w_full()
             .flex()
@@ -1007,7 +1130,7 @@ impl AppView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(say(&named.path, Type::MonoSmall, c.text, theme))
+                .child(whole(&named.path, Type::MonoSmall, c.text, theme))
                 .children(
                     named
                         .note

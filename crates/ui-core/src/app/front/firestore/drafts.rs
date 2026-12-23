@@ -109,16 +109,18 @@ impl Drafts {
         drafts
     }
 
-    /// Goes on from `base`, another version of the document, with `fields` typed over it.
-    pub fn rebase(&mut self, base: Map, fields: &Map) {
-        self.base_entries = entries(&base, &self.this);
-        self.base = base;
-        self.entries = entries(fields, &self.this);
-        if self.form == Form::Json {
-            self.text = fields_text(fields, &self.this);
-            self.base_text = fields_text(&self.base, &self.this);
-        }
-        self.reshaped();
+    /// What saving `fields` over `base` would send, as if they had been typed.
+    pub(super) fn verdict_of(
+        base: Map,
+        fields: &Map,
+        path: DocumentPath,
+        this: DatabaseName,
+        edition: Edition,
+    ) -> Rc<Verdict> {
+        let mut drafts = Self::of(base, path, this, edition);
+        drafts.entries = entries(fields, &drafts.this);
+        drafts.judge();
+        drafts.verdict
     }
 
     #[must_use]

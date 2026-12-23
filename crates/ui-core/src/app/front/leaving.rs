@@ -4,6 +4,7 @@
 use firecraft_i18n::tr;
 
 use super::firestore::Reading;
+use super::firestore::document::Document;
 use super::firestore::edit::Edit;
 use super::firestore::spot::Spot;
 use super::{Action, Front};
@@ -279,10 +280,12 @@ impl Front {
 
     /// Goes on with what was asked for once nothing would be lost by it.
     pub(super) fn follow_leaving(&mut self) {
-        let Some(leaving) = &self.leaving else {
+        let writing = &self.firestore.writing;
+        let Some(leaving) = &mut self.leaving else {
             return;
         };
-        let writing = &self.firestore.writing;
+        // The new document was created meanwhile, or let go.
+        leaving.new &= writing.is_making();
         let left: Vec<&Edit> = leaving
             .edits
             .iter()
@@ -316,7 +319,10 @@ impl Front {
         let tabs: Vec<TabId> = self.workspace.tabs().iter().map(|tab| tab.id()).collect();
         for tab in tabs {
             let mut edits = self.firestore.writing.edits().iter();
-            let unsaved = edits.any(|edit| edit.tab == tab && edit.is_unsaved());
+            // The document's own tab shows the edit too, wherever it was begun.
+            let shown = self.firestore.document(tab).map(Document::spot);
+            let unsaved = edits
+                .any(|edit| (edit.tab == tab || shown == Some(edit.spot())) && edit.is_unsaved());
             self.workspace.set_unsaved(tab, unsaved);
         }
     }

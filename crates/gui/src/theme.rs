@@ -254,6 +254,12 @@ pub struct Theme {
     pub spinner_turn: Duration,
     pub tooltip_delay: Duration,
     pub toast_stays: Duration,
+    /// How long a dialog takes no press where the pointer was when it opened.
+    pub dialog_settles: Duration,
+    /// The slowest double click there is.
+    pub double_press: Duration,
+    /// How far the pointer has to go to be somewhere else.
+    pub elsewhere: f32,
     pub ring: Pixels,
     pub ring_offset: Pixels,
     pub hairline: Pixels,
@@ -336,6 +342,9 @@ impl Theme {
             spinner_turn: motion::SPINNER_TURN,
             tooltip_delay: Duration::from_secs_f32(tokens::TOOLTIP_DELAY),
             toast_stays: tokens::TOAST_DURATION,
+            dialog_settles: Duration::from_millis(600),
+            double_press: Duration::from_millis(1_000),
+            elsewhere: 12.0,
             ring: long(focus::WIDTH),
             ring_offset: long(focus::OFFSET),
             hairline: px(stroke::HAIRLINE),

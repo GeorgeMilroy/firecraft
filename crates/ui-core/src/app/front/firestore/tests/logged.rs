@@ -18,7 +18,7 @@ mod the_log {
     use crate::app::front::activity::{
         ActivityDeed, Detail, Filters, Listed, Period, settles_at, title, why_not_undone,
     };
-    use crate::app::front::firestore::logged::{Found, Logged, Told, parts};
+    use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
     use crate::app::front::firestore::way::Way;
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::front::home::Outcome;
@@ -151,6 +151,15 @@ mod the_log {
             let deed = Action::Activity(ActivityDeed::Filter(filters));
             rig.front
                 .perform(deed, crate::app::layout::LayoutClass::Expanded);
+            // The answer to the first is there when the second is asked.
+            rig.spawner.run_until_stalled();
+            let list = rig.front.activity.list().and_then(Load::ready);
+            let shown = list.map(|it| it.entries.iter().map(|it| it.entry).collect::<Vec<_>>());
+            assert_ne!(
+                shown.as_deref(),
+                Some(&all[1..]),
+                "it is of the first search"
+            );
         }
         rig.settle();
         assert_eq!(rig.numbers(), all[..1]);
@@ -280,6 +289,24 @@ mod the_log {
             "nothing goes through a connection that is gone"
         );
         assert!(rig.sheet().is_none());
+    }
+
+    #[test]
+    fn looks_up_nothing_but_the_entry_that_is_open_through_its_own_project() {
+        covers!("JOB-140", "SEC-091");
+        let (mut rig, logged) = lost(true);
+        let mut view = rig.front.connections.get(&rig.connection).unwrap().clone();
+        assert_eq!(why_not_read(Some(&view), &logged), None);
+        view.project_id = String::from("demo-other");
+        assert!(why_not_read(Some(&view), &logged).is_some());
+        assert!(why_not_read(None, &logged).is_some());
+
+        rig.creates("bob");
+        rig.newest();
+        let sent = rig.sent();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.sent(), sent, "another entry is open by now");
+        assert!(rig.front.firestore.looking.is_none());
     }
 
     /// Creates a document whose answer is lost, and gives its entry.

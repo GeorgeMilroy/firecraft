@@ -7,7 +7,9 @@ mod counted {
     use serde_json::json;
 
     use super::super::{Mood, Reading, Rig, SECRET, Why};
-    use crate::app::front::firestore::writing::{Sheet, WriteDeed};
+    use crate::app::front::firestore::collection::DataView;
+    use crate::app::front::firestore::halted::Halted;
+    use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::workspace::model::TabId;
     use crate::data_views::rows::More;
     use crate::status::Status;
@@ -22,6 +24,41 @@ mod counted {
             );
         }
         rig
+    }
+
+    /// Whether the user `id` is there.
+    fn is_there(rig: &Rig, id: &str) -> bool {
+        let documents = rig.network.documents.lock().unwrap();
+        documents
+            .fields("(default)", &format!("users/{id}"))
+            .is_some()
+    }
+
+    fn yes(rig: &Rig) -> Reading {
+        let sheet = rig.front.firestore.writing.sheet();
+        let number = sheet.expect("nothing is asked").number();
+        Reading::Write(WriteDeed::Answer(number, Answer::Yes))
+    }
+
+    /// Nothing is asked any more, nothing was sent, and the last notice says why.
+    fn is_refused(rig: &mut Rig) {
+        assert!(rig.front.firestore.writing.sheet().is_none());
+        let news = rig.front.firestore.writing.take_news();
+        let said = news.last().expect("nothing is said");
+        assert_eq!(said.status, Status::Warning);
+        let why = "1 document of this result cannot be read here";
+        assert!(said.text.starts_with(why), "{}", said.text);
+        assert!(is_there(rig, "u0000") && is_there(rig, "u0001"));
+    }
+
+    /// A first page of fifty that were all read and selected at once, with one on the next page
+    /// that cannot be read.
+    fn all_of_the_first_page() -> (Rig, TabId) {
+        let mut rig = with_unread(60, &[55]);
+        let tab = rig.open("users");
+        assert_eq!(rig.collection(tab).unread(), 0);
+        rig.collection(tab).select_as(0..50, Some(0), true);
+        (rig, tab)
     }
 
     fn delete(rig: &Rig, tab: TabId) -> WriteDeed {
@@ -153,14 +190,7 @@ mod counted {
         rig.collection(tab).select_as(0..4, Some(0), true);
         let all = delete(&rig, tab);
         rig.read(Reading::Write(all));
-        assert!(rig.front.firestore.writing.sheet().is_none());
-        let news = rig.front.firestore.writing.take_news();
-        let said = news.last().unwrap();
-        assert_eq!(said.status, Status::Warning);
-        assert!(
-            said.text
-                .starts_with("1 document of this result cannot be read here")
-        );
+        is_refused(&mut rig);
 
         // The same rows picked as a range, and one of them alone.
         rig.collection(tab).select(0..4, Some(0));
@@ -170,6 +200,170 @@ mod counted {
             rig.front.firestore.writing.sheet(),
             Some(Sheet::Question(_))
         ));
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        assert!(rig.ids(tab).is_empty(), "{:?}", rig.ids(tab));
+        assert!(!is_there(&rig, "u0000") && !is_there(&rig, "u0004"));
+        assert!(is_there(&rig, "u0002"), "the one that cannot be read");
+    }
+
+    #[test]
+    fn a_deletion_of_everything_is_judged_again_when_its_question_is_answered() {
+        covers!("SEC-061");
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        // The next page comes while the question is open.
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.collection(tab).unread(), 1);
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        is_refused(&mut rig);
+
+        // What was picked was shown and is deleted, whatever comes meanwhile.
+        let (mut rig, tab) = all_of_the_first_page();
+        rig.collection(tab).select(0..2, Some(0));
+        let picked = delete(&rig, tab);
+        rig.read(Reading::Write(picked));
+        rig.read(Reading::MoreInTab(tab));
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        assert!(!is_there(&rig, "u0000") && !is_there(&rig, "u0001"));
+    }
+
+    #[test]
+    fn nothing_is_asked_about_everything_once_documents_came_that_cannot_be_read() {
+        covers!("SEC-061");
+        // Before the first question.
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.ask(Reading::MoreInTab(tab));
+        rig.ask(Reading::Write(all));
+        rig.settle();
+        assert_eq!(rig.collection(tab).unread(), 1);
+        is_refused(&mut rig);
+
+        // Before the one about a document that others changed.
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        let changed = json!({"n": {"integerValue": "7"}});
+        rig.network
+            .documents
+            .lock()
+            .unwrap()
+            .change("(default)", "users/u0001", changed);
+        let agreed = yes(&rig);
+        rig.ask(Reading::MoreInTab(tab));
+        rig.ask(agreed);
+        rig.settle();
+        assert_eq!(rig.collection(tab).unread(), 1);
+        is_refused(&mut rig);
+    }
+
+    #[test]
+    fn one_document_that_changed_is_not_deleted_as_everything_any_more() {
+        covers!("SEC-061");
+        let mut rig = with_unread(1, &[]);
+        let tab = rig.open("users");
+        rig.collection(tab).select_as(0..1, Some(0), true);
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all));
+        {
+            let mut documents = rig.network.documents.lock().unwrap();
+            let changed = json!({"n": {"integerValue": "7"}});
+            documents.change("(default)", "users/u0000", changed);
+        }
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        // Both versions are shown, and the newer one could be deleted.
+        assert!(matches!(
+            rig.front.firestore.writing.sheet(),
+            Some(Sheet::Differs(_))
+        ));
+        rig.put("users/u0001", json!({SECRET: {"laterValue": SECRET}}));
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.collection(tab).unread(), 1);
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        is_refused(&mut rig);
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_read_is_not_opened_and_says_what_stands_in_the_way() {
+        covers!("SEC-061");
+        let mut rig = with_unread(2, &[1]);
+        let tab = rig.open("users/u0001");
+        let document = rig.front.firestore.document(tab).unwrap();
+        assert!(document.row().is_none());
+        let next = &document.halted().unwrap().report.next_step;
+        assert!(
+            next.contains("a value of a kind it does not know"),
+            "{next}"
+        );
+        assert!(!next.contains(SECRET), "{next}");
+    }
+
+    #[test]
+    fn one_row_selected_all_at_once_is_everything_too() {
+        covers!("SEC-061");
+        let mut rig = with_unread(2, &[1]);
+        let tab = rig.open("users");
+        rig.collection(tab).select_as(0..1, Some(0), true);
+        let all = delete(&rig, tab);
+        rig.read(Reading::Write(all.clone()));
+        assert!(rig.front.firestore.writing.sheet().is_none());
+        assert_eq!(rig.front.firestore.writing.take_news().len(), 1);
+        // The one document that is pointed at in the tree was picked.
+        rig.collection(tab).looks.view = DataView::Tree;
+        rig.read(Reading::Write(all));
+        assert!(rig.front.firestore.writing.sheet().is_some());
+    }
+
+    #[test]
+    fn a_page_that_is_refused_says_why_and_is_read_again() {
+        covers!("SEC-061", "FS-009");
+        for other in [Some("others/u0070"), None] {
+            let mut rig = Rig::with_users(120);
+            {
+                let mut documents = rig.network.documents.lock().unwrap();
+                documents.misname("(default)", "users/u0070", other);
+            }
+            let users = rig.root().at("users");
+            let tab = rig.open("users");
+            rig.read(Reading::Toggle(users.clone()));
+            rig.read(Reading::MoreInTab(tab));
+            rig.read(Reading::More(users.clone(), None));
+            // A query shows what came before it, and a listing is refused whole; both say why.
+            let says_why = |halted: Option<&Halted>| {
+                let halted = halted.unwrap();
+                assert_eq!(halted.why, Why::Refused);
+                let next = &halted.report.next_step;
+                assert!(
+                    next.contains("without a name, or from another place"),
+                    "{next}"
+                );
+                assert!(!next.contains("a kind it does not know"), "{next}");
+            };
+            assert_eq!(rig.ids(tab).len(), 70);
+            assert_eq!(rig.collection(tab).unread(), 0, "it is not counted");
+            says_why(rig.collection(tab).halted());
+            let listed = rig.front.firestore.listed(&users).unwrap();
+            assert_eq!((listed.entries().len(), listed.unread()), (50, 0));
+            says_why(listed.halted());
+            // The page after it does not pass over the document in silence.
+            rig.read(Reading::MoreInTab(tab));
+            assert_eq!(rig.ids(tab).len(), 70);
+            says_why(rig.collection(tab).halted());
+
+            rig.put("users/u0070", json!({}));
+            rig.read(Reading::Again(tab));
+            rig.read(Reading::ListAgain(users.clone(), None));
+            assert_eq!((rig.ids(tab).len(), rig.why(tab)), (120, None));
+            assert_eq!(rig.ids(tab)[70], "u0070");
+            let listed = rig.front.firestore.listed(&users).unwrap();
+            assert!(listed.halted().is_none() && listed.entries().len() >= 50);
+        }
     }
 
     #[test]

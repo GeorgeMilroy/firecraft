@@ -12,7 +12,8 @@
 //! - **The checks' refusal** (FS-048): every violation a database of the edition refuses, in one
 //!   error ([`check_violations`]).
 //! - **The cursor of the next page** (FS-044): the last document of a page, handed to the caller
-//!   as text it gives back unchanged ([`write_cursor`], [`read_cursor`]); after one that cannot be
+//!   as text it gives back unchanged ([`write_cursor`], [`read_cursor`]), with nothing but its name
+//!   and what the order needs ([`ordered_part`]); after one that cannot be
 //!   read, only while what the order needs of it could be ([`cursor_after_unread`]).
 //! - **A target** (FS-211): a query moved to another collection or collection group
 //!   ([`retarget`]).
@@ -24,7 +25,7 @@ use firecraft_clients::firestore::{DOCUMENTS_ANSWER_LIMIT, MAX_VALUE_DEPTH};
 use firecraft_model::firestore::query::{
     ParentSegment, Query, QueryViolation, Target, cursor_values, query_violations, written_order,
 };
-use firecraft_model::firestore::{DatabaseName, Document, Edition, Map, Timestamp, rest};
+use firecraft_model::firestore::{DatabaseName, Document, Edition, Map, Timestamp, Value, rest};
 use firecraft_model::json::{self, Limits, Style};
 use firecraft_model::{Category, Error, ErrorCode, UtcTime, error_code, text};
 
@@ -298,9 +299,53 @@ fn cursor_invalid(rule: firecraft_model::StaticText) -> Error {
     Error::new(Category::InvalidInput, CURSOR_INVALID).with_fact(text!("rule"), rule)
 }
 
+/// The part of `last` that the page after it starts from: its name and the values at the paths that
+/// `query` is ordered by, those a projection hides included (FS-044). What is beside such a value
+/// in its map is left out, and so is all else of the document (SEC-061).
+#[must_use]
+pub fn ordered_part(last: &Document, query: &Query) -> Document {
+    let mut fields = Map::new();
+    for order in &written_order(query) {
+        let mut segments = order.field.segments().iter();
+        let mut value = segments.next().and_then(|name| last.fields.get(name));
+        for segment in segments {
+            value = match value {
+                Some(Value::Map(map)) => map.get(segment),
+                _ => None,
+            };
+        }
+        if let Some(value) = value {
+            put_at(&mut fields, order.field.segments(), value);
+        }
+    }
+    Document {
+        path: last.path.clone(),
+        fields,
+        create_time: None,
+        update_time: None,
+    }
+}
+
+/// Puts `value` at the path `segments` of `fields`, with the maps above it.
+fn put_at(fields: &mut Map, segments: &[String], value: &Value) {
+    let Some((name, below)) = segments.split_first() else {
+        return;
+    };
+    if below.is_empty() {
+        fields.insert(name.clone(), value.clone());
+        return;
+    }
+    let mut map = match fields.get(name) {
+        Some(Value::Map(map)) => map.clone(),
+        _ => Map::new(),
+    };
+    put_at(&mut map, below, value);
+    fields.insert(name.clone(), Value::Map(map));
+}
+
 /// The cursor of the page after `last`, a document of `database`: its name and its fields in the
-/// REST form, as one line of JSON. The caller gives it back as it is; it holds every value the
-/// order of the next page needs, the fields a projection hides included (FS-044).
+/// REST form, as one line of JSON. The caller gives it back as it is. It is made of an
+/// [`ordered_part`].
 #[must_use]
 pub fn write_cursor(last: &Document, database: &DatabaseName) -> String {
     let document = json::Value::Object(vec![
@@ -323,23 +368,8 @@ pub fn cursor_after_unread(
     query: &Query,
     database: &DatabaseName,
 ) -> Option<String> {
-    let orders = written_order(query);
-    cursor_values(&orders, last, database).ok()?;
-    let mut fields = Map::new();
-    for order in &orders {
-        if let Some(name) = order.field.segments().first()
-            && let Some(value) = last.fields.get(name)
-        {
-            fields.insert(name.clone(), value.clone());
-        }
-    }
-    let needed = Document {
-        path: last.path.clone(),
-        fields,
-        create_time: None,
-        update_time: None,
-    };
-    Some(write_cursor(&needed, database))
+    cursor_values(&written_order(query), last, database).ok()?;
+    Some(write_cursor(&ordered_part(last, query), database))
 }
 
 /// The document `text`, a cursor [`write_cursor`] wrote for `database`.

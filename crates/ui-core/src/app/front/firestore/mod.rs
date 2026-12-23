@@ -51,7 +51,7 @@ pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
-use self::writing::{Held, Landed, Now, WriteDeed, Writing};
+use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
@@ -563,6 +563,7 @@ impl Firestore {
                 Content::Document(document) => document.follow().is_some(),
             };
         }
+        self.judge_everything();
         ended |= self.writing.follow(&reader, connections);
         for landed in self.writing.take_landed() {
             self.land(landed);
@@ -896,15 +897,44 @@ impl Firestore {
             Reading::StopSaving => self.library.saving = None,
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
-            Reading::Write(WriteDeed::Delete(tab, spots))
-                if spots.len() > 1 && self.refuses_selected(tab) => {}
             Reading::Write(deed) => {
+                let all = match &deed {
+                    WriteDeed::Delete(tab, spots) => self.everything(*tab, spots),
+                    _ => None,
+                };
+                if self.refuses(all.as_ref().and_then(|all| all.why.clone())) {
+                    return false;
+                }
                 let mut writing = std::mem::take(&mut self.writing);
-                writing.perform(deed, engine, connections, |tab, spot| self.held(tab, spot));
+                writing.perform(deed, engine, connections, all, |tab, spot| {
+                    self.held(tab, spot)
+                });
                 self.writing = writing;
             }
         }
         false
+    }
+
+    /// Whether `spots` of `tab` stand for everything that it holds, and what is said of that now.
+    fn everything(&self, tab: TabId, spots: &[Spot]) -> Option<Everything> {
+        let collection = self.collection(tab).filter(|it| it.is_everything(spots))?;
+        Some(Everything {
+            tab,
+            at: collection.spot().clone(),
+            why: collection.why_not_all(),
+        })
+    }
+
+    /// Judges every change of everything again that waits for an answer, by what its tab holds now
+    /// (SEC-061).
+    fn judge_everything(&mut self) {
+        let mut writing = std::mem::take(&mut self.writing);
+        writing.judge(|all| {
+            let collection = self.collection(all.tab);
+            let collection = collection.filter(|it| *it.spot() == all.at);
+            collection.and_then(Collection::why_not_all)
+        });
+        self.writing = writing;
     }
 
     /// Says why nothing is done with the selected rows of `tab`, when they stand for everything and

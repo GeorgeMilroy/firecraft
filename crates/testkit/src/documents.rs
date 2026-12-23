@@ -51,6 +51,8 @@ pub enum Mood {
 pub struct Documents {
     /// The fields of each document, by its database and its path.
     held: BTreeMap<(String, String), Value>,
+    /// The names that some documents are answered with in place of their own; none for no name.
+    named: BTreeMap<(String, String), Option<String>>,
     /// The databases as the listing gives them.
     databases: Vec<Value>,
     pub mood: Mood,
@@ -236,8 +238,16 @@ impl Documents {
 
     /// Puts the document `path` with `fields`, as the REST API writes them.
     pub fn put(&mut self, database: &str, path: &str, fields: Value) {
-        self.held
-            .insert((database.to_owned(), path.to_owned()), fields);
+        let key = (database.to_owned(), path.to_owned());
+        self.named.remove(&key);
+        self.held.insert(key, fields);
+    }
+
+    /// Answers the document `path` under the path `other`, or without a name, as no server should,
+    /// until it is put again.
+    pub fn misname(&mut self, database: &str, path: &str, other: Option<&str>) {
+        let key = (database.to_owned(), path.to_owned());
+        self.named.insert(key, other.map(str::to_owned));
     }
 
     pub fn remove(&mut self, database: &str, path: &str) {
@@ -479,8 +489,16 @@ impl Place<'_> {
     fn written(&self, path: &str, fields: &Value) -> Value {
         let key = (self.database.to_owned(), path.to_owned());
         let (created, changed) = self.held.time(&key);
-        json!({"name": format!("{}/documents/{path}", self.name), "fields": fields,
-            "createTime": created, "updateTime": changed})
+        let mut written = json!({"name": format!("{}/documents/{path}", self.name),
+            "fields": fields, "createTime": created, "updateTime": changed});
+        if let (Some(other), Some(members)) = (self.held.named.get(&key), written.as_object_mut()) {
+            members.remove("name");
+            if let Some(other) = other {
+                let name = format!("{}/documents/{other}", self.name);
+                members.insert("name".to_owned(), name.into());
+            }
+        }
+        written
     }
 
     /// The IDs directly below `parent`, each once, and whether each is a document itself.

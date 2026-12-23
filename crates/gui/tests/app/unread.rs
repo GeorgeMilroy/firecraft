@@ -8,11 +8,12 @@ use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
 use crate::changing::{act, select_to};
+use crate::editing::held;
 use crate::firestore::{DEFAULT, collection, ids, items, menu_of, says, select, stocked};
 use crate::firestore_states::unfold;
 use crate::pictures::{first, pictures};
 use crate::querying::{last, run, types};
-use crate::rig::{Rig, window};
+use crate::rig::{PROJECT, Rig, window};
 use crate::shell::is_sound;
 
 const NOTICE: &str = "1 document of this result is not shown: it holds something that this version \
@@ -121,7 +122,7 @@ fn the_navigator_counts_them_below_the_others() {
 
 #[test]
 fn the_filter_the_order_and_the_totals_say_what_they_leave_out() {
-    covers!(UI: "FS-053");
+    covers!(UI: "FS-053", "UX-103");
     let rig = with_unread();
     let mut stage = users(&rig, "Table");
     let beside = "Not in it: 1 document that cannot be read here";
@@ -129,13 +130,10 @@ fn the_filter_the_order_and_the_totals_say_what_they_leave_out() {
     stage.click(&header);
     rig.settle(&mut stage);
     // It asks first, since not every document is among the rows that it would sort.
-    if stage
-        .tree()
-        .find("MenuItem", "Sort loaded rows only, rising")
-        .is_some()
-    {
-        rig.click(&mut stage, "MenuItem", "Sort loaded rows only, rising");
-    }
+    assert_eq!(ids(&mut stage)[0], "ada");
+    assert!(!says(&mut stage, "Loaded rows only are sorted"));
+    rig.click(&mut stage, "MenuItem", "Sort loaded rows only, rising");
+    assert_eq!(ids(&mut stage)[0], "ghost");
     assert!(says(&mut stage, "Loaded rows only are sorted"));
     assert!(says(&mut stage, beside));
 
@@ -226,7 +224,9 @@ fn rows_that_were_picked_are_copied_and_deleted() {
     assert!(says(&mut stage, "7 selected"));
     rig.press(&mut stage, "secondary-shift-c");
     let copied: Value = serde_json::from_str(&clipboard(&mut stage)).unwrap();
-    assert_eq!(copied.as_array().unwrap().len(), 7);
+    let of = |row: &Value| row["__id__"].as_str().unwrap().to_owned();
+    let copied: Vec<String> = copied.as_array().unwrap().iter().map(of).collect();
+    assert_eq!(copied, ids(&mut stage));
 
     select(&rig, &mut stage, "berto", Modifiers::none());
     let also = Modifiers {
@@ -235,10 +235,96 @@ fn rows_that_were_picked_are_copied_and_deleted() {
     };
     select(&rig, &mut stage, "dana", also);
     rig.press(&mut stage, "secondary-c");
-    assert_eq!(clipboard(&mut stage).lines().count(), 2);
+    let copied = clipboard(&mut stage);
+    let starts: Vec<&str> = copied
+        .lines()
+        .filter_map(|it| it.split('\t').next())
+        .collect();
+    assert_eq!(starts, ["berto", "dana"]);
     assert!(!says(&mut stage, REFUSED));
     act(&rig, &mut stage, "dana", "Delete 2 documents…");
     assert!(says(&mut stage, "users/berto"));
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Delete 2 documents");
+    assert_eq!(rig.network.commits(), 1);
+    assert_eq!(ids(&mut stage), ["ada", "chidi", "emil", "fumiko", "ghost"]);
+    for (id, left) in [
+        ("ada", true),
+        ("berto", false),
+        ("dana", false),
+        ("held-id", true),
+    ] {
+        assert_eq!(held(&rig, &format!("users/{id}")).is_some(), left, "{id}");
+    }
+    assert!(says(&mut stage, NOTICE));
+}
+
+#[test]
+fn one_row_selected_all_at_once_is_neither_copied_nor_deleted() {
+    covers!(UI: "SEC-061", "FS-216");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        firestore.put(
+            DEFAULT,
+            "teams/held-id",
+            json!({"heldField": {"heldType": 1}}),
+        );
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "teams");
+    to_the_rows(&rig, &mut stage);
+    rig.press(&mut stage, "secondary-a");
+    menu_of(&rig, &mut stage, "GridCell", "blue");
+    for name in ["Copy 1 row as", "Delete the document…"] {
+        let item = node(&mut stage, "MenuItem", name);
+        assert!(
+            item.disabled && item.description.contains(REFUSED),
+            "{name}: {item:?}"
+        );
+    }
+    // Picked, the same row is deleted.
+    rig.press(&mut stage, "escape");
+    to_the_rows(&rig, &mut stage);
+    menu_of(&rig, &mut stage, "GridCell", "blue");
+    assert!(!node(&mut stage, "MenuItem", "Delete the document…").disabled);
+}
+
+#[test]
+fn a_page_that_is_refused_says_so_and_offers_to_try_again() {
+    covers!(UI: "SEC-061");
+    for other in [Some("others/second"), None] {
+        let rig = stocked();
+        rig.network.firestore(|firestore| {
+            firestore.put(DEFAULT, "odd/first", json!({}));
+            firestore.put(DEFAULT, "odd/second", json!({}));
+            firestore.misname(DEFAULT, "odd/second", other);
+        });
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "odd");
+        // What came before it is shown, and not as if it were all.
+        assert_eq!(ids(&mut stage), ["first"]);
+        let why = "without a name, or from another place";
+        assert!(says(&mut stage, "This page was read only in part"));
+        assert!(says(&mut stage, why));
+        assert!(!says(&mut stage, "all loaded"));
+        unfold(&rig, &mut stage, "odd");
+        let shown = items(&mut stage).join(" | ");
+        assert!(shown.contains("The documents were not listed"), "{shown}");
+        assert!(shown.contains("Try again"), "{shown}");
+
+        rig.network
+            .firestore(|firestore| firestore.put(DEFAULT, "odd/second", json!({})));
+        rig.click(&mut stage, "Button", "Try again");
+        assert_eq!(ids(&mut stage), ["first", "second"]);
+        assert!(!says(&mut stage, "This page was read only in part"));
+        rig.click(&mut stage, "TreeItem", "Try again");
+        let shown = items(&mut stage).join(" | ");
+        assert!(
+            !shown.contains("Try again") && !says(&mut stage, why),
+            "{shown}"
+        );
+    }
 }
 
 #[test]

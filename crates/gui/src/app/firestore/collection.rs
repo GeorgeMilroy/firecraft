@@ -9,7 +9,6 @@ use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView}
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
-use firecraft_ui_core::data_views::rows::More;
 use firecraft_ui_core::dates;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -426,13 +425,11 @@ impl AppView {
             ));
         }
         if collection.sort().is_some() {
-            said.push(
-                if collection.more_rows() == More::None && collection.unread() == 0 {
-                    tr!("Sorted loaded rows")
-                } else {
-                    tr!("Loaded rows only are sorted")
-                },
-            );
+            said.push(if collection.is_whole() {
+                tr!("Sorted loaded rows")
+            } else {
+                tr!("Loaded rows only are sorted")
+            });
             said.extend(collection.unread_beside());
             said.extend(collection.sort_notes().iter().cloned());
         }

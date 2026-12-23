@@ -117,6 +117,121 @@ fn paging_loses_and_repeats_nothing_around_a_document_that_cannot_be_read() {
     }
 }
 
+/// The same whatever the order is: falling, of several fields, or of a field inside a map, whose
+/// neighbours there are no part of the cursor.
+#[test]
+fn paging_goes_on_after_a_document_that_cannot_be_read_in_every_order() {
+    covers!(C: "SEC-061", "FS-044");
+    const ALL: i64 = 30;
+    let order = |field: &str, direction: &str| json!({"field": {"fieldPath": field}, "direction": direction});
+    let whole = |n: i64| json!({"integerValue": n.to_string()});
+    // `at` is the place of a document in the order that was asked for.
+    type Values = fn(i64) -> (i64, i64);
+    let cases: [(Value, Values, &[&str]); 4] = [
+        (json!([order("n", "DESCENDING")]), |at| (0, 40 - at), &["n"]),
+        (
+            json!([order("g", "ASCENDING"), order("n", "DESCENDING")]),
+            |at| (at / 4, 40 - at),
+            &["g", "n"],
+        ),
+        (
+            json!([order("m.a", "DESCENDING"), order("n", "ASCENDING")]),
+            |at| (-(at / 2), at),
+            &["m.a", "n"],
+        ),
+        (json!([order("m.a", "ASCENDING")]), |at| (at, 0), &["m.a"]),
+    ];
+    for (orders, values, named) in cases {
+        for strange in [&[5][..], &[9], &[10], &[18, 19, 20], &[]] {
+            let rig = rig();
+            let id = rig.real();
+            let at = run_query_at(GOOGLE, "(default)", "");
+            let message = |place: i64| {
+                let (first, n) = values(place);
+                let mut fields = json!({
+                    "g": whole(first), "n": whole(n), "beside": {"stringValue": "secret"},
+                    "m": {"mapValue": {"fields": {
+                        "a": whole(first), "private": {"stringValue": "secret"}}}},
+                });
+                if strange.contains(&place) {
+                    fields["x"] = json!({"laterValue": "secret"});
+                }
+                let name = format!(
+                    "projects/demo-project/databases/(default)/documents/users/u{place:02}"
+                );
+                json!({"document": {"name": name, "fields": fields, "createTime": T,
+                    "updateTime": T}, "readTime": T})
+                .to_string()
+            };
+            let query = users_query(&json!({"orderBy": orders}));
+            let mut given = json!({});
+            let mut seen = Vec::new();
+            for from in [0, 10, 20] {
+                let page: Vec<String> = (from..from + 10).map(message).collect();
+                rig.firestore.answer(&at, 200, &answer(&page));
+                let mut params = given.clone();
+                params["connection"] = json!(id);
+                params["query"] = query.clone();
+                params["page_size"] = json!(10);
+                let streamed = rig.query(&params);
+                seen.extend(told(&streamed));
+                if from > 0 {
+                    let (first, n) = values(from - 1);
+                    let mut start: Vec<Value> = named
+                        .iter()
+                        .map(|field| whole(if *field == "n" { n } else { first }))
+                        .collect();
+                    start.push(json!({"referenceValue": format!(
+                        "projects/demo-project/databases/(default)/documents/users/u{:02}", from - 1)}));
+                    let sent = rig.bodies(&at).pop().unwrap();
+                    assert_eq!(
+                        sent["structuredQuery"]["startAt"],
+                        json!({"values": start, "before": false}),
+                        "{named:?} {strange:?}"
+                    );
+                }
+                let page = streamed.ok();
+                if from == 20 {
+                    // A full page may be the last one, whose cursor leads on as any other's.
+                    assert_eq!(page["loaded"], ALL);
+                }
+                // The name and the values of the order, and nothing that is beside them.
+                let next: Value = serde_json::from_str(page["next"].as_str().unwrap()).unwrap();
+                let (first, n) = values(from + 9);
+                let mut fields = json!({});
+                for field in named {
+                    match *field {
+                        "m.a" => {
+                            fields["m"] = json!({"mapValue": {"fields": {"a": whole(first)}}});
+                        }
+                        "n" => fields["n"] = whole(n),
+                        field => fields[field] = whole(first),
+                    }
+                }
+                assert_eq!(
+                    next,
+                    json!({"name": format!(
+                        "projects/demo-project/databases/(default)/documents/users/u{:02}", from + 9),
+                        "fields": fields}),
+                    "{named:?} {strange:?}"
+                );
+                given = json!({"loaded": page["loaded"], "after": page["next"],
+                    "read_time": page["first_read_time"]});
+            }
+            let expected: Vec<String> = (0..ALL)
+                .map(|place| {
+                    if strange.contains(&place) {
+                        "-".to_owned()
+                    } else {
+                        format!("users/u{place:02}")
+                    }
+                })
+                .collect();
+            assert_eq!(seen, expected);
+        }
+    }
+}
+
 /// Where the next page would begin after a value that cannot be read, nothing is guessed: the page
 /// is given, there is no next one, and the result says so. Elsewhere in the page the same document
 /// stops nothing.

@@ -35,7 +35,18 @@ pub(super) fn is_unreadable(code: &str) -> bool {
     code == wire!("clients.answer_unexpected")
 }
 
+/// What to do about a page that was refused. A document that only holds what is not known here
+/// refuses none.
 pub(super) fn after_unreadable() -> String {
+    tr!(
+        "The answer is not what FireCraft asked for: it is broken or too large, or holds a document \
+         without a name, or from another place. Choose Try again. If it stays so, ask for fewer \
+         documents at a time, or look for an update of FireCraft."
+    )
+}
+
+/// The same for one document that was asked for.
+fn after_unreadable_document() -> String {
     tr!(
         "The answer holds something that this version of FireCraft cannot read, such as a value \
          of a kind it does not know. Choose Try again once that document has been changed, or \
@@ -45,7 +56,9 @@ pub(super) fn after_unreadable() -> String {
 
 fn next_step(error: &Error, permission: &str) -> Option<String> {
     let code = error.code().as_str();
-    Some(if is_unreadable(code) {
+    Some(if is_unreadable(code) && permission == GET_PERMISSION {
+        after_unreadable_document()
+    } else if is_unreadable(code) {
         after_unreadable()
     } else if code == wire!("google.service_disabled") {
         tr!("Enable the Cloud Firestore API for this project, then try again.")

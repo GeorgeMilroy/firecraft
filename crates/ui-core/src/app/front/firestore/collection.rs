@@ -1363,6 +1363,26 @@ impl Collection {
         })
     }
 
+    /// Whether `spots` stand for everything: the rows that were selected all at once, one row alone
+    /// included. In the tree and the JSON view one document is the one that was pointed at.
+    #[must_use]
+    pub fn is_everything(&self, spots: &[Spot]) -> bool {
+        let there = |at: &&usize| !self.missing().contains(*at);
+        let selected = self.selected.iter().filter(there);
+        self.is_all_selected()
+            && (spots.len() > 1
+                || self.looks.view == DataView::Table
+                    && selected
+                        .filter_map(|at| self.spot_of(*at))
+                        .eq(spots.iter().cloned()))
+    }
+
+    /// Whether every document of the result is loaded and was read, so that the rows are all of it.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.shown.more == More::None && self.unread() == 0
+    }
+
     /// Why nothing is done with the selected rows: they stand for everything
     /// ([`Collection::why_not_all`]).
     #[must_use]

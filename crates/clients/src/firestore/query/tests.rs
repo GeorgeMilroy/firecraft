@@ -626,11 +626,36 @@ fn what_is_kept_of_a_document_that_cannot_be_read_obeys_the_limits_of_a_document
         nested(63),
         nested(64)
     );
-    let (page, _) = told_of(&all_of_c(), &[message]);
+    let (page, seen) = told_of(&all_of_c(), &[message]);
     let page = page.unwrap();
+    // A value below the 64th level is one that cannot be read, and hides no other document.
+    assert_eq!((page.received, page.unread), (1, 1));
+    assert_eq!(seen, ["unread"]);
     let last = page.last.unwrap();
     assert!(page.last_unread);
     assert!(last.fields.get("deep").is_some() && last.fields.get("deeper").is_none());
+    // Beyond the 200 levels of an answer nothing of it is read, and it is refused.
+    let message = format!(
+        r#"{{"document":{{"name":"{}","fields":{{"deep":{}}}}}}}"#,
+        name("c/d1"),
+        nested(95)
+    );
+    let (page, seen) = told_of(&all_of_c(), &[message]);
+    assert_eq!((page.unwrap_err().page.unread, seen.len()), (0, 0));
+}
+
+/// Google may add what a message says at any time: one that says only what is not known here is
+/// passed over, and no document of it is judged or counted.
+#[test]
+fn a_message_that_says_nothing_known_is_passed_over() {
+    covers!("SEC-061");
+    let later = format!(r#"{{"laterDocument":{{"name":"{}"}}}}"#, name("c/d1"));
+    let (page, seen) = told_of(&all_of_c(), &[later, odd_message("c/d2")]);
+    let page = page.unwrap();
+    assert_eq!((page.received, page.unread, page.counts.reads), (1, 1, 1));
+    assert_eq!(seen, ["unread"]);
+    let (page, _) = told_of(&all_of_c(), &["7".to_owned()]);
+    assert!(page.is_err(), "a message is an object");
 }
 
 fn aggregate(alias: Option<&str>, function: AggregationFunction) -> Aggregation {

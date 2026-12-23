@@ -11,7 +11,6 @@ use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, columns_json, tab_separated, typed_rows,
 };
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
-use firecraft_ui_core::data_views::rows::More;
 use firecraft_ui_core::shortcuts;
 use gpui::{Context, Focusable as _, Pixels, Point, Window};
 
@@ -286,7 +285,7 @@ impl AppView {
             return Vec::new();
         };
         let sorted = collection.sort().filter(|(sorted, _)| sorted == column);
-        let all = collection.more_rows() == More::None && collection.unread() == 0;
+        let all = collection.is_whole();
         let sort = |down: Option<bool>| {
             let column = column.to_owned();
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

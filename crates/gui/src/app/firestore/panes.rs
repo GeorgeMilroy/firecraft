@@ -21,7 +21,6 @@ use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
 };
 use firecraft_ui_core::data_views::layout::ColumnKey;
-use firecraft_ui_core::data_views::rows::More;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
@@ -940,7 +939,7 @@ impl AppView {
     }
 
     /// Orders the loaded rows by `column` when they are all there is, and offers it with a
-    /// warning when more exist (UX-103).
+    /// warning when more exist or some cannot be read (UX-103).
     fn sort_by(
         &mut self,
         tab: TabId,
@@ -957,7 +956,7 @@ impl AppView {
         else {
             return;
         };
-        if collection.more_rows() != More::None {
+        if !collection.is_whole() {
             let at = self.header_place(tab, cx);
             self.data_menu(tab, way, None, column, at, window, cx);
             return;

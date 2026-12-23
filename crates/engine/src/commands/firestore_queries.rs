@@ -60,8 +60,8 @@ use crate::connections::view::Shown;
 use crate::firestore::index::{IndexNeeded, index_needed};
 use crate::firestore::queries::{
     MAX_TARGETS, ReadAsk, Retarget, check_violations, cursor_after_unread, large_read_allowed,
-    large_read_asked, query_path_key, read_cursor, read_time_usable, retarget, targets_invalid,
-    write_cursor,
+    large_read_asked, ordered_part, query_path_key, read_cursor, read_time_usable, retarget,
+    targets_invalid, write_cursor,
 };
 use crate::firestore::{Reach, collection_path, document_path, page_size, reach, record_query_run};
 use crate::invocation::PartialResult;
@@ -743,7 +743,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
     let first = ask.first_read_time.or(page.read_time);
     let next = match page.last.as_ref().filter(|_| more) {
         Some(last) if page.last_unread => cursor_after_unread(last, ask.query, name),
-        Some(last) => Some(write_cursor(last, name)),
+        Some(last) => Some(write_cursor(&ordered_part(last, ask.query), name)),
         None => None,
     };
     // Why there is no next page, unless the answer ended in an error that says more.

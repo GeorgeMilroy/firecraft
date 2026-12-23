@@ -749,14 +749,16 @@ impl AppView {
         let edited = spot.clone();
         let several = selected.len() > 1;
         let count = selected.len();
-        // Those that were selected all at once stand for everything (SEC-061).
-        let collection = self.front.firestore.collection(tab).filter(|_| several);
-        let not_all = collection.and_then(Collection::why_not_selected);
         let doomed = if several {
             selected
         } else {
             vec![spot.clone()]
         };
+        // Those that were selected all at once stand for everything (SEC-061).
+        let collection = self.front.firestore.collection(tab);
+        let not_all = collection
+            .filter(|collection| collection.is_everything(&doomed))
+            .and_then(Collection::why_not_all);
         let delete = if several {
             tr!(
                 one: "Delete {count} document…",

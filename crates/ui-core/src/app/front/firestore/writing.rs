@@ -337,6 +337,18 @@ enum For {
     Alone,
 }
 
+/// What a change of everything that a result holds was asked over. It is judged again for as long
+/// as nothing is sent: a page may bring documents that cannot be read while a question is open
+/// (SEC-061).
+#[derive(Clone)]
+pub(super) struct Everything {
+    pub tab: TabId,
+    /// The collection that the tab showed.
+    pub at: Spot,
+    /// Why nothing is done with everything now.
+    pub why: Option<String>,
+}
+
 /// A change as the user asked for it.
 #[derive(Clone)]
 struct Change {
@@ -354,11 +366,18 @@ struct Change {
     undoes: Option<Done>,
     /// What the user decided to restore for that, in the versions they were shown.
     decided: Vec<Both>,
+    /// It is of everything that a result holds, not of what the user picked.
+    all: Option<Everything>,
     /// The number of what it does among the changes of this session, once it is sent.
     step: u64,
 }
 
 impl Change {
+    /// Why it is not made any more, since it was to be of everything.
+    fn why_not_all(&self) -> Option<String> {
+        self.all.as_ref()?.why.clone()
+    }
+
     fn way(&self) -> Option<Way> {
         self.undoes.as_ref().map(Done::way)
     }
@@ -462,6 +481,8 @@ pub struct Differs {
     /// are in the versions that were shown. They go with the next answer.
     kept: Vec<Both>,
     tab: Option<TabId>,
+    /// The deletion is of everything that a result holds.
+    all_of: Option<Everything>,
 }
 
 impl Differs {
@@ -1106,6 +1127,7 @@ impl Writing {
         deed: WriteDeed,
         engine: &Reader,
         connections: &Connections,
+        all: Option<Everything>,
         held: impl Fn(TabId, &Spot) -> Option<Held>,
     ) {
         match deed {
@@ -1128,7 +1150,9 @@ impl Writing {
                     self.make(engine, connections, tab, &spot, held, true);
                 }
             }
-            WriteDeed::Delete(tab, spots) => self.delete(engine, connections, tab, &spots, held),
+            WriteDeed::Delete(tab, spots) => {
+                self.delete(engine, connections, tab, &spots, (all, held));
+            }
             WriteDeed::Undo(done) => self.undo(engine, connections, &done, Vec::new()),
             WriteDeed::UndoLast(done) => self.undo_last(engine, connections, &done),
             WriteDeed::LookUp(number) => self.look_up(engine, number),
@@ -1349,7 +1373,7 @@ impl Writing {
         connections: &Connections,
         tab: TabId,
         spots: &[Spot],
-        held: impl Fn(TabId, &Spot) -> Option<Held>,
+        (all, held): (Option<Everything>, impl Fn(TabId, &Spot) -> Option<Held>),
     ) {
         let Some(first) = spots.first() else {
             return;
@@ -1402,6 +1426,7 @@ impl Writing {
             diff: None,
             undoes: None,
             decided: Vec::new(),
+            all,
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -1593,6 +1618,7 @@ impl Writing {
             diff: None,
             undoes: Some(done.clone()),
             decided,
+            all: None,
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -1655,6 +1681,7 @@ impl Writing {
             this,
             undoes: None,
             decided: Vec::new(),
+            all: None,
             step: 0,
         };
         let sent = planned.edited.fields.clone();
@@ -1789,6 +1816,15 @@ impl Writing {
             }
             return;
         }
+        let all = match &sheet {
+            Sheet::Question(question) => question.change.all.as_ref(),
+            Sheet::Differs(differs) => differs.all_of.as_ref(),
+            _ => None,
+        };
+        if sends && let Some(why) = all.and_then(|all| all.why.clone()) {
+            self.say(Status::Warning, why);
+            return;
+        }
         match sheet {
             Sheet::Review(review) => {
                 if answer != Answer::Yes {
@@ -1853,6 +1889,7 @@ impl Writing {
                     diff: None,
                     undoes: None,
                     decided: Vec::new(),
+                    all: differs.all_of,
                     step: 0,
                 };
                 self.send(engine, change, Given::default());
@@ -1922,6 +1959,7 @@ impl Writing {
             diff: Some(Rc::new(diff)),
             undoes: None,
             decided: Vec::new(),
+            all: None,
             step: 0,
         };
         self.send_edit(engine, number, change, mine, on);
@@ -2015,6 +2053,7 @@ impl Writing {
                     diff: None,
                     undoes: None,
                     decided: Vec::new(),
+                    all: None,
                     step: 0,
                 }
             }
@@ -2759,6 +2798,7 @@ impl Writing {
                 undoes: Some(done),
                 several: false,
                 tab: None,
+                all_of: None,
             });
             self.open_sheet(sheet, false);
             return;
@@ -2797,6 +2837,9 @@ impl Writing {
                 );
             }
             For::Alone if code == DOCUMENT_CHANGED && !differing.is_empty() => {
+                if self.is_not_all(&change) {
+                    return;
+                }
                 let sheet = Sheet::Differs(Differs {
                     number: self.number(),
                     target: change.target,
@@ -2808,6 +2851,7 @@ impl Writing {
                     this: change.this,
                     undoes: None,
                     tab: change.tab,
+                    all_of: change.all,
                 });
                 self.open_sheet(sheet, false);
             }
@@ -2858,8 +2902,35 @@ impl Writing {
         }
     }
 
+    /// Judges again what is to be done with everything: `why` gives the reason against it.
+    pub(super) fn judge(&mut self, why: impl Fn(&Everything) -> Option<String>) {
+        let sent = self.sent.iter_mut().filter_map(|it| it.change.all.as_mut());
+        let asked = self.sheets.iter_mut().filter_map(|sheet| match sheet {
+            Sheet::Question(question) => question.change.all.as_mut(),
+            Sheet::Differs(differs) => differs.all_of.as_mut(),
+            _ => None,
+        });
+        for all in sent.chain(asked) {
+            all.why = why(all);
+        }
+    }
+
+    /// Says why `change` is not made, when it was to be of everything and documents that cannot be
+    /// read came since. Whether that is so: nothing more is asked about it then.
+    fn is_not_all(&mut self, change: &Change) -> bool {
+        let why = change.why_not_all();
+        let refused = why.is_some();
+        if let Some(why) = why {
+            self.say(Status::Warning, why);
+        }
+        refused
+    }
+
     /// The engine asks before it sends `change`.
     fn asked(&mut self, engine: &Reader, change: Change, error: &Error) {
+        if self.is_not_all(&change) {
+            return;
+        }
         let texts = |name: &str| -> Vec<FactItem> {
             match error.fact(name) {
                 Some(FactValue::List(items)) => items.clone(),

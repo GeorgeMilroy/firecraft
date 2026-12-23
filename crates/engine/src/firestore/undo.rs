@@ -5,28 +5,29 @@
 //! then, whether its snapshots are its own, and the effect of undoing it (ARC-032). [`run`] then
 //! reads the documents once and tells for each whether it is as the entry left it, as it was
 //! before, or neither, and sends what is to be put back through [`super::writes::send`], as one
-//! commit with the version just read as each document's precondition. So an undo is itself logged
+//! commit with the version just read as each document's precondition. A document that is neither is
+//! put back only when the user decided so on the very version that is there ([`Shown`]). So an undo is itself logged
 //! with its snapshots, and undoing it is the redo (JOB-134).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use firecraft_clients::firestore::FirestoreDatabase;
-use firecraft_model::firestore::{Document, DocumentPath, FieldPath, Map};
+use firecraft_model::firestore::{Document, DocumentPath, FieldPath, Map, Timestamp};
 use firecraft_model::json::{self, Limits};
 use firecraft_model::typed_json::{HashRule, read_document};
 use firecraft_model::{Category, Effect, Error, ErrorCode, StaticText, UtcTime, error_code, text};
 use firecraft_store::activity::{
     Activity, ActivityEntry, Outcome, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
-use firecraft_store::records::ConnectionRecord;
+use firecraft_store::records::{ConnectionRecord, Environment};
 use firecraft_store::{Found, RecordKey};
 
 use super::Reach;
 use super::masks;
 use super::writes::{
-    Change, Item, Parameters, Plan, State, Versions, WriteOutput, ask_early, differ, hash,
-    list_json, read, send, state_of, versions,
+    Change, Item, Parameters, Plan, State, Versions, WriteOutput, differ, hash, read, send,
+    state_of, text_json, versions,
 };
 use crate::command::Context;
 use crate::commands::connections::{open, saved};
@@ -182,6 +183,12 @@ fn same_target(
         && then != now
     {
         return Err(target_changed(text!("project_number")));
+    }
+    // An import can turn an emulator's connection into a real project's, or the reverse, under the
+    // same ID and with the same project ID.
+    let local = |environment: Environment| environment == Environment::Local;
+    if local(entry.environment) != local(record.environment) {
+        return Err(target_changed(text!("emulator")));
     }
     // One added by hand is offered whatever a listing names (CON-104).
     let by_hand = record.added_resources.iter().any(|resource| {
@@ -347,22 +354,49 @@ pub(crate) enum Undone {
     NothingToUndo,
 }
 
-/// The change that puts `one` back, given the document `now`; `None` when it is as before.
-///
-/// `anyway` is the user's decision for a document that changed since: its precondition is left out
-/// (JOB-132), except where there is no document now, which is only ever created.
-fn put_back(one: &Recorded, now: Option<Document>, anyway: bool) -> Option<Item> {
+/// A document to restore though it changed since: the user's decision, and the version they were
+/// shown when they took it (JOB-132, SEC-056).
+pub(crate) struct Shown {
+    pub(crate) path: DocumentPath,
+    /// Its update time; `None` when there was no document.
+    pub(crate) update_time: Option<Timestamp>,
+}
+
+impl Shown {
+    /// Whether `now` is the version the user was shown.
+    fn is(&self, now: Option<&Document>) -> bool {
+        match (now, self.update_time) {
+            (None, None) => true,
+            (Some(now), Some(shown)) => now.update_time == Some(shown),
+            _ => false,
+        }
+    }
+}
+
+/// Why `one` cannot be put back whatever the user decides, given the document `now`: a field of the
+/// change is now inside a value that is no map. To set it would take that value away, which the
+/// change did not write (JOB-133).
+fn not_restorable(one: &Recorded, now: Option<&Document>) -> Option<StaticText> {
+    match (&one.before, now, &one.mask) {
+        (Some(_), Some(now), Some(mask)) if !masks::fits(&now.fields, mask) => {
+            Some(text!("parent_not_a_map"))
+        }
+        _ => None,
+    }
+}
+
+/// The change that puts `one` back, given the document `now`; `None` when it is as before. Where
+/// [`not_restorable`] says why not, there is none to be made.
+fn put_back(one: &Recorded, now: Option<Document>) -> Option<Item> {
     let change = match (&one.before, &now) {
         (None, None) => return None,
         (None, Some(_)) => Change::Delete,
         (Some(before), None) => Change::Create(before.fields.clone()),
         (Some(before), Some(now)) => {
             let (after, mask) = match &one.mask {
-                Some(mask) if masks::fits(&now.fields, mask) => {
-                    masks::restored(&before.fields, &now.fields, mask)
-                }
-                // A change of the whole document, or one whose fields no longer have their maps.
-                _ => (
+                Some(mask) => masks::restored(&before.fields, &now.fields, mask),
+                // A change of the whole document.
+                None => (
                     before.fields.clone(),
                     masks::differing(&now.fields, &before.fields),
                 ),
@@ -378,12 +412,12 @@ fn put_back(one: &Recorded, now: Option<Document>, anyway: bool) -> Option<Item>
         path: one.path.clone(),
         change,
         before: now,
-        anyway,
+        unread: None,
     })
 }
 
-/// Undoes what `prepared` holds. `anyway` names the documents to restore whatever they became: the
-/// user's decision after seeing both versions (SEC-056).
+/// Undoes what `prepared` holds. `anyway` names the documents to restore though they changed since,
+/// each in the version the user was shown: one that changed again is a conflict again (SEC-056).
 ///
 /// # Errors
 ///
@@ -393,7 +427,7 @@ pub(crate) async fn run(
     reach: &Reach,
     database: &FirestoreDatabase,
     prepared: Prepared,
-    anyway: &[DocumentPath],
+    anyway: &[Shown],
 ) -> Result<Undone, Error> {
     let Prepared {
         number,
@@ -405,7 +439,7 @@ pub(crate) async fn run(
     } = prepared;
     if anyway
         .iter()
-        .any(|path| !recorded.iter().any(|one| one.path == *path))
+        .any(|shown| !recorded.iter().any(|one| one.path == shown.path))
     {
         return Err(masks::invalid(text!("document_not_in_entry")));
     }
@@ -418,17 +452,10 @@ pub(crate) async fn run(
     // The connection may have changed since the entry was judged; `send` judges it once more.
     same_target(&entry, database.name().database(), reach.record(), context)?;
     let paths: Vec<DocumentPath> = recorded.iter().map(|one| one.path.clone()).collect();
-    ask_early(
-        context,
-        reach,
-        effect,
-        &paths.iter().collect::<Vec<_>>(),
-        other_principal,
-        &[],
-    )?;
     let now = read(reach, database, &paths).await?;
     let mut items = Vec::new();
     let mut conflicts: Vec<Versions> = Vec::new();
+    let mut never = 0_usize;
     for (one, now) in recorded.iter().zip(now) {
         let state = state_of(
             rule,
@@ -439,22 +466,34 @@ pub(crate) async fn run(
             one.mask.as_deref(),
             database.name(),
         );
-        let decided = anyway.contains(&one.path);
-        match state {
-            State::Before => {}
-            State::Intended => items.extend(put_back(one, now, false)),
-            State::Other if decided => items.extend(put_back(one, now, true)),
-            State::Other => conflicts.push(versions(
+        if state == State::Before {
+            continue;
+        }
+        let decided = anyway
+            .iter()
+            .any(|shown| shown.path == one.path && shown.is(now.as_ref()));
+        let refused = not_restorable(one, now.as_ref());
+        if refused.is_none() && (state == State::Intended || decided) {
+            items.extend(put_back(one, now));
+            continue;
+        }
+        never = never.saturating_add(usize::from(refused.is_some()));
+        conflicts.push(Versions {
+            not_restorable: refused.map(StaticText::as_str),
+            ..versions(
                 &one.path,
                 one.before.as_ref(),
                 now.as_ref(),
                 database.name(),
-            )),
-        }
+            )
+        });
     }
     if !conflicts.is_empty() {
-        let error = Error::new(Category::Conflict, UNDO_CONFLICT)
+        let mut error = Error::new(Category::Conflict, UNDO_CONFLICT)
             .with_fact(text!("documents"), conflicts.len());
+        if never > 0 {
+            error = error.with_fact(text!("not_restorable"), never);
+        }
         return Err(differ(context, conflicts, error).await);
     }
     if items.is_empty() {
@@ -463,8 +502,16 @@ pub(crate) async fn run(
     let mut parameters = Parameters::of(entry.connection_id.as_str(), database.name().database())
         .with("entry", json::Value::Number(json::Number::from_u64(number)));
     if !anyway.is_empty() {
-        let paths: Vec<String> = anyway.iter().map(DocumentPath::format).collect();
-        parameters = parameters.with("restore_anyway", list_json(&paths));
+        let shown = anyway.iter().map(|shown| {
+            let time = shown
+                .update_time
+                .map_or(json::Value::Null, |time| text_json(&time.format_rfc3339()));
+            json::Value::Object(vec![
+                (String::from("path"), text_json(&shown.path.format())),
+                (String::from("update_time"), time),
+            ])
+        });
+        parameters = parameters.with("restore_anyway", json::Value::Array(shown.collect()));
     }
     let plan = Plan {
         command: UNDO,

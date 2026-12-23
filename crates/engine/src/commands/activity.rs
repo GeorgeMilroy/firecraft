@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use firecraft_i18n::key;
+use firecraft_model::firestore::Timestamp;
 use firecraft_model::json::{self, Limits, Style};
 use firecraft_model::{
     Category, Confirm, Effect, Error, ErrorCode, RunsAs, Scope, StaticText, Undo as UndoKind,
@@ -23,6 +24,7 @@ use firecraft_store::records::Environment;
 use firecraft_store::{Found, RecordKey, Store};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::connections::open;
 use super::data;
@@ -30,14 +32,14 @@ use super::saved_queries::{limit_of, page_of, search_of};
 use crate::command::{Command, Confirmation, Context};
 use crate::connections::Book;
 use crate::connections::view::{Tag, parse_id};
-use crate::firestore::document_path;
 use crate::firestore::undo::{
-    self, UNDO, Undoable, Undone, connection_gone, entry_of, prepare, undone,
+    self, Shown, UNDO, Undoable, Undone, connection_gone, entry_of, prepare, undone,
 };
 use crate::firestore::writes::{
     FIELD_COUNT, FIELD_PATHS, WriteOutput, check_once, list_json, named_database, reach_to_write,
     text_json,
 };
+use crate::firestore::{document_path, masks};
 use crate::safety::NamedResource;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -787,10 +789,47 @@ pub struct UndoParams {
     pub database: String,
     /// The entry's number.
     pub entry: u64,
-    /// The paths of the documents to restore though they changed since: the user's decision after
+    /// The documents to restore though they changed since: the user's decision for each, after
     /// seeing both versions (JOB-132).
     #[serde(default)]
-    pub restore_anyway: Vec<String>,
+    pub restore_anyway: Vec<RestoreAnyway>,
+}
+
+/// A document to restore though it changed since, in the version the user was shown. When there is
+/// another by now it is not restored: both versions are given again.
+#[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreAnyway {
+    /// Its path.
+    pub path: String,
+    /// The `updateTime` of the version shown as `now`, a text; `null` when there was no document. It
+    /// is always given.
+    // An optional text would be read as `null` when it is left out; this is refused then, because a
+    // decision says what it was taken on.
+    pub update_time: Value,
+}
+
+impl RestoreAnyway {
+    fn read(&self) -> Result<Shown, Error> {
+        let refused = || masks::invalid(text!("update_time"));
+        let update_time = match &self.update_time {
+            Value::Null => None,
+            Value::String(time) => Some(Timestamp::parse_rfc3339(time).map_err(|_| refused())?),
+            _ => return Err(refused()),
+        };
+        Ok(Shown {
+            path: document_path(&self.path)?,
+            update_time,
+        })
+    }
+}
+
+impl fmt::Debug for RestoreAnyway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RestoreAnyway")
+            .field("absent", &self.update_time.is_null())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for UndoParams {
@@ -852,9 +891,9 @@ impl Command for Undo {
             let anyway = params
                 .restore_anyway
                 .iter()
-                .map(|path| document_path(path))
+                .map(RestoreAnyway::read)
                 .collect::<Result<Vec<_>, _>>()?;
-            check_once(&anyway)?;
+            check_once(anyway.iter().map(|shown| &shown.path))?;
             let prepared =
                 prepare(&context, &params.connection, &params.database, params.entry).await?;
             // A store that takes no entry refuses the undo before it reads anything.

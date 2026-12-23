@@ -252,6 +252,121 @@ fn a_change_and_its_undo_run_from_the_cli_and_a_refused_one_prints_both_versions
     );
 }
 
+/// A question says that its change cannot be undone, and only an answer to that question sends it:
+/// not the one that confirms the same change while it can be undone (JOB-130, SEC-059).
+#[test]
+fn a_change_that_cannot_be_undone_is_confirmed_as_such_from_the_cli() {
+    covers!(E: "JOB-130", "SEC-059");
+    let home = TempDir::new("firecraft-cli-not-undoable").unwrap();
+    let (_emulator, id, held) = changing(home.path());
+    let file = home.path().join("params.json");
+    let path = file.to_string_lossy().into_owned();
+    let there = |path: &str| held.lock().unwrap().fields("(default)", path).is_some();
+    let named = |paths: &[&str]| -> Value {
+        let held = held.lock().unwrap();
+        let named = paths.iter().map(|path| {
+            json!({"path": path, "update_time": held.update_time("(default)", path).unwrap()})
+        });
+        named.collect()
+    };
+    let asked = |command: &str, confirm: &[&str], reason: &str| {
+        let mut args = vec!["run", command, "--params-file", &path];
+        for text in confirm {
+            args.extend(["--confirm", text]);
+        }
+        let refused = cli(home.path(), &args);
+        assert_eq!(refused.status.code(), Some(1), "{command} {confirm:?}");
+        let error = String::from_utf8(refused.stderr).unwrap();
+        for said in ["command.confirmation_required", "not_undoable", reason] {
+            assert!(
+                error.contains(said),
+                "{command} {confirm:?}: {said} in {error}"
+            );
+        }
+    };
+    let sent = |command: &str, confirm: [&str; 2]| -> Value {
+        let args = ["run", command, "--params-file", &path];
+        let [first, second] = confirm;
+        let confirm = ["--confirm", first, "--confirm", second];
+        let output = cli(home.path(), &[&args[..], &confirm].concat());
+        assert_eq!(output.status.code(), Some(0), "{command}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    // Two documents where one is the most whose earlier state is kept.
+    let set = |key: &str, value: Value| {
+        let params = json!({"key": key, "value": value}).to_string();
+        let args = ["run", "settings.set", "--params", &params, "--confirm", key];
+        let output = cli(home.path(), &args);
+        assert_eq!(output.status.code(), Some(0), "{key}: {output:?}");
+    };
+    set("undo.capture_items", json!(1));
+    held.lock()
+        .unwrap()
+        .put("(default)", "users/bob", json!({}));
+    let mut both = json!({"connection": id, "database": "(default)"});
+    both["documents"] = named(&["users/alice", "users/bob"]);
+    std::fs::write(&file, both.to_string()).unwrap();
+    let command = "firestore.documents.delete_selected";
+    asked(command, &[], "capture_items");
+    asked(command, &["2"], "capture_items");
+    assert!(there("users/alice") && there("users/bob"));
+    let deleted = sent(command, ["2", "not_undoable"]);
+    assert_eq!(deleted["undoable"], false);
+    assert_eq!(deleted["confirmed"], json!(["count", "not_undoable"]));
+    assert!(!there("users/alice") && !there("users/bob"));
+
+    // One document with capture turned off.
+    set("undo.capture", json!(false));
+    held.lock()
+        .unwrap()
+        .put("(default)", "users/alice", json!({}));
+    let mut one = named(&["users/alice"])[0].clone();
+    one["connection"] = json!(id);
+    one["database"] = json!("(default)");
+    std::fs::write(&file, one.to_string()).unwrap();
+    let command = "firestore.documents.delete";
+    asked(command, &[], "capture_off");
+    asked(command, &["users/alice"], "capture_off");
+    assert!(there("users/alice"));
+    let deleted = sent(command, ["users/alice", "not_undoable"]);
+    assert_eq!(deleted["change"]["not_undoable"], "capture_off");
+    assert!(!there("users/alice"));
+}
+
+/// A name given twice and a whole number beyond 64 bits are refused in the parameters of a change:
+/// neither is written as something else (FS-093).
+#[test]
+fn a_value_that_json_would_change_silently_is_refused_from_the_cli() {
+    let home = TempDir::new("firecraft-cli-values").unwrap();
+    let (_emulator, id, held) = changing(home.path());
+    for (value, code, status) in [
+        (r#"{"n": 1, "n": 2}"#, "command.params.duplicate_key", 2),
+        (
+            r#"{"m": {"n": 1, "n": 2}}"#,
+            "command.params.duplicate_key",
+            2,
+        ),
+        (r#"{"n": 36893488147419103232}"#, "integer_out_of_range", 1),
+    ] {
+        let params = format!(
+            r#"{{"connection": "{id}", "database": "(default)", "collection": "users",
+            "id": "new", "fields": {value}}}"#
+        );
+        let create = ["run", "firestore.documents.create", "--params", &params];
+        let refused = cli(home.path(), &create);
+        assert_eq!(refused.status.code(), Some(status), "{value}: {refused:?}");
+        let error = String::from_utf8(refused.stderr).unwrap();
+        assert!(error.contains(code), "{value}: {error}");
+    }
+    assert!(
+        held.lock()
+            .unwrap()
+            .fields("(default)", "users/new")
+            .is_none()
+    );
+}
+
 /// The other commands that change documents, and those of the log they leave.
 #[test]
 fn documents_are_changed_and_the_log_is_read_exported_and_cleared_from_the_cli() {

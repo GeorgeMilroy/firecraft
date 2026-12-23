@@ -8,7 +8,12 @@
 //! whole or not at all (KC-031), a refused precondition answers as KC-541 records, a mask sets the
 //! fields it names, removes those the body lacks and keeps the rest (KC-477, KC-571), a path quoted
 //! in backticks names one field (KC-572), and a write that changes nothing keeps the document's
-//! update time (KC-612).
+//! update time (KC-612). A stored −0.0 is answered as 0.0 (KC-610).
+//!
+//! A commit that is not well formed, or that holds what the limits of the model refuse, changes
+//! nothing and answers 400 INVALID_ARGUMENT. So does one that FireCraft never means to send,
+//! whatever a server makes of it: no write at all, an empty mask, paths of a mask that overlap, and
+//! fields that the mask does not name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +24,7 @@ use firecraft_model::firestore::query::{
     filter_matches, read_pasted,
 };
 use firecraft_model::firestore::{
-    DatabaseName, Document, DocumentPath, FieldPath, Value as Held, rest,
+    DatabaseName, Document, DocumentPath, Edition, FieldPath, Value as Held, rest, validate_write,
 };
 use firecraft_model::json::{Limits, read};
 use serde_json::{Value, json};
@@ -57,6 +62,8 @@ pub struct Documents {
     /// How many changes there were.
     changes: u32,
 }
+
+const INVALID: (u16, &str) = (400, "INVALID_ARGUMENT");
 
 /// The time every document a test put was created and changed, and every read was made.
 const CREATED: &str = "2026-12-01T08:30:00Z";
@@ -109,6 +116,75 @@ fn set_rest_value(fields: &mut Value, segments: &[String], value: Option<Value>)
         let inner = map.entry("fields").or_insert_with(|| json!({}));
         set_rest_value(inner, rest, value);
     }
+}
+
+/// Whether two of `paths` are the same or one is above the other.
+fn overlap(paths: &[FieldPath]) -> bool {
+    paths.iter().enumerate().any(|(index, path)| {
+        let others = paths.iter().enumerate();
+        others
+            .into_iter()
+            .any(|(other, above)| index != other && path.segments().starts_with(above.segments()))
+    })
+}
+
+/// Whether `fields` holds a value at no path of `mask` and above none.
+fn exceeds(fields: &Value, mask: &[FieldPath], above: &[String]) -> bool {
+    fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(name, value)| {
+            let place = [above, std::slice::from_ref(name)].concat();
+            if mask.iter().any(|path| place.starts_with(path.segments())) {
+                return false;
+            }
+            let leads = mask.iter().any(|path| path.segments().starts_with(&place));
+            match value.pointer("/mapValue/fields") {
+                Some(inner) if leads => exceeds(inner, mask, &place),
+                _ => true,
+            }
+        })
+}
+
+/// `value` with every −0.0 in it as 0.0 (KC-610).
+fn without_negative_zero(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(without_negative_zero),
+        Value::Object(members) => {
+            for (name, member) in members {
+                if name == "doubleValue" && member.as_f64() == Some(0.0) {
+                    *member = json!(0.0);
+                } else {
+                    without_negative_zero(member);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a server would store `fields` at `path` of the database `name`, as the model judges it.
+fn stores(name: &str, path: &str, fields: &Value) -> bool {
+    let database = name
+        .strip_prefix("projects/")
+        .and_then(|rest| rest.split_once("/databases/"))
+        .and_then(|(project, database)| DatabaseName::new(project, database));
+    let limits = Limits {
+        max_bytes: usize::MAX,
+        max_depth: usize::MAX,
+    };
+    let fields = read(fields.to_string().as_bytes(), limits)
+        .ok()
+        .and_then(|fields| rest::read_fields(&fields).ok());
+    let (Some(database), Some(path), Some(fields)) =
+        (database, DocumentPath::from_text(path), fields)
+    else {
+        return false;
+    };
+    validate_write(Edition::Standard, &database, &path, &fields)
+        .listed()
+        .is_empty()
 }
 
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
@@ -234,19 +310,23 @@ impl Documents {
         let path = path.replace("%28", "(").replace("%29", ")");
         let name = path.split("/documents").next().unwrap_or_default();
         let name = name.trim_start_matches("/v1/").to_owned();
+        let refused = |(status, error): (u16, &str)| {
+            let error = json!({"error": {"code": status, "status": error,
+                "message": "The commit was refused."}});
+            (status, error.to_string())
+        };
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        let writes = match body.get("writes").and_then(Value::as_array) {
+            Some(writes) if !writes.is_empty() => writes,
+            _ => return refused(INVALID),
+        };
         let mut after = self.clone();
         after.changes = after.changes.saturating_add(1);
         let mut results = Vec::new();
-        let writes = body.get("writes").and_then(Value::as_array);
-        for write in writes.into_iter().flatten() {
+        for write in writes {
             match after.apply(&name, write) {
                 Ok(result) => results.push(result),
-                Err((status, error)) => {
-                    let error = json!({"error": {"code": status, "status": error,
-                        "message": "The commit was refused."}});
-                    return (status, error.to_string());
-                }
+                Err(error) => return refused(error),
             }
         }
         *self = after;
@@ -256,13 +336,15 @@ impl Documents {
 
     /// Applies one write to the database `name`, or says how it is refused.
     fn apply(&mut self, name: &str, write: &Value) -> Result<Value, (u16, &'static str)> {
-        const INVALID: (u16, &str) = (400, "INVALID_ARGUMENT");
         let known = ["update", "updateMask", "currentDocument", "delete"];
         let members = write.as_object().ok_or(INVALID)?;
         if members.keys().any(|name| !known.contains(&name.as_str())) {
             return Err(INVALID);
         }
         let update = write.get("update");
+        if update.is_some() == write.get("delete").is_some() {
+            return Err(INVALID);
+        }
         let named = update
             .and_then(|update| update.get("name"))
             .or_else(|| write.get("delete"))
@@ -290,20 +372,32 @@ impl Documents {
             self.times.remove(&key);
             return Ok(json!({}));
         };
-        let body = update.get("fields").cloned().unwrap_or_else(|| json!({}));
-        let fields = match write.pointer("/updateMask/fieldPaths") {
+        let mut body = update.get("fields").cloned().unwrap_or_else(|| json!({}));
+        without_negative_zero(&mut body);
+        let fields = match write.get("updateMask") {
             None => body,
             Some(mask) => {
+                let paths = mask.get("fieldPaths").and_then(Value::as_array);
+                let mask = paths
+                    .into_iter()
+                    .flatten()
+                    .map(|path| FieldPath::parse(path.as_str()?).ok())
+                    .collect::<Option<Vec<FieldPath>>>()
+                    .ok_or(INVALID)?;
+                if mask.is_empty() || overlap(&mask) || exceeds(&body, &mask, &[]) {
+                    return Err(INVALID);
+                }
                 let mut fields = held.cloned().unwrap_or_else(|| json!({}));
-                for path in mask.as_array().ok_or(INVALID)? {
-                    let path = path.as_str().ok_or(INVALID)?;
-                    let path = FieldPath::parse(path).map_err(|_| INVALID)?;
+                for path in mask {
                     let value = rest_value(&body, path.segments()).cloned();
                     set_rest_value(&mut fields, path.segments(), value);
                 }
                 fields
             }
         };
+        if !stores(name, path, &fields) {
+            return Err(INVALID);
+        }
         self.write(key.clone(), fields, self.changes);
         Ok(json!({"updateTime": self.time(&key).1}))
     }
@@ -671,4 +765,109 @@ fn held(path: &str, fields: &Value) -> Option<Document> {
         create_time: None,
         update_time: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "/v1/projects/demo-project/databases/(default)/documents:commit";
+    const NAME: &str = "projects/demo-project/databases/(default)/documents/users/alice";
+
+    fn held() -> Documents {
+        let mut documents = Documents::new();
+        documents.put(
+            "(default)",
+            "users/alice",
+            json!({"a": {"mapValue": {"fields": {"b": {"integerValue": "1"}}}}}),
+        );
+        documents
+    }
+
+    fn update(fields: &Value, mask: Option<&[&str]>) -> Value {
+        let mut write = json!({"update": {"name": NAME, "fields": fields}});
+        if let Some(mask) = mask {
+            write["updateMask"] = json!({"fieldPaths": mask});
+        }
+        write
+    }
+
+    #[test]
+    fn a_commit_that_is_not_well_formed_changes_nothing() {
+        let one = json!({"integerValue": "2"});
+        let writes = [
+            (
+                "both",
+                json!({"update": {"name": NAME, "fields": {}}, "delete": NAME}),
+            ),
+            ("neither", json!({"currentDocument": {"exists": true}})),
+            ("an empty mask", update(&json!({}), Some(&[]))),
+            (
+                "a path twice",
+                update(&json!({"x": one}), Some(&["x", "x"])),
+            ),
+            (
+                "a path below another",
+                update(
+                    &json!({"a": {"mapValue": {"fields": {"b": one}}}}),
+                    Some(&["a", "a.b"]),
+                ),
+            ),
+            (
+                "a field beside the mask",
+                update(&json!({"x": one, "y": one}), Some(&["x"])),
+            ),
+            (
+                "a field beside the mask in a map",
+                update(
+                    &json!({"a": {"mapValue": {"fields": {"b": one, "c": one}}}}),
+                    Some(&["a.b"]),
+                ),
+            ),
+            (
+                "a kind there is not",
+                update(&json!({"x": {"wrongValue": 1}}), None),
+            ),
+            (
+                "an array in an array",
+                update(
+                    &json!({"x": {"arrayValue": {"values": [{"arrayValue": {}}]}}}),
+                    None,
+                ),
+            ),
+            ("a reserved name", update(&json!({"__x__": one}), None)),
+        ];
+        let mut bodies: Vec<(&str, String)> = writes
+            .into_iter()
+            .map(|(why, write)| (why, json!({"writes": [write]}).to_string()))
+            .collect();
+        bodies.push(("no JSON", String::from("{")));
+        bodies.push(("no writes", String::from("{}")));
+        for (why, body) in bodies {
+            let mut documents = held();
+            let (status, answer) = documents.commit(COMMIT, body.as_bytes());
+            assert_eq!(status, 400, "{why}");
+            assert!(answer.contains("INVALID_ARGUMENT"), "{why}");
+            assert_eq!(documents.held, held().held, "{why}");
+        }
+        let mut documents = held();
+        let good = update(
+            &json!({"a": {"mapValue": {"fields": {"b": one}}}}),
+            Some(&["a.b", "y"]),
+        );
+        let body = json!({"writes": [good]}).to_string();
+        assert_eq!(documents.commit(COMMIT, body.as_bytes()).0, 200);
+    }
+
+    #[test]
+    fn a_negative_zero_is_answered_as_zero() {
+        let mut documents = held();
+        let body = format!(
+            r#"{{"writes":[{{"update":{{"name":"{NAME}","fields":{{"n":{{"doubleValue":-0}},
+            "l":{{"arrayValue":{{"values":[{{"doubleValue":-0.0}}]}}}}}}}}}}]}}"#
+        );
+        assert_eq!(documents.commit(COMMIT, body.as_bytes()).0, 200);
+        let fields = documents.fields("(default)", "users/alice").unwrap();
+        assert!(!fields.to_string().contains("-0"), "{fields}");
+    }
 }

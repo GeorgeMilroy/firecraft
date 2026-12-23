@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::command::{Command, Context};
 use crate::firestore::writes::{
     Change, DOCUMENT_CHANGED, DOCUMENT_DELETED, DOCUMENT_NOT_FOUND, Item, MISSING, Parameters,
-    Plan, Wanted, WriteOutput, ask_early, check, check_count, check_once, list_json, load,
+    Plan, Wanted, WriteOutput, check, check_count, check_once, list_json, load, load_to_delete,
     named_database, reach_to_write, read, read_fields, read_one, send, text_json,
 };
 use crate::firestore::{Reach, collection_path, document_path, masks, path_key};
@@ -227,7 +227,7 @@ impl Command for CreateDocument {
                     path,
                     change: Change::Create(fields),
                     before: None,
-                    anyway: false,
+                    unread: None,
                 }],
                 skipped: 0,
                 parameters,
@@ -365,7 +365,6 @@ impl Command for UpdateDocument {
                 params.values_from,
                 wanted.loaded.as_ref(),
             );
-            ask_early(&context, &reach, effect, &[&path], false, &[])?;
             let mut loaded = load(&context, &reach, &database, vec![wanted]).await?;
             let Some(before) = loaded.pop() else {
                 return Err(Error::new(Category::Internal, DOCUMENT_CHANGED));
@@ -413,7 +412,7 @@ impl Command for UpdateDocument {
                     path,
                     change,
                     before: Some(before),
-                    anyway: false,
+                    unread: None,
                 }],
                 skipped: 0,
                 parameters,
@@ -546,7 +545,7 @@ impl Command for DuplicateDocument {
                     path,
                     change: Change::Create(document.fields),
                     before: None,
-                    anyway: false,
+                    unread: None,
                 }],
                 skipped: 0,
                 parameters: Parameters::of(&params.connection, &params.database)
@@ -643,31 +642,15 @@ impl Command for DeleteDocument {
             let path = wanted.path.clone();
             // The confirmation says whether subcollections stay, so they are looked for first.
             let stay = has_subcollections(&reach, &database, &path).await?;
-            let statement: Vec<(StaticText, FactValue)> =
+            let mut statement: Vec<(StaticText, FactValue)> =
                 vec![(text!("subcollections_stay"), stay.into())];
-            ask_early(
-                &context,
-                &reach,
-                Effect::Destructive,
-                &[&path],
-                false,
-                &statement,
-            )?;
-            let mut loaded = load(&context, &reach, &database, vec![wanted])
+            let items = load_to_delete(&context, &reach, &database, vec![wanted], &mut statement)
                 .await
                 .map_err(error_of_deletion)?;
-            let Some(before) = loaded.pop() else {
-                return Err(Error::new(Category::Internal, DOCUMENT_CHANGED));
-            };
             let plan = Plan {
                 command: Self::META.id,
                 effect: Effect::Destructive,
-                items: vec![Item {
-                    path,
-                    change: Change::Delete,
-                    before: Some(before),
-                    anyway: false,
-                }],
+                items,
                 skipped: 0,
                 parameters: Parameters::of(&params.connection, &params.database)
                     .with("path", text_json(&params.path))
@@ -737,7 +720,7 @@ fn wanted_all<'a>(
 }
 
 /// `firestore.documents.delete_selected`: at most 500 named documents, in one commit.
-#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteSelectedParams {
     /// The connection.
@@ -746,6 +729,14 @@ pub struct DeleteSelectedParams {
     pub database: String,
     /// The documents.
     pub documents: Vec<NamedDocument>,
+}
+
+impl fmt::Debug for DeleteSelectedParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeleteSelectedParams")
+            .field("documents", &self.documents.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// `firestore.documents.delete_selected` (FS-216).
@@ -780,29 +771,11 @@ impl Command for DeleteSelected {
             let (reach, database) =
                 reach_to_write(&context, &params.connection, &params.database).await?;
             let wanted = wanted_all(params.documents.iter(), &database)?;
-            let paths: Vec<&DocumentPath> = wanted.iter().map(|one| &one.path).collect();
             // They are not looked for in each document (FS-216).
-            let statement: Vec<(StaticText, FactValue)> =
+            let mut statement: Vec<(StaticText, FactValue)> =
                 vec![(text!("subcollections_stay"), text!("not_checked").into())];
-            ask_early(
-                &context,
-                &reach,
-                Effect::Destructive,
-                &paths,
-                false,
-                &statement,
-            )?;
-            let names: Vec<String> = paths.iter().map(|path| path.format()).collect();
-            let items = load(&context, &reach, &database, wanted)
-                .await?
-                .into_iter()
-                .map(|before| Item {
-                    path: before.path.clone(),
-                    change: Change::Delete,
-                    before: Some(before),
-                    anyway: false,
-                })
-                .collect();
+            let names: Vec<String> = wanted.iter().map(|one| one.path.format()).collect();
+            let items = load_to_delete(&context, &reach, &database, wanted, &mut statement).await?;
             let plan = Plan {
                 command: Self::META.id,
                 effect: Effect::Destructive,
@@ -1053,7 +1026,7 @@ impl Command for UpdateMany {
                     path: before.path.clone(),
                     change,
                     before: Some(before),
-                    anyway: false,
+                    unread: None,
                 });
             }
             if items.is_empty() {

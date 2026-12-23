@@ -6,7 +6,8 @@
 //!
 //! 1. the size of the commit and of its undo (JOB-261, JOB-130), and whether the capture fits;
 //! 2. holding the store: the connection is still the one that was read and still takes changes, and
-//!    the confirmation is judged exactly, on what is known by then (SEC-052, SEC-059);
+//!    the confirmation is judged (SEC-052, SEC-059). It is asked for here and nowhere before, since
+//!    only here is it known whether the change can be undone, which the question must say (JOB-130);
 //! 3. the activity entry with its snapshots, in one batch. An entry that cannot be written stops the
 //!    change ([`crate::safety::LOG_UNAVAILABLE`]);
 //! 4. the commit, which a cancel no longer drops (ARC-037), its first attempt within 30 seconds of
@@ -51,7 +52,7 @@ use crate::dispatch::refusal;
 use crate::given::StatedChange;
 use crate::local::hex;
 use crate::meter::PathKey;
-use crate::safety::{self, Judged, NamedResource};
+use crate::safety::{self, Judged, NamedResource, NotUndoable};
 use crate::settings::Settings;
 use crate::spec::StoreNeed;
 
@@ -108,22 +109,27 @@ pub(crate) enum Change {
 pub(crate) struct Item {
     pub(crate) path: DocumentPath,
     pub(crate) change: Change,
-    /// The version the change was made on; `None` for one that does not exist.
+    /// The version the change was made on; `None` for one that does not exist or was not read.
     pub(crate) before: Option<Document>,
-    /// Sent without a precondition: the restore anyway of an undo, and nothing else (JOB-132).
-    pub(crate) anyway: bool,
+    /// The update time of that version when it could not be read, so that nothing is kept of it
+    /// (JOB-130).
+    pub(crate) unread: Option<Timestamp>,
 }
 
 impl Item {
+    /// The update time of the version the change was made on; `None` when there was no document.
+    fn version(&self) -> Option<Timestamp> {
+        match &self.before {
+            Some(before) => before.update_time,
+            None => self.unread,
+        }
+    }
+
     fn write(&self) -> Write {
-        let precondition = match (&self.before, self.anyway) {
-            // A document that is not there is never written over, not even by a restore anyway.
-            (None, _) => Precondition::Missing,
-            (Some(_), true) => Precondition::None,
-            (Some(before), false) => before
-                .update_time
-                .map_or(Precondition::Missing, Precondition::UpdateTime),
-        };
+        // Every write names the version it is made on: none writes over what nobody saw (SEC-056).
+        let precondition = self
+            .version()
+            .map_or(Precondition::Missing, Precondition::UpdateTime);
         let path = self.path.clone();
         match &self.change {
             Change::Create(fields) | Change::Overwrite(fields) => Write::Update {
@@ -338,7 +344,8 @@ pub struct WriteOutput {
     /// Whether `activity.undo` can undo it.
     pub undoable: bool,
     /// Why it cannot be undone: `capture_off`, `below_root`, `capture_items`, `capture_size`,
-    /// `undo_size`, `store_full` or `settings_unreadable` (JOB-130, JOB-136, SEC-079).
+    /// `undo_size`, `store_full`, `settings_unreadable` or `capture_read_failed` (JOB-130, JOB-136,
+    /// SEC-079).
     pub not_undoable: Option<&'static str>,
     /// Every confirmation that the text given covered (SEC-059): `project_id`, `count`, `item`,
     /// `not_undoable`, `other_principal`.
@@ -399,6 +406,10 @@ pub struct Versions {
     pub before: Option<serde_json::Value>,
     /// The version there is now; `None` when there is no document.
     pub now: Option<serde_json::Value>,
+    /// Why `activity.undo` cannot restore the document as it is now, not even when asked to:
+    /// `parent_not_a_map` when a field the change named is now inside a value that is no map, which
+    /// others wrote (JOB-133).
+    pub not_restorable: Option<&'static str>,
 }
 
 /// Both hold remote data (SEC-091).
@@ -429,6 +440,7 @@ pub(crate) fn versions(
         path: path.format(),
         before: before.map(|document| typed(document, database)),
         now: now.map(|document| typed(document, database)),
+        not_restorable: None,
     }
 }
 
@@ -481,10 +493,50 @@ pub(crate) const fn named_database(database: &str) -> NamedResource<'_> {
     }
 }
 
+/// A value of the parameters as the text that Typed JSON is read from.
 fn text_of(given: &serde_json::Value) -> Vec<u8> {
     match given {
         serde_json::Value::String(text) => text.clone().into_bytes(),
-        object => serde_json::to_vec(object).unwrap_or_default(),
+        object => written(object),
+    }
+}
+
+/// `value` as text in which a number that may have been a whole one outside 64 bits is whole.
+///
+/// The parameters arrive parsed, and their parser makes a double of every whole number beyond 64
+/// bits: `36893488147419103232` is by then the same as `3.6893488147419103e19`. Written in digits
+/// alone it is refused as an integer out of range where a value stands, as its own text would be,
+/// and is still that double inside `$double`, `$vector` and `$geopoint`, which take any number.
+fn written(value: &serde_json::Value) -> Vec<u8> {
+    let mut text = Vec::new();
+    let mut writer = serde_json::Serializer::with_formatter(&mut text, WholeInDigits);
+    if value.serialize(&mut writer).is_err() {
+        text.clear();
+    }
+    text
+}
+
+/// See [`written`].
+struct WholeInDigits;
+
+impl serde_json::ser::Formatter for WholeInDigits {
+    fn write_f64<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: f64,
+    ) -> std::io::Result<()> {
+        /// 2^63 and 2^64. The parser keeps a whole number between them, and none below -2^63.
+        const BELOW: f64 = -9_223_372_036_854_775_808.0;
+        const ABOVE: f64 = 18_446_744_073_709_551_616.0;
+        if value == BELOW {
+            // The first number below it, which reads back as the same double: that of -2^63 is an
+            // integer of 64 bits.
+            writer.write_all(b"-9223372036854775809")
+        } else if value < BELOW || value >= ABOVE {
+            write!(writer, "{value:.0}")
+        } else {
+            serde_json::ser::CompactFormatter.write_f64(writer, value)
+        }
     }
 }
 
@@ -506,8 +558,7 @@ pub(crate) fn read_fields(
 
 /// One value in Typed JSON.
 pub(crate) fn read_one(given: &serde_json::Value, database: &DatabaseName) -> Result<Value, Error> {
-    let text = serde_json::to_vec(given).unwrap_or_default();
-    read_value(&text, LIMITS, database).map_err(|error| error.to_error())
+    read_value(&written(given), LIMITS, database).map_err(|error| error.to_error())
 }
 
 /// The version of a document a change is made on, as its caller names it.
@@ -625,6 +676,20 @@ pub(crate) async fn read(
         .collect())
 }
 
+/// The documents of `wanted` that the caller did not give, read now, in their order.
+async fn read_wanted(
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    wanted: &[Wanted],
+) -> Result<Vec<Option<Document>>, Error> {
+    let paths: Vec<DocumentPath> = wanted
+        .iter()
+        .filter(|one| one.loaded.is_none())
+        .map(|one| one.path.clone())
+        .collect();
+    read(reach, database, &paths).await
+}
+
 /// The whole documents of `wanted`, in their order: as given, or read now. When one read is not the
 /// version the user loaded, nothing may be sent: the command ends as a refused commit does, with
 /// both versions of each such document (FS-216, FS-218).
@@ -638,12 +703,59 @@ pub(crate) async fn load(
     database: &FirestoreDatabase,
     wanted: Vec<Wanted>,
 ) -> Result<Vec<Document>, Error> {
-    let paths: Vec<DocumentPath> = wanted
-        .iter()
-        .filter(|one| one.loaded.is_none())
-        .map(|one| one.path.clone())
-        .collect();
-    let mut read = read(reach, database, &paths).await?.into_iter();
+    let read = read_wanted(reach, database, &wanted).await?;
+    in_version(context, database, wanted, read).await
+}
+
+/// The deletions of `wanted`, each with the document as [`load`] gives it. When that read fails the
+/// deletion can still be sent, on the version the user loaded; what it deletes is not kept, which is
+/// asked first, with the cause that is added to `statement` (JOB-130). An edit and an undo are made
+/// of what is read, so that theirs ends them.
+///
+/// # Errors
+///
+/// [`DOCUMENT_CHANGED`]; `Cancelled`.
+pub(crate) async fn load_to_delete(
+    context: &Context,
+    reach: &Reach,
+    database: &FirestoreDatabase,
+    wanted: Vec<Wanted>,
+    statement: &mut Vec<(StaticText, FactValue)>,
+) -> Result<Vec<Item>, Error> {
+    let deletion = |path, before, unread| Item {
+        path,
+        change: Change::Delete,
+        before,
+        unread,
+    };
+    match read_wanted(reach, database, &wanted).await {
+        Ok(read) => Ok(in_version(context, database, wanted, read)
+            .await?
+            .into_iter()
+            .map(|before| deletion(before.path.clone(), Some(before), None))
+            .collect()),
+        Err(error) if error.category() == Category::Cancelled => Err(error),
+        Err(error) => {
+            statement.push((text!("cause"), error.code().text().into()));
+            Ok(wanted
+                .into_iter()
+                .map(|one| {
+                    let unread = one.loaded.is_none().then_some(one.update_time);
+                    deletion(one.path, one.loaded, unread)
+                })
+                .collect())
+        }
+    }
+}
+
+/// The documents of `wanted`, those without one from `read`, each in the version it names.
+async fn in_version(
+    context: &Context,
+    database: &FirestoreDatabase,
+    wanted: Vec<Wanted>,
+    read: Vec<Option<Document>>,
+) -> Result<Vec<Document>, Error> {
+    let mut read = read.into_iter();
     let mut documents = Vec::with_capacity(wanted.len());
     let mut changed = Vec::new();
     for one in wanted {
@@ -755,63 +867,14 @@ impl std::fmt::Debug for ViolationView {
 
 // ----- the confirmation ------------------------------------------------------------------------
 
-/// A change as SEC-052 judges it, on the connection as `record` holds it.
-fn judged<'a>(
-    record: &'a ConnectionRecord,
-    settings: &Settings,
-    effect: Effect,
-    items: usize,
-    item: &'a str,
-    other_principal: bool,
-) -> Judged<'a> {
-    Judged {
-        effect,
-        items: count(items),
-        item,
-        production: record.environment == Environment::Production,
-        project: &record.project_id,
-        threshold: settings.production_confirm_threshold(),
-        not_undoable: None,
-        other_principal,
-    }
-}
-
-/// Refuses a change that needs a confirmation when none was given, before anything is read for it
-/// (SEC-059). What was given is judged exactly in [`send`].
-pub(crate) fn ask_early(
-    context: &Context,
-    reach: &Reach,
-    effect: Effect,
-    paths: &[&DocumentPath],
-    other_principal: bool,
-    statement: &[(StaticText, FactValue)],
-) -> Result<(), Error> {
-    let item = paths.first().map(|path| path.format()).unwrap_or_default();
-    let judged = judged(
-        reach.record(),
-        reach.settings(),
-        effect,
-        paths.len(),
-        &item,
-        other_principal,
-    );
-    let Some(mut wanted) = judged.confirmation() else {
-        return Ok(());
-    };
-    let given = context.given().texts();
-    if given.iter().any(|text| judged.could_confirm(text)) {
-        return Ok(());
-    }
-    wanted.facts.extend(statement.iter().cloned());
-    Err(refusal(vec![wanted], !given.is_empty()))
-}
-
-/// Judges the confirmation of the change exactly, and gives what it covers.
-fn confirmed(context: &Context, wanted: Option<Confirmation>) -> Result<Vec<&'static str>, Error> {
-    let Some(wanted) = wanted else {
+/// Judges the confirmations of the change, and gives what they cover.
+///
+/// Where one is missing all of them are asked again, so that what is asked is said whole.
+fn confirmed(context: &Context, wanted: Vec<Confirmation>) -> Result<Vec<&'static str>, Error> {
+    let Some(first) = wanted.first() else {
         return Ok(Vec::new());
     };
-    let covers = wanted
+    let covers = first
         .facts
         .iter()
         .find(|(name, _)| *name == "covers")
@@ -826,48 +889,39 @@ fn confirmed(context: &Context, wanted: Option<Confirmation>) -> Result<Vec<&'st
             _ => Vec::new(),
         })
         .unwrap_or_default();
-    let question = refusal(vec![wanted.clone()], true);
-    context.still_confirmed(vec![wanted], &[StatedChange::cleared(&question)])?;
-    Ok(covers)
+    let question = refusal(wanted.clone(), !context.given().texts().is_empty());
+    match context.still_confirmed(wanted, &[StatedChange::cleared(&question)]) {
+        Ok(()) => Ok(covers),
+        Err(error) if error.fact("outdated").is_some() => {
+            Err(question.with_fact(text!("outdated"), true))
+        }
+        Err(_) => Err(question),
+    }
 }
 
 // ----- the change ------------------------------------------------------------------------------
 
-/// What the entry keeps for the undo.
-enum Capture {
-    /// Every before-image.
-    Kept,
-    /// None, as the user or the place decided: said, not asked (JOB-136, SEC-079).
-    Off(StaticText),
-    /// None, and the user is asked first (JOB-130).
-    Asked(StaticText),
-}
-
-impl Capture {
-    const fn reason(&self) -> Option<StaticText> {
-        match self {
-            Self::Kept => None,
-            Self::Off(reason) | Self::Asked(reason) => Some(*reason),
-        }
-    }
-}
-
-/// Whether `before`, the texts of the before-images, can be kept (JOB-130).
+/// Why `before`, the texts of the before-images, cannot be kept for the undo; `None` when they can
+/// (JOB-130). `read` says whether each could be read.
 async fn capture(
     context: &Context,
     settings: &Settings,
     store: &firecraft_store::Store,
     before: &[Option<String>],
+    read: bool,
     undo_fits: bool,
-) -> Result<Capture, Error> {
+) -> Result<Option<NotUndoable>, Error> {
     if context.local().below_root() {
-        return Ok(Capture::Off(text!("below_root")));
+        return Ok(Some(NotUndoable::Said(text!("below_root"))));
     }
     if !settings.capture_known() {
-        return Ok(Capture::Asked(text!("settings_unreadable")));
+        return Ok(Some(NotUndoable::Asked(text!("settings_unreadable"))));
     }
     if !settings.data.capture() {
-        return Ok(Capture::Off(text!("capture_off")));
+        return Ok(Some(NotUndoable::Said(text!("capture_off"))));
+    }
+    if !read {
+        return Ok(Some(NotUndoable::Asked(text!("capture_read_failed"))));
     }
     const MIB: u64 = 1024 * 1024;
     let (items, mib) = settings.data.capture_limits();
@@ -876,13 +930,13 @@ async fn capture(
         .flatten()
         .fold(0_u64, |sum, text| sum.saturating_add(count(text.len())));
     if count(before.len()) > u64::from(items) {
-        return Ok(Capture::Asked(text!("capture_items")));
+        return Ok(Some(NotUndoable::Asked(text!("capture_items"))));
     }
     if bytes > u64::from(mib).saturating_mul(MIB) {
-        return Ok(Capture::Asked(text!("capture_size")));
+        return Ok(Some(NotUndoable::Asked(text!("capture_size"))));
     }
     if !undo_fits {
-        return Ok(Capture::Asked(text!("undo_size")));
+        return Ok(Some(NotUndoable::Asked(text!("undo_size"))));
     }
     // At 90% of its limit the store removes the snapshots of earlier changes (LOC-033). A record
     // holds the before-image as a JSON string, whose escapes can double it.
@@ -893,9 +947,9 @@ async fn capture(
     let limit = u64::from(settings.data.policy(settings.time_zone).size_limit_mib);
     let room = limit.saturating_mul(MIB).saturating_mul(9) / 10;
     if store.stored_bytes().await?.saturating_add(added) >= room {
-        return Ok(Capture::Asked(text!("store_full")));
+        return Ok(Some(NotUndoable::Asked(text!("store_full"))));
     }
-    Ok(Capture::Kept)
+    Ok(None)
 }
 
 /// Whether the connection still reaches the same project in the same way as when the change was
@@ -975,31 +1029,27 @@ pub(crate) async fn send(
     )?;
     let store = slot.store()?;
     let (settings, _) = crate::commands::settings::load_or_unread(store).await?;
-    let captured = capture(context, &settings, store, &before, undo_fits).await?;
-    let item = paths.first().map_or("", String::as_str);
-    let mut judged = judged(
-        &record,
-        &settings,
+    let read = items.iter().all(|item| item.unread.is_none());
+    let not_undoable = capture(context, &settings, store, &before, read, undo_fits).await?;
+    let judged = Judged {
         effect,
-        items.len(),
-        item,
-        plan.other_principal,
-    );
-    if let Capture::Asked(reason) = &captured {
-        judged.not_undoable = Some(*reason);
+        items: count(items.len()),
+        item: paths.first().map_or("", String::as_str),
+        production: record.environment == Environment::Production,
+        project: &record.project_id,
+        threshold: settings.production_confirm_threshold(),
+        not_undoable,
+        other_principal: plan.other_principal,
+    };
+    let mut wanted = judged.confirmations();
+    for one in &mut wanted {
+        one.facts.extend(plan.statement.iter().cloned());
     }
-    let wanted = judged.confirmation().map(|mut wanted| {
-        wanted.facts.extend(plan.statement.iter().cloned());
-        if let Capture::Off(reason) = &captured {
-            wanted.facts.push((text!("not_undoable"), (*reason).into()));
-        }
-        wanted
-    });
     let confirmed = confirmed(context, wanted)?;
 
     let rule = HashRule::CURRENT;
     let intended: Vec<Intended> = items.iter().map(|item| item.intended(rule, name)).collect();
-    let keeps = captured.reason().is_none();
+    let keeps = not_undoable.is_none();
     let instance = context.local().instance(store)?;
     let snapshots = if keeps {
         paths
@@ -1080,7 +1130,7 @@ pub(crate) async fn send(
         skipped: plan.skipped,
         settled: applied.settled,
         undoable: keeps,
-        not_undoable: captured.reason().map(StaticText::as_str),
+        not_undoable: not_undoable.map(|why| why.reason().as_str()),
         confirmed,
         outcome_logged,
     })
@@ -1227,9 +1277,9 @@ async fn settle(
                 .items
                 .iter()
                 .zip(now)
-                .filter(|(item, now)| match (&item.before, now) {
+                .filter(|(item, now)| match (item.version(), now) {
                     (None, None) => false,
-                    (Some(before), Some(now)) => before.update_time != now.update_time,
+                    (Some(version), Some(now)) => now.update_time != Some(version),
                     _ => true,
                 })
                 .collect();

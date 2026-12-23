@@ -4,7 +4,7 @@
 
 use super::queries::Streamed;
 use super::*;
-use crate::store_tests::put_settings;
+use crate::store_tests::{put_newer_settings, put_settings};
 use crate::{CONFIRMATION_REQUIRED, Event, Options};
 
 pub(super) const DB: &str = "(default)";
@@ -70,6 +70,11 @@ impl Project {
 
     /// Runs `id` to its end with `confirm`, the clock going on whenever everything waits for it.
     pub(super) fn change(&self, id: &str, more: &Value, confirm: Option<&str>) -> Streamed {
+        self.confirming(id, more, &Vec::from_iter(confirm))
+    }
+
+    /// As [`Project::change`], with every text of `confirm`.
+    pub(super) fn confirming(&self, id: &str, more: &Value, confirm: &[&str]) -> Streamed {
         self.invoked(id, &self.params(more), confirm, |_| false)
     }
 
@@ -78,13 +83,11 @@ impl Project {
         &self,
         id: &str,
         params: &Value,
-        confirm: Option<&str>,
+        confirm: &[&str],
         cancels: impl Fn(&Rig) -> bool,
     ) -> Streamed {
-        let options = Options {
-            confirm: confirm.map(str::to_owned),
-        };
-        let mut invocation = self.rig.invoker().invoke_with(id, params, options);
+        let texts: Vec<String> = confirm.iter().map(|text| (*text).to_owned()).collect();
+        let mut invocation = self.rig.invoker().invoke_confirming(id, params, texts);
         let mut partials = Vec::new();
         for _ in 0..1_000 {
             self.rig.spawner.run_until_stalled();
@@ -1008,7 +1011,7 @@ fn a_cancel_does_not_drop_a_change_that_left() {
     let project = project();
     project.fate([Fate::Silent]);
     let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
-    let done = project.invoked(UPDATE, &params, None, |rig| {
+    let done = project.invoked(UPDATE, &params, &[], |rig| {
         rig.firestore
             .sent()
             .iter()
@@ -1018,7 +1021,13 @@ fn a_cancel_does_not_drop_a_change_that_left() {
     is(&done, "firestore.write_outcome_unknown");
     assert_ne!(done.error().category(), Category::Cancelled);
     assert_eq!(project.commits().len(), 1);
-    assert_eq!(project.log()[0]["outcome"], "unknown");
+    // The entry was completed, as unknown: one that never was has no counts.
+    let entry = &project.log()[0];
+    assert_eq!(entry["outcome"], "unknown");
+    assert_eq!(
+        entry["counts"],
+        json!({"changed": 0, "failed": 0, "skipped": 0})
+    );
 
     // Before it leaves, a cancel sends nothing and leaves no entry.
     let early = self::project();
@@ -1088,8 +1097,343 @@ fn values_are_in_results_alone() {
     }
 }
 
+/// What confirms `error`, each text as the user would give it.
+pub(super) fn texts(error: &Error) -> Vec<String> {
+    let (fixed, met) = (listed(error, "confirm"), listed(error, "confirm_with"));
+    fixed
+        .into_iter()
+        .zip(met)
+        .map(|(fixed, met)| match met.as_str() {
+            "item_path" => String::from("users/alice"),
+            "project_id" => String::from("demo-project"),
+            _ => fixed,
+        })
+        .collect()
+}
+
+pub(super) fn why(error: &Error) -> Option<&'static str> {
+    error.fact("not_undoable").and_then(|why| why.as_text())
+}
+
+/// The first question about `id` says why it cannot be undone; what would confirm it otherwise
+/// does not, whatever is given for it; and the whole answer does.
+fn asks_whole(project: &Project, id: &str, params: &Value, reason: &str) {
+    let commits = project.commits().len();
+    let done = project.change(id, params, None);
+    asks(&done);
+    let wanted = texts(done.error());
+    assert_eq!(why(done.error()), Some(reason), "{id}");
+    assert!(
+        listed(done.error(), "covers").contains(&String::from("not_undoable")),
+        "{id}"
+    );
+    assert_eq!(wanted.len(), 2, "{id}");
+    assert_eq!(wanted[1], "not_undoable", "{id}");
+    for part in [
+        &["1", "2", "users/alice", "users/new", "demo-project"][..],
+        &["not_undoable"],
+        &["2"],
+    ] {
+        let done = project.confirming(id, params, part);
+        asks(&done);
+        assert_eq!(why(done.error()), Some(reason), "{id} given {part:?}");
+        assert_eq!(
+            texts(done.error()),
+            wanted,
+            "{id}: all of it is asked again"
+        );
+    }
+    assert_eq!(project.commits().len(), commits, "{id}: nothing is sent");
+    let whole: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let done = project.confirming(id, params, &whole);
+    let output = done.ok();
+    let change = output.get("change").unwrap_or(output);
+    assert_eq!(change["undoable"], false, "{id}");
+    assert_eq!(change["not_undoable"], reason, "{id}");
+    let confirmed = change["confirmed"].as_array().unwrap();
+    assert!(confirmed.contains(&json!("not_undoable")), "{id}");
+}
+
+/// Every command on a project of its own that `make` gives, for each environment. One that asks for
+/// nothing else is asked for `reason` only when `alone` says so.
+fn each_asks_whole(make: impl Fn() -> Project, reason: &str, alone: bool, only: &[&str]) {
+    for production in [false, true] {
+        for index in 0..6 {
+            let project = make();
+            if production {
+                project.production();
+            }
+            let (id, params, confirm) = each(&project).swap_remove(index);
+            if !only.is_empty() && !only.contains(&id) {
+                continue;
+            }
+            if alone || confirm.is_some() {
+                asks_whole(&project, id, &params, reason);
+            } else {
+                let done = project.change(id, &params, None);
+                let output = done.ok();
+                let change = output.get("change").unwrap_or(output);
+                assert_eq!(change["not_undoable"], reason, "{id}");
+            }
+        }
+    }
+}
+
 #[test]
-fn what_cannot_be_undone_is_asked_first_and_what_the_user_turned_off_is_said() {
+fn every_question_says_that_the_change_cannot_be_undone_and_its_answer_confirms_that() {
+    // JOB-130 is proven end to end; these are its cases, and every command.
+    covers!("SEC-055", "SEC-052");
+    let with = |settings: &'static [(&'static str, i64)]| {
+        move || {
+            let source = new_source();
+            let settings: Vec<(&str, Value)> = settings
+                .iter()
+                .map(|(key, value)| (*key, json!(value)))
+                .collect();
+            put_settings(&source, &settings);
+            project_on(source)
+        }
+    };
+    let several = &[SELECTED, MANY][..];
+    each_asks_whole(
+        with(&[("undo.capture_items", 1)]),
+        "capture_items",
+        true,
+        several,
+    );
+    let large = || {
+        let project = with(&[("undo.capture_mib", 1)])();
+        project.documents(|documents| {
+            for path in ["users/alice", "users/bob"] {
+                documents.put(DB, path, json!({"age": string(&"x".repeat(700_000))}));
+            }
+        });
+        project
+    };
+    each_asks_whole(large, "capture_size", true, several);
+    let unread = || {
+        let source = new_source();
+        put_newer_settings(&source, &[("undo.capture", json!(true))]);
+        project_on(source)
+    };
+    each_asks_whole(unread, "settings_unreadable", true, &[]);
+    let off = || {
+        let source = new_source();
+        put_settings(&source, &[("undo.capture", json!(false))]);
+        project_on(source)
+    };
+    each_asks_whole(off, "capture_off", false, &[]);
+    let below = || {
+        let project = project();
+        let place = firecraft_store::retention::Place::BelowRoot;
+        project.rig.engine.set_place(place);
+        project
+    };
+    each_asks_whole(below, "below_root", false, &[]);
+}
+
+#[test]
+fn a_full_store_and_an_undo_too_large_are_asked_for() {
+    covers!("SEC-055");
+    let source = new_source();
+    put_settings(&source, &[("store.size_limit_mib", json!(64))]);
+    let full = project_on(source);
+    full.rig.ok("activity.list", &json!({}));
+    let held = block_on(async {
+        let local = full.rig.engine.local();
+        let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+        let store = slot.store().unwrap();
+        for _ in 0..4 {
+            let snapshot = firecraft_store::activity::UndoSnapshot {
+                entry: 0,
+                connection_id: RecordId::parse(&full.id).unwrap(),
+                database_id: None,
+                path: String::from("users/x"),
+                before: Some("x".repeat(15 * 1024 * 1024)),
+            };
+            store
+                .append::<firecraft_store::activity::UndoSnapshots>(snapshot)
+                .await
+                .unwrap();
+        }
+        store.stored_bytes().await.unwrap()
+    })
+    .unwrap();
+    assert!(held > 58 * 1024 * 1024, "{held}");
+    for index in 0..6 {
+        let (id, params, _) = each(&full).swap_remove(index);
+        let done = full.change(id, &params, None);
+        asks(&done);
+        assert_eq!(why(done.error()), Some("store_full"), "{id}");
+        assert_eq!(texts(done.error())[1], "not_undoable", "{id}");
+    }
+    assert!(full.commits().is_empty());
+    let (id, params, _) = each(&full).swap_remove(4);
+    asks_whole(&full, id, &params, "store_full");
+
+    // What the change writes is small, and what its undo would write is not.
+    let project = project();
+    let paths: Vec<String> = (0..11).map(|n| format!("many/d{n:02}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    project.documents(|documents| {
+        for path in &paths {
+            documents.put(DB, path, json!({"big": string(&"x".repeat(1_000_000))}));
+        }
+    });
+    let params = json!({
+        "documents": project.named(&paths), "change": {"remove": {"field": "big"}},
+    });
+    asks_whole(&project, MANY, &params, "undo_size");
+}
+
+#[test]
+fn a_deletion_whose_document_cannot_be_read_is_asked_for_and_still_names_its_version() {
+    covers!(C: "SEC-056");
+    let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    for index in [3, 4] {
+        let project = project();
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        project.rig.firestore.answer(&read, 403, "{}");
+        let time = project.time("users/alice");
+        // It changes before it is deleted: then it is not.
+        let done = project.change(id, &params, None);
+        asks(&done);
+        assert!(done.error().fact("cause").is_some(), "{id}: what failed");
+        let whole = [confirm.unwrap(), "1", "not_undoable"];
+        project.fate([Fate::After(Box::new(|documents| {
+            documents.change(DB, "users/alice", bob());
+        }))]);
+        let done = project.confirming(id, &params, &whole);
+        assert_eq!(done.error().category(), Category::Conflict, "{id}");
+        assert_eq!(project.fields("users/alice"), Some(bob()), "{id}");
+        assert_eq!(
+            project.commits()[0]["writes"][0]["currentDocument"],
+            json!({"updateTime": time}),
+            "{id}"
+        );
+        let entry = &project.log()[0];
+        assert_eq!(entry["outcome"], "failed", "{id}");
+
+        let project = self::project();
+        project.rig.firestore.answer(&read, 403, "{}");
+        asks_whole(&project, id, &params, "capture_read_failed");
+        assert_eq!(project.fields("users/alice"), None, "{id}");
+        assert_eq!(project.log()[0]["undoable"], false, "{id}");
+    }
+    // An edit is made of the document: without it there is none to ask about.
+    let project = project();
+    let (id, params, _) = each(&project).swap_remove(1);
+    project.rig.firestore.answer(&read, 403, "{}");
+    let done = project.change(id, &params, None);
+    assert_eq!(done.error().category(), Category::Permission);
+    assert!(project.commits().is_empty());
+}
+
+#[test]
+fn a_number_in_an_object_is_read_as_strictly_as_in_its_text() {
+    covers!("FS-093");
+    let project = project();
+    let fields =
+        |fields: Value| project.change(CREATE, &json!({"collection": "n", "fields": fields}), None);
+    let given = |number: &str| -> Value { serde_json::from_str(number).unwrap() };
+    for number in [
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "36893488147419103232",
+        "-9223372036854775809",
+        "-36893488147419103232",
+        &format!("1{}", "0".repeat(300)),
+    ] {
+        let text = format!(r#"{{"n":{number}}}"#);
+        for given in [
+            json!(text),
+            json!({"n": given(number)}),
+            json!({"l": [given(number)]}),
+            json!({"m": {"$map": {"$double": given(number)}}}),
+        ] {
+            let done = fields(given);
+            is(&done, "typed_json.invalid");
+            assert_eq!(
+                done.error().fact("rule").and_then(|rule| rule.as_text()),
+                Some("integer_out_of_range"),
+                "{number}"
+            );
+        }
+        let edit = json!({
+            "documents": project.named(&["users/bob"]),
+            "change": {"add": {"field": "n", "value": given(number)}},
+        });
+        is(&project.change(MANY, &edit, None), "typed_json.invalid");
+    }
+    assert!(project.commits().is_empty());
+
+    // What is a double as it is written stays one, and the limits of an integer are integers.
+    let done = fields(json!({
+        "least": given("-9223372036854775808"), "most": given("9223372036854775807"),
+        "large": {"$double": given("36893488147419103232")},
+        "low": {"$double": given("-9223372036854775809")},
+        "power": given("9.5e18"), "half": 0.5,
+        "vector": {"$vector": [given("1e300")]},
+    }));
+    let path = done.ok()["documents"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let held = project.fields(&path).unwrap();
+    assert_eq!(
+        held["least"],
+        json!({"integerValue": "-9223372036854775808"})
+    );
+    assert_eq!(held["most"], json!({"integerValue": "9223372036854775807"}));
+    for (name, number) in [
+        ("large", 36_893_488_147_419_103_232.0),
+        ("low", -9_223_372_036_854_775_808.0),
+        ("power", 9.5e18),
+        ("half", 0.5),
+    ] {
+        assert_eq!(held[name]["doubleValue"].as_f64(), Some(number), "{name}");
+    }
+    let vector = &held["vector"]["mapValue"]["fields"]["value"]["arrayValue"]["values"];
+    assert_eq!(vector[0]["doubleValue"].as_f64(), Some(1e300));
+
+    // A name given twice is seen in a text, and in an object no more.
+    let done = fields(json!(r#"{"n": 1, "n": 2}"#));
+    assert_eq!(done.error().category(), Category::InvalidInput);
+}
+
+#[test]
+fn the_parameters_of_a_change_show_no_name_when_they_are_printed() {
+    covers!("SEC-041");
+    let project = project();
+    for (id, params, _) in each(&project) {
+        let params = project.params(&params);
+        let shown = match id {
+            CREATE => printed::<crate::commands::firestore_writes::CreateDocument>(&params),
+            UPDATE => printed::<crate::commands::firestore_writes::UpdateDocument>(&params),
+            DUPLICATE => printed::<crate::commands::firestore_writes::DuplicateDocument>(&params),
+            DELETE => printed::<crate::commands::firestore_writes::DeleteDocument>(&params),
+            SELECTED => printed::<crate::commands::firestore_writes::DeleteSelected>(&params),
+            _ => printed::<crate::commands::firestore_writes::UpdateMany>(&params),
+        };
+        for kept_out in [project.id.as_str(), DB, "users", "alice"] {
+            assert!(!shown.contains(kept_out), "{id}: {shown}");
+        }
+    }
+}
+
+fn printed<C: crate::Command>(params: &Value) -> String
+where
+    C::Params: std::fmt::Debug,
+{
+    format!(
+        "{:?}",
+        crate::params::from_value::<C::Params>(params).unwrap()
+    )
+}
+
+#[test]
+fn a_change_without_an_undo_keeps_no_value_in_its_entry() {
     covers!("JOB-120", "SEC-055");
     let source = new_source();
     put_settings(&source, &[("undo.capture", json!(false))]);
@@ -1128,7 +1472,7 @@ fn what_cannot_be_undone_is_asked_first_and_what_the_user_turned_off_is_said() {
         Some("capture_items")
     );
     assert!(small.commits().is_empty());
-    let done = small.change(MANY, &params, Some("2"));
+    let done = small.confirming(MANY, &params, &["2", "not_undoable"]);
     assert_eq!(done.ok()["undoable"], false);
     assert_eq!(done.ok()["confirmed"], json!(["count", "not_undoable"]));
 }
@@ -1176,8 +1520,8 @@ fn below_the_root_of_an_origin_a_change_is_logged_without_values_or_an_undo() {
 
 #[test]
 fn a_change_waits_for_the_store_and_sends_nothing_before() {
-    // As while a passphrase is set: whoever works on the whole store holds it.
-    covers!("SEC-130");
+    // Whoever works on the whole store holds it, as the setting of a passphrase will.
+    covers!("SEC-055");
     let project = project();
     let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
     let held = block_on(project.rig.engine.local().hold(StoreNeed::Open))

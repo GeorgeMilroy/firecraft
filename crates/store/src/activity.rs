@@ -8,7 +8,7 @@
 //! remote data (spec 004 marks them **Yes**): a parameter value, a path, a before-image. None of
 //! it is shown by a `Debug` form here (SEC-040, SEC-091). A member that holds values of remote
 //! data holds them as JSON text, as the model's writer writes it, never as a parsed value: the
-//! store's JSON reader would not give every double back to the bit.
+//! token of a number is kept as it was written.
 
 use std::fmt;
 

@@ -1,9 +1,8 @@
 //! `activity.undo` through the engine: every change is put back, a later change of somebody else
 //! is not lost, and an entry that no longer means what it did is refused (JOB-130 to JOB-140).
 
-use firecraft_store::activity::{
-    Activity, ActivityEntry, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
-};
+use firecraft_store::activity::{Activity, ActivityEntry, UndoSnapshot, UndoSnapshots};
+use firecraft_store::retention::{Pass, Place, Policy};
 use firecraft_store::{RecordKey, Store};
 
 use super::queries::Streamed;
@@ -169,7 +168,9 @@ fn a_document_that_changed_since_is_shown_and_restored_only_when_asked() {
     assert_eq!(project.commits().len(), commits, "nothing was sent");
     assert_eq!(project.fields("users/alice"), Some(others));
 
-    let anyway = json!({"entry": entry, "restore_anyway": ["users/alice"]});
+    let shown = versions["now"]["updateTime"].clone();
+    assert_eq!(versions["not_restorable"], Value::Null);
+    let anyway = decided(entry, "users/alice", &shown);
     asks(&project.change(UNDO, &anyway, None));
     project.change(UNDO, &anyway, Some("users/alice")).ok();
     assert_eq!(project.fields("users/alice"), Some(alice()));
@@ -180,7 +181,7 @@ fn a_document_that_changed_since_is_shown_and_restored_only_when_asked() {
         json!({"integerValue": "50"})
     );
     // Only documents of the entry can be named.
-    let other = json!({"entry": entry, "restore_anyway": ["users/bob"]});
+    let other = decided(entry, "users/bob", &shown);
     assert!(
         project
             .change(UNDO, &other, Some("users/alice"))
@@ -188,6 +189,215 @@ fn a_document_that_changed_since_is_shown_and_restored_only_when_asked() {
             .is_err()
     );
     assert_eq!(project.fields("users/bob"), Some(bob()));
+}
+
+/// The parameters of the undo of `entry` that restores `path` though it is as it was `shown`.
+fn decided(entry: u64, path: &str, shown: &Value) -> Value {
+    json!({"entry": entry, "restore_anyway": [{"path": path, "update_time": shown}]})
+}
+
+/// Alice with the age `age`.
+fn aged(age: u32) -> Value {
+    let mut fields = alice();
+    fields["age"] = json!({"integerValue": age.to_string()});
+    fields
+}
+
+#[test]
+fn a_decision_holds_for_the_version_that_was_shown_and_no_other() {
+    covers!(C: "JOB-132", "SEC-056");
+    let someone = |project: &Project, fields: Option<Value>| {
+        project.documents(|documents| match fields {
+            Some(fields) => documents.change(DB, "users/alice", fields),
+            None => documents.remove(DB, "users/alice"),
+        });
+    };
+    let ask = |project: &Project, entry: u64| {
+        let done = project.undo(entry, Some("users/alice"));
+        is(&done, "activity.undo_conflict");
+        done.partials[0]["versions"][0]["now"]["updateTime"].clone()
+    };
+    // It changed again before the second call: 60, or gone, or back though it was shown gone.
+    for (shown, later) in [
+        (Some(aged(50)), Some(aged(60))),
+        (Some(aged(50)), None),
+        (None, Some(aged(60))),
+    ] {
+        for raced in [false, true] {
+            let project = project();
+            let entry = project.edited();
+            someone(&project, shown.clone());
+            let decision = decided(entry, "users/alice", &ask(&project, entry));
+            let commits = project.commits().len();
+            // Before the undo reads it, or between that and its commit.
+            if raced {
+                let later = later.clone();
+                project.fate([Fate::After(Box::new(move |documents| match later {
+                    Some(fields) => documents.change(DB, "users/alice", fields),
+                    None => documents.remove(DB, "users/alice"),
+                }))]);
+            } else {
+                someone(&project, later.clone());
+            }
+            let done = project.change(UNDO, &decision, Some("users/alice"));
+            is(&done, "activity.undo_conflict");
+            assert_eq!(project.fields("users/alice"), later, "nothing is lost");
+            let now = &done.partials[0]["versions"][0]["now"];
+            assert_eq!(now.is_null(), later.is_none(), "the new version is shown");
+            assert_eq!(
+                project.commits().len(),
+                commits.saturating_add(usize::from(raced))
+            );
+            // The decision on what is shown now is one.
+            let decision = decided(entry, "users/alice", &now["updateTime"]);
+            project.change(UNDO, &decision, Some("users/alice")).ok();
+            assert_eq!(project.fields("users/alice"), Some(alice()));
+        }
+    }
+    // What is sent names that version, or that there is none.
+    for shown in [Some(aged(50)), None] {
+        let project = project();
+        let entry = project.edited();
+        someone(&project, shown.clone());
+        let time = ask(&project, entry);
+        project
+            .change(
+                UNDO,
+                &decided(entry, "users/alice", &time),
+                Some("users/alice"),
+            )
+            .ok();
+        let expected = match shown {
+            Some(_) => json!({"updateTime": time}),
+            None => json!({"exists": false}),
+        };
+        let commits = project.commits();
+        let write = &commits.last().unwrap()["writes"][0];
+        assert_eq!(write["currentDocument"], expected);
+    }
+}
+
+#[test]
+fn a_decision_that_does_not_say_what_was_shown_is_refused() {
+    covers!(C: "JOB-132", "SEC-056");
+    let project = project();
+    let entry = project.edited();
+    project.documents(|documents| documents.change(DB, "users/alice", aged(50)));
+    project.rig.firestore.forget_sent();
+    for one in [
+        json!("users/alice"),
+        json!({"path": "users/alice"}),
+        json!({"path": "users/alice", "update_time": "yesterday"}),
+        json!({"path": "users/alice", "update_time": ""}),
+        json!({"path": "users/alice", "update_time": 1}),
+        json!({"path": "users/alice", "update_time": null, "anyway": true}),
+    ] {
+        let params = json!({"entry": entry, "restore_anyway": [one]});
+        let done = project.change(UNDO, &params, Some("users/alice"));
+        assert_eq!(done.error().category(), Category::InvalidInput, "{one}");
+        assert_ne!(done.error().code(), crate::CONFIRMATION_REQUIRED, "{one}");
+    }
+    assert_eq!(project.requests(), 0);
+    assert_eq!(project.fields("users/alice"), Some(aged(50)));
+    let schema = serde_json::to_value(schemars::schema_for!(
+        crate::commands::activity::RestoreAnyway
+    ))
+    .unwrap();
+    assert_eq!(schema["required"], json!(["path", "update_time"]));
+}
+
+#[test]
+fn a_restore_never_takes_what_the_change_did_not_write() {
+    covers!(C: "JOB-133");
+    let project = project();
+    let params = project.edit(
+        "users/alice",
+        &json!({"address": {"city": "Kandy"}}),
+        &["address.city"],
+    );
+    project.change(UPDATE, &params, None).ok();
+    let entry = project.newest();
+    // Another client makes the map a text, adds a field and renames one.
+    let mut others = project.fields("users/alice").unwrap();
+    others["address"] = string("1 First Street, Galle");
+    others["email"] = string("alice@example.com");
+    others["name"] = string("Alicia");
+    project.documents(|documents| documents.change(DB, "users/alice", others.clone()));
+    let commits = project.commits().len();
+    let mut shown = Value::Null;
+    // Asked for or not, it is refused with its reason, and nothing is sent.
+    for decision in [false, true] {
+        let params = if decision {
+            decided(entry, "users/alice", &shown)
+        } else {
+            json!({ "entry": entry })
+        };
+        let done = project.change(UNDO, &params, Some("users/alice"));
+        is(&done, "activity.undo_conflict");
+        let version = &done.partials[0]["versions"][0];
+        assert_eq!(version["not_restorable"], "parent_not_a_map");
+        assert_eq!(
+            done.error().fact("not_restorable"),
+            Some(firecraft_model::FactValue::Unsigned(1))
+        );
+        shown = version["now"]["updateTime"].clone();
+    }
+    assert_eq!(project.commits().len(), commits);
+    assert_eq!(project.fields("users/alice"), Some(others.clone()));
+
+    // Once it is a map again, or gone, the one field is restored and the rest stays.
+    for address in [
+        Some(json!({"mapValue": {"fields": {"city": string("Matara"), "x": string("y")}}})),
+        None,
+    ] {
+        let mut expected = others.clone();
+        match address {
+            Some(address) => {
+                expected["address"] = address;
+                project.documents(|held| held.change(DB, "users/alice", expected.clone()));
+                expected["address"]["mapValue"]["fields"]["city"] = string("Colombo");
+            }
+            None => {
+                expected.as_object_mut().unwrap().remove("address");
+                project.documents(|held| held.change(DB, "users/alice", expected.clone()));
+                expected["address"] = json!({"mapValue": {"fields": {"city": string("Colombo")}}});
+            }
+        }
+        let time = json!(project.time("users/alice"));
+        let decision = decided(entry, "users/alice", &time);
+        project.change(UNDO, &decision, Some("users/alice")).ok();
+        assert_eq!(project.fields("users/alice"), Some(expected));
+        // That undo is undone, so that the entry can be undone once more.
+        project.undo(project.newest(), Some("users/alice")).ok();
+    }
+}
+
+#[test]
+fn an_undo_that_cannot_be_undone_says_so_when_it_asks() {
+    covers!("SEC-055");
+    let project = project();
+    let entry = project.edited();
+    project.capture(false);
+    for confirm in [&[][..], &["users/alice"], &["not_undoable"]] {
+        let done = project.confirming(UNDO, &json!({ "entry": entry }), confirm);
+        asks(&done);
+        assert_eq!(why(done.error()), Some("capture_off"));
+        assert_eq!(texts(done.error()), ["users/alice", "not_undoable"]);
+    }
+    let whole = ["users/alice", "not_undoable"];
+    let done = project.confirming(UNDO, &json!({ "entry": entry }), &whole);
+    assert_eq!(done.ok()["change"]["undoable"], false);
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+}
+
+#[test]
+fn an_entry_of_a_rule_this_build_does_not_know_is_not_undone() {
+    covers!("JOB-262");
+    let project = project();
+    let entry = project.edited();
+    project.rewrite(entry, |entry| entry.hash_rule = Some(99));
+    project.refuses(entry, "activity.undo_rule_unknown");
+    assert_eq!(project.log()[0]["not_undoable"], "rule_unknown");
 }
 
 #[test]
@@ -377,21 +587,138 @@ fn an_undo_runs_only_where_its_change_ran() {
     project.refuses(entry, "activity.undo_target_changed");
 }
 
+impl Project {
+    /// The settings file of the connections as they are.
+    fn exported(&self) -> Value {
+        let exported = self.rig.ok("settings.export", &json!({}));
+        serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap()
+    }
+
+    /// Imports the connections of `file`, `choice` for the one of this project, each change that is
+    /// asked for confirmed.
+    fn import(&self, file: &Value, choice: &str) {
+        let mut params = json!({
+            "contents": file.to_string(), "sections": ["connections"],
+        });
+        params["confirmed"] = ["environment", "credential", "hosts"]
+            .iter()
+            .map(|what| format!("connection:{}:{what}", self.id))
+            .collect();
+        params["apply"] = json!(true);
+        params["connections"] = json!([{"id": self.id, "choice": choice}]);
+        self.rig.ok("settings.import", &params);
+        self.rig.firestore.forget_sent();
+    }
+}
+
+fn changed(error: &Error) -> Option<&'static str> {
+    error.fact("changed").and_then(|what| what.as_text())
+}
+
+#[test]
+fn an_import_that_moves_the_connection_ends_the_undo_of_its_changes() {
+    covers!("JOB-140");
+    // Another project under the same ID.
+    let project = project();
+    let entry = project.edited();
+    let old = project.exported();
+    let mut moved = old.clone();
+    moved["connections"][0]["projectId"] = json!("demo-other");
+    project.import(&moved, "replace");
+    let error = project.refuses(entry, "activity.undo_target_changed");
+    assert_eq!(changed(&error), Some("project"));
+
+    // The same project on an emulator, and the reverse.
+    let project = self::project();
+    let entry = project.edited();
+    let mut moved = old.clone();
+    let connection = &mut moved["connections"][0];
+    connection["id"] = json!(project.id);
+    connection["method"] = json!("emulator");
+    connection["environment"] = json!("local");
+    connection["principal"] = Value::Null;
+    connection["emulators"] = json!([{"service": "firestore", "address": EMULATOR}]);
+    project.import(&moved, "replace");
+    let error = project.refuses(entry, "activity.undo_target_changed");
+    assert_eq!(changed(&error), Some("emulator"));
+    let project = self::project();
+    let entry = project.edited();
+    project.rewrite(entry, |entry| entry.environment = Environment::Local);
+    let error = project.refuses(entry, "activity.undo_target_changed");
+    assert_eq!(changed(&error), Some("emulator"));
+
+    // Removed with its snapshots, and added again under its old ID from the old file.
+    let project = self::project();
+    let entry = project.edited();
+    let old = project.exported();
+    let name = old["connections"][0]["name"].as_str().unwrap();
+    let options = crate::Options {
+        confirm: Some(name.to_owned()),
+    };
+    let params = json!({"connection": project.id});
+    project
+        .rig
+        .stream("connections.remove", &params, options)
+        .ok();
+    project.import(&old, "add");
+    let error = project.refuses(entry, "activity.not_undoable");
+    assert_eq!(
+        error.fact("reason").and_then(|why| why.as_text()),
+        Some("deleted")
+    );
+}
+
 #[test]
 fn a_snapshot_is_used_for_its_own_entry_alone() {
     covers!("JOB-139");
-    // Marked as removed: by its age or the size of the store, or by the user or a setting.
-    for (mark, reason) in [
-        (SnapshotsRemoved::Expired, "expired"),
-        (SnapshotsRemoved::Deleted, "deleted"),
-    ] {
+    // Every snapshot removed, by the size of the store (LOC-033), by clearing them, or by clearing
+    // them as capture is turned off (JOB-136), and a new one taken in their place.
+    let clear = |project: &Project| {
+        let options = crate::Options {
+            confirm: Some(String::from("undo_snapshots")),
+        };
+        let params = json!({"family": "undo_snapshots"});
+        project.rig.stream("data.clear", &params, options).ok();
+    };
+    for (way, reason) in [(0, "expired"), (1, "deleted"), (2, "deleted")] {
         let project = project();
+        if way == 0 {
+            // Nearly the whole mebibyte that the store may hold.
+            let mut large = alice();
+            large["big"] = string(&"x".repeat(1_000_000));
+            project.documents(|documents| documents.put(DB, "users/alice", large));
+        }
         let entry = project.edited();
-        project.rewrite(entry, |entry| entry.snapshots_removed = Some(mark));
+        match way {
+            0 => project.with_store(async |store| {
+                let policy = Policy {
+                    size_limit_mib: 1,
+                    ..Policy::default()
+                };
+                let now = UtcTime::from_millis_since_epoch(1_766_102_400_000);
+                Pass::new(policy, Place::Root)
+                    .run(store, now)
+                    .await
+                    .unwrap();
+            }),
+            1 => clear(&project),
+            _ => {
+                project.capture(false);
+                clear(&project);
+                project.capture(true);
+            }
+        }
+        let later = project.edited_again();
+        project.with_store(async |store| {
+            let kept = store.list::<UndoSnapshots>().await.unwrap().records;
+            assert_eq!(kept.len(), 1, "the new one alone");
+            assert_eq!(kept[0].record.entry, later);
+        });
         let error = project.refuses(entry, "activity.not_undoable");
         assert_eq!(
             error.fact("reason").and_then(|why| why.as_text()),
-            Some(reason)
+            Some(reason),
+            "{way}"
         );
     }
 
@@ -441,22 +768,18 @@ fn a_snapshot_is_used_for_its_own_entry_alone() {
         });
         project.refuses(entry, "activity.undo_snapshot_mismatch");
     }
-
-    // Every snapshot cleared, then a new change: the old one still is not undone.
-    let project = self::project();
-    let old = project.edited();
-    let options = crate::Options {
-        confirm: Some(String::from("undo_snapshots")),
-    };
-    project
-        .rig
-        .stream("data.clear", &json!({"family": "undo_snapshots"}), options)
-        .ok();
-    project.edited_again();
-    project.refuses(old, "activity.not_undoable");
 }
 
 impl Project {
+    /// Turns the capture on or off, confirmed with the setting's key.
+    fn capture(&self, on: bool) {
+        let options = crate::Options {
+            confirm: Some(String::from("undo.capture")),
+        };
+        let params = json!({"key": "undo.capture", "value": on});
+        self.rig.stream("settings.set", &params, options).ok();
+    }
+
     fn edited_again(&self) -> u64 {
         let params = self.edit("users/alice", &json!({"age": 42}), &["age"]);
         self.change(UPDATE, &params, None).ok();

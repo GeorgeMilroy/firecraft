@@ -67,6 +67,29 @@ pub(crate) fn log_unavailable(cause: &Error) -> Error {
     error
 }
 
+/// Why a change will not be undoable (JOB-130).
+#[derive(Clone, Copy)]
+pub(crate) enum NotUndoable {
+    /// As the user or the place decided: asked with any other confirmation, never for itself
+    /// (JOB-136, SEC-079).
+    Said(StaticText),
+    /// Asked before the change, whatever else is (JOB-130).
+    Asked(StaticText),
+}
+
+impl NotUndoable {
+    pub(crate) const fn reason(self) -> StaticText {
+        match self {
+            Self::Said(reason) | Self::Asked(reason) => reason,
+        }
+    }
+}
+
+/// The text that confirms that a change will not be undoable. It is a text of its own, because the
+/// others, a count for one, are the same for a change that can be undone: an answer to a question
+/// that did not say it is then no answer to this one.
+const NOT_UNDOABLE: StaticText = text!("not_undoable");
+
 /// A change as the confirmation rules of SEC-052 and JOB-130 judge it.
 #[derive(Clone, Copy)]
 pub(crate) struct Judged<'a> {
@@ -82,23 +105,24 @@ pub(crate) struct Judged<'a> {
     pub(crate) project: &'a str,
     /// `safety.production_confirm_items`.
     pub(crate) threshold: u64,
-    /// Why the change will not be undoable, when that is to be asked first (JOB-130).
-    pub(crate) not_undoable: Option<StaticText>,
+    /// Why the change will not be undoable, when it will not be.
+    pub(crate) not_undoable: Option<NotUndoable>,
     /// The change is signed by another principal than the one it undoes (JOB-140).
     pub(crate) other_principal: bool,
 }
 
 impl Judged<'_> {
-    /// The one confirmation the change needs, if it needs any: the strongest of those that apply
-    /// (the typed project ID, then the count, then the item), which covers the others (SEC-059).
-    /// Its facts say what it covers.
-    pub(crate) fn confirmation(&self) -> Option<Confirmation> {
+    /// The confirmations the change needs, if it needs any: the strongest of those that apply (the
+    /// typed project ID, then the count, then the item), which covers the others (SEC-059), and
+    /// [`NOT_UNDOABLE`] beside it when the change will not be undoable. The facts of each say what
+    /// they cover and why the change cannot be undone.
+    pub(crate) fn confirmations(&self) -> Vec<Confirmation> {
         let destructive = self.effect == Effect::Destructive;
         let several = self.items != 1;
         let typed = self.production && destructive && several;
         let count = (destructive && several)
             || (self.production && self.items > self.threshold)
-            || self.not_undoable.is_some();
+            || matches!(self.not_undoable, Some(NotUndoable::Asked(_)));
         let single = destructive || self.other_principal;
         let text = if typed {
             ConfirmText::Typed {
@@ -113,13 +137,13 @@ impl Judged<'_> {
                 text: self.item.to_owned(),
             }
         } else {
-            return None;
+            return Vec::new();
         };
         let covers = [
             (typed, text!("project_id")),
             (count, text!("count")),
             (single && !several, text!("item")),
-            (self.not_undoable.is_some(), text!("not_undoable")),
+            (self.not_undoable.is_some(), NOT_UNDOABLE),
             (self.other_principal, text!("other_principal")),
         ];
         let mut facts: Vec<(StaticText, FactValue)> = vec![
@@ -135,19 +159,20 @@ impl Judged<'_> {
                     .into(),
             ),
         ];
-        if let Some(reason) = self.not_undoable {
-            facts.push((text!("not_undoable"), reason.into()));
-        }
-        Some(Confirmation { text, facts })
-    }
-
-    /// Whether `given` is a text that confirms this change or, once more is known of it, a
-    /// stronger form of the same: what is judged before anything is read, so that a change nobody
-    /// confirmed reads nothing. The change is judged exactly before it is sent.
-    pub(crate) fn could_confirm(&self, given: &str) -> bool {
-        given == self.project
-            || given == self.items.to_string()
-            || (self.items == 1 && given == self.item)
+        let Some(not_undoable) = self.not_undoable else {
+            return vec![Confirmation { text, facts }];
+        };
+        facts.push((NOT_UNDOABLE, not_undoable.reason().into()));
+        vec![
+            Confirmation {
+                text,
+                facts: facts.clone(),
+            },
+            Confirmation {
+                text: ConfirmText::Fixed(NOT_UNDOABLE),
+                facts,
+            },
+        ]
     }
 }
 
@@ -399,11 +424,17 @@ mod tests {
     };
 
     fn asked(judged: Judged<'_>) -> Option<String> {
-        judged.confirmation().map(|wanted| match wanted.text {
-            ConfirmText::Typed { kind, .. } => kind.as_str().to_owned(),
-            ConfirmText::Count(items) => items.to_string(),
-            other => format!("{other:?}"),
-        })
+        let texts: Vec<String> = judged
+            .confirmations()
+            .into_iter()
+            .map(|wanted| match wanted.text {
+                ConfirmText::Typed { kind, .. } => kind.as_str().to_owned(),
+                ConfirmText::Count(items) => items.to_string(),
+                ConfirmText::Fixed(text) => text.as_str().to_owned(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        (!texts.is_empty()).then(|| texts.join(" "))
     }
 
     /// Every row of SEC-052, the strongest where several apply, and nothing for the rest.
@@ -429,15 +460,52 @@ mod tests {
         assert_eq!(asked(of(500, elsewhere(write))), None);
         // One that cannot be undone, or by another principal, is asked whatever it does.
         let kept_out = Judged {
-            not_undoable: Some(text!("capture_items")),
+            not_undoable: Some(NotUndoable::Asked(text!("capture_items"))),
             ..elsewhere(write)
         };
-        assert_eq!(asked(of(3, kept_out)).as_deref(), Some("3"));
+        assert_eq!(asked(of(3, kept_out)).as_deref(), Some("3 not_undoable"));
         let other = Judged {
             other_principal: true,
             ..elsewhere(write)
         };
         assert_eq!(asked(other).as_deref(), Some("item_path"));
         assert_eq!(asked(of(2, other)).as_deref(), Some("2"));
+    }
+
+    /// What confirms a change that can be undone never confirms alone one that cannot be.
+    #[test]
+    fn a_change_that_cannot_be_undone_has_a_text_of_its_own_to_confirm() {
+        covers!("SEC-052");
+        for not_undoable in [
+            NotUndoable::Said(text!("capture_off")),
+            NotUndoable::Asked(text!("store_full")),
+        ] {
+            for (items, production) in [(1, false), (2, false), (1, true), (2, true)] {
+                let judged = Judged {
+                    items,
+                    production,
+                    not_undoable: Some(not_undoable),
+                    ..DESTRUCTIVE
+                };
+                let wanted = judged.confirmations();
+                assert_eq!(wanted.len(), 2);
+                assert!(wanted[1].text.is("not_undoable"));
+                for one in &wanted {
+                    let why = one.facts.iter().find(|(name, _)| *name == "not_undoable");
+                    assert_eq!(
+                        why.map(|(_, why)| why.as_text()),
+                        Some(Some(not_undoable.reason().as_str()))
+                    );
+                }
+            }
+        }
+        // What the user turned off is not asked for itself.
+        let said = Judged {
+            effect: Effect::Write,
+            production: false,
+            not_undoable: Some(NotUndoable::Said(text!("capture_off"))),
+            ..DESTRUCTIVE
+        };
+        assert_eq!(asked(said), None);
     }
 }

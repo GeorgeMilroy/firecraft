@@ -334,7 +334,8 @@ fn command() -> Command {
                              for activity.clear; the document's path for a change that deletes, \
                              replaces or removes something in one document, the number of \
                              documents for one of several, and the project's ID for such a \
-                             change of several on a Production connection. \
+                             change of several on a Production connection, and beside it \
+                             not_undoable for a change that cannot be undone. \
                              Give it once for each text. A refusal says which text it \
                              expects"
                         )),

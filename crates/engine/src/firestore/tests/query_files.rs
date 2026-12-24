@@ -192,6 +192,40 @@ fn an_entry_that_could_be_two_connections_is_neither_until_one_is_chosen() {
     assert_eq!(rig.import(&again, &json!({})).unwrap()["unresolved"], 1);
 }
 
+/// One ID of a file can stand for a project and for an emulator: each is asked about, chosen and
+/// brought in on its own (FS-058).
+#[test]
+fn a_choice_is_for_the_project_and_the_destination_and_not_for_the_id_alone() {
+    covers!("FS-058");
+    let rig = rig();
+    let (real, _) = (rig.real(), rig.real());
+    let (_, local) = (rig.emulator(), rig.emulator());
+    let contents = file(&[
+        entry(FIRST, "real", &databases(&elsewhere("project"))),
+        entry(SECOND, "local", &databases(&elsewhere("emulator"))),
+    ]);
+    let said = rig.would(&contents, &json!({}));
+    assert_eq!(said["ambiguous"].as_array().unwrap().len(), 2);
+    let choice = |to: &str, emulator: bool| json!({"from": ELSEWHERE, "to": to, "project": "demo-project", "emulator": emulator});
+    // Given to the other one, it is refused.
+    let wrong = json!({"connections": [choice(&local, false)]});
+    let refused = rig.import(&contents, &wrong).unwrap_err();
+    assert_eq!(refused.code().as_str(), "queries.import_connection_refused");
+    let one = json!({"connections": [choice(&local, true)]});
+    assert_eq!(rig.would(&contents, &one)["unresolved"], 1);
+    let both = json!({"connections": [choice(&local, true), choice(&real, false)]});
+    let done = rig.import(&contents, &both).unwrap();
+    assert_eq!(done["unresolved"], 0);
+    for query in rig.all() {
+        let to = if query["name"] == "real" {
+            &real
+        } else {
+            &local
+        };
+        assert_eq!(query["scope"]["databases"][0]["connection"], to.as_str());
+    }
+}
+
 /// One that is saved already waits for the user's choice, without a default (LOC-045); a name
 /// that its scope has gets a number.
 #[test]
@@ -395,6 +429,7 @@ fn nothing_of_a_file_is_in_a_debug_form() {
     let output = files::ImportOutput {
         queries: files::QueriesImport {
             queries: vec![files::ImportedQuery {
+                project_changed: 0,
                 id: SECRET.to_owned(),
                 name: SECRET.to_owned(),
                 folder: SECRET.to_owned(),
@@ -534,6 +569,21 @@ fn a_query_with_two_databases_waits_and_a_connection_of_another_project_is_said(
         |connection: &Value| file(&[entry(SECOND, "on one", &json!({"connection": connection}))]);
     let said = rig.would(&on_one(&elsewhere), &json!({}));
     assert_eq!(said["queries"][0]["other_project"], true);
+    // One that is saved for databases does not run there, which is counted.
+    let on_databases = file(&[entry(SECOND, "on a database", &databases(&elsewhere))]);
+    let said = rig.would(&on_databases, &json!({}));
+    let counts = |of: &Value| (of["unresolved"].clone(), of["project_changed"].clone());
+    assert_eq!(counts(&said), (json!(0), json!(1)));
+    assert_eq!(counts(&said["queries"][0]), (json!(0), json!(1)));
+    let done = rig.import(&on_databases, &json!({})).unwrap();
+    assert_eq!(done["project_changed"], 1);
+    let kept = rig.all();
+    let kept = kept
+        .iter()
+        .find(|it| it["name"] == "on a database")
+        .unwrap();
+    let entry = &kept["scope"]["databases"][0];
+    assert_eq!(entry["unresolved"], "project_changed");
     elsewhere["projectId"] = json!("demo-project");
     let said = rig.would(&on_one(&elsewhere), &json!({}));
     assert_eq!(said["queries"][0]["other_project"], false);

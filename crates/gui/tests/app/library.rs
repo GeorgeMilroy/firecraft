@@ -830,3 +830,58 @@ fn saved_queries_of_a_file_are_brought_in_with_the_keyboard_after_a_choice() {
     assert_eq!(kept(&rig).len(), 4);
     assert!(stage.tree().focused().is_some());
 }
+
+/// Each of many connections that could be several can be chosen, a page at a time, and what is new
+/// in the file says what becomes of it.
+#[test]
+fn a_file_asks_about_every_connection_and_says_what_is_added() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    rig.add_token("Shop, second");
+    let mut stage = building(&rig);
+    let query = serde_json::json!({
+        "firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "users"}]},
+    });
+    let entry = |at: usize| {
+        serde_json::json!({
+            "id": format!("33333333-3333-4333-8333-{at:012}"), "name": format!("Query {at:02}"),
+            "scope": {"databases": [{"database": "(default)", "connection": {
+                "id": format!("99999999-9999-4999-8999-{at:012}"),
+                "projectId": "demo-project", "destination": "project"}}]},
+            "query": query.to_string(),
+        })
+    };
+    let entries: Vec<_> = (0..12).map(entry).collect();
+    let file = serde_json::json!({
+        "firecraft": "settings", "formatVersion": 2, "savedQueries": entries,
+    });
+    let source = FakeFileSource::new("team.json", file.to_string().into_bytes());
+    rig.picker.choose_files(vec![source]);
+    in_menu(&rig, &mut stage, "Import saved queries from a file…");
+    assert!(says(&mut stage, "Is added"));
+    assert!(says(&mut stage, "1 to 10 of 12"));
+    assert!(says(&mut stage, "12 databases or connections"));
+    let asked = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.all("RadioButton")
+            .filter(|it| it.name == "None of them for now")
+            .count()
+    };
+    assert_eq!(asked(&mut stage), 10);
+    pictures(&rig, &mut stage, "queries-import-many", false);
+    rig.adapt(&mut stage, crate::rig::window(1_280.0, 4_000.0));
+    rig.click(&mut stage, "Button", "Next connections");
+    assert_eq!(asked(&mut stage), 2);
+    assert!(stage.tree().focused().is_some());
+    assert!(last(&mut stage, "Button", "Next connections").disabled);
+    let choice = last(&mut stage, "RadioButton", "Shop, second · Staging");
+    stage.click(&choice);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "11 databases or connections"));
+    let import = last(&mut stage, "Button", "Import");
+    stage.click(&import);
+    rig.settle(&mut stage);
+    assert_eq!(dialog(&mut stage), None);
+    assert_eq!(kept(&rig).len(), 12);
+}

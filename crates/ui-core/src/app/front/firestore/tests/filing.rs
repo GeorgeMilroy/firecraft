@@ -15,7 +15,7 @@ mod query_files {
     use serde_json::json;
 
     use super::super::{Action, Reading, Rig, SECRET};
-    use crate::app::front::firestore::filing::bringing::QueryPicks;
+    use crate::app::front::firestore::filing::bringing::{QueryPicks, unresolved_words};
     use crate::app::front::firestore::filing::queries::Importing;
     use crate::app::front::firestore::library::LibraryDeed;
     use crate::app::front::firestore::query::form::Operator;
@@ -461,6 +461,126 @@ mod query_files {
             panic!("another scope");
         };
         assert_eq!(all[0].connection, of.candidates[1].id);
+    }
+
+    /// A file of one query for the database of each of these connections, given by ID and project.
+    fn for_connections(of: &[(String, &str)]) -> String {
+        let query = json!({
+            "firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "orders"}]},
+        });
+        let all = of.iter().enumerate().map(|(at, (id, project))| {
+            json!({
+                "id": format!("33333333-3333-4333-8333-{at:012}"), "name": format!("q{at}"),
+                "scope": {"databases": [{"database": "(default)", "connection": {
+                    "id": id, "projectId": project, "destination": "emulator"}}]},
+                "query": query.to_string(),
+            })
+        });
+        let all: Vec<serde_json::Value> = all.collect();
+        json!({"firecraft": "settings", "formatVersion": 2, "savedQueries": all}).to_string()
+    }
+
+    #[test]
+    fn every_connection_that_could_be_several_can_be_chosen_and_every_candidate_too() {
+        covers!("FS-058");
+        let (mut rig, _, picker) = written();
+        for at in 0..24 {
+            rig.add_emulator("demo-project", &format!("There {at:02}"));
+        }
+        rig.settle();
+        let id = |at: usize| format!("99999999-9999-4999-8999-{at:012}");
+        let of: Vec<(String, &str)> = (0..23).map(|at| (id(at), "demo-project")).collect();
+        choose(&mut rig, &picker, &for_connections(&of));
+        assert_eq!(said(&rig), "");
+        let now = &asked(&mut rig).picks;
+        assert_eq!(now.review.ambiguous.len(), 23);
+        assert_eq!(now.asked().count(), 10);
+        assert_eq!(now.asked_shown(), ((1, 10), (false, true)));
+        for _ in 0..5 {
+            picks(&mut rig, |picks| picks.turn_asked(true));
+        }
+        let now = &asked(&mut rig).picks;
+        assert_eq!(now.asked_shown(), ((21, 23), (true, false)));
+        let (last, of) = now.asked().last().unwrap();
+        assert_eq!((last, now.candidates(of).count()), (22, 20));
+        assert_eq!(now.candidates_shown(of), ((1, 20), (false, true)));
+        picks(&mut rig, |picks| picks.turn_candidates(22, true));
+        let now = &asked(&mut rig).picks;
+        let (_, of) = now.asked().last().unwrap();
+        assert_eq!(now.candidates_shown(of), ((21, 25), (true, false)));
+        let (far, _) = now.candidates(of).last().unwrap();
+        assert_eq!(far, 24);
+        // The pages of one are not those of another.
+        let (_, first) = now.asked().next().unwrap();
+        assert_eq!(now.candidates_shown(first).0, (1, 20));
+        picks(&mut rig, |picks| picks.choose_connection(22, Some(24)));
+        let now = &asked(&mut rig).picks;
+        let (_, of) = now.asked().last().unwrap();
+        assert_eq!((now.connection(of), now.review.unresolved), (Some(24), 22));
+        assert_eq!(now.asked_shown().0, (21, 23), "the page stays");
+        let words = unresolved_words(&now.review);
+        assert_eq!(words.len(), 1);
+        assert!(words[0].starts_with("22 ") && words[0].contains("could each be several"));
+    }
+
+    #[test]
+    fn what_no_query_runs_on_is_said_with_its_own_reason() {
+        covers!("FS-058");
+        let (mut rig, _, picker) = written();
+        rig.add_emulator("demo-project", "There");
+        rig.settle();
+        let id = |at: usize| format!("99999999-9999-4999-8999-{at:012}");
+        let here = rig.connection.clone();
+        let of = [
+            (id(1), "demo-project"),
+            (id(2), "nowhere-project"),
+            (id(3), "nowhere-project"),
+            // It is here, and another project's.
+            (here, "former-project"),
+        ];
+        choose(&mut rig, &picker, &for_connections(&of));
+        assert_eq!(said(&rig), "");
+        let review = &asked(&mut rig).picks.review;
+        assert_eq!((review.unresolved, review.project_changed), (3, 1));
+        let words = unresolved_words(review);
+        assert_eq!(words.len(), 3, "{words:?}");
+        assert!(words[0].starts_with("1 ") && words[0].contains("none of them is chosen"));
+        assert!(words[1].starts_with("2 "));
+        assert!(words[2].starts_with("1 ") && words[2].contains("another project's here"));
+        rig.read(Reading::Import(true));
+        let done = rig.front.firestore.library.done.take().unwrap();
+        for word in words {
+            assert!(done.contains(&word), "{done}");
+        }
+    }
+
+    #[test]
+    fn one_id_with_two_projects_is_chosen_for_each() {
+        covers!("FS-058");
+        let (mut rig, _, picker) = written();
+        rig.add_emulator("demo-project", "There");
+        for name in ["One", "Two"] {
+            rig.add_emulator("third-project", name);
+        }
+        rig.settle();
+        let id = String::from("99999999-9999-4999-8999-000000000000");
+        let of = [(id.clone(), "demo-project"), (id, "third-project")];
+        choose(&mut rig, &picker, &for_connections(&of));
+        let names_of = |rig: &mut Rig| {
+            let all = asked(rig).picks.review.ambiguous.iter();
+            all.map(|of| of.project.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names_of(&mut rig), ["demo-project", "third-project"]);
+        picks(&mut rig, |picks| picks.choose_connection(0, Some(1)));
+        picks(&mut rig, |picks| picks.choose_connection(1, Some(0)));
+        let picks = &asked(&mut rig).picks;
+        let chosen: Vec<_> = picks.asked().map(|(_, of)| picks.connection(of)).collect();
+        assert_eq!(chosen, [Some(1), Some(0)]);
+        assert_eq!(picks.review.unresolved, 0);
+        rig.read(Reading::Import(true));
+        assert!(rig.front.firestore.filing.importing.is_none());
+        assert_eq!(names(&rig).len(), 2);
     }
 
     #[test]

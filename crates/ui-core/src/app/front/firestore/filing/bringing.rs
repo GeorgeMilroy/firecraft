@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use firecraft_engine::commands::query_files::{
-    Ambiguous, CHOICE_MISSING, CHOICE_REFUSED, CONNECTION_REFUSED, ConnectionChoice, Existing,
-    ImportedQuery, QueriesImport, QueryChoice, QueryChoices,
+    Ambiguous, CHOICE_MISSING, CHOICE_REFUSED, CONNECTION_REFUSED, Candidate, ConnectionChoice,
+    Existing, ImportedQuery, QueriesImport, QueryChoice, QueryChoices,
 };
 use firecraft_engine::commands::saved_queries::{
     DATABASE_DIFFERS, KeepDatabase, MAX_QUERIES, TOO_MANY,
@@ -17,8 +17,46 @@ use firecraft_engine::settings;
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
-use crate::tokens::data::LISTED_IMPORTS;
+use crate::tokens::data::{LISTED_CANDIDATES, LISTED_IMPORTS, LISTED_UNSURE};
 use crate::wire;
+
+/// One page of a list, of which so many `each` time are shown.
+#[derive(Clone, Copy, Default)]
+struct Page(usize);
+
+impl Page {
+    const fn first(self, each: usize) -> usize {
+        self.0.saturating_mul(each)
+    }
+
+    /// The numbers of the first and the last that is shown, from one.
+    fn shown(self, each: usize, all: usize) -> (usize, usize) {
+        let last = self.first(each).saturating_add(each).min(all);
+        (self.first(each).saturating_add(1).min(last), last)
+    }
+
+    /// Whether there is a page before the one that is shown, and one after it.
+    fn more(self, each: usize, all: usize) -> (bool, bool) {
+        (self.0 > 0, self.shown(each, all).1 < all)
+    }
+
+    /// The next page, or the one before.
+    fn turn(&mut self, on: bool, each: usize, all: usize) {
+        match (on, self.more(each, all)) {
+            (true, (_, true)) => self.0 = self.0.saturating_add(1),
+            (false, (true, _)) => self.0 = self.0.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+/// Which connection of the file is meant: a file can name one ID with several projects and
+/// destinations, and each is asked about on its own.
+type Asked = (String, String, bool);
+
+fn asked_as(of: &Ambiguous) -> Asked {
+    (of.from.clone(), of.project.clone(), of.emulator)
+}
 
 /// What the engine says of the saved queries of a file, and what the user chose.
 #[derive(Clone, Default)]
@@ -28,11 +66,14 @@ pub struct QueryPicks {
     order: Vec<usize>,
     /// What becomes of each that is saved here already, by its ID: nothing is chosen at first.
     existing: BTreeMap<String, Existing>,
-    /// The connections that were chosen, by the ID in the file.
-    connections: BTreeMap<String, String>,
+    /// The connections that were chosen.
+    connections: BTreeMap<Asked, String>,
     /// Which database is kept where the scope and the query name two.
     pub keep: Option<KeepDatabase>,
-    page: usize,
+    page: Page,
+    /// Which of the connections that could be several are listed, and which candidates of each.
+    asked_page: Page,
+    candidate_pages: BTreeMap<Asked, Page>,
 }
 
 /// The file is the user's (SEC-091).
@@ -61,7 +102,7 @@ impl QueryPicks {
     pub(in crate::app::front) fn renew(&mut self, review: QueriesImport) {
         let asked = &review.ambiguous;
         self.connections
-            .retain(|from, _| asked.iter().any(|of| of.from == *from));
+            .retain(|key, _| asked.iter().any(|of| asked_as(of) == *key));
         let saved = review.queries.iter().filter(|query| is_saved(query));
         let saved: BTreeSet<&str> = saved.map(|query| query.id.as_str()).collect();
         self.existing.retain(|id, _| saved.contains(id.as_str()));
@@ -82,8 +123,10 @@ impl QueryPicks {
                 })
                 .collect(),
             connections: connections
-                .map(|(from, to)| ConnectionChoice {
+                .map(|((from, project, emulator), to)| ConnectionChoice {
                     from: from.clone(),
+                    project: Some(project.clone()),
+                    emulator: Some(*emulator),
                     to: to.clone(),
                 })
                 .collect(),
@@ -95,7 +138,7 @@ impl QueryPicks {
 
     /// The queries of the page that is shown.
     pub fn listed(&self) -> impl Iterator<Item = &ImportedQuery> {
-        let first = self.page.saturating_mul(LISTED_IMPORTS);
+        let first = self.page.first(LISTED_IMPORTS);
         let page = self.order.iter().skip(first).take(LISTED_IMPORTS);
         page.filter_map(|at| self.review.queries.get(*at))
     }
@@ -103,23 +146,75 @@ impl QueryPicks {
     /// The numbers of the first and the last that is shown, from one.
     #[must_use]
     pub fn shown(&self) -> (usize, usize) {
-        let first = self.page.saturating_mul(LISTED_IMPORTS);
-        let last = first.saturating_add(LISTED_IMPORTS).min(self.order.len());
-        (first.saturating_add(1).min(last), last)
+        self.page.shown(LISTED_IMPORTS, self.order.len())
     }
 
     /// Whether there is a page before the one that is shown, and one after it.
     #[must_use]
     pub fn more(&self) -> (bool, bool) {
-        (self.page > 0, self.shown().1 < self.order.len())
+        self.page.more(LISTED_IMPORTS, self.order.len())
     }
 
     /// Shows the next page, or the one before.
     pub fn turn(&mut self, on: bool) {
-        match (on, self.more()) {
-            (true, (_, true)) => self.page = self.page.saturating_add(1),
-            (false, (true, _)) => self.page = self.page.saturating_sub(1),
-            _ => {}
+        self.page.turn(on, LISTED_IMPORTS, self.order.len());
+    }
+
+    /// The connections of the page that is shown which could be several of those saved here, each
+    /// with its number.
+    pub fn asked(&self) -> impl Iterator<Item = (usize, &Ambiguous)> {
+        let first = self.asked_page.first(LISTED_UNSURE);
+        let all = self.review.ambiguous.iter().enumerate();
+        all.skip(first).take(LISTED_UNSURE)
+    }
+
+    /// As [`Self::shown`] and [`Self::more`], of [`Self::asked`].
+    #[must_use]
+    pub fn asked_shown(&self) -> ((usize, usize), (bool, bool)) {
+        let all = self.review.ambiguous.len();
+        let page = self.asked_page;
+        (
+            page.shown(LISTED_UNSURE, all),
+            page.more(LISTED_UNSURE, all),
+        )
+    }
+
+    pub fn turn_asked(&mut self, on: bool) {
+        let all = self.review.ambiguous.len();
+        self.asked_page.turn(on, LISTED_UNSURE, all);
+    }
+
+    fn candidates_page(&self, of: &Ambiguous) -> Page {
+        let page = self.candidate_pages.get(&asked_as(of));
+        page.copied().unwrap_or_default()
+    }
+
+    /// The candidates of `of` on the page that is shown, each with its number.
+    pub fn candidates<'a>(
+        &self,
+        of: &'a Ambiguous,
+    ) -> impl Iterator<Item = (usize, &'a Candidate)> + use<'a> {
+        let first = self.candidates_page(of).first(LISTED_CANDIDATES);
+        let all = of.candidates.iter().enumerate();
+        all.skip(first).take(LISTED_CANDIDATES)
+    }
+
+    /// As [`Self::shown`] and [`Self::more`], of [`Self::candidates`].
+    #[must_use]
+    pub fn candidates_shown(&self, of: &Ambiguous) -> ((usize, usize), (bool, bool)) {
+        let (page, all) = (self.candidates_page(of), of.candidates.len());
+        (
+            page.shown(LISTED_CANDIDATES, all),
+            page.more(LISTED_CANDIDATES, all),
+        )
+    }
+
+    /// Shows other candidates of the connection with the number `of`.
+    pub fn turn_candidates(&mut self, of: usize, on: bool) {
+        if let Some(of) = self.review.ambiguous.get(of) {
+            let mut page = self.candidates_page(of);
+            page.turn(on, LISTED_CANDIDATES, of.candidates.len());
+            self.candidate_pages.insert(asked_as(of), page);
         }
     }
 
@@ -152,7 +247,7 @@ impl QueryPicks {
     /// Which of the candidates of `of` was chosen.
     #[must_use]
     pub fn connection(&self, of: &Ambiguous) -> Option<usize> {
-        let id = self.connections.get(&of.from)?;
+        let id = self.connections.get(&asked_as(of))?;
         of.candidates.iter().position(|it| it.id == *id)
     }
 
@@ -163,11 +258,10 @@ impl QueryPicks {
         };
         match at.and_then(|at| of.candidates.get(at)) {
             Some(candidate) => {
-                self.connections
-                    .insert(of.from.clone(), candidate.id.clone());
+                self.connections.insert(asked_as(of), candidate.id.clone());
             }
             None => {
-                self.connections.remove(&of.from);
+                self.connections.remove(&asked_as(of));
             }
         }
     }
@@ -263,22 +357,46 @@ pub fn brought(output: &QueriesImport) -> String {
         parts.push(tr!("none in the file"));
     }
     let mut said = vec![tr!("Saved queries: {list}.", list = parts.join(", "))];
-    said.extend(unresolved_words(output.unresolved));
+    said.extend(unresolved_words(output));
     said.join(" ")
 }
 
-/// How many entries have no connection here; nothing when each has one.
+/// How many of what the queries are saved for no query runs on here, and why: nothing when each has
+/// its connection.
 #[must_use]
-pub fn unresolved_words(count: usize) -> Option<String> {
-    (count > 0).then(|| {
+pub fn unresolved_words(review: &QueriesImport) -> Vec<String> {
+    let open = review.ambiguous.iter().filter(|of| of.chosen.is_none());
+    let open = open.fold(0_usize, |sum, of| sum.saturating_add(of.entries));
+    let unmatched = review.unresolved.saturating_sub(open);
+    let open = (open > 0).then(|| {
+        tr!(
+            one: "{count} database or connection that they are saved for could be several of yours, \
+                  and none of them is chosen: it stays named, and no query runs on it.",
+            other: "{count} databases or connections that they are saved for could each be several \
+                    of yours, and none of them is chosen: they stay named, and no query runs on \
+                    them.",
+            count = open
+        )
+    });
+    let changed = (review.project_changed > 0).then(|| {
+        tr!(
+            one: "{count} database that they are saved for is of a connection that is another \
+                  project's here: it stays named, and no query runs on it.",
+            other: "{count} databases that they are saved for are of connections that are another \
+                    project's here: they stay named, and no query runs on them.",
+            count = review.project_changed
+        )
+    });
+    let unmatched = (unmatched > 0).then(|| {
         tr!(
             one: "{count} database or connection that they are saved for has no match here: it \
                   stays named, and no query runs on it.",
             other: "{count} databases or connections that they are saved for have no match here: \
                     they stay named, and no query runs on them.",
-            count = count
+            count = unmatched
         )
-    })
+    });
+    [open, unmatched, changed].into_iter().flatten().collect()
 }
 
 /// Why the saved queries of the file `name` were not brought in; nothing for a refusal that is

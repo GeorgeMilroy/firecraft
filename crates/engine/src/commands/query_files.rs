@@ -221,12 +221,20 @@ pub struct QueryChoice {
     pub choice: Existing,
 }
 
-/// The connection that one of the file is.
+/// The connection that one of the file is. A file can name one ID with several projects or
+/// destinations, which are connections of their own: `project` and `emulator` tell them apart, as
+/// `ambiguous` gives them. Without them the choice is for the first with that ID that it can be.
 #[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionChoice {
     /// The ID the file gives.
     pub from: String,
+    /// Its project in the file.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Whether it is an emulator's in the file.
+    #[serde(default)]
+    pub emulator: Option<bool>,
     /// The ID of one of the `candidates` that the import names for it.
     pub to: String,
 }
@@ -315,6 +323,9 @@ pub struct ImportedQuery {
     pub unresolved: usize,
     /// It is saved for one connection, which is another project's here than in the file.
     pub other_project: bool,
+    /// How many of the databases it is saved for are of a connection that is another project's
+    /// here than in the file: it does not run on them (FS-212).
+    pub project_changed: usize,
     /// The databases of one that is saved for one of them while its text names the other.
     pub databases: Option<TwoDatabases>,
 }
@@ -361,6 +372,9 @@ pub struct QueriesImport {
     /// How many entries of scopes are kept without a connection, those that are `ambiguous` and
     /// not chosen among them.
     pub unresolved: usize,
+    /// How many databases of scopes are of a connection that is another project's here than in
+    /// the file: they are kept, and no query runs on them (FS-212).
+    pub project_changed: usize,
     /// The connections of the file that could be several of those saved here.
     pub ambiguous: Vec<Ambiguous>,
     /// How many are added under the ID they have.
@@ -443,11 +457,7 @@ impl<'a> Matches<'a> {
             let count = entries.entry(place).or_default();
             *count = count.saturating_add(1);
         }
-        let mut choices: BTreeMap<&str, &str> = choices
-            .iter()
-            .map(|choice| (choice.from.as_str(), choice.to.as_str()))
-            .collect();
-        let mut taken = BTreeSet::new();
+        let mut choices: Vec<&ConnectionChoice> = choices.iter().collect();
         let mut matches = Self {
             found: BTreeMap::new(),
             ambiguous: Vec::new(),
@@ -471,23 +481,26 @@ impl<'a> Matches<'a> {
                     matches.found.insert(place, only);
                 }
                 several => {
-                    let chosen = choices.get(place.id.as_str()).copied();
-                    let record = chosen.and_then(|chosen| {
-                        let mut several = several.iter();
-                        several.find(|record| record.id.as_str() == chosen)
+                    let emulator = goes == FileDestination::Emulator;
+                    let is_for = |choice: &ConnectionChoice| {
+                        choice.from == place.id.as_str()
+                            && choice.project.as_ref().is_none_or(|it| it == project)
+                            && choice.emulator.is_none_or(|it| it == emulator)
+                    };
+                    let chosen = choices.iter().enumerate().find_map(|(at, choice)| {
+                        let mut several = several.iter().filter(|_| is_for(choice));
+                        let record = several.find(|record| record.id.as_str() == choice.to)?;
+                        Some((at, record))
                     });
-                    match record {
-                        Some(record) => {
-                            matches.found.insert(place, record);
-                            taken.insert(place.id.as_str());
-                        }
-                        None if chosen.is_some() && applied => return Err(refused()),
-                        None => {}
-                    }
+                    let record = chosen.map(|(at, record)| {
+                        choices.remove(at);
+                        matches.found.insert(place, record);
+                        record
+                    });
                     matches.ambiguous.push(Ambiguous {
                         from: place.id.as_str().to_owned(),
                         project: project.clone(),
-                        emulator: goes == FileDestination::Emulator,
+                        emulator,
                         entries,
                         candidates: several
                             .iter()
@@ -501,7 +514,7 @@ impl<'a> Matches<'a> {
                 }
             }
         }
-        choices.retain(|from, _| !taken.contains(from));
+        // One that is left was for no connection of the file, or gave it what it cannot be.
         if choices.is_empty() || !applied {
             Ok(matches)
         } else {
@@ -525,6 +538,23 @@ impl<'a> Matches<'a> {
             let project = place.project.as_ref();
             project.is_some_and(|project| *project != record.project_id)
         })
+    }
+
+    /// How many databases of `query` are of a connection that is another project's here.
+    fn project_changed(&self, query: &ReadQuery) -> usize {
+        let ReadScope::Databases(_) = &query.scope else {
+            return 0;
+        };
+        let changed = |place: &&Place| {
+            let here = self
+                .found
+                .get(*place)
+                .filter(|record| record.id == place.id);
+            let project = place.project.as_ref();
+            here.zip(project)
+                .is_some_and(|(record, project)| *project != record.project_id)
+        };
+        query.scope.places().into_iter().filter(changed).count()
     }
 
     /// The scope of `query` with the connections of this device.
@@ -662,6 +692,7 @@ pub(crate) fn plan(
         existing,
         unchosen,
         unresolved: queries.iter().map(|query| matches.unresolved(query)).sum(),
+        project_changed: queries.iter().map(|it| matches.project_changed(it)).sum(),
         session_only: session_only(context),
         ..QueriesImport::default()
     };
@@ -688,6 +719,7 @@ pub(crate) fn plan(
             new_name: None,
             unresolved: matches.unresolved(query),
             other_project: matches.other_project(query),
+            project_changed: matches.project_changed(query),
             databases: None,
         };
         let (id, count) = match (saved.is_some(), choice) {

@@ -14,9 +14,8 @@ use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, session_wor
 use firecraft_ui_core::app::importing::choice_words;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::status::Status;
-use firecraft_ui_core::tokens::data::{LISTED_CANDIDATES, LISTED_UNSURE};
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Div, Role, Window, div};
+use gpui::{AnyElement, ClickEvent, Context, Div, ElementId, Role, Stateful, Window, div};
 
 use super::super::super::AppView;
 use super::super::super::offers::{Deed, Offer};
@@ -167,7 +166,7 @@ impl AppView {
         if review.existing > 1 {
             parts.push(Self::choice_for_all(file, picks, theme, cx).into_any_element());
         }
-        let listed: Vec<Div> = picks
+        let listed: Vec<Stateful<Div>> = picks
             .listed()
             .map(|query| Self::query_of_file(file, picks, query, theme, cx))
             .collect();
@@ -204,13 +203,26 @@ impl AppView {
         if review.differing > 0 {
             parts.push(Self::choice_of_database(file, picks, theme, cx).into_any_element());
         }
-        let unsure = review.ambiguous.iter().take(LISTED_UNSURE).enumerate();
-        parts.extend(unsure.map(|(at, of)| {
+        parts.extend(picks.asked().map(|(at, of)| {
             self.unsure_choice(file, picks, at, of, theme, cx)
                 .into_any_element()
         }));
-        parts.extend(unresolved_words(review.unresolved).map(|said| {
-            banner("unresolved", Status::Info, &said, Vec::new(), theme).into_any_element()
+        let (shown, more) = picks.asked_shown();
+        let all = review.ambiguous.len();
+        let turns = Self::pager(
+            ("connections-before".into(), tr!("Previous connections")),
+            ("connections-after".into(), tr!("Next connections")),
+            (shown, all, more),
+            move |on| Box::new(move |picks| picks.turn_asked(on)),
+            file,
+            theme,
+            cx,
+        );
+        parts.extend(turns.map(IntoElement::into_any_element));
+        let unresolved = unresolved_words(review).into_iter().enumerate();
+        parts.extend(unresolved.map(|(at, said)| {
+            let id = ("unresolved", at);
+            banner(id, Status::Info, &said, Vec::new(), theme).into_any_element()
         }));
         parts
     }
@@ -222,7 +234,7 @@ impl AppView {
         query: &ImportedQuery,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let c = theme.colors;
         let quiet = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
         let own = inert(&query.name).0;
@@ -238,10 +250,24 @@ impl AppView {
                 tr!("Saved here already as {name}", name = inert(saved).0)
             }
         });
-        let numbered = query.new_name.as_ref().map(|name| {
+        let new_name = query.new_name.as_ref().map(|name| inert(name).0);
+        let becomes = match (&known, new_name) {
+            (None, None) => Some(tr!("Is added")),
+            (None, Some(name)) => Some(tr!(
+                "Is added as {name}, because its name is taken",
+                name = name
+            )),
+            (Some(_), name) => {
+                name.map(|name| tr!("Its name is taken: it comes in as {name}", name = name))
+            }
+        };
+        let elsewhere = (query.project_changed > 0).then(|| {
             tr!(
-                "Its name is taken: it comes in as {name}",
-                name = inert(name).0
+                one: "{count} database it is saved for is of a connection that is another \
+                      project's here",
+                other: "{count} databases it is saved for are of connections that are another \
+                        project's here",
+                count = query.project_changed
             )
         });
         let moved = query
@@ -274,8 +300,10 @@ impl AppView {
                 }
             }))
         });
-        let said = [known, numbered, moved, two];
+        let said = [known, becomes, moved, elsewhere, two];
         div()
+            // Two of them may say the same.
+            .id(id_of("imported-query", &query.id))
             .w_full()
             .flex()
             .flex_col()
@@ -292,34 +320,55 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (before, after) = picks.more();
+        Self::pager(
+            ("queries-before".into(), tr!("Previous queries")),
+            ("queries-after".into(), tr!("Next queries")),
+            (picks.shown(), picks.review.total, picks.more()),
+            move |on| Box::new(move |picks| picks.turn(on)),
+            file,
+            theme,
+            cx,
+        )
+    }
+
+    /// Which entries of a list are shown, and the way to those before and after them; nothing when
+    /// all of them are.
+    fn pager(
+        (before_id, before_label): (ElementId, String),
+        (after_id, after_label): (ElementId, String),
+        ((first, last), total, (before, after)): ((usize, usize), usize, (bool, bool)),
+        turns: impl Fn(bool) -> Box<dyn Fn(&mut QueryPicks)>,
+        file: File,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if !before && !after {
             return None;
         }
-        let (first, last) = picks.shown();
         let shown = tr!(
             "{first} to {last} of {total}",
             first = first.to_string(),
             last = last.to_string(),
-            total = picks.review.total.to_string()
+            total = total.to_string()
         );
-        let turn = |id: &'static str, label: String, on: bool, can: bool, why: String| {
+        let turn = |id: ElementId, label: String, on: bool, can: bool, why: String| {
+            let turns = turns(on);
             let button = Button::new(id, label).height(Height::Compact);
             let button = if can { button } else { button.disabled(why) };
             button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.pick_queries(file, |picks| picks.turn(on), window, cx);
+                this.pick_queries(file, |picks| turns(picks), window, cx);
             }))
         };
         let back = turn(
-            "queries-before",
-            tr!("Previous queries"),
+            before_id,
+            before_label,
             false,
             before,
             tr!("These are the first."),
         );
         let on = turn(
-            "queries-after",
-            tr!("Next queries"),
+            after_id,
+            after_label,
             true,
             after,
             tr!("These are the last."),
@@ -408,7 +457,7 @@ impl AppView {
         of: &Ambiguous,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let project = inert(&of.project).0;
         let title = if of.emulator {
             tr!(
@@ -418,8 +467,17 @@ impl AppView {
         } else {
             tr!("Which connection is meant to {project}?", project = project)
         };
-        let listed = of.candidates.iter().take(LISTED_CANDIDATES).enumerate();
+        // The one that is chosen stays in view while others are looked through.
+        let chosen = picks.connection(of);
+        let mut listed: Vec<_> = picks.candidates(of).collect();
+        let is_away = |at: &usize| listed.iter().all(|(listed, _)| listed != at);
+        if let Some(at) = chosen.filter(is_away)
+            && let Some(candidate) = of.candidates.get(at)
+        {
+            listed.insert(0, (at, candidate));
+        }
         let mut items: Vec<Item> = listed
+            .iter()
             .map(|(at, candidate)| {
                 let name = inert(&candidate.name).0;
                 // Two of one project often differ by their environment only.
@@ -432,11 +490,13 @@ impl AppView {
             .collect();
         let none = items.len();
         items.push(Item::new("none", tr!("None of them for now")));
-        let at = picks.connection(of).unwrap_or(none);
+        let numbers: Vec<usize> = listed.iter().map(|(at, _)| *at).collect();
+        let at = numbers.iter().position(|at| chosen == Some(*at));
+        let at = at.unwrap_or(none);
         let id = ("unsure", number);
         let choice = Choice::radios(id, title.clone(), items, Some(at)).on_choose(cx.processor(
             move |this: &mut Self, at: usize, window, cx| {
-                let at = (at != none).then_some(at);
+                let at = numbers.get(at).copied();
                 this.pick_queries(
                     file,
                     |picks| picks.choose_connection(number, at),
@@ -445,6 +505,21 @@ impl AppView {
                 );
             },
         ));
-        titled(&title, div().w_full().child(choice), theme)
+        let (shown, more) = picks.candidates_shown(of);
+        let turns = Self::pager(
+            (
+                ("candidates-before", number).into(),
+                tr!("Previous choices"),
+            ),
+            (("candidates-after", number).into(), tr!("Next choices")),
+            (shown, of.candidates.len(), more),
+            move |on| Box::new(move |picks| picks.turn_candidates(number, on)),
+            file,
+            theme,
+            cx,
+        );
+        let choice = div().w_full().child(choice).children(turns);
+        // Two of one project have the same words.
+        titled(&title, choice, theme).id(("unsure-connection", number))
     }
 }

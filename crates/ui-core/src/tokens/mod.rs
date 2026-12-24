@@ -308,11 +308,14 @@ pub mod workspace {
     /// The most parts of a path that its bar shows before the last one; the others are in a menu.
     pub const TRAIL_PARTS: usize = 6;
 
+    /// The same in a bar of the Expanded class, which its view's own controls share.
+    pub const SOME_PARTS: usize = 3;
+
     /// The same in a bar of the Medium class: the database and the one above the place.
     pub const FEW_PARTS: usize = 2;
 
     /// The letters of an ID that is never cut in the path: less of it would tell nothing.
-    pub const SHORT_ID: usize = 8;
+    pub const SHORT_ID: usize = 9;
     /// How often the open tabs are sent to be saved before that is left to their next change.
     pub const SESSION_TRIES: u8 = 3;
     /// The most characters a custom tab title keeps (UX-307).

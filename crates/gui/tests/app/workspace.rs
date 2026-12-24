@@ -229,6 +229,7 @@ fn a_deep_path_shows_its_ends_and_lists_what_is_between() {
     );
     rig.click(&mut stage, "Button", "194 more parts of the path");
     rig.click(&mut stage, "MenuItem", "s000");
+    rig.click(&mut stage, "MenuItem", "Open");
     assert_eq!(tabs(&mut stage).last().unwrap(), "s000");
 }
 
@@ -258,6 +259,7 @@ fn a_bar_with_less_room_lists_more_of_the_path_in_its_menu() {
     stage.press("escape");
     rig.click(&mut stage, "Button", "1 more part of the path");
     rig.click(&mut stage, "MenuItem", "users");
+    rig.click(&mut stage, "MenuItem", "Open");
     assert_eq!(tabs(&mut stage).last().unwrap(), "users");
 }
 

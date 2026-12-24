@@ -12,6 +12,7 @@ use crate::editing::has;
 use crate::firestore::{DEFAULT, collection, ids, menu_of, says, select, stocked, tabs};
 use crate::library::{after_saves, dismissed};
 use crate::pictures::{first, is_brief, pictures};
+use crate::querying::last;
 use crate::rig::{PROJECT, Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
@@ -354,6 +355,99 @@ fn a_part_of_the_path_is_peeked_at_where_it_is_a_document() {
     assert!(!is_open(&mut stage));
     assert_eq!(asked(&rig), Vec::<String>::new());
     assert_eq!(tabs(&mut stage), open);
+}
+
+/// The parts of the path that the menu of the further ones lists, opened by keyboard.
+fn further(rig: &Rig, stage: &mut Stage<AppView>, menu: &str) -> Vec<String> {
+    let more = stage.node("Button", menu);
+    stage.click(&more);
+    rig.settle(stage);
+    let tree = stage.tree();
+    let parts = tree.all("MenuItem").map(|it| it.name.clone()).collect();
+    rig.press(stage, "escape");
+    parts
+}
+
+#[test]
+fn every_part_of_the_path_is_reached_in_a_narrow_window_and_by_keyboard() {
+    covers!(UI: "UX-027", "UX-314", "UX-312", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.press("ctrl-a");
+    stage.enter("users/ada/orders/o-1/lines");
+    rig.press(&mut stage, "enter");
+    pictures(&rig, &mut stage, "path-deep", false);
+    // Neither end is cut where the bar has its controls beside it.
+    let mut ends = |width| {
+        rig.adapt(&mut stage, window(width, 800.0));
+        let database = last(&mut stage, "Button", "Database (default)").width();
+        [database, stage.node("Heading", "lines").width()]
+    };
+    let (whole, less) = (ends(1_920.0), ends(1_280.0));
+    assert!(
+        whole.iter().zip(less).all(|(a, b)| (a - b).abs() < 1.0),
+        "{whole:?} {less:?}"
+    );
+    rig.adapt(&mut stage, window(360.0, 800.0));
+    assert!(has(&mut stage, "Button", "Document o-1"));
+    let more = "4 more parts of the path";
+    assert_eq!(
+        further(&rig, &mut stage, more),
+        ["(default)", "users", "users/ada", "users/ada/orders"]
+    );
+    // Each has the menu that it has in the bar.
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", more);
+    rig.click(&mut stage, "MenuItem", "users/ada");
+    pictures(&rig, &mut stage, "path-further-menu", true);
+    rig.adapt(&mut stage, window(360.0, 800.0));
+    rig.click(&mut stage, "MenuItem", "Peek");
+    assert!(has(&mut stage, "Dialog", "Peek at ada"));
+    assert_eq!(asked(&rig).len(), 1);
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", more);
+    rig.click(&mut stage, "MenuItem", "(default)");
+    rig.click(&mut stage, "MenuItem", "Open");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "(default)");
+
+    // The last part is a stop of the Tab key, with its menu and its keys.
+    for width in [360.0, 800.0, 1_920.0] {
+        rig.adapt(&mut stage, window(width, 800.0));
+        rig.click(&mut stage, "Button", "Edit the path");
+        stage.press("ctrl-a");
+        stage.enter("users/ada");
+        rig.press(&mut stage, "enter");
+        let place = stage.walk(true);
+        let place = place.iter().find(|node| node.role == "Heading");
+        assert_eq!(place.map(|node| &*node.name), Some("ada"), "{width}");
+        for _ in 0..200 {
+            if stage
+                .tree()
+                .focused()
+                .is_some_and(|it| it.role == "Heading")
+            {
+                break;
+            }
+            stage.press("tab");
+        }
+        rig.network.forget_sent();
+        rig.press(&mut stage, "shift-f10");
+        assert!(has(&mut stage, "Menu", "Actions for ada"), "{width}");
+        rig.press(&mut stage, "escape");
+        assert_eq!(focused(&mut stage), "ada", "{width}");
+        rig.press(&mut stage, "shift-space");
+        assert!(has(&mut stage, "Dialog", "Peek at ada"), "{width}");
+        assert!(says(&mut stage, FROM_TAB));
+        rig.press(&mut stage, "escape");
+        assert_eq!(asked(&rig), Vec::<String>::new());
+        // Back to a place of another kind.
+        rig.click(&mut stage, "Button", "Edit the path");
+        stage.press("ctrl-a");
+        stage.enter("teams");
+        rig.press(&mut stage, "enter");
+    }
 }
 
 #[test]

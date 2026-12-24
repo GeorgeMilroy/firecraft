@@ -9,11 +9,11 @@ use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
-use firecraft_ui_core::tokens::workspace::{FEW_PARTS, SHORT_ID, TRAIL_PARTS};
+use firecraft_ui_core::tokens::workspace::{FEW_PARTS, SHORT_ID, SOME_PARTS, TRAIL_PARTS};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Role, SharedString, Subscription, Window, div,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, Focusable as _, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Subscription, Window, div,
 };
 
 use super::super::AppView;
@@ -27,6 +27,7 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::asks_for_menu;
 use crate::components::field::{Breaks, Event, TextField, message};
 use crate::components::menu::Place;
+use crate::components::{Look, focus_of, inner_ring, is_ringed};
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -61,14 +62,41 @@ fn typed_first(spot: &Spot) -> (String, usize) {
     }
 }
 
-/// Opening the part `spot` of a path, from the menu of those that are not shown.
-fn open_offer(spot: &Spot) -> Offer {
-    Deed::new(
-        inert(spot.path().unwrap_or_else(|| spot.id())).0,
-        Some(icon_of(spot.kind())),
-        vec![read(Reading::Open(spot.clone()))],
-    )
-    .into()
+/// The last part of a path: the heading of the tab. It opens nothing, but it takes the focus, so
+/// that the keys reach what its menu offers.
+#[derive(IntoElement)]
+struct Name {
+    text: String,
+}
+
+impl RenderOnce for Name {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let id = ElementId::from("place");
+        let focus = focus_of(&id, window, cx);
+        let ringed = is_ringed(&focus, Look::Live, window);
+        let ink = theme.colors.text;
+        div()
+            .id(id)
+            .semantics(Role::Heading, spoken(&self.text), States::default())
+            .track_focus(&focus)
+            .relative()
+            .flex()
+            .items_center()
+            .h(theme.control_compact)
+            .min_w_0()
+            .rounded(theme.radius_control)
+            .px(theme.space.xs)
+            .child(
+                words(&self.text, Type::Mono, ink, &theme)
+                    .min_w_0()
+                    .truncate(),
+            )
+            // The bar cuts off what is outside of it.
+            .when(ringed, |el| {
+                el.child(inner_ring(&theme, theme.radius_control))
+            })
+    }
 }
 
 /// Whether the bar has room for what its menu offers too.
@@ -259,7 +287,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut offers: Vec<Offer> = vec![
+        let name = tr!("Actions for {name}", name = spot.id());
+        let offers = self.segment_offers(spot);
+        self.open_menu(name, offers, Place::At(at), window, cx);
+    }
+
+    /// What is offered for the part `spot` of a path (UX-314).
+    fn segment_offers(&self, spot: &Spot) -> Vec<Offer> {
+        vec![
             Deed::new(
                 tr!("Open"),
                 Some(icon_of(spot.kind())),
@@ -272,14 +307,23 @@ impl AppView {
                 vec![read(Reading::OpenInNewTab(spot.clone()))],
             )
             .into(),
-            self.peek_offer(spot, tr!("Peek")).into(),
-        ];
-        offers.push(match spot.path() {
-            Some(path) => copy_text(tr!("Copy the path up to here"), path.to_owned()),
-            None => copy_text(tr!("Copy ID"), spot.id().to_owned()),
-        });
-        let name = tr!("Actions for {name}", name = spot.id());
-        self.open_menu(name, offers, Place::At(at), window, cx);
+            self.peek_offer(spot, tr!("Peek"))
+                .shortcut(Self::peek_keys())
+                .into(),
+            match spot.path() {
+                Some(path) => copy_text(tr!("Copy the path up to here"), path.to_owned()),
+                None => copy_text(tr!("Copy ID"), spot.id().to_owned()),
+            },
+        ]
+    }
+
+    /// The part `spot` of a path in the menu of those that are not shown, with the same menu that
+    /// it has in the bar.
+    fn further_offer(&self, spot: &Spot) -> Offer {
+        let name = inert(spot.path().unwrap_or_else(|| spot.id())).0;
+        Deed::new(name, Some(icon_of(spot.kind())), Vec::new())
+            .inner(self.segment_offers(spot))
+            .into()
     }
 
     /// The path from the database to `spot`, or the field in which it is typed, with what can be
@@ -387,29 +431,24 @@ impl AppView {
             .items_center()
             .gap(theme.space.xxs)
             .overflow_hidden();
-        // A narrow window has room for the one above; Back and the sidebar lead further up.
-        let class = self.class_in(tab);
-        let skipped = if class == LayoutClass::Compact {
-            parts.len().saturating_sub(1)
-        } else {
-            0
-        };
-        let mut shown = parts.split_off(skipped);
         // A path can be a hundred collections deep: the database and the nearest parts are shown,
-        // and those between them are in a menu.
-        let most = if is_roomy(class) {
-            TRAIL_PARTS
-        } else {
-            FEW_PARTS
+        // and those between them are in a menu. A narrow window has room for the one above alone,
+        // and the menu has the database too.
+        let class = self.class_in(tab);
+        let (first, most): (usize, usize) = match class {
+            LayoutClass::Compact => (0, 1),
+            LayoutClass::Medium => (1, FEW_PARTS),
+            LayoutClass::Expanded => (1, SOME_PARTS),
+            LayoutClass::Wide => (1, TRAIL_PARTS),
         };
-        let between = shown.len().saturating_sub(most);
+        let between = parts.len().saturating_sub(most);
         let between: Vec<Spot> = if between > 0 {
-            shown.drain(1..=between).collect()
+            parts.drain(first..first.saturating_add(between)).collect()
         } else {
             Vec::new()
         };
-        for (at, part) in shown.into_iter().enumerate() {
-            if at == 1 && !between.is_empty() {
+        for (at, part) in parts.into_iter().enumerate() {
+            if at == first && !between.is_empty() {
                 let between = between.clone();
                 let name = tr!(
                     one: "{count} more part of the path",
@@ -420,10 +459,9 @@ impl AppView {
                     .shown("…")
                     .kind(Kind::Quiet)
                     .height(Height::Compact)
-                    .fits()
                     .on_click(self.opens_menu(
                         name.into(),
-                        move |_| between.iter().map(open_offer).collect(),
+                        move |this| between.iter().map(|it| this.further_offer(it)).collect(),
                         cx,
                     ));
                 line = line.child(more).child(slash());
@@ -441,13 +479,9 @@ impl AppView {
             line = line.child(part).child(slash());
         }
         line.children(last.map(|last| {
-            let name = div()
-                .id("place")
-                .semantics(Role::Heading, spoken(last.id()), States::default())
-                .min_w_0()
-                .truncate()
-                .px(theme.space.xs)
-                .child(words(last.id(), Type::Mono, c.text, theme).truncate());
+            let name = Name {
+                text: last.id().to_owned(),
+            };
             let here = last.clone();
             let place = self
                 .with_menu(name, &last, cx)

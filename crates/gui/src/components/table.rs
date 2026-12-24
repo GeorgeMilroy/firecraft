@@ -1027,6 +1027,12 @@ impl Table {
         cx.notify();
     }
 
+    /// The column of the active cell, by its ID.
+    #[must_use]
+    pub fn active_column_id(&self) -> SharedString {
+        self.column_id(self.active.column)
+    }
+
     fn column_id(&self, column: usize) -> SharedString {
         self.columns
             .get(column)

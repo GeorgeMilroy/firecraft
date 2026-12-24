@@ -3,8 +3,8 @@
 
 use firecraft_engine::commands::saved_queries::{SavedQueryView, ScopeView};
 use firecraft_i18n::tr;
-use firecraft_model::firestore::Reference;
 use firecraft_model::firestore::query::{Query, write_query};
+use firecraft_model::firestore::{Reference, Value};
 use firecraft_model::json::Style;
 use firecraft_ui_core::app::front::firestore::document::{Document, Found};
 use firecraft_ui_core::app::front::firestore::library::LibraryDeed;
@@ -21,9 +21,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FocusHandle, Role, Subscription, Window, div};
 
 use super::super::AppView;
-use super::super::offers::Deed;
-use super::super::parts::{empty, facts, failure, loading, say, short};
-use super::panes::{Held, Way, referred};
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{empty, facts, failure, loading, say, short, short_name};
+use super::panes::{Held, Surface, Way, referred};
 use super::show::{fields_of, times_of};
 use super::tab::read;
 use crate::components::button::{Button, Height, Kind};
@@ -81,6 +81,56 @@ impl AppView {
         deed.note(tr!("It is not loaded in this tab: showing it is one read."))
     }
 
+    /// What can be peeked at in the view that `tab` shows, for the command palette: the document
+    /// that is meant there, and what the reference that is pointed at refers to. The palette has no
+    /// room to say what that costs, so the peek does.
+    pub(in crate::app) fn peek_offers(&self, tab: TabId, cx: &gpui::App) -> Vec<Offer> {
+        let peeks = |label: String, spot: Spot, keys: bool| {
+            Deed::does(label, Some(Icon::Eye), move |this, window, cx| {
+                this.peek_at(spot.clone(), window, cx);
+            })
+            .shortcut(Self::peek_keys().filter(|_| keys))
+        };
+        let reference = self.pointed_reference(tab, cx);
+        let refers = reference.is_some();
+        let referred = reference.and_then(|it| self.reference_spot(tab, &it));
+        let meant = self.meant(tab, None, cx).and_then(|meant| meant.one);
+        let document = meant.map(|spot| {
+            let document = self.name_away(tab, &spot);
+            let label = tr!("Peek at the document {document}", document = document);
+            peeks(label, spot, !refers).into()
+        });
+        let referred = referred.map(|spot| {
+            let path = short_name(spot.path().unwrap_or_default());
+            let label = tr!("Peek at what it refers to: {path}", path = path);
+            peeks(label, spot, true).into()
+        });
+        document.into_iter().chain(referred).collect()
+    }
+
+    /// The reference that is pointed at in the view that `tab` shows.
+    fn pointed_reference(&self, tab: TabId, cx: &gpui::App) -> Option<Reference> {
+        let way = self.current_way(tab)?;
+        let pane = self.pane(tab)?;
+        let Surface::Grid(table) = pane.surface(way)? else {
+            return None;
+        };
+        let table = table.read(cx);
+        let row = table.pointed()?;
+        match self.value_there(tab, way, row, &table.active_column_id())? {
+            Value::Reference(reference) => Some(reference),
+            _ => None,
+        }
+    }
+
+    fn value_there(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<Value> {
+        match self.pane(tab)?.held(way)? {
+            Held::Documents(documents) => documents.value(row, column),
+            Held::Nodes(nodes) => nodes.value(row).cloned(),
+            _ => None,
+        }
+    }
+
     /// The key that peeks at the focused item, for its entry in a menu.
     pub(in crate::app) fn peek_keys() -> Option<String> {
         Some(keys::shown(shortcuts::PEEK))
@@ -119,13 +169,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reference = match self.pane(tab).and_then(|pane| pane.held(way)) {
-            Some(Held::Documents(documents)) => documents.value(row, column),
-            Some(Held::Nodes(nodes)) => nodes.value(row).cloned(),
-            _ => None,
-        };
-        let spot = if let Some(firecraft_model::firestore::Value::Reference(reference)) = &reference
-        {
+        let value = self.value_there(tab, way, row, column);
+        let spot = if let Some(Value::Reference(reference)) = &value {
             let spot = self.reference_spot(tab, reference);
             if spot.is_none() {
                 let said =

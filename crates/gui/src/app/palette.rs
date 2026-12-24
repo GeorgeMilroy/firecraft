@@ -198,6 +198,7 @@ impl AppView {
         all.offers(Group::Commands, wire!("connection"), &view.name, offers);
         if let Some(tab) = front.workspace.focused_tab().map(|tab| tab.id()) {
             let mut offers = self.writing_offers(cx);
+            offers.extend(self.peek_offers(tab, cx));
             offers.extend(self.reading_offers());
             offers.extend(self.tab_offers(tab));
             let title = front.tab_title(tab);

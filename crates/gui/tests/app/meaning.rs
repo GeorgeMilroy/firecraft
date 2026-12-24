@@ -157,6 +157,65 @@ fn the_palette_edits_the_document_that_is_pointed_at() {
     }
 }
 
+/// What the palette offers to peek at, and with the keys.
+fn peeks(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<(String, bool)> {
+    rig.press(stage, "secondary-k");
+    stage.enter(">peek at");
+    rig.settle(stage);
+    let tree = stage.tree();
+    let named = tree.all("ListBoxOption");
+    let found = named.map(|node| (node.name.clone(), !node.shortcut.is_empty()));
+    let found = found.collect();
+    leave(rig, stage);
+    found
+}
+
+#[test]
+fn the_palette_peeks_at_what_is_pointed_at_in_the_view_that_is_shown() {
+    covers!(UI: "UX-028", "UX-312", "FS-204");
+    for (view, id) in [
+        ("Table", "berto"),
+        ("Tree", "dana"),
+        ("JSON", "ada"),
+        ("Cards", "chidi"),
+    ] {
+        let rig = stocked();
+        let mut stage = users(&rig);
+        assert_eq!(peeks(&rig, &mut stage), [], "{view}: nothing is pointed at");
+        select(&rig, &mut stage, "berto");
+        show(&rig, &mut stage, view);
+        point(&rig, &mut stage, view, id);
+        let offer = format!("Peek at the document {id}");
+        assert_eq!(peeks(&rig, &mut stage), [(offer.clone(), true)], "{view}");
+        rig.network.forget_sent();
+        run_offer(&rig, &mut stage, &offer);
+        let title = format!("Peek at {id}");
+        assert!(has(&mut stage, "Dialog", &title), "{view}");
+        assert_says(&mut stage, "Nothing was read for it.");
+        assert_eq!(rig.network.sent(), Vec::<String>::new(), "{view}");
+    }
+
+    // On a reference, what it refers to as well; that is not loaded, which is said first.
+    let rig = stocked();
+    let mut stage = users(&rig);
+    rig.adapt(&mut stage, window(1_920.0, 1_000.0));
+    let team = stage.tree().starting("GridCell", "teams/blue");
+    stage.click(&team);
+    rig.settle(&mut stage);
+    let referred = "Peek at what it refers to: teams/blue";
+    let both = peeks(&rig, &mut stage);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0].0.starts_with("Peek at the document ") && !both[0].1);
+    assert_eq!(both[1], (referred.to_owned(), true));
+    rig.network.forget_sent();
+    run_offer(&rig, &mut stage, referred);
+    assert!(has(&mut stage, "Dialog", "Peek at blue"));
+    assert_says(&mut stage, "Showing it reads the document: one read.");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    rig.press(&mut stage, "enter");
+    assert_eq!(rig.network.sent().len(), 1);
+}
+
 #[test]
 fn a_node_and_a_line_stand_for_the_document_they_are_in() {
     covers!(UI: "UX-028", "UX-110", "UX-111");

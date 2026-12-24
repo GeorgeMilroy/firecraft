@@ -646,13 +646,14 @@ All notable changes to FireCraft are recorded here. The format follows
   to 1000. The columns of a tab, their widths, the order of its loaded rows and its page size are
   there again after a restart.
 - **Peek** shows a document or a saved query over the tab, to be read only: from the menu of an item
-  or of a part of the path, with Shift+Space, or by a click with Alt held. On a reference it shows
-  the document that it refers to. What the tab has loaded costs nothing; anything else says that it
-  is one read before it is read. **Open in tab** makes a tab of it without reading it again.
+  or of a part of the path, from the command palette, with Shift+Space, or by a click with Alt held.
+  On a reference it shows the document that it refers to. What the tab has loaded costs nothing;
+  anything else says that it is one read before it is read. **Open in tab** makes a tab of it
+  without reading it again.
 - The path of a tab can be typed over and copied, and each part of it has a menu. A long path shows
-  its ends and lists the rest. A path that is not valid is refused with the segment and the rule it
-  breaks. With less room more of it is listed, so that names stay whole, and the field to type a
-  path in has the whole line.
+  its ends and lists the rest, each with the same menu. A path that is not valid is refused with the
+  segment and the rule it breaks. With less room more of it is listed, so that names stay whole, and
+  the field to type a path in has the whole line.
 - **Change connection** shows the same path, query and view with another connection. What was read
   goes at once, and so does the local filter; where the database is not known there, those that are
   known are offered.

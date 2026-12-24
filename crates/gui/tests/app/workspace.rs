@@ -200,6 +200,80 @@ fn what_is_deleted_in_a_pane_is_what_is_selected_in_it() {
     }
 }
 
+/// What the palette offers whose name begins with `words`.
+fn offered(rig: &Rig, stage: &mut Stage<AppView>, words: &str) -> Vec<String> {
+    rig.press(stage, "secondary-k");
+    stage.enter(&format!(">{words}"));
+    rig.settle(stage);
+    let tree = stage.tree();
+    let named = tree.all("ListBoxOption").map(|node| node.name.clone());
+    let mut found: Vec<String> = named.collect();
+    found.retain(|name| name.starts_with(words));
+    while has(stage, "Dialog", "Search or run a command") {
+        rig.press(stage, "escape");
+    }
+    found
+}
+
+#[test]
+fn each_pane_means_its_own_documents_in_its_own_view() {
+    covers!(UI: "UX-022", "UX-028", "SEC-052");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let [left, right] = ["Pane 1 of 2", "Pane 2 of 2"];
+    rig.click(&mut stage, "Button", "Load");
+    click_in(&rig, &mut stage, right, "RadioButton", "Tree");
+    click_in(&rig, &mut stage, right, "GridCell", "dana");
+    click_in(&rig, &mut stage, left, "GridCell", "berto");
+    let to = within(&mut stage, left, "GridCell", "chidi")[0].middle();
+    stage.click_with(to, MouseButton::Left, Modifiers::shift());
+    rig.settle(&mut stage);
+
+    let table = ("Delete 2 documents…", vec!["users/berto", "users/chidi"]);
+    let tree = ("Delete the document dana…", vec!["users/dana"]);
+    for ((deletion, named), copied, peek) in [
+        (table.clone(), "berto\t", "Peek at the document chidi"),
+        (tree.clone(), "dana", "Peek at the document dana"),
+        (table, "berto\t", "Peek at the document chidi"),
+    ] {
+        // The palette is about the pane in use, with what is marked in the view that it shows.
+        assert_eq!(offered(&rig, &mut stage, "Delete "), [deletion]);
+        assert_eq!(offered(&rig, &mut stage, "Peek "), [peek]);
+        rig.press(&mut stage, "secondary-k");
+        stage.enter(&format!(">{deletion}"));
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "ListBoxOption", deletion);
+        let labels = stage.tree();
+        let labels = labels.all("Label").map(|label| label.name.as_str());
+        let mut paths: Vec<&str> = labels.filter(|name| name.starts_with("users/")).collect();
+        paths.dedup();
+        assert_eq!(paths, named);
+        rig.press(&mut stage, "escape");
+        // So are the keys.
+        rig.press(&mut stage, "secondary-c");
+        let text = stage.clipboard().unwrap_or_default();
+        assert!(text.contains(copied), "{text}");
+        rig.press(&mut stage, "shift-space");
+        let title = peek.replace("the document ", "");
+        assert!(has(&mut stage, "Dialog", &title), "{title}");
+        rig.press(&mut stage, "escape");
+        rig.press(&mut stage, "secondary-alt-]");
+    }
+    // The menu of a row is about its own pane, whichever is in use.
+    for (pane, row, offer) in [
+        (left, "berto", "Delete 2 documents…"),
+        (right, "dana", "Delete the document…"),
+        (right, "chidi", "Delete the document…"),
+        (left, "chidi", "Delete 2 documents…"),
+    ] {
+        let at = within(&mut stage, pane, "GridCell", row)[0].middle();
+        stage.click_with(at, MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "MenuItem", offer), "{pane}: {row}");
+        rig.press(&mut stage, "escape");
+    }
+}
+
 #[test]
 fn a_deep_path_shows_its_ends_and_lists_what_is_between() {
     covers!(UI: "UX-027");

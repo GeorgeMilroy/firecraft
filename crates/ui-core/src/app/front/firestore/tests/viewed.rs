@@ -56,11 +56,11 @@ mod a_saved_view {
             collection.change_filter(how, display, Edition::Standard);
         }
 
-        fn does(&mut self, deed: ViewDeed) {
+        pub(in super::super) fn does(&mut self, deed: ViewDeed) {
             self.read(Reading::Views(deed));
         }
 
-        fn saves_view(&mut self, tab: TabId, name: &str, replace: bool) {
+        pub(in super::super) fn saves_view(&mut self, tab: TabId, name: &str, replace: bool) {
             let name = name.to_owned();
             self.does(ViewDeed::Save { tab, name, replace });
         }
@@ -99,7 +99,7 @@ mod a_saved_view {
             rig.arrange(tab, Arrange::Hide(field("note"), true));
             rig.collection(tab).sort_loaded(Some(("total", true)));
             rig.saves_view(tab, "Mine", false);
-            assert_eq!(rig.collection(tab).saved_view(), Some("Mine"));
+            assert_eq!(rig.collection(tab).laid().saved_view(), Some("Mine"));
             // What is remembered for the pattern is another layout.
             rig.does(ViewDeed::Leave(tab));
             rig.arrange(tab, Arrange::Reset);
@@ -129,7 +129,7 @@ mod a_saved_view {
         let tab = rig.front.firestore_tab().unwrap().0;
         rig.applies(tab, "Mine");
         let collection = rig.collection(tab);
-        assert_eq!(collection.saved_view(), Some("Mine"));
+        assert_eq!(collection.laid().saved_view(), Some("Mine"));
         let filter = collection.filter();
         assert!(filter.text().is_empty() && filter.open && filter.is_unfinished());
         let form = filter.conditions().form();
@@ -168,7 +168,7 @@ mod a_saved_view {
         rig.read(Reading::OpenInNewTab(rig.root().at("orders")));
         let other = rig.front.firestore_tab().unwrap().0;
         assert_eq!(rig.drawn(other), "/ note total");
-        assert!(rig.collection(other).saved_view().is_none());
+        assert!(rig.collection(other).laid().saved_view().is_none());
         rig.does(ViewDeed::Leave(tab));
         assert_eq!(
             (rig.drawn(tab), rig.passing(tab)),
@@ -201,7 +201,7 @@ mod a_saved_view {
         assert!(!refused.taken, "a renaming takes no other's place");
         let (from, to) = (String::from("Other"), String::from("Third"));
         rig.does(ViewDeed::Rename { tab, from, to });
-        assert_eq!(rig.collection(tab).saved_view(), Some("Third"));
+        assert_eq!(rig.collection(tab).laid().saved_view(), Some("Third"));
         rig.saves_view(tab, "", false);
         assert!(rig.front.firestore.views.refused.is_some());
         // One that is not whole says nothing that could be saved.
@@ -274,11 +274,11 @@ mod a_saved_view {
             again.read(Reading::Load(*tab));
         }
         // The first one was shown without a view, and the second has its own columns still.
-        assert_eq!(again.collection(tabs[0]).saved_view(), None);
+        assert_eq!(again.collection(tabs[0]).laid().saved_view(), None);
         assert_eq!(again.drawn(tabs[0]), "/ note total");
         let second = again.collection(tabs[1]);
-        assert_eq!(second.saved_view(), Some("Mine"));
-        assert_eq!(second.width_of(&field("total")), Some(77.0));
+        assert_eq!(second.laid().saved_view(), Some("Mine"));
+        assert_eq!(second.laid().width_of(&field("total")), Some(77.0));
         assert_eq!(again.drawn(tabs[1]), "/ total");
         assert_eq!(again.passing(tabs[1]), None, "the session keeps no value");
 
@@ -288,7 +288,7 @@ mod a_saved_view {
         again.act(Action::SetConnection(tabs[1], there));
         again.read(Reading::Load(tabs[1]));
         let moved = again.collection(tabs[1]);
-        assert_eq!(moved.saved_view(), Some("Mine"));
+        assert_eq!(moved.laid().saved_view(), Some("Mine"));
         assert!(moved.filter().is_empty());
     }
 

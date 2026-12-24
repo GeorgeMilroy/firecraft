@@ -7,11 +7,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
+use firecraft_model::firestore::query::DOCUMENT_NAME;
 use firecraft_model::firestore::{DatabaseName, Value};
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::firestore::collection::Rows as Loaded;
+use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::front::firestore::meter::words as figures;
+use firecraft_ui_core::app::front::firestore::remember::Scrolled;
 use firecraft_ui_core::app::front::firestore::several::choosing::path_words;
 use firecraft_ui_core::app::front::firestore::several::goal::Goal;
 use firecraft_ui_core::app::front::firestore::several::{Line, Several};
@@ -41,6 +44,7 @@ use super::super::parts::{empty, say};
 use super::copy::copy_text;
 use super::meant::Meant;
 use super::panes::{referred, wide};
+use super::path::is_roomy;
 use super::show::{Showing, cell_of, id_cell};
 use super::tab::{middle, read, strip};
 use crate::clipboard;
@@ -78,7 +82,7 @@ struct Named {
 struct Documents {
     rows: Loaded,
     targets: Vec<Named>,
-    /// The names of the columns, in their order.
+    /// The names of the columns that are shown, in their order.
     names: Vec<String>,
     /// Where the values of each are, and whether they all have one type.
     columns: HashMap<String, (ColumnKey, bool)>,
@@ -186,6 +190,7 @@ impl Rows for Documents {
 struct Seen {
     revision: u64,
     loads: u64,
+    arrangement: u64,
     settings: DisplaySettings,
     scale: f32,
     compact: bool,
@@ -196,8 +201,9 @@ struct Seen {
 /// What the view keeps of such a tab.
 pub(in crate::app) struct Pane {
     table: Option<(Entity<Table>, Rc<Documents>, Seen, Subscription)>,
-    /// The widths that the user gave columns, in points at the usual size.
-    widths: HashMap<String, f32>,
+    /// The width that the user gave the column of the targets, in points at the usual size. Those
+    /// of the others are in the layout.
+    width: Option<f32>,
     /// The lines of the targets are folded away.
     folded: bool,
     /// The first control of the tab, where the focus goes when it is opened.
@@ -230,6 +236,21 @@ impl AppView {
 
     /// Brings the tables of the tabs in view in line with what was read.
     pub(in crate::app) fn sync_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Where a tab was scrolled to that lets go of what it read.
+        let holds = |tab: TabId| self.front.workspace.tab(tab).is_some_and(|it| it.loaded());
+        let left = self.results.iter().filter(|(tab, _)| !holds(**tab));
+        let left = left.filter_map(|(tab, pane)| Some((*tab, pane.table.as_ref()?)));
+        let scale = f64::from(Theme::of(cx).scale);
+        let left: Vec<_> = left
+            .map(|(tab, (table, ..))| {
+                let (down, across) = table.read(cx).scrolled();
+                let across = across / scale;
+                (tab, Scrolled { down, across })
+            })
+            .collect();
+        for (tab, at) in left {
+            self.front.firestore.result_left_scrolled(tab, at);
+        }
         let front = &self.front;
         self.results
             .retain(|tab, _| front.workspace.tab(*tab).is_some());
@@ -260,7 +281,7 @@ impl AppView {
         let theme = Theme::of(cx);
         let mut pane = self.results.remove(&tab).unwrap_or_else(|| Pane {
             table: None,
-            widths: HashMap::new(),
+            width: None,
             folded: false,
             first: cx.focus_handle().tab_stop(true),
         });
@@ -271,6 +292,7 @@ impl AppView {
             let seen = Seen {
                 revision: several.revision(),
                 loads: several.loads(),
+                arrangement: several.laid().arrangement(),
                 settings: self.front.display().0,
                 scale: theme.scale,
                 compact: self.class_in(tab) == LayoutClass::Compact,
@@ -283,7 +305,7 @@ impl AppView {
                 .is_none_or(|(_, _, was, _)| *was != seen)
             {
                 let documents = Rc::new(self.documents_of(several, &seen.names));
-                let columns = result_columns(several, &seen, &pane.widths, &theme);
+                let columns = result_columns(several, &seen, pane.width, &theme);
                 if let Some((table, before, was, _)) = &mut pane.table {
                     let same = was.loads == seen.loads;
                     table.update(cx, |table, cx| {
@@ -298,7 +320,11 @@ impl AppView {
                     let table = cx.new(|cx| {
                         let bars = [tr!("Rows").into(), tr!("Columns").into()];
                         let name = tr!("Documents of all targets");
-                        Table::new(name, bars, columns, rows, cx).numbered().peeks()
+                        Table::new(name, bars, columns, rows, cx)
+                            .numbered()
+                            .movable()
+                            .expands()
+                            .peeks()
                     });
                     let events =
                         cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
@@ -309,6 +335,15 @@ impl AppView {
             }
             if let Some((table, ..)) = &pane.table {
                 table.update(cx, |table, cx| table.set_busy(busy, cx));
+                if let Some(at) = self.front.firestore.take_result_scrolled(tab) {
+                    let across = at.across * f64::from(theme.scale);
+                    table.update(cx, |table, cx| {
+                        // Unless the user scrolled meanwhile.
+                        if table.scrolled() == (0.0, 0.0) {
+                            table.scroll_back((at.down, across), cx);
+                        }
+                    });
+                }
             }
         }
         self.results.insert(tab, pane);
@@ -343,9 +378,11 @@ impl AppView {
                 goal,
             }
         });
-        let columns = several.columns().iter();
+        let laid = several.laid();
+        let columns = laid.columns().iter();
+        let shown = laid.shown_columns().iter();
         Documents {
-            names: columns.clone().map(|column| column.name()).collect(),
+            names: shown.map(|column| column.name()).collect(),
             targets: targets.collect(),
             rows: several.rows().clone(),
             columns: columns
@@ -425,13 +462,21 @@ impl AppView {
             }
             Event::Resized(column, width) => {
                 let width = width / Theme::of(cx).scale;
-                if let Some(pane) = self.results.get_mut(&tab) {
-                    pane.widths.insert(column.to_string(), width);
+                if column.as_ref() != TARGET {
+                    let how = |key| Arrange::Width(key, Some(width));
+                    self.arrange(tab, column, how, window, cx);
+                } else if let Some(pane) = self.results.get_mut(&tab) {
+                    pane.width = Some(width);
                 }
             }
             Event::Fits(column) => {
+                if column.as_ref() != TARGET {
+                    let how = |key| Arrange::Width(key, None);
+                    self.arrange(tab, column, how, window, cx);
+                    return;
+                }
                 if let Some(pane) = self.results.get_mut(&tab) {
-                    pane.widths.remove(column.as_ref());
+                    pane.width = None;
                     if let Some((_, _, seen, _)) = &mut pane.table {
                         // Drawn anew.
                         seen.scale = 0.0;
@@ -446,11 +491,29 @@ impl AppView {
                 );
                 self.say_briefly(said, window, cx);
             }
+            Event::Moved {
+                column,
+                beside,
+                after,
+            } => {
+                // The column of the targets stays the first.
+                if let Some(beside) = self.column_key(tab, beside) {
+                    let place = |key| Arrange::Place(key, beside, *after);
+                    self.arrange(tab, column, place, window, cx);
+                }
+            }
+            Event::Expand { row, column } => self.expand_in_result(tab, *row, column, window, cx),
+            Event::Menu {
+                row: None,
+                column,
+                at,
+            } => {
+                let offers = self.result_header_offers(tab, column);
+                let name = tr!("Actions for the column");
+                self.open_menu(name, offers, menu::Place::At(*at), window, cx);
+            }
             Event::Selected => cx.notify(),
-            Event::Menu { row: None, .. }
-            | Event::Moved { .. }
-            | Event::Expand { .. }
-            | Event::Fold(_) => {}
+            Event::Fold(_) => {}
         }
     }
 
@@ -490,6 +553,88 @@ impl AppView {
         if let Some(spot) = spot {
             self.peek_at(spot, window, cx);
         }
+    }
+
+    /// What the menu of a header offers. The documents of a target stay together, so there is no
+    /// order here.
+    fn result_header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+        let Some(key) = self.column_key(tab, column) else {
+            return vec![Self::chooser_offer(false)];
+        };
+        let mut offers = self.layout_offers(tab, column);
+        offers.push(Offer::Line);
+        let path = key.field().map(|path| path.format());
+        offers.push(copy_text(
+            tr!("Copy the field path"),
+            path.unwrap_or_else(|| DOCUMENT_NAME.to_owned()),
+        ));
+        offers
+    }
+
+    /// Shows the whole value at `row` and `column` over its cell (UX-107).
+    fn expand_in_result(
+        &mut self,
+        tab: TabId,
+        row: usize,
+        column: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((table, documents)) = self.shown_result(tab) else {
+            return;
+        };
+        let name = match documents.columns.get(column) {
+            _ if column == TARGET => tr!("Target"),
+            Some((ColumnKey::Field(path), _)) => path.format(),
+            _ => tr!("ID"),
+        };
+        let (Some(value), Some(this), Some(document)) = (
+            documents.value(row, column),
+            documents.this(row).cloned(),
+            documents.spot(row),
+        ) else {
+            return;
+        };
+        let table = table.clone();
+        self.expand_value(tab, (&name, &value), (&document, &this), &table, window, cx);
+    }
+
+    fn expand_result_offer(&self, tab: TabId, row: usize, column: &str) -> Option<Offer> {
+        let (_, documents) = self.shown_result(tab)?;
+        let absent = documents.value(row, column).is_none();
+        let (before, column) = (documents.clone(), column.to_owned());
+        let deed = Deed::does(
+            tr!("Expand value"),
+            Some(Icon::Eye),
+            move |this, window, cx| {
+                // Others may have come before it since the menu was opened.
+                let now = this.shown_result(tab);
+                let row = now.and_then(|(_, now)| now.found(&before, before.key_of(row)));
+                if let Some(row) = row {
+                    this.expand_in_result(tab, row, &column, window, cx);
+                }
+            },
+        );
+        let absent = absent.then(|| tr!("The document does not have this field."));
+        Some(deed.unless(absent).into())
+    }
+
+    /// Writes the query for the target of `row` alone, to start after its document (FS-207).
+    fn start_in_result_offer(&self, tab: TabId, row: usize) -> Option<Offer> {
+        let (_, documents) = self.shown_result(tab)?;
+        let (line, _, target) = documents.target(row)?;
+        let spot = documents.spot(row)?;
+        let refused = self.front.firestore.starting_after(tab, line, &spot).err();
+        let deed = Deed::new(
+            tr!("Start after this document"),
+            Some(Icon::ArrowDown),
+            vec![read(Reading::StartAfter(tab, line, spot))],
+        );
+        let note = tr!(
+            "Writes the query with this start in a tab of {target}. It counts once you run it.",
+            target = &target.text
+        );
+        Some(deed.note(note).unless(refused).into())
     }
 
     fn result_offers(
@@ -535,6 +680,8 @@ impl AppView {
                 .into(),
             );
         }
+        offers.extend(self.expand_result_offer(tab, row, column));
+        offers.extend(self.start_in_result_offer(tab, row));
         offers.push(Offer::Line);
         let copies = |label: String, rows: BTreeSet<usize>, column: Option<String>, form: Form| {
             // What is copied is what the menu was opened over, though more came since.
@@ -594,12 +741,11 @@ impl AppView {
             (tr!("Copy the rows as CSV with a header"), Form::Csv, None),
             (tr!("Copy the rows as Typed JSON"), Form::Typed, mixed),
         ] {
-            offers.push(
-                copies(label, rows.clone(), None, form)
-                    .unless(not_all.clone())
-                    .unless(reason)
-                    .into(),
-            );
+            let mut copy = copies(label, rows.clone(), None, form);
+            if let Some(note) = self.hidden_from_copy(tab) {
+                copy = copy.note(note);
+            }
+            offers.push(copy.unless(not_all.clone()).unless(reason).into());
         }
         offers
     }
@@ -639,12 +785,19 @@ impl AppView {
         let column = (!several).then_some(column.as_str());
         if let Some(text) = written(&documents, &rows, column, form) {
             clipboard::write(text, cx).detach();
+            if several && let Some(note) = self.hidden_from_copy(tab) {
+                self.say_briefly(note, window, cx);
+            }
         }
     }
 
     /// What can be done with the tab itself.
     fn result_here(&self, tab: TabId) -> Vec<Offer> {
+        let laid = self.front.firestore.laid(tab);
         vec![
+            Self::chooser_offer(laid.is_none_or(|laid| laid.columns().is_empty())),
+            self.views_offer(tab),
+            Offer::Line,
             Self::page_size_offer(tab).into(),
             self.clear_offer(tab).into(),
         ]
@@ -739,6 +892,9 @@ impl AppView {
                     cx.notify();
                 }))
         });
+        // Where there is less room, the menu beside it offers it alone.
+        let columns = loaded && is_roomy(self.class_in(tab));
+        let columns = columns.then(|| self.columns_button(several.laid(), cx));
         let actions = self.menu_button(
             "tab-actions",
             tr!("Actions for the result"),
@@ -769,6 +925,7 @@ impl AppView {
                     .child(say(&asked, Type::Caption, c.text_secondary, theme)),
             )
             .children(targets)
+            .children(columns)
             .child(actions)
             .into_any_element()
     }
@@ -1065,6 +1222,24 @@ impl AppView {
                 count = selected
             ));
         }
+        let laid = several.laid();
+        if let Some(name) = laid.saved_view() {
+            said.push(tr!("Saved view: {name}", name = inert(name).0));
+        }
+        if laid.hidden_columns() > 0 {
+            said.push(tr!(
+                one: "{count} column hidden",
+                other: "{count} columns hidden",
+                count = laid.hidden_columns()
+            ));
+        }
+        if laid.not_shown() > 0 {
+            said.push(tr!(
+                one: "{count} field has no column",
+                other: "{count} fields have no column",
+                count = laid.not_shown()
+            ));
+        }
         // The reads of each connection are its own (FS-140).
         let mut counted: Vec<Spot> = Vec::new();
         for line in several.lines() {
@@ -1160,13 +1335,12 @@ fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Pla
 fn result_columns(
     several: &Several,
     seen: &Seen,
-    widths: &HashMap<String, f32>,
+    target: Option<f32>,
     theme: &Theme,
 ) -> Vec<Column> {
     let [narrow, widest] = theme.widths.column;
     let sides =
         2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
-    let given = |name: &str| widths.get(name).map(|width| width * theme.scale);
     let of_target = several.lines().iter().zip(&seen.names).map(|(line, name)| {
         let text = beside(name, &line.goal.database);
         let path = path_words(&line.goal.way);
@@ -1178,28 +1352,29 @@ fn result_columns(
     let longest = wide(of_target.max().unwrap_or(0), theme) + sides;
     // In a narrow window there is to be room for the documents beside it.
     let most = if seen.compact { narrow * 2.0 } else { widest };
-    let target = given(TARGET).unwrap_or_else(|| longest.min(most));
+    let target = target.map(|width| width * theme.scale);
+    let target = target.unwrap_or_else(|| longest.min(most));
     let mut all = vec![Column::new(TARGET, tr!("Target"), target.clamp(narrow, widest)).pinned()];
-    let group = several.lines().iter().any(|line| line.goal.way.is_group());
-    all.extend(several.columns().iter().map(|column| {
+    let laid = several.laid();
+    all.extend(laid.shown_columns().iter().map(|column| {
         let name = column.name();
         let is_id = column.key == ColumnKey::Id;
-        let label = match (is_id, group) {
-            (true, true) => tr!("ID or path"),
-            (true, false) => tr!("ID"),
-            (false, _) => name.clone(),
-        };
+        let label = laid.label(column);
         let kind = column.kind.filter(|_| !is_id);
         let said = kind.map(type_name);
         let head = label.chars().count().saturating_add(
             said.as_ref()
                 .map_or(0, |said| said.chars().count().saturating_add(3)),
         );
-        let width =
-            given(&name).unwrap_or_else(|| wide(column.characters.max(head), theme) + sides);
+        let width = laid.width_of(&column.key).map(|width| width * theme.scale);
+        let width = width.unwrap_or_else(|| wide(column.characters.max(head), theme) + sides);
         let mut drawn = Column::new(name, label, width.clamp(narrow, widest));
         if let (Some(kind), Some(said)) = (kind, said) {
             drawn = drawn.type_icon(DataIcon::of(kind)).kind(said);
+        }
+        // In a narrow window the target alone keeps its place, or nothing else has room.
+        if laid.is_pinned(&column.key) && !seen.compact {
+            drawn = drawn.pinned();
         }
         drawn
     }));

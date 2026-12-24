@@ -118,19 +118,19 @@ fn an_order_the_query_cannot_take_says_why() {
 }
 
 /// A window that shows every column of the users.
-fn wide() -> Setup {
+pub fn wide() -> Setup {
     Setup::new(1_920.0, 1_080.0)
 }
 
 /// The headers in the order they are drawn, without the types.
-fn headers(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn headers(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     let mut all: Vec<_> = tree.all("ColumnHeader").collect();
     all.sort_by(|a, b| a.middle().0.total_cmp(&b.middle().0));
     all.iter().map(|header| header.name.clone()).collect()
 }
 
-fn of_header(rig: &Rig, stage: &mut Stage<AppView>, column: &str, choice: &str) {
+pub fn of_header(rig: &Rig, stage: &mut Stage<AppView>, column: &str, choice: &str) {
     menu_of(rig, stage, "ColumnHeader", column);
     rig.click(stage, "MenuItem", choice);
 }

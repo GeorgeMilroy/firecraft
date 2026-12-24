@@ -348,7 +348,7 @@ pub(super) fn wide(characters: usize, theme: &Theme) -> f32 {
 
 /// The lines of a card, whose title is the ID: the pinned columns first (FS-021).
 pub(super) fn card_lines(collection: &Collection) -> Vec<Line> {
-    let columns = collection.shown_columns().iter();
+    let columns = collection.laid().shown_columns().iter();
     columns
         .filter(|column| column.key != ColumnKey::Id)
         .take(CARD_FIELDS)
@@ -364,17 +364,13 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
     let [narrow, widest] = theme.widths.column;
     let sides =
         2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
-    collection
-        .shown_columns()
+    let laid = collection.laid();
+    laid.shown_columns()
         .iter()
         .map(|column| {
             let name = column.name();
             let is_id = column.key == ColumnKey::Id;
-            let label = match (is_id, collection.is_group()) {
-                (true, true) => tr!("Path"),
-                (true, false) => tr!("ID"),
-                (false, _) => name.clone(),
-            };
+            let label = laid.label(column);
             let kind = column.kind.filter(|_| !is_id).map(type_name);
             let head = label.chars().count().saturating_add(
                 kind.as_ref()
@@ -390,7 +386,7 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
             } else {
                 0.0
             };
-            let width = collection
+            let width = laid
                 .width_of(&column.key)
                 .map(|width| width * theme.scale)
                 .unwrap_or_else(|| {
@@ -398,7 +394,7 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
                 })
                 .clamp(narrow, widest);
             let mut drawn = Column::new(name, label, width).order(order);
-            if collection.is_pinned(&column.key) {
+            if laid.is_pinned(&column.key) {
                 drawn = drawn.pinned();
             }
             if let (Some(kind), Some(label)) = (column.kind, kind) {
@@ -564,7 +560,7 @@ impl AppView {
         let rows = (collection.revision(), collection.loads());
         let mut seen = self.seen(tab, rows, pane, form, cx);
         if matches!(way, Way::Table | Way::Cards) {
-            seen.arrangement = collection.arrangement();
+            seen.arrangement = collection.laid().arrangement();
         }
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);

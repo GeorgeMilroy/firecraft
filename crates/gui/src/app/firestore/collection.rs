@@ -186,7 +186,7 @@ impl AppView {
         }
         // Where there is less room, the menu beside the path offers it alone.
         if is_roomy(self.class_in(tab)) {
-            controls.push(self.columns_button(collection, cx));
+            controls.push(self.columns_button(collection.laid(), cx));
         }
         controls.push(if compact {
             let as_table = collection.looks.as_table;
@@ -437,7 +437,7 @@ impl AppView {
                 count = selected
             ));
         }
-        if let Some(name) = collection.saved_view() {
+        if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }
         if collection.sort().is_some() {
@@ -465,14 +465,14 @@ impl AppView {
             }
             None => {}
         }
-        if collection.fields_without_column() > 0 {
+        if collection.laid().not_shown() > 0 {
             said.push(tr!(
                 one: "{count} field has no column; the tree and JSON show it",
                 other: "{count} fields have no column; the tree and JSON show them",
-                count = collection.fields_without_column()
+                count = collection.laid().not_shown()
             ));
         }
-        let hidden = collection.hidden_columns();
+        let hidden = collection.laid().hidden_columns();
         if hidden > 0 && collection.looks.view == DataView::Table {
             said.push(tr!(
                 one: "{count} column hidden",
@@ -541,9 +541,9 @@ impl AppView {
                 .into(),
             );
             if collection.looks.view == DataView::Table {
-                offers.push(Self::chooser_offer());
+                offers.push(Self::chooser_offer(false));
             }
-            offers.push(Self::views_offer());
+            offers.push(self.views_offer(tab));
             if !collection.is_group() {
                 offers.push(
                     Deed::does(

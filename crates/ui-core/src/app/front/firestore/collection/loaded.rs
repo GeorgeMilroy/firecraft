@@ -12,7 +12,7 @@ use super::super::query::local::LocalFilter;
 use super::super::rows::metadata;
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
-use super::Source;
+use super::{Column, Source};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, More, SortKey, SortNotes, compared, sorted};
@@ -124,7 +124,7 @@ fn its_first(paths: &[FieldPath]) -> Option<&String> {
 /// Which columns a layout asks for beyond the fields at the top of the documents: a bounded number
 /// of each, since it may come from the store.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Watched {
+pub(in super::super) struct Watched {
     /// The maps that have a column for each of their fields (UX-106).
     split: Vec<FieldPath>,
     /// The fields that the user asked for by their path (UX-200).
@@ -376,6 +376,64 @@ impl Tally {
         }
     }
 
+    /// The columns: the ID, and the [`Self::fields`]. `wide` says how wide one is that has as many
+    /// characters by what was read.
+    pub(in super::super) fn columns(
+        &self,
+        wide: impl Fn(&ColumnKey, usize) -> usize,
+    ) -> Vec<Column> {
+        let id = Column {
+            characters: wide(&ColumnKey::Id, self.id_characters()),
+            key: ColumnKey::Id,
+            kind: None,
+            itself: true,
+        };
+        let fields = self.fields().into_iter().map(|path| {
+            let (kind, characters) = self.of(&path);
+            let itself = self.shows_itself(&path);
+            let key = ColumnKey::Field(path);
+            Column {
+                characters: wide(&key, characters),
+                kind,
+                itself,
+                key,
+            }
+        });
+        std::iter::once(id).chain(fields).collect()
+    }
+
+    pub(in super::super) const fn watched(&self) -> &Watched {
+        &self.watched
+    }
+
+    /// Nothing was read yet, and the same is asked for beyond the fields at the top.
+    pub(in super::super) fn anew(watched: Watched) -> Self {
+        Self {
+            watched,
+            ..Self::default()
+        }
+    }
+
+    /// Has the columns that `watched` asks for made of `rows`, each with whether it is of a first
+    /// page, and of those to come. Whether that changes anything.
+    pub(in super::super) fn watch<'a>(
+        &mut self,
+        watched: &Watched,
+        rows: impl Iterator<Item = (&'a DataRow, bool)>,
+    ) -> bool {
+        if self.watched == *watched {
+            return false;
+        }
+        self.watched.clone_from(watched);
+        self.parts.clear();
+        self.added.clear();
+        self.nested = 0;
+        for (at, (row, of_first)) in rows.enumerate() {
+            self.read_below(at, row, of_first);
+        }
+        true
+    }
+
     /// Whether the column of `path` is shown itself: it is not split, or a row has something
     /// there that the columns of its fields do not show (UX-106).
     pub(super) fn shows_itself(&self, path: &FieldPath) -> bool {
@@ -408,21 +466,23 @@ impl Tally {
         self.values_at(path).map_or(usize::MAX, |it| it.since)
     }
 
-    pub(in super::super) fn kind(&self, name: &str) -> Option<Kind> {
+    #[cfg(test)]
+    pub(super) fn kind(&self, name: &str) -> Option<Kind> {
         self.values.get(name).map_or(Some(Kind::Null), Values::kind)
     }
 
     /// The most characters a value of the first page shows, or of a later one when it has none.
-    pub(in super::super) fn characters(&self, name: &str) -> usize {
+    #[cfg(test)]
+    pub(super) fn characters(&self, name: &str) -> usize {
         let of = self.values.get(name);
         of.and_then(|it| it.first.or(it.widest)).unwrap_or(0)
     }
 
-    pub(in super::super) const fn id_characters(&self) -> usize {
+    pub(super) const fn id_characters(&self) -> usize {
         self.first_id
     }
 
-    pub(in super::super) const fn widest_id(&self) -> usize {
+    pub(super) const fn widest_id(&self) -> usize {
         self.widest_id
     }
 
@@ -480,10 +540,7 @@ impl Loaded {
         Self {
             by,
             sort,
-            tally: Tally {
-                watched,
-                ..Tally::default()
-            },
+            tally: Tally::anew(watched),
             // Until the end of a page says otherwise.
             more: More::MayExist,
             ..Self::default()
@@ -584,10 +641,7 @@ impl Loaded {
     /// Finds and counts anew what the columns are made of, in all rows: one that changed or came
     /// in between may have brought a name, or have been the last with one.
     pub(super) fn recount(&mut self) {
-        self.tally = Tally {
-            watched: std::mem::take(&mut self.tally.watched),
-            ..Tally::default()
-        };
+        self.tally = Tally::anew(std::mem::take(&mut self.tally.watched));
         for (at, row) in self.rows.iter().enumerate() {
             let of_first = self.pages == 0 || at < self.first;
             self.tally.read(at, row, of_first);
@@ -601,18 +655,10 @@ impl Loaded {
     /// Has the columns that `watched` asks for made of all rows, and of those to come. Whether that
     /// changes anything.
     pub(super) fn watch(&mut self, watched: &Watched) -> bool {
-        if self.tally.watched == *watched {
-            return false;
-        }
-        self.tally.watched.clone_from(watched);
-        self.tally.parts.clear();
-        self.tally.added.clear();
-        self.tally.nested = 0;
-        for (at, row) in self.rows.iter().enumerate() {
-            let of_first = self.pages == 0 || at < self.first;
-            self.tally.read_below(at, row, of_first);
-        }
-        true
+        let (pages, first) = (self.pages, self.first);
+        let rows = self.rows.iter().enumerate();
+        let rows = rows.map(|(at, row)| (&**row, pages == 0 || at < first));
+        self.tally.watch(watched, rows)
     }
 
     pub(super) fn end_page(&mut self) {

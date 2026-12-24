@@ -52,7 +52,7 @@ use firecraft_model::firestore::{DatabaseName, Edition};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
-use self::collection::{Answered, Collection, Kept};
+use self::collection::{Answered, Arranges, Collection, Kept, Laid};
 use self::columns::{Arrange, Layouts};
 use self::databases::Databases;
 use self::document::Document;
@@ -65,8 +65,8 @@ use self::peek::{Peek, Shows};
 use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
-use self::several::Several;
 use self::several::choosing::Choosing;
+use self::several::{Several, is_more_than_columns};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::views::{Of, SavedViews, ViewDeed, Views};
@@ -155,6 +155,9 @@ pub enum Reading {
     RunOnTargets(bool),
     /// Reads on in one target of such a tab, or tries it again.
     MoreOf(TabId, usize),
+    /// Writes the query of a tab with several targets for the target with this number alone, to
+    /// start after its document at this place, in a tab of its own; sends nothing (FS-207).
+    StartAfter(TabId, usize, Spot),
     /// Goes on with what the open question for values was asked for, or does not.
     Settle(bool),
     /// Shows the runs of its database in a tab, or the query that is written.
@@ -771,32 +774,60 @@ impl Firestore {
         ended
     }
 
+    /// The columns of the table that `tab` shows, as the user arranged them: that of a collection,
+    /// or of a query on several targets.
+    #[must_use]
+    pub fn laid(&self, tab: TabId) -> Option<Laid<'_>> {
+        let several = || self.results.get(&tab).map(Several::laid);
+        self.collection(tab).map(Collection::laid).or_else(several)
+    }
+
+    fn arranges(&mut self, tab: TabId) -> Option<&mut dyn Arranges> {
+        if let Some(several) = self.results.get_mut(&tab) {
+            return Some(several);
+        }
+        match self.tabs.get_mut(&tab)? {
+            Content::Collection(collection) => Some(&mut **collection),
+            Content::Document(_) => None,
+        }
+    }
+
     /// Gives every table the layout of its pattern, and has remembered what the user changed.
     fn lay_out(&mut self, engine: &Reader) {
         let collections = self.tabs.values_mut().filter_map(|content| match content {
-            Content::Collection(collection) => Some(collection),
+            Content::Collection(collection) => Some(&mut **collection as &mut dyn Arranges),
             Content::Document(_) => None,
         });
-        let collections: Vec<_> = collections.map(|it| (it.pattern(), it)).collect();
-        let used = collections.iter().map(|(of, _)| of.clone()).collect();
+        let results = self.results.values_mut().filter(|it| it.is_loaded());
+        let tables = collections.chain(results.map(|it| it as &mut dyn Arranges));
+        let tables: Vec<_> = tables.filter_map(|it| Some((it.pattern()?, it))).collect();
+        let used = tables.iter().map(|(of, _)| of.clone()).collect();
         for failed in self.layouts.follow(engine, used) {
             self.writing.warn(failed);
         }
-        for (pattern, collection) in collections {
+        for (pattern, table) in tables {
             if let Some((version, layout)) = self.layouts.get(&pattern)
-                && collection.lacks_layout(&pattern, version)
+                && table.lacks_layout(&pattern, version)
             {
-                collection.take_layout(pattern, version, layout.cloned());
+                table.take_layout(pattern, version, layout.cloned());
             }
         }
     }
 
     // ----- the saved views ----------------------------------------------------------------------
 
-    /// What the saved views of `tab` are listed for.
+    /// What the saved views of `tab` are listed for. A result is of the pattern that its targets
+    /// share, and has none without.
     fn views_of(&self, tab: TabId) -> Option<Of> {
+        if let Some(several) = self.results.get(&tab) {
+            let spot = several.lines().first()?.goal.spot();
+            return several
+                .is_loaded()
+                .then(|| several.pattern())?
+                .map(|pattern| Of::new(pattern, &spot));
+        }
         let collection = self.collection(tab)?;
-        Some(Of::new(collection.pattern(), collection.spot()))
+        Some(Of::new(collection.pattern()?, collection.spot()))
     }
 
     /// The saved views for what `tab` shows; none until they are known.
@@ -806,7 +837,7 @@ impl Firestore {
     }
 
     fn views_used(&self) -> HashSet<Of> {
-        let tabs = self.tabs.keys();
+        let tabs = self.tabs.keys().chain(self.results.keys());
         tabs.filter_map(|tab| self.views_of(*tab)).collect()
     }
 
@@ -830,17 +861,18 @@ impl Firestore {
             match news {
                 views::News::Saved(tab, of, name) => {
                     let still = self.views_of(tab) == Some(of);
-                    if let Some(collection) = self.collection_mut(tab).filter(|_| still) {
-                        collection.be_view(&name);
+                    if let Some(table) = self.arranges(tab).filter(|_| still) {
+                        table.be_view(&name);
                     }
                 }
                 views::News::Renamed { pattern, from, to } => {
-                    for content in self.tabs.values_mut() {
-                        if let Content::Collection(collection) = content
-                            && collection.saved_view() == Some(&from)
-                            && collection.pattern() == pattern
+                    let tabs = self.tabs.keys().chain(self.results.keys());
+                    for tab in tabs.copied().collect::<Vec<_>>() {
+                        if let Some(table) = self.arranges(tab)
+                            && table.laid().saved_view() == Some(&from)
+                            && table.pattern().as_ref() == Some(&pattern)
                         {
-                            collection.be_view(&to);
+                            table.be_view(&to);
                         }
                     }
                     let kept = self.kept.values_mut();
@@ -848,13 +880,14 @@ impl Firestore {
                 }
             }
         }
-        let fresh = self.tabs.iter().filter_map(|(tab, content)| match content {
-            Content::Collection(collection) if collection.is_fresh() => Some(*tab),
-            _ => None,
-        });
+        let tabs = self.tabs.keys().chain(self.results.keys());
+        let tabs: Vec<_> = tabs.copied().collect();
         let mut settled = false;
         let mut failed = None;
-        for tab in fresh.collect::<Vec<_>>() {
+        for tab in tabs {
+            if !self.arranges(tab).is_some_and(|it| it.is_fresh()) {
+                continue;
+            }
             let default = match self.views_in(tab) {
                 None | Some(Load::Loading) => continue,
                 Some(Load::Failed(why)) => {
@@ -867,8 +900,8 @@ impl Firestore {
             settled = true;
             if let Some(name) = default {
                 self.show_saved(tab, &name);
-            } else if let Some(collection) = self.collection_mut(tab) {
-                collection.is_settled();
+            } else if let Some(table) = self.arranges(tab) {
+                table.be_settled();
             }
         }
         self.views.said.extend(failed.map(Err));
@@ -892,6 +925,15 @@ impl Firestore {
         let (Some(view), Some(display)) = (view, self.shown_as()) else {
             return;
         };
+        if let Some(several) = self.results.get_mut(&tab) {
+            if !several.show_view(&view) {
+                self.views.said.push(Ok(tr!(
+                    "The view is shown without its order and local filter: a result of several \
+                     targets has its columns only."
+                )));
+            }
+            return;
+        }
         let Some(collection) = self.collection_mut(tab) else {
             return;
         };
@@ -907,6 +949,11 @@ impl Firestore {
         match deed {
             ViewDeed::Apply(tab, name) => self.show_saved(tab, &name),
             ViewDeed::Leave(tab) => {
+                if let Some(several) = self.results.get_mut(&tab) {
+                    several.leave_view();
+                    self.lay_out(engine);
+                    return;
+                }
                 let edition = self.edition_in(tab);
                 if let Some(display) = self.shown_as()
                     && let Some(collection) = self.collection_mut(tab)
@@ -915,10 +962,29 @@ impl Firestore {
                     self.lay_out(engine);
                 }
             }
-            ViewDeed::Save { tab, .. } => {
+            ViewDeed::Save {
+                tab,
+                ref name,
+                replace,
+            } => {
                 let edition = self.edition_in(tab);
-                let state = self.collection(tab).map(|it| it.as_view(edition));
-                match (state, self.views_of(tab)) {
+                let of = self.views_of(tab);
+                let state = if let Some(several) = self.results.get(&tab) {
+                    let before = of.as_ref().and_then(|of| self.views.named(of, name));
+                    if replace && before.is_some_and(is_more_than_columns) {
+                        // What a result does not have would be lost without a word.
+                        Some(Err(tr!(
+                            "This view also keeps an order or a local filter, which a result of \
+                             several targets has not. Enter another name, or replace the view from \
+                             the tab of a collection."
+                        )))
+                    } else {
+                        Some(Ok((several.as_view(), None)))
+                    }
+                } else {
+                    self.collection(tab).map(|it| it.as_view(edition))
+                };
+                match (state, of) {
                     (Some(Ok(state)), Some(of)) => self.views.save(invoker, of, deed, state),
                     (Some(Err(why)), _) => self.views.refuse(deed, why),
                     _ => {}
@@ -1060,7 +1126,7 @@ impl Firestore {
                 };
                 if again {
                     // It comes back as it was: the default view is for what is opened.
-                    collection.is_settled();
+                    collection.be_settled();
                 }
                 Content::Collection(Box::new(collection))
             }
@@ -1137,7 +1203,10 @@ impl Firestore {
         }
         match reading {
             // Such a tab is not there any more.
-            Reading::ChooseTargets(_) | Reading::RunOnTargets(_) | Reading::MoreOf(..) => {}
+            Reading::ChooseTargets(_)
+            | Reading::RunOnTargets(_)
+            | Reading::MoreOf(..)
+            | Reading::StartAfter(..) => {}
             Reading::Browse(id) => {
                 if let Some(view) = connections.get(&id) {
                     self.browse(engine, view);
@@ -1259,19 +1328,21 @@ impl Firestore {
                 }
             }
             Reading::Arrange(tab, how) => {
-                if let Some(collection) = self.collection(tab)
-                    && let Some(change) = collection.arranged_as(how)
+                if let Some(laid) = self.laid(tab)
+                    && let Some(change) = laid.arranged_as(how)
                 {
-                    // The columns of a saved view are the tab's own (UX-101).
-                    let own = collection.saved_view().is_some();
-                    let pattern = collection.pattern();
-                    if let Some(collection) = self.collection_mut(tab) {
-                        collection.is_settled();
-                        if own {
-                            collection.lay(Some(change.layout));
-                            return false;
-                        }
-                    }
+                    // The columns of a saved view are the tab's own (UX-101), and those of rows of
+                    // several patterns.
+                    let own = laid.is_own();
+                    let Some(table) = self.arranges(tab) else {
+                        return false;
+                    };
+                    table.be_settled();
+                    let pattern = table.pattern().filter(|_| !own);
+                    let Some(pattern) = pattern else {
+                        table.lay(Some(change.layout));
+                        return false;
+                    };
                     self.layouts.put(&pattern, change);
                     self.lay_out(engine);
                 }
@@ -1471,8 +1542,7 @@ impl Firestore {
     /// What to know before `question` deletes documents of a table that hides some of their fields.
     #[must_use]
     pub fn hidden_note(&self, question: &writing::Question) -> Option<String> {
-        let collection = self.collection(question.deletes_in()?)?;
-        let hidden = collection.hidden_columns();
+        let hidden = self.laid(question.deletes_in()?)?.hidden_columns();
         (hidden > 0).then(|| {
             tr!(
                 one: "The field in the {count} column that is hidden here is deleted too.",
@@ -2008,6 +2078,7 @@ mod tests {
     mod queries;
     mod session;
     mod several;
+    mod several_columns;
     mod sorting;
     mod tabs;
     mod unread;

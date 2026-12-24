@@ -1567,6 +1567,21 @@ fn run_on_another_database_only_document_names_move() {
         ],
         before: false,
     });
+    assert!(names_documents(&query));
+    // Each place where a name stands counts alone, and a reference in another field is none.
+    let mut plain = query.clone();
+    plain.filter = Some(cond(
+        "owner",
+        FieldOperator::Equal,
+        reference(&this(), "users/u1"),
+    ));
+    assert!(names_documents(&plain));
+    plain.start_at = None;
+    assert!(names_documents(&plain));
+    if let Some(end) = &mut plain.end_at {
+        end.values.truncate(1);
+    }
+    assert!(!names_documents(&plain));
     let moved = rebase_document_names(&query, &other());
     let conditions = moved.conditions();
     assert!(

@@ -52,26 +52,33 @@ fn asks(deed: ViewDeed) -> firecraft_ui_core::app::front::Action {
 }
 
 impl AppView {
-    pub(in crate::app) fn views_offer() -> Offer {
+    pub(in crate::app) fn views_offer(&self, tab: TabId) -> Offer {
+        let laid = self.front.firestore.laid(tab);
+        let several = laid.is_some_and(|laid| laid.is_of_several());
+        let unread = self.is_result(tab) && laid.is_none_or(|laid| laid.columns().is_empty());
         Deed::does(
             tr!("Saved views…"),
             Some(Icon::Star),
             |this, window, cx| this.open_views(window, cx),
         )
+        .unless(unread.then(|| tr!("No document is loaded.")))
+        .unless(
+            several.then(|| {
+                tr!("Its targets are of several collection paths. A view is saved for one.")
+            }),
+        )
         .into()
     }
 
     fn open_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, _)) = self.front.firestore_tab() else {
+        let Some((tab, laid)) = self.table_in_front() else {
             return;
         };
-        let Some(collection) = self.front.firestore.collection(tab) else {
-            return;
-        };
-        if self.is_covered() {
+        let unread = self.is_result(tab) && laid.columns().is_empty();
+        if laid.is_of_several() || unread || self.is_covered() {
             return;
         }
-        let applied = collection.saved_view().unwrap_or_default().to_owned();
+        let applied = laid.saved_view().unwrap_or_default().to_owned();
         let opener = Opener::remember(window, cx);
         let place = cx.focus_handle();
         let name = cx.new(|cx| {
@@ -205,8 +212,13 @@ impl AppView {
         let Some(open) = &mut self.saved_views else {
             return;
         };
-        let front = self.front.firestore_tab().map(|(tab, _)| tab);
-        if front != Some(open.tab) || self.front.firestore.collection(open.tab).is_none() {
+        // `table_in_front` borrows all of the view.
+        let front = self.front.workspace.focused_tab().map(|tab| tab.id());
+        let laid = self.front.firestore.laid(open.tab);
+        // A result that let go of its documents has none to list.
+        let of_result = self.front.firestore.several(open.tab).is_some();
+        let there = laid.is_some_and(|laid| !of_result || !laid.columns().is_empty());
+        if front != Some(open.tab) || !there {
             self.close_views(window, cx);
             return;
         }
@@ -341,7 +353,8 @@ impl AppView {
             tr!("Delete {name}", name = name),
         )
         .on_click(self.does_to_view(of(ViewDeed::AskDelete), cx));
-        let withheld = view.filter_values_withheld.then(|| {
+        let withheld = view.filter_values_withheld && !self.is_result(tab);
+        let withheld = withheld.then(|| {
             say(
                 &tr!("Its filter has no values here"),
                 Type::Caption,
@@ -371,10 +384,11 @@ impl AppView {
     ) -> Option<AnyElement> {
         let open = self.saved_views.as_ref()?;
         let tab = open.tab;
-        let collection = self.front.firestore.collection(tab)?;
+        let laid = self.front.firestore.laid(tab)?;
+        let of_result = self.is_result(tab);
         let quiet = |text: String| say(&text, Type::Caption, theme.colors.text_secondary, theme);
         let title = tr!("Saved views");
-        let applied = collection.saved_view();
+        let applied = laid.saved_view();
         let mut notes = Vec::new();
         let list = match self.front.firestore.views_in(tab) {
             Some(Load::Ready(saved)) => {
@@ -451,11 +465,18 @@ impl AppView {
                 this.save_view(replace, window, cx);
             }))
         };
-        notes.push(tr!(
-            "A view keeps the columns, the order, the local filter and how the documents are \
-             shown, for this collection path in every database. The values of the filter are \
-             given back on this connection and database only."
-        ));
+        notes.push(if of_result {
+            tr!(
+                "A result of several targets takes the columns of a view, and saves them alone. \
+                 They are kept for this collection path in every database."
+            )
+        } else {
+            tr!(
+                "A view keeps the columns, the order, the local filter and how the documents are \
+                 shown, for this collection path in every database. The values of the filter are \
+                 given back on this connection and database only."
+            )
+        });
         let content = div()
             .flex()
             .flex_col()

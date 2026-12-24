@@ -26,7 +26,8 @@ use firecraft_model::firestore::query::{
 use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind};
 use firecraft_model::json::{Style, write};
 
-use self::arranged::Arranged;
+pub use self::arranged::Laid;
+pub(super) use self::arranged::{Arranged, Arranges, Ids};
 pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
@@ -726,7 +727,7 @@ impl Collection {
     ) -> Self {
         let mut collection = Self::new(spot, this);
         // It was looked at before: the default view is for what is opened.
-        collection.is_settled();
+        collection.be_settled();
         collection.builder = kept.builder;
         collection.filter = kept.filter;
         collection.opened = kept.opened;
@@ -785,8 +786,8 @@ impl Collection {
             } else {
                 Vec::new()
             },
-            columns: self.arranged_columns(),
-            saved: self.saved_view().map(Arc::from),
+            columns: self.arranged.layout(),
+            saved: self.laid().saved_view().map(Arc::from),
         }
     }
 
@@ -1522,7 +1523,6 @@ impl Collection {
 
     /// The columns the loaded rows have. The widths follow the first page (UX-201).
     fn name_columns(&mut self, anew: bool) {
-        let tally = &self.shown.tally;
         let known: HashMap<&ColumnKey, usize> = self
             .columns
             .iter()
@@ -1530,28 +1530,10 @@ impl Collection {
             .map(|column| (&column.key, column.characters))
             .collect();
         let characters = |key: &ColumnKey, new: usize| known.get(key).copied().unwrap_or(new);
-        let fields = tally.fields();
-        let mut columns = Vec::with_capacity(fields.len().saturating_add(1));
-        columns.push(Column {
-            characters: characters(&ColumnKey::Id, tally.id_characters()),
-            key: ColumnKey::Id,
-            kind: None,
-            itself: true,
-        });
-        for path in fields {
-            let (kind, new) = tally.of(&path);
-            let itself = tally.shows_itself(&path);
-            let key = ColumnKey::Field(path);
-            columns.push(Column {
-                characters: characters(&key, new),
-                kind,
-                itself,
-                key,
-            });
-        }
+        let columns = self.shown.tally.columns(characters);
         if columns != *self.columns {
             self.columns = Arc::new(columns);
-            self.arrange();
+            self.arranged.arrange(&self.columns);
         }
     }
 
@@ -1973,12 +1955,6 @@ impl Collection {
     #[must_use]
     pub const fn columns(&self) -> &Arc<Vec<Column>> {
         &self.columns
-    }
-
-    /// How many further fields have no column (FS-022).
-    #[must_use]
-    pub fn fields_without_column(&self) -> usize {
-        self.shown.tally.not_shown()
     }
 
     /// The rows that are paths without a document.

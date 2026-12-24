@@ -37,7 +37,7 @@ mod the_layout_of_the_columns {
 
         pub(in super::super) fn drawn(&self, tab: TabId) -> String {
             let collection = self.front.firestore.collection(tab).unwrap();
-            let names = collection.shown_columns().iter().map(|it| it.name());
+            let names = collection.laid().shown_columns().iter().map(|it| it.name());
             names.collect::<Vec<_>>().join(" ")
         }
 
@@ -67,7 +67,7 @@ mod the_layout_of_the_columns {
             ("/ a b c".into(), "/ b z".into())
         );
         let collection = rig.front.firestore.collection(ada).unwrap();
-        assert!(collection.is_pinned(&ColumnKey::Id));
+        assert!(collection.laid().is_pinned(&ColumnKey::Id));
         rig.arrange(ada, Arrange::Step(field("c"), true));
         assert_eq!(rig.drawn(ada), "/ a c b");
         rig.arrange(ada, Arrange::Pin(field("b"), true));
@@ -78,10 +78,13 @@ mod the_layout_of_the_columns {
         assert_eq!(rig.drawn(ada), "/ b c", "the ID is never hidden");
         // From one group to the other there is no step, and none beyond the end.
         let collection = rig.front.firestore.collection(ada).unwrap();
-        assert_eq!(collection.neighbour(&field("c"), true), None);
-        assert_eq!(collection.neighbour(&field("c"), false), None);
-        assert_eq!(collection.neighbour(&field("b"), true), Some(ColumnKey::Id));
-        assert_eq!(collection.hidden_columns(), 1);
+        assert_eq!(collection.laid().neighbour(&field("c"), true), None);
+        assert_eq!(collection.laid().neighbour(&field("c"), false), None);
+        assert_eq!(
+            collection.laid().neighbour(&field("b"), true),
+            Some(ColumnKey::Id)
+        );
+        assert_eq!(collection.laid().hidden_columns(), 1);
         rig.arrange(ada, Arrange::Place(field("c"), field("b"), false));
         assert_eq!(rig.drawn(ada), "/ c b", "it is pinned where it is dropped");
         assert_eq!(
@@ -111,9 +114,9 @@ mod the_layout_of_the_columns {
         let tab = rig.open("users");
         assert_eq!(rig.drawn(tab), "/ a c `0`");
         let collection = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(collection.width_of(&field("c")), Some(99.0));
-        assert!(collection.is_hidden(&field("b")));
-        assert!(collection.is_arranged());
+        assert_eq!(collection.laid().width_of(&field("c")), Some(99.0));
+        assert!(collection.laid().is_hidden(&field("b")));
+        assert!(collection.laid().is_arranged());
         // Another page changes nothing of it.
         rig.read(Reading::Refresh(tab));
         assert_eq!(rig.drawn(tab), "/ a c `0`");
@@ -199,6 +202,7 @@ mod the_layout_of_the_columns {
                 .firestore
                 .collection(tab)
                 .unwrap()
+                .laid()
                 .hidden_columns()
         };
         assert_eq!(hidden(&rig), 0, "what stands in its fields is not hidden");
@@ -246,11 +250,13 @@ mod the_layout_of_the_columns {
         let collection = rig.collection(tab);
         assert!(
             collection
+                .laid()
                 .why_not_added(&FieldPath::of("__name__").unwrap())
                 .is_some()
         );
         assert!(
             collection
+                .laid()
                 .why_not_added(at("m.x").field().unwrap())
                 .is_some()
         );
@@ -259,7 +265,12 @@ mod the_layout_of_the_columns {
         // Split and put together again, the map leaves what was asked for by its path.
         rig.arrange(tab, Arrange::Split(at("m"), true));
         assert_eq!(rig.drawn(tab), "/ m.x `no such`.one");
-        assert!(rig.collection(tab).why_not_removed(&at("m.x")).is_some());
+        assert!(
+            rig.collection(tab)
+                .laid()
+                .why_not_removed(&at("m.x"))
+                .is_some()
+        );
         rig.arrange(tab, Arrange::Split(at("m"), false));
         assert_eq!(rig.drawn(tab), "/ m m.x `no such`.one");
         rig.act(crate::app::front::Action::CloseTab(tab));
@@ -305,9 +316,9 @@ mod the_layout_of_the_columns {
         let collection = rig.front.firestore.collection(tab).unwrap();
         let all = [1, 1, FIELD_COLUMNS, WATCHED_COLUMNS].iter().sum::<usize>();
         assert_eq!(collection.columns().len(), all);
-        assert_eq!(collection.fields_without_column(), 7);
+        assert_eq!(collection.laid().not_shown(), 7);
         let another = FieldPath::of("another").unwrap();
-        assert!(collection.why_not_added(&another).is_some());
+        assert!(collection.laid().why_not_added(&another).is_some());
     }
 
     #[test]
@@ -339,7 +350,7 @@ mod the_layout_of_the_columns {
         assert!(news.iter().any(|it| it.text.contains("not remembered")));
         let width = |rig: &Rig| {
             let collection = rig.front.firestore.collection(tab).unwrap();
-            collection.width_of(&field("a"))
+            collection.laid().width_of(&field("a"))
         };
         assert_eq!(width(&rig), Some(99.0));
         assert_eq!(rig.kept("users").unwrap().columns, KEPT);
@@ -415,6 +426,6 @@ mod the_layout_of_the_columns {
         assert!(said.contains("longer than 64 KiB"), "{said}");
         assert!(!said.contains("nnn"));
         let collection = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(collection.hidden_columns(), 80);
+        assert_eq!(collection.laid().hidden_columns(), 80);
     }
 }

@@ -1333,7 +1333,7 @@ mod restored_tabs {
         assert_eq!((ids.len(), ids[0].as_str()), (12, "o11"));
         assert_eq!(again.drawn(tab), "/ total status");
         let collection = again.front.firestore.collection(tab).unwrap();
-        assert_eq!(collection.width_of(&field("total")), Some(123.0));
+        assert_eq!(collection.laid().width_of(&field("total")), Some(123.0));
         assert_eq!(again.session(), rig.session());
 
         // The setting is followed again once the tab has no size of its own.
@@ -1368,7 +1368,10 @@ mod restored_tabs {
         let tab = again.orders_tab();
         again.read(Reading::Load(tab));
         assert_eq!(again.drawn(tab), drawn);
-        assert_eq!(again.collection(tab).width_of(&at("a.b")), Some(77.0));
+        assert_eq!(
+            again.collection(tab).laid().width_of(&at("a.b")),
+            Some(77.0)
+        );
         assert!(again.collection(tab).sort().is_some());
         assert_eq!(again.session(), rig.session());
     }
@@ -1437,7 +1440,7 @@ mod restored_tabs {
             assert_eq!(again.ids(*tab).len(), 20);
             assert_eq!(again.drawn(*tab), "/ status to total");
             let collection = again.front.firestore.collection(*tab).unwrap();
-            let width = collection.width_of(&field("total"));
+            let width = collection.laid().width_of(&field("total"));
             assert!(width.is_none_or(|width| width <= COLUMN_MAX), "{width:?}");
         }
         // None of them goes on being saved with a size that no page can have.

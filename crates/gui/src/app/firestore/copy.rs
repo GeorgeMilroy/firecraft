@@ -89,6 +89,7 @@ impl AppView {
                 .front
                 .firestore
                 .collection(tab)?
+                .laid()
                 .shown_columns()
                 .iter()
                 .map(|column| column.name())
@@ -332,7 +333,7 @@ impl AppView {
             offers.push(Deed::does(tr!("Back to the order as read"), None, sort(None)).into());
         }
         offers.extend(self.server_order_offer(tab, collection, column));
-        offers.extend(self.layout_offers(tab, collection, column));
+        offers.extend(self.layout_offers(tab, column));
         if let Some(Held::Documents(documents)) =
             self.pane(tab).and_then(|pane| pane.held(Way::Table))
         {

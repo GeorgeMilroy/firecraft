@@ -3,6 +3,7 @@
 use firecraft_engine::Invoker;
 use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
+use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query};
 
@@ -10,7 +11,8 @@ use super::choosing::Choosing;
 use super::{QUERY_RESULT, Several};
 use crate::app::connections::Connections;
 use crate::app::front::firestore::asking::{Asking, Then, ids_in, place_of};
-use crate::app::front::firestore::collection::Answered;
+use crate::app::front::firestore::collection::{Answered, Collection};
+use crate::app::front::firestore::remember::Scrolled;
 use crate::app::front::firestore::running::Reader;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::{Asker, Firestore, Reading, words};
@@ -21,6 +23,18 @@ impl Firestore {
     #[must_use]
     pub fn several(&self, tab: TabId) -> Option<&Several> {
         self.results.get(&tab)
+    }
+
+    /// Notes where the result in `tab` was scrolled to when it let go of what it had read.
+    pub fn result_left_scrolled(&mut self, tab: TabId, at: Scrolled) {
+        if let Some(result) = self.results.get_mut(&tab) {
+            result.left_scrolled(at);
+        }
+    }
+
+    /// Where the result in `tab` is to be scrolled to, once its targets were read again.
+    pub fn take_result_scrolled(&mut self, tab: TabId) -> Option<Scrolled> {
+        self.results.get_mut(&tab)?.take_scrolled()
     }
 
     /// The databases that `view` is known to have: its default one, those that were added by hand
@@ -117,6 +131,9 @@ impl Firestore {
                 self.results.get_mut(tab)?.more(&engine.in_tab(*tab), *at);
                 return Some(false);
             }
+            Reading::StartAfter(tab, line, document) => {
+                return Some(self.start_after(*tab, *line, document, workspace, connections));
+            }
             Reading::Load(tab) => (*tab, true),
             Reading::Clear(tab)
             | Reading::Refresh(tab)
@@ -148,6 +165,73 @@ impl Firestore {
             }
         }
         Some(false)
+    }
+
+    /// The query of the result in `tab` for its target `line` alone, starting just after its
+    /// `document`; or why it cannot start there.
+    pub fn starting_after(
+        &self,
+        tab: TabId,
+        line: usize,
+        document: &Spot,
+    ) -> Result<Query, String> {
+        let result = self.results.get(&tab);
+        let found = result.and_then(|result| Some((result, result.found_in(line, document)?)));
+        let Some((result, row)) = found else {
+            return Err(tr!("The document is not loaded here any more."));
+        };
+        let ready = || {
+            let (query, _) = result.asked()?;
+            let line = result.lines().get(line)?;
+            let mut query = query.clone();
+            query.target = line.goal.way.target()?;
+            query.database = None;
+            Some((query, line.goal.spot(), line.this()?.clone()))
+        };
+        let Some((query, there, this)) = ready() else {
+            return Err(tr!("The query of this result is not known any more."));
+        };
+        let edition = self.edition(&there);
+        // Judged as in the tab that it is written in.
+        let mut collection = Collection::new(there, this);
+        collection.write_query(&query);
+        collection.starting_after(document, row, edition)
+    }
+
+    fn start_after(
+        &mut self,
+        tab: TabId,
+        line: usize,
+        document: &Spot,
+        workspace: &mut Workspace,
+        connections: &Connections,
+    ) -> bool {
+        let query = match self.starting_after(tab, line, document) {
+            Ok(query) => query,
+            Err(why) => {
+                self.refuses(Some(why));
+                return false;
+            }
+        };
+        let result = self.results.get(&tab);
+        let there = result.and_then(|it| Some(it.lines().get(line)?.goal.spot()));
+        let answers = result.and_then(|it| Some(it.asked()?.1.clone()));
+        let Some(there) = there else {
+            return false;
+        };
+        let Some(view) = connections.get(&there.connection) else {
+            return false;
+        };
+        let written = self.write_in(
+            workspace,
+            None,
+            there,
+            &query,
+            answers,
+            None,
+            &view.project_id,
+        );
+        written.is_some()
     }
 
     /// Asks where the query that is written in `tab` runs: once it is answered, when it asks for

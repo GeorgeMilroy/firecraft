@@ -9,7 +9,7 @@ use firecraft_engine::commands::view_state::ViewState;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Edition;
 
-use super::arranged::Applied;
+use super::arranged::Arranges as _;
 use super::{Collection, Kept, Outlook, Source};
 use crate::app::front::firestore::columns::pattern;
 use crate::app::front::firestore::remember::{outlook_of, state_of};
@@ -17,30 +17,6 @@ use crate::data_views::settings::DisplaySettings;
 use crate::dates::SystemTime;
 
 impl Collection {
-    /// The name of the saved view that the tab was opened with or saved as.
-    #[must_use]
-    pub fn saved_view(&self) -> Option<&str> {
-        self.arranged.applied.as_ref().map(|it| &*it.name)
-    }
-
-    /// Whether the default view of its pattern may still be applied: the tab was opened, and it
-    /// is not known yet which one that is.
-    pub(in super::super) const fn is_fresh(&self) -> bool {
-        self.arranged.fresh
-    }
-
-    pub(in super::super) const fn is_settled(&mut self) {
-        self.arranged.fresh = false;
-    }
-
-    /// The tab shows what is saved under `name` by now.
-    pub(in super::super) fn be_view(&mut self, name: &str) {
-        let pattern = self.pattern();
-        let name = Arc::from(name);
-        self.arranged.applied = Some(Applied { name, pattern });
-        self.arranged.fresh = false;
-    }
-
     /// The state of the tab as a saved view keeps it, and the values of its local filter apart;
     /// or why it cannot be saved.
     pub(in super::super) fn as_view(
@@ -88,16 +64,14 @@ impl Collection {
         edition: Edition,
     ) {
         self.look(Outlook::default());
-        self.arranged.applied = None;
-        self.arranged.of = None;
-        self.arranged.fresh = false;
+        self.be_no_view();
         self.change_filter(super::LocalFilter::clear, display, edition);
     }
 
     fn look(&mut self, looked: Outlook) {
         self.looks.view = looked.view;
         self.looks.as_table = looked.as_table;
-        self.arranged.own = None;
+        self.arranged.forget_own();
         self.lay(looked.columns);
         self.sort_by(looked.sort);
     }

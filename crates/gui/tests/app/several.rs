@@ -17,12 +17,12 @@ use crate::querying::{building, last, queries, run, types};
 use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
-const LIVE: &str = "Shop, live · Production / (default)";
-const LOCAL: &str = "On this machine · Local / (default)";
+pub const LIVE: &str = "Shop, live · Production / (default)";
+pub const LOCAL: &str = "On this machine · Local / (default)";
 const STAGING: &str = "Shop, staging · Staging · read-only / (default)";
 
 /// The projects, of which the emulator has two of the same people and one of its own.
-fn peopled() -> Rig {
+pub fn peopled() -> Rig {
     let rig = stocked();
     rig.network.emulated(|firestore| {
         for (id, name, age) in [("ada", "Ada Local", 90), ("zoe", "Zoe Local", 44)] {
@@ -71,20 +71,20 @@ fn saved_for_three(rig: &Rig) {
 }
 
 /// Opens the question where the query of the tab in front runs.
-fn asks_where(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn asks_where(rig: &Rig, stage: &mut Stage<AppView>) {
     rig.click(stage, "Button", "Actions for the query");
     rig.click(stage, "MenuItem", "Run on several targets…");
 }
 
 /// Runs the query on what is chosen.
-fn confirm(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn confirm(rig: &Rig, stage: &mut Stage<AppView>) {
     let run = last(stage, "Button", "Run");
     stage.click(&run);
     rig.settle(stage);
 }
 
 /// The result of the people above forty on the project and on the emulator.
-fn result(rig: &Rig) -> Stage<AppView> {
+pub fn result(rig: &Rig) -> Stage<AppView> {
     let mut stage = building(rig);
     older(rig, &mut stage);
     asks_where(rig, &mut stage);

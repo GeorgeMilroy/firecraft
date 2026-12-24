@@ -684,6 +684,11 @@ All notable changes to FireCraft are recorded here. The format follows
   order and widths, the sort, the local filter and the kind of view. They can be applied, replaced,
   renamed and deleted, and the one with the star is how the collection opens. The values of a filter
   are given back only on the connection and database they were saved with.
+- The result of a query on several targets has columns like those of a collection: they are moved,
+  hidden, pinned, added and split, and take the layout and the saved views of the collection path
+  that all targets share. A value is shown whole with **Expand value**, the tab scrolls back once it
+  is loaded again, and **Start after this document** writes the query for the target of that
+  document into a tab of its own.
 
 ### Changed
 

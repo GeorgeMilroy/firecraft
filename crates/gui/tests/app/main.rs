@@ -40,6 +40,7 @@ mod rig;
 mod say;
 mod settings;
 mod several;
+mod several_columns;
 mod shell;
 mod unread;
 mod vault;

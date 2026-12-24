@@ -28,9 +28,9 @@ pub mod wire;
 
 pub use builder::{
     Answers, CursorChange, CursorChanges, added_orders, between, cursor_values,
-    document_name_value, fields_that_must_exist, prefix_successor, projection_additions,
-    rebase_document_names, resolve, same_run, set_orders, start_after_document, starts_with,
-    written_order,
+    document_name_value, fields_that_must_exist, names_documents, prefix_successor,
+    projection_additions, rebase_document_names, resolve, same_run, set_orders,
+    start_after_document, starts_with, written_order,
 };
 pub use checks::{
     MAX_AGGREGATIONS, MAX_ARRAY_CONTAINS_ANY_VALUES, MAX_DISJUNCTIONS, MAX_FILTERS_AND_ORDERS,

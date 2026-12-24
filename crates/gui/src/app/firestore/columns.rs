@@ -6,7 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, Column, DataView};
+use firecraft_ui_core::app::front::firestore::collection::{Column, DataView, Laid};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::glyphs::type_name;
@@ -59,20 +59,11 @@ pub(super) struct Sheet<'a> {
     pub shut: fn(&mut AppView, &mut Window, &mut Context<AppView>),
 }
 
-/// The name of a column as the table's header shows it.
-fn label_of(collection: &Collection, column: &Column) -> String {
-    match (&column.key, collection.is_group()) {
-        (ColumnKey::Id, true) => tr!("Path"),
-        (ColumnKey::Id, false) => tr!("ID"),
-        _ => column.name(),
-    }
-}
-
 impl AppView {
     /// The column named `name` in the table of `tab`.
     pub(super) fn column_key(&self, tab: TabId, name: &str) -> Option<ColumnKey> {
-        let collection = self.front.firestore.collection(tab)?;
-        let mut columns = collection.columns().iter();
+        let laid = self.front.firestore.laid(tab)?;
+        let mut columns = laid.columns().iter();
         let column = columns.find(|column| column.name() == name)?;
         Some(column.key.clone())
     }
@@ -106,8 +97,7 @@ impl AppView {
 
     /// What a copy of whole rows leaves out; none while no column is hidden.
     pub(super) fn hidden_from_copy(&self, tab: TabId) -> Option<String> {
-        let collection = self.front.firestore.collection(tab)?;
-        let hidden = collection.hidden_columns();
+        let hidden = self.front.firestore.laid(tab)?.hidden_columns();
         (hidden > 0).then(|| {
             tr!(
                 one: "The copy is without the {count} column that is hidden.",
@@ -119,20 +109,80 @@ impl AppView {
 
     // ----- the header's menu --------------------------------------------------------------------
 
-    /// What the menu of a header offers for the place of its column, and the condition on it.
-    pub(super) fn layout_offers(
-        &self,
-        tab: TabId,
-        collection: &Collection,
-        column: &str,
-    ) -> Vec<Offer> {
-        let mut columns = collection.columns().iter();
-        let Some(key) = columns.find(|it| it.name() == column).map(|it| &it.key) else {
+    /// What the menu of a header offers for the condition on its column, in the table of a
+    /// collection, and for the place of the column.
+    pub(super) fn layout_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+        let Some((laid, key)) = (self.front.firestore.laid(tab)).zip(self.column_key(tab, column))
+        else {
             return Vec::new();
         };
+        let key = &key;
         let does = |label: String, icon, how: Arrange| {
             let reading = Reading::Arrange(tab, how);
             Deed::new(label, icon, vec![Action::Firestore(reading)])
+        };
+        let step = |left: bool| {
+            let beside = laid.neighbour(key, left);
+            let (label, icon) = if left {
+                (tr!("Move left"), Icon::ChevronLeft)
+            } else {
+                (tr!("Move right"), Icon::ChevronRight)
+            };
+            let why = || {
+                if laid.is_pinned(key) {
+                    tr!("No pinned column is on that side.")
+                } else {
+                    tr!("No column that is not pinned is on that side.")
+                }
+            };
+            does(label, Some(icon), Arrange::Step(key.clone(), left))
+                .unless(beside.is_none().then(why))
+        };
+        let pinned = laid.is_pinned(key);
+        let pin = if pinned {
+            tr!("Unpin")
+        } else {
+            tr!("Pin to the left edge")
+        };
+        let maps = Self::map_offers(laid, key).into_iter();
+        let maps = maps.map(|(label, how)| does(label, Some(Icon::Braces), how));
+        let maps: Vec<Offer> = maps.map(Offer::from).collect();
+        let is_id = *key == ColumnKey::Id;
+        let hide = does(
+            tr!("Hide the column"),
+            Some(Icon::EyeOff),
+            Arrange::Hide(key.clone(), true),
+        )
+        .unless(is_id.then(|| tr!("It tells the documents apart, so it stays.")));
+        let mut offers = self.filter_offer(tab, key);
+        offers.extend([
+            step(true).into(),
+            step(false).into(),
+            does(pin, Some(Icon::Pin), Arrange::Pin(key.clone(), !pinned)).into(),
+        ]);
+        if laid.width_of(key).is_some() {
+            let fit = Arrange::Width(key.clone(), None);
+            offers.push(does(tr!("Automatic width"), None, fit).into());
+        }
+        offers.push(hide.into());
+        if laid.is_added(key) {
+            let remove = Arrange::Remove(key.clone());
+            let remove = does(tr!("Remove the column"), Some(Icon::X), remove);
+            offers.push(remove.unless(laid.why_not_removed(key)).into());
+        }
+        if !maps.is_empty() {
+            offers.push(Offer::Line);
+            offers.extend(maps);
+        }
+        offers.push(Offer::Line);
+        offers.push(Self::chooser_offer(false));
+        offers
+    }
+
+    /// Adds a condition on the column `key` to the query of a collection, between two lines.
+    fn filter_offer(&self, tab: TabId, key: &ColumnKey) -> Vec<Offer> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
         };
         let edition = self.front.firestore.edition_in(tab);
         let filtered = key.clone();
@@ -152,82 +202,25 @@ impl AppView {
             "Adds a condition to the query. It counts once you run the query."
         ))
         .unless(collection.why_not_filtered(key, edition));
-        let step = |left: bool| {
-            let beside = collection.neighbour(key, left);
-            let (label, icon) = if left {
-                (tr!("Move left"), Icon::ChevronLeft)
-            } else {
-                (tr!("Move right"), Icon::ChevronRight)
-            };
-            let why = || {
-                if collection.is_pinned(key) {
-                    tr!("No pinned column is on that side.")
-                } else {
-                    tr!("No column that is not pinned is on that side.")
-                }
-            };
-            does(label, Some(icon), Arrange::Step(key.clone(), left))
-                .unless(beside.is_none().then(why))
-        };
-        let pinned = collection.is_pinned(key);
-        let pin = if pinned {
-            tr!("Unpin")
-        } else {
-            tr!("Pin to the left edge")
-        };
-        let maps = Self::map_offers(collection, key).into_iter();
-        let maps = maps.map(|(label, how)| does(label, Some(Icon::Braces), how));
-        let maps: Vec<Offer> = maps.map(Offer::from).collect();
-        let is_id = *key == ColumnKey::Id;
-        let hide = does(
-            tr!("Hide the column"),
-            Some(Icon::EyeOff),
-            Arrange::Hide(key.clone(), true),
-        )
-        .unless(is_id.then(|| tr!("It tells the documents apart, so it stays.")));
-        let mut offers = vec![
-            Offer::Line,
-            filter.into(),
-            Offer::Line,
-            step(true).into(),
-            step(false).into(),
-            does(pin, Some(Icon::Pin), Arrange::Pin(key.clone(), !pinned)).into(),
-        ];
-        if collection.width_of(key).is_some() {
-            let fit = Arrange::Width(key.clone(), None);
-            offers.push(does(tr!("Automatic width"), None, fit).into());
-        }
-        offers.push(hide.into());
-        if collection.is_added(key) {
-            let remove = Arrange::Remove(key.clone());
-            let remove = does(tr!("Remove the column"), Some(Icon::X), remove);
-            offers.push(remove.unless(collection.why_not_removed(key)).into());
-        }
-        if !maps.is_empty() {
-            offers.push(Offer::Line);
-            offers.extend(maps);
-        }
-        offers.push(Offer::Line);
-        offers.push(Self::chooser_offer());
-        offers
+        vec![Offer::Line, filter.into(), Offer::Line]
     }
 
     /// How the maps of the column `key`, or of the one around it, can be shown (UX-106).
-    fn map_offers(collection: &Collection, key: &ColumnKey) -> Vec<(String, Arrange)> {
+    fn map_offers(laid: Laid<'_>, key: &ColumnKey) -> Vec<(String, Arrange)> {
         let mut offers = Vec::new();
-        if collection.is_split(key) {
+        if laid.is_split(key) {
             let how = Arrange::Split(key.clone(), false);
             offers.push((tr!("Show its maps in one cell"), how));
-        } else if collection.why_not_split(key).is_none() {
+        } else if laid.why_not_split(key).is_none() {
             let how = Arrange::Split(key.clone(), true);
             offers.push((tr!("Split into a column for each field"), how));
         }
-        if let Some(around) = collection.split_around(key) {
+        if let Some(around) = laid.split_around(key) {
             let label = tr!("Show {column} as one column", column = around.format());
             let how = Arrange::Split(ColumnKey::Field(around), false);
             offers.push((label, how));
         }
-        if !offers.is_empty() && collection.is_any_split() {
+        if !offers.is_empty() && laid.is_any_split() {
             offers.push((tr!("Show every map as one column"), Arrange::UnsplitAll));
         }
         offers
@@ -235,7 +228,8 @@ impl AppView {
 
     // ----- the chooser --------------------------------------------------------------------------
 
-    pub(super) fn chooser_offer() -> Offer {
+    /// Without a column there is nothing to choose: `unread` when no document was read.
+    pub(super) fn chooser_offer(unread: bool) -> Offer {
         Deed::does(
             tr!("Columns…"),
             Some(Icon::Columns2),
@@ -243,19 +237,16 @@ impl AppView {
                 this.open_chooser(window, cx);
             },
         )
+        .unless(unread.then(|| tr!("No document is loaded.")))
         .into()
     }
 
-    pub(super) fn columns_button(
-        &self,
-        collection: &Collection,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn columns_button(&self, laid: Laid<'_>, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("columns", tr!("Columns"))
             .icon(Icon::Columns2)
             .height(Height::Compact)
             .expanded(self.chooser.is_some());
-        if collection.columns().is_empty() {
+        if laid.columns().is_empty() {
             return button
                 .disabled(tr!("No document is loaded."))
                 .into_any_element();
@@ -266,14 +257,17 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The tab in front with the columns of its table, when it has one.
+    pub(super) fn table_in_front(&self) -> Option<(TabId, Laid<'_>)> {
+        let tab = self.tab_in_front()?;
+        Some((tab, self.front.firestore.laid(tab)?))
+    }
+
     fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, _)) = self.front.firestore_tab() else {
+        let Some((tab, laid)) = self.table_in_front() else {
             return;
         };
-        let columns = self.front.firestore.collection(tab);
-        let Some(count) = columns.map(|it| it.columns().len()) else {
-            return;
-        };
+        let count = laid.columns().len();
         if self.is_covered() {
             return;
         }
@@ -329,12 +323,12 @@ impl AppView {
         let Some((tab, field)) = self.chooser.as_ref().map(|it| (it.tab, it.path.clone())) else {
             return;
         };
-        let Some(collection) = self.front.firestore.collection(tab) else {
+        let Some(laid) = self.front.firestore.laid(tab) else {
             return;
         };
         let read = FieldPath::parse(field.read(cx).value().trim());
         let read = read.map_err(|error| path_error(error.rule, error.at));
-        let refused = |path: FieldPath| match collection.why_not_added(&path) {
+        let refused = |path: FieldPath| match laid.why_not_added(&path) {
             Some(why) => Err(why),
             None => Ok(path),
         };
@@ -368,10 +362,14 @@ impl AppView {
         let Some(open) = &self.chooser else {
             return;
         };
-        let front = self.front.firestore_tab().map(|(tab, _)| tab);
-        let collection = self.front.firestore.collection(open.tab);
-        let shown = collection.is_some_and(|it| it.looks.view == DataView::Table);
-        if front != Some(open.tab) || !shown {
+        let front = self.table_in_front().filter(|(tab, _)| *tab == open.tab);
+        let shown = front.is_some_and(|(tab, laid)| {
+            let collection = self.front.firestore.collection(tab);
+            collection.map_or(!laid.columns().is_empty(), |it| {
+                it.looks.view == DataView::Table
+            })
+        });
+        if !shown {
             self.close_chooser(window, cx);
         }
     }
@@ -380,17 +378,17 @@ impl AppView {
     fn chooser_row(
         &self,
         tab: TabId,
-        collection: &Collection,
+        laid: Laid<'_>,
         column: &Column,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
         let key = &column.key;
-        let name = label_of(collection, column);
+        let name = laid.label(column);
         let id = |what: &'static str| id_of(what, &column.name());
         let arrange = |how: Arrange| Action::Firestore(Reading::Arrange(tab, how));
-        let hidden = collection.is_hidden(key);
+        let hidden = laid.is_hidden(key);
         let shows = Toggle::checkbox(id("column-shown"), name.clone(), !hidden);
         let shows = if *key == ColumnKey::Id {
             shows.disabled(tr!("It tells the documents apart, so it stays."))
@@ -401,7 +399,7 @@ impl AppView {
                 this.perform(Action::Firestore(how), window, cx);
             }))
         };
-        let pinned = collection.is_pinned(key);
+        let pinned = laid.is_pinned(key);
         let small = |id, icon, name: String| {
             Button::icon_only(id, icon, name)
                 .kind(Kind::Quiet)
@@ -423,10 +421,10 @@ impl AppView {
                 ("column-right", Icon::ChevronDown, name)
             };
             let button = small(id(what), icon, name);
-            if collection.neighbour(key, left).is_none() {
+            if laid.neighbour(key, left).is_none() {
                 return button.disabled(if hidden {
                     tr!("The column is hidden.")
-                } else if !collection.is_shown(key) {
+                } else if !laid.is_shown(key) {
                     tr!("The columns of its fields stand in its place.")
                 } else {
                     tr!("It is the last one on that side.")
@@ -434,8 +432,8 @@ impl AppView {
             }
             button.on_click(self.on(arrange(Arrange::Step(key.clone(), left)), cx))
         };
-        let split = collection.is_split(key);
-        let parts = (split || collection.why_not_split(key).is_none()).then(|| {
+        let split = laid.is_split(key);
+        let parts = (split || laid.why_not_split(key).is_none()).then(|| {
             small(
                 id("column-split"),
                 Icon::Braces,
@@ -444,10 +442,10 @@ impl AppView {
             .pressed(split)
             .on_click(self.on(arrange(Arrange::Split(key.clone(), !split)), cx))
         });
-        let remove = collection.is_added(key).then(|| {
+        let remove = laid.is_added(key).then(|| {
             let label = tr!("Remove {column}", column = name.as_str());
             let button = small(id("column-removed"), Icon::X, label);
-            match collection.why_not_removed(key) {
+            match laid.why_not_removed(key) {
                 Some(why) => button.disabled(why),
                 None => button.on_click(self.on(arrange(Arrange::Remove(key.clone())), cx)),
             }
@@ -490,23 +488,23 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.chooser.as_ref()?;
-        let collection = self.front.firestore.collection(open.tab)?;
+        let laid = self.front.firestore.laid(open.tab)?;
         let c = theme.colors;
         let title = tr!("Columns");
         let sought = open.search.as_ref().map(|it| it.read(cx).value().trim());
         let sought = sought.unwrap_or_default().to_lowercase();
-        let all = collection.all_columns();
+        let all = laid.all_columns();
         let found: Vec<&Column> = all
             .into_iter()
             .filter(|column| {
-                let label = label_of(collection, column);
+                let label = laid.label(column);
                 sought.is_empty() || label.to_lowercase().contains(&sought)
             })
             .collect();
         let more = found.len().saturating_sub(COLUMNS_LISTED);
         let mut list = div().w_full().flex().flex_col();
         for column in found.iter().take(COLUMNS_LISTED) {
-            list = list.child(self.chooser_row(open.tab, collection, column, theme, cx));
+            list = list.child(self.chooser_row(open.tab, laid, column, theme, cx));
         }
         let note = if found.is_empty() {
             Some(tr!("No column has this name."))
@@ -527,7 +525,7 @@ impl AppView {
         let reset = Button::new("reset-columns", tr!("Reset columns"))
             .kind(Kind::Quiet)
             .height(Height::Compact);
-        let reset = if collection.is_arranged() {
+        let reset = if laid.is_arranged() {
             reset.on_click(cx.listener(move |this, _, window, cx| {
                 let how = Reading::Arrange(tab, Arrange::Reset);
                 this.perform(Action::Firestore(how), window, cx);
@@ -546,11 +544,14 @@ impl AppView {
             shut: Self::close_chooser,
         };
         let note_at = tr!("Remembered for this collection path, in every database.");
-        let note_at = match collection.saved_view() {
+        let note_at = match laid.saved_view() {
             Some(name) => tr!(
                 "Kept in this tab, which shows the saved view {name}.",
                 name = inert(name).0
             ),
+            None if laid.is_of_several() => {
+                tr!("Kept in this tab: its targets are of several collection paths.")
+            }
             None => note_at,
         };
         let content =

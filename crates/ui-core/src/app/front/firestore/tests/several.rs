@@ -22,7 +22,7 @@ mod targets {
 
     impl Rig {
         /// Two databases with orders, of which the second is on another connection too.
-        fn with_two_databases(first: usize, second: usize) -> (Self, TabId) {
+        pub(in super::super) fn with_two_databases(first: usize, second: usize) -> (Self, TabId) {
             let mut rig = Self::new();
             for at in 0..first {
                 let n = json!({"n": {"integerValue": at.to_string()}});
@@ -41,16 +41,16 @@ mod targets {
             (rig, tab)
         }
 
-        fn front(&self) -> TabId {
+        pub(in super::super) fn front(&self) -> TabId {
             self.front.workspace.focused_tab().unwrap().id()
         }
 
-        fn result(&self) -> &Several {
+        pub(in super::super) fn result(&self) -> &Several {
             self.front.firestore.several(self.front()).unwrap()
         }
 
         /// Chooses the databases with these IDs, those of every connection, and no other.
-        fn choose_databases(&mut self, names: &[&str]) {
+        pub(in super::super) fn choose_databases(&mut self, names: &[&str]) {
             let choosing = self.front.firestore.choosing.as_mut().unwrap();
             let all: Vec<(usize, bool)> = choosing
                 .listed()
@@ -64,7 +64,7 @@ mod targets {
         }
 
         /// Runs the query of `tab` on the collection it reads in the databases `names`.
-        fn run_on(&mut self, tab: TabId, names: &[&str]) -> TabId {
+        pub(in super::super) fn run_on(&mut self, tab: TabId, names: &[&str]) -> TabId {
             self.act(Action::ShowTab(tab));
             // The other database is known once it was listed or added.
             self.read(Reading::ChooseTargets(tab));
@@ -73,7 +73,7 @@ mod targets {
             self.front()
         }
 
-        fn rows_of(&self) -> Vec<String> {
+        pub(in super::super) fn rows_of(&self) -> Vec<String> {
             self.result()
                 .rows()
                 .iter()
@@ -89,7 +89,7 @@ mod targets {
         }
 
         /// Marks `other` as a database of the connection, as adding it by hand does.
-        fn knows_other(&mut self, connection: &str) {
+        pub(in super::super) fn knows_other(&mut self, connection: &str) {
             use firecraft_engine::commands::connections::{AddResource, AddResourceParams};
             use firecraft_engine::connections::view::ResourceKindName;
             self.call::<AddResource>(AddResourceParams {
@@ -489,20 +489,20 @@ mod targets {
                 below: Some(String::from("users/ada")),
             }),
         ];
-        let text = kept(&goals).unwrap();
-        assert!(read_kept(Some(&text)) == goals);
+        let text = kept(&goals, None).unwrap();
+        assert!(read_kept(Some(&text)) == (goals.clone(), None));
         let many = vec![goals[0].clone(); 21];
         let huge = goal(Way::Collection("x".repeat(100_000)));
-        assert!(kept(&[huge]).is_none());
+        assert!(kept(&[huge], None).is_none());
         for damaged in [
             String::new(),
             text.replace("users/ada/orders", "users/ada"),
             text.replace("collection", "other"),
             text.replace("targets", "table"),
-            kept(&many).unwrap_or_default(),
+            kept(&many, None).unwrap_or_default(),
             "[".repeat(10_000),
         ] {
-            assert!(read_kept(Some(&damaged)).is_empty());
+            assert!(read_kept(Some(&damaged)).0.is_empty());
         }
     }
 }

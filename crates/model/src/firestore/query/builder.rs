@@ -365,6 +365,25 @@ fn rebase_filter(filter: &mut Filter, database: &DatabaseName) {
     }
 }
 
+/// Whether `query` holds the name of a document: a condition on `__name__`, or a cursor with a value
+/// at an order on it. In another database it means the document at the same path there (FS-303); of
+/// another collection it means none.
+#[must_use]
+pub fn names_documents(query: &Query) -> bool {
+    fn names(filter: &Filter) -> bool {
+        match filter {
+            Filter::Condition(condition) => is_document_name(condition.field_path()),
+            Filter::Group { filters, .. } => filters.iter().any(names),
+        }
+    }
+    let mut cursors = [&query.start_at, &query.end_at].into_iter().flatten();
+    let by_name = |cursor: &Cursor| {
+        let mut orders = query.orders.iter().take(cursor.values.len());
+        orders.any(|order| is_document_name(&order.field))
+    };
+    query.filter.as_ref().is_some_and(names) || cursors.any(by_name)
+}
+
 /// `query` with each document name it holds, a reference in a condition on `__name__` or in a
 /// cursor at an order on `__name__`, moved into `database`, every other reference left as it is
 /// (FS-303), before it is sent to `database`.

@@ -8,9 +8,11 @@ use firecraft_model::firestore::query::{ParentSegment, Target};
 use firecraft_model::firestore::{CollectionPath, DocumentPath, check_id};
 use firecraft_model::json::{Style, Value as Json, write};
 
+use crate::app::front::firestore::columns::{self, from_json, is_arranged};
 use crate::app::front::firestore::query::index::{member, part_of, text};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::session::{view_joined, view_split};
+use crate::data_views::layout::ColumnLayout;
 use crate::data_views::rows::DataRow;
 use crate::wire;
 
@@ -204,31 +206,32 @@ impl Goal {
 /// The kind of view that a session keeps for a tab of several targets.
 const KIND: &str = wire!("targets");
 
-/// `goals` in the form that the session keeps; none when they take more room than there is, and
-/// then the tab comes back without them.
-pub(in super::super) fn kept(goals: &[Goal]) -> Option<String> {
-    let columns = write(
+/// `goals`, and the `layout` of their columns, in the form that the session keeps; none when the
+/// goals take more room than there is, and then the tab comes back without them. A layout without
+/// room goes without the columns that its rows had longest ago, or is left out.
+pub(in super::super) fn kept(goals: &[Goal], layout: Option<&ColumnLayout>) -> Option<String> {
+    let goals = write(
         &Json::Array(goals.iter().map(Goal::as_json).collect()),
         Style::Compact,
     );
     let none = String::from("[]");
-    (columns.len().saturating_add(KIND.len()) < MAX_VIEW_BYTES.saturating_sub(none.len())).then(
-        || {
-            view_joined(ViewState {
-                view_kind: KIND.to_owned(),
-                columns,
-                sort: none,
-                filter: None,
-                preview: String::new(),
-            })
-        },
-    )
+    let others = [&goals, KIND, &none].into_iter().map(str::len);
+    let others = others.fold(0_usize, usize::saturating_add);
+    let room = MAX_VIEW_BYTES.checked_sub(others)?;
+    let layout = layout.map(|layout| columns::kept(layout, room));
+    Some(view_joined(ViewState {
+        view_kind: KIND.to_owned(),
+        columns: goals,
+        sort: none,
+        filter: None,
+        preview: layout.filter(|it| it.len() <= room).unwrap_or_default(),
+    }))
 }
 
-/// What [`kept`] wrote. None of them when one cannot be read: a part of the targets would look like
-/// all of them.
-pub(in super::super) fn read_kept(view: Option<&str>) -> Vec<Goal> {
-    let goals = || {
+/// What [`kept`] wrote. None of the goals when one cannot be read: a part of the targets would look
+/// like all of them.
+pub(in super::super) fn read_kept(view: Option<&str>) -> (Vec<Goal>, Option<ColumnLayout>) {
+    let read = || {
         let state = view_split(view?).filter(|state| state.view_kind == KIND)?;
         let Some(Json::Array(goals)) = part_of(&state.columns) else {
             return None;
@@ -236,9 +239,11 @@ pub(in super::super) fn read_kept(view: Option<&str>) -> Vec<Goal> {
         if goals.len() > MAX_TARGETS {
             return None;
         }
-        goals.iter().map(Goal::read).collect::<Option<Vec<_>>>()
+        let goals = goals.iter().map(Goal::read).collect::<Option<Vec<_>>>()?;
+        let layout = from_json(&state.preview).filter(is_arranged);
+        Some((goals, layout))
     };
-    goals().unwrap_or_default()
+    read().unwrap_or_default()
 }
 
 /// The number of the target that `part`, a partial result, is of.

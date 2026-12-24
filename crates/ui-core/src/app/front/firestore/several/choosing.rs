@@ -6,7 +6,7 @@ use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::firestore::queries::MAX_TARGETS;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Answers, Query};
+use firecraft_model::firestore::query::{Answers, Query, names_documents};
 use firecraft_model::firestore::{CollectionPath, check_id};
 
 use super::super::is_offered;
@@ -269,6 +269,15 @@ impl Choosing {
         match self.count() {
             0 => Some(tr!("Choose at least one database and one collection.")),
             count if count > MAX_TARGETS => Some(too_many()),
+            // Its own collection is the first one.
+            _ if self.paths.iter().skip(1).any(|path| path.chosen)
+                && names_documents(&self.query) =>
+            {
+                Some(tr!(
+                    "The query names a document, in a condition or where it starts or ends. It \
+                     runs in several databases, but not on another collection."
+                ))
+            }
             _ => None,
         }
     }

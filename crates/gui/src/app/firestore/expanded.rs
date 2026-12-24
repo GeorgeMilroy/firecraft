@@ -5,9 +5,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::Value;
+use firecraft_model::firestore::{DatabaseName, Value};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
-use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::app::workspace::model::{Place, TabId};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json_state::{JsonSource, JsonViewState, Prepared};
 use firecraft_ui_core::data_views::value::full_text;
@@ -40,7 +40,7 @@ const BESIDE: usize = 10;
 pub(in crate::app) struct Open {
     tab: TabId,
     /// What the tab showed.
-    spot: Spot,
+    shown: Place,
     place: FocusHandle,
     opener: Opener,
     title: String,
@@ -171,19 +171,36 @@ impl AppView {
         let Some(Surface::Grid(table)) = surface.cloned() else {
             return;
         };
-        let Some((_, spot)) = self.front.firestore_tab() else {
+        let document = way.and_then(|way| self.document_at(tab, way, row));
+        let Some(document) = document.or_else(|| self.front.spot_of(tab)) else {
             return;
         };
-        if self.is_covered() {
+        self.expand_value(tab, (&name, &value), (&document, &this), &table, window, cx);
+    }
+
+    /// Shows the whole `value` of the field `name` over the active cell of `table`, in which `tab`
+    /// has the `document` of the database `this`.
+    pub(super) fn expand_value(
+        &mut self,
+        tab: TabId,
+        (name, value): (&str, &Value),
+        (document, this): (&Spot, &DatabaseName),
+        table: &Entity<Table>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = self.front.workspace.tab(tab);
+        let Some(shown) = there.map(|it| it.visit().place.clone()) else {
+            return;
+        };
+        if self.tab_in_front() != Some(tab) || self.is_covered() {
             return;
         }
-        let document = way.and_then(|way| self.document_at(tab, way, row));
-        let document = document.as_ref().unwrap_or(&spot);
         let theme = Theme::of(cx);
-        let show = self.showing(&this);
+        let show = self.showing(this);
         let title = tr!(
             "{field} of {document}",
-            field = short_name(&name),
+            field = short_name(name),
             document = short(document.id())
         );
         let holds = matches!(value, Value::Map(_) | Value::Array(_));
@@ -191,7 +208,7 @@ impl AppView {
         let mut text = None;
         let (rows, width, large): (Rc<dyn Rows>, f32, bool) = if holds {
             let mut state = JsonViewState::default();
-            state.prepare(&input(JsonSource::Value(&value), 0, &show));
+            state.prepare(&input(JsonSource::Value(value), 0, &show));
             let prepared = Rc::new(state.prepared.clone());
             let width = wide(prepared.widest.saturating_add(4), &theme) + theme.shell.indent;
             let large = prepared.large;
@@ -199,7 +216,7 @@ impl AppView {
             json = Some((state, prepared));
             (rows, width, large)
         } else {
-            let whole: Rc<str> = full_text(&value, &show.context()).into();
+            let whole: Rc<str> = full_text(value, &show.context()).into();
             let large = whole.len() > LARGE_VALUE_BYTES;
             let most = letters_across(&theme, window);
             let rows = Rc::new(Wrapped::new(whole.clone(), most));
@@ -222,13 +239,13 @@ impl AppView {
         window.focus(&focus, cx);
         self.expanded = Some(Open {
             tab,
-            spot,
+            shown,
             place: cx.focus_handle(),
             opener,
             title,
             kind: type_name(value.kind()),
             large,
-            copies: copied(Some(&value), &show),
+            copies: copied(Some(value), &show),
             json,
             text,
             lines,
@@ -270,8 +287,8 @@ impl AppView {
         let Some(open) = &self.expanded else {
             return;
         };
-        let front = self.front.firestore_tab();
-        if front.is_none_or(|(tab, spot)| tab != open.tab || spot != open.spot) {
+        let front = self.front.workspace.focused_tab();
+        if front.is_none_or(|tab| tab.id() != open.tab || tab.visit().place != open.shown) {
             self.close_expanded(window, cx);
             return;
         }

@@ -449,7 +449,7 @@ impl AppView {
             let in_rows = matches!(way, Way::Table | Way::Cards);
             collection
                 .filter(|_| in_rows && !matches!(shown, Shown::Details(_)))
-                .map_or(0, |collection| collection.hidden_columns())
+                .map_or(0, |collection| collection.laid().hidden_columns())
         });
         let unread = found
             .as_ref()
@@ -530,7 +530,7 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
-        let shown = collection.shown_columns();
+        let shown = collection.laid().shown_columns();
         match way {
             Way::Table | Way::Cards => shown.iter().map(|column| column.name()).collect(),
             Way::Tree | Way::Json => Vec::new(),

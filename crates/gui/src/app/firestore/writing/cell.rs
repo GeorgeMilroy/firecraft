@@ -163,7 +163,7 @@ impl AppView {
         let row = collection.place_of(&cell.spot, &mut seen);
         cell.seen.set(seen);
         let row = row?;
-        let mut columns = collection.shown_columns().iter();
+        let mut columns = collection.laid().shown_columns().iter();
         let column = columns.position(|column| column.key.field() == Some(&cell.path))?;
         Some(Place {
             row: Some(row),

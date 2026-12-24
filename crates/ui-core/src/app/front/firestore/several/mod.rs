@@ -14,23 +14,29 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use firecraft_engine::commands::data_views::SavedViewShown;
 use firecraft_engine::commands::firestore_queries::{
     FailureView, PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery,
 };
 use firecraft_engine::commands::query_history;
+use firecraft_engine::commands::view_state::ViewState;
 use firecraft_engine::{Invocation, Invoker, Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query, read_query, write_query};
-use firecraft_model::firestore::{DatabaseName, FieldPath};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
-use super::collection::{Column, Rows, Tally, not_all};
+use super::collection::{
+    Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, not_all,
+};
+use super::columns::pattern;
 use super::halted::Halted;
 use super::library::answers_of;
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
 use super::query::{given, in_short};
+use super::remember::{Scrolled, outlook_of, state_of};
 use super::rows;
 use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
@@ -39,7 +45,7 @@ use crate::app::connections::Connections;
 use crate::app::following::ended;
 use crate::app::view::Load;
 use crate::app::workspace::model::{Detail, KindId, Place};
-use crate::data_views::layout::ColumnKey;
+use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::rows::{DataRow, More};
 use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
@@ -251,9 +257,11 @@ struct Body {
 }
 
 impl Body {
-    fn new(lines: Vec<Line>) -> Self {
+    /// Of which nothing was read, with the columns that `arranged` asks for.
+    fn new(lines: Vec<Line>, arranged: &Arranged) -> Self {
         Self {
             lines,
+            tally: Tally::anew(arranged.watched()),
             ..Self::default()
         }
     }
@@ -306,37 +314,17 @@ impl Body {
             let _ = self.rows.remove(start.saturating_add(line.shown));
         }
         // They may have brought a name, or a type.
-        self.tally = Tally::default();
+        self.tally = Tally::anew(self.tally.watched().clone());
         for (at, row) in self.rows.iter().enumerate() {
             self.tally.read(at, row, true);
         }
         self.arrived = self.rows.len();
     }
 
-    /// The columns: the ID, and every field at the top of the documents.
-    fn columns(&self, before: &[Column]) -> Vec<Column> {
-        let known: HashMap<&ColumnKey, usize> = before
-            .iter()
-            .map(|column| (&column.key, column.characters))
-            .collect();
-        // A column keeps its width while others are read.
-        let wide = |key: &ColumnKey, now: usize| known.get(key).map_or(now, |was| now.max(*was));
-        let fields = self.tally.discovery.names().iter().filter_map(|name| {
-            let key = ColumnKey::Field(FieldPath::of(name)?);
-            Some(Column {
-                characters: wide(&key, self.tally.characters(name)),
-                kind: self.tally.kind(name),
-                key,
-                itself: true,
-            })
-        });
-        let id = Column {
-            characters: wide(&ColumnKey::Id, self.tally.id_characters()),
-            key: ColumnKey::Id,
-            kind: None,
-            itself: true,
-        };
-        std::iter::once(id).chain(fields).collect()
+    /// Has the columns made that `arranged` asks for beyond the fields at the top.
+    fn watch(&mut self, arranged: &Arranged) {
+        let rows = self.rows.iter().map(|row| (&**row, true));
+        self.tally.watch(&arranged.watched(), rows);
     }
 }
 
@@ -344,8 +332,9 @@ impl Body {
 pub struct Several {
     /// None in a restored tab until its query came from the history.
     plan: Option<Rc<Plan>>,
-    /// The targets as the session keeps them.
+    /// The targets and the layout as the session keeps them; `renote` when the layout changed since.
     noted: Option<Arc<str>>,
+    renote: bool,
     /// The entry of the history that holds the query, and what tells it.
     entry: Option<u64>,
     record: Option<RunRecord>,
@@ -362,10 +351,13 @@ pub struct Several {
     confirmed: Option<LargeRead>,
     /// Why nothing was run, or not anew.
     pub halted: Option<Halted>,
-    columns: Rc<Vec<Column>>,
+    columns: Arc<Vec<Column>>,
+    arranged: Arranged,
     revision: u64,
     loads: u64,
     behind: bool,
+    /// Where the tab was scrolled to when it let go of what it had read (UX-308).
+    scrolled: Option<Scrolled>,
 }
 
 impl std::fmt::Debug for Several {
@@ -377,26 +369,73 @@ impl std::fmt::Debug for Several {
     }
 }
 
+/// Whether `view` holds an order or a local filter, which the table of a collection has and that of
+/// a result has not.
+pub(super) fn is_more_than_columns(view: &SavedViewShown) -> bool {
+    view.view.filter.is_some() || !outlook_of(&view.view).sort.is_empty()
+}
+
+impl Arranges for Several {
+    fn pattern(&self) -> Option<String> {
+        let of = |line: &Line| pattern(line.goal.way.path(), line.goal.way.is_group());
+        let (first, others) = self.shown.lines.split_first()?;
+        let first = of(first);
+        others.iter().all(|line| of(line) == first).then_some(first)
+    }
+
+    fn laid(&self) -> Laid<'_> {
+        let mut groups = self.shown.lines.iter().map(|line| line.goal.way.is_group());
+        let ids = match groups.next() {
+            Some(first) if groups.any(|it| it != first) => Ids::Either,
+            Some(true) => Ids::Paths,
+            _ => Ids::Short,
+        };
+        let own = self.pattern().is_none();
+        Laid::new(&self.columns, &self.arranged, &self.shown.tally, ids, own)
+    }
+
+    fn arranged(&mut self) -> &mut Arranged {
+        &mut self.arranged
+    }
+
+    fn lay(&mut self, layout: Option<ColumnLayout>) {
+        self.arranged.set(layout);
+        self.renote = true;
+        self.shown.watch(&self.arranged);
+        if let Some(coming) = &mut self.coming {
+            coming.watch(&self.arranged);
+        }
+        // What was not read has no columns yet.
+        if !self.columns.is_empty() {
+            self.show();
+        }
+        self.arranged.arrange(&self.columns);
+    }
+}
+
 impl Several {
-    fn over(plan: Option<Rc<Plan>>, goals: Vec<Goal>) -> Self {
+    fn over(plan: Option<Rc<Plan>>, lines: Vec<Line>, arranged: Arranged) -> Self {
         Self {
             plan,
-            noted: kept(&goals).map(Into::into),
+            noted: None,
+            renote: true,
             entry: None,
             record: None,
             lost: false,
             fetch: None,
-            shown: Body::new(goals.into_iter().map(Line::new).collect()),
+            shown: Body::new(lines, &arranged),
             coming: None,
             running: None,
             is_run: false,
             asks: None,
             confirmed: None,
             halted: None,
-            columns: Rc::default(),
+            columns: Arc::default(),
+            arranged,
             revision: 0,
             loads: 0,
             behind: false,
+            scrolled: None,
         }
     }
 
@@ -409,14 +448,28 @@ impl Several {
             aggregations: Vec::new(),
             ..query.clone()
         };
-        Some(Self::over(Some(Rc::new(Plan { query, answers })), goals))
+        let plan = Some(Rc::new(Plan { query, answers }));
+        let lines = goals.into_iter().map(Line::new).collect();
+        let mut tab = Self::over(plan, lines, Arranged::default());
+        if tab.pattern().is_some() {
+            tab.arranged = Arranged::fresh();
+        }
+        Some(tab)
     }
 
     /// What the session kept in `detail` of such a tab.
     pub(super) fn restored(detail: &Detail) -> Self {
-        let goals = read_kept(detail.view.as_deref());
-        let mut tab = Self::over(None, goals);
+        let (goals, layout) = read_kept(detail.view.as_deref());
+        let mut arranged = Arranged::default();
+        arranged.begin(layout);
+        let lines = goals.into_iter().map(Line::new).collect();
+        let mut tab = Self::over(None, lines, arranged);
+        if let Some(name) = &detail.saved_view {
+            tab.be_view(name);
+        }
+        // What cannot be read stays as it is.
         tab.noted.clone_from(&detail.view);
+        tab.renote = false;
         tab.entry = detail.query;
         tab.lost = detail.query.is_none();
         tab
@@ -427,11 +480,12 @@ impl Several {
         let lines = self.shown.lines.iter().map(Line::anew).collect();
         Self {
             noted: self.noted.clone(),
+            renote: self.renote,
             entry: self.entry,
             record: self.record.clone(),
             lost: self.lost,
-            shown: Body::new(lines),
-            ..Self::over(self.plan.clone(), Vec::new())
+            scrolled: self.scrolled,
+            ..Self::over(self.plan.clone(), lines, self.arranged.copied())
         }
     }
 
@@ -448,7 +502,7 @@ impl Several {
         }
     }
 
-    fn is_loaded(&self) -> bool {
+    pub(super) fn is_loaded(&self) -> bool {
         let line = |line: &Line| line.read || line.is_loading() || line.halted.is_some();
         self.running.is_some()
             || self.halted.is_some()
@@ -464,6 +518,33 @@ impl Several {
             kind: QUERY_RESULT,
             ..spot.place()
         })
+    }
+
+    // ----- the saved views ----------------------------------------------------------------------
+
+    /// What a saved view keeps of it: the columns. The documents stand in the order of the targets,
+    /// and none is filtered out.
+    pub(super) fn as_view(&self) -> ViewState {
+        state_of(&Outlook {
+            view: DataView::Table,
+            columns: self.arranged.layout(),
+            ..Outlook::default()
+        })
+    }
+
+    /// Shows the columns of `view`. Whether that is all there is to it.
+    pub(super) fn show_view(&mut self, view: &SavedViewShown) -> bool {
+        self.arranged.forget_own();
+        self.lay(outlook_of(&view.view).columns);
+        self.be_view(&view.name);
+        !is_more_than_columns(view)
+    }
+
+    /// Shows the columns as their pattern's layout says, which is taken over next.
+    pub(super) fn leave_view(&mut self) {
+        self.arranged.forget_own();
+        self.lay(None);
+        self.be_no_view();
     }
 
     // ----- asking -------------------------------------------------------------------------------
@@ -519,7 +600,7 @@ impl Several {
         self.running = Some(running);
         let body = Body {
             asked,
-            ..Body::new(lines)
+            ..Body::new(lines, &self.arranged)
         };
         // Each keeps what it says while its page is read anew.
         for line in &mut self.shown.lines {
@@ -802,15 +883,20 @@ impl Several {
 
     fn replace(&mut self, body: Body) {
         self.shown = body;
-        self.columns = Rc::default();
+        self.columns = Arc::default();
         self.loads = self.loads.wrapping_add(1);
         self.show();
     }
 
     fn show(&mut self) {
-        let columns = self.shown.columns(&self.columns);
+        let before = self.columns.iter();
+        let known: HashMap<_, _> = before.map(|it| (&it.key, it.characters)).collect();
+        // A column keeps its width while others are read.
+        let wide = |key: &ColumnKey, now: usize| known.get(key).map_or(now, |was| now.max(*was));
+        let columns = self.shown.tally.columns(wide);
         if columns != *self.columns {
-            self.columns = Rc::new(columns);
+            self.columns = Arc::new(columns);
+            self.arranged.arrange(&self.columns);
         }
         self.revision = self.revision.wrapping_add(1);
     }
@@ -874,12 +960,29 @@ impl Several {
     /// entry its query became.
     pub(super) fn noted(&mut self, detail: &Detail) -> (Detail, bool) {
         self.follow_record();
+        if std::mem::take(&mut self.renote) {
+            let goals: Vec<_> = self.lines().iter().map(|line| line.goal.clone()).collect();
+            self.noted = kept(&goals, self.arranged.layout().as_ref()).map(Into::into);
+        }
         let detail = Detail {
             query: self.entry,
             view: self.noted.clone(),
+            saved_view: self.laid().saved_view().map(str::to_owned),
             ..detail.clone()
         };
         (detail, self.record.is_some())
+    }
+
+    /// Notes where the tab, which holds nothing any more, was scrolled to.
+    pub(super) fn left_scrolled(&mut self, at: Scrolled) {
+        self.scrolled = Some(at);
+    }
+
+    /// Where the tab is to be scrolled to, once: when its targets were read again as far as they
+    /// are read at first.
+    pub(super) fn take_scrolled(&mut self) -> Option<Scrolled> {
+        let there = self.is_read() && !self.is_loading();
+        there.then(|| self.scrolled.take()).flatten()
     }
 
     // ----- what is shown ------------------------------------------------------------------------
@@ -895,9 +998,10 @@ impl Several {
         &self.shown.rows
     }
 
+    /// The columns of the documents, as the user arranged them (UX-101).
     #[must_use]
-    pub const fn columns(&self) -> &Rc<Vec<Column>> {
-        &self.columns
+    pub fn laid(&self) -> Laid<'_> {
+        Arranges::laid(self)
     }
 
     /// Rises with everything that changes what is shown.
@@ -936,24 +1040,22 @@ impl Several {
     /// The document at `spot`, when it was loaded here.
     #[must_use]
     pub fn found(&self, spot: &Spot) -> Option<&DataRow> {
-        let mut first = 0_usize;
-        for line in &self.shown.lines {
-            let start = first;
-            first = first.saturating_add(line.shown);
-            let goal = &line.goal;
-            if goal.connection != spot.connection || goal.database != spot.database {
-                continue;
-            }
-            let rows = self.shown.rows.iter_from(start).take(line.shown);
-            let found = rows.map(|row| &**row).find(|row| {
-                let path = spot.path().unwrap_or_default();
-                path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot
-            });
-            if found.is_some() {
-                return found;
-            }
+        (0..self.shown.lines.len()).find_map(|line| self.found_in(line, spot))
+    }
+
+    /// The document at `spot`, when the target `at` brought it.
+    pub(super) fn found_in(&self, at: usize, spot: &Spot) -> Option<&DataRow> {
+        let line = self.shown.lines.get(at)?;
+        let goal = &line.goal;
+        if goal.connection != spot.connection || goal.database != spot.database {
+            return None;
         }
-        None
+        let rows = self.shown.rows.iter_from(self.shown.start(at));
+        let mut rows = rows.take(line.shown).map(|row| &**row);
+        rows.find(|row| {
+            let path = spot.path().unwrap_or_default();
+            path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot
+        })
     }
 
     /// The query has a projection, so that no row is the whole document (FS-045).

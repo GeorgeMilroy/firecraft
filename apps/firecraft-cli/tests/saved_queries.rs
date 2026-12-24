@@ -155,6 +155,44 @@ fn a_query_goes_from_the_history_to_a_saved_query_and_a_file() {
     assert_eq!(left["total"], 1);
 }
 
+/// What is saved goes to a settings file, which is shown before it is brought in and needs a choice
+/// for a query that is saved already (FS-058).
+#[test]
+fn the_saved_queries_go_to_a_settings_file_and_come_back() {
+    covers!(E: "PRD-020", "QA-051");
+    let machine = Machine::new("cli-query-files");
+    let first = machine.ok(
+        "firestore.queries.save",
+        &json!({"query": orders(), "name": "Orders", "folder": "Shop", "scope": "all"}),
+    );
+    let exported = machine.ok("firestore.query_files.export", &json!({}));
+    assert_eq!(exported["queries"], 1);
+    let file = exported["contents"].clone();
+
+    let shown = machine.ok("firestore.query_files.import", &json!({"contents": file}));
+    assert_eq!(shown["applied"], false);
+    assert_eq!(shown["existing"], 1);
+    let refused = machine.fails(
+        "firestore.query_files.import",
+        &json!({"contents": file, "apply": true}),
+    );
+    assert_eq!(refused["code"], "queries.import_choice_missing");
+    let copied = machine.ok(
+        "firestore.query_files.import",
+        &json!({"contents": file, "apply": true, "existing": "copy"}),
+    );
+    assert_eq!(copied["copied"], 1);
+
+    let listed = machine.ok("firestore.queries.list", &json!({}));
+    let saved = listed["queries"].as_array().unwrap();
+    assert_eq!(
+        saved.len(),
+        2,
+        "the shown and the refused import saved nothing"
+    );
+    assert!(saved.iter().any(|query| query["id"] == first["id"]));
+}
+
 /// Clearing the history needs its confirmation in the CLI, and a text that is no query is refused
 /// with its parts on standard output (SEC-124, FS-210).
 #[test]

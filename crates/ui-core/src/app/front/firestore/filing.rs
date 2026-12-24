@@ -19,15 +19,11 @@ use crate::app::data::{Chosen, Mailbox, failure, read_chosen};
 use crate::app::front::data::Reach;
 use crate::app::view::said;
 use crate::app::workspace::model::{TabId, Workspace};
+use crate::tokens::data::{FILE_NAME_CHARACTERS, FILE_REASONS};
 use crate::wire;
 
 /// The label of the picker's filter, which the host translates.
 pub const QUERY_FILES: firecraft_i18n::Key = firecraft_i18n::key!("FireCraft query files");
-
-/// The most characters of a collection's ID in the name that is suggested.
-const NAMED: usize = 60;
-/// The most reasons that are said of a file that cannot be read.
-const REASONS: usize = 3;
 
 type Answer<T> = Mailbox<Result<Option<T>, Error>>;
 
@@ -73,7 +69,7 @@ fn name_for(id: &str) -> String {
     let plain = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    let id: String = plain.take(NAMED).collect();
+    let id: String = plain.take(FILE_NAME_CHARACTERS).collect();
     if id.is_empty() {
         tr!(context: "file name", "query.json")
     } else {
@@ -107,8 +103,8 @@ fn refuse(library: &mut Library, name: &str, reasons: &[Unread]) {
         "{name} was not opened, and nothing was changed.",
         name = name
     )];
-    words.extend(reasons.iter().take(REASONS).map(Unread::said));
-    let more = reasons.len().saturating_sub(REASONS);
+    words.extend(reasons.iter().take(FILE_REASONS).map(Unread::said));
+    let more = reasons.len().saturating_sub(FILE_REASONS);
     if more > 0 {
         words.push(tr!(
             one: "{count} more part cannot be read.",

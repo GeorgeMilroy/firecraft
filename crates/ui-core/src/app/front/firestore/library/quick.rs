@@ -10,9 +10,7 @@ use super::super::spot::Spot;
 use super::{Library, Mark, Naming, News, Reach, Saving, ended, report};
 use crate::app::workspace::model::TabId;
 use crate::data_views::value::inert;
-
-/// The most numbers that are tried for a name.
-const MOST: u32 = 200;
+use crate::tokens::data::NAME_NUMBERS;
 
 /// A query on its way to be saved.
 pub(super) struct Quick {
@@ -25,8 +23,9 @@ pub(super) struct Quick {
 /// `id` with `at`, within the bounds of a name with a number after it. What cannot be in a name
 /// is replaced by the mark that is shown for it.
 fn base_of(id: &str, at: &str) -> String {
-    // " (200)" and the space before the time.
-    let rest = at.chars().count().saturating_add(7);
+    // The longest number, and the space before the time.
+    let number = format!(" ({NAME_NUMBERS})").chars().count();
+    let rest = at.chars().count().saturating_add(number).saturating_add(1);
     let most = MAX_NAME_CHARACTERS.saturating_sub(rest);
     let id: String = inert(id).0.trim().chars().take(most).collect();
     format!("{id} {at}")
@@ -87,7 +86,7 @@ impl Library {
                     self.saved.stale = true;
                     news.extend(quick.saving.saved(saved));
                 }
-                Err(error) if error.code() == NAME_EXISTS && quick.number < MOST => {
+                Err(error) if error.code() == NAME_EXISTS && quick.number < NAME_NUMBERS => {
                     quick.number = quick.number.saturating_add(1);
                     quick.saving.name = format!("{} ({})", quick.base, quick.number);
                     quick.saving.send(engine, false);

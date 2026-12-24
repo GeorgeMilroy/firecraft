@@ -318,3 +318,11 @@ pub const FIND_TEXT: usize = 1_000;
 pub const FIND_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 /// The most matches of one line that are framed one by one; with more the line is framed.
 pub const FIND_FRAMES: usize = 100;
+
+/// The most characters of a collection's ID in the name that is suggested for a query's file, and
+/// the most reasons that are said of a file that cannot be read (FS-214).
+pub const FILE_NAME_CHARACTERS: usize = 60;
+pub const FILE_REASONS: usize = 3;
+
+/// The most numbers that are tried for the name of a query that is saved in one step (FS-213).
+pub const NAME_NUMBERS: u32 = 200;

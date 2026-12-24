@@ -211,12 +211,12 @@ pub fn second(at: UtcTime, system: &SystemTime) -> String {
     let minutes = i64::from(system.offset_minutes(at).unwrap_or(0));
     let millis = minutes.saturating_mul(time::MINUTE_MILLIS);
     let local = at.millis_since_epoch().saturating_add(millis);
-    let civil = UtcTime::from_millis_since_epoch(local).to_civil();
-    let date = civil.date();
-    format!(
-        "{date}T{:02}:{:02}:{:02}",
-        civil.hour, civil.minute, civil.second
-    )
+    let mut said = UtcTime::from_millis_since_epoch(local).to_string();
+    // Without the fraction and the mark of UTC, which this is not.
+    if let Some(end) = said.find('.') {
+        said.truncate(end);
+    }
+    said
 }
 
 /// How long before `now` the instant `at` was, in whole units rounded down: "just now" under a

@@ -94,7 +94,7 @@ fn asked(rig: &Rig, stage: &mut Stage<AppView>) {
 }
 
 /// Takes away what was said.
-fn dismissed(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn dismissed(rig: &Rig, stage: &mut Stage<AppView>) {
     loop {
         let tree = stage.tree();
         let Some(button) = tree.all("Button").find(|it| it.name == "Dismiss") else {
@@ -250,7 +250,7 @@ fn a_run_is_deleted_and_the_history_cleared_once_it_is_confirmed() {
 // ----- saved queries -------------------------------------------------------------------------
 
 /// A few saved queries in folders, and the builder with one of them.
-fn after_saves(rig: &Rig) -> Stage<AppView> {
+pub fn after_saves(rig: &Rig) -> Stage<AppView> {
     let mut stage = building(rig);
     older(rig, &mut stage);
     save(rig, &mut stage, "Over forty", "people/ages");

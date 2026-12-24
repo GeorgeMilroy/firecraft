@@ -16,6 +16,7 @@ pub enum Key {
     W,
     Comma,
     Tab,
+    Space,
     Backslash,
     CloseBracket,
     OpenBracket,

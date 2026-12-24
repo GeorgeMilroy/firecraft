@@ -20,6 +20,7 @@ pub mod listed;
 pub mod logged;
 pub mod many;
 pub mod meter;
+pub mod peek;
 pub mod query;
 pub mod remember;
 pub mod rows;
@@ -55,6 +56,7 @@ use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::logged::{Logged, Looking};
 use self::meter::Meter;
+use self::peek::{Peek, Shows};
 use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
@@ -65,6 +67,7 @@ use crate::app::connections::Connections;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
 use crate::data_views::layout::ColumnKey;
+use crate::data_views::rows::DataRow;
 use crate::status::Status;
 use crate::wire;
 
@@ -157,6 +160,21 @@ pub enum Reading {
     SaveTyped(Spot),
     /// What is asked of the documents themselves.
     Write(WriteDeed),
+    /// Shows a document over the tab in front, to be read only (UX-312). One that the tab has not
+    /// loaded is read at once when `told`, because what that costs was said, and otherwise once
+    /// the peek has said it.
+    Peek {
+        spot: Spot,
+        told: bool,
+    },
+    /// The same for a saved query, by its ID, which is on this device.
+    PeekSaved(String),
+    /// Reads the document that is peeked at, or reads it again.
+    ReadPeek,
+    StopPeek,
+    ClosePeek,
+    /// Opens what is peeked at in a tab of its own, with what was read of it.
+    OpenPeeked,
 }
 
 impl Reading {
@@ -226,6 +244,10 @@ pub struct Firestore {
     pub writing: Writing,
     /// The documents of a change of the log that were read last, to find out what became of it.
     pub looking: Option<Looking>,
+    /// What is shown over the tab in front, to be read only.
+    peek: Option<Peek>,
+    /// How many peeks were opened.
+    peeks: u64,
     /// The saved query that is opened once its place was asked for.
     opening: Option<Origin>,
     /// How many times something was asked for.
@@ -278,6 +300,16 @@ pub fn unreachable(view: &ConnectionView) -> Option<(&ServiceReport, UtcTime)> {
         .iter()
         .find(|service| service.service == ServiceName::Firestore)?;
     (report.outcome != Outcome::Reachable).then_some((report, last.at))
+}
+
+/// The row of `collection` that is the document at `spot`, with its place among the rows.
+fn row_at<'a>(collection: &'a Collection, spot: &Spot) -> Option<(usize, &'a DataRow)> {
+    // Most rows are told apart by their ID, without the path of each being made.
+    let path = spot.path().unwrap_or_default();
+    let rows = collection.rows().iter().enumerate();
+    let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
+    let row = rows.find(|(at, _)| collection.spot_of(*at).as_ref() == Some(spot));
+    row.map(|(at, row)| (at, &**row))
 }
 
 /// The engine for the requests of `asks`; none is the navigator.
@@ -435,6 +467,10 @@ impl Firestore {
         if !self.sizes.keys().all(|tab| there(*tab)) {
             Rc::make_mut(&mut self.sizes).retain(|tab, _| there(*tab));
         }
+        let stays = |peek: &Peek| peek.is_over(workspace);
+        if !self.peek.as_ref().is_none_or(stays) {
+            self.peek = None;
+        }
         self.writing.let_go(workspace);
         self.remembered.let_go(workspace);
         self.kept
@@ -453,12 +489,7 @@ impl Firestore {
             ),
             Content::Document(_) => return None,
             Content::Collection(collection) => {
-                // Most rows are told apart by their ID, without the path of each being made.
-                let path = spot.path().unwrap_or_default();
-                let rows = collection.rows().iter().enumerate();
-                let mut rows = rows.filter(|(_, row)| path.ends_with(row.id.as_str()));
-                let row = rows.find(|(at, _)| collection.spot_of(*at).as_ref() == Some(spot));
-                let row = row.map(|(_, row)| &**row);
+                let row = row_at(collection, spot).map(|(_, row)| row);
                 if row.is_none() && collection.spot() != spot {
                     return None;
                 }
@@ -479,6 +510,40 @@ impl Firestore {
         })
     }
 
+    /// What is shown over the tab in front, to be read only (UX-312).
+    #[must_use]
+    pub const fn peek(&self) -> Option<&Peek> {
+        self.peek.as_ref()
+    }
+
+    /// Lets go of it, and of the read that is on its way for it.
+    pub fn close_peek(&mut self) {
+        self.peek = None;
+    }
+
+    /// What `tab` has loaded of the document at `spot`; none when a peek has to read it. A row
+    /// that a query brought some fields of is not the document.
+    #[must_use]
+    pub fn known_in(&self, tab: TabId, spot: &Spot) -> Option<document::Found> {
+        match self.tabs.get(&tab)? {
+            Content::Document(document) => {
+                let found = document.found().filter(|_| document.spot() == spot);
+                found.cloned()
+            }
+            Content::Collection(collection) => {
+                if collection.is_partial() {
+                    return None;
+                }
+                let (at, row) = row_at(collection, spot)?;
+                Some(if collection.missing().contains(&at) {
+                    document::Found::Missing { gone: false }
+                } else {
+                    document::Found::Document(row.clone())
+                })
+            }
+        }
+    }
+
     /// Shows a document as a change left it, wherever it is shown.
     fn land(&mut self, landed: Landed) {
         let Landed {
@@ -495,7 +560,8 @@ impl Firestore {
                     Content::Collection(collection) => collection.knows(&spot, &path),
                     Content::Document(document) => *document.spot() == spot,
                 });
-                if shown {
+                let peeked = self.peek.as_ref().and_then(Peek::shown_document);
+                if shown || peeked.is_some_and(|it| *it.spot() == spot) {
                     self.writing.read_again(spot, this, path);
                 }
                 return;
@@ -509,6 +575,14 @@ impl Firestore {
                 }
                 Content::Document(_) => {}
             }
+        }
+        let peeked = self.peek.as_mut().and_then(Peek::document_mut);
+        // One that waits for the user to have it read goes on waiting.
+        if let Some(peeked) = peeked
+            && *peeked.spot() == spot
+            && (peeked.found().is_some() || peeked.is_loading())
+        {
+            peeked.landed(&path, now.as_ref());
         }
         for listed in self.listed.values_mut() {
             listed.landed(&spot, now.is_some());
@@ -616,7 +690,7 @@ impl Firestore {
 
     /// Takes in what the tabs asked for and what has arrived by now. Whether a request ended.
     fn take_in(&mut self, reader: &Reader) -> bool {
-        let mut ended = false;
+        let mut ended = self.peek.as_mut().is_some_and(Peek::follow);
         for (tab, content) in &mut self.tabs {
             let engine = reader.in_tab(*tab);
             ended |= match content {
@@ -1068,8 +1142,75 @@ impl Firestore {
                 });
                 self.writing = writing;
             }
+            Reading::Peek { spot, told } => {
+                let tab = workspace.focused_tab().map(|tab| tab.id());
+                let this = project(&spot.connection)
+                    .and_then(|project| DatabaseName::new(&project, &spot.database));
+                if let (Some(tab), Some(this), SpotKind::Document) = (tab, this, spot.kind()) {
+                    let found = self.known_in(tab, &spot);
+                    let reads = found.is_none() && told;
+                    self.peeks = self.peeks.wrapping_add(1);
+                    self.peek = Peek::document(workspace, self.peeks, (spot, this), found);
+                    if let Some(peek) = self.peek.as_mut().filter(|_| reads) {
+                        peek.read(engine);
+                    }
+                }
+            }
+            Reading::PeekSaved(id) => {
+                self.peeks = self.peeks.wrapping_add(1);
+                self.peek = Peek::saved(workspace, self.peeks, invoker, &id);
+            }
+            Reading::ReadPeek => {
+                if let Some(peek) = &mut self.peek {
+                    peek.read(engine);
+                }
+            }
+            Reading::StopPeek => {
+                if let Some(peek) = &mut self.peek {
+                    peek.stop();
+                }
+            }
+            Reading::ClosePeek => self.peek = None,
+            Reading::OpenPeeked => match self.peek.take().map(Peek::into_shows) {
+                Some(Shows::Document(document)) => {
+                    let spot = document.spot().clone();
+                    if let Some(project) = project(&spot.connection) {
+                        self.promote(engine, workspace, *document, &project);
+                        return true;
+                    }
+                }
+                Some(Shows::Saved(saved)) => {
+                    let front = in_front(workspace);
+                    self.library.open_saved(invoker, &saved.id, false, front);
+                }
+                None => {}
+            },
         }
         false
+    }
+
+    /// Opens the document that was peeked at in a tab, which reads it only when the peek did not.
+    fn promote(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        document: Document,
+        project: &str,
+    ) {
+        let spot = document.spot().clone();
+        if document.found().is_none() || document.is_loading() {
+            self.open(engine, workspace, &spot, true, project);
+            return;
+        }
+        let (tab, _) = workspace.open(Visit::at(spot.place()), true);
+        if workspace.tab(tab).is_some_and(|tab| tab.loaded()) {
+            return;
+        }
+        self.put_away(tab);
+        self.remembered.was_loaded(tab);
+        self.remembered.forget_scrolled(tab, &spot);
+        workspace.set_loaded(tab, true);
+        self.tabs.insert(tab, Content::Document(Box::new(document)));
     }
 
     /// Everything that `tab` holds, and what is said of that now.
@@ -1572,6 +1713,7 @@ mod tests {
     mod library;
     mod logged;
     mod many;
+    mod peeking;
     mod queries;
     mod session;
     mod sorting;

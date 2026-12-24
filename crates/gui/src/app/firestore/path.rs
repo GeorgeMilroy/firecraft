@@ -8,6 +8,7 @@ use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::tokens::workspace::TRAIL_PARTS;
 use gpui::prelude::*;
 use gpui::{
@@ -178,7 +179,8 @@ impl AppView {
         }
     }
 
-    /// A click that opens `spot`: with `Mod` held, in a tab of its own (UX-020).
+    /// A click that opens `spot`: with `Mod` held, in a tab of its own (UX-020), and with Alt held
+    /// only to be looked at (UX-312).
     pub(super) fn opens(
         &self,
         spot: &Spot,
@@ -187,6 +189,10 @@ impl AppView {
         let spot = spot.clone();
         cx.listener(move |this, event: &ClickEvent, window, cx| {
             let spot = spot.clone();
+            if event.modifiers().alt {
+                this.peek_at(spot, window, cx);
+                return;
+            }
             let reading = if keys::command(event.modifiers()) {
                 Reading::OpenInNewTab(spot)
             } else {
@@ -204,6 +210,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let (beside, pressed, asked) = (spot.clone(), spot.clone(), spot.clone());
+        let peeked = spot.clone();
         div()
             .id(id_of("of", spot.path().unwrap_or_default()))
             .min_w(Theme::of(cx).target)
@@ -221,6 +228,14 @@ impl AppView {
                     this.segment_menu(&pressed, event.position, window, cx);
                 }),
             )
+            // Before the part itself takes the key as a press.
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if keys::is(shortcuts::PEEK, event) {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.peek_at(peeked.clone(), window, cx);
+                }
+            }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if asks_for_menu(event) {
                     cx.stop_propagation();
@@ -252,6 +267,7 @@ impl AppView {
                 vec![read(Reading::OpenInNewTab(spot.clone()))],
             )
             .into(),
+            self.peek_offer(spot, tr!("Peek")).into(),
         ];
         offers.push(match spot.path() {
             Some(path) => copy_text(tr!("Copy the path up to here"), path.to_owned()),
@@ -418,7 +434,15 @@ impl AppView {
                 .truncate()
                 .px(theme.space.xs)
                 .child(words(last.id(), Type::Mono, c.text, theme).truncate());
-            self.with_menu(name, &last, cx)
+            let here = last.clone();
+            self.with_menu(name, &last, cx).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.modifiers.alt {
+                        this.peek_at(here.clone(), window, cx);
+                    }
+                }),
+            )
         }))
     }
 }

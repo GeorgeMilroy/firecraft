@@ -43,6 +43,7 @@ impl Section {
 }
 
 /// What a read of the document found.
+#[derive(Clone)]
 pub enum Found {
     Document(DataRow),
     /// No document at the path; there may be documents below it.
@@ -105,20 +106,25 @@ pub fn size_of(spot: &Spot, row: &DataRow, edition: Edition) -> Option<Size> {
 
 impl Document {
     pub(super) fn open(engine: &Reader, spot: Spot, this: DatabaseName) -> Self {
-        let mut document = Self {
+        let mut document = Self::known(spot, this, None);
+        document.read(engine);
+        document
+    }
+
+    /// The document as it was `found` before; nothing is read.
+    pub(super) fn known(spot: Spot, this: DatabaseName, found: Option<Found>) -> Self {
+        Self {
             spot,
             this,
             section: Section::default(),
             open: HashSet::new(),
             json: JsonViewState::default(),
-            found: None,
+            found,
             halted: None,
             running: None,
             revision: 0,
             loads: 0,
-        };
-        document.read(engine);
-        document
+        }
     }
 
     /// Reads it, or reads it again: one read.

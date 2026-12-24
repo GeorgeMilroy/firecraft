@@ -79,7 +79,12 @@ impl AppView {
     }
 
     /// Says something that is over once it is read.
-    pub(super) fn say_briefly(&self, text: String, window: &Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn say_briefly(
+        &self,
+        text: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let toast = Toast::new(Tone::Info, text);
         let toasts = &self.held.toasts;
         toasts.update(cx, |toasts, cx| toasts.show(toast, window, cx));

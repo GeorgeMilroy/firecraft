@@ -138,6 +138,13 @@ impl AppView {
             Deed::does(tr!("Run"), None, open(true))
                 .unless(gone())
                 .into(),
+            Deed::new(
+                tr!("Peek"),
+                Some(Icon::Eye),
+                vec![read(Reading::PeekSaved(id.to_owned()))],
+            )
+            .shortcut(Self::peek_keys())
+            .into(),
             Offer::Line,
             deed(
                 tr!("Rename or move"),

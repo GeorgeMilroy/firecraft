@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Role,
-    ScrollHandle, SharedString, Stateful, Subscription, Window, div, px,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Role, ScrollHandle, SharedString, Stateful, Subscription, Window, div, px,
 };
 
 use super::Use;
@@ -21,11 +21,16 @@ use super::scroll::ScrollArea;
 use super::table::frame_around;
 use super::value::{Value, json};
 use crate::icons::Icon;
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines};
 use crate::theme::Theme;
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
+use firecraft_ui_core::shortcuts;
+
+/// How many fields are measured for the height of all of them.
+const PAGE: usize = 60;
 
 /// The user closed the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +45,8 @@ pub enum Opened {
     Edit,
     /// What the field at this place refers to.
     Field(usize),
+    /// The same, to be shown over the view.
+    Peek(usize),
 }
 
 /// A field of the row.
@@ -167,13 +174,28 @@ impl Field {
                     }),
             )
             .children(self.link.clone().zip(link).map(|(link, focus)| {
-                div().flex().child(
+                let peeks = cx.listener(move |_, event: &KeyDownEvent, window, cx| {
+                    if keys::is(shortcuts::PEEK, event) {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        cx.emit(Opened::Peek(at));
+                    }
+                });
+                // Before the button itself takes the key as a press.
+                div().flex().capture_key_down(peeks).child(
                     Button::new("open-field", link)
                         .shown(tr!("Open"))
                         .icon(Icon::ExternalLink)
                         .height(Height::Compact)
                         .focus(focus)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Opened::Field(at)))),
+                        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                            let peeks = event.modifiers().alt;
+                            cx.emit(if peeks {
+                                Opened::Peek(at)
+                            } else {
+                                Opened::Field(at)
+                            });
+                        })),
                 )
             }))
     }
@@ -190,6 +212,8 @@ pub struct Details {
     fields: Vec<Field>,
     /// The name of the button that opens the row itself.
     open: Option<SharedString>,
+    /// What is around it names it and closes it.
+    bare: bool,
     /// The button that edits the row, and whether it can be edited now.
     edit: Option<(FocusHandle, Use)>,
     filter: Entity<TextField>,
@@ -236,6 +260,7 @@ impl Details {
             fits: (0..fields.len()).collect(),
             fields,
             open: None,
+            bare: false,
             edit: None,
             filter,
             links: HashMap::new(),
@@ -418,6 +443,33 @@ impl Details {
         }
     }
 
+    /// Without its own title and buttons, inside something that has them.
+    #[must_use]
+    pub fn bare(self) -> Self {
+        Self { bare: true, ..self }
+    }
+
+    /// The height that all of it takes when every line fits its width.
+    #[must_use]
+    pub fn tall(&self, theme: &Theme) -> f32 {
+        let line = f32::from(Type::MonoSmall.size(theme)) * theme.line_height;
+        let more = |field: &Field| field.text.lines().skip(1).count();
+        let link = f32::from(theme.control) + f32::from(theme.space.xs);
+        let high = |field: &Field| {
+            let link = if field.link.is_some() { link } else { 0.0 };
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "a count of lines, of which few fit"
+            )]
+            let more = more(field) as f32;
+            more.mul_add(line, Self::assumed(theme) + link)
+        };
+        let filter = f32::from(theme.control) + 2.0 * f32::from(theme.space.s);
+        // No window has room for more of them.
+        let fields: f32 = self.fields.iter().take(PAGE).map(high).sum();
+        fields + filter + 3.0 * f32::from(theme.hairline)
+    }
+
     /// Offers to edit the row with a button that takes `focus`, while `usable` lets it.
     pub fn set_edit(&mut self, focus: &FocusHandle, usable: Use, cx: &mut Context<Self>) {
         let edit = Some((focus.clone(), usable));
@@ -482,7 +534,7 @@ impl Render for Details {
             .flex_col()
             .bg(c.surface)
             .text_color(c.text)
-            .child(
+            .children((!self.bare).then(|| {
                 div()
                     .flex_none()
                     .w_full()
@@ -518,8 +570,8 @@ impl Render for Details {
                         Button::icon_only("close", Icon::X, tr!("Close the details"))
                             .height(Height::Compact)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
-                    ),
-            )
+                    )
+            }))
             .child(
                 div()
                     .flex_none()

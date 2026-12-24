@@ -87,6 +87,8 @@ pub struct AppView {
     chooser: Option<firestore::columns::Open>,
     /// A value that is shown whole.
     expanded: Option<firestore::expanded::Open>,
+    /// A document or a saved query over the tab, to be read only.
+    peek: Option<firestore::peek::Open>,
     /// The find bar.
     finding: Option<firestore::finding::Open>,
     /// What the sidebar's tree shows.
@@ -220,6 +222,7 @@ impl AppView {
             going: None,
             chooser: None,
             expanded: None,
+            peek: None,
             finding: None,
             side: side::Side::default(),
             panes: HashMap::new(),
@@ -319,6 +322,7 @@ impl AppView {
         self.sync_going(window, cx);
         self.sync_chooser(window, cx);
         self.sync_expanded(window, cx);
+        self.sync_peek(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
         self.sync_finding(window, cx);
@@ -329,7 +333,8 @@ impl AppView {
         self.sync_palette(cx);
         self.sync_dialog(window, cx);
         self.sync_library(window, cx);
-        let sheet = self.dialog.is_some() && self.class == LayoutClass::Compact;
+        let sheet =
+            (self.dialog.is_some() || self.peek.is_some()) && self.class == LayoutClass::Compact;
         self.held
             .toasts
             .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
@@ -378,6 +383,7 @@ impl AppView {
             || self.going.is_some()
             || self.chooser.is_some()
             || self.expanded.is_some()
+            || self.peek.is_some()
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -728,8 +728,8 @@ impl AppView {
             let bars = [tr!("Rows").into(), tr!("Columns").into()];
             let table = Table::new(name, bars, columns, rows, cx);
             match way {
-                Way::Table | Way::Cards => table.numbered().movable().expands(),
-                Way::Tree => table.tree(),
+                Way::Table | Way::Cards => table.numbered().movable().expands().peeks(),
+                Way::Tree => table.tree().peeks(),
                 Way::Json => table.lines().numbered(),
             }
         });
@@ -973,12 +973,16 @@ impl AppView {
                 return;
             }
             Opened::Row => current,
-            Opened::Field(at) => self.pane(tab).and_then(|pane| {
+            Opened::Field(at) | Opened::Peek(at) => self.pane(tab).and_then(|pane| {
                 let links = &pane.beside.as_ref()?.links;
                 Some(referred(&pane.spot, links.get(at)?.as_ref()?))
             }),
         };
-        self.open_spot(spot, window, cx);
+        if let (Opened::Peek(_), Some(spot)) = (event, &spot) {
+            self.peek_at(spot.clone(), window, cx);
+        } else {
+            self.open_spot(spot, window, cx);
+        }
     }
 
     pub(super) fn open_spot(
@@ -1003,6 +1007,9 @@ impl AppView {
             cards::Event::Opened(row) => {
                 let spot = self.document_at(tab, Way::Cards, *row);
                 self.open_spot(spot, window, cx);
+            }
+            cards::Event::Peek(row) => {
+                self.peek_row(tab, Way::Cards, (*row, ""), window, cx);
             }
             cards::Event::Menu(row, at) => {
                 let at = at.unwrap_or_else(|| self.under_strip(tab));
@@ -1068,6 +1075,7 @@ impl AppView {
             }
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
             Event::Expand { row, column } => self.expand(tab, *row, column, window, cx),
+            Event::Peek { row, column } => self.peek_row(tab, way, (*row, column), window, cx),
             Event::Copy => self.copy_shown(tab, false, window, cx),
             Event::Menu { row, column, at } => {
                 self.data_menu(tab, way, *row, column, *at, window, cx);
@@ -1307,7 +1315,7 @@ impl AppView {
 }
 
 /// Where `reference` leads, from a place of the same project.
-fn referred(from: &Spot, reference: &Reference) -> Spot {
+pub(super) fn referred(from: &Spot, reference: &Reference) -> Spot {
     Spot::database(&from.connection, reference.database.database()).at(reference.path.format())
 }
 

@@ -56,6 +56,8 @@ impl AppView {
             self.going = None;
             self.chooser = None;
             self.expanded = None;
+            self.front.firestore.close_peek();
+            self.sync_peek(window, cx);
             self.finding = None;
             self.lock = Some(Lock {
                 passphrase,

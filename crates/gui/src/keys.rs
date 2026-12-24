@@ -123,6 +123,7 @@ fn named(key: Key) -> (&'static str, String) {
         Key::W => same("w"),
         Key::Comma => same(","),
         Key::Tab => ("tab", tr!(context: "key", "Tab")),
+        Key::Space => ("space", tr!(context: "key", "Space")),
         Key::Backslash => same("\\"),
         Key::CloseBracket => same("]"),
         Key::OpenBracket => same("["),

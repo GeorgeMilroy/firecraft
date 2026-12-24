@@ -357,6 +357,9 @@ pub enum Event {
     Opened { row: usize, column: SharedString },
     /// The mark at the end of a value that does not fit was pressed: show it whole.
     Expand { row: usize, column: SharedString },
+    /// Shift+Space on this cell, or a press on it with Alt (Option on macOS): show the row, or
+    /// what the cell refers to, over the view.
+    Peek { row: usize, column: SharedString },
     /// Open or close what this row holds.
     Fold(usize),
     /// Copy the selected rows, or the active cell.
@@ -653,6 +656,8 @@ pub struct Table {
     movable: bool,
     /// A press on the mark of a cut value asks for the whole of it.
     expands: bool,
+    /// Its rows can be shown over the view.
+    peeks: bool,
     found: Option<Rc<dyn Finds>>,
     moving: Option<Moving>,
     /// A header was dragged: letting go of it is no click.
@@ -700,6 +705,7 @@ impl Table {
             resizing: None,
             movable: false,
             expands: false,
+            peeks: false,
             found: None,
             moving: None,
             dropped: false,
@@ -749,6 +755,13 @@ impl Table {
     #[must_use]
     pub fn expands(mut self) -> Self {
         self.expands = true;
+        self
+    }
+
+    /// Asks for a row to be shown over the view, with [`Event::Peek`].
+    #[must_use]
+    pub fn peeks(mut self) -> Self {
+        self.peeks = true;
         self
     }
 
@@ -1344,6 +1357,9 @@ impl Table {
             }
             ("c", _) if secondary && !shift => cx.emit(Event::Copy),
             ("space" | "enter", None) => cx.emit(Event::Sort(id)),
+            ("space", Some(row)) if shift && self.peeks => {
+                cx.emit(Event::Peek { row, column: id });
+            }
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
             ("enter" | "f2", Some(row)) => cx.emit(Event::Opened { row, column: id }),
@@ -1399,13 +1415,21 @@ impl Table {
         let Some((row, column)) = self.hit(event.position) else {
             return;
         };
+        let held = event.modifiers;
+        if self.peeks && held.alt && event.button == MouseButton::Left {
+            // What is selected stays, and so does the cell that the keys act on.
+            cx.emit(Event::Peek {
+                row,
+                column: self.column_id(column),
+            });
+            return;
+        }
         self.active = Place {
             row: Some(row),
             column,
         };
         self.pointed = true;
         cx.notify();
-        let held = event.modifiers;
         if event.button == MouseButton::Right {
             if !self.is_selected(row) {
                 self.select_only(row, cx);

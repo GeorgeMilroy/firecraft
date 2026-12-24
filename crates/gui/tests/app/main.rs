@@ -32,6 +32,7 @@ mod meaning;
 mod moving;
 mod overview;
 mod palette;
+mod peeking;
 mod pictures;
 mod privacy;
 mod querying;

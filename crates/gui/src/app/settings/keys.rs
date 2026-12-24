@@ -55,6 +55,7 @@ impl AppView {
                 tr!("Copy the selection as typed JSON"),
                 Some(pick(shortcuts::COPY_JSON, shortcuts::COPY_JSON_WEB)),
             ),
+            (tr!("Peek at the selected item"), Some(shortcuts::PEEK)),
             (
                 tr!("Go to the next tab"),
                 Some(pick(shortcuts::NEXT_TAB, shortcuts::NEXT_TAB_WEB)),

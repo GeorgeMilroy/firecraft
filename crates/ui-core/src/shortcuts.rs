@@ -69,6 +69,8 @@ pub const PREVIOUS_MATCH: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F3);
 /// Copies what is selected as Typed JSON (UX-105).
 pub const COPY_JSON: Shortcut = Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
 pub const COPY_JSON_WEB: Shortcut = Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::C);
+/// Shows the focused item over the tab, to be read only (UX-312), the same on the web.
+pub const PEEK: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::Space);
 /// Focus the next and the previous pane, and move the focused tab to the next pane
 /// (UX-310), the same on the web.
 pub const FOCUS_NEXT_PANE: Shortcut =

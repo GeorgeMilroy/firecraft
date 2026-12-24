@@ -273,7 +273,7 @@ fn a_tab_whose_connection_cannot_be_read_stays_and_says_so() {
 
 #[test]
 fn the_path_is_typed_copied_and_opened_in_parts() {
-    covers!(UI: "UX-027", "UX-020");
+    covers!(UI: "UX-027", "UX-020", "UX-314");
     let rig = stocked();
     let mut stage = rig.mount(window(1_920.0, 1_000.0));
     collection(&rig, &mut stage, "users");

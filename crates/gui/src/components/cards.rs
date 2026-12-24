@@ -19,9 +19,11 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
 
 use crate::icons::draw_glyph;
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
+use firecraft_ui_core::shortcuts;
 
 /// How many cards a page key moves by.
 const PAGE: usize = 5;
@@ -30,6 +32,8 @@ const PAGE: usize = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Opened(usize),
+    /// Shift+Space on a card, or a press on it with Alt (Option on macOS): show it over the view.
+    Peek(usize),
     /// The menu of a card, at the pointer or, without one, wherever the view puts it.
     Menu(usize, Option<Point<Pixels>>),
 }
@@ -167,6 +171,11 @@ impl Cards {
         if !super::is_plain(event) {
             return;
         }
+        if keys::is(shortcuts::PEEK, event) {
+            cx.stop_propagation();
+            cx.emit(Event::Peek(at));
+            return;
+        }
         self.active = match event.keystroke.key.as_str() {
             "down" => at.saturating_add(1).min(last),
             "up" => at.saturating_sub(1),
@@ -251,13 +260,19 @@ impl Cards {
                 .cursor_pointer()
                 .hover(move |style| style.bg(c.hover))
                 .active(move |style| style.bg(c.pressed))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.active = row;
-                    this.pointed = true;
-                    cx.emit(Event::Opened(row));
-                    cx.notify();
-                }))
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        if event.modifiers().alt {
+                            cx.emit(Event::Peek(row));
+                            return;
+                        }
+                        this.active = row;
+                        this.pointed = true;
+                        cx.emit(Event::Opened(row));
+                        cx.notify();
+                    }),
+                )
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {

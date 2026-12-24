@@ -86,6 +86,8 @@ pub struct Widths {
     pub filter: f32,
     /// A dialog whose content is a form of several rows.
     pub form: f32,
+    /// What is peeked at over a tab.
+    pub peek: f32,
     /// The label column of a form.
     pub label: f32,
     /// The columns of a project's row on Home: its ID, last use and environment.
@@ -377,6 +379,7 @@ impl Theme {
                 list: wide(part::LIST_COLUMN),
                 filter: wide(workbench::shell::FILTER),
                 form: wide(workbench::shell::FORM),
+                peek: wide(firecraft_ui_core::tokens::shape::PEEK_MAX_WIDTH),
                 label: wide(workbench::shell::LABEL),
                 project: home::COLUMNS.map(wide),
                 start: wide(home::START),

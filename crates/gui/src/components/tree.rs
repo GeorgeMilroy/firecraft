@@ -30,6 +30,7 @@ use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines, spoken};
 use crate::theme::Theme;
+use firecraft_ui_core::shortcuts;
 
 type Pressed = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type Asked = Rc<dyn Fn(&SharedString, Point<Pixels>, &mut Window, &mut App)>;
@@ -204,6 +205,7 @@ pub struct Tree {
     scroll: Option<ScrollHandle>,
     on_go: Option<Pressed>,
     on_go_beside: Option<Pressed>,
+    on_peek: Option<Pressed>,
     on_fold: Option<Pressed>,
     on_menu: Option<Asked>,
 }
@@ -223,6 +225,7 @@ impl Tree {
             scroll: None,
             on_go: None,
             on_go_beside: None,
+            on_peek: None,
             on_fold: None,
             on_menu: None,
         }
@@ -260,6 +263,16 @@ impl Tree {
     pub fn on_go_beside(self, go: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
         Self {
             on_go_beside: Some(Rc::new(go)),
+            ..self
+        }
+    }
+
+    /// An item was pressed with Alt (Option on macOS), or Shift+Space on it: it is to be shown
+    /// without going there.
+    #[must_use]
+    pub fn on_peek(self, peek: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            on_peek: Some(Rc::new(peek)),
             ..self
         }
     }
@@ -386,6 +399,7 @@ struct Rows {
     at: Rc<std::cell::Cell<Bounds<Pixels>>>,
     on_go: Option<Pressed>,
     on_go_beside: Option<Pressed>,
+    on_peek: Option<Pressed>,
     on_fold: Option<Pressed>,
     on_menu: Option<Asked>,
 }
@@ -423,6 +437,7 @@ impl Rows {
             self.on_fold.clone().filter(|_| node.open.is_some())
         };
         let beside = self.on_go_beside.clone().filter(|_| node.leads);
+        let peek = self.on_peek.clone().filter(|_| node.said.is_none());
         let step_type = if node.said.is_some() {
             Type::Caption
         } else if node.data {
@@ -519,6 +534,20 @@ impl Rows {
                                 .child(inert(detail))
                         })),
                 )
+                .when_some(
+                    self.on_peek.clone().filter(|_| node.said.is_none()),
+                    |el, peek| {
+                        let id = node.id.clone();
+                        // Before the item itself takes the key as a press.
+                        el.capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if keys::is(shortcuts::PEEK, event) {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                peek(&id, window, cx);
+                            }
+                        })
+                    },
+                )
                 .on_key_down(self.keys(at, node))
                 .when_some(pressed, |el, pressed| {
                     let id = node.id.clone();
@@ -526,6 +555,11 @@ impl Rows {
                         .when(!node.here, |el| el.hover(move |style| style.bg(c.hover)))
                         .active(move |style| style.bg(c.pressed))
                         .on_click(move |event: &ClickEvent, window, cx| match &beside {
+                            _ if event.modifiers().alt && peek.is_some() => {
+                                if let Some(peek) = &peek {
+                                    peek(&id, window, cx);
+                                }
+                            }
                             Some(beside) if keys::command(event.modifiers()) => {
                                 beside(&id, window, cx);
                             }
@@ -687,6 +721,7 @@ impl RenderOnce for Tree {
             at: Rc::default(),
             on_go: self.on_go.clone(),
             on_go_beside: self.on_go_beside.clone(),
+            on_peek: self.on_peek.clone(),
             on_fold: self.on_fold.clone(),
             on_menu: self.on_menu.clone(),
         };

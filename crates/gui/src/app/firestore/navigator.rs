@@ -26,6 +26,7 @@ use super::super::offers::{Deed, Offer};
 use super::super::overview::{outcome_word, service_details};
 use super::super::parts::tone;
 use super::copy::copy_text;
+use super::peek::only_items;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu::Place;
 use crate::components::tag::Tone;
@@ -579,6 +580,21 @@ impl AppView {
         }
     }
 
+    /// Peeks at the item `id`, when it is a document or a saved query.
+    pub(in crate::app) fn peek_item(
+        &mut self,
+        meaning: &Meaning,
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match meaning.get(id) {
+            Some(Stands::Spot(spot)) => self.peek_at(spot.clone(), window, cx),
+            Some(Stands::Saved(id)) => self.peek_at_saved(id, window, cx),
+            _ => self.say_briefly(only_items(), window, cx),
+        }
+    }
+
     pub(in crate::app) fn fold_item(
         &mut self,
         meaning: &Meaning,
@@ -669,6 +685,10 @@ impl AppView {
             )
             .into(),
         ];
+        if spot.kind() == SpotKind::Document {
+            let peek = self.peek_offer(spot, tr!("Peek"));
+            offers.push(peek.shortcut(Self::peek_keys()).into());
+        }
         if spot.kind() == SpotKind::Collection {
             offers.push(
                 Deed::new(

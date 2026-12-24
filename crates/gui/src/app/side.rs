@@ -328,7 +328,8 @@ impl AppView {
                 .children(elsewhere);
         }
         let id = view.id.clone();
-        let (go, beside, fold, menu) = (
+        let (go, beside, peek, fold, menu) = (
+            side.meaning.clone(),
             side.meaning.clone(),
             side.meaning.clone(),
             side.meaning.clone(),
@@ -359,6 +360,11 @@ impl AppView {
             .on_go_beside(
                 cx.listener(move |this, item: &gpui::SharedString, window, cx| {
                     this.press_item_beside(&beside, item, window, cx);
+                }),
+            )
+            .on_peek(
+                cx.listener(move |this, item: &gpui::SharedString, window, cx| {
+                    this.peek_item(&peek, item, window, cx);
                 }),
             )
             .on_fold(

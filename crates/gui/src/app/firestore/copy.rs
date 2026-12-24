@@ -442,6 +442,10 @@ impl AppView {
             Some(Held::Documents(documents)) => documents.value(row, column),
             _ => None,
         };
+        // On a reference the key shows what that refers to.
+        let refers = matches!(value, Some(Value::Reference(_)));
+        let peek = self.peek_offer(&spot, tr!("Peek at the document"));
+        offers.push(peek.shortcut(Self::peek_keys().filter(|_| !refers)).into());
         if let Some(Value::Reference(reference)) = &value {
             offers.extend(self.reference_offer(tab, reference));
         }
@@ -548,16 +552,20 @@ impl AppView {
         &self,
         tab: TabId,
         reference: &firecraft_model::firestore::Reference,
-    ) -> Option<Offer> {
-        let spot = self.reference_spot(tab, reference)?;
-        Some(
+    ) -> Vec<Offer> {
+        let Some(spot) = self.reference_spot(tab, reference) else {
+            return Vec::new();
+        };
+        let peek = self.peek_offer(&spot, tr!("Peek at what it refers to"));
+        vec![
             Deed::new(
                 tr!("Open what it refers to"),
                 Some(Icon::ExternalLink),
                 vec![Action::Firestore(Reading::Open(spot))],
             )
             .into(),
-        )
+            peek.shortcut(Self::peek_keys()).into(),
+        ]
     }
 
     fn copy_document_offer(pointed: Pointed) -> Offer {
@@ -617,6 +625,8 @@ impl AppView {
                 )
                 .into(),
             );
+            let peek = self.peek_offer(&spot, tr!("Peek at the document"));
+            offers.push(peek.shortcut(Self::peek_keys()).into());
             offers.push(Offer::Line);
             let meant = self.meant(tab, Some(row), cx);
             offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));

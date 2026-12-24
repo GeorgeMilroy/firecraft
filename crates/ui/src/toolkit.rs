@@ -49,6 +49,7 @@ const fn key(key: Key) -> egui::Key {
         Key::W => egui::Key::W,
         Key::Comma => egui::Key::Comma,
         Key::Tab => egui::Key::Tab,
+        Key::Space => egui::Key::Space,
         Key::Backslash => egui::Key::Backslash,
         Key::CloseBracket => egui::Key::CloseBracket,
         Key::OpenBracket => egui::Key::OpenBracket,

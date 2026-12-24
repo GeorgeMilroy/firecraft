@@ -9,7 +9,7 @@ use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
-use firecraft_ui_core::tokens::workspace::TRAIL_PARTS;
+use firecraft_ui_core::tokens::workspace::{FEW_PARTS, SHORT_ID, TRAIL_PARTS};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
@@ -74,6 +74,11 @@ fn open_offer(spot: &Spot) -> Offer {
 /// Whether the bar has room for what its menu offers too.
 pub(super) const fn is_roomy(class: LayoutClass) -> bool {
     matches!(class, LayoutClass::Expanded | LayoutClass::Wide)
+}
+
+/// Whether the ID of `spot` is so short that it is shown whole.
+fn is_short(spot: &Spot) -> bool {
+    spot.id().chars().nth(SHORT_ID).is_none()
 }
 
 impl AppView {
@@ -383,7 +388,8 @@ impl AppView {
             .gap(theme.space.xxs)
             .overflow_hidden();
         // A narrow window has room for the one above; Back and the sidebar lead further up.
-        let skipped = if self.class_in(tab) == LayoutClass::Compact {
+        let class = self.class_in(tab);
+        let skipped = if class == LayoutClass::Compact {
             parts.len().saturating_sub(1)
         } else {
             0
@@ -391,7 +397,12 @@ impl AppView {
         let mut shown = parts.split_off(skipped);
         // A path can be a hundred collections deep: the database and the nearest parts are shown,
         // and those between them are in a menu.
-        let between = shown.len().saturating_sub(TRAIL_PARTS);
+        let most = if is_roomy(class) {
+            TRAIL_PARTS
+        } else {
+            FEW_PARTS
+        };
+        let between = shown.len().saturating_sub(most);
         let between: Vec<Spot> = if between > 0 {
             shown.drain(1..=between).collect()
         } else {
@@ -424,7 +435,10 @@ impl AppView {
                 .height(Height::Compact)
                 .fits()
                 .on_click(self.opens(&part, cx));
-            line = line.child(self.with_menu(button, &part, cx)).child(slash());
+            let part = self
+                .with_menu(button, &part, cx)
+                .when(is_short(&part), Styled::flex_none);
+            line = line.child(part).child(slash());
         }
         line.children(last.map(|last| {
             let name = div()
@@ -435,7 +449,10 @@ impl AppView {
                 .px(theme.space.xs)
                 .child(words(last.id(), Type::Mono, c.text, theme).truncate());
             let here = last.clone();
-            self.with_menu(name, &last, cx).on_mouse_down(
+            let place = self
+                .with_menu(name, &last, cx)
+                .when(is_short(&last), Styled::flex_none);
+            place.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if event.modifiers.alt {

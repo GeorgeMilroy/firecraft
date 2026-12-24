@@ -649,7 +649,8 @@ All notable changes to FireCraft are recorded here. The format follows
   is one read before it is read. **Open in tab** makes a tab of it without reading it again.
 - The path of a tab can be typed over and copied, and each part of it has a menu. A long path shows
   its ends and lists the rest. A path that is not valid is refused with the segment and the rule it
-  breaks.
+  breaks. With less room more of it is listed, so that names stay whole, and the field to type a
+  path in has the whole line.
 - **Change connection** shows the same path, query and view with another connection. What was read
   goes at once, and so does the local filter; where the database is not known there, those that are
   known are offered.
@@ -737,6 +738,7 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- A submenu no longer lies over the item that opens it where the window is narrow.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and
   offers to empty it, as adding one does.
 - A Google sign-in that nobody answers is forgotten after ten minutes, its tokens with it, and not

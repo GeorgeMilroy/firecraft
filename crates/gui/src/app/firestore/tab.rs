@@ -497,8 +497,10 @@ impl AppView {
             tr!("There is nothing to go forward to."),
         );
         let path = self.path_bar(tab, spot, theme, cx);
-        // In a narrow window the field of the path has the whole line while it is open.
-        let first = if compact && self.is_path_edited(tab) {
+        // Except in the widest windows the field of the path has the whole line while it is open.
+        let typed = self.class_in(tab) != LayoutClass::Wide && self.is_path_edited(tab);
+        let stacked = compact || typed;
+        let first = if typed {
             first.children(path)
         } else {
             let menu = self.menu_button(
@@ -519,14 +521,14 @@ impl AppView {
             .flex()
             .gap(theme.space.s)
             .map(|el| {
-                if compact {
+                if stacked {
                     el.flex_col()
                 } else {
                     el.items_center()
                 }
             })
             .child(first)
-            .children(self.path_refusal(tab, theme).filter(|_| compact))
+            .children(self.path_refusal(tab, theme).filter(|_| stacked))
             // The path of a narrow window leaves out what is further up, the database among it.
             .when(compact && spot.trail().len() > 2, |el| {
                 let text = tr!("In the database {database}", database = spot.database.as_str());
@@ -556,7 +558,7 @@ impl AppView {
             .border_b(theme.hairline)
             .border_color(theme.colors.border)
             .child(line)
-            .children(self.path_refusal(tab, theme).filter(|_| !compact))
+            .children(self.path_refusal(tab, theme).filter(|_| !stacked))
             .into_any_element()
     }
 }

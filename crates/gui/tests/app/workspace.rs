@@ -233,6 +233,35 @@ fn a_deep_path_shows_its_ends_and_lists_what_is_between() {
 }
 
 #[test]
+fn a_bar_with_less_room_lists_more_of_the_path_in_its_menu() {
+    covers!(UI: "UX-027");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.press("ctrl-a");
+    stage.enter("users/ada/a-collection-with-a-long-name");
+    rig.press(&mut stage, "enter");
+    let least = |stage: &mut Stage<AppView>| stage.node("Button", "Document ada").width();
+    let whole = least(&mut stage);
+    assert!(has(&mut stage, "Button", "Collection users"));
+    rig.adapt(&mut stage, window(800.0, 900.0));
+    assert!((least(&mut stage) - whole).abs() < 1.0, "it is not cut");
+    assert!(!has(&mut stage, "Button", "Collection users"));
+    // The field of the path has the whole line.
+    rig.click(&mut stage, "Button", "Edit the path");
+    for wide in [1_280.0, 800.0] {
+        rig.adapt(&mut stage, window(wide, 900.0));
+        let field = stage.node("TextInput", "Path in the database");
+        assert!(field.width() > 500.0, "{wide}: {field}");
+    }
+    stage.press("escape");
+    rig.click(&mut stage, "Button", "1 more part of the path");
+    rig.click(&mut stage, "MenuItem", "users");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "users");
+}
+
+#[test]
 fn a_tab_whose_connection_cannot_be_read_stays_and_says_so() {
     covers!(UI: "UX-024");
     let rig = stocked();
@@ -990,6 +1019,60 @@ fn pictures_of_panes() {
         rig.click(&mut stage, "MenuItem", "Split below");
     }
     pictures(&rig, &mut stage, "panes-four", false);
+}
+
+#[test]
+fn pictures_of_an_edit_in_another_pane() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    rig.press(&mut stage, "enter");
+    rig.press(&mut stage, "secondary-\\");
+    rig.click(&mut stage, "Button", "Load");
+    click_in(&rig, &mut stage, "Pane 2 of 2", "Button", "Edit");
+    types(&rig, &mut stage, "age", "Value", "37");
+    rig.press(&mut stage, "secondary-alt-[");
+    pictures(&rig, &mut stage, "panes-edit-elsewhere", false);
+}
+
+#[test]
+fn pictures_of_the_tabs_that_were_closed() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    rig.open_project(&mut stage, "Shop, staging");
+    rig.click(&mut stage, "Button", "Home");
+    collection(&rig, &mut stage, "users");
+    for id in ids(&mut stage) {
+        menu_of(&rig, &mut stage, "GridCell", &id);
+        rig.click(&mut stage, "MenuItem", "Open in a new tab");
+        rig.click(&mut stage, "Tab", "users");
+    }
+    for name in ["chidi", "Shop, staging", "ghost"] {
+        rig.click(&mut stage, "Tab", name);
+        rig.press(&mut stage, "secondary-w");
+    }
+    rig.click(&mut stage, "Tab", "users");
+    rig.click(&mut stage, "Button", "Menu");
+    rig.click(&mut stage, "MenuItem", "Recently closed");
+    pictures(&rig, &mut stage, "tabs-closed", false);
+}
+
+#[test]
+fn pictures_of_more_tabs_than_fit() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "orders");
+    for id in ids(&mut stage).into_iter().take(18) {
+        menu_of(&rig, &mut stage, "GridCell", &id);
+        rig.click(&mut stage, "MenuItem", "Open in a new tab");
+        rig.click(&mut stage, "Tab", "orders");
+    }
+    rig.click(&mut stage, "Button", "All tabs");
+    pictures(&rig, &mut stage, "tabs-all", false);
 }
 
 #[test]

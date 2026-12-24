@@ -422,8 +422,9 @@ impl AppView {
     ) -> AnyElement {
         let c = theme.colors;
         let mut said = vec![collection.count()];
+        // Another view does not show what is selected in the table, and nothing is done with it there.
         let selected = collection.selected().len();
-        if selected > 1 {
+        if selected > 1 && self.way_of(collection) == Way::Table {
             said.push(tr!(
                 one: "{count} selected",
                 other: "{count} selected",

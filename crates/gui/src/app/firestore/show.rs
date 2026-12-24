@@ -826,6 +826,32 @@ impl Lines {
         Some((document, lines))
     }
 
+    /// The documents whose first line, which names them, is among `rows`.
+    pub(super) fn documents_among(&self, rows: &BTreeSet<usize>) -> Vec<&DataRow> {
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some(row) = rows.range(from..).next().copied() {
+            let Some((document, lines)) = self.document(row) else {
+                from = row.saturating_add(1);
+                continue;
+            };
+            if self.line(row) == Some(lines.start) {
+                found.push(document);
+            }
+            // The rest of it names no other.
+            from = self.row_from(lines.end).max(row.saturating_add(1));
+        }
+        found
+    }
+
+    /// The first row that shows `line` or one after it.
+    fn row_from(&self, line: usize) -> usize {
+        match self {
+            Self::Whole(whole) => whole.visible.partition_point(|shown| *shown < line),
+            Self::Listed(_) => line,
+        }
+    }
+
     pub(super) fn listed(json: ListedJson) -> Self {
         Self::Listed(ListedLines::new(json))
     }

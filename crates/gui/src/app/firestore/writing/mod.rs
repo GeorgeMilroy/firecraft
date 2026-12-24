@@ -31,6 +31,7 @@ pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
+use super::meant::Meant;
 use super::panes::{Surface, Way};
 use super::tab::{read, strip};
 use crate::components::Use;
@@ -754,71 +755,84 @@ impl AppView {
 
     // ----- what is offered ----------------------------------------------------------------------
 
-    /// What can be done to the document at `spot`, and to `selected` when they are several.
-    pub(super) fn change_offers(&self, tab: TabId, spot: &Spot, selected: Vec<Spot>) -> Vec<Offer> {
-        let locked = self.why_not_written(spot);
-        let busy = self
-            .front
-            .firestore
-            .writing
-            .is_changing(spot)
-            .then(|| tr!("A change of it is under way."));
-        let edited = spot.clone();
-        let several = selected.len() > 1;
-        let count = selected.len();
-        // Those that were selected all at once stand for everything, and the offer keeps that
-        // (SEC-061).
-        let collection = self.front.firestore.collection(tab);
-        let one = std::slice::from_ref(spot);
-        let among = collection.map_or(Among::Picked, |collection| {
-            collection.among(if several { &selected } else { one })
-        });
-        let field = several
-            .then(|| self.field_offer(tab, among, (count, &selected), None))
-            .flatten();
-        let doomed = if several {
-            selected
-        } else {
-            vec![spot.clone()]
+    /// What can be done to the documents that are `meant`. With `named`, the entries say which
+    /// document they are for: they stand away from it, as in the palette.
+    pub(super) fn change_offers(&self, tab: TabId, meant: Meant, named: bool) -> Vec<Offer> {
+        let several = meant.are_several();
+        let Meant { one, all, among } = meant;
+        let Some(first) = all.first() else {
+            return Vec::new();
         };
+        let locked = self.why_not_written(first);
+        let writing = &self.front.firestore.writing;
+        let is_busy = |spots: &[Spot]| {
+            let busy = spots.iter().any(|spot| writing.is_changing(spot));
+            busy.then(|| match spots {
+                [_] => tr!("A change of it is under way."),
+                _ => tr!("A change of them is under way."),
+            })
+        };
+        let collection = self.front.firestore.collection(tab);
         let not_all = collection
             .filter(|_| among.is_everything())
             .and_then(Collection::why_not_all);
+        let mut offers: Vec<Offer> = Vec::new();
+        if let Some(spot) = one {
+            let (edit, duplicate) = if named {
+                let document = self.name_away(tab, &spot);
+                (
+                    tr!("Edit the document {document}", document = document.as_str()),
+                    tr!(
+                        "Duplicate the document {document}…",
+                        document = document.as_str()
+                    ),
+                )
+            } else {
+                (tr!("Edit the document"), tr!("Duplicate the document…"))
+            };
+            let edited = spot.clone();
+            offers.push(
+                Deed::does(edit, Some(Icon::Pencil), move |this, window, cx| {
+                    this.edit_document(tab, edited.clone(), window, cx);
+                })
+                .unless(locked.clone())
+                .unless(is_busy(std::slice::from_ref(&spot)))
+                .into(),
+            );
+            offers.push(
+                Deed::new(
+                    duplicate,
+                    Some(Icon::Copy),
+                    vec![read(Reading::Write(WriteDeed::Duplicate(tab, spot)))],
+                )
+                .unless(locked.clone())
+                .into(),
+            );
+        }
+        let count = all.len();
+        if several {
+            offers.extend(self.field_offer(tab, among, (count, &all), None));
+        }
         let delete = if several {
             tr!(
                 one: "Delete {count} document…",
                 other: "Delete {count} documents…",
                 count = count
             )
+        } else if named {
+            tr!(
+                "Delete the document {document}…",
+                document = self.name_away(tab, first)
+            )
         } else {
             tr!("Delete the document…")
         };
-        let mut offers: Vec<Offer> = vec![
-            Deed::does(
-                tr!("Edit the document"),
-                Some(Icon::Pencil),
-                move |this, window, cx| this.edit_document(tab, edited.clone(), window, cx),
-            )
-            .unless(locked.clone())
-            .unless(busy.clone())
-            .into(),
-            Deed::new(
-                tr!("Duplicate the document…"),
-                Some(Icon::Copy),
-                vec![read(Reading::Write(WriteDeed::Duplicate(
-                    tab,
-                    spot.clone(),
-                )))],
-            )
-            .unless(locked.clone())
-            .into(),
-        ];
-        offers.extend(field);
+        let busy = is_busy(&all);
         offers.push(
             Deed::new(
                 delete,
                 Some(Icon::Trash),
-                vec![read(Reading::Write(WriteDeed::Delete(tab, doomed, among)))],
+                vec![read(Reading::Write(WriteDeed::Delete(tab, all, among)))],
             )
             .danger()
             .unless(locked)
@@ -853,9 +867,9 @@ impl AppView {
         }
     }
 
-    /// The documents that are selected in `tab`, in the order they are shown, without the paths
-    /// at which there is none. The state says which: a table that is not in front still shows the
-    /// rows as they were when it was.
+    /// The documents that are selected in the table of `tab`, in the order they are shown, without
+    /// the paths at which there is none. The state says which: a table that is not in front still
+    /// shows the rows as they were when it was.
     pub(super) fn selected_spots(&self, tab: TabId) -> Vec<Spot> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
@@ -870,25 +884,16 @@ impl AppView {
         spots.filter_map(|(_, at)| collection.spot_of(at)).collect()
     }
 
-    /// What the palette offers to do to the documents of the tab in front, and undoing.
-    pub(in crate::app) fn writing_offers(&self) -> Vec<Offer> {
+    /// What the palette offers to do to the documents of the tab in front.
+    pub(in crate::app) fn writing_offers(&self, cx: &gpui::App) -> Vec<Offer> {
         let mut offers = Vec::new();
         if let Some((tab, spot)) = self.front.firestore_tab() {
             let state = &self.front.firestore;
-            let current = state
-                .collection(tab)
-                .and_then(|collection| {
-                    let (at, _) = collection.current()?;
-                    (!collection.missing().contains(&at)).then(|| collection.spot_of(at))?
-                })
-                .or_else(|| {
-                    let document = state.document(tab)?;
-                    document.row().map(|_| document.spot().clone())
-                });
-            if self.edit_in(tab).is_some() {
+            if let Some(edit) = self.edit_in(tab) {
+                let document = self.name_away(tab, edit.spot());
                 offers.push(
                     Deed::does(
-                        tr!("Save the document…"),
+                        tr!("Save the document {document}…", document = document),
                         Some(Icon::Check),
                         |this, window, cx| {
                             this.save_shown(window, cx);
@@ -898,9 +903,8 @@ impl AppView {
                     .into(),
                 );
             }
-            if let Some(current) = current {
-                let selected = self.selected_spots(tab);
-                offers.extend(self.change_offers(tab, &current, selected));
+            if let Some(meant) = self.meant(tab, None, cx) {
+                offers.extend(self.change_offers(tab, meant, true));
             }
             let (count, loaded) = self.loaded_spots(tab);
             offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None));

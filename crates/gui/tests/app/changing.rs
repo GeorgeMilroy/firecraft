@@ -513,7 +513,7 @@ fn doomed(rig: &Rig, stage: &mut Stage<AppView>, count: usize) -> Vec<String> {
 }
 
 #[test]
-fn what_is_deleted_from_another_view_is_what_was_selected_in_the_table() {
+fn what_is_deleted_after_a_visit_to_another_view_is_what_was_selected_in_the_table() {
     covers!(UI: "FS-216", "SEC-052");
     let rig = stocked();
     let mut stage = beside(&rig, "ada");
@@ -522,6 +522,10 @@ fn what_is_deleted_from_another_view_is_what_was_selected_in_the_table() {
     act(&rig, &mut stage, "ada", "Delete the document…");
     rig.click(&mut stage, "Button", "Delete the document");
     assert!(held(&rig, "users/ada").is_none());
+    // The tree does not show what is selected in the table.
+    assert_eq!(doomed(&rig, &mut stage, 3), [""; 0]);
+    rig.press(&mut stage, "escape escape");
+    rig.click(&mut stage, "RadioButton", "Table");
     // Each stands in the place of another now.
     let named = doomed(&rig, &mut stage, 3);
     assert_eq!(named, ["users/berto", "users/chidi", "users/dana"]);
@@ -541,14 +545,17 @@ fn what_a_filter_hides_is_not_deleted_with_what_was_selected() {
     covers!(UI: "FS-216", "FS-053");
     let rig = stocked();
     let mut stage = beside(&rig, "ada");
-    select_to(&rig, &mut stage, "berto", "dana");
+    select_to(&rig, &mut stage, "ada", "dana");
     rig.click(&mut stage, "RadioButton", "Tree");
     rig.click(&mut stage, "Button", "Filter loaded rows");
-    // It leaves two of the three.
+    // It leaves two of the four.
     stage.enter("a example");
     rig.settle(&mut stage);
     assert!(!has(&mut stage, "GridCell", "berto"));
-    assert_eq!(doomed(&rig, &mut stage, 3), [""; 0]);
-    assert!(!says(&mut stage, "Delete 3 documents"));
+    assert_eq!(doomed(&rig, &mut stage, 4), [""; 0]);
+    assert!(!says(&mut stage, "Delete 4 documents"));
+    rig.press(&mut stage, "escape escape");
+    rig.click(&mut stage, "RadioButton", "Table");
+    assert_eq!(doomed(&rig, &mut stage, 2), ["users/ada", "users/dana"]);
     assert_eq!(rig.network.commits(), 0);
 }

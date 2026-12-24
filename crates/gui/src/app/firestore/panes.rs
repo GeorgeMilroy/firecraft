@@ -137,6 +137,28 @@ impl Held {
             Self::Lines(lines) => Some((lines.document(row)?.0, true)),
         }
     }
+
+    /// The documents that are among `rows` themselves, not only a part of them, in the order they
+    /// are shown.
+    pub(super) fn documents_among(&self, rows: &BTreeSet<usize>) -> Vec<&DataRow> {
+        match self {
+            Self::Documents(_) => {
+                let there = rows.iter().filter_map(|row| self.document(*row));
+                there
+                    .filter_map(|(row, there)| there.then_some(row))
+                    .collect()
+            }
+            Self::Nodes(nodes) => {
+                let itself = |row: &&usize| nodes.document(**row).is_some_and(|(_, itself)| itself);
+                let rows = rows.iter().filter(itself);
+                let there = rows.filter_map(|row| self.document(*row));
+                there
+                    .filter_map(|(row, there)| there.then_some(row))
+                    .collect()
+            }
+            Self::Lines(lines) => lines.documents_among(rows),
+        }
+    }
 }
 
 /// What is selected in a tree or a text and folded away: it is selected again where it is

@@ -20,6 +20,7 @@ use gpui::{Context, Focusable as _, Pixels, Point, Window};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
+use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
 use super::show::{NAME, VALUE, copied};
 use crate::clipboard;
@@ -276,9 +277,9 @@ impl AppView {
     ) {
         let offers = match (way, row) {
             (Way::Table | Way::Cards, Some(row)) => self.document_offers(tab, way, row, column, cx),
-            (Way::Tree, Some(row)) => self.node_offers(tab, row),
+            (Way::Tree, Some(row)) => self.node_offers(tab, row, cx),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
-            (Way::Table, None) => self.header_offers(tab, column),
+            (Way::Table, None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
         };
         if offers.is_empty() {
@@ -292,7 +293,7 @@ impl AppView {
         self.open_menu(name, offers, Place::At(at), window, cx);
     }
 
-    fn header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+    fn header_offers(&self, tab: TabId, column: &str, cx: &Context<Self>) -> Vec<Offer> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
@@ -342,18 +343,14 @@ impl AppView {
             ));
             // The ID and the times are no fields.
             if let Some(ColumnKey::Field(_)) = documents.key(column) {
-                let selected = self.selected_spots(tab);
-                let several = selected.len() > 1;
-                let among = collection.among(&selected);
+                let selected = self.meant(tab, None, cx);
                 let (count, loaded) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
-                offers.extend(
-                    several
-                        .then(|| {
-                            self.field_offer(tab, among, (selected.len(), &selected), Some(column))
-                        })
-                        .flatten(),
-                );
+                offers.extend(selected.filter(Meant::are_several).and_then(
+                    |Meant { all, among, .. }| {
+                        self.field_offer(tab, among, (all.len(), &all), Some(column))
+                    },
+                ));
                 offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), Some(column)));
             }
         }
@@ -462,16 +459,11 @@ impl AppView {
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
         } else {
-            let selected = self.selected_spots(tab);
-            let selected = if way == Way::Table && selected.contains(&spot) {
-                selected
-            } else {
-                Vec::new()
-            };
             if way == Way::Table {
                 offers.extend(self.cell_offer(tab, row, column));
             }
-            offers.extend(self.change_offers(tab, &spot, selected));
+            let meant = self.meant(tab, Some(row), cx);
+            offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));
         }
         offers.push(Offer::Line);
         if way == Way::Table {
@@ -596,7 +588,7 @@ impl AppView {
         }
     }
 
-    fn node_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
+    fn node_offers(&self, tab: TabId, row: usize, cx: &Context<Self>) -> Vec<Offer> {
         let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
             return Vec::new();
         };
@@ -626,7 +618,8 @@ impl AppView {
                 .into(),
             );
             offers.push(Offer::Line);
-            offers.extend(self.change_offers(tab, &spot, Vec::new()));
+            let meant = self.meant(tab, Some(row), cx);
+            offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));
             offers.push(Offer::Line);
             offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
             offers.push(copy_text(
@@ -692,7 +685,7 @@ impl AppView {
         let Some(row) = document.row() else {
             return Vec::new();
         };
-        let mut offers = self.change_offers(tab, document.spot(), Vec::new());
+        let mut offers = self.change_offers(tab, Meant::one(document.spot().clone()), false);
         offers.push(Offer::Line);
         offers.extend([
             copy_text(

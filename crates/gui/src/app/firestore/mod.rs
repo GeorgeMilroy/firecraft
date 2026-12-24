@@ -15,6 +15,7 @@ pub(super) mod expanded;
 pub(super) mod finding;
 pub(super) mod going;
 pub(super) mod library;
+mod meant;
 mod meter;
 pub(super) mod navigator;
 pub(super) mod panes;

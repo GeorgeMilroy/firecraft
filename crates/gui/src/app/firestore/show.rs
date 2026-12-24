@@ -2,7 +2,7 @@
 //! loaded: a cell is written only when it is drawn.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell as Counter, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -201,6 +201,11 @@ impl Documents {
         rows.into_iter().filter_map(place).collect()
     }
 
+    /// Whether there is no document at the path that is the row `at`.
+    pub(super) fn is_missing(&self, at: usize) -> bool {
+        self.missing.contains(&at)
+    }
+
     pub(super) fn key(&self, name: &str) -> Option<&ColumnKey> {
         self.columns.get(name).map(|column| &column.key)
     }
@@ -274,6 +279,18 @@ impl Rows for Documents {
 
     fn place_of(&self, key: usize) -> Option<usize> {
         self.order.place_of(key)
+    }
+}
+
+thread_local! {
+    static LOOKED_AT: Counter<u64> = const { Counter::new(0) };
+}
+
+/// Notes that a node was looked at to find another. A test holds their number to what is sought;
+/// a build without debug assertions does not count.
+fn look() {
+    if cfg!(debug_assertions) {
+        LOOKED_AT.with(|count| count.set(count.get().saturating_add(1)));
     }
 }
 
@@ -488,19 +505,75 @@ impl Nodes {
             return None;
         };
         let nth = self.nth(*at)?;
+        match self.shown_at(nth) {
+            Ok(open) => {
+                let mut flats = open.flats.iter().inspect(|_| look());
+                let within = flats.position(|flat| flat.path == *path)?;
+                Some(open.first.saturating_add(within))
+            }
+            Err(row) => (path.steps().len() == 1).then_some(row),
+        }
+    }
+
+    /// How the document `nth` among those that are shown is: open, or closed at a row.
+    fn shown_at(&self, nth: usize) -> Result<&Unfolded, usize> {
         let after = self.unfolded.partition_point(|it| it.nth <= nth);
         let before = after.checked_sub(1).and_then(|at| self.unfolded.get(at));
-        if let Some(open) = before.filter(|it| it.nth == nth) {
-            let within = open.flats.iter().position(|flat| flat.path == *path)?;
-            return Some(open.first.saturating_add(within));
+        match before {
+            Some(open) if open.nth == nth => Ok(open),
+            Some(before) => {
+                let closed = nth.saturating_sub(before.nth).saturating_sub(1);
+                Err(before.end().saturating_add(closed))
+            }
+            None => Err(nth),
         }
-        if path.steps().len() > 1 {
-            return None;
-        }
-        Some(before.map_or(nth, |before| {
-            let closed = nth.saturating_sub(before.nth).saturating_sub(1);
-            before.end().saturating_add(closed)
-        }))
+    }
+
+    /// The rows of many nodes, as [`Self::place`] finds that of one: each document that is open is
+    /// gone through once.
+    fn places<'a>(&'a self, paths: &[NodePath]) -> Vec<Option<usize>> {
+        let mut open: HashMap<usize, HashMap<&'a [Step], usize>> = HashMap::new();
+        let place = |path: &NodePath| {
+            let Some(Step::Row(at)) = path.steps().first() else {
+                return None;
+            };
+            let nth = self.nth(*at)?;
+            match self.shown_at(nth) {
+                Ok(shown) => {
+                    let rows = open.entry(nth).or_insert_with(|| {
+                        let flats = shown.flats.iter().inspect(|_| look());
+                        let rows = (shown.first..).zip(flats);
+                        rows.map(|(row, flat)| (flat.path.steps(), row)).collect()
+                    });
+                    rows.get(path.steps()).copied()
+                }
+                Err(row) => (path.steps().len() == 1).then_some(row),
+            }
+        };
+        paths.iter().map(place).collect()
+    }
+
+    /// The nodes of `before` at `paths`, each with what it is asked for by, as they are named here.
+    /// Those of a document that is not there any more are left out.
+    fn paths_from<K>(
+        &self,
+        before: &Self,
+        paths: impl Iterator<Item = (K, NodePath)>,
+    ) -> (Vec<K>, Vec<NodePath>) {
+        let document = |path: &NodePath| match path.steps().first() {
+            Some(Step::Row(at)) => Some(*at),
+            _ => None,
+        };
+        let paths: Vec<(K, NodePath)> = paths.collect();
+        let documents = paths.iter().filter_map(|(_, path)| document(path));
+        let documents: BTreeSet<usize> = documents.collect();
+        let now = documents_from(&self.rows, &before.rows, documents.into_iter());
+        let named = paths.into_iter().filter_map(|(key, mut path)| {
+            let at = *now.get(&document(&path)?)?;
+            *path.0.first_mut()? = Step::Row(at);
+            Some((key, path))
+        });
+        named.unzip()
     }
 
     /// Where the nodes that `before` shows at `rows` are now. With `or_above`, one that is folded
@@ -511,23 +584,59 @@ impl Nodes {
         rows: &BTreeSet<usize>,
         or_above: bool,
     ) -> HashMap<usize, usize> {
-        let node = |row: &usize| Some((*row, before.document(*row)?.0));
-        let nodes: Vec<(usize, usize)> = rows.iter().filter_map(node).collect();
-        let now = documents_from(&self.rows, &before.rows, nodes.iter().map(|(_, at)| *at));
-        let place = |(row, at): (usize, usize)| {
-            let mut path = before.path(row)?;
-            *path.0.first_mut()? = Step::Row(*now.get(&at)?);
-            loop {
-                if let Some(place) = self.place(&path) {
-                    return Some((row, place));
+        let paths = rows
+            .iter()
+            .filter_map(|row| Some((*row, before.path(*row)?)));
+        let (rows, mut paths) = self.paths_from(before, paths);
+        let mut places = self.places(&paths);
+        if or_above {
+            for (path, place) in paths.iter_mut().zip(&mut places) {
+                while place.is_none() && path.0.len() > 1 {
+                    path.0.pop();
+                    *place = self.place(path);
                 }
-                if !or_above || path.0.len() < 2 {
-                    return None;
-                }
-                path.0.pop();
             }
-        };
-        nodes.into_iter().filter_map(place).collect()
+        }
+        let found = rows.into_iter().zip(places);
+        found
+            .filter_map(|(row, place)| Some((row, place?)))
+            .collect()
+    }
+
+    /// Where the selected `rows` of `before` are now, with the nodes that were `folded` away. A
+    /// node that is there and is not shown is folded away; one that a filter hides is not selected
+    /// any more.
+    pub(super) fn selection_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        folded: &mut Vec<NodePath>,
+    ) -> BTreeSet<usize> {
+        let shown = rows.iter().filter_map(|row| before.path(*row));
+        let all = shown.chain(std::mem::take(folded));
+        let (_, paths): (Vec<()>, _) = self.paths_from(before, all.map(|path| ((), path)));
+        let places = self.places(&paths);
+        let mut selected = BTreeSet::new();
+        for (path, place) in paths.into_iter().zip(places) {
+            if let Some(place) = place {
+                selected.insert(place);
+            } else if self.has(&path) {
+                folded.push(path);
+            }
+        }
+        selected
+    }
+
+    /// Whether the node at `path` is there, shown or folded away.
+    fn has(&self, path: &NodePath) -> bool {
+        let steps = path.steps();
+        let shown = matches!(steps.first(), Some(Step::Row(at)) if self.nth(*at).is_some());
+        shown && self.resolve(&self.input(), steps).is_some()
+    }
+
+    /// Whether there is no document at the path that is the row `at`.
+    pub(super) fn is_missing(&self, at: usize) -> bool {
+        self.missing.contains(&at)
     }
 
     pub(super) const fn documents(&self) -> &Loaded {
@@ -676,6 +785,8 @@ pub(super) struct Whole {
     folded: BTreeSet<usize>,
     markers: Option<Markers>,
     marks: RefCell<LineMarks>,
+    /// The documents whose text it is, by their lines; none for a value or one document.
+    documents: Option<ListedJson>,
 }
 
 /// JSON as its lines, folded as the user folded them (UX-111). A large one is written a document
@@ -693,7 +804,26 @@ impl Lines {
             folded: state.folded.clone(),
             markers: state.markers.clone(),
             marks: RefCell::default(),
+            documents: None,
         })
+    }
+
+    /// The text of `documents`, whose lines are known by them.
+    pub(super) fn of(mut self, documents: Option<ListedJson>) -> Self {
+        if let Self::Whole(whole) = &mut self {
+            whole.documents = documents;
+        }
+        self
+    }
+
+    /// The document that `row` shows a line of, and all lines it is on.
+    pub(super) fn document(&self, row: usize) -> Option<(&DataRow, Range<usize>)> {
+        let documents = match self {
+            Self::Whole(whole) => whole.documents.as_ref()?,
+            Self::Listed(listed) => listed.json(),
+        };
+        let (document, lines) = documents.document_at(self.line(row)?)?;
+        Some((document, lines))
     }
 
     pub(super) fn listed(json: ListedJson) -> Self {
@@ -716,34 +846,64 @@ impl Lines {
         rows: &BTreeSet<usize>,
         or_above: bool,
     ) -> HashMap<usize, usize> {
-        // The first line begins the text, whatever it holds.
-        let rows = rows.iter().filter(|row| **row > 0);
-        let mut lines: Vec<(usize, usize)> = rows
-            .filter_map(|row| Some((*row, before.line(*row)?)))
-            .collect();
-        match (self, before) {
-            (Self::Listed(now), Self::Listed(before)) => lines.retain_mut(|(_, line)| {
-                let found = now.line_from(before, *line);
-                *line = found.unwrap_or(*line);
-                found.is_some()
-            }),
+        let lines = rows
+            .iter()
+            .filter_map(|row| Some((*row, before.line(*row)?)));
+        let (rows, lines): (Vec<usize>, Vec<usize>) = lines.unzip();
+        let found = rows.into_iter().zip(self.lines_from(before, &lines));
+        found
+            .filter_map(|(row, line)| Some((row, self.place_of_line(line?, or_above)?)))
+            .collect()
+    }
+
+    /// Where the selected `rows` of `before` are now, with the lines that were `folded` away. A
+    /// line that is there and is not shown is folded away.
+    pub(super) fn selection_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        folded: &mut Vec<usize>,
+    ) -> BTreeSet<usize> {
+        let shown = rows.iter().filter_map(|row| before.line(*row));
+        let lines: Vec<usize> = shown.chain(std::mem::take(folded)).collect();
+        let mut selected = BTreeSet::new();
+        for line in self.lines_from(before, &lines).into_iter().flatten() {
+            match self.place_of_line(line, false) {
+                Some(row) => {
+                    selected.insert(row);
+                }
+                None => folded.push(line),
+            }
+        }
+        selected
+    }
+
+    /// Where `lines` of `before` are now, in the same order, folded away or not.
+    fn lines_from(&self, before: &Self, lines: &[usize]) -> Vec<Option<usize>> {
+        let mut found = match (self, before) {
+            (Self::Listed(now), Self::Listed(before)) => now.lines_from(before, lines),
             // Only its folds are others.
             (Self::Whole(now), Self::Whole(before))
-                if now.prepared.text == before.prepared.text => {}
-            _ if lines.is_empty() => {}
+                if now.prepared.text == before.prepared.text =>
+            {
+                lines.iter().copied().map(Some).collect()
+            }
+            _ if lines.is_empty() => Vec::new(),
             _ => {
                 let now: HashMap<u64, usize> = (0..self.lines())
                     .map(|line| (self.mark(line), line))
                     .collect();
-                lines.retain_mut(|(_, line)| {
-                    let found = now.get(&before.mark(*line));
-                    *line = found.copied().unwrap_or(*line);
-                    found.is_some()
-                });
+                let place = |line: &usize| now.get(&before.mark(*line)).copied();
+                lines.iter().map(place).collect()
+            }
+        };
+        // The first line begins the text, whatever it holds.
+        for (line, found) in lines.iter().zip(&mut found) {
+            if *line == 0 {
+                *found = Some(0);
             }
         }
-        let place = |(row, line)| Some((row, self.place_of_line(line, or_above)?));
-        lines.into_iter().filter_map(place).collect()
+        found
     }
 
     /// The row that shows `line`, or with `or_above` the one that folds it away.
@@ -1031,5 +1191,67 @@ mod tests {
                 assert!(nodes.place(&NodePath::row(9)).is_none());
             }
         }
+    }
+
+    #[test]
+    fn many_nodes_are_found_again_in_one_pass_over_their_document() {
+        covers!(UI: "UX-110", "UX-207");
+        const COUNT: i64 = 400;
+        let row = |id: &str, items: std::ops::Range<i64>| {
+            let items = Value::Array(items.map(Value::Integer).collect());
+            Arc::new(DataRow {
+                id: id.to_owned(),
+                fields: [("items".to_owned(), items)].into_iter().collect(),
+                metadata: Vec::new(),
+            })
+        };
+        let nodes = |rows: Vec<Arc<DataRow>>, open: Vec<NodePath>| {
+            let mut nodes = Nodes {
+                rows: rows.into_iter().collect(),
+                missing: List::default(),
+                passes: None,
+                unfolded: Vec::new(),
+                open: open.into_iter().collect(),
+                alone: false,
+                show: Showing {
+                    settings: DisplaySettings::default(),
+                    this: DatabaseName::new("demo-project", "(default)").unwrap(),
+                    system: Rc::new(SystemTime::new(Arc::new(UnknownTimeFormat))),
+                },
+                children: LoadedChildren::default(),
+                preview: RecordPreview::None,
+                base: Some(0),
+            };
+            nodes.unfold();
+            nodes
+        };
+        let items = |at: usize| NodePath::row(at).with(Step::Field("items".to_owned()));
+        let before = nodes(
+            vec![row("b", 0..COUNT), row("c", 0..1)],
+            vec![NodePath::row(0), items(0)],
+        );
+        let all: BTreeSet<usize> = (0..before.count()).collect();
+        // Another came before it and is open, and it has one element fewer.
+        let now = nodes(
+            vec![row("a", 0..COUNT), row("b", 1..COUNT), row("c", 0..1)],
+            vec![NodePath::row(0), items(0), NodePath::row(1), items(1)],
+        );
+        let looked = LOOKED_AT.with(Counter::get);
+        let mut folded = Vec::new();
+        let selected = now.selection_from(&before, &all, &mut folded);
+        let places = now.places_from(&before, &all, false);
+        let spent = LOOKED_AT.with(Counter::get).saturating_sub(looked);
+        assert_eq!(selected.len(), all.len().saturating_sub(1));
+        assert_eq!(places.len(), selected.len());
+        assert!(folded.is_empty(), "what is gone is not folded away");
+        let count = u64::try_from(all.len()).unwrap();
+        assert!(spent <= count.saturating_mul(2), "{spent} for {count}");
+        // Folded, what it holds waits for being opened again.
+        let closed = nodes(vec![row("b", 0..COUNT), row("c", 0..1)], Vec::new());
+        let two = closed.selection_from(&before, &all, &mut folded);
+        assert_eq!(two, BTreeSet::from([0, 1]));
+        assert_eq!(folded.len(), all.len().saturating_sub(2));
+        assert_eq!(before.selection_from(&closed, &two, &mut folded), all);
+        assert!(folded.is_empty());
     }
 }

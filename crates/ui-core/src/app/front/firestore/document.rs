@@ -63,6 +63,8 @@ pub struct Document {
     halted: Option<Halted>,
     running: Option<Running<GetOutput>>,
     revision: u64,
+    /// Counts how often it was read.
+    loads: u64,
 }
 
 /// Whether it is there, never what it holds (SEC-091).
@@ -113,6 +115,7 @@ impl Document {
             halted: None,
             running: None,
             revision: 0,
+            loads: 0,
         };
         document.read(engine);
         document
@@ -161,6 +164,7 @@ impl Document {
             }
         };
         self.revision = self.revision.wrapping_add(1);
+        self.loads = self.loads.wrapping_add(1);
         match output.document {
             None => {
                 let gone = matches!(
@@ -251,5 +255,12 @@ impl Document {
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Which reading of it is shown: another after a refresh, with which the selection ends
+    /// (UX-207), and the same after a change that FireCraft made.
+    #[must_use]
+    pub const fn loads(&self) -> u64 {
+        self.loads
     }
 }

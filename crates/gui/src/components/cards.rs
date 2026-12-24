@@ -51,6 +51,8 @@ pub struct Cards {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     active: usize,
+    /// The user put the active card there, or acted on it.
+    pointed: bool,
     found: Option<Rc<dyn Finds>>,
 }
 
@@ -73,6 +75,7 @@ impl Cards {
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             active: 0,
+            pointed: false,
             found: None,
         }
     }
@@ -83,15 +86,23 @@ impl Cards {
         self.active
     }
 
-    /// Other rows, among which the active one is at `active` now.
+    /// The row of the card that the user points at: the active one, while it is where the user put
+    /// it, and not where the cards begin.
+    #[must_use]
+    pub fn pointed(&self) -> Option<usize> {
+        (self.pointed && self.active < self.rows.count()).then_some(self.active)
+    }
+
+    /// Other rows, among which the active one is at `active` now, and `pointed` at as before.
     pub fn set(
         &mut self,
         lines: Vec<Line>,
         rows: Rc<dyn Rows>,
-        active: usize,
+        (active, pointed): (usize, bool),
         cx: &mut Context<Self>,
     ) {
         self.active = active.min(rows.count().saturating_sub(1));
+        self.pointed = pointed;
         self.lines = lines;
         self.rows = rows;
         cx.notify();
@@ -105,7 +116,9 @@ impl Cards {
 
     /// Makes the card of `row` active and brings it into view.
     pub fn go_to(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.active = row.min(self.rows.count().saturating_sub(1));
+        let row = row.min(self.rows.count().saturating_sub(1));
+        self.pointed &= self.active == row;
+        self.active = row;
         self.scroll
             .scroll_to_item(self.active, ScrollStrategy::Nearest);
         cx.notify();
@@ -123,6 +136,7 @@ impl Cards {
         let at = self.active;
         if asks_for_menu(event) {
             cx.stop_propagation();
+            self.pointed = true;
             cx.emit(Event::Menu(at, None));
             return;
         }
@@ -138,11 +152,13 @@ impl Cards {
             "end" => last,
             "enter" | "space" => {
                 cx.stop_propagation();
+                self.pointed = true;
                 cx.emit(Event::Opened(at));
                 return;
             }
             _ => return,
         };
+        self.pointed = true;
         cx.stop_propagation();
         self.scroll
             .scroll_to_item(self.active, ScrollStrategy::Nearest);
@@ -214,6 +230,7 @@ impl Cards {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus, cx);
                     this.active = row;
+                    this.pointed = true;
                     cx.emit(Event::Opened(row));
                     cx.notify();
                 }))
@@ -222,6 +239,7 @@ impl Cards {
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.active = row;
+                        this.pointed = true;
                         cx.emit(Event::Menu(row, Some(event.position)));
                         cx.notify();
                     }),

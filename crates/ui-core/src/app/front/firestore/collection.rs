@@ -227,6 +227,8 @@ pub struct Collection {
     revision: u64,
     /// The revision of the last change that was not rows more after those there were.
     base: u64,
+    /// Counts how often the rows were loaded anew.
+    loads: u64,
     selected: Arc<BTreeSet<usize>>,
     /// The rows were selected all at once, not picked.
     selected_all: bool,
@@ -485,6 +487,7 @@ impl Collection {
             arranged: Arranged::default(),
             revision: 0,
             base: 0,
+            loads: 0,
             selected: Arc::default(),
             selected_all: false,
             current: None,
@@ -837,6 +840,7 @@ impl Collection {
         self.looks.json.matches.clear();
         self.written = None;
         self.base = self.revision.wrapping_add(1);
+        self.loads = self.loads.wrapping_add(1);
     }
 
     /// Shows what has arrived of the page on its way (FS-052).
@@ -1411,6 +1415,13 @@ impl Collection {
         self.base
     }
 
+    /// Which load the rows are of: another after a run or a refresh, with which every selection
+    /// ends (UX-207), and the same after a further page and after a change of a document.
+    #[must_use]
+    pub const fn loads(&self) -> u64 {
+        self.loads
+    }
+
     /// How many of the rows that are shown are documents, not only paths.
     #[must_use]
     pub fn documents_shown(&self) -> usize {
@@ -1813,6 +1824,12 @@ impl Collection {
                 .prepare_text(self.revision, text, &self.this);
         }
         self.written = Some(written);
+    }
+
+    /// The documents that the JSON view shows, by the lines they are on, however large it is.
+    #[must_use]
+    pub fn documents_in_json(&self) -> Option<&ListedJson> {
+        self.written.as_ref().map(|written| &written.json)
     }
 
     /// The JSON that is shown when it is large, which is written as it is read.

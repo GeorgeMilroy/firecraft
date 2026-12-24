@@ -4,6 +4,7 @@
 //! text is written when it is drawn, searched or copied.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::wire;
 
 thread_local! {
     static WRITTEN: Cell<u64> = const { Cell::new(0) };
+    static MARKED_LINES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many documents were written on this thread for a view to read their lines. Tests hold the
@@ -30,6 +32,12 @@ thread_local! {
 #[must_use]
 pub fn documents_written() -> u64 {
     WRITTEN.with(Cell::get)
+}
+
+/// How many lines were told from the others on this thread, like [`documents_written`].
+#[must_use]
+pub fn lines_marked() -> u64 {
+    MARKED_LINES.with(Cell::get)
 }
 
 /// The names of Typed JSON's markers begin with it, so that a name that does has an object of its
@@ -155,6 +163,16 @@ impl ListedJson {
     /// How many lines stand before the first document.
     fn head(&self) -> usize {
         usize::from(self.is_wrapped()).saturating_add(1)
+    }
+
+    /// The document that `line` is of, and the lines it is on; none for the lines around them all.
+    #[must_use]
+    pub fn document_at(&self, line: usize) -> Option<(&Arc<DataRow>, Range<usize>)> {
+        let below = line.checked_sub(self.head())?;
+        let (at, before) = self.entries.at_weight(below)?;
+        let entry = self.entries.get(at)?;
+        let first = self.head().saturating_add(before);
+        Some((&entry.row, first..first.saturating_add(entry.lines)))
     }
 
     /// How many bytes the whole text has.
@@ -332,10 +350,26 @@ impl ListedLines {
         kept.let_go();
     }
 
-    /// Where `line` of `before` is now, by the document and the field it shows; none when that is
-    /// not there any more.
+    /// Where `lines` of `before` are now, by the document and the field each shows, in the same
+    /// order; none for one that is not there any more. The lines of a document that was read anew
+    /// are gone through once, however many of them are sought.
     #[must_use]
-    pub fn line_from(&self, before: &Self, line: usize) -> Option<usize> {
+    pub fn lines_from(&self, before: &Self, lines: &[usize]) -> Vec<Option<usize>> {
+        let mut anew: HashMap<usize, HashMap<u64, usize>> = HashMap::new();
+        let found = lines
+            .iter()
+            .map(|line| self.line_from(before, *line, &mut anew));
+        found.collect()
+    }
+
+    /// The same for one. `anew` holds the lines of the documents that were read anew, by the first
+    /// line of each.
+    fn line_from(
+        &self,
+        before: &Self,
+        line: usize,
+        anew: &mut HashMap<usize, HashMap<u64, usize>>,
+    ) -> Option<usize> {
         let (now, then) = (&self.json, &before.json);
         let Some(below) = line.checked_sub(then.head()) else {
             return (line < now.head()).then_some(line);
@@ -356,8 +390,11 @@ impl ListedLines {
         if Arc::ptr_eq(&entry.row, &was.row) {
             return Some(first.saturating_add(below.saturating_sub(start)));
         }
-        let mark = before.mark(line);
-        (first..first.saturating_add(entry.lines)).find(|line| self.mark(*line) == mark)
+        let marks = anew.entry(first).or_insert_with(|| {
+            let lines = first..first.saturating_add(entry.lines);
+            lines.map(|line| (self.mark(line), line)).collect()
+        });
+        marks.get(&before.mark(line)).copied()
     }
 
     fn entry(&self, at: usize) -> Option<Rc<Written>> {
@@ -424,6 +461,9 @@ impl ListedLines {
     /// What tells `line` from the others by the document and the field it shows.
     #[must_use]
     pub fn mark(&self, line: usize) -> u64 {
+        if cfg!(debug_assertions) {
+            MARKED_LINES.with(|marked| marked.set(marked.get().saturating_add(1)));
+        }
         let of = |written: &Written, nth: usize| {
             let mut marks = written.marks.borrow_mut();
             marks.of(&written.text, &written.outline, nth)
@@ -448,7 +488,7 @@ mod tests {
     use firecraft_model::firestore::{DatabaseName, Map, Value};
     use firecraft_testkit::covers;
 
-    use super::{ListedJson, ListedLines, WRITTEN_BYTES, documents_written};
+    use super::{ListedJson, ListedLines, WRITTEN_BYTES, documents_written, lines_marked};
     use crate::data_views::json::{Outline, plain_value_text, value_text};
     use crate::data_views::json_state::JsonForm;
     use crate::data_views::line_marks::LineMarks;
@@ -593,14 +633,69 @@ mod tests {
         json.add([&row("a", &[]), &row("c", &[("n", Value::Null)]), &changed].into_iter());
         let now = ListedLines::new(json);
         let mut gone = Vec::new();
-        for line in 0..before.json().lines() {
-            match now.line_from(&before, line) {
+        let lines: Vec<usize> = (0..before.json().lines()).collect();
+        for (line, found) in lines.iter().copied().zip(now.lines_from(&before, &lines)) {
+            match found {
                 Some(found) => assert_eq!(now.mark(found), before.mark(line), "{line}"),
                 None => gone.push(before.line(line).trim().to_owned()),
             }
         }
         // The field that the one document has no more.
         assert_eq!(gone, ["\"t\": [", "1,", "1", "]"]);
+    }
+
+    #[test]
+    fn many_lines_are_found_again_in_one_pass_over_their_document() {
+        covers!("FS-027");
+        const COUNT: i64 = 500;
+        let long = |first: i64| {
+            let items = (first..COUNT).map(Value::Integer).collect();
+            row("long", &[("items", Value::Array(items))])
+        };
+        let mut json = ListedJson::new(JsonForm::Plain, this());
+        json.add([long(0)].iter());
+        let before = ListedLines::new(json.clone());
+        json.add([long(1)].iter());
+        let now = ListedLines::new(json);
+        let lines: Vec<usize> = (0..before.json().lines()).collect();
+        let marked = lines_marked();
+        let found = now.lines_from(&before, &lines);
+        let spent = lines_marked().saturating_sub(marked);
+        // One element fewer: the last place of the array is not there any more.
+        assert_eq!(found.iter().filter(|line| line.is_none()).count(), 1);
+        let count = u64::try_from(lines.len()).unwrap();
+        assert!(spent <= count.saturating_mul(2), "{spent} for {count}");
+    }
+
+    #[test]
+    fn a_line_leads_to_its_document() {
+        covers!("FS-027");
+        for ids in [["a", "b"], ["$a", "b"]] {
+            let rows = ids.map(|id| row(id, &[("n", Value::Null)]));
+            let mut json = ListedJson::new(JsonForm::Typed, this());
+            assert!(json.document_at(0).is_none());
+            json.add(rows.iter());
+            let text = json.text();
+            let mut inside = None;
+            for (at, line) in text.split('\n').enumerate() {
+                let opens = ids
+                    .iter()
+                    .find(|id| line.contains(&format!("\"{id}\": {{")));
+                inside = opens.copied().or(inside);
+                let found = json.document_at(at);
+                assert_eq!(
+                    found.as_ref().map(|(row, _)| row.id.as_str()),
+                    inside,
+                    "{line}"
+                );
+                let first = found.is_some_and(|(_, lines)| lines.start == at);
+                assert_eq!(first, opens.is_some(), "{line}");
+                // Its last line, before which the null stands.
+                if line.trim_start().starts_with('}') {
+                    inside = None;
+                }
+            }
+        }
     }
 
     #[test]

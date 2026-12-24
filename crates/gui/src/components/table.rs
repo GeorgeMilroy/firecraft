@@ -204,6 +204,8 @@ pub struct Places {
     pub active: Option<usize>,
     /// Where a range selected with Shift begins.
     pub anchor: usize,
+    /// The user put the active cell on this row, or acted on it there: see [`Table::pointed`].
+    pub pointed: bool,
     /// The selected rows, where their place is all they are known by.
     pub selected: Option<BTreeSet<usize>>,
 }
@@ -635,6 +637,9 @@ pub struct Table {
     /// Across and down.
     offset: (f64, f64),
     active: Place,
+    /// The active cell is where the user put it, and not where a table begins or what was there
+    /// before went.
+    pointed: bool,
     /// The active cell is a header only because there were no rows.
     rowless: bool,
     /// By [`Rows::key_of`].
@@ -687,6 +692,7 @@ impl Table {
                 row: Some(0),
                 column: 0,
             },
+            pointed: false,
             rowless: false,
             selected: Arc::default(),
             all: false,
@@ -793,6 +799,7 @@ impl Table {
         Places {
             active: self.active.row,
             anchor: self.anchor,
+            pointed: self.pointed,
             selected: by_place.then(|| self.selected_places()),
         }
     }
@@ -801,6 +808,7 @@ impl Table {
     pub fn set_rows_at(&mut self, rows: Rc<dyn Rows>, places: Places, cx: &mut Context<Self>) {
         self.active.row = places.active;
         self.anchor = places.anchor;
+        self.pointed = places.pointed;
         if let Some(selected) = places.selected {
             self.selected = Arc::new(selected);
         }
@@ -883,7 +891,8 @@ impl Table {
         places.filter_map(|key| self.rows.place_of(*key)).collect()
     }
 
-    fn is_selected(&self, row: usize) -> bool {
+    #[must_use]
+    pub fn is_selected(&self, row: usize) -> bool {
         self.selected.contains(&self.rows.key_of(row))
     }
 
@@ -892,13 +901,23 @@ impl Table {
         self.active
     }
 
+    /// The row that the user points at: that of the active cell, while it is where the user put
+    /// it. None in a table that only begins with one, when what was pointed at went, and when it
+    /// was just taken out of the selection.
+    #[must_use]
+    pub fn pointed(&self) -> Option<usize> {
+        self.active.row.filter(|_| self.pointed)
+    }
+
     #[must_use]
     pub fn columns(&self) -> &[Column] {
         &self.columns
     }
 
-    /// Makes `place` active and brings it into view. A range selected from there begins there.
+    /// Makes `place` active and brings it into view. A range selected from there begins there. The
+    /// user points at another row only by what they do in the table itself.
     pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.pointed &= self.active.row == place.row;
         self.active = place;
         self.anchor = place.row.unwrap_or(self.anchor);
         self.keep_active();
@@ -910,6 +929,7 @@ impl Table {
     fn keep_active(&mut self) {
         let last = self.rows.count().checked_sub(1);
         self.anchor = self.anchor.min(last.unwrap_or(0));
+        let before = self.active.row;
         self.active.row = match (self.active.row, last) {
             (Some(row), Some(last)) => Some(row.min(last)),
             // The first rows to come take the place back from the header it had to go to.
@@ -920,6 +940,7 @@ impl Table {
             }
         };
         self.rowless &= last.is_none();
+        self.pointed &= self.active.row == before;
         self.active.column = self.active.column.min(self.columns.len().saturating_sub(1));
     }
 
@@ -1000,7 +1021,8 @@ impl Table {
         self.anchor = row;
         let key = self.rows.key_of(row);
         let mut selected = BTreeSet::clone(&self.selected);
-        if !selected.remove(&key) {
+        self.pointed = !selected.remove(&key);
+        if self.pointed {
             selected.insert(key);
         }
         let all = self.is_all_selected();
@@ -1162,6 +1184,7 @@ impl Table {
         };
         let open = self.rows.open(row);
         if open == Some(!right) {
+            self.pointed = true;
             cx.emit(Event::Fold(row));
             return true;
         }
@@ -1171,6 +1194,7 @@ impl Table {
         }
         if let Some(outer) = (0..row).rev().find(|at| self.rows.level(*at) < level) {
             self.active.row = Some(outer);
+            self.pointed = true;
             self.anchor = outer;
             self.reveal();
             cx.notify();
@@ -1270,6 +1294,7 @@ impl Table {
         };
         cx.stop_propagation();
         self.active = to;
+        self.pointed = true;
         self.rowless = false;
         if held.shift
             && let Some(row) = to.row
@@ -1287,7 +1312,9 @@ impl Table {
         let Place { row, column } = self.active;
         let shift = event.keystroke.modifiers.shift;
         let id = self.column_id(column);
-        match (event.keystroke.key.as_str(), row) {
+        let key = event.keystroke.key.as_str();
+        self.pointed |= matches!(key, "space" | "enter" | "f2") || (key == "f10" && shift);
+        match (key, row) {
             ("a", _) if secondary => {
                 let rows = 0..self.rows.count();
                 let keys = rows.map(|row| self.rows.key_of(row)).collect();
@@ -1354,6 +1381,7 @@ impl Table {
             row: Some(row),
             column,
         };
+        self.pointed = true;
         cx.notify();
         let held = event.modifiers;
         if event.button == MouseButton::Right {

@@ -23,6 +23,7 @@ use firecraft_ui_core::data_views::json_state::{
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
+use firecraft_ui_core::data_views::tree_nodes::NodePath;
 use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
@@ -82,20 +83,69 @@ impl Held {
     }
 
     /// What a table over `before` keeps, as it is among these rows. What is not there any more
-    /// leaves its place to what stands there now, and is not selected.
-    fn follow(&self, before: &Self, kept: Places) -> Places {
+    /// leaves its place to what stands there now, and is neither selected nor pointed at.
+    /// `folded` is what is selected and folded away, before and after.
+    fn follow(&self, before: &Self, kept: Places, folded: &mut Folded) -> Places {
         let ends = kept.active.into_iter().chain([kept.anchor]).collect();
         let ends = self.places_from(before, &ends, true);
         let now = |row: usize| ends.get(&row).copied().unwrap_or(row);
+        let there = kept.active.is_some_and(|row| ends.contains_key(&row));
         Places {
             active: kept.active.map(now),
             anchor: now(kept.anchor),
-            selected: kept.selected.map(|selected| {
-                let found = self.places_from(before, &selected, false);
-                found.into_values().collect()
-            }),
+            pointed: kept.pointed && there,
+            selected: kept
+                .selected
+                .map(|selected| self.selection_from(before, &selected, folded)),
         }
     }
+
+    /// Where the selected `rows` of `before` are now, with those that were `folded` away and are
+    /// not any more. What was not folded away and is not there is not selected any more.
+    fn selection_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        folded: &mut Folded,
+    ) -> BTreeSet<usize> {
+        match (self, before) {
+            (Self::Nodes(now), Self::Nodes(before)) => {
+                now.selection_from(before, rows, &mut folded.nodes)
+            }
+            (Self::Lines(now), Self::Lines(before)) => {
+                now.selection_from(before, rows, &mut folded.lines)
+            }
+            _ => self
+                .places_from(before, rows, false)
+                .into_values()
+                .collect(),
+        }
+    }
+
+    /// The document that `row` is, or is a part of, and whether there is one at its path; none
+    /// for the lines around all documents.
+    pub(super) fn document(&self, row: usize) -> Option<(&DataRow, bool)> {
+        match self {
+            Self::Documents(documents) => {
+                let (at, shown) = documents.row(row)?;
+                Some((shown, !documents.is_missing(at)))
+            }
+            Self::Nodes(nodes) => {
+                let (at, _) = nodes.document(row)?;
+                Some((nodes.documents().get(at)?, !nodes.is_missing(at)))
+            }
+            Self::Lines(lines) => Some((lines.document(row)?.0, true)),
+        }
+    }
+}
+
+/// What is selected in a tree or a text and folded away: it is selected again where it is
+/// unfolded.
+#[derive(Default)]
+struct Folded {
+    nodes: Vec<NodePath>,
+    /// Of the whole text.
+    lines: Vec<usize>,
 }
 
 /// A row that something is offered for. Others may come before it, or it may go, until the user
@@ -112,6 +162,8 @@ pub(super) struct Pointed {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Seen {
     revision: u64,
+    /// Which load the rows are of: another ends every selection (UX-207).
+    loads: u64,
     /// Of the columns.
     arrangement: u64,
     folds: u64,
@@ -138,6 +190,7 @@ impl Seen {
     pub(super) fn is_written_as(&self, before: &Self) -> bool {
         let before = Self {
             revision: self.revision,
+            loads: self.loads,
             arrangement: self.arrangement,
             ..before.clone()
         };
@@ -149,6 +202,7 @@ struct Kept {
     surface: Surface,
     held: Held,
     seen: Seen,
+    folded: Folded,
     _events: Subscription,
 }
 
@@ -363,9 +417,12 @@ impl AppView {
         }
     }
 
-    fn seen(&self, revision: u64, pane: &Pane, form: JsonForm, cx: &Context<Self>) -> Seen {
+    /// `rows` are the revision and the load of what is shown.
+    fn seen(&self, rows: (u64, u64), pane: &Pane, form: JsonForm, cx: &Context<Self>) -> Seen {
+        let (revision, loads) = rows;
         Seen {
             revision,
+            loads,
             arrangement: 0,
             folds: pane.folds,
             form,
@@ -386,7 +443,8 @@ impl AppView {
         let collection = self.front.firestore.collection(tab)?;
         let way = self.way_of(collection);
         let form = collection.looks.json.form;
-        let mut seen = self.seen(collection.revision(), pane, form, cx);
+        let rows = (collection.revision(), collection.loads());
+        let mut seen = self.seen(rows, pane, form, cx);
         if matches!(way, Way::Table | Way::Cards) {
             seen.arrangement = collection.arrangement();
         }
@@ -427,7 +485,8 @@ impl AppView {
                         pane.prepared = Some(Rc::new(json.prepared.clone()));
                         Lines::listed(listed.clone())
                     } else {
-                        json.clone_view(pane)
+                        let lines = json.clone_view(pane);
+                        lines.of(collection.documents_in_json().cloned())
                     };
                     self.text(tab, pane, name, lines, seen, window, cx);
                 }
@@ -475,7 +534,8 @@ impl AppView {
             Section::Metadata => return Some(()),
         };
         let form = document.json.form;
-        let seen = self.seen(document.revision(), pane, form, cx);
+        let rows = (document.revision(), document.loads());
+        let seen = self.seen(rows, pane, form, cx);
         if pane.kept.get(&way).is_some_and(|kept| kept.seen == seen) {
             return Some(());
         }
@@ -532,7 +592,13 @@ impl AppView {
                     table.set_columns(columns, cx);
                 }
                 // The state knows which rows of the table are selected.
-                let places = held.follow(&kept.held, table.places(way != Way::Table));
+                let mut places = table.places(way != Way::Table);
+                if kept.seen.loads != seen.loads {
+                    places.pointed = false;
+                    places.selected = places.selected.map(|_| BTreeSet::new());
+                    kept.folded = Folded::default();
+                }
+                let places = held.follow(&kept.held, places, &mut kept.folded);
                 table.set_rows_at(rows, places, cx);
             });
             kept.held = held;
@@ -557,6 +623,7 @@ impl AppView {
                 surface: Surface::Grid(table.clone()),
                 held,
                 seen,
+                folded: Folded::default(),
                 _events: events,
             },
         );
@@ -585,8 +652,10 @@ impl AppView {
             cards.update(cx, |cards, cx| {
                 let active = cards.active();
                 let place = held.places_from(&kept.held, &BTreeSet::from([active]), true);
-                let place = place.get(&active).copied().unwrap_or(active);
-                cards.set(lines, rows, place, cx);
+                let place = place.get(&active).copied();
+                let pointed =
+                    cards.pointed().is_some() && place.is_some() && kept.seen.loads == seen.loads;
+                cards.set(lines, rows, (place.unwrap_or(active), pointed), cx);
             });
             kept.held = held;
             kept.seen = seen;
@@ -608,6 +677,7 @@ impl AppView {
                 surface: Surface::Cards(cards),
                 held,
                 seen,
+                folded: Folded::default(),
                 _events: events,
             },
         );
@@ -864,6 +934,11 @@ impl AppView {
                 if way == Way::Table {
                     self.take_selection(tab, cx);
                     self.settle(window, cx);
+                } else if let Some(pane) = self.panes.get_mut(&tab)
+                    && let Some(kept) = pane.kept.get_mut(&way)
+                {
+                    // The user selects anew among what is shown.
+                    kept.folded = Folded::default();
                 }
             }
             Event::Opened { row, column } => {
@@ -967,11 +1042,7 @@ impl AppView {
     /// Where the document at `row` is.
     pub(super) fn document_at(&self, tab: TabId, way: Way, row: usize) -> Option<Spot> {
         let collection = self.front.firestore.collection(tab)?;
-        let shown: &DataRow = match self.pane(tab)?.held(way)? {
-            Held::Documents(documents) => documents.row(row)?.1,
-            Held::Nodes(nodes) => nodes.documents().get(nodes.document(row)?.0)?,
-            Held::Lines(_) => return None,
-        };
+        let (shown, _) = self.pane(tab)?.held(way)?.document(row)?;
         Some(collection.spot_of_row(shown))
     }
 

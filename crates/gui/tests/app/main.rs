@@ -28,6 +28,7 @@ mod keeping;
 mod library;
 mod lines;
 mod mac;
+mod meaning;
 mod moving;
 mod overview;
 mod palette;

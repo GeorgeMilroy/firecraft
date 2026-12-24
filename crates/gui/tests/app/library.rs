@@ -8,7 +8,7 @@ use firecraft_engine::commands::saved_queries;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKvStore};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
@@ -666,4 +666,84 @@ fn drawing_and_resizing_the_history_sends_nothing() {
         stage.hover(&row);
     }
     assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+const TO_FILE: &str = "Save the query to a file…";
+const FROM_FILE: &str = "Open a query from a file…";
+
+/// Chooses the file that `bytes` are in, and opens the query of it.
+fn from_file(rig: &Rig, stage: &mut Stage<AppView>, bytes: &[u8]) {
+    let file = FakeFileSource::new("ages.json", bytes.to_vec());
+    rig.picker.choose_files(vec![file]);
+    rig.click(stage, "Button", "Actions for the query");
+    rig.click(stage, "MenuItem", FROM_FILE);
+}
+
+/// The query above forty, saved to a file.
+fn to_file(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<u8> {
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(stage, "Button", "Actions for the query");
+    rig.click(stage, "MenuItem", TO_FILE);
+    contents.get().unwrap()
+}
+
+#[test]
+fn pictures_of_a_query_and_its_file() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Actions for the query");
+    pictures(&rig, &mut stage, "query-file-menu", false);
+    rig.press(&mut stage, "escape");
+    from_file(
+        &rig,
+        &mut stage,
+        b"{\"firecraft\": \"query\", \"formatVersion\": 9}",
+    );
+    pictures(&rig, &mut stage, "query-file-refused", false);
+}
+
+#[test]
+fn a_query_is_saved_to_a_file_and_opened_from_it() {
+    covers!(UI: "FS-214");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    // What is not written to its end is no query to save.
+    rig.click(&mut stage, "Button", "Add condition");
+    rig.click(&mut stage, "Button", "Actions for the query");
+    assert!(last(&mut stage, "MenuItem", TO_FILE).disabled);
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", "Clear");
+
+    older(&rig, &mut stage);
+    rig.network.forget_sent();
+    let file = to_file(&rig, &mut stage);
+    assert_eq!(rig.picker.save_requests(), ["query-users.json"]);
+    assert!(says(&mut stage, "The query was saved to the file."));
+    rig.click(&mut stage, "Button", "Clear");
+    from_file(&rig, &mut stage, &file);
+    assert_eq!(text_of(&mut stage, "Value"), "40");
+    assert_eq!(rig.network.sent(), Vec::<String>::new(), "it is not run");
+    assert!(stage.tree().focused().is_some(), "the focus is somewhere");
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["berto", "fumiko", "dana"]);
+}
+
+#[test]
+fn a_file_that_is_no_query_leaves_what_is_written_and_says_why() {
+    covers!(UI: "FS-214");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    let deep = format!("{{\"firecraft\": {}{}}}", "[".repeat(65), "]".repeat(65));
+    for bad in ["nothing of the kind", "{}", &deep] {
+        from_file(&rig, &mut stage, bad.as_bytes());
+        assert!(says(
+            &mut stage,
+            "ages.json was not opened, and nothing was changed."
+        ));
+        assert_eq!(text_of(&mut stage, "Value"), "40");
+    }
 }

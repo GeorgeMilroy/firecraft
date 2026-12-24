@@ -14,7 +14,7 @@ use firecraft_engine::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
-use firecraft_ports::{CapabilityReport, FileFilter, FilePicker, PlatformKind};
+use firecraft_ports::{CapabilityReport, FileFilter, FilePicker, FileSource, PlatformKind};
 
 use super::asked::asked_one;
 use super::capability::{NotCanonical, session_only_notice};
@@ -235,12 +235,21 @@ pub fn import_deletes(review: &ImportOutput) -> Vec<String> {
     deleted_at_once(removed).into_iter().chain(copy).collect()
 }
 
-/// A settings file the user chose, read.
-#[derive(Clone, Debug)]
+/// A file of settings or of a query that the user chose, read.
+#[derive(Clone)]
 pub struct Chosen {
     pub name: String,
     /// Its contents, or `None` when they are not UTF-8 text.
     pub contents: Option<String>,
+}
+
+/// Neither the name nor what is in it (SEC-091).
+impl std::fmt::Debug for Chosen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(wire!("chosen"))
+            .field(wire!("bytes"), &self.contents.as_ref().map(String::len))
+            .finish_non_exhaustive()
+    }
 }
 
 /// The statement of an invocation sent without its confirmation, or why there is none.
@@ -657,6 +666,8 @@ pub fn filter_label(key: &str) -> String {
         firecraft_i18n::translate(SETTINGS_FILES)
     } else if key == super::exporting_log::LOG_FILES.english() {
         firecraft_i18n::translate(super::exporting_log::LOG_FILES)
+    } else if key == super::front::firestore::filing::QUERY_FILES.english() {
+        firecraft_i18n::translate(super::front::firestore::filing::QUERY_FILES)
     } else if key == super::add::KEY_FILES.english() {
         firecraft_i18n::translate(super::add::KEY_FILES)
     } else if key == super::add::google::CLIENT_FILES.english() {
@@ -688,10 +699,19 @@ pub async fn write_export(
 /// `None` when the user cancelled.
 pub async fn read_import(picker: &dyn FilePicker) -> Result<Option<Chosen>, Error> {
     let mut chosen = picker.pick_open(settings_filter(), false).await?;
-    let Some(mut source) = chosen.pop() else {
-        return Ok(None);
-    };
-    let limit = settings::MAX_FILE_BYTES.saturating_add(1);
+    match chosen.pop() {
+        Some(source) => read_chosen(source, settings::MAX_FILE_BYTES.saturating_add(1))
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads `source` a piece at a time, up to `limit` bytes.
+pub(crate) async fn read_chosen(
+    mut source: Box<dyn FileSource>,
+    limit: usize,
+) -> Result<Chosen, Error> {
     let mut bytes = Vec::new();
     while bytes.len() < limit {
         let wanted = limit.saturating_sub(bytes.len());
@@ -705,7 +725,7 @@ pub async fn read_import(picker: &dyn FilePicker) -> Result<Option<Chosen>, Erro
     // The file is no longer needed: it is closed before anything else happens (SEC-006).
     drop(source);
     let contents = String::from_utf8(bytes).ok();
-    Ok(Some(Chosen { name, contents }))
+    Ok(Chosen { name, contents })
 }
 
 /// How many changes an import makes: the settings it changes, when that section is chosen,

@@ -474,8 +474,10 @@ impl AppView {
         })
         // A page reads the clipboard only when the user pastes with the keys.
         .unless(self.is_web().then(|| tr!("Choose JSON and paste it there with the keys.")));
-        let mut offers = vec![copy, paste.into(), Offer::Line];
         let checked = collection.map(|it| it.builder.checked(edition));
+        let mut offers = vec![copy, paste.into()];
+        offers.extend(self.file_offers(tab));
+        offers.push(Offer::Line);
         let reason = checked.and_then(|checked| Self::not_saved(&checked));
         if let Some(origin) = collection.and_then(Collection::origin) {
             let same = collection.is_some_and(|it| !it.is_unsaved(edition));
@@ -512,6 +514,34 @@ impl AppView {
             offers.push(clear.unless(collection.and_then(nothing_to_clear)).into());
         }
         offers
+    }
+
+    /// The query of `tab` to a file, and one from a file (FS-214).
+    pub(in crate::app) fn file_offers(&self, tab: TabId) -> Vec<Offer> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
+        };
+        let edition = self.front.firestore.edition_in(tab);
+        let whole = collection.builder.checked(edition).query.is_some();
+        let no_files = self.front.files.is_none();
+        let no_files = || no_files.then(|| tr!("Files cannot be chosen here."));
+        vec![
+            Deed::new(
+                tr!("Save the query to a file…"),
+                Some(Icon::FileText),
+                vec![read(Reading::SaveFile(tab))],
+            )
+            .unless((!whole).then(|| tr!("Finish the parts that are marked first.")))
+            .unless(no_files())
+            .into(),
+            Deed::new(
+                tr!("Open a query from a file…"),
+                None,
+                vec![read(Reading::OpenFile)],
+            )
+            .unless(no_files())
+            .into(),
+        ]
     }
 
     /// Running the query that is written in `tab` on several targets (FS-211).

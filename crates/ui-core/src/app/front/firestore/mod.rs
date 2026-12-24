@@ -14,6 +14,7 @@ pub mod databases;
 pub mod document;
 pub mod drafts;
 pub mod edit;
+pub mod filing;
 pub mod halted;
 pub mod library;
 pub mod listed;
@@ -151,6 +152,9 @@ pub enum Reading {
     Settle(bool),
     /// Shows the runs of its database in a tab, or the query that is written.
     ShowRuns(TabId, bool),
+    /// Saves the query that is written in a tab to a file, or opens one from a file (FS-214).
+    SaveFile(TabId),
+    OpenFile,
     /// What is asked of the runs and the saved queries.
     Library(LibraryDeed),
     /// Deletes what was asked about, or does not.
@@ -259,6 +263,7 @@ pub struct Firestore {
     pub meter: Meter,
     /// The runs and the saved queries.
     pub library: Library,
+    pub filing: filing::Filing,
     /// What a query asks for before it runs.
     pub asking: Option<Asking>,
     /// The documents that are edited, and the changes on their way.
@@ -1162,6 +1167,8 @@ impl Firestore {
                     collection.builder.open = true;
                 }
             }
+            // They need the file picker, which the front has.
+            Reading::SaveFile(_) | Reading::OpenFile => {}
             Reading::Library(deed) => self.do_deed(invoker, workspace, connections, deed),
             Reading::Delete(true) => self.library.confirm_delete(invoker),
             Reading::Delete(false) => self.library.removing = None,
@@ -1627,8 +1634,17 @@ impl Firestore {
                 collection.set_origin(Some(origin));
             }
         }
+        let filed = self.follow_files(connections);
         let reader = Reader::new(engine, &self.endings, &self.sizes);
-        found.is_some_and(|found| self.open_found(&reader, workspace, connections, found))
+        let mut leads = false;
+        if let Some(found) = found {
+            leads |= self.open_found(&reader, workspace, connections, found);
+        }
+        if let Some(found) = filed {
+            leads |= self.open_found(&reader, workspace, connections, found);
+            self.filing.opened = true;
+        }
+        leads
     }
 
     /// Opens a query that was kept: in the tab in front when that shows its place and nothing of
@@ -1795,6 +1811,7 @@ mod tests {
     use crate::data_views::rows::More;
 
     mod arranging;
+    mod filing;
     mod going;
     mod kept;
     mod library;

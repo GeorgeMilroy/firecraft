@@ -1100,6 +1100,19 @@ impl Front {
     }
 
     fn read_firestore(&mut self, reading: Reading, class: LayoutClass) {
+        if matches!(reading, Reading::SaveFile(_) | Reading::OpenFile) {
+            let reach = Reach {
+                engine: &self.engine,
+                spawner: &self.spawner,
+                files: self.files.as_ref(),
+                wake: &self.wake,
+            };
+            match reading {
+                Reading::SaveFile(tab) => self.firestore.save_file(&reach, tab),
+                _ => self.firestore.open_file(&reach, &self.workspace),
+            }
+            return;
+        }
         let browses = matches!(reading, Reading::Browse(_));
         if reading.opens_kept() && overlays(class) {
             self.close_sides(class);

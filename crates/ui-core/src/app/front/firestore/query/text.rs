@@ -47,7 +47,8 @@ pub fn read_text(text: &str, this: &DatabaseName) -> Result<Query, Vec<Unread>> 
     read_pasted(text.as_bytes(), this).map_err(|error| unread(text, &error))
 }
 
-fn unread(text: &str, error: &QueryTextError) -> Vec<Unread> {
+/// Why `text` is no query, each part of it that cannot be read.
+pub(in super::super) fn unread(text: &str, error: &QueryTextError) -> Vec<Unread> {
     let whole = |message: String| vec![Unread { at: None, message }];
     match error {
         QueryTextError::Read(error) => {

@@ -663,6 +663,9 @@ All notable changes to FireCraft are recorded here. The format follows
   its own connection.
 - A query saved for a set of databases runs on all of them from its menu. A database whose
   connection is not saved any more is shown and skipped, with the reason.
+- A written query is saved to a file and opened from one, in the menu of the query and in the
+  command palette. A file that cannot be read whole changes nothing and says why; one that can
+  opens without running, and never over a query that was written and not kept.
 - The saved queries that fit a collection stand as chips over its results: one click runs one, and
   the pencil beside it opens it in the builder. **Save current query** saves in one step, under the
   collection's ID and the time, and offers to rename it.

@@ -95,11 +95,13 @@ impl AppView {
                     .update(cx, |toasts, cx| toasts.dismiss(before, cx));
             }
         }
+        let filed = self.front.firestore.filing.was_opened();
         let library = &mut self.front.firestore.library;
         let done = library.done.take();
         let problem = library.problem.take();
         let opening = library.is_opening();
         // The focus stays where the user asked for what did not open.
+        self.held.opens |= filed;
         self.held.opens &= problem.is_none();
         let mut said = Vec::new();
         said.extend(done.map(|text| Toast::new(Tone::Success, text)));

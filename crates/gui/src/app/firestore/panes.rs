@@ -2,7 +2,7 @@
 //! and their focus from frame to frame. [`AppView::sync_panes`] brings those of the tab in front
 //! in line with what was read; the others wait until their tab is shown.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
@@ -33,7 +33,7 @@ use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fie
 use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
-use crate::components::table::{Column, Event, Order, Rows, Table};
+use crate::components::table::{Column, Event, Order, Places, Rows, Table};
 use crate::icons::DataIcon;
 use crate::text::Type;
 use crate::theme::Theme;
@@ -60,6 +60,51 @@ pub(super) enum Held {
     Documents(Rc<Documents>),
     Nodes(Rc<Nodes>),
     Lines(Rc<Lines>),
+}
+
+impl Held {
+    /// Where the rows that `before` shows at `rows` are now, by what they show: rows that come or
+    /// go before one give it another place. With `or_above`, what is folded away is where that
+    /// which folds it is.
+    pub(super) fn places_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        or_above: bool,
+    ) -> HashMap<usize, usize> {
+        match (self, before) {
+            (Self::Documents(now), Self::Documents(before)) => now.places_from(before, rows),
+            (Self::Nodes(now), Self::Nodes(before)) => now.places_from(before, rows, or_above),
+            (Self::Lines(now), Self::Lines(before)) => now.places_from(before, rows, or_above),
+            _ => HashMap::new(),
+        }
+    }
+
+    /// What a table over `before` keeps, as it is among these rows. What is not there any more
+    /// leaves its place to what stands there now, and is not selected.
+    fn follow(&self, before: &Self, kept: Places) -> Places {
+        let ends = kept.active.into_iter().chain([kept.anchor]).collect();
+        let ends = self.places_from(before, &ends, true);
+        let now = |row: usize| ends.get(&row).copied().unwrap_or(row);
+        Places {
+            active: kept.active.map(now),
+            anchor: now(kept.anchor),
+            selected: kept.selected.map(|selected| {
+                let found = self.places_from(before, &selected, false);
+                found.into_values().collect()
+            }),
+        }
+    }
+}
+
+/// A row that something is offered for. Others may come before it, or it may go, until the user
+/// chooses.
+#[derive(Clone)]
+pub(super) struct Pointed {
+    pub tab: TabId,
+    pub way: Way,
+    held: Held,
+    row: usize,
 }
 
 /// What a view was last brought in line with.
@@ -485,7 +530,9 @@ impl AppView {
                 if way != Way::Tree || resized {
                     table.set_columns(columns, cx);
                 }
-                table.set_rows(rows, cx);
+                // The state knows which rows of the table are selected.
+                let places = held.follow(&kept.held, table.places(way != Way::Table));
+                table.set_rows_at(rows, places, cx);
             });
             kept.held = held;
             kept.seen = seen;
@@ -534,7 +581,12 @@ impl AppView {
         if let Some(kept) = pane.kept.get_mut(&Way::Cards)
             && let Surface::Cards(cards) = &kept.surface
         {
-            cards.update(cx, |cards, cx| cards.set(lines, rows, cx));
+            cards.update(cx, |cards, cx| {
+                let active = cards.active();
+                let place = held.places_from(&kept.held, &BTreeSet::from([active]), true);
+                let place = place.get(&active).copied().unwrap_or(active);
+                cards.set(lines, rows, place, cx);
+            });
             kept.held = held;
             kept.seen = seen;
             return;
@@ -848,6 +900,67 @@ impl AppView {
                 });
             collection.select_rows(selected, current, all);
         }
+    }
+
+    /// The row at `row` of `tab`, to be found again when the user chooses what to do with it.
+    pub(super) fn pointed(&self, tab: TabId, way: Way, row: usize) -> Option<Pointed> {
+        let held = self.pane(tab)?.held(way)?.clone();
+        Some(Pointed {
+            tab,
+            way,
+            held,
+            row,
+        })
+    }
+
+    /// Where the `rows` that `pointed` was among are now; none when one of them is not shown.
+    pub(super) fn places_now(
+        &self,
+        pointed: &Pointed,
+        rows: &BTreeSet<usize>,
+    ) -> Option<Vec<usize>> {
+        let shown = self.current_way(pointed.tab) == Some(pointed.way);
+        let now = self
+            .pane(pointed.tab)
+            .filter(|_| shown)?
+            .held(pointed.way)?;
+        let found = now.places_from(&pointed.held, rows, false);
+        let mut places: Vec<usize> = found.into_values().collect();
+        places.sort_unstable();
+        (places.len() == rows.len()).then_some(places)
+    }
+
+    /// Where the row of `pointed` is now. When it is not shown any more, that is said, and
+    /// nothing is done with the row that took its place.
+    pub(super) fn found_again(
+        &self,
+        pointed: &Pointed,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let found = self.places_now(pointed, &BTreeSet::from([pointed.row]));
+        if found.is_none() {
+            let said = tr!("It is not shown any more, so nothing was done.");
+            self.say_briefly(said, window, cx);
+        }
+        found?.first().copied()
+    }
+
+    /// The same, when it still has a value in `column`.
+    pub(super) fn found_with(
+        &self,
+        pointed: &Pointed,
+        column: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let row = self.found_again(pointed, window, cx)?;
+        if self.value_at(pointed.tab, row, column).is_none() {
+            let said = tr!("The document does not have this field any more, so nothing was done.");
+            self.say_briefly(said, window, cx);
+            return None;
+        }
+        Some(row)
     }
 
     /// Where the document at `row` is.

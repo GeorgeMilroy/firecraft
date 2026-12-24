@@ -467,6 +467,28 @@ fn a_question_about_everything_that_a_later_page_overtakes_says_so_and_sends_not
 }
 
 #[test]
+fn a_copy_of_everything_that_a_refresh_overtakes_is_refused() {
+    covers!(UI: "SEC-061");
+    let rig = stocked();
+    let mut stage = users(&rig, "Table");
+    to_the_rows(&rig, &mut stage);
+    rig.press(&mut stage, "secondary-a");
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/held-id", json!({"x": {"heldType": 1}}));
+    });
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    stage.set_clipboard("before");
+    rig.click(&mut stage, "MenuItem", "Copy 7 rows as");
+    rig.click(&mut stage, "MenuItem", "Typed JSON");
+    assert_eq!(clipboard(&mut stage), "before");
+    assert!(says(&mut stage, REFUSED));
+}
+
+#[test]
 fn a_search_says_that_they_are_not_in_it() {
     covers!(UI: "SEC-061", "FS-053", "UX-108");
     let rig = with_unread();

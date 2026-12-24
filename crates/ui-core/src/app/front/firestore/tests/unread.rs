@@ -477,7 +477,8 @@ mod counted {
             assert_eq!(rig.front.firestore.refuses_all(tab), refused);
             assert_eq!(rig.front.firestore.writing.take_news().len(), unread.len());
             // Nothing is selected, so nothing selected stands for everything.
-            assert!(!rig.front.firestore.refuses_selected(tab));
+            let collection = rig.front.firestore.collection(tab).unwrap();
+            assert!(collection.why_not_selected().is_none());
         }
     }
 }

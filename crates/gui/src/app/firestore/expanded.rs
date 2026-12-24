@@ -117,7 +117,7 @@ impl Rows for Wrapped {
 
 impl AppView {
     /// The value at `row` and `column` of the table or the tree of `tab`, with its field's name.
-    fn value_at(&self, tab: TabId, row: usize, column: &str) -> Option<(String, Value)> {
+    pub(super) fn value_at(&self, tab: TabId, row: usize, column: &str) -> Option<(String, Value)> {
         match self.pane(tab)?.held(self.current_way(tab)?)? {
             Held::Documents(documents) => {
                 let name = match documents.key(column)?.field() {
@@ -134,10 +134,18 @@ impl AppView {
     pub(super) fn expand_offer(&self, tab: TabId, row: usize, column: &str) -> Offer {
         let absent = self.value_at(tab, row, column).is_none();
         let column = column.to_owned();
+        let way = self.current_way(tab);
+        let pointed = way.and_then(|way| self.pointed(tab, way, row));
         super::super::offers::Deed::does(
             tr!("Expand value"),
             Some(Icon::Eye),
-            move |this, window, cx| this.expand(tab, row, &column, window, cx),
+            move |this, window, cx| {
+                if let Some(pointed) = &pointed
+                    && let Some(row) = this.found_with(pointed, &column, window, cx)
+                {
+                    this.expand(tab, row, &column, window, cx);
+                }
+            },
         )
         .unless(absent.then(|| tr!("The document does not have this field.")))
         .into()

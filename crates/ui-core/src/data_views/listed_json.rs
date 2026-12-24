@@ -332,6 +332,34 @@ impl ListedLines {
         kept.let_go();
     }
 
+    /// Where `line` of `before` is now, by the document and the field it shows; none when that is
+    /// not there any more.
+    #[must_use]
+    pub fn line_from(&self, before: &Self, line: usize) -> Option<usize> {
+        let (now, then) = (&self.json, &before.json);
+        let Some(below) = line.checked_sub(then.head()) else {
+            return (line < now.head()).then_some(line);
+        };
+        let Some((at, start)) = then.entries.at_weight(below) else {
+            let from_end = then.lines().checked_sub(line)?;
+            return now.lines().checked_sub(from_end);
+        };
+        let was = then.entries.get(at)?;
+        let place = now
+            .entries
+            .partition_point(|entry| entry.row.id < was.row.id);
+        let entry = now.entries.get(place)?;
+        if entry.row.id != was.row.id {
+            return None;
+        }
+        let first = now.head().saturating_add(now.entries.weight_before(place));
+        if Arc::ptr_eq(&entry.row, &was.row) {
+            return Some(first.saturating_add(below.saturating_sub(start)));
+        }
+        let mark = before.mark(line);
+        (first..first.saturating_add(entry.lines)).find(|line| self.mark(*line) == mark)
+    }
+
     fn entry(&self, at: usize) -> Option<Rc<Written>> {
         let mut kept = self.kept.borrow_mut();
         if let Some(place) = kept.written.iter().position(|it| it.entry == at) {
@@ -551,6 +579,28 @@ mod tests {
         let bytes: usize = others.map(|it| it.text.len()).sum();
         assert!(kept.written.len() < 32, "{}", kept.written.len());
         assert!((1..=WRITTEN_BYTES).contains(&bytes), "{bytes}");
+    }
+
+    #[test]
+    fn a_line_is_found_again_among_other_documents() {
+        covers!("FS-027");
+        let tags = Value::Array(vec![Value::Integer(1), Value::Integer(1)]);
+        let rows = ["b", "d", "$f"].map(|id| row(id, &[("n", Value::Null), ("t", tags.clone())]));
+        let mut json = ListedJson::new(JsonForm::Plain, this());
+        json.add(rows.iter());
+        let before = ListedLines::new(json.clone());
+        let changed = row("d", &[("a", Value::Null), ("n", Value::Null)]);
+        json.add([&row("a", &[]), &row("c", &[("n", Value::Null)]), &changed].into_iter());
+        let now = ListedLines::new(json);
+        let mut gone = Vec::new();
+        for line in 0..before.json().lines() {
+            match now.line_from(&before, line) {
+                Some(found) => assert_eq!(now.mark(found), before.mark(line), "{line}"),
+                None => gone.push(before.line(line).trim().to_owned()),
+            }
+        }
+        // The field that the one document has no more.
+        assert_eq!(gone, ["\"t\": [", "1,", "1", "]"]);
     }
 
     #[test]

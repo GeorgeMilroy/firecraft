@@ -31,7 +31,7 @@ pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
-use super::panes::{Held, Surface, Way};
+use super::panes::{Surface, Way};
 use super::tab::{read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
@@ -848,28 +848,25 @@ impl AppView {
         }
     }
 
-    /// The documents that are selected in the table of `tab`, without the paths at which there is
-    /// none.
-    pub(super) fn selected_spots(&self, tab: TabId, cx: &gpui::App) -> Vec<Spot> {
-        let Some((collection, pane)) = self.front.firestore.collection(tab).zip(self.pane(tab))
-        else {
+    /// The documents that are selected in `tab`, in the order they are shown, without the paths
+    /// at which there is none. The state says which: a table that is not in front still shows the
+    /// rows as they were when it was.
+    pub(super) fn selected_spots(&self, tab: TabId) -> Vec<Spot> {
+        let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
-        let (Some(Surface::Grid(table)), Some(Held::Documents(documents))) =
-            (pane.surface(Way::Table), pane.held(Way::Table))
-        else {
-            return Vec::new();
-        };
-        let selected = table.read(cx).selected_places().into_iter();
-        selected
-            .filter_map(|place| Some(documents.row(place)?.0))
+        let selected = collection.selected().iter().copied();
+        let mut selected: Vec<(usize, usize)> = selected
             .filter(|at| !collection.missing().contains(at))
-            .filter_map(|at| collection.spot_of(at))
-            .collect()
+            .filter_map(|at| Some((collection.order().place_of(at)?, at)))
+            .collect();
+        selected.sort_unstable();
+        let spots = selected.into_iter();
+        spots.filter_map(|(_, at)| collection.spot_of(at)).collect()
     }
 
     /// What the palette offers to do to the documents of the tab in front, and undoing.
-    pub(in crate::app) fn writing_offers(&self, cx: &gpui::App) -> Vec<Offer> {
+    pub(in crate::app) fn writing_offers(&self) -> Vec<Offer> {
         let mut offers = Vec::new();
         if let Some((tab, spot)) = self.front.firestore_tab() {
             let state = &self.front.firestore;
@@ -897,7 +894,7 @@ impl AppView {
                 );
             }
             if let Some(current) = current {
-                let selected = self.selected_spots(tab, cx);
+                let selected = self.selected_spots(tab);
                 offers.extend(self.change_offers(tab, &current, selected));
             }
             let (count, loaded) = self.loaded_spots(tab);

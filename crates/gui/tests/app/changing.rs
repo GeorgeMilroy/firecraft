@@ -385,3 +385,55 @@ fn pictures_of_deleting_and_undoing() {
     rig.confirm(&mut stage);
     pictures(&rig, &mut stage, "undo-conflict", true);
 }
+
+/// Chooses the deletion of `count` documents in the palette. The documents that its question names.
+fn doomed(rig: &Rig, stage: &mut Stage<AppView>, count: usize) -> Vec<String> {
+    rig.press(stage, "secondary-k");
+    stage.enter(&format!("Delete {count}"));
+    rig.settle(stage);
+    rig.press(stage, "enter");
+    let tree = stage.tree();
+    let named = tree.all("Label").map(|label| label.name.clone());
+    named.filter(|name| name.starts_with("users/")).collect()
+}
+
+#[test]
+fn what_is_deleted_from_another_view_is_what_was_selected_in_the_table() {
+    covers!(UI: "FS-216", "SEC-052");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    select_to(&rig, &mut stage, "berto", "dana");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    act(&rig, &mut stage, "ada", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    assert!(held(&rig, "users/ada").is_none());
+    // Each stands in the place of another now.
+    let named = doomed(&rig, &mut stage, 3);
+    assert_eq!(named, ["users/berto", "users/chidi", "users/dana"]);
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Delete 3 documents");
+    for id in ["berto", "chidi", "dana"] {
+        assert!(held(&rig, &format!("users/{id}")).is_none(), "{id}");
+    }
+    for id in ["emil", "fumiko", "ghost"] {
+        assert!(held(&rig, &format!("users/{id}")).is_some(), "{id}");
+    }
+}
+
+#[test]
+fn what_a_filter_hides_is_not_deleted_with_what_was_selected() {
+    covers!(UI: "FS-216", "FS-053");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    select_to(&rig, &mut stage, "berto", "dana");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    // It leaves two of the three.
+    stage.enter("a example");
+    rig.settle(&mut stage);
+    assert!(!has(&mut stage, "GridCell", "berto"));
+    assert_eq!(doomed(&rig, &mut stage, 3), [""; 0]);
+    assert!(!says(&mut stage, "Delete 3 documents"));
+    assert_eq!(rig.network.commits(), 0);
+}

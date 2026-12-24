@@ -1,6 +1,8 @@
 //! What is copied from the views of Firestore, and the menus that offer it (UX-105, UX-217).
 //! Everything copied goes through the clipboard's port, and only when the user asks (SEC-033).
 
+use std::collections::BTreeSet;
+
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::Action;
@@ -18,7 +20,7 @@ use gpui::{Context, Focusable as _, Pixels, Point, Window};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::panes::{Held, Surface, Way, copied_name};
+use super::panes::{Held, Pointed, Surface, Way, copied_name};
 use super::show::{NAME, VALUE, copied};
 use crate::clipboard;
 use crate::components::menu::Place;
@@ -109,20 +111,25 @@ impl AppView {
     }
 
     /// Copies whole rows, unless they stand for everything and not everything could be read
-    /// (SEC-061): judged now, since a page may have come after the menu opened.
+    /// (SEC-061): judged now, since a page may have come after the menu opened. They are the
+    /// `rows` that were shown then, wherever they are, or none is copied.
     fn write_rows(
         &mut self,
-        tab: TabId,
-        way: Way,
-        rows: &[usize],
+        pointed: &Pointed,
+        rows: &BTreeSet<usize>,
+        everything: bool,
         form: Form,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.front.firestore.refuses_selected(tab) {
+        let (tab, way) = (pointed.tab, pointed.way);
+        if everything && self.front.firestore.refuses_all(tab) {
             self.settle(window, cx);
+        } else if let Some(rows) = self.places_now(pointed, rows) {
+            self.write_block(tab, way, &rows, None, form, cx);
         } else {
-            self.write_block(tab, way, rows, None, form, cx);
+            let said = tr!("Not all of these rows are shown any more, so nothing was copied.");
+            self.say_briefly(said, window, cx);
         }
     }
 
@@ -271,7 +278,7 @@ impl AppView {
             (Way::Table | Way::Cards, Some(row)) => self.document_offers(tab, way, row, column, cx),
             (Way::Tree, Some(row)) => self.node_offers(tab, row),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
-            (Way::Table, None) => self.header_offers(tab, column, cx),
+            (Way::Table, None) => self.header_offers(tab, column),
             _ => Vec::new(),
         };
         if offers.is_empty() {
@@ -285,7 +292,7 @@ impl AppView {
         self.open_menu(name, offers, Place::At(at), window, cx);
     }
 
-    fn header_offers(&self, tab: TabId, column: &str, cx: &Context<Self>) -> Vec<Offer> {
+    fn header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
@@ -335,7 +342,7 @@ impl AppView {
             ));
             // The ID and the times are no fields.
             if let Some(ColumnKey::Field(_)) = documents.key(column) {
-                let selected = self.selected_spots(tab, cx);
+                let selected = self.selected_spots(tab);
                 let several = selected.len() > 1;
                 let (count, loaded) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
@@ -417,7 +424,9 @@ impl AppView {
         column: &str,
         cx: &Context<Self>,
     ) -> Vec<Offer> {
-        let Some(spot) = self.document_at(tab, way, row) else {
+        let (Some(spot), Some(pointed)) =
+            (self.document_at(tab, way, row), self.pointed(tab, way, row))
+        else {
             return Vec::new();
         };
         let mut offers: Vec<Offer> = vec![
@@ -457,7 +466,7 @@ impl AppView {
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
         } else {
-            let selected = self.selected_spots(tab, cx);
+            let selected = self.selected_spots(tab);
             let selected = if way == Way::Table && selected.contains(&spot) {
                 selected
             } else {
@@ -470,29 +479,28 @@ impl AppView {
         }
         offers.push(Offer::Line);
         if way == Way::Table {
-            let (tabs, typed) = (column.to_owned(), column.to_owned());
+            let copies = |form: Form| {
+                let (pointed, column) = (pointed.clone(), column.to_owned());
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    if let Some(row) = this.found_with(&pointed, &column, window, cx) {
+                        this.write_block(tab, way, &[row], Some(&column), form, cx);
+                    }
+                }
+            };
             let absent = value
                 .is_none()
                 .then(|| tr!("The document does not have this field."));
             offers.push(self.expand_offer(tab, row, column));
             offers.push(
-                Deed::does(
-                    tr!("Copy the value"),
-                    Some(Icon::Copy),
-                    move |this, _, cx| {
-                        this.write_block(tab, way, &[row], Some(&tabs), Form::Tabs, cx);
-                    },
-                )
-                .unless(absent.clone())
-                .into(),
+                Deed::does(tr!("Copy the value"), Some(Icon::Copy), copies(Form::Tabs))
+                    .unless(absent.clone())
+                    .into(),
             );
             offers.push(
                 Deed::does(
                     tr!("Copy the value as Typed JSON"),
                     Some(Icon::Braces),
-                    move |this, _, cx| {
-                        this.write_block(tab, way, &[row], Some(&typed), Form::Typed, cx);
-                    },
+                    copies(Form::Typed),
                 )
                 .shortcut(Some(self.copy_json_keys()))
                 .unless(absent)
@@ -505,26 +513,24 @@ impl AppView {
             spot.path().unwrap_or_default().to_owned(),
         ));
         if !missing {
-            offers.push(
-                Deed::does(
-                    tr!("Copy the document as Typed JSON"),
-                    Some(Icon::Braces),
-                    move |this, _, cx| this.copy_document(tab, way, row, cx),
-                )
-                .into(),
-            );
+            offers.push(Self::copy_document_offer(pointed.clone()));
         }
-        let selected: Vec<usize> = match pane.and_then(|pane| pane.surface(way)) {
-            Some(Surface::Grid(table)) => table.read(cx).selected_places().into_iter().collect(),
-            _ => Vec::new(),
+        let selected = match pane.and_then(|pane| pane.surface(way)) {
+            Some(Surface::Grid(table)) => table.read(cx).selected_places(),
+            _ => BTreeSet::new(),
         };
         let selects = selected.contains(&row);
-        let rows = if selects { selected } else { vec![row] };
+        let rows = if selects {
+            selected
+        } else {
+            BTreeSet::from([row])
+        };
         let count = rows.len();
         let state = self.front.firestore.collection(tab);
         let not_all = state
             .and_then(Collection::why_not_selected)
             .filter(|_| way == Way::Table && selects);
+        let everything = selects && state.is_some_and(Collection::is_all_selected);
         let copies = [
             (tr!("Tab-separated text"), Form::Tabs),
             (tr!("Typed JSON"), Form::Typed),
@@ -532,13 +538,9 @@ impl AppView {
             (tr!("CSV, which loses types"), Form::Csv),
         ]
         .map(|(label, form)| {
-            let rows = rows.clone();
+            let (pointed, rows) = (pointed.clone(), rows.clone());
             Deed::does(label, None, move |this, window, cx| {
-                if selects {
-                    this.write_rows(tab, way, &rows, form, window, cx);
-                } else {
-                    this.write_block(tab, way, &rows, None, form, cx);
-                }
+                this.write_rows(&pointed, &rows, everything, form, window, cx);
             })
             .into()
         });
@@ -570,16 +572,30 @@ impl AppView {
         )
     }
 
+    fn copy_document_offer(pointed: Pointed) -> Offer {
+        Deed::does(
+            tr!("Copy the document as Typed JSON"),
+            Some(Icon::Braces),
+            move |this, window, cx| {
+                if let Some(row) = this.found_again(&pointed, window, cx) {
+                    this.copy_document(pointed.tab, pointed.way, row, cx);
+                }
+            },
+        )
+        .into()
+    }
+
     fn copy_document(&self, tab: TabId, way: Way, row: usize, cx: &mut Context<Self>) {
-        let at = match self.pane(tab).and_then(|pane| pane.held(way)) {
-            Some(Held::Documents(documents)) => documents.row(row).map(|(at, _)| at),
-            Some(Held::Nodes(nodes)) => nodes.document(row).map(|(at, _)| at),
+        let document = match self.pane(tab).and_then(|pane| pane.held(way)) {
+            Some(Held::Documents(documents)) => documents.row(row).map(|(_, row)| row),
+            Some(Held::Nodes(nodes)) => nodes
+                .document(row)
+                .and_then(|(at, _)| nodes.documents().get(at))
+                .map(|row| &**row),
             _ => None,
         };
-        if let Some(collection) = self.front.firestore.collection(tab)
-            && let Some(row) = at.and_then(|at| collection.rows().get(at))
-        {
-            let text = fields_text(&row.fields, collection.this());
+        if let Some((row, this)) = document.zip(self.this_of(tab)) {
+            let text = fields_text(&row.fields, &this);
             clipboard::write(text, cx).detach();
         }
     }
@@ -621,14 +637,8 @@ impl AppView {
                 tr!("Copy path"),
                 spot.path().unwrap_or_default().to_owned(),
             ));
-            offers.push(
-                Deed::does(
-                    tr!("Copy the document as Typed JSON"),
-                    Some(Icon::Braces),
-                    move |this, _, cx| this.copy_document(tab, Way::Tree, row, cx),
-                )
-                .into(),
-            );
+            let pointed = self.pointed(tab, Way::Tree, row);
+            offers.extend(pointed.map(Self::copy_document_offer));
         }
         offers
     }

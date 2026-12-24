@@ -378,6 +378,32 @@ fn a_cell_that_is_edited_goes_with_its_row() {
 }
 
 #[test]
+fn a_cell_that_is_typed_in_stays_in_view_when_rows_come_before_it() {
+    covers!(UI: "UX-105", "FS-009");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    menu_of(&rig, &mut stage, "ColumnHeader", "number");
+    rig.click(&mut stage, "MenuItem", "Sort loaded rows only, falling");
+    let cell = stage.tree().starting("GridCell", "0049");
+    stage.click(&cell);
+    rig.press(&mut stage, "right enter");
+    types(&rig, &mut stage, "7");
+    // Beside Find, the rest of the window can be used while the cell is edited.
+    rig.press(&mut stage, "secondary-f");
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Load more");
+    let field = value(&mut stage, "number of 0049");
+    stage.click(&field);
+    types(&rig, &mut stage, "77");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    is_over(&mut stage, "number of 0049", "0049", "number");
+    assert_eq!(focused(&mut stage), "Value");
+    assert_eq!(value(&mut stage, "number of 0049").value, "77");
+}
+
+#[test]
 fn a_cell_that_is_edited_goes_with_its_column() {
     covers!(UI: "UX-105", "UX-101");
     let rig = stocked();

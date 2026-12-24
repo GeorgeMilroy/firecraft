@@ -196,6 +196,18 @@ pub trait Rows {
     }
 }
 
+/// The rows that a table keeps, by their places: when others come, the view that knows what they
+/// show says where they are now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    /// The row of the active cell.
+    pub active: Option<usize>,
+    /// Where a range selected with Shift begins.
+    pub anchor: usize,
+    /// The selected rows, where their place is all they are known by.
+    pub selected: Option<BTreeSet<usize>>,
+}
+
 /// What Find found in the rows (UX-108).
 pub trait Finds {
     /// Whether the cell of `row` in the column with the id `column` holds a match.
@@ -773,6 +785,26 @@ impl Table {
         self.rows = rows;
         self.keep_active();
         cx.notify();
+    }
+
+    /// The rows it keeps now. Those that are selected are among them when `by_place`.
+    #[must_use]
+    pub fn places(&self, by_place: bool) -> Places {
+        Places {
+            active: self.active.row,
+            anchor: self.anchor,
+            selected: by_place.then(|| self.selected_places()),
+        }
+    }
+
+    /// Other rows, among which what was active and selected is at `places` now.
+    pub fn set_rows_at(&mut self, rows: Rc<dyn Rows>, places: Places, cx: &mut Context<Self>) {
+        self.active.row = places.active;
+        self.anchor = places.anchor;
+        if let Some(selected) = places.selected {
+            self.selected = Arc::new(selected);
+        }
+        self.set_rows(rows, cx);
     }
 
     /// Other columns, or the same ones otherwise. The active cell stays in its column, and an

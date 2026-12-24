@@ -182,8 +182,11 @@ impl AppView {
         let there = self.has_table(cell);
         let seen = self.pane(tab).and_then(|pane| pane.seen(Way::Table));
         let known = cell.placed.as_ref();
+        let mut moved = false;
         if known.map(|(seen, _)| seen) != seen {
             let placed = seen.cloned().map(|seen| (seen, self.place_of(cell)));
+            let now = placed.as_ref().and_then(|(_, place)| *place);
+            moved = cell.place().is_some_and(|before| now != Some(before));
             if let Some(cell) = &mut self.editors.cell {
                 cell.placed = placed;
             }
@@ -213,7 +216,7 @@ impl AppView {
         }
         if let Some((editor, _)) = &cell.editor {
             // Who types in it sees it, wherever a reading or a sorting took its row.
-            if !at_cell
+            if (moved || !at_cell)
                 && let Some(place) = place
                 && editor.focus_handle(cx).contains_focused(window, cx)
                 && let Some(table) = self.table_of(tab)
@@ -584,12 +587,19 @@ impl AppView {
             return None;
         }
         let column = column.to_owned();
+        let pointed = self.pointed(tab, Way::Table, row)?;
         Some(
             super::Deed::does(
                 tr!("Edit the value"),
                 Some(Icon::Pencil),
                 move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    this.edit_cell(tab, row, &column, window, cx);
+                    let Some(row) = this.found_with(&pointed, &column, window, cx) else {
+                        return;
+                    };
+                    if !this.edit_cell(tab, row, &column, window, cx) {
+                        let said = tr!("The value cannot be edited in its cell now.");
+                        this.say_briefly(said, window, cx);
+                    }
                 },
             )
             .unless(self.why_not_written(&spot))

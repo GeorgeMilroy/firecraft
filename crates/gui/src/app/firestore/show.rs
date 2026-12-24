@@ -119,6 +119,37 @@ pub(super) struct Written {
     since: usize,
 }
 
+/// Where the documents at `places` of `before` are among those that are loaded `now`. They are
+/// known by their IDs, which are paths where the rows are of several collections: a place is
+/// another document's once one came before it or went.
+fn documents_from(
+    now: &Loaded,
+    before: &Loaded,
+    places: impl Iterator<Item = usize>,
+) -> HashMap<usize, usize> {
+    let mut found = HashMap::new();
+    let mut sought: HashMap<&str, usize> = HashMap::new();
+    for at in places {
+        let Some(row) = before.get(at) else {
+            continue;
+        };
+        // Most often rows were only added after it.
+        if now.get(at).is_some_and(|there| there.id == row.id) {
+            found.insert(at, at);
+        } else {
+            sought.insert(&row.id, at);
+        }
+    }
+    if !sought.is_empty() {
+        for (at, row) in now.iter().enumerate() {
+            if let Some(was) = sought.remove(row.id.as_str()) {
+                found.insert(was, at);
+            }
+        }
+    }
+    found
+}
+
 /// The documents of a collection, one in each row and a field in each column (FS-022).
 pub(super) struct Documents {
     rows: Loaded,
@@ -155,6 +186,19 @@ impl Documents {
     pub(super) fn row(&self, place: usize) -> Option<(usize, &DataRow)> {
         let at = self.order.row_at(place)?;
         Some((at, self.rows.get(at)?))
+    }
+
+    /// Where the documents that `before` shows at `places` are shown now.
+    pub(super) fn places_from(
+        &self,
+        before: &Self,
+        places: &BTreeSet<usize>,
+    ) -> HashMap<usize, usize> {
+        let row = |place: &usize| Some((*place, before.order.row_at(*place)?));
+        let rows: Vec<(usize, usize)> = places.iter().filter_map(row).collect();
+        let now = documents_from(&self.rows, &before.rows, rows.iter().map(|(_, at)| *at));
+        let place = |(place, at): (usize, usize)| Some((place, self.place_of(*now.get(&at)?)?));
+        rows.into_iter().filter_map(place).collect()
     }
 
     pub(super) fn key(&self, name: &str) -> Option<&ColumnKey> {
@@ -459,6 +503,33 @@ impl Nodes {
         }))
     }
 
+    /// Where the nodes that `before` shows at `rows` are now. With `or_above`, one that is folded
+    /// away or gone is where what held it is.
+    pub(super) fn places_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        or_above: bool,
+    ) -> HashMap<usize, usize> {
+        let node = |row: &usize| Some((*row, before.document(*row)?.0));
+        let nodes: Vec<(usize, usize)> = rows.iter().filter_map(node).collect();
+        let now = documents_from(&self.rows, &before.rows, nodes.iter().map(|(_, at)| *at));
+        let place = |(row, at): (usize, usize)| {
+            let mut path = before.path(row)?;
+            *path.0.first_mut()? = Step::Row(*now.get(&at)?);
+            loop {
+                if let Some(place) = self.place(&path) {
+                    return Some((row, place));
+                }
+                if !or_above || path.0.len() < 2 {
+                    return None;
+                }
+                path.0.pop();
+            }
+        };
+        nodes.into_iter().filter_map(place).collect()
+    }
+
     pub(super) const fn documents(&self) -> &Loaded {
         &self.rows
     }
@@ -634,6 +705,55 @@ impl Lines {
         match self {
             Self::Whole(whole) => whole.visible.get(row).copied(),
             Self::Listed(_) => (row < self.lines()).then_some(row),
+        }
+    }
+
+    /// Where the lines that `before` shows at `rows` are now, by the document and the field each
+    /// shows. With `or_above`, one that is folded away is where the line that folds it is.
+    pub(super) fn places_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+        or_above: bool,
+    ) -> HashMap<usize, usize> {
+        // The first line begins the text, whatever it holds.
+        let rows = rows.iter().filter(|row| **row > 0);
+        let mut lines: Vec<(usize, usize)> = rows
+            .filter_map(|row| Some((*row, before.line(*row)?)))
+            .collect();
+        match (self, before) {
+            (Self::Listed(now), Self::Listed(before)) => lines.retain_mut(|(_, line)| {
+                let found = now.line_from(before, *line);
+                *line = found.unwrap_or(*line);
+                found.is_some()
+            }),
+            // Only its folds are others.
+            (Self::Whole(now), Self::Whole(before))
+                if now.prepared.text == before.prepared.text => {}
+            _ if lines.is_empty() => {}
+            _ => {
+                let now: HashMap<u64, usize> = (0..self.lines())
+                    .map(|line| (self.mark(line), line))
+                    .collect();
+                lines.retain_mut(|(_, line)| {
+                    let found = now.get(&before.mark(*line));
+                    *line = found.copied().unwrap_or(*line);
+                    found.is_some()
+                });
+            }
+        }
+        let place = |(row, line)| Some((row, self.place_of_line(line, or_above)?));
+        lines.into_iter().filter_map(place).collect()
+    }
+
+    /// The row that shows `line`, or with `or_above` the one that folds it away.
+    fn place_of_line(&self, line: usize, or_above: bool) -> Option<usize> {
+        match self {
+            Self::Whole(whole) => match whole.visible.binary_search(&line) {
+                Ok(row) => Some(row),
+                Err(after) => after.checked_sub(1).filter(|_| or_above),
+            },
+            Self::Listed(_) => (line < self.lines()).then_some(line),
         }
     }
 

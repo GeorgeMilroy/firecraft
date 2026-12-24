@@ -77,8 +77,21 @@ impl Cards {
         }
     }
 
-    pub fn set(&mut self, lines: Vec<Line>, rows: Rc<dyn Rows>, cx: &mut Context<Self>) {
-        self.active = self.active.min(rows.count().saturating_sub(1));
+    /// The row of the active card.
+    #[must_use]
+    pub const fn active(&self) -> usize {
+        self.active
+    }
+
+    /// Other rows, among which the active one is at `active` now.
+    pub fn set(
+        &mut self,
+        lines: Vec<Line>,
+        rows: Rc<dyn Rows>,
+        active: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = active.min(rows.count().saturating_sub(1));
         self.lines = lines;
         self.rows = rows;
         cx.notify();

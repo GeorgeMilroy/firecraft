@@ -1066,14 +1066,8 @@ impl Firestore {
         self.writing = writing;
     }
 
-    /// Says why nothing is done with the selected rows of `tab`, when they stand for everything and
-    /// not everything could be read (SEC-061). Whether that is so.
-    pub fn refuses_selected(&mut self, tab: TabId) -> bool {
-        let why = self.collection(tab).and_then(Collection::why_not_selected);
-        self.refuses(why)
-    }
-
-    /// The same for what is done with everything that `tab` shows.
+    /// Says why nothing is done with everything that `tab` shows, when not everything could be read
+    /// (SEC-061). Whether that is so.
     pub fn refuses_all(&mut self, tab: TabId) -> bool {
         let why = self.collection(tab).and_then(Collection::why_not_all);
         self.refuses(why)

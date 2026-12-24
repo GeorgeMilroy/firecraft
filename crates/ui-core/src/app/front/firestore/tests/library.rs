@@ -1171,6 +1171,8 @@ mod kept_queries {
         covers!("FS-056", "FS-048", "SEC-091");
         let mut rig = Rig::new();
         let connection = rig.connection.clone();
+        let another = rig.add_emulator("demo-project", "There");
+        rig.settle();
         let on = |database: &str| {
             ScopeParams::Databases(vec![DatabaseParams {
                 connection: connection.clone(),
@@ -1187,6 +1189,11 @@ mod kept_queries {
             (
                 "connection",
                 ScopeParams::Connection(connection.clone()),
+                of("", "orders", false),
+            ),
+            (
+                "another connection",
+                ScopeParams::Connection(another),
                 of("", "orders", false),
             ),
             ("all", ScopeParams::All, of("", "orders", false)),

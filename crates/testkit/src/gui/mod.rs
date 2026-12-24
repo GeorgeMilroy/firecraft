@@ -285,6 +285,23 @@ impl<V: Render + 'static> Stage<V> {
         self.settle();
     }
 
+    /// Presses `key` as a keyboard with AltGr sends it, which reports Ctrl and Alt, where it types
+    /// `sign`. The system says that the sign goes first when `preferred`; a browser does not.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn compose(&mut self, key: &str, sign: &str, preferred: bool) {
+        let mut keystroke = self.stroke(key);
+        keystroke.key_char = Some(sign.to_owned());
+        self.send(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: preferred,
+        }));
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+        self.settle();
+    }
+
     fn down(&mut self, key: &str, is_held: bool) {
         let keystroke = self.stroke(key);
         self.send(PlatformInput::KeyDown(KeyDownEvent {

@@ -739,6 +739,32 @@ fn a_pane_is_split_and_resized_and_left_with_the_keys() {
 }
 
 #[test]
+fn a_key_that_types_a_sign_in_a_field_is_no_shortcut_there() {
+    covers!(UI: "UX-140", "UX-310");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let before = tabs(&mut stage);
+    let edit = within(&mut stage, "Pane 2 of 2", "Button", "Edit the path")[0].clone();
+    stage.click(&edit);
+    rig.settle(&mut stage);
+    // Where `}` is typed without Shift, AltGr with its key writes a grave accent.
+    for preferred in [true, false] {
+        stage.compose("ctrl-alt-}", "`", preferred);
+        rig.settle(&mut stage);
+        assert_eq!(tabs(&mut stage), before);
+        assert!(says(&mut stage, "Pane 1 of"));
+    }
+    // A key that writes nothing is the shortcut there too, and any is where nothing is typed.
+    rig.press(&mut stage, "secondary-alt-[");
+    let first = pane(&mut stage, "Pane 1 of 2").description;
+    assert!(first.contains("in use"), "{first}");
+    stage.compose("ctrl-alt-]", "~", true);
+    rig.settle(&mut stage);
+    let second = pane(&mut stage, "Pane 2 of 2").description;
+    assert!(second.contains("in use"), "{second}");
+}
+
+#[test]
 fn a_tab_is_dragged_into_another_pane() {
     covers!(UI: "UX-022");
     let rig = stocked();

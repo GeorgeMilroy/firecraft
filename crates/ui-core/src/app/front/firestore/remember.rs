@@ -49,6 +49,9 @@ pub enum Returned {
     NeverRun,
     /// Its entry of the history was cleared, has expired or cannot be used here.
     Gone,
+    /// The tab was moved to another connection or database before its query was read, which was
+    /// not read until the app closed either.
+    LeftBehind,
     /// It was changed after its last run, and is as it was run.
     AsRun,
     /// What it was to calculate was not calculated, and nothing kept that.
@@ -70,6 +73,10 @@ impl Returned {
             Self::Gone => {
                 tr!("Its query is not in the history any more. The tab shows the whole collection.")
             }
+            Self::LeftBehind => tr!(
+                "Its query had not been read from the history when the tab was changed to another \
+                 connection or database, so it was not kept. The tab shows the whole collection."
+            ),
             Self::AsRun => tr!(
                 "Its query was changed after it ran last. It is here as it was run, without those \
                  changes."
@@ -125,15 +132,19 @@ enum Stood {
     NeverRun,
     /// It ran, and the history has no entry for it, or it is not known.
     NotKept,
+    /// It ran in the place that the tab showed before, and was not read since: an entry of
+    /// another place cannot be named for this one.
+    LeftBehind,
 }
 
 impl Stood {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::AsRun,
         Self::Edited,
         Self::WithTotals,
         Self::NeverRun,
         Self::NotKept,
+        Self::LeftBehind,
     ];
 
     const fn name(self) -> &'static str {
@@ -143,6 +154,7 @@ impl Stood {
             Self::WithTotals => wire!("with_totals"),
             Self::NeverRun => wire!("never_run"),
             Self::NotKept => wire!("not_kept"),
+            Self::LeftBehind => wire!("left_behind"),
         }
     }
 
@@ -152,6 +164,7 @@ impl Stood {
         match (self, returned) {
             (Self::AsRun, Some(Returned::NeverRun)) => Self::NeverRun,
             (Self::AsRun, Some(Returned::Gone)) => Self::NotKept,
+            (Self::AsRun, Some(Returned::LeftBehind)) => Self::LeftBehind,
             (Self::AsRun, Some(Returned::AsRun)) => Self::Edited,
             (Self::AsRun, Some(Returned::WithoutTotals)) => Self::WithTotals,
             _ => self,
@@ -448,6 +461,43 @@ fn without_rows(looked: &Outlook) -> Arc<Outlook> {
     })
 }
 
+/// Notes the `entry` of its query and its view in `tab`, when they are not there already.
+fn note_view(
+    workspace: &mut Workspace,
+    views: &mut HashMap<TabId, NotedView>,
+    tab: TabId,
+    entry: Option<u64>,
+    looked: Arc<Outlook>,
+    stood: Stood,
+) {
+    let Some(present) = workspace.tab(tab).map(|tab| &tab.visit().detail) else {
+        return;
+    };
+    let same = views.get(&tab).is_some_and(|last| {
+        last.stood == stood && last.looked == looked && last.noted == present.view
+    });
+    let view = if same {
+        present.view.clone()
+    } else {
+        let noted = view_noted(present.view.as_ref(), &looked, stood);
+        let last = NotedView {
+            noted: noted.clone(),
+            looked,
+            stood,
+        };
+        views.insert(tab, last);
+        noted
+    };
+    if present.query != entry || present.view != view {
+        let detail = Detail {
+            query: entry,
+            view,
+            ..present.clone()
+        };
+        workspace.set_detail(tab, detail);
+    }
+}
+
 impl Firestore {
     /// What there is to say of the query of a restored tab.
     #[must_use]
@@ -598,16 +648,25 @@ impl Firestore {
         let tabs = workspace.tabs().into_iter();
         let tabs: Vec<(TabId, Spot)> = tabs
             .filter_map(|tab| Some((tab.id(), Spot::of(&tab.visit().place)?)))
-            .filter(|(tab, spot)| {
-                spot.kind() == SpotKind::Collection
-                    && connections.get(&spot.connection).is_some()
-                    && !self.remembered.is_awaited(*tab, spot)
+            .filter(|(_, spot)| {
+                spot.kind() == SpotKind::Collection && connections.get(&spot.connection).is_some()
             })
             .collect();
         let mut expected = self.note_results(workspace, connections);
         let mut views = std::mem::take(&mut self.remembered.views);
         views.retain(|of, _| tabs.iter().any(|(tab, _)| tab == of));
         for (tab, spot) in tabs {
+            // It is known by its entry alone: it is still on its way, or could not be read.
+            if let Some(coming) = self.remembered.coming.get(&(tab, spot.clone())) {
+                let (entry, stood) = if coming.ran_at == spot {
+                    (Some(coming.entry), coming.stood)
+                } else {
+                    (None, Stood::LeftBehind)
+                };
+                let looked = Arc::clone(&coming.looked);
+                note_view(workspace, &mut views, tab, entry, looked, stood);
+                continue;
+            }
             let (ran, looked) = match self.tabs.get(&tab) {
                 Some(Content::Collection(it)) if *it.spot() == spot => {
                     (it.ran(), Arc::new(it.outlook()))
@@ -636,32 +695,7 @@ impl Firestore {
             };
             let returned = self.remembered.returned.get(&(tab, spot.clone()));
             let stood = stood.or_still(returned.copied());
-            let Some(present) = workspace.tab(tab).map(|tab| &tab.visit().detail) else {
-                continue;
-            };
-            let same = views.get(&tab).is_some_and(|last| {
-                last.stood == stood && last.looked == looked && last.noted == present.view
-            });
-            let view = if same {
-                present.view.clone()
-            } else {
-                let noted = view_noted(present.view.as_ref(), &looked, stood);
-                let last = NotedView {
-                    noted: noted.clone(),
-                    looked,
-                    stood,
-                };
-                views.insert(tab, last);
-                noted
-            };
-            if present.query != entry || present.view != view {
-                let detail = Detail {
-                    query: entry,
-                    view,
-                    ..present.clone()
-                };
-                workspace.set_detail(tab, detail);
-            }
+            note_view(workspace, &mut views, tab, entry, looked, stood);
         }
         self.remembered.views = views;
         expected
@@ -744,6 +778,7 @@ impl Firestore {
                 Stood::NeverRun => Some(Returned::NeverRun),
                 Stood::WithTotals => Some(Returned::WithoutTotals),
                 Stood::NotKept | Stood::Edited => Some(Returned::Gone),
+                Stood::LeftBehind => Some(Returned::LeftBehind),
                 Stood::AsRun => None,
             };
             let of = (tab.id(), spot.clone());
@@ -767,7 +802,8 @@ impl Firestore {
             let view = connections.get(&spot.connection)?;
             DatabaseName::new(&view.project_id, &spot.database)
         };
-        let looked = if returned == Some(Returned::Gone) {
+        let is_lost = matches!(returned, Some(Returned::Gone | Returned::LeftBehind));
+        let looked = if is_lost {
             without_rows(&looked)
         } else {
             looked

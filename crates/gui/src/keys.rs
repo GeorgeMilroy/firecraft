@@ -86,6 +86,20 @@ pub fn is(shortcut: Shortcut, event: &KeyDownEvent) -> bool {
         && held.platform == (wanted.command && mac)
 }
 
+/// Whether `event` types a sign in the text field that has the focus, though Ctrl and Alt are held:
+/// that is how AltGr arrives, and `}` or a grave accent may need it. Such a key is no shortcut
+/// there. A browser reports the sign alone, without saying that it is preferred.
+#[must_use]
+pub fn types(event: &KeyDownEvent, window: &Window) -> bool {
+    let held = event.keystroke.modifiers;
+    let sign = event.keystroke.key_char.as_ref();
+    let composed = held.control && held.alt && sign.is_some_and(|sign| !sign.is_empty());
+    (event.prefer_character_input || composed) && {
+        let focused = window.context_stack();
+        focused.iter().any(|context| context.contains("TextField"))
+    }
+}
+
 /// The shortcut as the system writes it, such as Ctrl+B.
 #[must_use]
 pub fn shown(shortcut: Shortcut) -> String {

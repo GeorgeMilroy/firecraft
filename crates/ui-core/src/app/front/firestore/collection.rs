@@ -611,7 +611,15 @@ impl Ran {
         if shows_all && writes_all {
             return Self::default();
         }
-        let last = runs.last(written.as_ref());
+        // What is shown was read by a run of just what is written: that is the one, whatever was
+        // calculated since.
+        let shown = match by {
+            Source::Query(asked) => Some(asked).filter(|it| {
+                it.entry() != Entry::NeverRan && Some(&in_place(&it.query)) == written.as_ref()
+            }),
+            Source::Listing => None,
+        };
+        let last = shown.or_else(|| runs.last(written.as_ref()));
         // The whole collection has no entry of its own to come back with.
         let last =
             last.filter(|asked| asked.calculates() || Some(&in_place(&asked.query)) != whole);

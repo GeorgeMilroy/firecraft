@@ -391,6 +391,9 @@ impl AppView {
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if keys::types(event, window) {
+            return;
+        }
         let palette = keys::is(shortcuts::PALETTE, event);
         if palette && self.palette.is_some() {
             cx.stop_propagation();

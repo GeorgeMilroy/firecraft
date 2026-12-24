@@ -1049,6 +1049,96 @@ mod restored_tabs {
     }
 
     #[test]
+    fn come_back_with_the_query_whose_rows_are_shown_whatever_was_calculated_since() {
+        covers!("UX-024", "FS-055");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let count = rig.change(tab, |form| {
+            form.limit = String::from("3");
+            form.add_aggregation()
+        });
+        rig.read(Reading::Calculate(tab));
+        assert_eq!(rig.saved_tabs()[1].query, Some(2));
+        rig.change(tab, |form| {
+            form.limit.clear();
+            form.remove_field(count);
+        });
+        rig.settle();
+        assert_eq!(rig.ids(tab).len(), 10);
+        assert_eq!(rig.saved_tabs()[1].query, Some(1));
+        assert_eq!(rig.started_again().loads_orders(), [(None, 10)]);
+    }
+
+    #[test]
+    fn whose_query_was_not_read_before_they_were_moved_say_that() {
+        covers!("UX-024", "UX-309");
+        for database in [false, true] {
+            for refused in [false, true] {
+                let (mut rig, _) = Rig::with_paid_orders();
+                let here = rig.connection.clone();
+                let there = rig.add_emulator("demo-other", "There");
+                rig.settle();
+                let mut again = rig.begins_again();
+                let tab = again.orders_tab();
+                let fails = |rig: &mut Rig| {
+                    let error = firecraft_model::Error::new(
+                        firecraft_model::Category::Internal,
+                        firecraft_model::error_code!("test.disk_busy"),
+                    );
+                    rig.kv.faults().fail_next(FakeKvStore::GET, error);
+                    rig.follow();
+                    rig.clock.advance(SESSION_PAUSE);
+                };
+                let tries = if refused { SESSION_TRIES } else { 1 };
+                (0..tries).for_each(|_| fails(&mut again));
+                let move_to = |rig: &mut Rig, back: bool| {
+                    let action = match (database, back) {
+                        (true, true) => Action::SetDatabase(tab, String::from("(default)")),
+                        (true, false) => Action::SetDatabase(tab, String::from("other")),
+                        (false, true) => Action::SetConnection(tab, here.clone()),
+                        (false, false) => Action::SetConnection(tab, there.clone()),
+                    };
+                    rig.front.perform(action, LayoutClass::Expanded);
+                };
+                let saved = |rig: &Rig| {
+                    let tabs = rig.saved_tabs().into_iter();
+                    let mut tabs = tabs.filter(|tab| tab.path == "orders");
+                    tabs.next().unwrap().query
+                };
+                move_to(&mut again, false);
+                if refused {
+                    again.settle();
+                    assert_eq!(saved(&again), None, "an entry of another place is named");
+                    // Gone back to where it ran, the tab names its entry again.
+                    move_to(&mut again, true);
+                    again.settle();
+                    assert_eq!(saved(&again), Some(1));
+                    move_to(&mut again, false);
+                    again.settle();
+                    // Until it is loaded, it is said at every start.
+                    let mut third = again.started_again();
+                    for _ in 0..2 {
+                        let spot = third.front.spot_of(third.orders_tab()).unwrap();
+                        let said = third.front.firestore.returned(third.orders_tab(), &spot);
+                        assert_eq!(said, Some(Returned::LeftBehind));
+                        let tab = third.orders_tab();
+                        third.act(Action::PinTab(tab));
+                        third = third.started_again();
+                    }
+                } else {
+                    // It still comes when the history gives it after all.
+                    again.settle();
+                    again.clock.advance(SESSION_PAUSE);
+                    again.settle();
+                    let spot = again.front.spot_of(tab).unwrap();
+                    assert_eq!(again.front.firestore.returned(tab, &spot), None);
+                    let runs = again.front.firestore.runs_again(tab, &spot);
+                    assert_eq!(runs.as_deref(), Some("1 condition"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn say_what_became_of_their_query_until_they_are_loaded() {
         covers!("UX-024");
         let mut never_run = Rig::with_orders();

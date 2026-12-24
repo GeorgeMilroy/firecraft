@@ -185,7 +185,9 @@ const fn name_of(view: DataView) -> &'static str {
 fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Option<Arc<str>> {
     let kept_as_it_is = present;
     let present = present.map(|view| &**view);
-    let (before, was) = read_view(present);
+    let (mut before, was) = read_view(present);
+    // Its name is kept beside it.
+    before.saved.clone_from(&looked.saved);
     if before == *looked && was == stood {
         return kept_as_it_is.cloned();
     }
@@ -267,8 +269,32 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
         as_table: own(wire!("cards")) == Some(name_of(DataView::Table)),
         sort: sort_from(&state.sort),
         columns: from_json(&state.columns).filter(is_arranged),
+        saved: None,
     };
     (looked, stood)
+}
+
+/// `looked` as a saved view keeps it (UX-213), without the local filter. Columns for which there is
+/// no room are not left out in silence: the engine refuses the whole.
+pub(super) fn state_of(looked: &Outlook) -> ViewState {
+    let noted = view_noted(None, looked, Stood::AsRun);
+    let state = noted.as_deref().and_then(view_split);
+    let mut state = state.unwrap_or_else(|| ViewState {
+        view_kind: name_of(looked.view).to_owned(),
+        columns: String::from("[]"),
+        sort: String::from("[]"),
+        filter: None,
+        preview: String::new(),
+    });
+    if let Some(columns) = &looked.columns {
+        state.columns = kept(columns, MAX_VIEW_BYTES);
+    }
+    state
+}
+
+/// What [`state_of`] wrote. What is not known takes its default.
+pub(super) fn outlook_of(state: &ViewState) -> Outlook {
+    read_view(Some(&view_joined(state.clone()))).0
 }
 
 /// The view that was noted for a tab last, and what it was made of: a view can be large, and it is
@@ -456,6 +482,7 @@ fn without_rows(looked: &Outlook) -> Arc<Outlook> {
     Arc::new(Outlook {
         sort: Vec::new(),
         columns: None,
+        saved: None,
         view: looked.view,
         as_table: looked.as_table,
     })
@@ -476,6 +503,7 @@ fn note_view(
     let same = views.get(&tab).is_some_and(|last| {
         last.stood == stood && last.looked == looked && last.noted == present.view
     });
+    let saved_view = looked.saved.as_deref().map(str::to_owned);
     let view = if same {
         present.view.clone()
     } else {
@@ -488,10 +516,11 @@ fn note_view(
         views.insert(tab, last);
         noted
     };
-    if present.query != entry || present.view != view {
+    if present.query != entry || present.view != view || present.saved_view != saved_view {
         let detail = Detail {
             query: entry,
             view,
+            saved_view,
             ..present.clone()
         };
         workspace.set_detail(tab, detail);
@@ -767,7 +796,8 @@ impl Firestore {
             if spot.kind() != SpotKind::Collection {
                 continue;
             }
-            let (looked, stood) = read_view(detail.view.as_deref());
+            let (mut looked, stood) = read_view(detail.view.as_deref());
+            looked.saved = detail.saved_view.as_deref().map(Arc::from);
             let looked = Arc::new(looked);
             if let Some(entry) = detail.query {
                 let coming = Coming::of(engine, spot.clone(), entry, looked, stood);

@@ -452,6 +452,10 @@ impl Front {
             &self.connections,
             (&state, &changes),
         );
+        let (settings, system) = self.display();
+        let display = (settings, system.port());
+        self.firestore
+            .follow_views(&self.engine, (&state, &changes), display);
         if opened {
             self.follow_tab();
         }
@@ -1138,6 +1142,7 @@ impl Front {
         // Back and Forward leave what the tab showed.
         self.firestore.let_go(&self.workspace);
         self.firestore.read_library(&self.engine, &self.state);
+        self.firestore.read_views(&self.engine, &self.state);
         if browses {
             self.sides.get_mut(class).navigator.open = true;
         }

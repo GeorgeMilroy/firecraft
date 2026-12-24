@@ -680,6 +680,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - The query builder offers **starts with** for a text and **between** for a range, and writes each as
   the two conditions that are sent. Where the documents start and end is entered there too, a value
   for each order, and **Start after this document** in the menu of a document writes it in.
+- **Saved views** in the menu of a collection keep how it is shown under a name: the columns, their
+  order and widths, the sort, the local filter and the kind of view. They can be applied, replaced,
+  renamed and deleted, and the one with the star is how the collection opens. The values of a filter
+  are given back only on the connection and database they were saved with.
 
 ### Changed
 

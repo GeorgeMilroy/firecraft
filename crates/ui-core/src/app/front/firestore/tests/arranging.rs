@@ -138,6 +138,12 @@ mod the_layout_of_the_columns {
         rig.kv.faults().fail_next(FakeKvStore::SCAN, error);
     }
 
+    /// Has both that a collection opens with fail: its saved views, and its layout.
+    fn fail_opening(rig: &Rig) {
+        fail_reading(rig);
+        fail_reading(rig);
+    }
+
     #[test]
     fn a_change_made_before_the_layout_is_read_is_made_to_what_was_kept() {
         covers!("FS-022");
@@ -150,7 +156,7 @@ mod the_layout_of_the_columns {
             let mut rig = Rig::wide("users/ada");
             keep(&rig);
             // The rows are there before what was kept is.
-            fail_reading(&rig);
+            fail_opening(&rig);
             let tab = rig.open("users");
             assert_eq!(rig.drawn(tab), "/ a b c");
             rig.arrange(tab, how.clone());
@@ -320,7 +326,7 @@ mod the_layout_of_the_columns {
         covers!("FS-022");
         let mut rig = Rig::wide("users/ada");
         keep(&rig);
-        fail_reading(&rig);
+        fail_opening(&rig);
         let tab = rig.open("users");
         assert_eq!(rig.drawn(tab), "/ a b c");
         let news = rig.front.firestore.writing.take_news();

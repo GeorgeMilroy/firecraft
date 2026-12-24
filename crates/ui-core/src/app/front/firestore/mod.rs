@@ -30,6 +30,7 @@ mod sending;
 pub mod several;
 pub mod spot;
 pub mod versions;
+pub mod views;
 pub mod way;
 pub mod words;
 pub mod writing;
@@ -48,6 +49,7 @@ use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::query::{Answers, Query, Target};
 use firecraft_model::firestore::{DatabaseName, Edition};
+use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
 use self::collection::{Answered, Collection, Kept};
@@ -67,13 +69,16 @@ use self::several::Several;
 use self::several::choosing::Choosing;
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
+use self::views::{Of, SavedViews, ViewDeed, Views};
 use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::front::activity::Timing;
-use crate::app::view::{ErrorReport, report, said};
+use crate::app::view::{ErrorReport, Load, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
 use crate::data_views::layout::ColumnKey;
 use crate::data_views::rows::DataRow;
+use crate::data_views::settings::DisplaySettings;
+use crate::dates::SystemTime;
 use crate::status::Status;
 use crate::wire;
 
@@ -137,6 +142,8 @@ pub enum Reading {
     SortOnServer(TabId, ColumnKey, bool),
     /// Arranges the columns of a tab's table. Reads no document (UX-101).
     Arrange(TabId, Arrange),
+    /// What is asked of the saved views. Reads no document (UX-213).
+    Views(ViewDeed),
     /// Has the counts, sums and averages of the query calculated.
     Calculate(TabId),
     CalculateAgain(TabId),
@@ -234,6 +241,9 @@ impl Content {
     }
 }
 
+/// How values are shown, and where the system's own time comes from.
+type Display = (DisplaySettings, Arc<dyn LocalTimeFormat>);
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Firestore {
@@ -282,6 +292,10 @@ pub struct Firestore {
     questions: u64,
     /// The remembered layouts of the columns.
     layouts: Layouts,
+    /// The saved views.
+    pub views: Views,
+    /// How values are shown now, for the local filter of a saved view.
+    display: Option<Display>,
     /// The page sizes of the tabs that have one of their own.
     sizes: PageSizes,
 }
@@ -777,6 +791,155 @@ impl Firestore {
         }
     }
 
+    // ----- the saved views ----------------------------------------------------------------------
+
+    /// What the saved views of `tab` are listed for.
+    fn views_of(&self, tab: TabId) -> Option<Of> {
+        let collection = self.collection(tab)?;
+        Some(Of::new(collection.pattern(), collection.spot()))
+    }
+
+    /// The saved views for what `tab` shows; none until they are known.
+    #[must_use]
+    pub fn views_in(&self, tab: TabId) -> Option<&Load<SavedViews>> {
+        self.views.get(&self.views_of(tab)?)
+    }
+
+    fn views_used(&self) -> HashSet<Of> {
+        let tabs = self.tabs.keys();
+        tabs.filter_map(|tab| self.views_of(*tab)).collect()
+    }
+
+    /// Begins to read the saved views of what is shown by now.
+    pub(super) fn read_views(&mut self, engine: &Invoker, state: &StoreState) {
+        let used = self.views_used();
+        self.views.read(engine, state, used);
+    }
+
+    /// Takes in what the engine did with the saved views, and shows what was opened since as the
+    /// default view of its pattern says (UX-101).
+    pub(super) fn follow_views(
+        &mut self,
+        engine: &Invoker,
+        store: (&StoreState, &Changes),
+        display: Display,
+    ) {
+        self.display = Some(display);
+        let used = self.views_used();
+        for news in self.views.follow(engine, store, used) {
+            match news {
+                views::News::Saved(tab, of, name) => {
+                    let still = self.views_of(tab) == Some(of);
+                    if let Some(collection) = self.collection_mut(tab).filter(|_| still) {
+                        collection.be_view(&name);
+                    }
+                }
+                views::News::Renamed { pattern, from, to } => {
+                    for content in self.tabs.values_mut() {
+                        if let Content::Collection(collection) = content
+                            && collection.saved_view() == Some(&from)
+                            && collection.pattern() == pattern
+                        {
+                            collection.be_view(&to);
+                        }
+                    }
+                    let kept = self.kept.values_mut();
+                    kept.for_each(|kept| kept.was_renamed(&pattern, &from, &to));
+                }
+            }
+        }
+        let fresh = self.tabs.iter().filter_map(|(tab, content)| match content {
+            Content::Collection(collection) if collection.is_fresh() => Some(*tab),
+            _ => None,
+        });
+        let mut settled = false;
+        let mut failed = None;
+        for tab in fresh.collect::<Vec<_>>() {
+            let default = match self.views_in(tab) {
+                None | Some(Load::Loading) => continue,
+                Some(Load::Failed(why)) => {
+                    failed = Some(why.message.clone());
+                    None
+                }
+                Some(Load::Ready(saved)) => saved.views.iter().find(|view| view.default),
+            };
+            let default = default.map(|view| view.name.clone());
+            settled = true;
+            if let Some(name) = default {
+                self.show_saved(tab, &name);
+            } else if let Some(collection) = self.collection_mut(tab) {
+                collection.is_settled();
+            }
+        }
+        self.views.said.extend(failed.map(Err));
+        if settled {
+            let reader = Reader::new(engine, &self.endings, &self.sizes);
+            self.lay_out(&reader);
+        }
+    }
+
+    /// How values are shown now.
+    fn shown_as(&self) -> Option<(DisplaySettings, SystemTime)> {
+        let (settings, system) = self.display.as_ref()?;
+        Some((settings.clone(), SystemTime::new(Arc::clone(system))))
+    }
+
+    /// Shows `tab` as the view that is saved under `name`.
+    fn show_saved(&mut self, tab: TabId, name: &str) {
+        let edition = self.edition_in(tab);
+        let view = self.views_of(tab);
+        let view = view.and_then(|of| self.views.named(&of, name).cloned());
+        let (Some(view), Some(display)) = (view, self.shown_as()) else {
+            return;
+        };
+        let Some(collection) = self.collection_mut(tab) else {
+            return;
+        };
+        if !collection.show_view(&view, display, edition) {
+            self.views.said.push(Ok(tr!(
+                "The view is shown without the values of its local filter: they were saved with \
+                 another connection or database. Enter values, or clear the filter."
+            )));
+        }
+    }
+
+    fn do_to_views(&mut self, invoker: &Invoker, engine: &Reader, deed: ViewDeed) {
+        match deed {
+            ViewDeed::Apply(tab, name) => self.show_saved(tab, &name),
+            ViewDeed::Leave(tab) => {
+                let edition = self.edition_in(tab);
+                if let Some(display) = self.shown_as()
+                    && let Some(collection) = self.collection_mut(tab)
+                {
+                    collection.leave_view(display, edition);
+                    self.lay_out(engine);
+                }
+            }
+            ViewDeed::Save { tab, .. } => {
+                let edition = self.edition_in(tab);
+                let state = self.collection(tab).map(|it| it.as_view(edition));
+                match (state, self.views_of(tab)) {
+                    (Some(Ok(state)), Some(of)) => self.views.save(invoker, of, deed, state),
+                    (Some(Err(why)), _) => self.views.refuse(deed, why),
+                    _ => {}
+                }
+            }
+            ViewDeed::Rename { tab, .. } | ViewDeed::Default { tab, .. } => {
+                if let Some(of) = self.views_of(tab) {
+                    self.views.change(invoker, of, deed);
+                }
+            }
+            ViewDeed::AskDelete(tab, name) => {
+                if let Some(of) = self.views_of(tab) {
+                    self.views.ask_delete(invoker, tab, of, name);
+                }
+            }
+            ViewDeed::Delete(true) => self.views.confirm_delete(invoker),
+            ViewDeed::Delete(false) => self.views.removing = None,
+            ViewDeed::ReadAgain => self.views.read_again(),
+        }
+    }
+
     // ----- asking -------------------------------------------------------------------------------
 
     /// Undoes a change of the log as it was shown (JOB-121).
@@ -891,10 +1054,15 @@ impl Firestore {
                 let looked = self.remembered.give_up(tab, &spot);
                 let kept = kept
                     .or_else(|| looked.map(|looked| Kept::restored(&spot, &this, None, looked)));
-                Content::Collection(Box::new(match kept {
+                let mut collection = match kept {
                     Some(kept) => Collection::open_again(&in_tab, spot, this, kept, again),
                     None => Collection::open(&in_tab, spot, this),
-                }))
+                };
+                if again {
+                    // It comes back as it was: the default view is for what is opened.
+                    collection.is_settled();
+                }
+                Content::Collection(Box::new(collection))
             }
             SpotKind::Document => {
                 let mut document = Document::open(&in_tab, spot, this);
@@ -1094,11 +1262,21 @@ impl Firestore {
                 if let Some(collection) = self.collection(tab)
                     && let Some(change) = collection.arranged_as(how)
                 {
+                    // The columns of a saved view are the tab's own (UX-101).
+                    let own = collection.saved_view().is_some();
                     let pattern = collection.pattern();
+                    if let Some(collection) = self.collection_mut(tab) {
+                        collection.is_settled();
+                        if own {
+                            collection.lay(Some(change.layout));
+                            return false;
+                        }
+                    }
                     self.layouts.put(&pattern, change);
                     self.lay_out(engine);
                 }
             }
+            Reading::Views(deed) => self.do_to_views(invoker, engine, deed),
             Reading::Calculate(tab) => self.begin(engine, Then::Calculate(tab)),
             Reading::CalculateAgain(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
@@ -1833,6 +2011,7 @@ mod tests {
     mod sorting;
     mod tabs;
     mod unread;
+    mod viewed;
     mod writing;
 
     const SECRET: &str = "held-secret";

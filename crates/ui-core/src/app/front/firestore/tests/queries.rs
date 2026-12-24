@@ -72,6 +72,7 @@ mod written {
     }
 
     impl Rig {
+        #[track_caller]
         pub(in crate::app::front::firestore::tests) fn collection(
             &mut self,
             tab: TabId,

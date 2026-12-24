@@ -5,6 +5,7 @@
 mod arranged;
 mod landing;
 mod loaded;
+mod viewed;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -348,6 +349,8 @@ pub(super) struct Outlook {
     pub sort: Vec<SortKey>,
     /// The layout of the columns, when the user arranged them.
     pub columns: Option<ColumnLayout>,
+    /// The name of the saved view that is applied (UX-213). The columns are the tab's own then.
+    pub saved: Option<Arc<str>>,
 }
 
 /// What a tab keeps of a collection that it went away from: the query as it was written, the one
@@ -722,6 +725,8 @@ impl Collection {
         again: bool,
     ) -> Self {
         let mut collection = Self::new(spot, this);
+        // It was looked at before: the default view is for what is opened.
+        collection.is_settled();
         collection.builder = kept.builder;
         collection.filter = kept.filter;
         collection.opened = kept.opened;
@@ -738,6 +743,9 @@ impl Collection {
             collection.shown.by = by.clone();
             collection.shown.sort.clone_from(&looked.sort);
             collection.begin_layout(looked.columns.clone());
+            if let Some(name) = &looked.saved {
+                collection.be_view(name);
+            }
         }
         let run = by != plain && matches!(by, Source::Query(_));
         // It is a run of its own, whatever is known of the one before.
@@ -778,6 +786,7 @@ impl Collection {
                 Vec::new()
             },
             columns: self.arranged_columns(),
+            saved: self.saved_view().map(Arc::from),
         }
     }
 
@@ -910,7 +919,7 @@ impl Collection {
             looks: Looks::default(),
             shown: Loaded::default(),
             columns: Arc::default(),
-            arranged: Arranged::default(),
+            arranged: Arranged::fresh(),
             revision: 0,
             base: 0,
             loads: 0,
@@ -1580,9 +1589,13 @@ impl Collection {
             })
             .into_iter()
             .collect();
+        self.sort_by(sort);
+    }
+
+    fn sort_by(&mut self, sort: Vec<SortKey>) {
         // Those that come in the place of these are to stand in the same order.
         if let Some(coming) = &mut self.coming
-            && coming.by == self.shown.by
+            && (coming.by == self.shown.by || !self.read)
         {
             coming.sort.clone_from(&sort);
         }

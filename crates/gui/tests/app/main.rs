@@ -43,4 +43,5 @@ mod several;
 mod shell;
 mod unread;
 mod vault;
+mod viewed;
 mod workspace;

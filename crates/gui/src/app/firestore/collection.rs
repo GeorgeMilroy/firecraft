@@ -11,6 +11,7 @@ use firecraft_ui_core::app::front::firestore::spot::SpotKind;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
+use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -436,6 +437,9 @@ impl AppView {
                 count = selected
             ));
         }
+        if let Some(name) = collection.saved_view() {
+            said.push(tr!("Saved view: {name}", name = inert(name).0));
+        }
         if collection.sort().is_some() {
             said.push(if collection.is_whole() {
                 tr!("Sorted loaded rows")
@@ -539,6 +543,7 @@ impl AppView {
             if collection.looks.view == DataView::Table {
                 offers.push(Self::chooser_offer());
             }
+            offers.push(Self::views_offer());
             if !collection.is_group() {
                 offers.push(
                     Deed::does(

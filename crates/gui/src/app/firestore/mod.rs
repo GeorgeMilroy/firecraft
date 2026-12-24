@@ -26,4 +26,5 @@ mod query;
 pub(super) mod several;
 mod show;
 pub(super) mod tab;
+pub(super) mod views;
 pub(super) mod writing;

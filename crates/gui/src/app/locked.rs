@@ -55,6 +55,7 @@ impl AppView {
             self.front.close_going();
             self.going = None;
             self.chooser = None;
+            self.saved_views = None;
             self.expanded = None;
             self.front.firestore.close_peek();
             self.sync_peek(window, cx);

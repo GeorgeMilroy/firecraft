@@ -451,6 +451,31 @@ impl Form {
         self.last
     }
 
+    /// Empties every value that is compared with, for the user to fill in: nothing is asked for
+    /// with what is left (UX-213).
+    pub(super) fn blank_values(&mut self) {
+        fn blank_in(group: &mut Group) {
+            for node in &mut group.nodes {
+                match node {
+                    Node::Group(inner) => blank_in(inner),
+                    Node::Condition(condition) if condition.operator.takes_value() => {
+                        condition.compared = Compared::Value(if condition.operator.takes_list() {
+                            Draft::Array(Vec::new())
+                        } else if condition.is_on_id() {
+                            text_draft()
+                        } else {
+                            // An empty text is a value; an empty number is none.
+                            Draft::Integer(String::new())
+                        });
+                        condition.until = text_draft();
+                    }
+                    Node::Condition(_) => {}
+                }
+            }
+        }
+        blank_in(&mut self.root);
+    }
+
     /// The highest number given so far.
     #[must_use]
     pub const fn last(&self) -> PartId {

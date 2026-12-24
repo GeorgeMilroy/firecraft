@@ -12,10 +12,11 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::rows::path_error;
+use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::tokens::data::{COLUMNS_LISTED, COLUMNS_SEARCHED};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Point, Role,
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable as _, KeyDownEvent, Point, Role,
     ScrollHandle, Subscription, Window, anchored, deferred, div, px,
 };
 
@@ -47,6 +48,15 @@ pub(in crate::app) struct Open {
     path: Entity<TextField>,
     scroll: ScrollHandle,
     _events: Vec<Subscription>,
+}
+
+/// What [`AppView::sheet`] is of.
+pub(super) struct Sheet<'a> {
+    /// Of the dialog, and of what lies around it.
+    pub ids: [&'static str; 2],
+    pub title: &'a str,
+    pub place: &'a FocusHandle,
+    pub shut: fn(&mut AppView, &mut Window, &mut Context<AppView>),
 }
 
 /// The name of a column as the table's header shows it.
@@ -482,7 +492,6 @@ impl AppView {
         let open = self.chooser.as_ref()?;
         let collection = self.front.firestore.collection(open.tab)?;
         let c = theme.colors;
-        let size = window.viewport_size();
         let title = tr!("Columns");
         let sought = open.search.as_ref().map(|it| it.read(cx).value().trim());
         let sought = sought.unwrap_or_default().to_lowercase();
@@ -530,46 +539,25 @@ impl AppView {
             .height(Height::Compact)
             .on_click(cx.listener(|this, _, window, cx| this.add_column(window, cx)));
         let across = tr!("{list}, across", list = title.as_str());
-        let (next, previous) = (open.place.clone(), open.place.clone());
-        let room = f32::from(size.width) - 2.0 * f32::from(theme.space.s);
-        let body =
-            panel(theme)
-                .id("columns-panel")
-                .semantics(
-                    Role::Dialog,
-                    title.clone(),
-                    States {
-                        modal: true,
-                        ..States::default()
-                    },
-                )
-                .track_focus(&open.place)
-                .occlude()
-                .w(px(theme.widths.switcher.min(room)))
+        let head = Sheet {
+            ids: ["columns-panel", "outside-columns"],
+            title: &title,
+            place: &open.place,
+            shut: Self::close_chooser,
+        };
+        let note_at = tr!("Remembered for this collection path, in every database.");
+        let note_at = match collection.saved_view() {
+            Some(name) => tr!(
+                "Kept in this tab, which shows the saved view {name}.",
+                name = inert(name).0
+            ),
+            None => note_at,
+        };
+        let content =
+            div()
                 .flex()
                 .flex_col()
                 .gap(theme.space.s)
-                .py(theme.space.s)
-                .text_color(c.text)
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_action(move |_: &FocusNext, window, cx| walk(&next, true, window, cx))
-                .on_action(move |_: &FocusPrevious, window, cx| walk(&previous, false, window, cx))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.close_chooser(window, cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pl(theme.space.m)
-                        .pr(theme.space.s)
-                        .child(caption(&title, theme))
-                        .child(close),
-                )
                 .children(
                     open.search
                         .clone()
@@ -581,9 +569,13 @@ impl AppView {
                         .flex_col()
                         .max_h(list_height(theme, window))
                         .child(
-                            ScrollArea::new("columns-scroll", [title.into(), across.into()], list)
-                                .handle(open.scroll.clone())
-                                .down_only(),
+                            ScrollArea::new(
+                                "columns-scroll",
+                                [title.clone().into(), across.into()],
+                                list,
+                            )
+                            .handle(open.scroll.clone())
+                            .down_only(),
                         ),
                 )
                 .children(note.map(|note| {
@@ -605,16 +597,69 @@ impl AppView {
                         .items_start()
                         .gap(theme.space.xs)
                         .px(theme.space.m)
-                        .child(say(
-                            &tr!("Remembered for this collection path, in every database."),
-                            Type::Caption,
-                            c.text_secondary,
-                            theme,
-                        ))
+                        .child(say(&note_at, Type::Caption, c.text_secondary, theme))
                         .child(reset),
                 );
+        Some(self.sheet(&head, close, content, theme, window, cx))
+    }
+
+    /// A dialog over the tab, near the top of the window: `close` beside its title, and its
+    /// `content`. The focus stays inside; Escape and a press beside it shut it.
+    pub(super) fn sheet(
+        &self,
+        of: &Sheet<'_>,
+        close: Button,
+        content: Div,
+        theme: &Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let size = window.viewport_size();
+        let shut = of.shut;
+        let (next, previous) = (of.place.clone(), of.place.clone());
+        let room = f32::from(size.width) - 2.0 * f32::from(theme.space.s);
+        let [id, outside] = of.ids;
+        let body = panel(theme)
+            .id(id)
+            .semantics(
+                Role::Dialog,
+                of.title.to_owned(),
+                States {
+                    modal: true,
+                    ..States::default()
+                },
+            )
+            .track_focus(of.place)
+            .occlude()
+            .w(px(theme.widths.switcher.min(room)))
+            .flex()
+            .flex_col()
+            .gap(theme.space.s)
+            .py(theme.space.s)
+            .text_color(c.text)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(move |_: &FocusNext, window, cx| walk(&next, true, window, cx))
+            .on_action(move |_: &FocusPrevious, window, cx| walk(&previous, false, window, cx))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    shut(this, window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(theme.space.m)
+                    .pr(theme.space.s)
+                    .child(caption(of.title, theme))
+                    .child(close),
+            )
+            .child(content);
         let layer = div()
-            .id("outside-columns")
+            .id(outside)
             .w(size.width)
             .h(size.height)
             .occlude()
@@ -627,15 +672,13 @@ impl AppView {
                 self.class != firecraft_ui_core::app::layout::LayoutClass::Compact,
                 |el| el.pt(theme.space.xxxl),
             )
-            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+            .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.close_chooser(window, cx);
+                shut(this, window, cx);
             }))
             .child(body);
-        Some(
-            deferred(anchored().position(Point::default()).child(layer))
-                .with_priority(popup::DIALOG)
-                .into_any_element(),
-        )
+        deferred(anchored().position(Point::default()).child(layer))
+            .with_priority(popup::DIALOG)
+            .into_any_element()
     }
 }

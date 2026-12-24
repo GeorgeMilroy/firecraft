@@ -22,12 +22,32 @@ pub(super) struct Arranged {
     /// The user arranged it, now or before. Otherwise it follows the loaded rows.
     kept: bool,
     /// The layout that the tab came with, for a pattern without one that is remembered.
-    own: Option<ColumnLayout>,
+    pub(super) own: Option<ColumnLayout>,
+    /// The saved view that the tab shows; its columns are the tab's own then (UX-213).
+    pub(super) applied: Option<Applied>,
+    /// The tab was just opened, and the default view of its pattern goes first (UX-101).
+    pub(super) fresh: bool,
     /// The pattern whose layout it is, and its version.
-    of: Option<(String, u64)>,
+    pub(super) of: Option<(String, u64)>,
     shown: Arc<Vec<Column>>,
     /// Counts what changed here.
     changes: u64,
+}
+
+impl Arranged {
+    /// Of a tab that is opened.
+    pub(super) fn fresh() -> Self {
+        Self {
+            fresh: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// A saved view that a tab shows, of this pattern.
+pub(super) struct Applied {
+    pub name: Arc<str>,
+    pub pattern: String,
 }
 
 impl Collection {
@@ -38,6 +58,13 @@ impl Collection {
 
     /// Whether the layout of `pattern` in `version` is not the one that is shown.
     pub(in super::super) fn lacks_layout(&self, pattern: &str, version: u64) -> bool {
+        if self.arranged.fresh {
+            return false;
+        }
+        if let Some(applied) = &self.arranged.applied {
+            // The rows are of another pattern now, which the view was not saved for.
+            return applied.pattern != pattern;
+        }
         self.arranged
             .of
             .as_ref()
@@ -78,9 +105,15 @@ impl Collection {
         layout: Option<ColumnLayout>,
     ) {
         let layout = layout.or_else(|| self.arranged.own.clone());
+        self.arranged.applied = None;
+        self.arranged.of = Some((pattern, version));
+        self.lay(layout);
+    }
+
+    /// Shows the columns as `layout` says, or as nobody arranged them.
+    pub(in super::super) fn lay(&mut self, layout: Option<ColumnLayout>) {
         self.arranged.kept = layout.as_ref().is_some_and(is_arranged);
         self.arranged.layout = layout.unwrap_or_default();
-        self.arranged.of = Some((pattern, version));
         self.watch();
         self.arrange();
         // Rows do not stand in the order of a column that is not there any more.

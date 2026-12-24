@@ -242,6 +242,9 @@ impl AppView {
         let spot = self.front.spot_of(id);
         if result || spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {
             offers.push(Self::page_size_offer(id).into());
+            if self.front.firestore.collection(id).is_some() {
+                offers.push(Self::views_offer());
+            }
         }
         if result {
             return offers;

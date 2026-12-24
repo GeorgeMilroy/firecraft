@@ -3,17 +3,24 @@
 
 use std::rc::Rc;
 
+use firecraft_engine::commands::view_state::MAX_VIEW_BYTES;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Filter, GroupOperator, Query, filter_matches};
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition};
+use firecraft_model::firestore::query::{
+    Condition, Filter, GroupOperator, Operand, Parameter, Query, Target, WhenEmpty, filter_matches,
+    read_query, write_query,
+};
+use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind};
+use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
 use super::Builder;
+use super::check::collection_at;
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::find::matches;
 use crate::data_views::rows::DataRow;
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::value::{ShowContext, display_text};
 use crate::dates::SystemTime;
+use crate::tokens::data::LAYOUT_JSON_DEPTH;
 use crate::wire;
 
 /// How values are shown, whose texts the search reads.
@@ -175,6 +182,64 @@ impl LocalFilter {
         })
     }
 
+    /// The filter as a saved view keeps it (UX-213): its structure without a value, and apart from
+    /// that the values, when it has any. None when nothing is written; none inside when it is not
+    /// finished.
+    #[allow(clippy::option_option, reason = "nothing to keep is not a refusal")]
+    pub(in crate::app::front::firestore) fn taken_apart(
+        &self,
+        edition: Edition,
+    ) -> Option<Option<(String, Option<String>)>> {
+        if self.is_empty() {
+            return None;
+        }
+        let checked = self.builder.checked(edition);
+        Some(checked.query.as_ref().map(|query| {
+            let mut shape = query.filter.clone();
+            let mut compares = false;
+            if let Some(filter) = &mut shape {
+                compares = without_values(filter);
+            }
+            let searched = !self.text.is_empty();
+            let text = Json::Bool(searched);
+            let shape = written(shape, text);
+            let kept = (searched || compares)
+                .then(|| written(query.filter.clone(), Json::String(self.text.clone())));
+            (shape, kept)
+        }))
+    }
+
+    /// Writes what [`LocalFilter::taken_apart`] gave in an empty filter. Whether every value is
+    /// there: without them the conditions wait to be filled in, and none is applied. What is not
+    /// of that form is no filter.
+    pub(in crate::app::front::firestore) fn put_together(
+        &mut self,
+        shape: &str,
+        values: Option<&str>,
+    ) -> bool {
+        let Some((mut filter, text)) = kept_filter(shape) else {
+            return false;
+        };
+        let mut whole = text != Json::Bool(true) && !filter.as_mut().is_some_and(without_values);
+        if let Some((with_values, Json::String(text))) = values.and_then(kept_filter) {
+            self.text = text;
+            filter = with_values;
+            whole = true;
+        }
+        if let Some(filter) = filter
+            && let Some(target) = collection_at(self.builder.spot())
+        {
+            self.builder.put(&Query {
+                filter: Some(filter),
+                ..Query::new(target)
+            });
+            if !whole {
+                self.builder.change(super::form::Form::blank_values);
+            }
+        }
+        whole
+    }
+
     /// `query` with the conditions added, for the server to answer; or why it cannot be asked.
     pub(in crate::app::front::firestore) fn added_to(
         &self,
@@ -214,4 +279,62 @@ impl LocalFilter {
         });
         Ok(query)
     }
+}
+
+/// Takes every value out of `filter`. Whether there was one.
+fn without_values(filter: &mut Filter) -> bool {
+    match filter {
+        Filter::Group { filters, .. } => {
+            let had = filters.iter_mut().map(without_values);
+            // Of each one, not only of the first that has any.
+            had.fold(false, |any, had| any | had)
+        }
+        Filter::Condition(Condition::Field { operand, .. }) => {
+            *operand = Operand::Parameter(wire!("value").to_owned());
+            true
+        }
+        Filter::Condition(Condition::Unary { .. }) => false,
+    }
+}
+
+/// A filter with what is kept of its text, as a saved view keeps them: a query of no collection
+/// in particular, since the view is for every one of its pattern.
+fn written(filter: Option<Filter>, text: Json) -> String {
+    let mut members = vec![(wire!("text").to_owned(), text)];
+    if filter.is_some() {
+        let query = Query {
+            filter,
+            parameters: vec![Parameter {
+                name: wire!("value").to_owned(),
+                kind: Kind::String,
+                when_empty: WhenEmpty::Error,
+            }],
+            ..Query::new(anywhere())
+        };
+        let query = Json::String(write_query(&query, Style::Compact));
+        members.push((wire!("query").to_owned(), query));
+    }
+    write(&Json::Object(members), Style::Compact)
+}
+
+fn anywhere() -> Target {
+    Target {
+        parent: Vec::new(),
+        collection_id: wire!("filter").to_owned(),
+        all_descendants: false,
+    }
+}
+
+/// Reads what [`written`] wrote, which is held to the bound of a saved view.
+fn kept_filter(text: &str) -> Option<(Option<Filter>, Json)> {
+    let limits = Limits {
+        max_bytes: MAX_VIEW_BYTES,
+        max_depth: LAYOUT_JSON_DEPTH,
+    };
+    let kept = read(text.as_bytes(), limits).ok()?;
+    let filter = match kept.get(wire!("query")) {
+        None => None,
+        Some(query) => read_query(query.as_str()?.as_bytes()).ok()?.filter,
+    };
+    Some((filter, kept.get(wire!("text"))?.clone()))
 }

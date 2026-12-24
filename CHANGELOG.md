@@ -689,6 +689,13 @@ All notable changes to FireCraft are recorded here. The format follows
   that all targets share. A value is shown whole with **Expand value**, the tab scrolls back once it
   is loaded again, and **Start after this document** writes the query for the target of that
   document into a tab of its own.
+- An exported settings file holds the settings, the connections and the saved queries as you choose
+  them; the saved queries, which may hold values from your data, are left out until you do. An
+  import brings the three in at once, and the queries find the connections that come with them.
+  `settings.export` takes `sections`, and `settings.import` the section `savedQueries`.
+- When saved queries come from a file, each one that is saved already has its own choice: skip,
+  replace or add as a copy. The list says which names get a number, that a replaced query cannot be
+  brought back, and which queries are for a connection that is another project's by now.
 
 ### Changed
 

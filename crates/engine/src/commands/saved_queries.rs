@@ -775,9 +775,9 @@ fn default_of(book: &Book, id: &RecordId) -> Option<String> {
 
 /// Two databases that disagree, by their IDs.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-struct Differing {
-    scope: String,
-    query: String,
+pub(crate) struct Differing {
+    pub(crate) scope: String,
+    pub(crate) query: String,
 }
 
 /// The one database of `scope` and the one the query names, `own`, when they are not the same.
@@ -796,7 +796,7 @@ fn differing(scope: &QueryScope, own: Option<&str>) -> Option<Differing> {
 
 /// Makes the one database of `scope` and that of `query` the same, as `keep` says, or gives the
 /// two when it does not say.
-fn settle(
+pub(crate) fn settle(
     scope: &mut QueryScope,
     query: &mut Query,
     keep: Option<KeepDatabase>,

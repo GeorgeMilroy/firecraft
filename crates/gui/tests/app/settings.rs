@@ -55,6 +55,7 @@ fn export(rig: &Rig, stage: &mut Stage<AppView>) -> String {
     let (sink, contents) = FakeFileSink::new();
     rig.picker.choose_save(Some(sink));
     rig.click(stage, "Button", "Export settings");
+    rig.click(stage, "Button", "Choose the file…");
     String::from_utf8(contents.get().expect("a file was written")).unwrap()
 }
 
@@ -958,6 +959,102 @@ fn a_file_is_shown_before_it_changes_anything_and_holds_no_credential() {
     assert_eq!(rig.setting("appearance.density"), "compact");
     assert_eq!(rig.connections().len(), 4);
     assert_says(&mut stage, "1 setting imported from laptop.json.");
+}
+
+/// What the file is to hold is asked first; the saved queries, which may hold values from the
+/// data, are left out until the user takes them, and the question says so (LOC-040).
+#[test]
+fn an_export_asks_what_the_file_is_to_hold() {
+    covers!(UI: "LOC-040");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    rig.click(&mut stage, "Button", "Export settings");
+    assert_says(&mut stage, "What should the settings file hold?");
+    assert_says(&mut stage, "Saved queries may hold values from your data");
+    let boxed = |stage: &mut Stage<AppView>, name: &str| stage.tree().starting("CheckBox", name);
+    pictures(&rig, &mut stage, "data-export", false);
+    rig.adapt(&mut stage, tall());
+    // Without anything chosen there is no file.
+    for name in ["Settings", "4 connections"] {
+        let one = boxed(&mut stage, name);
+        stage.click(&one);
+        rig.settle(&mut stage);
+    }
+    assert!(!enabled(&mut stage, "Choose the file…"));
+    let queries = boxed(&mut stage, "Saved queries");
+    stage.click(&queries);
+    rig.settle(&mut stage);
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(&mut stage, "Button", "Choose the file…");
+    let file = String::from_utf8(contents.get().unwrap()).unwrap();
+    assert!(file.contains("\"savedQueries\"") && !file.contains("\"connections\""));
+    assert_says(&mut stage, "0 saved queries were exported.");
+}
+
+/// The saved queries of a settings file with the connections that come with them: what becomes of
+/// each is chosen, the names that get a number are said, and all of it is brought in at once.
+#[test]
+fn a_file_brings_saved_queries_with_its_settings_once_each_has_a_choice() {
+    covers!(UI: "LOC-040");
+    let rig = furnished();
+    let query = serde_json::json!({
+        "firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "orders"}]},
+    });
+    let entry = |at: usize, name: &str, folder: &str| {
+        serde_json::json!({
+            "id": format!("33333333-3333-4333-8333-{at:012}"), "name": name, "folder": folder,
+            "scope": "all", "query": query.to_string(),
+        })
+    };
+    let file = |queries: &[serde_json::Value]| {
+        serde_json::json!({
+            "firecraft": "settings", "formatVersion": 2,
+            "settings": {"appearance.density": "compact"}, "savedQueries": queries,
+        })
+        .to_string()
+    };
+    let mut stage = open(&rig, tall(), "Data");
+    let first = [entry(1, "Paid", "Shop"), entry(2, "Late", "")];
+    import(&rig, &mut stage, &file(&first));
+    assert_says(
+        &mut stage,
+        "Import settings and saved queries from laptop.json?",
+    );
+    rig.click(&mut stage, "Button", "Import 3 changes");
+    assert_says(&mut stage, "Saved queries: 2 added.");
+
+    let again = [
+        entry(3, "Late", "Team"),
+        entry(1, "Paid", "Shop"),
+        entry(2, "Late, all", ""),
+    ];
+    import(&rig, &mut stage, &file(&again));
+    assert_says(&mut stage, "2 queries are saved here already");
+    let button =
+        |stage: &mut Stage<AppView>, name: &str| stage.tree().starting("Button", name).disabled;
+    assert!(button(&mut stage, "Import 1 change"));
+    rig.click(
+        &mut stage,
+        "RadioButton",
+        "Replace mine by those of the file",
+    );
+    let copies = stage.tree();
+    let copies: Vec<_> = copies.all("RadioButton").cloned().collect();
+    let copy = copies.iter().find(|it| it.name == "Add as a copy").unwrap();
+    stage.click(copy);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Its name is taken: it comes in as Paid (2)");
+    assert_says(
+        &mut stage,
+        "The query that is replaced cannot be brought back.",
+    );
+    pictures(&rig, &mut stage, "data-import-queries", false);
+    rig.adapt(&mut stage, tall());
+    rig.click(&mut stage, "Button", "Import 3 changes");
+    assert_says(&mut stage, "1 added, 1 added as a copy, 1 replaced");
+    assert!(stage.tree().focused().is_some());
 }
 
 #[test]

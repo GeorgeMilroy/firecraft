@@ -1,10 +1,11 @@
 //! `settings.get`, `settings.set`, `settings.reset`, `settings.export` and `settings.import`
 //! (LOC-040, LOC-041, LOC-045, LOC-046, LOC-051, SEC-065).
 //!
-//! An import is one change of the store: the settings and every connection chosen are written in
-//! one batch, so that when one cannot be saved none of the import is kept (LOC-045).
+//! An import is one change of the store: the settings, every connection chosen and the saved
+//! queries are written in one batch, so that when one cannot be saved none of the import is kept (LOC-045).
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use firecraft_i18n::key;
 use firecraft_model::{
@@ -12,7 +13,7 @@ use firecraft_model::{
 };
 use firecraft_ports::{BoxFuture, PlatformKind};
 use firecraft_store::errors::{FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED};
-use firecraft_store::queries::KnownNames;
+use firecraft_store::queries::{KnownNames, SavedQueries};
 use firecraft_store::records::{ConnectionRecord, Connections, RecordId};
 use firecraft_store::{Change, Deletion, Found, RecordKey, Store};
 use schemars::JsonSchema;
@@ -21,6 +22,8 @@ use serde_json::Value;
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::open;
+use crate::commands::query_files::{self, QueriesImport, QueryChoices};
+use crate::commands::saved_queries;
 use crate::commands::usage_history::copy_facts;
 use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, confirmation_key};
 use crate::connections::view::{MethodName, Shown, Tag};
@@ -441,22 +444,44 @@ impl Command for Reset {
 
 // ----- settings.export -----------------------------------------------------------------------
 
-/// `settings.export` takes no parameters: `{}`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+/// `settings.export`: which sections the file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ExportParams {}
+pub struct ExportParams {
+    /// The sections to write. Without it the settings and the connections: saved queries may
+    /// hold values from the data, so they are written only when they are named (LOC-040).
+    #[serde(default)]
+    pub sections: Option<Vec<FileSection>>,
+}
 
 /// The settings file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ExportOutput {
     /// The file's contents, JSON text in UTF-8 (LOC-045). The caller writes it where the user
     /// chose.
     pub contents: String,
     /// How many connections the file holds, without their credentials.
     pub connections: usize,
+    /// How many saved queries it holds.
+    pub queries: usize,
+    /// How many saved queries are not in it because this build cannot read them.
+    pub queries_left_out: usize,
+    /// The sections this build could write that were not asked for.
+    pub not_chosen: Vec<&'static str>,
     /// The stored settings could not be read (LOC-015): the file holds no settings, so that the
     /// defaults shown in their place are not taken for what the user chose.
     pub settings_left_out: bool,
+}
+
+/// The file may hold values of a project (SEC-091).
+impl fmt::Debug for ExportOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportOutput")
+            .field("bytes", &self.contents.len())
+            .field("connections", &self.connections)
+            .field("queries", &self.queries)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The saved connections in the user's order (CON-061): by position, then by name.
@@ -472,8 +497,8 @@ fn in_order(book: &crate::connections::Book) -> Vec<&Held> {
     held
 }
 
-/// The `settings.export` command (LOC-040): the settings and the saved connections. No
-/// credential, token or key is in the file, and nothing this device keeps for itself.
+/// The `settings.export` command (LOC-040): the settings, the saved connections and the saved
+/// queries, as they are chosen. No credential, token or key is in the file, and nothing this device keeps for itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Export;
 
@@ -485,7 +510,8 @@ impl Command for Export {
         id: text!("settings.export"),
         title: key!("Export settings"),
         summary: key!(
-            "Writes the settings and the connections to a settings file, without credentials."
+            "Writes the settings, the connections and the saved queries to a settings file, \
+             without credentials."
         ),
         effect: Effect::Local,
         external: false,
@@ -499,28 +525,51 @@ impl Command for Export {
 
     fn run<'a>(
         &'a self,
-        _params: ExportParams,
+        params: ExportParams,
         context: Context,
     ) -> BoxFuture<'a, Result<ExportOutput, Error>> {
         Box::pin(async move {
+            let chosen = params
+                .sections
+                .unwrap_or_else(|| vec![FileSection::Settings, FileSection::Connections]);
+            let has = |section: FileSection| chosen.contains(&section);
             let mut slot = open(&context).await?;
             let (settings, unreadable) = load_or_unread(slot.store()?).await?;
             // A stored value that does not fit its setting is not in the file, and the default
             // shown in its place is not what the user chose: the section is left out whole.
-            let left_out = unreadable || settings.has_unfit();
+            let settings_left_out =
+                has(FileSection::Settings) && (unreadable || settings.has_unfit());
+            let saved = if has(FileSection::SavedQueries) {
+                Some(saved_queries::saved(&context, &mut slot).await?)
+            } else {
+                None
+            };
             let (_, _, book) = slot.connections()?;
-            let connections: Vec<FileConnection> = in_order(book)
-                .into_iter()
-                .map(|held| FileConnection::of(&held.record))
-                .collect();
+            let connections: Option<Vec<FileConnection>> =
+                has(FileSection::Connections).then(|| {
+                    let held = in_order(book).into_iter();
+                    held.map(|held| FileConnection::of(&held.record)).collect()
+                });
+            let mut queries_left_out = 0;
+            let queries = saved.map(|saved| {
+                let unreadable = usize::try_from(saved.unreadable).unwrap_or(usize::MAX);
+                let (queries, left_out) = query_files::for_file(book, saved.queries);
+                queries_left_out = left_out.saturating_add(unreadable);
+                queries
+            });
+            let settings = (has(FileSection::Settings) && !settings_left_out).then_some(&settings);
+            let contents = settings::file_of(settings, connections.as_deref(), queries.as_deref());
             Ok(ExportOutput {
-                contents: if left_out {
-                    settings::export_connections(&connections)
-                } else {
-                    settings::export(&settings, &connections)
-                },
-                connections: connections.len(),
-                settings_left_out: left_out,
+                contents: query_files::within_bound(contents)?,
+                connections: connections.map_or(0, |all| all.len()),
+                queries: queries.map_or(0, |all| all.len()),
+                queries_left_out,
+                not_chosen: FileSection::ALL
+                    .into_iter()
+                    .filter(|section| !has(*section))
+                    .map(FileSection::name)
+                    .collect(),
+                settings_left_out,
             })
         })
     }
@@ -528,14 +577,29 @@ impl Command for Export {
 
 // ----- settings.import -----------------------------------------------------------------------
 
-/// A section of the settings file that this build can import.
+/// A section of the settings file that this build writes and reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ImportSection {
+pub enum FileSection {
     /// `settings`.
     Settings,
     /// `connections`.
     Connections,
+    /// `savedQueries`.
+    SavedQueries,
+}
+
+impl FileSection {
+    const ALL: [Self; 3] = [Self::Settings, Self::Connections, Self::SavedQueries];
+
+    /// Its name in the file.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::Connections => "connections",
+            Self::SavedQueries => settings::saved_queries::SECTION,
+        }
+    }
 }
 
 /// What to do with one connection of the file (LOC-045, SEC-065): there is no default.
@@ -568,13 +632,13 @@ pub struct ConnectionChoice {
 
 /// `settings.import`: the file's contents, the sections the user chose, a choice for each
 /// connection to bring in, and whether to apply the import or only show what it would change.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportParams {
     /// The file's contents, JSON text (LOC-045). Reading the file is the caller's.
     pub contents: String,
     /// The sections to import; the others are skipped (LOC-045: the user chooses).
-    pub sections: Vec<ImportSection>,
+    pub sections: Vec<FileSection>,
     /// Apply the import. Without it, nothing is changed and the preview is returned.
     #[serde(default)]
     pub apply: bool,
@@ -589,6 +653,22 @@ pub struct ImportParams {
     /// out (LOC-045: there is no default).
     #[serde(default)]
     pub connections: Vec<ConnectionChoice>,
+    /// What the user chose for the saved queries of the file (FS-058).
+    #[serde(default)]
+    pub queries: QueryChoices,
+}
+
+/// The file may hold values of a project (SEC-091).
+impl fmt::Debug for ImportParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportParams")
+            .field("bytes", &self.contents.len())
+            .field("sections", &self.sections)
+            .field("apply", &self.apply)
+            .field("connections", &self.connections.len())
+            .field("queries", &self.queries)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One connection of the file, and what an import would do with it.
@@ -664,6 +744,10 @@ pub struct ImportOutput {
     /// How many connections of the chosen `connections` section are left out: skipped, or given
     /// no choice.
     pub left_out: usize,
+    /// What becomes of the saved queries of the file, when it has that section and it is chosen
+    /// (FS-058). Their connections are looked for among those saved here and those that this
+    /// import adds or replaces.
+    pub queries: Option<QueriesImport>,
 }
 
 impl ImportOutput {
@@ -790,8 +874,9 @@ impl Command for Import {
                 let unusable = connection.unusable_here(platform, accepts_hosts);
                 incoming.push((connection, record, unusable));
             }
-            let settings_chosen = params.sections.contains(&ImportSection::Settings);
-            let connections_chosen = params.sections.contains(&ImportSection::Connections);
+            let settings_chosen = params.sections.contains(&FileSection::Settings);
+            let connections_chosen = params.sections.contains(&FileSection::Connections);
+            let queries_chosen = params.sections.contains(&FileSection::SavedQueries);
             let settings_in_file = file.settings.is_some();
             let mut skipped = Vec::new();
             if settings_in_file && !settings_chosen {
@@ -800,6 +885,10 @@ impl Command for Import {
             if file.connections.is_some() && !connections_chosen {
                 skipped.push("connections");
             }
+            if file.queries.is_some() && !queries_chosen {
+                skipped.push(settings::saved_queries::SECTION);
+            }
+            let incoming_queries = file.queries.filter(|_| queries_chosen);
             skipped.extend(file.skipped.iter().copied());
             let incoming_settings = match file.settings {
                 Some(values) if settings_chosen => values,
@@ -830,6 +919,10 @@ impl Command for Import {
                 None
             } else {
                 will_delete(slot.store()?, &context, &current, &after).await?
+            };
+            let saved_queries = match &incoming_queries {
+                Some(_) => Some(saved_queries::saved(&context, &mut slot).await?),
+                None => None,
             };
             let (store, _, book) = slot.connections()?;
             let mut shown = Vec::with_capacity(incoming.len());
@@ -925,6 +1018,30 @@ impl Command for Import {
             } else {
                 0
             };
+            let mut query_puts = Vec::new();
+            let queries = match (&incoming_queries, &saved_queries) {
+                (Some(queries), Some(held)) => {
+                    // As the connections are once the import is applied; a copy is beside the
+                    // saved one of its ID, which stays the one that is meant.
+                    let mut known = query_files::known(book);
+                    for (choice, _, record, _) in &chosen_list {
+                        if matches!(choice, Choice::Add | Choice::Replace) {
+                            known.insert(&record.id, *record);
+                        }
+                    }
+                    let (output, puts) = query_files::plan(
+                        &context,
+                        &known,
+                        held,
+                        queries,
+                        &params.queries,
+                        params.apply,
+                    )?;
+                    query_puts = puts;
+                    Some(output)
+                }
+                _ => None,
+            };
             let output = ImportOutput {
                 applied: false,
                 settings_in_file,
@@ -938,6 +1055,7 @@ impl Command for Import {
                 copied,
                 replaced,
                 left_out,
+                queries,
             };
             if !params.apply {
                 return Ok(output);
@@ -960,8 +1078,8 @@ impl Command for Import {
                 return Err(refusal);
             }
 
-            // Every connection is saved in one batch with the settings: all of it, or none
-            // (LOC-045).
+            // Every connection and every saved query is saved in one batch with the settings: all
+            // of it, or none (LOC-045).
             let now = context.ports().clock.now_utc().millis_since_epoch();
             let mut next = book.next_position();
             let mut saving = Vec::new();
@@ -1038,31 +1156,35 @@ impl Command for Import {
                 removal::known_names_of(store, &elsewhere).await?
             };
             let settings_change = after != current;
-            match (settings_change, puts.is_empty()) {
-                (true, true) => save(store, &after).await?,
-                (true, false) => {
+            // Below the root of an origin the saved queries are the session's, not the store's
+            // (SEC-079): they are kept once the store holds the rest.
+            let (stored, session) = if saved_queries::session_only(&context) {
+                (Vec::new(), query_puts)
+            } else {
+                (query_puts, Vec::new())
+            };
+            if settings_change && puts.is_empty() && stored.is_empty() {
+                save(store, &after).await?;
+            } else if settings_change || !puts.is_empty() || !stored.is_empty() {
+                let mut batch = Deletion::new();
+                if settings_change {
                     let record = SettingsRecord {
                         values: after.to_values(),
                     };
-                    store
-                        .write_several(
-                            Deletion::new()
-                                .with::<SettingsFamily>(vec![Change::Put(record_key(), record)])
-                                .with::<Connections>(puts)
-                                .with::<KnownNames>(names),
-                        )
-                        .await?;
+                    batch = batch.with::<SettingsFamily>(vec![Change::Put(record_key(), record)]);
                 }
-                (false, false) => {
-                    store
-                        .write_several(
-                            Deletion::new()
-                                .with::<Connections>(puts)
-                                .with::<KnownNames>(names),
-                        )
-                        .await?;
+                if !puts.is_empty() {
+                    batch = batch.with::<Connections>(puts).with::<KnownNames>(names);
                 }
-                (false, true) => {}
+                if !stored.is_empty() {
+                    let stored = stored.into_iter();
+                    let stored = stored.map(|query| Change::Put(query.id.record_key(), query));
+                    batch = batch.with::<SavedQueries>(stored.collect());
+                }
+                store.write_several(batch).await?;
+            }
+            if !session.is_empty() {
+                context.local().queries.save(None, session).await?;
             }
             let mut appeared = Vec::new();
             let mut replaced_ids = Vec::new();

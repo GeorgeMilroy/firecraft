@@ -8,8 +8,9 @@ use firecraft_engine::commands::data::{
     Clear, ClearOutput, ClearParams, DataFamily, EraseAll, EraseOutput, EraseParams, Summary,
     SummaryOutput, SummaryParams,
 };
+use firecraft_engine::commands::query_files::QueryChoices;
 use firecraft_engine::commands::settings::{
-    Export, ExportParams, Import, ImportOutput, ImportParams, ImportSection,
+    Export, ExportOutput, ExportParams, FileSection, Import, ImportOutput, ImportParams,
 };
 use firecraft_engine::{
     Changes, Given, Invocation, Invoker, Notify, Options, STORE_UNAVAILABLE, StoreState,
@@ -18,6 +19,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_ports::{FilePicker, Spawner};
 
+use super::firestore::filing::bringing::QueryPicks;
 use super::home::Outcome;
 use crate::app::data::{
     Chosen, Mailbox, Statement, cleared, exported, failure, file_refusal, import_blocked,
@@ -66,7 +68,11 @@ pub struct Review {
     pub output: ImportOutput,
     pub settings: bool,
     pub connections: bool,
+    /// Whether the saved queries of the file are brought in.
+    pub queries: bool,
     pub picks: Picks,
+    /// The saved queries of the file and what the user chose for them, when it has any (FS-058).
+    pub query_picks: Option<QueryPicks>,
     /// The keys of the changes that weaken a protection which the user turned on (SEC-065).
     pub turned_on: Vec<&'static str>,
 }
@@ -77,20 +83,70 @@ impl Review {
         &self.file.name
     }
 
+    fn new(file: Chosen, mut output: ImportOutput) -> Self {
+        let queries = output.queries.as_mut().map(std::mem::take);
+        Self {
+            file,
+            settings: output.settings_in_file
+                || (output.connections.is_empty() && queries.is_none()),
+            connections: !output.connections.is_empty(),
+            queries: queries.is_some(),
+            output,
+            picks: Picks::default(),
+            query_picks: queries.map(QueryPicks::new),
+            turned_on: Vec::new(),
+        }
+    }
+
     fn picked(&self) -> Option<&Picks> {
         self.connections.then_some(&self.picks)
+    }
+
+    fn picked_queries(&self) -> Option<&QueryPicks> {
+        self.query_picks.as_ref().filter(|_| self.queries)
     }
 
     /// Why it cannot be imported yet.
     #[must_use]
     pub fn blocked(&self) -> Option<String> {
-        import_blocked(&self.output, &self.turned_on, self.settings, self.picked())
+        import_blocked(
+            &self.output,
+            &self.turned_on,
+            self.settings,
+            self.picked(),
+            self.picked_queries(),
+        )
     }
 
     /// How many changes it makes.
     #[must_use]
     pub fn changes(&self) -> usize {
-        import_changes(&self.output, self.settings, self.picked())
+        import_changes(
+            &self.output,
+            self.settings,
+            self.picked(),
+            self.picked_queries(),
+        )
+    }
+
+    /// What to send to learn what becomes of the saved queries as it is chosen now: it depends
+    /// on the connections that are brought in with them. Nothing when they are left out.
+    fn about_queries(&self) -> Option<ImportParams> {
+        let queries = self.picked_queries()?.choices();
+        let mut sections = vec![FileSection::SavedQueries];
+        let mut connections = Vec::new();
+        if self.connections && !self.output.connections.is_empty() {
+            sections.push(FileSection::Connections);
+            connections = self.picks.choices(&self.output);
+        }
+        Some(ImportParams {
+            contents: String::new(),
+            sections,
+            apply: false,
+            confirmed: Vec::new(),
+            connections,
+            queries,
+        })
     }
 
     /// What to send for a user who confirmed what is chosen now.
@@ -100,14 +156,18 @@ impl Review {
         // A change of a section that is left out confirms nothing.
         let mut confirmed = Vec::new();
         if self.settings {
-            sections.push(ImportSection::Settings);
+            sections.push(FileSection::Settings);
             confirmed.extend(self.turned_on.iter().map(|key| (*key).to_owned()));
         }
         let mut choices = Vec::new();
         if connections {
-            sections.push(ImportSection::Connections);
+            sections.push(FileSection::Connections);
             confirmed.extend(self.picks.confirmed(&self.output));
             choices = self.picks.choices(&self.output);
+        }
+        let queries = self.picked_queries().map(QueryPicks::choices);
+        if queries.is_some() {
+            sections.push(FileSection::SavedQueries);
         }
         // Only the changes shown: the engine refuses when they are others by now (SEC-131).
         let given = Given::of(Vec::new(), self.output.stated(&confirmed));
@@ -117,8 +177,48 @@ impl Review {
             apply: true,
             confirmed,
             connections: choices,
+            queries: queries.unwrap_or_default(),
         };
         (params, given)
+    }
+}
+
+/// Which sections an exported settings file is to hold, while that is asked (LOC-040).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exporting {
+    pub settings: bool,
+    pub connections: bool,
+    /// They may hold values from the data: they are left out until the user says so.
+    pub queries: bool,
+}
+
+impl Default for Exporting {
+    fn default() -> Self {
+        Self {
+            settings: true,
+            connections: true,
+            queries: false,
+        }
+    }
+}
+
+impl Exporting {
+    fn sections(self) -> Vec<FileSection> {
+        let all = [
+            (self.settings, FileSection::Settings),
+            (self.connections, FileSection::Connections),
+            (self.queries, FileSection::SavedQueries),
+        ];
+        let all = all.into_iter();
+        all.filter_map(|(on, section)| on.then_some(section))
+            .collect()
+    }
+
+    /// Why there is no file to write.
+    #[must_use]
+    pub fn refusal(self) -> Option<String> {
+        let none = self.sections().is_empty();
+        none.then(|| tr!("Choose what the file is to hold."))
     }
 }
 
@@ -156,8 +256,14 @@ pub struct Data {
     choosing: Option<Mailbox<Result<Option<Chosen>, Error>>>,
     previewing: Option<(Chosen, Invocation<ImportOutput>)>,
     pub review: Option<Box<Review>>,
+    /// What becomes of the saved queries under review is asked anew.
+    renewing: Option<Invocation<ImportOutput>>,
     importing: Vec<(String, Invocation<ImportOutput>)>,
-    exporting: Option<Mailbox<Result<Option<usize>, Error>>>,
+    /// Saved queries were brought in, until the lists of them are read again.
+    pub(super) brought_queries: bool,
+    /// What an exported file is to hold, while that is asked.
+    pub export: Option<Exporting>,
+    exporting: Option<Mailbox<Result<Option<ExportOutput>, Error>>>,
     /// What the file of the activity log is to hold, while that is asked.
     pub log: Option<ActivityExport>,
     exporting_log: Option<Mailbox<Result<Option<Exported>, Error>>>,
@@ -388,17 +494,29 @@ impl Data {
         {
             match result {
                 Ok(output) => {
-                    self.review = Some(Box::new(Review {
-                        file,
-                        settings: output.settings_in_file || output.connections.is_empty(),
-                        connections: !output.connections.is_empty(),
-                        output,
-                        picks: Picks::default(),
-                        turned_on: Vec::new(),
-                    }));
+                    self.renewing = None;
+                    self.review = Some(Box::new(Review::new(file, output)));
                 }
                 Err(error) => {
                     let report = file_refusal(&error, &file.name);
+                    self.outcomes.push(Outcome::Failed(report));
+                }
+            }
+        }
+        if let Some(result) = self.renewing.as_mut().and_then(ended) {
+            self.renewing = None;
+            match (result, self.review.take()) {
+                (_, None) => {}
+                (Ok(output), Some(mut review)) => {
+                    if let (Some(picks), Some(queries)) = (&mut review.query_picks, output.queries)
+                    {
+                        picks.renew(queries);
+                    }
+                    self.review = Some(review);
+                }
+                // What is saved here is no longer what was asked about: the question ends.
+                (Err(error), Some(review)) => {
+                    let report = file_refusal(&error, review.name());
                     self.outcomes.push(Outcome::Failed(report));
                 }
             }
@@ -408,6 +526,7 @@ impl Data {
                 Ok(output) => {
                     let (said, connections) = imported(&output, &name);
                     self.imported_connections = connections;
+                    self.brought_queries |= output.queries.is_some();
                     Outcome::Done(said)
                 }
                 Err(error) => Outcome::Failed(file_refusal(&error, &name)),
@@ -424,9 +543,7 @@ impl Data {
         if let Some(result) = self.exporting.as_ref().and_then(Mailbox::take) {
             self.exporting = None;
             match result {
-                Ok(Some(connections)) => {
-                    self.outcomes.push(Outcome::Done(exported(connections)));
-                }
+                Ok(Some(file)) => self.outcomes.push(Outcome::Done(exported(&file))),
                 Ok(None) => {}
                 Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
             }
@@ -444,10 +561,15 @@ impl Data {
         };
         let previewing = engine.call::<Import>(ImportParams {
             contents,
-            sections: vec![ImportSection::Settings, ImportSection::Connections],
+            sections: vec![
+                FileSection::Settings,
+                FileSection::Connections,
+                FileSection::SavedQueries,
+            ],
             apply: false,
             confirmed: Vec::new(),
             connections: Vec::new(),
+            queries: QueryChoices::default(),
         });
         self.previewing = Some((file, previewing));
     }
@@ -497,14 +619,26 @@ impl Data {
         }
     }
 
+    /// Asks which sections the file is to hold (LOC-040).
+    pub(super) fn ask_export(&mut self) {
+        if !self.is_exporting() {
+            self.forget_outcomes();
+            self.export = Some(Exporting::default());
+        }
+    }
+
     pub(super) fn start_export(&mut self, reach: &Reach<'_>) {
         let Some(picker) = reach.files.cloned().filter(|_| !self.is_exporting()) else {
             return;
         };
-        self.forget_outcomes();
+        let Some(asked) = self.export.take_if(|asked| asked.refusal().is_none()) else {
+            return;
+        };
         let mailbox = Mailbox::new();
         let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
-        let mut export = reach.engine.call::<Export>(ExportParams {});
+        let mut export = reach.engine.call::<Export>(ExportParams {
+            sections: Some(asked.sections()),
+        });
         let name = suggested_name();
         let task = reach.spawner.spawn(Box::pin(async move {
             answer.put(write_export(&*picker, name, &mut export).await);
@@ -567,8 +701,37 @@ impl Data {
         }
     }
 
+    /// Whether it is being found out what the import does as it is chosen now.
+    #[must_use]
+    pub const fn is_renewing(&self) -> bool {
+        self.renewing.is_some()
+    }
+
+    /// Changes what is chosen of the file under review. What becomes of its saved queries is
+    /// asked anew when it can be something else now.
+    pub fn change_review(&mut self, engine: &Invoker, how: impl FnOnce(&mut Review)) {
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        let before = review.about_queries();
+        how(review);
+        let now = review.about_queries();
+        if now == before {
+            return;
+        }
+        self.renewing = now.map(|params| {
+            engine.call::<Import>(ImportParams {
+                contents: review.file.contents.clone().unwrap_or_default(),
+                ..params
+            })
+        });
+    }
+
     /// The user confirmed the import as it is chosen now.
     pub fn confirm_import(&mut self, engine: &Invoker) {
+        if self.is_renewing() {
+            return;
+        }
         if let Some(review) = self.review.take_if(|review| review.blocked().is_none()) {
             let (params, given) = review.request();
             let running = engine.call_confirming::<Import>(params, given);

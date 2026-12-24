@@ -171,7 +171,7 @@ fn the_saved_queries_go_to_a_settings_file_and_come_back() {
 
     let shown = machine.ok("firestore.query_files.import", &json!({"contents": file}));
     assert_eq!(shown["applied"], false);
-    assert_eq!(shown["existing"], 1);
+    assert_eq!(shown["queries"]["existing"], 1);
     let refused = machine.fails(
         "firestore.query_files.import",
         &json!({"contents": file, "apply": true}),
@@ -179,9 +179,9 @@ fn the_saved_queries_go_to_a_settings_file_and_come_back() {
     assert_eq!(refused["code"], "queries.import_choice_missing");
     let copied = machine.ok(
         "firestore.query_files.import",
-        &json!({"contents": file, "apply": true, "existing": "copy"}),
+        &json!({"contents": file, "apply": true, "queries": {"existing": "copy"}}),
     );
-    assert_eq!(copied["copied"], 1);
+    assert_eq!(copied["queries"]["copied"], 1);
 
     let listed = machine.ok("firestore.queries.list", &json!({}));
     let saved = listed["queries"].as_array().unwrap();
@@ -191,6 +191,34 @@ fn the_saved_queries_go_to_a_settings_file_and_come_back() {
         "the shown and the refused import saved nothing"
     );
     assert!(saved.iter().any(|query| query["id"] == first["id"]));
+}
+
+/// A settings file holds the saved queries once they are asked for, and brings them to another
+/// installation with the settings (LOC-040, LOC-045).
+#[test]
+fn the_saved_queries_go_with_the_settings_to_another_installation() {
+    covers!(E: "LOC-040", "LOC-045");
+    let first = Machine::new("cli-settings-queries");
+    first.ok(
+        "firestore.queries.save",
+        &json!({"query": orders(), "name": "Orders", "scope": "all"}),
+    );
+    let without = first.ok("settings.export", &json!({}));
+    assert_eq!(without["not_chosen"], json!(["savedQueries"]));
+    let sections = json!(["settings", "connections", "savedQueries"]);
+    let exported = first.ok("settings.export", &json!({"sections": sections}));
+    assert_eq!(exported["queries"], 1);
+
+    let second = Machine::new("cli-settings-queries-second");
+    let mut params = json!({"contents": exported["contents"], "sections": sections});
+    let shown = second.ok("settings.import", &params);
+    assert_eq!(shown["queries"]["added"], 1);
+    let none = second.ok("firestore.queries.list", &json!({}));
+    assert_eq!(none["total"], 0, "shown is not applied");
+    params["apply"] = json!(true);
+    second.ok("settings.import", &params);
+    let listed = second.ok("firestore.queries.list", &json!({}));
+    assert_eq!(listed["queries"][0]["name"], "Orders");
 }
 
 /// Clearing the history needs its confirmation in the CLI, and a text that is no query is refused

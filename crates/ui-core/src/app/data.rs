@@ -18,6 +18,7 @@ use firecraft_ports::{CapabilityReport, FileFilter, FilePicker, FileSource, Plat
 
 use super::asked::asked_one;
 use super::capability::{NotCanonical, session_only_notice};
+use super::front::firestore::filing::bringing::{QueryPicks, brought, queries_refusal};
 use super::importing::{self, Picks};
 use super::kept::setting_of;
 use super::view::{self, ErrorReport, Load};
@@ -301,7 +302,9 @@ pub fn file_refusal_sentence(error: &Error, name: &str) -> String {
         None => tr!("unknown"),
     };
     let code = error.code();
-    if code == settings::FILE_TOO_LARGE {
+    if let Some(said) = queries_refusal(error, name) {
+        said
+    } else if code == settings::FILE_TOO_LARGE {
         tr!(
             "{name} was not imported: it is larger than {limit} bytes, the most a settings file \
              may be.",
@@ -677,21 +680,22 @@ pub fn filter_label(key: &str) -> String {
     }
 }
 
-/// Asks where to save, then writes the engine's settings file there. The number of connections
-/// it holds, or `None` when the user cancelled the picker.
+/// Asks where to save, then writes the engine's settings file there.
+/// What the file holds, without its contents, or `None` when the user cancelled the picker.
 pub async fn write_export(
     picker: &dyn FilePicker,
     name: String,
     export: &mut Invocation<ExportOutput>,
-) -> Result<Option<usize>, Error> {
+) -> Result<Option<ExportOutput>, Error> {
     let Some(mut sink) = picker.pick_save(name, settings_filter()).await? else {
         export.cancel();
         return Ok(None);
     };
-    let file = export.outcome().await?;
-    sink.write(file.contents.into_bytes()).await?;
+    let mut file = export.outcome().await?;
+    let contents = std::mem::take(&mut file.contents);
+    sink.write(contents.into_bytes()).await?;
     sink.finish().await?;
-    Ok(Some(file.connections))
+    Ok(Some(file))
 }
 
 /// Asks for a settings file and reads it, a piece at a time, up to one byte more than a
@@ -728,33 +732,39 @@ pub(crate) async fn read_chosen(
     Ok(Chosen { name, contents })
 }
 
-/// How many changes an import makes: the settings it changes, when that section is chosen,
-/// and the connections it adds, copies or replaces, when `picks` is given for a chosen
-/// connections section.
+/// How many changes an import makes: the settings it changes, when that section is chosen, the
+/// connections it adds, copies or replaces, when `picks` is given for a chosen connections
+/// section, and the saved queries it brings in, when `queries` is given for theirs.
 pub fn import_changes(
     review: &ImportOutput,
     settings_section: bool,
     picks: Option<&Picks>,
+    queries: Option<&QueryPicks>,
 ) -> usize {
     let settings = if settings_section {
         review.changes.len()
     } else {
         0
     };
-    settings.saturating_add(picks.map_or(0, |picks| picks.changes(review)))
+    settings
+        .saturating_add(picks.map_or(0, |picks| picks.changes(review)))
+        .saturating_add(queries.map_or(0, QueryPicks::changes))
 }
 
 /// Why an import cannot be applied yet: no section chosen, a listed connection with no choice
 /// (LOC-045), or a change that weakens a protection or a change of a replaced connection that
-/// the user has not confirmed, one by one (SEC-065). `picks` is given when the connections
-/// section is chosen.
+/// the user has not confirmed, one by one (SEC-065), or saved queries that wait for a choice
+/// (FS-058). `picks` is given when the connections section is chosen, and `queries` when that of
+/// the saved queries is.
 pub fn import_blocked(
     review: &ImportOutput,
     turned_on: &[&'static str],
     settings_section: bool,
     picks: Option<&Picks>,
+    queries: Option<&QueryPicks>,
 ) -> Option<String> {
     let picks = picks.filter(|_| !review.connections.is_empty());
+    let only_settings = review.connections.is_empty() && review.queries.is_none();
     let off = if settings_section {
         review
             .changes
@@ -766,8 +776,8 @@ pub fn import_blocked(
     };
     let unchosen = picks.map_or(0, |picks| picks.unchosen(review));
     let unconfirmed = picks.map_or(0, |picks| picks.unconfirmed(review));
-    if !settings_section && picks.is_none() {
-        Some(if review.connections.is_empty() {
+    if !settings_section && picks.is_none() && queries.is_none() {
+        Some(if only_settings {
             tr!("Choose the settings section to import it.")
         } else {
             tr!("Choose a section to import.")
@@ -790,9 +800,11 @@ pub fn import_blocked(
             other: "Tick each of the {count} changes to confirm under the connections you replace, or cancel.",
             count = unconfirmed,
         ))
-    } else if import_changes(review, settings_section, picks) == 0 {
+    } else if let Some(waits) = queries.and_then(QueryPicks::waits) {
+        Some(waits)
+    } else if import_changes(review, settings_section, picks, queries) == 0 {
         // Settings this version does not know are left out, so they change nothing either.
-        Some(if picks.is_none() {
+        Some(if picks.is_none() && queries.is_none() {
             tr!("The file changes no setting.")
         } else {
             tr!("The import changes nothing you chose.")
@@ -807,7 +819,9 @@ pub fn import_blocked(
 #[must_use]
 pub fn imported(output: &ImportOutput, name: &str) -> (String, bool) {
     let connections = importing::outcome(output);
-    let mut said = if output.changes.is_empty() && connections.is_some() {
+    let queries = output.queries.as_ref().filter(|queries| queries.total > 0);
+    let others = connections.is_some() || queries.is_some();
+    let mut said = if output.changes.is_empty() && others {
         tr!("Imported from {name}.", name = name)
     } else {
         tr!(
@@ -820,6 +834,10 @@ pub fn imported(output: &ImportOutput, name: &str) -> (String, bool) {
     if let Some(sentence) = &connections {
         said.push(' ');
         said.push_str(sentence);
+    }
+    if let Some(queries) = queries {
+        said.push(' ');
+        said.push_str(&brought(queries));
     }
     (said, connections.is_some())
 }
@@ -835,17 +853,48 @@ pub fn cleared(family: DataFamily, removed: u64) -> String {
     )
 }
 
-/// What an export came to, with the number of connections the file holds.
+/// What an export came to: what the file holds, and what was asked for and is not in it.
 #[must_use]
-pub fn exported(connections: usize) -> String {
-    if connections == 0 {
-        return tr!("Your settings were exported.");
+pub fn exported(file: &ExportOutput) -> String {
+    let settings = !file.settings_left_out && !file.not_chosen.contains(&wire!("settings"));
+    let mut said = Vec::new();
+    match (settings, file.connections) {
+        (true, 0) => said.push(tr!("Your settings were exported.")),
+        (true, connections) => said.push(tr!(
+            one: "Your settings and {count} connection were exported, without its credential.",
+            other: "Your settings and {count} connections were exported, without their credentials.",
+            count = connections,
+        )),
+        (false, 0) => {}
+        (false, connections) => said.push(tr!(
+            one: "{count} connection was exported, without its credential.",
+            other: "{count} connections were exported, without their credentials.",
+            count = connections,
+        )),
     }
-    tr!(
-        one: "Your settings and {count} connection were exported, without its credential.",
-        other: "Your settings and {count} connections were exported, without their credentials.",
-        count = connections,
-    )
+    if !file.not_chosen.contains(&settings::saved_queries::SECTION) {
+        said.push(tr!(
+            one: "{count} saved query was exported.",
+            other: "{count} saved queries were exported.",
+            count = file.queries,
+        ));
+    }
+    if file.queries_left_out > 0 {
+        said.push(tr!(
+            one: "{count} saved query that this version cannot read is not in the file.",
+            other: "{count} saved queries that this version cannot read are not in the file.",
+            count = file.queries_left_out,
+        ));
+    }
+    if file.settings_left_out {
+        said.push(tr!(
+            "Your settings are not in the file, because what is saved of them cannot be read."
+        ));
+    }
+    if said.is_empty() {
+        said.push(tr!("The file holds no connection: none is saved here."));
+    }
+    said.join(" ")
 }
 
 /// What there is to say where this copy of FireCraft keeps nothing at all (PRD-003).

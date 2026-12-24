@@ -36,13 +36,21 @@ fn databases(connection: &Value) -> Value {
     json!({"databases": [{"connection": connection, "database": "(default)"}]})
 }
 
+/// What a call sends for `contents`, with the choices `queries`.
+fn chosen(contents: &str, apply: bool, queries: &Value) -> Value {
+    json!({"contents": contents, "apply": apply, "queries": queries})
+}
+
 impl Rig {
+    /// What bringing in `contents` with the choices `queries` would do.
+    fn would(&self, contents: &str, queries: &Value) -> Value {
+        self.ok(IMPORT, &chosen(contents, false, queries))["queries"].clone()
+    }
+
     fn import(&self, contents: &str, more: &Value) -> Result<Value, Error> {
-        let mut params = json!({"contents": contents, "apply": true});
-        for (name, value) in more.as_object().unwrap() {
-            params[name] = value.clone();
-        }
-        self.run(IMPORT, &params)
+        let done = self.run(IMPORT, &chosen(contents, true, more))?;
+        assert_eq!(done["applied"], true);
+        Ok(done["queries"].clone())
     }
 
     fn all(&self) -> Vec<Value> {
@@ -97,11 +105,8 @@ fn the_saved_queries_go_to_a_file_and_come_back() {
     }
     assert!(rig.all().is_empty());
     // What it would do is said first, and changes nothing.
-    let said = rig.import(contents, &json!({"apply": false})).unwrap();
-    assert_eq!(
-        (&said["added"], &said["applied"]),
-        (&json!(3), &json!(false))
-    );
+    let said = rig.would(contents, &json!({}));
+    assert_eq!(said["added"], 3);
     assert!(rig.all().is_empty());
     let done = rig.import(contents, &json!({})).unwrap();
     assert_eq!(
@@ -155,7 +160,7 @@ fn an_entry_that_could_be_two_connections_is_neither_until_one_is_chosen() {
     let (one, two) = (rig.real(), rig.real());
     let local = rig.emulator();
     let contents = file(&[entry(FIRST, "which", &databases(&elsewhere("project")))]);
-    let said = rig.import(&contents, &json!({"apply": false})).unwrap();
+    let said = rig.would(&contents, &json!({}));
     assert_eq!(said["unresolved"], 1);
     let asked = &said["ambiguous"][0];
     let candidates = asked["candidates"].as_array().unwrap();
@@ -200,7 +205,7 @@ fn one_that_is_saved_already_is_skipped_replaced_or_copied_as_the_user_says() {
     let refused = rig.import(&contents, &json!({})).unwrap_err();
     assert_eq!(refused.code().as_str(), "queries.import_choice_missing");
     assert_eq!(rig.names_here(), ["mine", "theirs"]);
-    let said = rig.import(&contents, &json!({"apply": false})).unwrap();
+    let said = rig.would(&contents, &json!({}));
     assert_eq!(
         (&said["existing"], &said["queries"][0]["saved_as"]),
         (&json!(1), &json!("mine"))
@@ -350,7 +355,12 @@ fn a_file_that_would_pass_the_bound_is_refused_whole_and_equal_names_are_numbere
         (&done["added"], &done["renamed"]),
         (&json!(999), &json!(998))
     );
-    assert_eq!(done["queries"].as_array().unwrap().len(), 200);
+    // Each one is listed, with the name it got.
+    let listed = done["queries"].as_array().unwrap();
+    assert_eq!(listed.len(), 999);
+    assert_eq!(listed[0]["new_name"], Value::Null);
+    let numbered = listed.iter().filter(|it| it["new_name"].is_string());
+    assert_eq!(numbered.count(), 998);
 }
 
 /// The other sections of a settings file are named and not brought in, and its first version is
@@ -363,14 +373,14 @@ fn only_the_saved_queries_of_a_settings_file_are_brought_in() {
         "firecraft": "settings", "formatVersion": 1, "settings": {"appearance.theme": "dark"},
         "later": 1, "savedQueries": [entry(FIRST, "one", &json!("all"))],
     });
-    let done = rig.import(&contents.to_string(), &json!({})).unwrap();
+    let done = rig.ok(IMPORT, &chosen(&contents.to_string(), true, &json!({})));
     assert_eq!(done["skipped_sections"], json!(["settings"]));
     assert_eq!(
-        (&done["unknown_sections"], &done["added"]),
+        (&done["unknown_sections"], &done["queries"]["added"]),
         (&json!(1), &json!(1))
     );
     let theme = rig.ok("settings.get", &json!({"key": "appearance.theme"}));
-    assert_ne!(theme["value"], "dark");
+    assert_ne!(theme["settings"][0]["value"], "dark");
 }
 
 /// What a Debug form or a log says of a file is counts (SEC-091).
@@ -383,13 +393,29 @@ fn nothing_of_a_file_is_in_a_debug_form() {
         ..Default::default()
     };
     let output = files::ImportOutput {
-        queries: vec![files::ImportedQuery {
-            name: SECRET.to_owned(),
-            folder: SECRET.to_owned(),
-            saved_as: Some(SECRET.to_owned()),
-            unresolved: 0,
-        }],
+        queries: files::QueriesImport {
+            queries: vec![files::ImportedQuery {
+                id: SECRET.to_owned(),
+                name: SECRET.to_owned(),
+                folder: SECRET.to_owned(),
+                saved_as: Some(SECRET.to_owned()),
+                chosen: None,
+                new_name: Some(SECRET.to_owned()),
+                unresolved: 0,
+                other_project: false,
+                databases: None,
+            }],
+            ..Default::default()
+        },
         ..Default::default()
+    };
+    let whole = crate::commands::settings::ImportParams {
+        contents: SECRET.to_owned(),
+        sections: Vec::new(),
+        apply: false,
+        confirmed: vec![SECRET.to_owned()],
+        connections: Vec::new(),
+        queries: files::QueryChoices::default(),
     };
     let written = files::ExportOutput {
         contents: SECRET.to_owned(),
@@ -399,8 +425,293 @@ fn nothing_of_a_file_is_in_a_debug_form() {
     for form in [
         format!("{params:?}"),
         format!("{output:?}"),
+        format!("{whole:?}"),
         format!("{written:?}"),
     ] {
         assert!(!form.contains(SECRET), "{form}");
     }
+}
+
+/// Each query that is saved here already has a choice of its own; what each becomes, and the
+/// names that get a number, are said before anything is changed (FS-058, LOC-045).
+#[test]
+fn each_query_that_is_saved_already_has_a_choice_of_its_own() {
+    covers!("FS-058", "LOC-045");
+    let rig = rig();
+    let all = json!("all");
+    let mut ids = Vec::new();
+    for name in ["one", "two", "three"] {
+        ids.push(rig.save(name, "", &all, &query()));
+    }
+    let contents = file(&[
+        entry(&ids[0], "new one", &all),
+        entry(&ids[1], "two", &all),
+        entry(&ids[2], "new three", &all),
+        entry(FIRST, "one", &all),
+    ]);
+    let of = |id: &str, choice: &str| json!({"id": id, "choice": choice});
+    let two = json!({"choices": [of(&ids[0], "replace"), of(&ids[1], "copy")]});
+    let said = rig.would(&contents, &two);
+    assert_eq!(
+        (&said["existing"], &said["unchosen"]),
+        (&json!(3), &json!(1))
+    );
+    let listed = said["queries"].as_array().unwrap();
+    let new: Vec<&Value> = listed.iter().map(|it| &it["new_name"]).collect();
+    // The name of the replaced one is free, and that of the one that stays is not.
+    assert_eq!(
+        new,
+        [&Value::Null, &json!("two (2)"), &Value::Null, &Value::Null]
+    );
+    assert_eq!(
+        (&listed[1]["chosen"], &listed[2]["chosen"]),
+        (&json!("copy"), &Value::Null)
+    );
+
+    // One without a choice, two choices for one, and a choice for one that is not asked for.
+    for (choices, code) in [
+        (two.clone(), "queries.import_choice_missing"),
+        (
+            json!({"existing": "skip", "choices": [of(&ids[0], "copy"), of(&ids[0], "skip")]}),
+            "queries.import_choice_refused",
+        ),
+        (
+            json!({"existing": "skip", "choices": [of(FIRST, "copy")]}),
+            "queries.import_choice_refused",
+        ),
+    ] {
+        let refused = rig.import(&contents, &choices).unwrap_err();
+        assert_eq!(refused.code().as_str(), code);
+        assert_eq!(rig.names_here(), ["one", "three", "two"]);
+    }
+    // What has no choice of its own takes the one for all.
+    let mut rest = two;
+    rest["existing"] = json!("skip");
+    let done = rig.import(&contents, &rest).unwrap();
+    assert_eq!(
+        [
+            &done["replaced"],
+            &done["copied"],
+            &done["skipped"],
+            &done["added"]
+        ],
+        [1, 1, 1, 1]
+    );
+    assert_eq!(
+        rig.names_here(),
+        ["new one", "one", "three", "two", "two (2)"]
+    );
+}
+
+/// A query that is saved for one database while its text names another waits for the user to say
+/// which of the two it is (FS-212), and a connection that is another project's by now is said.
+#[test]
+fn a_query_with_two_databases_waits_and_a_connection_of_another_project_is_said() {
+    covers!("FS-058", "FS-212");
+    let rig = rig();
+    let real = rig.real();
+    let here = json!({"id": real, "projectId": "demo-project", "destination": "project"});
+    let mut named = query();
+    named["database"] = json!("orders");
+    let mut two = entry(FIRST, "two databases", &databases(&here));
+    two["query"] = json!(named.to_string());
+    let contents = file(&[two]);
+    let said = rig.would(&contents, &json!({}));
+    assert_eq!(said["differing"], 1);
+    let both = json!({"scope": "(default)", "query": "orders"});
+    assert_eq!(said["queries"][0]["databases"], both);
+    let refused = rig.import(&contents, &json!({})).unwrap_err();
+    assert_eq!(refused.code().as_str(), "queries.database_differs");
+    assert!(rig.all().is_empty());
+    rig.import(&contents, &json!({"keep_database": "query"}))
+        .unwrap();
+    let kept = rig.all();
+    assert_eq!(kept[0]["scope"]["databases"][0]["database"], "orders");
+
+    let mut elsewhere = here;
+    elsewhere["projectId"] = json!("demo-earlier");
+    let on_one =
+        |connection: &Value| file(&[entry(SECOND, "on one", &json!({"connection": connection}))]);
+    let said = rig.would(&on_one(&elsewhere), &json!({}));
+    assert_eq!(said["queries"][0]["other_project"], true);
+    elsewhere["projectId"] = json!("demo-project");
+    let said = rig.would(&on_one(&elsewhere), &json!({}));
+    assert_eq!(said["queries"][0]["other_project"], false);
+}
+
+// ----- the saved queries in a whole settings file ------------------------------------------------
+
+/// The saved queries are in a settings file only when they are asked for, since they may hold
+/// values from the data, and the export names what it left out (LOC-040).
+#[test]
+fn a_settings_file_holds_the_sections_that_are_chosen() {
+    covers!("LOC-045");
+    let rig = rig();
+    rig.real();
+    rig.save("mine", "a", &json!("all"), &query());
+    let members = |params: &Value| {
+        let written = rig.ok("settings.export", params);
+        let read: Value = serde_json::from_str(written["contents"].as_str().unwrap()).unwrap();
+        let mut all: Vec<String> = read.as_object().unwrap().keys().cloned().collect();
+        all.retain(|name| !["firecraft", "formatVersion"].contains(&name.as_str()));
+        all.sort();
+        (all, written)
+    };
+    let (sections, written) = members(&json!({}));
+    assert_eq!(sections, ["connections", "settings"]);
+    assert_eq!(written["not_chosen"], json!(["savedQueries"]));
+    let every = json!({"sections": ["settings", "connections", "savedQueries"]});
+    let (sections, written) = members(&every);
+    assert_eq!(sections, ["connections", "savedQueries", "settings"]);
+    assert_eq!(
+        (&written["queries"], &written["connections"]),
+        (&json!(1), &json!(1))
+    );
+    let (sections, _) = members(&json!({"sections": ["savedQueries"]}));
+    assert_eq!(sections, ["savedQueries"]);
+    let form = format!(
+        "{:?}",
+        crate::commands::settings::ExportOutput {
+            contents: SECRET.to_owned(),
+            connections: 0,
+            queries: 0,
+            queries_left_out: 0,
+            not_chosen: Vec::new(),
+            settings_left_out: false,
+        }
+    );
+    assert!(!form.contains(SECRET));
+}
+
+/// The three sections come to another device in one change of the store: the queries find the
+/// connections that come with them, and nothing is kept when they cannot be saved (LOC-045).
+#[test]
+fn a_settings_file_brings_its_queries_with_the_connections_they_are_for() {
+    covers!("LOC-045", "FS-058");
+    let first = rig();
+    let (real, local) = (first.real(), first.emulator());
+    first.save("on one", "", &json!({"connection": real}), &query());
+    let both = json!({"databases": [
+        {"connection": real, "database": "(default)"},
+        {"connection": local, "database": "(default)"},
+    ]});
+    first.save("on two", "", &both, &query());
+    let every = json!(["settings", "connections", "savedQueries"]);
+    let file = first.ok("settings.export", &json!({"sections": every}))["contents"].clone();
+
+    let source = new_source();
+    let second = rig_with(&source);
+    let ask = |apply: bool, connections: &Value, sections: &Value| {
+        json!({
+            "contents": file, "sections": sections, "apply": apply, "connections": connections,
+        })
+    };
+    let add = json!([{"id": real, "choice": "add"}, {"id": local, "choice": "add"}]);
+    // Without a connection its queries are left without one, and that is said beforehand.
+    let said = second.ok("settings.import", &ask(false, &json!([]), &every));
+    assert_eq!(said["queries"]["unresolved"], 3);
+    let said = second.ok("settings.import", &ask(false, &add, &every));
+    assert_eq!(
+        (&said["queries"]["unresolved"], &said["queries"]["added"]),
+        (&json!(0), &json!(2))
+    );
+    // A section that is not chosen is named.
+    let some = json!(["connections"]);
+    let said = second.ok("settings.import", &ask(false, &add, &some));
+    assert_eq!(
+        said["skipped_sections"],
+        json!(["settings", "savedQueries"])
+    );
+    assert_eq!(said["queries"], Value::Null);
+    assert!(second.all().is_empty());
+
+    source.kv.faults().fail_next(
+        firecraft_ports::fakes::FakeKvStore::WRITE,
+        Error::new(Category::Internal, error_code!("fake.kv.full")),
+    );
+    assert!(
+        second
+            .run("settings.import", &ask(true, &add, &every))
+            .is_err()
+    );
+    let connections = || second.ok("connections.list", &json!({}))["connections"].clone();
+    assert_eq!((second.all().len(), connections()), (0, json!([])));
+
+    second.ok("settings.import", &ask(true, &add, &every));
+    assert_eq!(connections().as_array().unwrap().len(), 2);
+    assert_eq!(second.names_here(), ["on one", "on two"]);
+    let all = second.all();
+    assert!(
+        all.iter()
+            .all(|query| !query.to_string().contains("connection_unknown"))
+    );
+    // On a device that has them already, they wait for a choice as the connections do.
+    let again = ask(true, &json!([]), &json!(["savedQueries"]));
+    let refused = second.run("settings.import", &again).unwrap_err();
+    assert_eq!(refused.code().as_str(), "queries.import_choice_missing");
+    let mut skip = again;
+    skip["queries"] = json!({"existing": "skip"});
+    let done = second.ok("settings.import", &skip);
+    assert_eq!(done["queries"]["skipped"], 2);
+}
+
+/// A connection that comes with the same file is one that a query can be for: with it there are
+/// two of the project, and the user is asked which is meant (FS-058).
+#[test]
+fn a_query_that_could_be_for_two_connections_counts_those_of_the_same_file() {
+    covers!("FS-058");
+    let rig = rig();
+    rig.real();
+    let mut whole: Value = serde_json::from_str(
+        rig.ok("settings.export", &json!({}))["contents"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    whole["connections"][0]["id"] = json!(FIRST);
+    whole["savedQueries"] = json!([entry(SECOND, "which", &databases(&elsewhere("project")))]);
+    let ask = |connections: Value| {
+        let params = json!({
+            "contents": whole.to_string(), "sections": ["connections", "savedQueries"],
+            "connections": connections,
+        });
+        rig.ok("settings.import", &params)["queries"].clone()
+    };
+    let alone = ask(json!([{"id": FIRST, "choice": "skip"}]));
+    assert_eq!(
+        (&alone["unresolved"], &alone["ambiguous"]),
+        (&json!(0), &json!([]))
+    );
+    let two = ask(json!([{"id": FIRST, "choice": "add"}]));
+    assert_eq!(two["unresolved"], 1);
+    let candidates = two["ambiguous"][0]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+}
+
+/// Below the root of an origin the queries of a settings file are the session's: the store gets
+/// the rest, and none of them (SEC-079).
+#[test]
+fn below_the_root_the_queries_of_a_settings_file_are_not_stored() {
+    covers!("FS-056");
+    let source = new_source();
+    let rig = rig_with(&source);
+    rig.engine
+        .set_place(firecraft_store::retention::Place::BelowRoot);
+    let mut whole: Value =
+        serde_json::from_str(&file(&[entry(FIRST, "mine", &json!("all"))])).unwrap();
+    whole["settings"] = json!({"appearance.theme": "dark"});
+    let done = rig.ok(
+        "settings.import",
+        &json!({
+            "contents": whole.to_string(), "sections": ["settings", "savedQueries"],
+            "apply": true,
+        }),
+    );
+    assert_eq!(done["queries"]["session_only"], true);
+    assert_eq!(rig.names_here(), ["mine"]);
+    drop(rig);
+    let next = rig_with(&source);
+    assert!(next.all().is_empty());
+    let theme = next.ok("settings.get", &json!({"key": "appearance.theme"}));
+    assert_eq!(theme["settings"][0]["value"], "dark");
 }

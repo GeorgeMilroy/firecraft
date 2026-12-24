@@ -1,6 +1,7 @@
 //! A query saved to a file that the user chooses, and one opened from a file (FS-214), in
 //! `FireCraft`'s query JSON (FS-303). Everything happens on this device.
 
+pub mod bringing;
 pub mod queries;
 
 use std::sync::Arc;

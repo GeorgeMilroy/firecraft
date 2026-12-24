@@ -820,7 +820,7 @@ fn saved_queries_of_a_file_are_brought_in_with_the_keyboard_after_a_choice() {
         is_walked("importing", setup.width, &mut stage);
     }
     assert!(last(&mut stage, "Button", "Import").disabled);
-    rig.click(&mut stage, "RadioButton", "Add that of the file as a copy");
+    rig.click(&mut stage, "RadioButton", "Add as a copy");
     rig.click(&mut stage, "RadioButton", "Shop, second · Staging");
     let import = last(&mut stage, "Button", "Import");
     assert!(!import.disabled);

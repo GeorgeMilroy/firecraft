@@ -175,6 +175,7 @@ fn an_import_that_turns_it_off_says_that_what_is_kept_stays() {
     let (sink, contents) = FakeFileSink::new();
     rig.picker.choose_save(Some(sink));
     rig.click(&mut stage, "Button", "Export settings");
+    rig.click(&mut stage, "Button", "Choose the file…");
     let file = String::from_utf8(contents.get().unwrap()).unwrap();
     let file = file.replace("\"undo.capture\": true", "\"undo.capture\": false");
     let source = FakeFileSource::new("laptop.json", file.into_bytes());

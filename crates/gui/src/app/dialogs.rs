@@ -117,6 +117,8 @@ pub(super) enum Kind {
     Clear(DataFamily),
     /// What the file of the activity log is to hold.
     ExportLog,
+    /// What an exported settings file is to hold.
+    ExportSettings,
     Erase,
     Import,
     Passphrase(Deed),
@@ -262,6 +264,9 @@ impl AppView {
         }
         if front.data.log.is_some() {
             return Some(Kind::ExportLog);
+        }
+        if front.data.export.is_some() {
+            return Some(Kind::ExportSettings);
         }
         if front.data.erase.is_some() {
             return Some(Kind::Erase);
@@ -665,6 +670,7 @@ impl AppView {
             }
             Kind::Clear(family) => (clear_title(*family), String::new(), Tone::Danger),
             Kind::ExportLog => Self::export_words(),
+            Kind::ExportSettings => plain(tr!("What should the settings file hold?")),
             Kind::Erase => (tr!("Erase all data?"), String::new(), Tone::Danger),
             Kind::Import => plain(
                 front
@@ -732,6 +738,7 @@ impl AppView {
             Kind::Reset(..) => front.resetting.asked = None,
             Kind::Clear(_) => front.data.clear = None,
             Kind::ExportLog => front.data.log = None,
+            Kind::ExportSettings => front.data.export = None,
             Kind::Erase => front.data.erase = None,
             Kind::Import => front.data.review = None,
             Kind::Passphrase(_) => front.vault.cancel(),
@@ -781,6 +788,7 @@ impl AppView {
             (Kind::Reset(..), _) => front.confirm_reset(),
             (Kind::Clear(_), _) => front.data.confirm_clear(&engine),
             (Kind::ExportLog, _) => front.export_log(),
+            (Kind::ExportSettings, _) => front.export_settings(),
             (Kind::Erase, Fields::Word(typed)) => {
                 let typed = typed.read(cx).value().to_owned();
                 front.data.confirm_erase(&engine, &typed);
@@ -1116,6 +1124,7 @@ impl AppView {
             Kind::Reset(scope, _) => self.reset_body(*scope, body(), theme),
             Kind::Clear(family) => self.clear_body(*family, body(), theme, cx),
             Kind::ExportLog => self.export_body(body(), theme, cx),
+            Kind::ExportSettings => self.export_settings_body(body(), theme, cx),
             Kind::Erase => match &shown.fields {
                 Fields::Word(typed) => self.erase_body(typed, body(), theme, cx),
                 _ => (body(), danger(String::new())),

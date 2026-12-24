@@ -642,8 +642,8 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The deepest nesting of a settings file read (SEC-061).
 pub const MAX_FILE_DEPTH: usize = 64;
 
-/// The sections of LOC-045, by their name in the file. This build reads and writes `settings`
-/// and `connections`, and `savedQueries` in a file of its own ([`saved_queries`]); the others are named in the summary of an import as skipped.
+/// The sections of LOC-045, by their name in the file. This build reads and writes `settings`,
+/// `connections` and `savedQueries`; the others are named in the summary of an import as skipped.
 pub const FILE_SECTIONS: &[&str] = &[
     "settings",
     "connections",
@@ -685,50 +685,38 @@ pub const FILE_INVALID_SECTION: ErrorCode = error_code!("settings.file.invalid_s
 /// setting.
 #[must_use]
 pub fn export(settings: &Settings, connections: &[FileConnection]) -> String {
-    let values: Map<String, Value> = settings
-        .to_values()
-        .into_iter()
-        .filter(|(key, _)| {
-            // A value that does not fit its setting is one no reader of the file would take.
-            find(key).is_none_or(|setting| !setting.device_local)
-                && !settings.unfit.contains_key(key.as_str())
-        })
-        .collect();
-    file_of(Some(values), connections)
+    file_of(Some(settings), Some(connections), None)
 }
 
-/// [`export`], without the `settings` section: for settings that cannot be read, so that the
-/// file does not give the defaults as what the user chose (LOC-015).
+/// The settings file with the sections that are given and no other. Settings that cannot be read
+/// are not given, so that the file does not have the defaults as what the user chose (LOC-015).
 #[must_use]
-pub fn export_connections(connections: &[FileConnection]) -> String {
-    file_of(None, connections)
-}
-
-/// The settings file that holds `queries` and nothing else (FS-058).
-#[must_use]
-pub(crate) fn export_saved_queries(queries: &[saved_queries::FileQuery]) -> String {
-    let queries = serde_json::to_value(queries).unwrap_or_else(|_| Value::Array(Vec::new()));
-    let mut file = serde_json::json!({
-        "firecraft": FILE_KIND,
-        "formatVersion": FORMAT_VERSION,
-        "savedQueries": queries,
-    });
-    file.sort_all_objects();
-    serde_json::to_string_pretty(&file).unwrap_or_default()
-}
-
-fn file_of(settings: Option<Map<String, Value>>, connections: &[FileConnection]) -> String {
+pub(crate) fn file_of(
+    settings: Option<&Settings>,
+    connections: Option<&[FileConnection]>,
+    queries: Option<&[saved_queries::FileQuery]>,
+) -> String {
     let mut file = Map::new();
     file.insert(String::from("firecraft"), Value::from(FILE_KIND));
     file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
     if let Some(settings) = settings {
-        file.insert(String::from("settings"), Value::Object(settings));
+        let values = settings.to_values().into_iter().filter(|(key, _)| {
+            // A value that does not fit its setting is one no reader of the file would take.
+            find(key).is_none_or(|setting| !setting.device_local)
+                && !settings.unfit.contains_key(key.as_str())
+        });
+        file.insert(String::from("settings"), Value::Object(values.collect()));
     }
-    // A connection has no member that could fail to write: none holds a secret.
-    file.insert(
-        String::from("connections"),
-        serde_json::to_value(connections).unwrap_or_else(|_| Value::Array(Vec::new())),
-    );
+    // Neither has a member that could fail to write.
+    let list = |list: Result<Value, _>| list.unwrap_or_else(|_| Value::Array(Vec::new()));
+    if let Some(connections) = connections {
+        let connections = list(serde_json::to_value(connections));
+        file.insert(String::from("connections"), connections);
+    }
+    if let Some(queries) = queries {
+        let queries = list(serde_json::to_value(queries));
+        file.insert(String::from(saved_queries::SECTION), queries);
+    }
     // Sorted here, since another crate of the build may make `serde_json` keep insertion order.
     let mut file = Value::Object(file);
     file.sort_all_objects();
@@ -872,6 +860,8 @@ pub struct SettingsFile {
     pub settings: Option<BTreeMap<String, Value>>,
     /// The `connections` section, if the file has one: each connection checked, none twice.
     pub connections: Option<Vec<FileConnection>>,
+    /// The `savedQueries` section, if the file has one: each query checked, none twice.
+    pub(crate) queries: Option<Vec<saved_queries::ReadQuery>>,
     /// The sections of LOC-045 that the file holds and this build does not read.
     pub skipped: Vec<&'static str>,
     /// How many members the file holds that are neither a header field nor a section of
@@ -887,14 +877,15 @@ pub struct SettingsFile {
 ///
 /// [`FILE_TOO_LARGE`], [`FILE_NOT_JSON`] (also for an object that names a member twice),
 /// [`FILE_TOO_DEEP`], [`FILE_OTHER_KIND`], [`FILE_NO_VERSION`], [`FILE_NEWER`],
-/// [`FILE_MANIFEST`], [`FILE_INVALID_SECTION`] (also for a connection that fails its checks,
-/// located as [`transfer::read_section`] says); all `InvalidInput` except `FILE_NEWER`, which is
+/// [`FILE_MANIFEST`], [`FILE_INVALID_SECTION`] (also for a connection or a saved query
+/// that fails its checks, located as [`transfer::read_section`] says); all `InvalidInput` except `FILE_NEWER`, which is
 /// `Unsupported`.
 pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
     let (members, version) = read_members(contents)?;
     let mut read = SettingsFile {
         settings: None,
         connections: None,
+        queries: None,
         skipped: Vec::new(),
         unknown_sections: 0,
     };
@@ -915,6 +906,9 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
             }
             Some(&"connections") => {
                 read.connections = Some(transfer::read_section(value, version)?);
+            }
+            Some(&saved_queries::SECTION) => {
+                read.queries = Some(saved_queries::read_section(value)?);
             }
             Some(section) => read.skipped.push(section),
             None => read.unknown_sections = read.unknown_sections.saturating_add(1),

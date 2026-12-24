@@ -19,7 +19,7 @@ use firecraft_engine::commands::data::{
     GOOGLE_PERMISSIONS_PAGE, Summary, SummaryOutput, SummaryParams,
 };
 use firecraft_engine::commands::settings::{
-    Export, ExportParams, Import, ImportOutput, ImportParams, ImportSection,
+    Export, ExportOutput, ExportParams, FileSection, Import, ImportOutput, ImportParams,
 };
 use firecraft_engine::{Changes, Given, Invocation, Options, StoreState};
 use firecraft_i18n::tr;
@@ -119,7 +119,7 @@ struct ImportFlow {
 #[derive(Default)]
 struct ExportFlow {
     /// The number of connections the file holds once written, `None` when the user cancelled.
-    running: Option<Mailbox<Result<Option<usize>, Error>>>,
+    running: Option<Mailbox<Result<Option<ExportOutput>, Error>>>,
 }
 
 /// Everything Settings → Data keeps between frames.
@@ -279,7 +279,7 @@ impl Data {
         {
             self.export.running = None;
             match result {
-                Ok(Some(count)) => self.outcome = Some(Outcome::Done(exported(count))),
+                Ok(Some(file)) => self.outcome = Some(Outcome::Done(exported(&file))),
                 // The user cancelled the picker: nothing changes, nothing is said.
                 Ok(None) => {}
                 Err(error) => self.outcome = Some(Outcome::Failed(failure(&error))),
@@ -613,10 +613,11 @@ fn transfer(ui: &mut Ui, screens: &mut Screens, state: &StoreState) {
                 screens.data.import.previewing =
                     Some(screens.engine.call::<Import>(ImportParams {
                         contents: chosen.contents.clone().unwrap_or_default(),
-                        sections: vec![ImportSection::Settings, ImportSection::Connections],
+                        sections: vec![FileSection::Settings, FileSection::Connections],
                         apply: false,
                         confirmed: Vec::new(),
                         connections: Vec::new(),
+                        queries: Default::default(),
                     }));
                 screens.data.import.chosen = Some(chosen);
             }
@@ -666,7 +667,7 @@ pub(crate) fn start_export(screens: &mut Screens, ctx: &Context) {
     screens.data.outcome = None;
     let mailbox = Mailbox::new();
     let answer = mailbox.clone();
-    let mut export = screens.engine.call::<Export>(ExportParams {});
+    let mut export = screens.engine.call::<Export>(ExportParams::default());
     let ctx = ctx.clone();
     let name = suggested_name();
     let task = Box::pin(async move {
@@ -883,8 +884,14 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
         .unwrap_or_default();
     // Decided on the choices up to this frame, before the dialog takes this frame's clicks.
     let picked = import.connections_section.then_some(&import.picks);
-    let reason = import_blocked(&review, &import.turned_on, import.settings_section, picked);
-    let count = import_changes(&review, import.settings_section, picked);
+    let reason = import_blocked(
+        &review,
+        &import.turned_on,
+        import.settings_section,
+        picked,
+        None,
+    );
+    let count = import_changes(&review, import.settings_section, picked, None);
     let said = reason.clone().filter(|_| !review.connections.is_empty());
     let turned_on = &mut import.turned_on;
     let settings_section = &mut import.settings_section;
@@ -932,11 +939,11 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
     if confirmed && let Some(chosen) = &import.chosen {
         let mut sections = Vec::new();
         if import.settings_section {
-            sections.push(ImportSection::Settings);
+            sections.push(FileSection::Settings);
         }
         let with_connections = import.connections_section && !review.connections.is_empty();
         if with_connections {
-            sections.push(ImportSection::Connections);
+            sections.push(FileSection::Connections);
         }
         // A change of a section that is left out confirms nothing.
         let mut confirmed: Vec<String> = import
@@ -960,6 +967,7 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
                 apply: true,
                 confirmed,
                 connections,
+                queries: Default::default(),
             },
             given,
         ));
@@ -1115,6 +1123,7 @@ mod tests {
             copied: 0,
             replaced: 0,
             left_out: 0,
+            queries: None,
         };
         (review, key)
     }
@@ -1124,10 +1133,10 @@ mod tests {
         firecraft_testkit::covers!("SEC-065");
         let (review, key) = weakening_review();
         // Off: the import cannot be applied, and says why.
-        assert!(import_blocked(&review, &[], true, None).is_some());
-        assert!(import_blocked(&review, &[key], true, None).is_none());
+        assert!(import_blocked(&review, &[], true, None, None).is_some());
+        assert!(import_blocked(&review, &[key], true, None, None).is_none());
         // No section chosen: nothing to import.
-        assert!(import_blocked(&review, &[key], false, None).is_some());
+        assert!(import_blocked(&review, &[key], false, None, None).is_some());
 
         let mut harness = Harness::new_ui_state(
             move |ui, (section, turned_on): &mut (bool, Vec<&'static str>)| {

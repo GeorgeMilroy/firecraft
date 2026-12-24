@@ -383,6 +383,9 @@ impl Front {
         let erased = self
             .data
             .follow(&self.engine, &state, &changes, &previous, in_settings);
+        if std::mem::take(&mut self.data.brought_queries) {
+            self.firestore.library.read_again();
+        }
         let has_vault = self.platform == PlatformKind::Web && state != StoreState::Absent;
         self.vault.follow(
             &self.engine,
@@ -974,18 +977,15 @@ impl Front {
             }
             Action::ClearData(family) => self.data.ask_clear(&self.engine, family),
             Action::EraseAllData => self.data.ask_erase(&self.engine),
-            Action::ExportSettings | Action::ImportSettings => {
+            Action::ExportSettings => self.data.ask_export(),
+            Action::ImportSettings => {
                 let reach = Reach {
                     engine: &self.engine,
                     spawner: &self.spawner,
                     files: self.files.as_ref(),
                     wake: &self.wake,
                 };
-                if action == Action::ExportSettings {
-                    self.data.start_export(&reach);
-                } else {
-                    self.data.start_import(&reach);
-                }
+                self.data.start_import(&reach);
             }
             Action::DismissRevoke => self.data.revoke = None,
             Action::ToggleVerboseLogging => {
@@ -1046,6 +1046,30 @@ impl Front {
             ActivityDeed::AskExport => self.data.ask_log_export(),
         }
         self.follow_activity();
+    }
+
+    /// The user chose what the settings file is to hold.
+    pub fn export_settings(&mut self) {
+        let reach = Reach {
+            engine: &self.engine,
+            spawner: &self.spawner,
+            files: self.files.as_ref(),
+            wake: &self.wake,
+        };
+        self.data.start_export(&reach);
+    }
+
+    /// Changes what is chosen of the settings file under review.
+    pub fn change_review(&mut self, how: impl FnOnce(&mut data::Review)) {
+        self.data.change_review(&self.engine, how);
+    }
+
+    /// Changes what is chosen of the file of saved queries that is asked about.
+    pub fn change_import(
+        &mut self,
+        how: impl FnOnce(&mut firestore::filing::bringing::QueryPicks),
+    ) {
+        self.firestore.change_import(&self.engine, how);
     }
 
     /// The user chose what the file of the log is to hold.

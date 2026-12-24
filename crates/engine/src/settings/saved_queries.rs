@@ -98,6 +98,7 @@ impl fmt::Debug for FileQuery {
 }
 
 /// A saved query of the file whose every part was checked.
+#[derive(Clone, PartialEq)]
 pub(crate) struct ReadQuery {
     pub(crate) id: RecordId,
     pub(crate) name: String,
@@ -106,7 +107,14 @@ pub(crate) struct ReadQuery {
     pub(crate) query: Query,
 }
 
+impl fmt::Debug for ReadQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadQuery").finish_non_exhaustive()
+    }
+}
+
 /// Its scope, with the connections as the file has them.
+#[derive(Clone, PartialEq)]
 pub(crate) enum ReadScope {
     Connection(Place),
     Databases(Vec<(Place, String)>),

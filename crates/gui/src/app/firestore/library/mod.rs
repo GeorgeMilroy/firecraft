@@ -5,7 +5,7 @@
 mod chips;
 mod choosing;
 mod dialogs;
-mod filing;
+pub(in crate::app) mod filing;
 mod runs;
 mod side;
 

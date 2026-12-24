@@ -1,15 +1,11 @@
 //! The saved queries in a file of their own, a settings file that holds nothing else (FS-058):
 //! written where the user chooses, and brought in once the user has seen what that does.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use firecraft_engine::commands::query_files::{
-    self, Ambiguous, CHOICE_MISSING, CONNECTION_REFUSED, ConnectionChoice, Existing, ExportParams,
-    ImportOutput, ImportParams, NO_SECTION,
+    self, ExportParams, ImportOutput, ImportParams, NO_SECTION,
 };
-use firecraft_engine::commands::saved_queries::{MAX_QUERIES, TOO_MANY};
-use firecraft_engine::settings::{self};
 use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
@@ -17,6 +13,7 @@ use firecraft_ports::FilePicker;
 
 use super::super::Firestore;
 use super::Answer;
+use super::bringing::{QueryPicks, brought};
 use crate::app::data::{
     Chosen, Mailbox, failure, file_refusal_sentence, read_import, settings_filter,
 };
@@ -30,13 +27,14 @@ pub struct Importing {
     /// The name of the file, as it is shown.
     pub name: String,
     contents: String,
-    pub review: ImportOutput,
-    /// What becomes of those that are saved already: nothing is chosen at first.
-    pub existing: Option<Existing>,
-    /// The connections that were chosen, by the ID in the file.
-    picks: BTreeMap<String, String>,
+    /// What it does, and what the user chose of it.
+    pub picks: QueryPicks,
+    /// The other sections of the file, which are not brought in here.
+    pub others: Vec<&'static str>,
     /// Counts the questions, so that a view takes each over anew.
     pub number: u64,
+    /// What it does as it is chosen now is asked.
+    renewing: Option<Invocation<ImportOutput>>,
     applying: Option<Invocation<ImportOutput>>,
 }
 
@@ -44,82 +42,40 @@ pub struct Importing {
 impl std::fmt::Debug for Importing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("importing"))
-            .field(wire!("review"), &self.review)
-            .field(wire!("existing"), &self.existing)
+            .field(wire!("picks"), &self.picks)
             .finish_non_exhaustive()
     }
 }
 
 impl Importing {
+    /// Whether it is brought in, or it is found out what that does.
     #[must_use]
     pub const fn is_sending(&self) -> bool {
         self.applying.is_some()
     }
 
-    /// Which of the candidates of `of` was chosen.
     #[must_use]
-    pub fn chosen(&self, of: &Ambiguous) -> Option<usize> {
-        let id = self.picks.get(&of.from)?;
-        of.candidates.iter().position(|it| it.id == *id)
-    }
-
-    /// Chooses the candidate `at` for the connection `of` of the file; none leaves it open.
-    pub fn choose(&mut self, of: usize, at: Option<usize>) {
-        let Some(of) = self.review.ambiguous.get(of) else {
-            return;
-        };
-        match at.and_then(|at| of.candidates.get(at)) {
-            Some(candidate) => {
-                self.picks.insert(of.from.clone(), candidate.id.clone());
-            }
-            None => {
-                self.picks.remove(&of.from);
-            }
-        }
-    }
-
-    /// How many entries of scopes are left without a connection as it is chosen now.
-    #[must_use]
-    pub fn unresolved(&self) -> usize {
-        let chosen = self.review.ambiguous.iter();
-        let chosen = chosen.filter(|of| self.picks.contains_key(&of.from));
-        let chosen = chosen.map(|of| of.entries).sum();
-        self.review.unresolved.saturating_sub(chosen)
-    }
-
-    /// How many are not saved here yet.
-    #[must_use]
-    pub const fn new_ones(&self) -> usize {
-        self.review.total.saturating_sub(self.review.existing)
-    }
-
-    /// Why it cannot be brought in as it is chosen now.
-    #[must_use]
-    pub fn refusal(&self) -> Option<String> {
-        if self.review.total == 0 {
-            return Some(tr!("The file holds no saved query."));
-        }
-        if self.review.existing > 0 && self.existing.is_none() {
-            return Some(tr!(
-                "Choose what becomes of the queries that are saved here already."
-            ));
-        }
-        (self.new_ones() == 0 && self.existing == Some(Existing::Skip))
-            .then(|| tr!("Nothing would be brought in."))
+    pub const fn is_busy(&self) -> bool {
+        self.applying.is_some() || self.renewing.is_some()
     }
 
     fn params(&self, apply: bool) -> ImportParams {
-        let picks = self.picks.iter();
         ImportParams {
             contents: self.contents.clone(),
             apply,
-            existing: self.existing,
-            connections: picks
-                .map(|(from, to)| ConnectionChoice {
-                    from: from.clone(),
-                    to: to.clone(),
-                })
-                .collect(),
+            queries: self.picks.choices(),
+        }
+    }
+
+    /// Changes what is chosen, and asks what the file then does.
+    fn change(&mut self, engine: &Invoker, how: impl FnOnce(&mut QueryPicks)) {
+        if self.is_sending() {
+            return;
+        }
+        let before = self.picks.choices();
+        how(&mut self.picks);
+        if self.picks.choices() != before {
+            self.renewing = Some(engine.call::<query_files::Import>(self.params(false)));
         }
     }
 }
@@ -176,119 +132,14 @@ fn not_written(error: &Error) -> String {
 
 /// Why the file `name` was not brought in.
 fn refused(error: &Error, name: &str) -> String {
-    let code = error.code();
-    let text = |fact: &str| {
-        let fact = error.fact(fact)?;
-        fact.as_text().map(str::to_owned)
-    };
-    let number = |fact: &str| {
-        error
-            .fact(fact)
-            .map_or_else(String::new, |it| it.to_string())
-    };
-    let of_queries = text(wire!("section")).as_deref() == Some(settings::saved_queries::SECTION);
-    if code == NO_SECTION {
+    if error.code() == NO_SECTION {
         tr!(
             "{name} was not imported: it is a settings file without saved queries.",
             name = name
         )
-    } else if code == CHOICE_MISSING || code == CONNECTION_REFUSED {
-        tr!(
-            "{name} was not imported: what is saved here changed after it was read. Nothing was \
-             changed; import it again.",
-            name = name
-        )
-    } else if code == TOO_MANY {
-        tr!(
-            "{name} was not imported: there would be more than {limit} saved queries. Nothing \
-             was changed.",
-            name = name,
-            limit = MAX_QUERIES.to_string()
-        )
-    } else if code == settings::FILE_INVALID_SECTION && of_queries {
-        let problem = text(wire!("problem"));
-        let member = text(wire!("member"));
-        match (problem.as_deref(), member) {
-            (Some(it), _) if it == wire!("too_many") => tr!(
-                "{name} was not imported: it holds more than {limit} saved queries.",
-                name = name,
-                limit = number(wire!("limit"))
-            ),
-            (Some(it), _) if it == wire!("not_a_list") => tr!(
-                "{name} was not imported: its savedQueries section is not a list.",
-                name = name
-            ),
-            (Some(it), _) if it == wire!("duplicate") => tr!(
-                "{name} was not imported: saved query {item} has the same ID as one before it.",
-                name = name,
-                item = number(wire!("item"))
-            ),
-            (_, Some(member)) => tr!(
-                "{name} was not imported: saved query {item} has a value it cannot have, in \
-                 {member}. Nothing was changed.",
-                name = name,
-                item = number(wire!("item")),
-                member = member
-            ),
-            _ => tr!(
-                "{name} was not imported: saved query {item} is not one that this version reads.",
-                name = name,
-                item = number(wire!("item"))
-            ),
-        }
     } else {
         file_refusal_sentence(error, name)
     }
-}
-
-/// What was brought in.
-fn done(output: &ImportOutput) -> String {
-    let mut parts = Vec::new();
-    let mut part = |count: usize, words: fn(usize) -> String| {
-        if count > 0 {
-            parts.push(words(count));
-        }
-    };
-    part(
-        output.added,
-        |count| tr!(one: "{count} added", other: "{count} added", count = count),
-    );
-    part(
-        output.copied,
-        |count| tr!(one: "{count} added as a copy", other: "{count} added as copies", count = count),
-    );
-    part(
-        output.replaced,
-        |count| tr!(one: "{count} replaced", other: "{count} replaced", count = count),
-    );
-    part(
-        output.skipped,
-        |count| tr!(one: "{count} left out", other: "{count} left out", count = count),
-    );
-    part(output.renamed, |count| {
-        tr!(
-            one: "{count} got a number, as its name was taken",
-            other: "{count} got a number, as their names were taken",
-            count = count
-        )
-    });
-    let mut said = vec![tr!("Saved queries: {list}.", list = parts.join(", "))];
-    said.extend(unresolved_words(output.unresolved));
-    said.join(" ")
-}
-
-/// How many entries have no connection here; nothing when each has one.
-#[must_use]
-pub fn unresolved_words(count: usize) -> Option<String> {
-    (count > 0).then(|| {
-        tr!(
-            one: "{count} database or connection that they are saved for has no match here: it \
-                  stays named, and no query runs on it.",
-            other: "{count} databases or connections that they are saved for have no match here: \
-                    they stay named, and no query runs on them.",
-            count = count
-        )
-    })
 }
 
 impl Firestore {
@@ -343,9 +194,17 @@ impl Firestore {
             return;
         }
         let importing = self.filing.importing.as_mut();
-        if let Some(importing) = importing.filter(|it| !it.is_sending() && it.refusal().is_none()) {
+        let ready = |it: &&mut Importing| !it.is_busy() && it.picks.refusal().is_none();
+        if let Some(importing) = importing.filter(ready) {
             let running = engine.call::<query_files::Import>(importing.params(true));
             importing.applying = Some(running);
+        }
+    }
+
+    /// Changes what is chosen of the file that is asked about.
+    pub fn change_import(&mut self, engine: &Invoker, how: impl FnOnce(&mut QueryPicks)) {
+        if let Some(importing) = &mut self.filing.importing {
+            importing.change(engine, how);
         }
     }
 
@@ -407,15 +266,30 @@ impl Firestore {
                     self.filing.importing = Some(Importing {
                         name,
                         contents: contents.unwrap_or_default(),
-                        review,
-                        existing: None,
-                        picks: BTreeMap::new(),
+                        picks: QueryPicks::new(review.queries),
+                        others: review.skipped_sections,
                         number: files.number,
+                        renewing: None,
                         applying: None,
                     });
                 }
                 Err(error) => self.library.problem = Some(said(refused(&error, &name))),
             }
+        }
+        let importing = self.filing.importing.as_mut();
+        let renewed = importing.and_then(|it| {
+            let result = ended(it.renewing.as_mut()?)?;
+            it.renewing = None;
+            match result {
+                Ok(review) => it.picks.renew(review.queries),
+                Err(error) => return Some(said(refused(&error, &it.name))),
+            }
+            None
+        });
+        // What is saved here is no longer what was asked about: the question ends.
+        if let Some(problem) = renewed {
+            self.filing.importing = None;
+            self.library.problem = Some(problem);
         }
         let importing = self.filing.importing.as_mut();
         let applied = importing.and_then(|it| ended(it.applying.as_mut()?));
@@ -424,7 +298,7 @@ impl Firestore {
         {
             match result {
                 Ok(output) => {
-                    self.library.done = Some(done(&output));
+                    self.library.done = Some(brought(&output.queries));
                     self.library.read_again();
                     return true;
                 }

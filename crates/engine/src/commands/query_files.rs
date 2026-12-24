@@ -3,8 +3,9 @@
 //!
 //! **An import** is read and checked whole before anything is changed, and is saved in one batch:
 //! all of it or none. Without `apply` it only says what it would do. A saved query whose ID is
-//! saved here already is skipped, replaced or added as a copy, as the caller chooses for them:
-//! there is no default. A name that its scope has already gets a number.
+//! saved here already is skipped, replaced or added as a copy, as the caller chooses for each or
+//! for all of them: there is no default. A name that its scope has already gets a number. The
+//! same plan is made for the saved queries of a whole settings file (`settings.import`).
 //!
 //! **A connection of a scope** is the one with its ID, or else the only one with its project and
 //! destination (SEC-054). With several of those it is none of them until the caller chooses, and
@@ -20,19 +21,21 @@ use firecraft_i18n::key;
 use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 use firecraft_ports::{BoxFuture, Random};
 use firecraft_store::queries::{QueryScope, SavedQuery};
-use firecraft_store::records::{Method, RecordId};
+use firecraft_store::records::{ConnectionRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::connections::open;
 use super::saved_queries::{
-    MAX_NAME_CHARACTERS, MAX_QUERIES, TOO_MANY, in_folder, kept_text, meta, put, saved,
-    session_only, some_folder, stored_target,
+    DATABASE_DIFFERS, KeepDatabase, MAX_NAME_CHARACTERS, MAX_QUERIES, TOO_MANY, in_folder,
+    kept_text, meta, put, saved, session_only, settle, some_folder, stored_target,
 };
 use crate::command::{Command, Context};
-use crate::connections::{Book, Held};
+use crate::connections::Book;
+use crate::local::queries::Saved;
 use crate::settings::saved_queries::{
-    FileDestination, FileQuery, FileScope, FileScopeConnection, FileScopeDatabase, Place, ReadQuery,
+    FileDestination, FileQuery, FileScope, FileScopeConnection, FileScopeDatabase, Place,
+    ReadQuery, ReadScope,
 };
 use crate::settings::{self, MAX_FILE_BYTES};
 use crate::spec::CommandMeta;
@@ -45,14 +48,14 @@ pub const NO_SECTION: ErrorCode = error_code!("queries.file_without_queries");
 /// The code of an import that is applied without saying what becomes of the queries whose ID is
 /// saved here already; the fact `existing` counts them.
 pub const CHOICE_MISSING: ErrorCode = error_code!("queries.import_choice_missing");
+/// The code of an import with two choices for one query, or with one for a query that is not in
+/// the file or not saved here.
+pub const CHOICE_REFUSED: ErrorCode = error_code!("queries.import_choice_refused");
 /// The code of an import that gives a connection of the file one that it cannot be.
 pub const CONNECTION_REFUSED: ErrorCode = error_code!("queries.import_connection_refused");
 
-/// The most saved queries that an import lists; it counts all of them.
-pub const MAX_LISTED: usize = 200;
-
-const fn destination(held: &Held) -> FileDestination {
-    match held.record.method {
+const fn destination(record: &ConnectionRecord) -> FileDestination {
+    match record.method {
         Method::Emulator => FileDestination::Emulator,
         _ => FileDestination::Project,
     }
@@ -108,7 +111,7 @@ fn as_file(book: &Book, saved: SavedQuery) -> FileQuery {
         FileScopeConnection {
             id: id.as_str().to_owned(),
             project_id: project.map(str::to_owned),
-            destination: held.map(destination),
+            destination: held.map(|held| destination(&held.record)),
         }
     };
     FileQuery {
@@ -129,6 +132,29 @@ fn as_file(book: &Book, saved: SavedQuery) -> FileQuery {
         },
         query: saved.query,
     }
+}
+
+/// `all` as a file has them, by folder and name, and how many are not in it: a reader refuses a
+/// file with one that it cannot read, so none is written.
+pub(crate) fn for_file(book: &Book, mut all: Vec<SavedQuery>) -> (Vec<FileQuery>, usize) {
+    all.sort_by(|a, b| (&a.folder, &a.name, &a.id).cmp(&(&b.folder, &b.name, &b.id)));
+    let found = all.len();
+    let queries: Vec<FileQuery> = all
+        .into_iter()
+        .map(|query| as_file(book, query))
+        .filter(|query| query.read().is_ok())
+        .collect();
+    let left_out = found.saturating_sub(queries.len());
+    (queries, left_out)
+}
+
+/// `contents`, when a reader takes a file of that size.
+pub(crate) fn within_bound(contents: String) -> Result<String, Error> {
+    if contents.len() > MAX_FILE_BYTES {
+        return Err(Error::new(Category::InvalidInput, EXPORT_TOO_LARGE)
+            .with_fact(text!("limit"), MAX_FILE_BYTES));
+    }
+    Ok(contents)
 }
 
 impl Command for Export {
@@ -155,30 +181,17 @@ impl Command for Export {
                 Some(_) => 0,
                 None => usize::try_from(all.unreadable).unwrap_or(usize::MAX),
             };
-            let mut all = match &folder {
+            let all = match &folder {
                 Some(folder) => in_folder(all, folder)?,
                 None => all.queries,
             };
-            all.sort_by(|a, b| (&a.folder, &a.name, &a.id).cmp(&(&b.folder, &b.name, &b.id)));
             let (_, _, book) = slot.connections()?;
-            let found = all.len();
-            let queries: Vec<FileQuery> = all
-                .into_iter()
-                .map(|query| as_file(book, query))
-                // A reader refuses a file with one that it cannot read, so none is written.
-                .filter(|query| query.read().is_ok())
-                .collect();
-            let contents = settings::export_saved_queries(&queries);
-            if contents.len() > MAX_FILE_BYTES {
-                return Err(Error::new(Category::InvalidInput, EXPORT_TOO_LARGE)
-                    .with_fact(text!("limit"), MAX_FILE_BYTES));
-            }
+            let (queries, left_out) = for_file(book, all);
+            let contents = within_bound(settings::file_of(None, None, Some(&queries)))?;
             Ok(ExportOutput {
                 contents,
                 queries: queries.len(),
-                left_out: found
-                    .saturating_sub(queries.len())
-                    .saturating_add(unreadable),
+                left_out: left_out.saturating_add(unreadable),
             })
         })
     }
@@ -186,16 +199,26 @@ impl Command for Export {
 
 // ----- firestore.query_files.import ------------------------------------------------------------
 
-/// What becomes of the queries of the file whose ID is saved here already.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+/// What becomes of a query of the file whose ID is saved here already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Existing {
-    /// The saved ones stay as they are.
+    /// The saved one stays as it is.
     Skip,
-    /// Those of the file take their place.
+    /// That of the file takes its place.
     Replace,
-    /// Those of the file are added beside them.
+    /// That of the file is added beside it.
     Copy,
+}
+
+/// What becomes of one query of the file whose ID is saved here already.
+#[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryChoice {
+    /// Its ID.
+    pub id: String,
+    /// What becomes of it.
+    pub choice: Existing,
 }
 
 /// The connection that one of the file is.
@@ -208,6 +231,38 @@ pub struct ConnectionChoice {
     pub to: String,
 }
 
+/// What the user chose for the saved queries of a file.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryChoices {
+    /// What becomes of the queries whose ID is saved here already and that have no choice of
+    /// their own: `skip`, `replace` or `copy`.
+    #[serde(default)]
+    pub existing: Option<Existing>,
+    /// What becomes of single ones of them. Each that is saved here already needs a choice, its
+    /// own or `existing`, before the file is applied.
+    #[serde(default)]
+    pub choices: Vec<QueryChoice>,
+    /// The connections the user chose where several could be meant.
+    #[serde(default)]
+    pub connections: Vec<ConnectionChoice>,
+    /// Which database is kept for the queries that are saved for one database while their own
+    /// text names another. Needed to apply a file that brings in one.
+    #[serde(default)]
+    pub keep_database: Option<KeepDatabase>,
+}
+
+impl fmt::Debug for QueryChoices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueryChoices")
+            .field("existing", &self.existing)
+            .field("choices", &self.choices.len())
+            .field("connections", &self.connections.len())
+            .field("keep_database", &self.keep_database)
+            .finish()
+    }
+}
+
 /// `firestore.query_files.import`: brings in the saved queries of a settings file.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -217,13 +272,9 @@ pub struct ImportParams {
     /// Saves what the file holds; without it, the result says what that would do.
     #[serde(default)]
     pub apply: bool,
-    /// What becomes of the queries whose ID is saved here already: `skip`, `replace` or `copy`.
-    /// Needed to apply a file that holds one.
+    /// What the user chose for them.
     #[serde(default)]
-    pub existing: Option<Existing>,
-    /// The connections the user chose where several could be meant.
-    #[serde(default)]
-    pub connections: Vec<ConnectionChoice>,
+    pub queries: QueryChoices,
 }
 
 impl fmt::Debug for ImportParams {
@@ -231,22 +282,41 @@ impl fmt::Debug for ImportParams {
         f.debug_struct("ImportParams")
             .field("bytes", &self.contents.len())
             .field("apply", &self.apply)
-            .field("existing", &self.existing)
-            .finish_non_exhaustive()
+            .field("queries", &self.queries)
+            .finish()
     }
+}
+
+/// The databases of a query that is saved for one while its text names another.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TwoDatabases {
+    /// The one it is saved for.
+    pub scope: String,
+    /// The one its text names.
+    pub query: String,
 }
 
 /// One saved query of the file.
 #[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ImportedQuery {
+    /// Its ID in the file.
+    pub id: String,
     /// Its name in the file.
     pub name: String,
     /// Its folder.
     pub folder: String,
     /// The name of the saved query that has its ID.
     pub saved_as: Option<String>,
+    /// What becomes of it when its ID is saved here already, as far as that is chosen.
+    pub chosen: Option<Existing>,
+    /// The name it gets, when its scope has its own already.
+    pub new_name: Option<String>,
     /// How many entries of its scope have no connection here (FS-212).
     pub unresolved: usize,
+    /// It is saved for one connection, which is another project's here than in the file.
+    pub other_project: bool,
+    /// The databases of one that is saved for one of them while its text names the other.
+    pub databases: Option<TwoDatabases>,
 }
 
 /// A connection that could be meant.
@@ -275,26 +345,24 @@ pub struct Ambiguous {
     pub chosen: Option<String>,
 }
 
-/// What `firestore.query_files.import` returns.
+/// What an import does, or would do, with the saved queries of a file.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct ImportOutput {
-    /// The saved queries of the file in its order, at most 200 of them.
+pub struct QueriesImport {
+    /// The saved queries of the file, in its order.
     pub queries: Vec<ImportedQuery>,
     /// How many the file holds.
     pub total: usize,
     /// How many of them have an ID that is saved here already.
     pub existing: usize,
+    /// How many of those have no choice yet.
+    pub unchosen: usize,
+    /// How many of those brought in are saved for one database while their text names another.
+    pub differing: usize,
     /// How many entries of scopes are kept without a connection, those that are `ambiguous` and
     /// not chosen among them.
     pub unresolved: usize,
     /// The connections of the file that could be several of those saved here.
     pub ambiguous: Vec<Ambiguous>,
-    /// The other sections of the file, which are not brought in.
-    pub skipped_sections: Vec<&'static str>,
-    /// How many members of the file this build does not know.
-    pub unknown_sections: usize,
-    /// It was applied: the counts below are of what was done, and of what would be otherwise.
-    pub applied: bool,
     /// How many are added under the ID they have.
     pub added: usize,
     /// How many are added beside the saved one of their ID.
@@ -309,11 +377,32 @@ pub struct ImportOutput {
     pub session_only: bool,
 }
 
+impl fmt::Debug for QueriesImport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueriesImport")
+            .field("total", &self.total)
+            .field("existing", &self.existing)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `firestore.query_files.import` returns.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ImportOutput {
+    /// What becomes of the saved queries of the file.
+    pub queries: QueriesImport,
+    /// The other sections of the file, which are not brought in.
+    pub skipped_sections: Vec<&'static str>,
+    /// How many members of the file this build does not know.
+    pub unknown_sections: usize,
+    /// It was applied: the counts are of what was done, and of what would be otherwise.
+    pub applied: bool,
+}
+
 impl fmt::Debug for ImportOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImportOutput")
-            .field("total", &self.total)
-            .field("existing", &self.existing)
+            .field("queries", &self.queries)
             .field("applied", &self.applied)
             .finish_non_exhaustive()
     }
@@ -323,19 +412,32 @@ impl fmt::Debug for ImportOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Import;
 
+/// The connections that a scope of the file can be of, by ID.
+pub(crate) type Known<'a> = BTreeMap<&'a RecordId, &'a ConnectionRecord>;
+
+/// The connections saved here.
+pub(crate) fn known(book: &Book) -> Known<'_> {
+    let all = book.entries.values();
+    all.map(|held| (&held.record.id, &held.record)).collect()
+}
+
 /// What the connections of the file are here.
 struct Matches<'a> {
-    found: BTreeMap<&'a Place, &'a Held>,
+    found: BTreeMap<&'a Place, &'a ConnectionRecord>,
     ambiguous: Vec<Ambiguous>,
 }
 
 impl<'a> Matches<'a> {
-    /// Finds each connection that `queries` name in `book`, with what the user chose.
+    /// Finds each connection that `queries` name in `known`, with what the user chose. A choice
+    /// for what is not asked is refused when it is `applied`: it was made for another state of
+    /// what is saved here.
     fn of(
-        book: &'a Book,
+        known: &Known<'a>,
         queries: &'a [ReadQuery],
         choices: &[ConnectionChoice],
+        applied: bool,
     ) -> Result<Self, Error> {
+        let refused = || Error::new(Category::InvalidInput, CONNECTION_REFUSED);
         let mut entries: BTreeMap<&Place, usize> = BTreeMap::new();
         for place in queries.iter().flat_map(|query| query.scope.places()) {
             let count = entries.entry(place).or_default();
@@ -351,17 +453,17 @@ impl<'a> Matches<'a> {
             ambiguous: Vec::new(),
         };
         for (place, entries) in entries {
-            if let Some(held) = book.get(&place.id) {
-                matches.found.insert(place, held);
+            if let Some(record) = known.get(&place.id) {
+                matches.found.insert(place, record);
                 continue;
             }
             let (Some(project), Some(goes)) = (&place.project, place.destination) else {
                 continue;
             };
-            let near: Vec<&Held> = book
-                .entries
+            let near: Vec<&ConnectionRecord> = known
                 .values()
-                .filter(|held| held.record.project_id == *project && destination(held) == goes)
+                .copied()
+                .filter(|record| record.project_id == *project && destination(record) == goes)
                 .collect();
             match near.as_slice() {
                 [] => {}
@@ -370,14 +472,17 @@ impl<'a> Matches<'a> {
                 }
                 several => {
                     let chosen = choices.get(place.id.as_str()).copied();
-                    let held = chosen.map(|chosen| {
+                    let record = chosen.and_then(|chosen| {
                         let mut several = several.iter();
-                        several.find(|held| held.record.id.as_str() == chosen)
+                        several.find(|record| record.id.as_str() == chosen)
                     });
-                    if let Some(held) = held {
-                        let refused = || Error::new(Category::InvalidInput, CONNECTION_REFUSED);
-                        matches.found.insert(place, held.ok_or_else(refused)?);
-                        taken.insert(place.id.as_str());
+                    match record {
+                        Some(record) => {
+                            matches.found.insert(place, record);
+                            taken.insert(place.id.as_str());
+                        }
+                        None if chosen.is_some() && applied => return Err(refused()),
+                        None => {}
                     }
                     matches.ambiguous.push(Ambiguous {
                         from: place.id.as_str().to_owned(),
@@ -386,22 +491,21 @@ impl<'a> Matches<'a> {
                         entries,
                         candidates: several
                             .iter()
-                            .map(|held| Candidate {
-                                id: held.record.id.as_str().to_owned(),
-                                name: held.record.name.clone(),
+                            .map(|record| Candidate {
+                                id: record.id.as_str().to_owned(),
+                                name: record.name.clone(),
                             })
                             .collect(),
-                        chosen: chosen.map(str::to_owned),
+                        chosen: record.map(|record| record.id.as_str().to_owned()),
                     });
                 }
             }
         }
-        // A choice for what is not asked was made for another state of what is saved here.
         choices.retain(|from, _| !taken.contains(from));
-        if choices.is_empty() {
+        if choices.is_empty() || !applied {
             Ok(matches)
         } else {
-            Err(Error::new(Category::InvalidInput, CONNECTION_REFUSED))
+            Err(refused())
         }
     }
 
@@ -410,10 +514,23 @@ impl<'a> Matches<'a> {
         places.filter(|it| !self.found.contains_key(it)).count()
     }
 
+    /// Whether `query` is for one connection that is another project's here: it follows its
+    /// connection, which keeps no project of its own (FS-056).
+    fn other_project(&self, query: &ReadQuery) -> bool {
+        let ReadScope::Connection(place) = &query.scope else {
+            return false;
+        };
+        let found = self.found.get(place);
+        found.is_some_and(|record| {
+            let project = place.project.as_ref();
+            project.is_some_and(|project| *project != record.project_id)
+        })
+    }
+
     /// The scope of `query` with the connections of this device.
     fn scope(&self, query: &ReadQuery) -> QueryScope {
         query.scope.kept(|place| {
-            let record = &self.found.get(place)?.record;
+            let record = self.found.get(place)?;
             // One found by its ID says the project it was for, so that a connection that is
             // another project's now is not taken for it (FS-212).
             let project = match &place.project {
@@ -482,6 +599,154 @@ fn new_id(random: &dyn Random, ids: &mut HashSet<RecordId>) -> Result<RecordId, 
     }
 }
 
+/// What the user chose for each query of the file that is saved here already.
+fn chosen<'a>(
+    choices: &QueryChoices,
+    queries: &'a [ReadQuery],
+    by_id: &HashMap<&RecordId, &SavedQuery>,
+    applied: bool,
+) -> Result<HashMap<&'a RecordId, Existing>, Error> {
+    let mut own: HashMap<&str, Existing> = HashMap::with_capacity(choices.choices.len());
+    for one in &choices.choices {
+        if own.insert(one.id.as_str(), one.choice).is_some() {
+            return Err(Error::new(Category::InvalidInput, CHOICE_REFUSED));
+        }
+    }
+    let mut all = HashMap::new();
+    let existing = queries.iter().filter(|query| by_id.contains_key(&query.id));
+    for query in existing {
+        if let Some(choice) = own.remove(query.id.as_str()).or(choices.existing) {
+            all.insert(&query.id, choice);
+        }
+    }
+    // As for a connection, one that is not asked for was made for another state.
+    if applied && !own.is_empty() {
+        return Err(Error::new(Category::InvalidInput, CHOICE_REFUSED));
+    }
+    Ok(all)
+}
+
+/// What bringing in `queries` does with what is saved here, `held`, where the connections are
+/// `known`, and what is to be saved for it. With `applied`, everything that waits for a choice
+/// has one, or it is refused.
+///
+/// # Errors
+///
+/// [`CHOICE_MISSING`], [`CHOICE_REFUSED`], [`CONNECTION_REFUSED`], [`DATABASE_DIFFERS`] and
+/// `queries.too_many`; the error of the random numbers.
+pub(crate) fn plan(
+    context: &Context,
+    known: &Known<'_>,
+    held: &Saved,
+    queries: &[ReadQuery],
+    choices: &QueryChoices,
+    applied: bool,
+) -> Result<(QueriesImport, Vec<SavedQuery>), Error> {
+    let matches = Matches::of(known, queries, &choices.connections, applied)?;
+    let by_id: HashMap<&RecordId, &SavedQuery> = held
+        .queries
+        .iter()
+        .map(|query| (&query.id, query))
+        .collect();
+    let chosen = chosen(choices, queries, &by_id, applied)?;
+    let existing = queries.iter().filter(|query| by_id.contains_key(&query.id));
+    let existing = existing.count();
+    let unchosen = existing.saturating_sub(chosen.len());
+    if applied && unchosen > 0 {
+        return Err(Error::new(Category::InvalidInput, CHOICE_MISSING)
+            .with_fact(text!("existing"), unchosen));
+    }
+    let mut output = QueriesImport {
+        queries: Vec::with_capacity(queries.len()),
+        total: queries.len(),
+        existing,
+        unchosen,
+        unresolved: queries.iter().map(|query| matches.unresolved(query)).sum(),
+        session_only: session_only(context),
+        ..QueriesImport::default()
+    };
+    let mut names = Names::default();
+    for query in &held.queries {
+        if chosen.get(&query.id) != Some(&Existing::Replace) {
+            let name = query.name.clone();
+            names.taken.insert((scope_key(&query.scope), name));
+        }
+    }
+    let mut ids: HashSet<RecordId> = held.queries.iter().map(|it| it.id.clone()).collect();
+    ids.extend(queries.iter().map(|query| query.id.clone()));
+    let random = context.local().random()?;
+    let mut puts = Vec::with_capacity(queries.len());
+    for query in queries {
+        let saved = by_id.get(&query.id);
+        let choice = chosen.get(&query.id).copied();
+        let mut shown = ImportedQuery {
+            id: query.id.as_str().to_owned(),
+            name: query.name.clone(),
+            folder: query.folder.clone(),
+            saved_as: saved.map(|saved| saved.name.clone()),
+            chosen: choice,
+            new_name: None,
+            unresolved: matches.unresolved(query),
+            other_project: matches.other_project(query),
+            databases: None,
+        };
+        let (id, count) = match (saved.is_some(), choice) {
+            // One that is saved and cannot be read may have the ID: it is never written over
+            // unseen (LOC-015).
+            (false, _) if held.unreadable > 0 => (new_id(&*random, &mut ids)?, &mut output.added),
+            (false, _) => (query.id.clone(), &mut output.added),
+            (true, Some(Existing::Replace)) => (query.id.clone(), &mut output.replaced),
+            (true, Some(Existing::Copy)) => (new_id(&*random, &mut ids)?, &mut output.copied),
+            (true, Some(Existing::Skip) | None) => {
+                output.skipped = output.skipped.saturating_add(1);
+                output.queries.push(shown);
+                continue;
+            }
+        };
+        *count = count.saturating_add(1);
+        let mut scope = matches.scope(query);
+        let mut kept = query.query.clone();
+        // The two that it says are listed whether or not one of them was chosen.
+        if let Some(two) = settle(&mut scope.clone(), &mut kept.clone(), None) {
+            shown.databases = Some(TwoDatabases {
+                scope: two.scope,
+                query: two.query,
+            });
+            output.differing = output.differing.saturating_add(1);
+            if settle(&mut scope, &mut kept, choices.keep_database).is_some() && applied {
+                return Err(Error::new(Category::InvalidInput, DATABASE_DIFFERS));
+            }
+        }
+        let name = names.free(scope_key(&scope), query.name.clone());
+        if name != query.name {
+            output.renamed = output.renamed.saturating_add(1);
+            shown.new_name = Some(name.clone());
+        }
+        output.queries.push(shown);
+        puts.push(SavedQuery {
+            id,
+            name,
+            folder: query.folder.clone(),
+            scope,
+            target: stored_target(&kept),
+            query: kept_text(&kept)?,
+        });
+    }
+    let after = held
+        .queries
+        .len()
+        .saturating_add(usize::try_from(held.unreadable).unwrap_or(usize::MAX))
+        .saturating_add(output.added)
+        .saturating_add(output.copied);
+    if after > MAX_QUERIES {
+        return Err(
+            Error::new(Category::InvalidInput, TOO_MANY).with_fact(text!("limit"), MAX_QUERIES)
+        );
+    }
+    output.ambiguous = matches.ambiguous;
+    Ok((output, puts))
+}
+
 impl Command for Import {
     type Params = ImportParams;
     type Output = ImportOutput;
@@ -505,101 +770,23 @@ impl Command for Import {
             let mut slot = open(&context).await?;
             let held = saved(&context, &mut slot).await?;
             let (_, _, book) = slot.connections()?;
-            let matches = Matches::of(book, &queries, &params.connections)?;
-            let by_id: HashMap<&RecordId, &SavedQuery> = held
-                .queries
-                .iter()
-                .map(|query| (&query.id, query))
-                .collect();
-            let existing = queries
-                .iter()
-                .filter(|query| by_id.contains_key(&query.id))
-                .count();
-            if params.apply && existing > 0 && params.existing.is_none() {
-                return Err(Error::new(Category::InvalidInput, CHOICE_MISSING)
-                    .with_fact(text!("existing"), existing));
-            }
-            let mut output = ImportOutput {
-                total: queries.len(),
-                existing,
-                unresolved: queries.iter().map(|query| matches.unresolved(query)).sum(),
-                skipped_sections: file.skipped,
-                unknown_sections: file.unknown_sections,
-                applied: params.apply,
-                session_only: session_only(&context),
-                ..ImportOutput::default()
-            };
-            let listed = queries.iter().take(MAX_LISTED);
-            output.queries = listed
-                .map(|query| ImportedQuery {
-                    name: query.name.clone(),
-                    folder: query.folder.clone(),
-                    saved_as: by_id.get(&query.id).map(|saved| saved.name.clone()),
-                    unresolved: matches.unresolved(query),
-                })
-                .collect();
-
-            let replaces = params.existing == Some(Existing::Replace);
-            let of_file: HashSet<&RecordId> = queries.iter().map(|query| &query.id).collect();
-            let mut names = Names::default();
-            for query in &held.queries {
-                if !(replaces && of_file.contains(&query.id)) {
-                    let name = query.name.clone();
-                    names.taken.insert((scope_key(&query.scope), name));
-                }
-            }
-            let mut ids: HashSet<RecordId> = held.queries.iter().map(|it| it.id.clone()).collect();
-            ids.extend(queries.iter().map(|query| query.id.clone()));
-            let random = context.local().random()?;
-            let mut puts = Vec::with_capacity(queries.len());
-            for query in &queries {
-                let is_saved = by_id.contains_key(&query.id);
-                let (id, count) = match (is_saved, params.existing) {
-                    // One that is saved and cannot be read may have the ID: it is never written
-                    // over unseen (LOC-015).
-                    (false, _) if held.unreadable > 0 => {
-                        (new_id(&*random, &mut ids)?, &mut output.added)
-                    }
-                    (false, _) => (query.id.clone(), &mut output.added),
-                    (true, Some(Existing::Replace)) => (query.id.clone(), &mut output.replaced),
-                    (true, Some(Existing::Copy)) => {
-                        (new_id(&*random, &mut ids)?, &mut output.copied)
-                    }
-                    (true, Some(Existing::Skip) | None) => {
-                        output.skipped = output.skipped.saturating_add(1);
-                        continue;
-                    }
-                };
-                *count = count.saturating_add(1);
-                let scope = matches.scope(query);
-                let name = names.free(scope_key(&scope), query.name.clone());
-                if name != query.name {
-                    output.renamed = output.renamed.saturating_add(1);
-                }
-                puts.push(SavedQuery {
-                    id,
-                    name,
-                    folder: query.folder.clone(),
-                    scope,
-                    target: stored_target(&query.query),
-                    query: kept_text(&query.query)?,
-                });
-            }
-            let kept = held
-                .queries
-                .len()
-                .saturating_add(usize::try_from(held.unreadable).unwrap_or(usize::MAX))
-                .saturating_add(output.added)
-                .saturating_add(output.copied);
-            if kept > MAX_QUERIES {
-                return Err(Error::new(Category::InvalidInput, TOO_MANY)
-                    .with_fact(text!("limit"), MAX_QUERIES));
-            }
-            output.ambiguous = matches.ambiguous;
+            let (output, puts) = plan(
+                &context,
+                &known(book),
+                &held,
+                &queries,
+                &params.queries,
+                params.apply,
+            )?;
             if params.apply && !puts.is_empty() {
                 put(&context, &mut slot, puts).await?;
             }
-            Ok(output)
+            Ok(ImportOutput {
+                queries: output,
+                skipped_sections: file.skipped,
+                unknown_sections: file.unknown_sections,
+                applied: params.apply,
+            })
         })
     }
 }

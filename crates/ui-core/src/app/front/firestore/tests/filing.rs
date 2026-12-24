@@ -15,6 +15,7 @@ mod query_files {
     use serde_json::json;
 
     use super::super::{Action, Reading, Rig, SECRET};
+    use crate::app::front::firestore::filing::bringing::QueryPicks;
     use crate::app::front::firestore::filing::queries::Importing;
     use crate::app::front::firestore::library::LibraryDeed;
     use crate::app::front::firestore::query::form::Operator;
@@ -260,6 +261,125 @@ mod query_files {
         rig.front.firestore.filing.importing.as_mut().unwrap()
     }
 
+    /// Chooses, and waits for what the file then does.
+    fn picks(rig: &mut Rig, how: impl FnOnce(&mut QueryPicks)) {
+        rig.front.change_import(how);
+        rig.settle();
+    }
+
+    /// A file of `count` saved queries for every connection.
+    fn many(count: usize) -> String {
+        let query = json!({
+            "firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "orders"}]},
+        });
+        let all = (0..count).map(|at| {
+            json!({
+                "id": format!("33333333-3333-4333-8333-{at:012}"), "name": format!("q{at}"),
+                "scope": "all", "query": query.to_string(),
+            })
+        });
+        let all: Vec<serde_json::Value> = all.collect();
+        json!({"firecraft": "settings", "formatVersion": 2, "savedQueries": all}).to_string()
+    }
+
+    #[test]
+    fn each_query_has_a_choice_and_those_that_wait_for_one_are_listed_first() {
+        covers!("FS-058");
+        let (mut rig, _, picker) = written();
+        choose(&mut rig, &picker, &many(3));
+        assert_eq!(said(&rig), "");
+        rig.read(Reading::Import(true));
+        assert_eq!(names(&rig).len(), 3);
+        // In the file they come after many that are new.
+        let mut file: serde_json::Value = serde_json::from_str(&many(120)).unwrap();
+        file["savedQueries"].as_array_mut().unwrap().reverse();
+        choose(&mut rig, &picker, &file.to_string());
+        let first = |rig: &mut Rig| {
+            let listed = asked(rig).picks.listed().take(4);
+            listed.map(|it| it.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(first(&mut rig), ["q2", "q1", "q0", "q119"]);
+        let id = |at: usize| format!("33333333-3333-4333-8333-{at:012}");
+        picks(&mut rig, |picks| picks.choose(&id(0), Existing::Replace));
+        picks(&mut rig, |picks| picks.choose(&id(1), Existing::Copy));
+        let now = &asked(&mut rig).picks;
+        assert_eq!((now.unchosen(), now.chosen_for_all()), (1, None));
+        assert!(now.refusal().is_some());
+        picks(&mut rig, |picks| picks.choose(&id(2), Existing::Skip));
+        let now = &asked(&mut rig).picks;
+        assert_eq!(
+            (now.refusal(), now.changes(), now.replaces()),
+            (None, 119, 1)
+        );
+
+        // A page at a time, and none beyond the last.
+        assert_eq!((now.shown(), now.more()), ((1, 50), (false, true)));
+        for _ in 0..5 {
+            picks(&mut rig, |picks| picks.turn(true));
+        }
+        let now = &asked(&mut rig).picks;
+        assert_eq!((now.shown(), now.more()), ((101, 120), (true, false)));
+        assert_eq!(now.listed().count(), 20);
+        rig.read(Reading::Import(true));
+        assert_eq!(names(&rig).len(), 121);
+        assert!(names(&rig).contains(&"q1 (2)".to_owned()));
+    }
+
+    /// A settings file with the saved queries as another section, chosen in the dialog of
+    /// Settings, Data; what is written holds them only when that is chosen.
+    #[test]
+    fn a_settings_file_takes_the_saved_queries_when_they_are_chosen_and_brings_them_in() {
+        covers!("LOC-045", "FS-058");
+        let (mut rig, tab, picker) = written();
+        deed(&mut rig, LibraryDeed::SaveNow(tab));
+        let export = |rig: &mut Rig, queries: bool| {
+            rig.act(Action::ExportSettings);
+            assert!(!rig.front.data.export.unwrap().queries, "not by itself");
+            rig.front.data.export.as_mut().unwrap().queries = queries;
+            let (sink, contents) = FakeFileSink::new();
+            picker.choose_save(Some(sink));
+            rig.front.export_settings();
+            rig.settle();
+            String::from_utf8(contents.get().unwrap()).unwrap()
+        };
+        assert!(!export(&mut rig, false).contains("savedQueries"));
+        let file = export(&mut rig, true);
+        assert!(file.contains("savedQueries"));
+
+        let source = FakeFileSource::new("all.json", file.into_bytes());
+        picker.choose_files(vec![source]);
+        rig.act(Action::ImportSettings);
+        rig.settle();
+        let review = rig.front.data.review.as_ref().unwrap();
+        assert!(review.queries && review.connections);
+        rig.front.change_review(|review| {
+            review.connections = false;
+            review.settings = false;
+        });
+        rig.settle();
+        let blocked = |rig: &Rig| rig.front.data.review.as_ref().unwrap().blocked();
+        assert!(blocked(&rig).is_some(), "it is saved here already");
+        rig.front.change_review(|review| {
+            let picks = review.query_picks.as_mut().unwrap();
+            picks.choose_for_all(Existing::Copy);
+        });
+        // What it does then is not known yet, so it is not sent.
+        assert!(rig.front.data.is_renewing());
+        let engine = rig.front.engine.clone();
+        rig.front.data.confirm_import(&engine);
+        assert!(rig.front.data.review.is_some());
+        rig.settle();
+        let review = rig.front.data.review.as_ref().unwrap();
+        assert_eq!((review.blocked(), review.changes()), (None, 1));
+        let picks = review.query_picks.as_ref().unwrap();
+        assert!(picks.review.queries[0].new_name.is_some());
+        rig.front.data.confirm_import(&engine);
+        rig.settle();
+        assert_eq!(names(&rig).len(), 2, "they are listed at once");
+        assert_eq!(rig.sent(), 0);
+    }
+
     #[test]
     fn the_saved_queries_of_a_file_are_brought_in_once_the_user_has_chosen() {
         covers!("FS-058");
@@ -279,17 +399,27 @@ mod query_files {
 
         choose(&mut rig, &picker, &file);
         // One that is saved here waits for a choice, and Import alone does nothing.
-        assert!(asked(&mut rig).refusal().is_some());
+        assert!(asked(&mut rig).picks.refusal().is_some());
         rig.read(Reading::Import(true));
         assert!(!asked(&mut rig).is_sending());
-        asked(&mut rig).existing = Some(Existing::Skip);
-        assert!(asked(&mut rig).refusal().is_some(), "nothing would change");
+        picks(&mut rig, |picks| picks.choose_for_all(Existing::Skip));
+        let refusal = asked(&mut rig).picks.refusal();
+        assert!(refusal.is_some(), "nothing would change");
         rig.read(Reading::Import(false));
         assert!(rig.front.firestore.filing.importing.is_none());
         assert_eq!(names(&rig), before);
 
         choose(&mut rig, &picker, &file);
-        asked(&mut rig).existing = Some(Existing::Copy);
+        // The name it gets is said once that is chosen, and until it is known nothing is sent.
+        rig.front
+            .change_import(|picks| picks.choose_for_all(Existing::Copy));
+        assert!(asked(&mut rig).is_busy());
+        rig.read(Reading::Import(true));
+        assert!(!asked(&mut rig).is_sending());
+        rig.settle();
+        let review = &asked(&mut rig).picks.review;
+        let new = review.queries[0].new_name.clone();
+        assert_eq!(new, Some(format!("{} (2)", before[0])));
         rig.read(Reading::Import(true));
         assert!(rig.front.firestore.filing.importing.is_none());
         // It is listed at once, under a name of its own.
@@ -313,19 +443,18 @@ mod query_files {
         rig.add_emulator("demo-project", "There");
         rig.settle();
         choose(&mut rig, &picker, &file.replace(&connection, other));
-        let importing = asked(&mut rig);
-        importing.existing = Some(Existing::Replace);
-        let of = importing.review.ambiguous[0].clone();
-        assert_eq!((of.candidates.len(), importing.chosen(&of)), (2, None));
-        assert_eq!(importing.unresolved(), 1);
-        importing.choose(0, Some(1));
-        assert_eq!(
-            (importing.chosen(&of), importing.unresolved()),
-            (Some(1), 0)
-        );
-        importing.choose(0, None);
-        assert_eq!(importing.unresolved(), 1);
-        importing.choose(0, Some(1));
+        picks(&mut rig, |picks| picks.choose_for_all(Existing::Replace));
+        let of = asked(&mut rig).picks.review.ambiguous[0].clone();
+        let now = |rig: &mut Rig| {
+            let picks = &asked(rig).picks;
+            (picks.connection(&of), picks.review.unresolved)
+        };
+        assert_eq!((of.candidates.len(), now(&mut rig)), (2, (None, 1)));
+        picks(&mut rig, |picks| picks.choose_connection(0, Some(1)));
+        assert_eq!(now(&mut rig), (Some(1), 0));
+        picks(&mut rig, |picks| picks.choose_connection(0, None));
+        assert_eq!(now(&mut rig), (None, 1));
+        picks(&mut rig, |picks| picks.choose_connection(0, Some(1)));
         rig.read(Reading::Import(true));
         let saved = rig.front.firestore.library.saved().unwrap();
         let ScopeView::Databases(all) = &saved.ready().unwrap().queries[0].scope else {
@@ -362,7 +491,7 @@ mod query_files {
         assert_eq!(names(&rig), before);
         choose(&mut rig, &picker, &file.replace(&before[0], SECRET));
         let importing = asked(&mut rig);
-        assert_eq!(importing.review.queries[0].name, SECRET);
+        assert_eq!(importing.picks.review.queries[0].name, SECRET);
         let form = format!("{importing:?}") + &format!("{:?}", rig.front.firestore);
         assert!(!form.contains(SECRET), "{form}");
         let deed = LibraryDeed::SaveToFile(Some(SECRET.to_owned()));

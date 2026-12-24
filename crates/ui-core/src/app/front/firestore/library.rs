@@ -774,7 +774,7 @@ impl Library {
         }
     }
 
-    pub(super) fn read_again(&mut self) {
+    pub(in crate::app::front) fn read_again(&mut self) {
         self.saved.stale = true;
         self.runs.values_mut().for_each(|runs| runs.stale = true);
     }

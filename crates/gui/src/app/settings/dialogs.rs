@@ -15,7 +15,7 @@ use firecraft_ui_core::app::data::{
 use firecraft_ui_core::app::front::capturing::{
     Already, Capturing, follows, import_leaves, kept_now,
 };
-use firecraft_ui_core::app::front::data::{Asking, Review};
+use firecraft_ui_core::app::front::data::{Asking, Exporting, Review};
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::{Deed, Vault};
 use firecraft_ui_core::app::importing::{
@@ -31,6 +31,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, Stateful, Window, div};
 
 use crate::app::AppView;
+use crate::app::firestore::library::filing::File;
 use crate::app::home::guarded;
 use crate::app::parts::{
     banner, environment_tag, failure, id_of, line, loading, say, titled, words,
@@ -397,9 +398,7 @@ impl AppView {
     // ----- a settings file ------------------------------------------------------------------
 
     fn review(&mut self, change: impl FnOnce(&mut Review), cx: &mut Context<Self>) {
-        if let Some(review) = &mut self.front.data.review {
-            change(review);
-        }
+        self.front.change_review(change);
         cx.notify();
     }
 
@@ -425,6 +424,7 @@ impl AppView {
             .child(say(&intro, Type::Small, theme.colors.text, theme))
             .child(self.import_settings(review, theme, cx))
             .children(self.import_connections(review, theme, cx))
+            .children(self.import_queries(review, theme, cx))
             // Why it waits is said in words too, not only on the button, and once.
             .children(
                 blocked
@@ -435,7 +435,115 @@ impl AppView {
                     })
                     .map(|why| say(why, Type::Small, theme.colors.text_secondary, theme)),
             );
-        (body, guarded(confirm, blocked.as_deref()))
+        let confirm = if self.front.data.is_renewing() {
+            confirm.usable(Use::Busy)
+        } else {
+            guarded(confirm, blocked.as_deref())
+        };
+        (body, confirm)
+    }
+
+    /// What is chosen of the settings file that is to be written (LOC-040).
+    pub(in crate::app) fn export_settings_body(
+        &self,
+        body: Div,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (Div, Button) {
+        let asked = self.front.data.export.unwrap_or_default();
+        let choose = |id: &'static str,
+                      label: String,
+                      on: bool,
+                      set: fn(&mut Exporting, bool),
+                      cx: &mut Context<Self>| {
+            Toggle::checkbox(id, label, on).on_change(cx.processor(
+                move |this: &mut Self, on: bool, _, cx| {
+                    if let Some(asked) = &mut this.front.data.export {
+                        set(asked, on);
+                    }
+                    cx.notify();
+                },
+            ))
+        };
+        let settings = choose(
+            "export-settings",
+            tr!("Settings"),
+            asked.settings,
+            |asked, on| asked.settings = on,
+            cx,
+        );
+        let connections = tr!(
+            one: "{count} connection, without its credential",
+            other: "{count} connections, without their credentials",
+            count = self.front.connections.listed().len()
+        );
+        let connections = choose(
+            "export-connections",
+            connections,
+            asked.connections,
+            |asked, on| asked.connections = on,
+            cx,
+        );
+        let queries = choose(
+            "export-queries",
+            tr!("Saved queries"),
+            asked.queries,
+            |asked, on| asked.queries = on,
+            cx,
+        );
+        let holds = tr!(
+            "Saved queries may hold values from your data, such as what a condition compares \
+             with. The file is not encrypted: whoever can open it can read them."
+        );
+        let holds = if asked.queries {
+            banner("export-warns", Status::Warning, &holds, Vec::new(), theme).into_any_element()
+        } else {
+            say(&holds, Type::Small, theme.colors.text_secondary, theme).into_any_element()
+        };
+        let confirm = main(tr!("Choose the file…"));
+        (
+            body.child(settings)
+                .child(connections)
+                .child(queries)
+                .child(holds),
+            guarded(confirm, asked.refusal().as_deref()),
+        )
+    }
+
+    /// The saved queries of the file, what becomes of each, and what is asked about them (FS-058).
+    fn import_queries(
+        &self,
+        review: &Review,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let picks = review.query_picks.as_ref()?;
+        let label = tr!(
+            one: "Saved queries: {count} in the file",
+            other: "Saved queries: {count} in the file",
+            count = picks.review.total,
+        );
+        let section = Toggle::checkbox("import-queries", label, review.queries).on_change(
+            cx.processor(|this: &mut Self, on: bool, _, cx| {
+                this.review(|review| review.queries = on, cx);
+            }),
+        );
+        let parts = if review.queries && picks.review.total > 0 {
+            self.queries_of_file(File::Settings, picks, theme, cx)
+        } else {
+            Vec::new()
+        };
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme.space.m)
+                .child(line(theme))
+                .child(section)
+                .children(parts),
+        )
     }
 
     fn import_settings(&self, review: &Review, theme: &Theme, cx: &mut Context<Self>) -> Div {

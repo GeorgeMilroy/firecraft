@@ -12,6 +12,7 @@ use firecraft_model::firestore::Edition;
 use super::arranged::Arranges as _;
 use super::{Collection, Kept, Outlook, Source};
 use crate::app::front::firestore::columns::pattern;
+use crate::app::front::firestore::query::local::Together;
 use crate::app::front::firestore::remember::{outlook_of, state_of};
 use crate::data_views::settings::DisplaySettings;
 use crate::dates::SystemTime;
@@ -34,14 +35,14 @@ impl Collection {
         Ok((state, values))
     }
 
-    /// Shows the rows as `view` says. Whether its local filter came with all of its values; the
-    /// conditions that lack theirs are there to be filled in, and filter nothing.
+    /// Shows the rows as `view` says, and says how its local filter came: conditions that lack
+    /// their values are there to be filled in, and filter nothing.
     pub(in super::super) fn show_view(
         &mut self,
         view: &SavedViewShown,
         display: (DisplaySettings, SystemTime),
         edition: Edition,
-    ) -> bool {
+    ) -> Together {
         let looked = outlook_of(&view.view);
         self.look(looked);
         self.be_view(&view.name);
@@ -49,9 +50,10 @@ impl Collection {
         let values = view.filter_values.as_deref();
         let put = |filter: &mut super::LocalFilter| {
             filter.clear();
-            let whole = shape.is_none_or(|shape| filter.put_together(shape, values));
-            filter.open |= !filter.is_empty() || !whole;
-            whole
+            let together =
+                shape.map_or(Together::Whole, |shape| filter.put_together(shape, values));
+            filter.open |= !filter.is_empty() || together != Together::Whole;
+            together
         };
         self.change_filter(put, display, edition)
     }

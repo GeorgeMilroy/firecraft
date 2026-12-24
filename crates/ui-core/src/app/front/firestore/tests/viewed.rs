@@ -14,9 +14,9 @@ mod a_saved_view {
 
     use super::super::super::Reading;
     use super::super::super::collection::DataView;
-    use super::super::super::columns::Arrange;
+    use super::super::super::columns::{Arrange, pattern};
     use super::super::super::query::form::{Compared, Operator};
-    use super::super::super::query::local::LocalFilter;
+    use super::super::super::query::local::{LocalFilter, Together};
     use super::super::super::spot::Spot;
     use super::super::super::views::ViewDeed;
     use super::super::Rig;
@@ -325,6 +325,63 @@ mod a_saved_view {
     }
 
     #[test]
+    fn means_the_same_ids_under_another_document() {
+        covers!("UX-213");
+        let mut rig = Rig::new();
+        for user in ["ada", "bob"] {
+            for id in ["one", "two"] {
+                rig.put(&format!("users/{user}/orders/{id}"), json!({}));
+            }
+        }
+        let named = |rig: &mut Rig, tab: TabId, id: &str| {
+            rig.filters_by(tab, |filter| {
+                filter.conditions_mut().change(|form| {
+                    let at = form.add_condition(form.root().id).unwrap();
+                    form.set_field(at, "__name__");
+                    form.set_operator(at, Operator::Compares(FieldOperator::Equal));
+                    form.set_draft(at, Draft::String(id.to_owned()));
+                });
+            });
+        };
+        let ada = rig.open("users/ada/orders");
+        named(&mut rig, ada, "two");
+        assert_eq!(rig.passing(ada), Some(1));
+        rig.saves_view(ada, "Second", false);
+        let kept = rig.call::<List>(ListParams {
+            service: Service::Firestore,
+            pattern: pattern("users/ada/orders", false),
+            connection: Some(rig.connection.clone()),
+            database: Some("(default)".into()),
+        });
+        let kept = serde_json::to_string(&kept).unwrap();
+        assert!(kept.contains("two") && !kept.contains("users"), "{kept}");
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/bob/orders")));
+        let bob = rig.front.firestore_tab().unwrap().0;
+        assert_ne!(ada, bob);
+        let said = rig.front.firestore.views.said.len();
+        rig.applies(bob, "Second");
+        assert_eq!(rig.passing(bob), Some(1), "its own document of that ID");
+        assert_eq!(rig.front.firestore.views.said.len(), said);
+        rig.applies(ada, "Second");
+        assert_eq!(rig.passing(ada), Some(1));
+
+        // One that names the document of another collection hides nothing, and says so.
+        let old = r#"{"query":"{\"firecraft\":\"query\",\"formatVersion\":1,\"parent\":\"\",\"structuredQuery\":{\"from\":[{\"collectionId\":\"filter\"}],\"where\":{\"fieldFilter\":{\"field\":{\"fieldPath\":\"__name__\"},\"op\":\"EQUAL\",\"value\":{\"referenceValue\":\"projects/demo-project/databases/(default)/documents/users/ada/orders/two\"}}}}}","text":""}"#;
+        rig.filters_by(bob, |filter| {
+            filter.clear();
+            let together = filter.put_together(old, Some(old));
+            assert_eq!(together, Together::OtherDocuments);
+            assert!(filter.is_unfinished());
+        });
+        assert_eq!(rig.passing(bob), None);
+        rig.filters_by(ada, |filter| {
+            filter.clear();
+            assert_eq!(filter.put_together(old, Some(old)), Together::Whole);
+        });
+        assert_eq!(rig.passing(ada), Some(1));
+    }
+
+    #[test]
     fn that_is_damaged_filters_nothing() {
         covers!("UX-213", "SEC-061");
         let (mut rig, tab) = Rig::with_three_orders();
@@ -332,7 +389,8 @@ mod a_saved_view {
         let nested = r#"{"text":false,"query":"{\"firecraft\":\"query\"}"}"#;
         for odd in ["", "7", "{}", nested, &deep, r#"{"text":7,"query":[]}"#] {
             rig.filters_by(tab, |filter| {
-                assert!(!filter.put_together(odd, Some(odd)) || filter.is_empty());
+                let together = filter.put_together(odd, Some(odd));
+                assert!(together != Together::Whole || filter.is_empty());
                 assert!(filter.is_empty(), "{odd:.40}");
             });
             assert_eq!(rig.passing(tab), None);

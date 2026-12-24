@@ -62,6 +62,7 @@ use self::listed::Listed;
 use self::logged::{Logged, Looking};
 use self::meter::Meter;
 use self::peek::{Peek, Shows};
+use self::query::local::Together;
 use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
@@ -937,12 +938,18 @@ impl Firestore {
         let Some(collection) = self.collection_mut(tab) else {
             return;
         };
-        if !collection.show_view(&view, display, edition) {
-            self.views.said.push(Ok(tr!(
+        let said = match collection.show_view(&view, display, edition) {
+            Together::Whole => return,
+            Together::Withheld => tr!(
                 "The view is shown without the values of its local filter: they were saved with \
                  another connection or database. Enter values, or clear the filter."
-            )));
-        }
+            ),
+            Together::OtherDocuments => tr!(
+                "The view is shown without the values of its local filter: it compares with \
+                 documents of another collection than this one. Enter values, or clear the filter."
+            ),
+        };
+        self.views.said.push(Ok(said));
     }
 
     fn do_to_views(&mut self, invoker: &Invoker, engine: &Reader, deed: ViewDeed) {

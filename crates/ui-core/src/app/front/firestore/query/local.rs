@@ -7,9 +7,9 @@ use firecraft_engine::commands::view_state::MAX_VIEW_BYTES;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
     Condition, Filter, GroupOperator, Operand, Parameter, Query, Target, WhenEmpty, filter_matches,
-    read_query, write_query,
+    is_document_name, read_query, write_query,
 };
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind};
+use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind, Value};
 use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
 use super::Builder;
@@ -203,29 +203,45 @@ impl LocalFilter {
             let searched = !self.text.is_empty();
             let text = Json::Bool(searched);
             let shape = written(shape, text);
-            let kept = (searched || compares)
-                .then(|| written(query.filter.clone(), Json::String(self.text.clone())));
+            let kept = (searched || compares).then(|| {
+                let mut filter = query.filter.clone();
+                if let Some(filter) = &mut filter {
+                    // Under another parent the same ID is meant, and not that document.
+                    renamed(filter, self.builder.spot().path(), Some(ANYWHERE));
+                }
+                written(filter, Json::String(self.text.clone()))
+            });
             (shape, kept)
         }))
     }
 
-    /// Writes what [`LocalFilter::taken_apart`] gave in an empty filter. Whether every value is
-    /// there: without them the conditions wait to be filled in, and none is applied. What is not
-    /// of that form is no filter.
+    /// Writes what [`LocalFilter::taken_apart`] gave in an empty filter. Without its values the
+    /// conditions wait to be filled in, and none is applied. What is not of that form is no filter.
     pub(in crate::app::front::firestore) fn put_together(
         &mut self,
         shape: &str,
         values: Option<&str>,
-    ) -> bool {
+    ) -> Together {
         let Some((mut filter, text)) = kept_filter(shape) else {
-            return false;
+            return Together::Withheld;
         };
-        let mut whole = text != Json::Bool(true) && !filter.as_mut().is_some_and(without_values);
+        let bare = text != Json::Bool(true) && !filter.as_mut().is_some_and(without_values);
+        let mut together = if bare {
+            Together::Whole
+        } else {
+            Together::Withheld
+        };
         if let Some((with_values, Json::String(text))) = values.and_then(kept_filter) {
             self.text = text;
             filter = with_values;
-            whole = true;
+            together = Together::Whole;
+            if let Some(filter) = &mut filter
+                && !renamed(filter, Some(ANYWHERE), self.builder.spot().path())
+            {
+                together = Together::OtherDocuments;
+            }
         }
+        let whole = together == Together::Whole;
         if let Some(filter) = filter
             && let Some(target) = collection_at(self.builder.spot())
         {
@@ -237,7 +253,7 @@ impl LocalFilter {
                 self.builder.change(super::form::Form::blank_values);
             }
         }
-        whole
+        together
     }
 
     /// `query` with the conditions added, for the server to answer; or why it cannot be asked.
@@ -281,6 +297,57 @@ impl LocalFilter {
     }
 }
 
+/// How a filter came back from a saved view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app::front::firestore) enum Together {
+    Whole,
+    /// Its values were saved with another connection or database, or cannot be read.
+    Withheld,
+    /// It compares with documents of another collection than the one it is applied to.
+    OtherDocuments,
+}
+
+/// Has the conditions on the document's name that compare with a document of the collection `from`
+/// compare with that of the same ID in `to`. Whether none is left that compares with a document of
+/// another collection; the whole paths of a collection group are such, and right there.
+fn renamed(filter: &mut Filter, from: Option<&str>, to: Option<&str>) -> bool {
+    let own = |value: &mut Value| {
+        let Value::Reference(reference) = value else {
+            return true;
+        };
+        let path = reference.path.format();
+        let Some((parent, id)) = path.rsplit_once('/') else {
+            return false;
+        };
+        if Some(parent) == to {
+            return true;
+        }
+        let there = (Some(parent) == from).then(|| to.map(|to| format!("{to}/{id}")));
+        let there = there.flatten().and_then(|it| DocumentPath::parse(&it).ok());
+        let is_own = there.is_some();
+        if let Some(there) = there {
+            reference.path = there;
+        }
+        is_own
+    };
+    match filter {
+        Filter::Group { filters, .. } => {
+            let all = filters.iter_mut().map(|filter| renamed(filter, from, to));
+            all.fold(true, |all, own| all & own)
+        }
+        Filter::Condition(Condition::Field { field, operand, .. }) if is_document_name(field) => {
+            match operand {
+                Operand::Value(Value::Array(items)) => {
+                    items.iter_mut().map(own).fold(true, |all, own| all & own)
+                }
+                Operand::Value(value) => own(value),
+                Operand::Parameter(_) => true,
+            }
+        }
+        Filter::Condition(_) => true,
+    }
+}
+
 /// Takes every value out of `filter`. Whether there was one.
 fn without_values(filter: &mut Filter) -> bool {
     match filter {
@@ -317,10 +384,14 @@ fn written(filter: Option<Filter>, text: Json) -> String {
     write(&Json::Object(members), Style::Compact)
 }
 
+/// The collection that a kept filter is written for: a document that it names in there is that
+/// with the same ID in the collection the filter is applied to.
+const ANYWHERE: &str = wire!("filter");
+
 fn anywhere() -> Target {
     Target {
         parent: Vec::new(),
-        collection_id: wire!("filter").to_owned(),
+        collection_id: ANYWHERE.to_owned(),
         all_descendants: false,
     }
 }

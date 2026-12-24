@@ -683,7 +683,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - **Saved views** in the menu of a collection keep how it is shown under a name: the columns, their
   order and widths, the sort, the local filter and the kind of view. They can be applied, replaced,
   renamed and deleted, and the one with the star is how the collection opens. The values of a filter
-  are given back only on the connection and database they were saved with.
+  are given back only on the connection and database they were saved with. A filter by document ID
+  means the same IDs under another parent document.
 - The result of a query on several targets has columns like those of a collection: they are moved,
   hidden, pinned, added and split, and take the layout and the saved views of the collection path
   that all targets share. A value is shown whole with **Expand value**, the tab scrolls back once it

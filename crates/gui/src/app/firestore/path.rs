@@ -318,10 +318,12 @@ impl AppView {
     }
 
     /// The part `spot` of a path in the menu of those that are not shown, with the same menu that
-    /// it has in the bar.
+    /// it has in the bar. It shows its own ID: whole paths begin alike, and are cut before they
+    /// differ.
     fn further_offer(&self, spot: &Spot) -> Offer {
-        let name = inert(spot.path().unwrap_or_else(|| spot.id())).0;
-        Deed::new(name, Some(icon_of(spot.kind())), Vec::new())
+        let path = inert(spot.path().unwrap_or_else(|| spot.id())).0;
+        Deed::new(inert(spot.id()).0, Some(icon_of(spot.kind())), Vec::new())
+            .spoken(path)
             .inner(self.segment_offers(spot))
             .into()
     }

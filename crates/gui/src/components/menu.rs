@@ -37,6 +37,7 @@ pub enum Entry {
 pub struct Item {
     id: SharedString,
     label: SharedString,
+    spoken: Option<SharedString>,
     icon: Option<Icon>,
     shortcut: Option<SharedString>,
     checked: Option<bool>,
@@ -53,6 +54,7 @@ impl Item {
         Self {
             id: id.into(),
             label: label.into(),
+            spoken: None,
             icon: None,
             shortcut: None,
             checked: None,
@@ -67,6 +69,17 @@ impl Item {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// The whole name, for assistive technology, where the label is a part of it.
+    #[must_use]
+    pub fn spoken(mut self, name: impl Into<SharedString>) -> Self {
+        self.spoken = Some(name.into());
+        self
+    }
+
+    fn name(&self) -> SharedString {
+        spoken(self.spoken.as_ref().unwrap_or(&self.label))
     }
 
     /// The keys that do the same, as the user reads them.
@@ -404,7 +417,7 @@ impl Menu {
             .id(item.id.clone())
             .semantics(
                 role,
-                spoken(&item.label),
+                item.name(),
                 States {
                     popup: opens.then_some(gpui::accesskit::HasPopup::Menu),
                     ..item.usable.states()
@@ -578,7 +591,7 @@ impl Menu {
                 .child(
                     div()
                         .id(("submenu", depth))
-                        .semantics(Role::Menu, spoken(&opener.label), States::default())
+                        .semantics(Role::Menu, opener.name(), States::default())
                         .child(panel),
                 )
                 .into_any_element(),

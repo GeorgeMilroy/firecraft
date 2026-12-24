@@ -163,6 +163,7 @@ pub struct Choice {
     on_menu: Option<Asked>,
     on_drop: Option<Dropped>,
     scroll: Option<ScrollHandle>,
+    focus: Vec<FocusHandle>,
 }
 
 impl Choice {
@@ -186,6 +187,7 @@ impl Choice {
             on_menu: None,
             on_drop: None,
             scroll: None,
+            focus: Vec::new(),
         }
     }
 
@@ -290,6 +292,16 @@ impl Choice {
     pub fn scrolled_by(self, handle: ScrollHandle) -> Self {
         Self {
             scroll: Some(handle),
+            ..self
+        }
+    }
+
+    /// Gives the items the focus handles of the view, one for each in order, so that an item keeps
+    /// the focus when it is drawn in another group.
+    #[must_use]
+    pub fn focused_by(self, handles: Vec<FocusHandle>) -> Self {
+        Self {
+            focus: handles,
             ..self
         }
     }
@@ -638,7 +650,11 @@ impl RenderOnce for Choice {
         let handles: Vec<FocusHandle> = self
             .items
             .iter()
-            .map(|item| {
+            .enumerate()
+            .map(|(at, item)| {
+                if let Some(handle) = self.focus.get(at) {
+                    return handle.clone();
+                }
                 let id = ElementId::from((self.id.clone(), item.id.clone()));
                 kept_focus(&id, false, window, cx)
             })

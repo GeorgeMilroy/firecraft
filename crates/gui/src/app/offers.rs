@@ -25,6 +25,8 @@ pub(super) enum Offer {
 #[derive(Clone)]
 pub(super) struct Deed {
     label: String,
+    /// The whole name, where the label is a part of it.
+    spoken: Option<String>,
     icon: Option<Icon>,
     shortcut: Option<String>,
     danger: bool,
@@ -40,6 +42,7 @@ impl Deed {
     pub(super) const fn new(label: String, icon: Option<Icon>, actions: Vec<Action>) -> Self {
         Self {
             label,
+            spoken: None,
             icon,
             shortcut: None,
             danger: false,
@@ -61,6 +64,12 @@ impl Deed {
             act: Some(Rc::new(act)),
             ..Self::new(label, icon, Vec::new())
         }
+    }
+
+    /// Says `name` to assistive technology, of which the label is a part.
+    pub(super) fn spoken(mut self, name: String) -> Self {
+        self.spoken = Some(name);
+        self
     }
 
     pub(super) fn danger(mut self) -> Self {
@@ -144,6 +153,9 @@ fn entries(offers: Vec<Offer>, deeds: &mut Vec<(Vec<Action>, Option<Act>)>) -> V
             };
             let mut item = Item::new(deeds.len().to_string(), deed.label);
             deeds.push((deed.actions, deed.act));
+            if let Some(name) = deed.spoken {
+                item = item.spoken(name);
+            }
             if let Some(icon) = deed.icon {
                 item = item.icon(icon);
             }

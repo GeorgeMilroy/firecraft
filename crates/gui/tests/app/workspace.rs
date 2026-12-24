@@ -16,6 +16,7 @@ use gpui::{Modifiers, MouseButton};
 use crate::editing::{has, is_unsaved, types};
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, says, select, stocked, tabs};
 use crate::pictures::{first, pictures};
+use crate::querying::{building, condition, run};
 use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked};
 
@@ -731,7 +732,8 @@ fn a_pane_is_split_and_resized_and_left_with_the_keys() {
 
     // The tab goes to the other pane, and the pane it leaves closes.
     rig.click(&mut stage, "Button", "Load");
-    rig.press(&mut stage, "secondary-alt-shift-]");
+    // As the toolkit reports the key: the sign that it writes with Shift, and no Shift.
+    rig.press(&mut stage, "secondary-alt-}");
     assert!(!says(&mut stage, "Pane 1 of"));
     assert_eq!(tabs(&mut stage), ["Shop, live", "users", "users"]);
 }
@@ -793,6 +795,62 @@ fn a_narrow_window_shows_one_pane_and_the_split_comes_back() {
     let tree = stage.tree();
     let owner = tree.focus_owner().unwrap();
     assert!(tree.is_inside(owner, tree.get("Group", "Pane 2 of 2")));
+}
+
+#[test]
+fn a_tab_keeps_the_focus_in_the_strip_of_all_panes_and_when_the_strips_change() {
+    covers!(UI: "UX-022", "UX-040", "UX-121");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    rig.click(&mut stage, "TreeItem", "orders");
+    let tab_in_focus = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let node = tree.focused().expect("nothing has the focus");
+        assert_eq!(node.role, "Tab", "{node}");
+        node.name.clone()
+    };
+    let goes_to = |stage: &mut Stage<AppView>, name: &str| {
+        for _ in 0..200 {
+            let tree = stage.tree();
+            if tree
+                .focused()
+                .is_some_and(|it| it.role == "Tab" && it.name == name)
+            {
+                return;
+            }
+            stage.press("tab");
+        }
+        panic!("the tab {name} is not reached");
+    };
+    let all = ["Shop, live", "users", "orders"];
+    goes_to(&mut stage, "orders");
+    for width in [560.0, 360.0] {
+        // The strip of the pane gives way to one for all, and the focus stays on the tab.
+        stage.resize(width, 800.0);
+        rig.settle(&mut stage);
+        assert!(!says(&mut stage, "Pane 1 of"), "{width}");
+        assert_eq!(tab_in_focus(&mut stage), "orders", "{width}");
+        let order = tabs(&mut stage);
+        assert_eq!(order.len(), all.len());
+        let last = order.last().unwrap().clone();
+        // Every tab is reached from the one before it, whichever pane it is of.
+        rig.press(&mut stage, "home");
+        for name in &order {
+            assert_eq!(tab_in_focus(&mut stage), *name, "{width}");
+            rig.press(&mut stage, "right");
+        }
+        rig.press(&mut stage, "end");
+        assert_eq!(tab_in_focus(&mut stage), last, "{width}");
+        while tab_in_focus(&mut stage) != "orders" {
+            rig.press(&mut stage, "left");
+        }
+        stage.resize(1_920.0, 1_000.0);
+        rig.settle(&mut stage);
+        assert_eq!(tab_in_focus(&mut stage), "orders", "{width}");
+        let tree = stage.tree();
+        let owner = tree.focused().unwrap();
+        assert!(tree.is_inside(owner, tree.get("Group", "Pane 2 of 2")));
+    }
 }
 
 #[test]
@@ -1050,6 +1108,44 @@ fn tabs_that_the_store_did_not_give_are_asked_for_again() {
     rig.click(&mut stage, "Button", "Try again");
     assert_eq!(tabs(&mut stage), open);
     assert!(!says(&mut stage, "test.disk_busy"));
+}
+
+#[test]
+fn a_tab_whose_query_was_not_given_can_ask_for_it_again() {
+    covers!(UI: "UX-024");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    condition(&rig, &mut stage, "name", "==", "Ada");
+    run(&rig, &mut stage);
+    drop(stage);
+    let mut stage = rig.mount_waiting(first());
+    for _ in 0..50 {
+        if tabs_of(&mut stage) > 0 {
+            break;
+        }
+        rig.spawner.run_until_stalled();
+        stage.settle();
+    }
+    assert!(says(&mut stage, "Its query is being read"));
+    let faults = rig.saved.kv.faults();
+    for _ in 0..SESSION_TRIES {
+        assert!(!says(&mut stage, "could not be read"));
+        let busy = Error::new(Category::Internal, error_code!("test.disk_busy"));
+        faults.fail_next(FakeKvStore::GET, busy);
+        rig.follow(&mut stage);
+        assert_eq!(faults.pending(), 0);
+        rig.clock.advance(SESSION_PAUSE);
+    }
+    rig.settle(&mut stage);
+    let _ = asked(&rig);
+    assert!(says(&mut stage, "Its query could not be read"));
+    assert!(says(&mut stage, "test.disk_busy"));
+    assert!(!stage.node("Button", "Load").disabled);
+    pictures(&rig, &mut stage, "tab-query-unread", true);
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(says(&mut stage, "Loading it runs its query again"));
+    assert!(!says(&mut stage, "test.disk_busy"));
+    assert_eq!(asked(&rig), 0);
 }
 
 #[test]

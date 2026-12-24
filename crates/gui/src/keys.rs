@@ -73,9 +73,15 @@ pub fn is(shortcut: Shortcut, event: &KeyDownEvent) -> bool {
     let (name, _) = named(shortcut.key);
     // On most keyboards the plus is typed with Shift, and it is reported as the key it is on.
     let plus = shortcut.key == Key::Plus && (key == "+" || (key == "=" && held.shift));
-    (key == name || plus)
+    // With Shift, the toolkit reports the sign that a key then writes, and no Shift.
+    let bracket = matches!(
+        (shortcut.key, key),
+        (Key::CloseBracket, "}") | (Key::OpenBracket, "{")
+    );
+    let shifted = wanted.shift && bracket;
+    (key == name || plus || shifted)
         && held.alt == wanted.alt
-        && (held.shift == wanted.shift || plus)
+        && (held.shift == wanted.shift || plus || shifted)
         && held.control == (wanted.ctrl || (wanted.command && !mac))
         && held.platform == (wanted.command && mac)
 }

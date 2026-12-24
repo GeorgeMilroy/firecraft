@@ -79,6 +79,9 @@ pub(super) struct Panes {
     kept: HashMap<PaneId, Kept>,
     /// The strip that lists the tabs of all panes.
     strip: Strip,
+    /// The focus of each tab, which is the same in whichever strip it is drawn: the strip changes
+    /// with the pane in use and with the width of the window.
+    tabs: HashMap<TabId, FocusHandle>,
     /// Where the panes were drawn.
     place: Bounds<Pixels>,
     /// The pane that had the focus when the view was last brought in line.
@@ -159,6 +162,18 @@ impl AppView {
     /// Brings what is kept for the panes in line with the state, and moves the keyboard's focus
     /// into the pane that the user went to.
     pub(super) fn sync_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open: Vec<TabId> = self
+            .front
+            .workspace
+            .tabs()
+            .iter()
+            .map(|it| it.id())
+            .collect();
+        self.workspace.tabs.retain(|tab, _| open.contains(tab));
+        for tab in open {
+            let focus = self.workspace.tabs.entry(tab);
+            focus.or_insert_with(|| cx.focus_handle());
+        }
         let order = self.front.workspace.pane_order();
         self.workspace.kept.retain(|pane, _| order.contains(pane));
         for pane in order {
@@ -665,8 +680,11 @@ impl AppView {
         let overflows = kept.overflows;
         let (choose, close, menu, drop) = (tabs.clone(), tabs.clone(), tabs.clone(), tabs);
         let view = cx.entity().downgrade();
+        let focus = choose.iter().map_while(|tab| self.workspace.tabs.get(tab));
+        let focus: Vec<FocusHandle> = focus.cloned().collect();
         let strip = Choice::tabs("tabs", tr!("Tabs"), items, chosen.unwrap_or(usize::MAX))
             .scrolled_by(kept.scroll.clone())
+            .focused_by(focus)
             .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
                 if let Some(tab) = choose.get(at) {
                     this.perform(Action::ShowTab(*tab), window, cx);

@@ -175,14 +175,24 @@ impl AppView {
         // What the connection needs before anything can be read (UX-006).
         let said = view.and_then(connections::said);
         what.extend(said.map(|said| format!("{}. {}", said.state, said.next_step)));
-        let load = Button::new("load", tr!("Load"))
-            .kind(Kind::Primary)
-            .icon(Icon::RefreshCw);
+        let unread = matches!(returned, Some(Returned::Unread(_)));
+        let load = Button::new("load", tr!("Load")).icon(Icon::RefreshCw);
+        // What the user has here is the query: that comes first while it may still be read.
+        let load = if unread {
+            load
+        } else {
+            load.kind(Kind::Primary)
+        };
         let load = if returned == Some(Returned::Reading) {
             load.disabled(tr!("Wait until its query was read from this device."))
         } else {
             load.on_click(self.on(read(Reading::Load(tab)), cx))
         };
+        let again = unread.then(|| {
+            Button::new("query-again", tr!("Try again"))
+                .kind(Kind::Primary)
+                .on_click(self.on(read(Reading::ReadQueryAgain(tab)), cx))
+        });
         let title = tr!("Not loaded");
         let text = what.join(" ");
         let content = div()
@@ -195,7 +205,16 @@ impl AppView {
                 Icon::History,
                 &title,
                 &text,
-                Some(load.into_any_element()),
+                Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(theme.space.s)
+                        .children(again)
+                        .child(load)
+                        .into_any_element(),
+                ),
                 theme,
             ));
         middle("not-loaded", content, theme)

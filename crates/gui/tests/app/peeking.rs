@@ -369,6 +369,36 @@ fn further(rig: &Rig, stage: &mut Stage<AppView>, menu: &str) -> Vec<String> {
 }
 
 #[test]
+fn the_further_parts_of_a_path_show_their_own_ids() {
+    covers!(UI: "UX-027");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.press("ctrl-a");
+    // As the server makes them, of twenty letters each.
+    let [customer, order, shipment] = [
+        "k3JmZp0QxR7vT2sLw9Yb",
+        "a8GhNc4DfU1eK6tXo5Wi",
+        "q7BvRs2MjE9yC0zHl3Pn",
+    ];
+    let path = format!("customers/{customer}/orders/{order}/shipments/{shipment}/parcels");
+    stage.enter(&path);
+    rig.press(&mut stage, "enter");
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    let more = "6 more parts of the path";
+    // Whole for those who hear them.
+    let parts: Vec<&str> = path.split('/').collect();
+    let whole = (1..parts.len()).map(|count| parts[..count].join("/"));
+    let mut names = vec![String::from("(default)")];
+    names.extend(whole.take(5));
+    assert_eq!(further(&rig, &mut stage, more), names);
+    // Those who see them see where each ends: the beginnings are alike.
+    rig.click(&mut stage, "Button", more);
+    pictures(&rig, &mut stage, "path-further-ids", true);
+}
+
+#[test]
 fn every_part_of_the_path_is_reached_in_a_narrow_window_and_by_keyboard() {
     covers!(UI: "UX-027", "UX-314", "UX-312", "UX-121");
     let rig = stocked();

@@ -138,6 +138,199 @@ mod written {
         }
     }
 
+    /// The conditions of `builder` as the JSON writes them: field, operator and value.
+    fn compared(builder: &Builder) -> Vec<String> {
+        fn of(filter: &serde_json::Value, out: &mut Vec<String>) {
+            if let Some(inner) = filter["compositeFilter"]["filters"].as_array() {
+                inner.iter().for_each(|it| of(it, out));
+                return;
+            }
+            let one = &filter["fieldFilter"];
+            let value = one["value"].to_string().replace('"', "");
+            let (field, op) = (&one["field"]["fieldPath"], &one["op"]);
+            out.push(format!("{field} {op} {value}").replace('"', ""));
+        }
+        let mut out = Vec::new();
+        of(
+            &json_of(&query(builder))["structuredQuery"]["where"],
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn starts_with_and_between_are_written_as_two_conditions() {
+        covers!("FS-206", "FS-050");
+        let mut builder = builder();
+        let (starts, range) = builder.change(|form| {
+            let root = form.root().id;
+            let starts = condition(form, root, "status", Operator::StartsWith, text("pa"));
+            let range = condition(form, root, "total", Operator::Between, whole(10));
+            (starts, range)
+        });
+        // The end is still to be entered, and that is said at the condition.
+        builder.change(|form| form.set_until(range, Draft::Integer(String::new())));
+        let missing = checked(&builder);
+        assert_eq!(missing.at(At::Value(range)).count(), 1);
+        assert!(missing.runnable().is_none());
+        builder.change(|form| form.set_until(range, whole(30)));
+        let all = [
+            "status GREATER_THAN_OR_EQUAL {stringValue:pa}",
+            "status LESS_THAN {stringValue:pb}",
+            "total GREATER_THAN_OR_EQUAL {integerValue:10}",
+            "total LESS_THAN_OR_EQUAL {integerValue:30}",
+        ];
+        assert_eq!(compared(&builder), all);
+        // In a group of alternatives the two of a range belong together.
+        builder.change(|form| form.set_group(form.root().id, GroupOperator::Or));
+        let written = json_of(&query(&builder));
+        let filters = &written["structuredQuery"]["where"]["compositeFilter"]["filters"];
+        assert_eq!(filters.as_array().unwrap().len(), 2);
+        assert_eq!(filters[0]["compositeFilter"]["op"], "AND");
+        // The JSON shows what is sent, and the parts read it as that.
+        builder.set_mode(Mode::Json, Edition::Standard);
+        assert!(builder.text().contains("GREATER_THAN_OR_EQUAL"));
+        builder.set_mode(Mode::Parts, Edition::Standard);
+        assert_eq!(builder.form().conditions().len(), 4);
+        assert!(starts != range);
+    }
+
+    #[test]
+    fn a_problem_after_a_range_stands_at_its_own_condition() {
+        covers!("FS-206", "FS-048");
+        let mut builder = builder();
+        let last = builder.change(|form| {
+            let root = form.root().id;
+            condition(form, root, "status", Operator::StartsWith, text("pa"));
+            let many = (0..31).map(whole).collect();
+            condition(form, root, "total", IN, Draft::Array(many))
+        });
+        assert!(checked(&builder).at(At::Value(last)).next().is_some());
+    }
+
+    #[test]
+    fn only_a_text_is_compared_by_its_start_and_an_id_by_its_range() {
+        covers!("FS-206");
+        let mut builder = builder();
+        let id = builder.change(|form| {
+            let root = form.root().id;
+            condition(form, root, "total", EQUAL, whole(7))
+        });
+        builder.change(|form| form.set_operator(id, Operator::StartsWith));
+        assert_eq!(compared(&builder).len(), 2);
+        builder.change(|form| form.set_field(id, "__name__"));
+        assert!(checked(&builder).runnable().is_none());
+        builder.change(|form| {
+            form.set_operator(id, Operator::Between);
+            form.set_draft(id, text("o01"));
+            form.set_until(id, text("o05"));
+        });
+        let written = compared(&builder);
+        assert!(written[1].contains("/orders/o05"), "{written:?}");
+        // What is asked for later has no start to be read now.
+        builder.change(|form| {
+            form.set_field(id, "status");
+            form.set_operator(id, EQUAL);
+            form.ask_for(id);
+            form.set_operator(id, Operator::StartsWith);
+        });
+        assert!(builder.form().conditions()[0].compared.draft().is_some());
+        assert!(query(&builder).parameters.is_empty());
+    }
+
+    #[test]
+    fn a_start_and_an_end_are_entered_by_hand_for_each_order() {
+        covers!("FS-050");
+        let mut builder = builder();
+        let first = builder.change(|form| {
+            assert_eq!(
+                form.add_cursor_value(false, None, &this()),
+                None,
+                "no order"
+            );
+            let id = form.add_order();
+            form.set_text(id, "total");
+            let id = form.add_order();
+            form.set_text(id, "__name__");
+            form.add_cursor_value(false, Some(Kind::Integer), &this())
+                .unwrap()
+        });
+        assert_eq!(checked(&builder).at(At::Value(first)).count(), 1, "missing");
+        let end = builder.change(|form| {
+            form.set_cursor_draft(first, whole(50));
+            form.set_before(false, false);
+            let id = form
+                .add_cursor_value(false, Some(Kind::Integer), &this())
+                .unwrap();
+            form.set_cursor_draft(id, text("o05"));
+            assert_eq!(
+                form.add_cursor_value(false, None, &this()),
+                None,
+                "no third"
+            );
+            form.add_cursor_value(true, Some(Kind::Integer), &this())
+                .unwrap()
+        });
+        builder.change(|form| form.set_cursor_draft(end, whole(90)));
+        let written = json_of(&query(&builder))["structuredQuery"].clone();
+        assert_eq!(
+            written["startAt"]["values"][0],
+            json!({"integerValue": "50"})
+        );
+        let name = &written["startAt"]["values"][1]["referenceValue"];
+        assert!(name.as_str().unwrap().ends_with("/orders/o05"));
+        assert_ne!(written["startAt"]["before"], json!(true));
+        assert_ne!(written["endAt"]["before"], json!(true), "it ends at it");
+        let same = Form::of(&query(&builder), &this(), 0);
+        let mut again = builder.emptied();
+        again.change(|form| *form = same);
+        assert_eq!(json_of(&query(&again))["structuredQuery"], written);
+        builder.change(|form| {
+            assert_eq!(form.drop_cursor_value(false), Some(first));
+            assert_eq!(form.drop_cursor_value(false), None);
+            form.remove_cursor(true);
+        });
+        assert!(query(&builder).start_at.is_none() && query(&builder).end_at.is_none());
+    }
+
+    #[test]
+    fn a_query_starts_after_a_document_in_the_order_that_is_sent() {
+        covers!("FS-050");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(
+            tab,
+            "total",
+            Operator::Compares(FieldOperator::GreaterThan),
+            whole(20),
+        );
+        rig.read(Reading::Run(tab));
+        rig.forget();
+        let collection = rig.collection(tab);
+        let row = collection.rows().get(1).unwrap().clone();
+        let spot = Spot::database(&collection.spot().connection, "(default)");
+        let spot = spot.at(format!("orders/{}", row.id));
+        let after = collection
+            .starting_after(&spot, &row, Edition::Standard)
+            .unwrap();
+        let written = json_of(&after)["structuredQuery"].clone();
+        assert_eq!(written["orderBy"][0]["field"]["fieldPath"], "total");
+        assert_eq!(written["orderBy"][1]["field"]["fieldPath"], "__name__");
+        assert_eq!(written["startAt"]["values"].as_array().unwrap().len(), 2);
+        collection.write_query(&after);
+        assert_eq!(rig.sent(), 0, "it is run by the user");
+        let before = rig.ids(tab);
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.ids(tab), before[2..]);
+        // A field that was not read, or is not there, is no value to start at.
+        let mut bare = (*row).clone();
+        bare.fields = Map::default();
+        let refused = rig
+            .collection(tab)
+            .starting_after(&spot, &bare, Edition::Standard);
+        assert!(refused.unwrap_err().contains("lacks a field"));
+    }
+
     #[test]
     fn an_operator_that_takes_a_list_keeps_what_was_typed() {
         covers!("FS-040");

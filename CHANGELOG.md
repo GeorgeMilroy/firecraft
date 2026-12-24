@@ -677,6 +677,9 @@ All notable changes to FireCraft are recorded here. The format follows
   removes it again. A map can be split into a column for each of its fields, from its header or from
   **Columns**; its own column stays while a document holds something else there. Both are remembered
   with the layout, and with a tab over a restart.
+- The query builder offers **starts with** for a text and **between** for a range, and writes each as
+  the two conditions that are sent. Where the documents start and end is entered there too, a value
+  for each order, and **Start after this document** in the menu of a document writes it in.
 
 ### Changed
 

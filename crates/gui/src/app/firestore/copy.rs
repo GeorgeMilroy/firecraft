@@ -409,6 +409,40 @@ impl AppView {
         )
     }
 
+    /// Has the query that is written start just after the document in `row` (FS-207).
+    fn start_offer(&self, tab: TabId, way: Way, row: usize, meant: &Meant) -> Option<Offer> {
+        let collection = self.front.firestore.collection(tab)?;
+        let Some(Held::Documents(documents)) = self.pane(tab)?.held(way) else {
+            return None;
+        };
+        let (_, held) = documents.row(row)?;
+        let (held, edition) = (held.clone(), self.front.firestore.edition_in(tab));
+        let spot = meant.one.clone();
+        let refused = match &spot {
+            Some(_) if meant.are_several() => Some(tr!("A query starts after one document.")),
+            Some(spot) => collection.starting_after(spot, &held, edition).err(),
+            None => Some(tr!("A query starts after one document.")),
+        };
+        let deed = Deed::does(
+            tr!("Start after this document"),
+            Some(Icon::ArrowDown),
+            move |this, window, cx| {
+                let written = this.front.firestore.collection_mut(tab);
+                if let Some((collection, spot)) = written.zip(spot.as_ref())
+                    && let Ok(query) = collection.starting_after(spot, &held, edition)
+                {
+                    collection.write_query(&query);
+                }
+                this.settle(window, cx);
+            },
+        )
+        .note(tr!(
+            "Writes the start into the query, with the orders it needs. It counts once you run \
+             the query."
+        ));
+        Some(deed.unless(refused).into())
+    }
+
     fn document_offers(
         &self,
         tab: TabId,
@@ -467,6 +501,9 @@ impl AppView {
                 offers.extend(self.cell_offer(tab, row, column));
             }
             let meant = self.meant(tab, Some(row), cx);
+            if let Some(meant) = &meant {
+                offers.extend(self.start_offer(tab, way, row, meant));
+            }
             offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));
         }
         offers.push(Offer::Line);

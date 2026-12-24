@@ -5,14 +5,15 @@ use std::collections::BTreeSet;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
-    Aggregation, AggregationFunction, Condition, Filter, MAX_LIMIT, Operand, ParentSegment, Query,
-    QueryRule, QueryViolation, Target, added_orders, document_name_value, fields_that_must_exist,
-    is_parameter_name, query_violations,
+    Aggregation, AggregationFunction, Condition, Cursor, Filter, GroupOperator, MAX_LIMIT, Operand,
+    ParentSegment, Query, QueryRule, QueryViolation, Target, added_orders, between,
+    document_name_value, fields_that_must_exist, is_parameter_name, query_violations, starts_with,
 };
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Value};
 
 use super::form::{
-    Compared, ConditionForm, Form, Function, Group, Node, Operator, PartId, order_of,
+    Compared, ConditionForm, CursorForm, Form, Function, Group, Node, Operator, PartId, is_name,
+    order_of,
 };
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::editors::Draft;
@@ -164,11 +165,15 @@ struct Reads<'a> {
 
 impl Reads<'_> {
     fn add(&mut self, at: At, severity: Severity, message: String) {
-        self.out.problems.push(Problem {
+        let problem = Problem {
             at,
             severity,
             message,
-        });
+        };
+        // Both ends of a range can lack the same.
+        if !self.out.problems.contains(&problem) {
+            self.out.problems.push(problem);
+        }
     }
 
     fn field(&mut self, id: PartId, text: &str) -> Option<FieldPath> {
@@ -200,8 +205,19 @@ impl Reads<'_> {
             let filter = match node {
                 Node::Group(inner) => self.filter(inner, false),
                 Node::Condition(condition) => {
-                    self.conditions.push(condition.id);
-                    self.condition(condition).map(Filter::Condition)
+                    let of = self.condition(condition).unwrap_or_default();
+                    let mut of: Vec<Filter> = of.into_iter().map(Filter::Condition).collect();
+                    // The model counts each, and all of them are of this one.
+                    self.conditions.extend(of.iter().map(|_| condition.id));
+                    if of.len() > 1 && group.op == GroupOperator::And {
+                        filters.append(&mut of);
+                        continue;
+                    }
+                    if of.len() > 1 {
+                        Some(Filter::group(GroupOperator::And, of))
+                    } else {
+                        of.pop()
+                    }
                 }
             };
             filters.extend(filter);
@@ -212,11 +228,32 @@ impl Reads<'_> {
         Some(Filter::group(group.op, filters))
     }
 
-    fn condition(&mut self, form: &ConditionForm) -> Option<Condition> {
+    /// What `form` is written as: one condition, or for a range the two of it (FS-206).
+    fn condition(&mut self, form: &ConditionForm) -> Option<Vec<Condition>> {
         let field = self.field(form.id, &form.field);
         let op = match form.operator {
-            Operator::Is(op) => return Some(Condition::Unary { field: field?, op }),
+            Operator::Is(op) => return Some(vec![Condition::Unary { field: field?, op }]),
             Operator::Compares(op) => op,
+            Operator::StartsWith if form.is_on_id() => {
+                let message = tr!(
+                    "Only a text can be compared by its start. Use between for the document ID."
+                );
+                self.add(At::Value(form.id), Severity::Wrong, message);
+                return None;
+            }
+            Operator::StartsWith => {
+                let Some(Draft::String(text)) = form.compared.draft() else {
+                    let message = tr!("Only a text can be compared by its start.");
+                    self.add(At::Value(form.id), Severity::Wrong, message);
+                    return None;
+                };
+                return Some(starts_with(&field?, text));
+            }
+            Operator::Between => {
+                let low = form.compared.draft().and_then(|it| self.value(form, it));
+                let high = self.value(form, &form.until);
+                return Some(between(&field?, low?.into(), high?.into()).into());
+            }
         };
         let operand = match &form.compared {
             Compared::Value(draft) => Operand::Value(self.value(form, draft)?),
@@ -230,10 +267,32 @@ impl Reads<'_> {
                 Operand::Parameter(name.clone())
             }
         };
-        Some(Condition::Field {
+        Some(vec![Condition::Field {
             field: field?,
             op,
             operand,
+        }])
+    }
+
+    /// The start or the end of `form`, each value with its order (FS-207).
+    fn cursor(&mut self, form: &Form, cursor: Option<&CursorForm>) -> Option<Cursor> {
+        let cursor = cursor?;
+        let mut orders = form.orders.iter();
+        let values = cursor.values.iter().map(|value| {
+            let on_id = orders.next().is_some_and(|it| is_name(&it.field.text));
+            match &value.compared {
+                Compared::Value(draft) => self
+                    .read(At::Value(value.id), draft, on_id)
+                    .map(Operand::Value),
+                Compared::Asked { name } => Some(Operand::Parameter(name.clone())),
+            }
+        });
+        // Each says what is wrong with it.
+        let values: Vec<Option<Operand>> = values.collect();
+        let values: Option<Vec<Operand>> = values.into_iter().collect();
+        Some(Cursor {
+            values: values?,
+            before: cursor.before,
         })
     }
 
@@ -244,7 +303,11 @@ impl Reads<'_> {
             self.add(at, Severity::Missing, message);
             return None;
         }
-        if form.is_on_id() {
+        self.read(at, draft, form.is_on_id())
+    }
+
+    fn read(&mut self, at: At, draft: &Draft, on_id: bool) -> Option<Value> {
+        if on_id {
             return match draft {
                 Draft::Array(items) => {
                     let ids: Option<Vec<Value>> =
@@ -460,6 +523,8 @@ pub fn check(
             function,
         }));
     }
+    let start_at = reads.cursor(form, form.start_at.as_ref());
+    let end_at = reads.cursor(form, form.end_at.as_ref());
     let limit = number(&form.limit);
     if limit.is_some_and(|it| !it.is_ok_and(|it| (1..=MAX_LIMIT).contains(&it))) {
         let message = tr!("Enter a whole number from 1 to 1,000,000.");
@@ -472,8 +537,8 @@ pub fn check(
     let query = reads.target.clone().map(|target| Query {
         filter,
         orders,
-        start_at: form.start_at.clone(),
-        end_at: form.end_at.clone(),
+        start_at,
+        end_at,
         offset: offset.and_then(Result::ok),
         limit: limit.and_then(Result::ok),
         projection: (!fields.is_empty()).then_some(fields),

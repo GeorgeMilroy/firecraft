@@ -8,16 +8,16 @@ pub(super) mod inputs;
 mod totals;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Cursor, Direction, GroupOperator};
+use firecraft_model::firestore::query::{Direction, GroupOperator};
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, Naming};
 use firecraft_ui_core::app::front::firestore::query::check::{At, Checked, Problem, Severity};
 use firecraft_ui_core::app::front::firestore::query::form::{
-    Compared, ConditionForm, Form, Group, Node, OrderForm, PartId,
+    Compared, ConditionForm, CursorForm, Form, Group, Node, Operator, OrderForm, PartId, is_name,
 };
 use firecraft_ui_core::app::front::firestore::query::text::Unread;
-use firecraft_ui_core::app::front::firestore::query::{Mode, cursor_words, in_short};
+use firecraft_ui_core::app::front::firestore::query::{Mode, in_short};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
@@ -882,6 +882,7 @@ impl AppView {
         let controls = drawn.inputs.conditions.get(&id);
         let list = condition.operator.takes_list();
         let asks = matches!(condition.compared, Compared::Asked { .. });
+        let is_range = condition.operator == Operator::Between;
         let inner = controls.map(|controls| {
             div()
                 .flex_1()
@@ -915,9 +916,39 @@ impl AppView {
                     div()
                         .flex_grow_1()
                         .flex_basis(px(sizes.path[1]))
+                        // Each end of a range keeps its text beside its type.
+                        .when(is_range, |el| {
+                            el.flex_basis(px(sizes.path[0] + sizes.path[1]))
+                        })
                         .min_w_0()
                         .when(!list, |el| el.max_w(px(sizes.value)))
                         .child(value)
+                }))
+                .children(controls.until.as_ref().map(|until| {
+                    div()
+                        .id(("until", id))
+                        .semantics(Role::Group, tr!("Up to"), States::default())
+                        .flex_grow_1()
+                        // The word before it does not push its text under its type.
+                        .flex_basis(px(sizes.path[0] + sizes.path[1]))
+                        .min_w_0()
+                        .max_w(px(sizes.value))
+                        .flex()
+                        .items_start()
+                        .gap(theme.space.xs)
+                        .child(
+                            div()
+                                .h(theme.control_compact)
+                                .flex()
+                                .items_center()
+                                .child(say(
+                                    &tr!("and"),
+                                    Type::Caption,
+                                    theme.colors.text_secondary,
+                                    theme,
+                                )),
+                        )
+                        .child(div().flex_1().min_w_0().child(until.value.clone()))
                 }))
         });
         let own = condition.compared.draft();
@@ -925,9 +956,11 @@ impl AppView {
         let edition = self.front.firestore.edition_in(drawn.tab);
         // The editor says at its place why a value cannot be read.
         let said_there = !condition.is_on_id()
-            && own
-                .zip(builder)
-                .is_some_and(|(own, it)| own.value(it.this(), edition).is_err());
+            && builder.is_some_and(|it| {
+                let until = is_range.then_some(&condition.until);
+                let mut ends = own.into_iter().chain(until);
+                ends.any(|own| own.value(it.this(), edition).is_err())
+            });
         let said = drawn.said(At::Field(id), |_| false).into_iter().chain(
             drawn.said(At::Value(id), |problem| {
                 said_there && problem.severity == Severity::Wrong
@@ -948,7 +981,7 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .when(!list && !asks, |el| {
+                    .when(!list && !asks && !is_range, |el| {
                         // The buttons stay beside the value.
                         el.max_w(px(sizes.path[1] + sizes.operator + sizes.value))
                     })
@@ -1076,7 +1109,7 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The start and the end that a query brought with it (FS-207).
+    /// Where the documents start and end: a value of each order, or of the first ones (FS-207).
     fn cursors_row(
         &self,
         drawn: &Drawn<'_>,
@@ -1084,58 +1117,192 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (theme, tab, form) = (drawn.theme, drawn.tab, drawn.form);
-        let c = theme.colors;
-        let one = |cursor: &Option<Cursor>, end: bool| {
-            let words = cursor_words(cursor.as_ref()?, end, collection.this());
-            let (id, remove) = if end {
-                ("remove-end", tr!("Remove the end"))
-            } else {
-                ("remove-start", tr!("Remove the start"))
-            };
-            Some(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.xs)
-                    .child(say(&words, Type::Body, c.text, theme).min_w_0())
-                    .child(
-                        Button::icon_only(id, Icon::X, remove)
-                            .height(Height::Compact)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.change_parts(
-                                    tab,
-                                    |form| {
-                                        *(if end {
-                                            &mut form.end_at
-                                        } else {
-                                            &mut form.start_at
-                                        }) = None;
-                                        None
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-        };
-        let rows = [one(&form.start_at, false), one(&form.end_at, true)];
-        let cut = form.cursors_cut().then(|| {
-            let words = tr!("The order was changed: values of the start or the end were removed.");
-            say(&words, Type::Caption, c.text_secondary, theme)
-        });
-        if cut.is_none() && rows.iter().all(Option::is_none) {
+        let held = [&form.start_at, &form.end_at];
+        if form.orders.is_empty() && !form.cursors_cut() && held.iter().all(|it| it.is_none()) {
             return None;
         }
+        let add = |id: &'static str, end: bool, label: String, cx: &mut Context<Self>| {
+            Self::one_more(
+                id,
+                label,
+                theme,
+                move |this, window, cx| this.add_cursor_value(tab, end, window, cx),
+                cx,
+            )
+        };
+        let (mut rows, mut more) = (Vec::new(), Vec::new());
+        for (end, cursor) in [(false, &form.start_at), (true, &form.end_at)] {
+            if let Some(cursor) = cursor {
+                rows.push(self.cursor_row(drawn, collection, cursor, end, cx));
+            } else if !form.orders.is_empty() {
+                more.push(if end {
+                    add("add-end", end, tr!("Add an end"), cx)
+                } else {
+                    add("add-start", end, tr!("Add a start"), cx)
+                });
+            }
+        }
+        let cut = form.cursors_cut().then(|| {
+            let words = tr!("The order was changed: values of the start or the end were removed.");
+            say(&words, Type::Caption, theme.colors.text_secondary, theme)
+        });
         let content = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(theme.space.xxs)
-            .children(rows.into_iter().flatten())
+            .gap(theme.space.xs)
+            .children(rows)
+            .when(!more.is_empty(), |el| {
+                el.child(div().flex().flex_wrap().gap(theme.space.s).children(more))
+            })
             .children(cut);
         Some(self.row(&tr!("Range"), content, theme))
+    }
+
+    /// Adds a value for the next order, of the type that its field has in the loaded documents.
+    fn add_cursor_value(
+        &mut self,
+        tab: TabId,
+        end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return;
+        };
+        let form = collection.builder.form();
+        let cursor = if end { &form.end_at } else { &form.start_at };
+        let held = cursor.as_ref().map_or(0, |cursor| cursor.values.len());
+        let path = form
+            .orders
+            .get(held)
+            .map(|it| it.field.text.trim().to_owned());
+        let known = collection.known_fields();
+        let known = known
+            .iter()
+            .find(|field| Some(&field.path) == path.as_ref());
+        let kind = known.and_then(|field| field.kind);
+        let this = collection.this().clone();
+        let how = |form: &mut Form| form.add_cursor_value(end, kind, &this);
+        self.change_parts(tab, how, window, cx);
+    }
+
+    fn cursor_row(
+        &self,
+        drawn: &Drawn<'_>,
+        collection: &Collection,
+        cursor: &CursorForm,
+        end: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (theme, tab, form) = (drawn.theme, drawn.tab, drawn.form);
+        let c = theme.colors;
+        let sizes = theme.widths.query;
+        let (id, title, before, after) = if end {
+            ("end", tr!("End"), tr!("Ends before"), tr!("Ends at"))
+        } else {
+            ("start", tr!("Start"), tr!("Starts at"), tr!("Starts after"))
+        };
+        let ways = Choice::segments(
+            (id, 0_u64),
+            title.clone(),
+            vec![Item::new("before", before), Item::new("after", after)],
+            usize::from(!cursor.before),
+        )
+        .compact()
+        .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
+            this.change_query(tab, |form| form.set_before(end, at == 0), window, cx);
+        }));
+        let mut values = Vec::with_capacity(cursor.values.len());
+        for (at, value) in cursor.values.iter().enumerate() {
+            let order = form.orders.get(at).map(|order| order.field.text.trim());
+            let of = order.filter(|text| !text.is_empty()).map_or_else(
+                || tr!("Order {number}", number = at.saturating_add(1).to_string()),
+                |text| inert(text).0,
+            );
+            let entered = drawn.inputs.cursors.get(&value.id);
+            let shown = match (&value.compared, entered) {
+                (Compared::Asked { name }, _) => {
+                    let text = format!("${}", inert(name).0);
+                    say(&text, Type::Body, c.text, theme).into_any_element()
+                }
+                (_, Some(entered)) => entered.value.clone().into_any_element(),
+                _ => continue,
+            };
+            let builder = &collection.builder;
+            let edition = self.front.firestore.edition_in(tab);
+            let own = value.compared.draft();
+            // The editor says at its place why a value cannot be read.
+            let on_id = order.is_some_and(is_name);
+            let said_there =
+                !on_id && own.is_some_and(|own| own.value(builder.this(), edition).is_err());
+            let said = drawn.said(At::Value(value.id), |problem| {
+                said_there && problem.severity == Severity::Wrong
+            });
+            values.push(
+                div()
+                    .id(("cursor", value.id))
+                    .semantics(Role::Group, of.clone(), States::default())
+                    .flex_grow_1()
+                    .flex_basis(px(sizes.path[1]))
+                    .min_w_0()
+                    .max_w(px(sizes.value))
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.xxs)
+                    .child(say(&of, Type::Caption, c.text_secondary, theme))
+                    .child(shown)
+                    .children(said),
+            );
+        }
+        let one_more = (cursor.values.len() < form.orders.len()).then(|| {
+            Self::one_more(
+                if end { "more-end" } else { "more-start" },
+                tr!("Value of the next order"),
+                theme,
+                move |this, window, cx| this.add_cursor_value(tab, end, window, cx),
+                cx,
+            )
+        });
+        let fewer = (cursor.values.len() > 1).then(|| {
+            Button::icon_only(
+                if end { "fewer-end" } else { "fewer-start" },
+                Icon::Minus,
+                tr!("Remove the last value"),
+            )
+            .height(Height::Compact)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.change_parts(tab, |form| form.drop_cursor_value(end), window, cx);
+            }))
+        });
+        let (remove, label) = if end {
+            ("remove-end", tr!("Remove the end"))
+        } else {
+            ("remove-start", tr!("Remove the start"))
+        };
+        let remove = Button::icon_only(remove, Icon::X, label)
+            .height(Height::Compact)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let how = |form: &mut Form| {
+                    form.remove_cursor(end);
+                    None
+                };
+                this.change_parts(tab, how, window, cx);
+            }));
+        div()
+            .id(id)
+            .semantics(Role::Group, title, States::default())
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap(theme.space.xs)
+            .child(ways)
+            .children(values)
+            .children(one_more)
+            .children(fewer)
+            .child(remove)
+            .into_any_element()
     }
 
     fn limits_row(&self, drawn: &Drawn<'_>) -> AnyElement {

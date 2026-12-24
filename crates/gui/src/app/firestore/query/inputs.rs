@@ -11,11 +11,12 @@ use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::{At, KINDS, Severity};
 use firecraft_ui_core::app::front::firestore::query::fields::{Known, completions};
 use firecraft_ui_core::app::front::firestore::query::form::{
-    ConditionForm, Form, Function, Operator, PartId,
+    ConditionForm, Form, Function, Operator, OrderForm, PartId, is_name,
 };
 use firecraft_ui_core::app::front::firestore::query::local::LocalFilter;
 use firecraft_ui_core::app::front::firestore::query::{Builder, Mode};
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::editors::Draft;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::Markers;
 use firecraft_ui_core::dates::SystemTime;
@@ -57,6 +58,8 @@ pub(super) struct Condition {
     pub field: Entity<SuggestField>,
     pub operator: Entity<Select>,
     pub value: Option<Entity<ValueEditor>>,
+    /// The end of a range.
+    pub until: Option<Valued>,
     /// In place of the value, how it is asked for when the query runs.
     pub asked: Option<Asked>,
     events: Vec<Subscription>,
@@ -65,6 +68,12 @@ pub(super) struct Condition {
 /// A field path of an order, or of what is returned.
 pub(super) struct Path {
     pub field: Entity<SuggestField>,
+    _events: Subscription,
+}
+
+/// One value that is entered apart from others.
+pub(super) struct Valued {
+    pub value: Entity<ValueEditor>,
     _events: Subscription,
 }
 
@@ -105,6 +114,8 @@ pub(in crate::app::firestore) struct Inputs {
     pub(super) conditions: HashMap<PartId, Condition>,
     pub(super) paths: HashMap<PartId, Path>,
     pub(super) functions: HashMap<PartId, Calculated>,
+    /// The values of the start and of the end.
+    pub(super) cursors: HashMap<PartId, Valued>,
     texts: HashMap<Text, Typed>,
     json: Option<Typed>,
 }
@@ -126,6 +137,7 @@ impl Inputs {
         field
             .map(|field| field.focus_handle(cx))
             .or_else(|| function.map(|function| function.focus_handle(cx)))
+            .or_else(|| Some(self.cursors.get(&id)?.value.focus_handle(cx)))
     }
 }
 
@@ -154,7 +166,7 @@ fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition)
     let on_id = condition.is_on_id();
     let kinds = if condition.operator.takes_list() {
         vec![Kind::Array]
-    } else if on_id {
+    } else if on_id || condition.operator == Operator::StartsWith {
         vec![Kind::String]
     } else {
         KINDS.to_vec()
@@ -170,6 +182,65 @@ fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition)
         } else {
             in_the_query()
         },
+    }
+}
+
+/// What the value of an order may be that a cursor holds.
+fn allowed_at(order: Option<&OrderForm>, collection: &Collection, edition: Edition) -> Allowed {
+    let on_id = order.is_some_and(|order| is_name(&order.field.text));
+    Allowed {
+        this: collection.this().clone(),
+        edition,
+        kinds: if on_id {
+            vec![Kind::String]
+        } else {
+            KINDS.to_vec()
+        },
+        items: None,
+        level: 0,
+        breaks: if on_id {
+            Breaks::of_path()
+        } else {
+            in_the_query()
+        },
+    }
+}
+
+/// What an empty field for the document's ID shows.
+fn example_of_id(form: &Form) -> SharedString {
+    if form.all_named {
+        tr!("Path of a document").into()
+    } else {
+        tr!("ID of a document").into()
+    }
+}
+
+/// Brings `kept` in line with `draft`, or makes the editor whose changes `takes` writes down.
+fn show_value(
+    kept: Option<Valued>,
+    draft: &Draft,
+    allowed: Allowed,
+    takes: impl Fn(&mut AppView, Draft, &mut Window, &mut Context<AppView>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> Valued {
+    if let Some(kept) = kept {
+        kept.value
+            .update(cx, |value, cx| value.set(draft, allowed, window, cx));
+        return kept;
+    }
+    let value = cx.new(|cx| ValueEditor::new(draft.clone(), allowed, window, cx));
+    let events = cx.subscribe_in(
+        &value,
+        window,
+        move |this, value, _: &editor::Changed, window, cx| {
+            let draft = value.read(cx).draft().clone();
+            takes(this, draft, window, cx);
+        },
+    );
+    Valued {
+        value,
+        _events: events,
     }
 }
 
@@ -344,9 +415,28 @@ impl AppView {
             self.sync_asked(which, form, condition, controls, window, cx);
             if !condition.operator.takes_value() || controls.asked.is_some() {
                 controls.value = None;
+                controls.until = None;
                 controls.events.truncate(2);
                 continue;
             }
+            let example = condition.is_on_id().then(|| example_of_id(form));
+            let is_range = condition.operator == Operator::Between;
+            controls.until = is_range.then(|| {
+                let allowed = allowed(condition, collection, edition);
+                let takes = move |this: &mut Self,
+                                  draft: Draft,
+                                  window: &mut Window,
+                                  cx: &mut Context<Self>| {
+                    this.change_query(which, |form| form.set_until(id, draft), window, cx);
+                };
+                let kept = controls.until.take();
+                let until = show_value(kept, &condition.until, allowed, takes, window, cx);
+                let example = example.clone();
+                until
+                    .value
+                    .update(cx, |value, cx| value.set_placeholder(example, cx));
+                until
+            });
             let Some(draft) = condition.compared.draft() else {
                 continue;
             };
@@ -368,13 +458,6 @@ impl AppView {
                 controls.value = Some(value.clone());
                 value
             };
-            let example = condition.is_on_id().then(|| {
-                if form.all_named {
-                    tr!("Path of a document").into()
-                } else {
-                    tr!("ID of a document").into()
-                }
-            });
             value.update(cx, |value, cx| value.set_placeholder(example, cx));
         }
 
@@ -405,6 +488,36 @@ impl AppView {
                 }
             });
             show_path(&kept.field, &path.text, &source, wrong(At::Field(id)), cx);
+        }
+
+        let cursors = [&form.start_at, &form.end_at].into_iter().flatten();
+        let held: Vec<_> = cursors
+            .flat_map(|cursor| cursor.values.iter().enumerate())
+            .collect();
+        inputs
+            .cursors
+            .retain(|id, _| held.iter().any(|(_, value)| value.id == *id));
+        for (at, held) in held {
+            let (id, order) = (held.id, form.orders.get(at));
+            let Some(draft) = held.compared.draft() else {
+                inputs.cursors.remove(&id);
+                continue;
+            };
+            let allowed = allowed_at(order, collection, edition);
+            let takes = move |this: &mut Self,
+                              draft: Draft,
+                              window: &mut Window,
+                              cx: &mut Context<Self>| {
+                this.change_query(tab, |form| form.set_cursor_draft(id, draft), window, cx);
+            };
+            let kept = inputs.cursors.remove(&id);
+            let valued = show_value(kept, draft, allowed, takes, window, cx);
+            let on_id = order.is_some_and(|order| is_name(&order.field.text));
+            let example = on_id.then(|| example_of_id(form));
+            valued
+                .value
+                .update(cx, |value, cx| value.set_placeholder(example, cx));
+            inputs.cursors.insert(id, valued);
         }
 
         inputs
@@ -482,6 +595,7 @@ impl AppView {
         inputs.conditions.clear();
         inputs.paths.clear();
         inputs.functions.clear();
+        inputs.cursors.clear();
         inputs.texts.clear();
         let typed =
             inputs.json.get_or_insert_with(|| {
@@ -624,6 +738,7 @@ impl AppView {
             field,
             operator,
             value: None,
+            until: None,
             asked: None,
             events: vec![typed, chosen],
         }

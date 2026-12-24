@@ -202,7 +202,7 @@ impl AppView {
         let builder = self.written(which);
         let conditions = builder.map(|it| it.form().conditions()).unwrap_or_default();
         let condition = conditions.into_iter().find(|it| it.id == id);
-        let Some(condition) = condition.filter(|it| it.operator.takes_value()) else {
+        let Some(condition) = condition.filter(|it| it.operator.can_ask()) else {
             return Vec::new();
         };
         let asks = matches!(condition.compared, Compared::Value(_));

@@ -1,7 +1,7 @@
 //! The values of a query that are asked for when it runs (FS-057, FS-208): how the parts declare
 //! them. What is asked for by one name is declared once.
 
-use firecraft_model::firestore::query::{Operand, Parameter, WhenEmpty, is_parameter_name};
+use firecraft_model::firestore::query::{Parameter, WhenEmpty, is_parameter_name};
 use firecraft_model::firestore::{DatabaseName, Kind};
 
 use super::form::{Compared, ConditionForm, Form, PartId};
@@ -45,7 +45,7 @@ impl Form {
     fn uses(&self, name: &str) -> bool {
         let cursors = [&self.start_at, &self.end_at].into_iter().flatten();
         let mut values = cursors.flat_map(|cursor| &cursor.values);
-        values.any(|value| matches!(value, Operand::Parameter(it) if it == name))
+        values.any(|value| matches!(&value.compared, Compared::Asked { name: it } if it == name))
             || self
                 .conditions()
                 .iter()
@@ -198,7 +198,7 @@ impl Form {
         }
     }
 
-    fn forget_unused(&mut self) {
+    pub(super) fn forget_unused(&mut self) {
         let used: Vec<bool> = self
             .parameters
             .iter()

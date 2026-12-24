@@ -19,9 +19,10 @@ use firecraft_engine::{Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::query::{
-    Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name, write_query,
+    Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name,
+    start_after_document, write_query,
 };
-use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind};
+use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind};
 use firecraft_model::json::{Style, write};
 
 use self::arranged::Arranged;
@@ -1703,6 +1704,49 @@ impl Collection {
         self.builder.open = true;
         self.looks.runs = false;
         Ok(())
+    }
+
+    /// The query that is written, starting just after the document at `spot`, whose fields `row`
+    /// holds: the orders that a page is read with are the user's own there (FS-207). Or why it
+    /// cannot start there.
+    pub fn starting_after(
+        &self,
+        spot: &Spot,
+        row: &DataRow,
+        edition: Edition,
+    ) -> Result<Query, String> {
+        let checked = self.builder.checked(edition);
+        let Some(query) = checked.runnable() else {
+            return Err(tr!(
+                "The query that is written cannot be run. Finish it or clear it first."
+            ));
+        };
+        let Some(Ok(path)) = spot.path().map(DocumentPath::parse) else {
+            return Err(tr!("The path of the document cannot be read."));
+        };
+        let document = Document {
+            path,
+            fields: row.fields.clone(),
+            create_time: None,
+            update_time: None,
+        };
+        let mut query = query.clone();
+        if start_after_document(&mut query, &document, &self.this).is_err() {
+            return Err(tr!(
+                "What is loaded of the document lacks a field that the query orders by."
+            ));
+        }
+        match self.builder.refuses(&query, edition) {
+            Some(reason) => Err(reason),
+            None => Ok(query),
+        }
+    }
+
+    /// Writes `query` in the place of the one that is written, in view, for the user to run.
+    pub fn write_query(&mut self, query: &Query) {
+        self.builder.put(query);
+        self.builder.open = true;
+        self.looks.runs = false;
     }
 
     /// Why no condition on the column `key` can be added to the query that is written.

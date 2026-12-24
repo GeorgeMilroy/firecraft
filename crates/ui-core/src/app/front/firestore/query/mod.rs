@@ -18,9 +18,7 @@ use std::rc::Rc;
 
 use firecraft_engine::commands::firestore_queries::AnswersParams;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{
-    Answers, Cursor, Operand, Query, query_violations, write_query,
-};
+use firecraft_model::firestore::query::{Answers, Query, query_violations, write_query};
 use firecraft_model::firestore::{DatabaseName, Edition, rest};
 use firecraft_model::json::{self, Style};
 
@@ -31,8 +29,7 @@ use self::form::Form;
 use self::text::{Unread, read_text};
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::json::inert_json;
-use crate::data_views::settings::DisplaySettings;
-use crate::data_views::value::{ShowContext, display_text, inert};
+use crate::data_views::value::inert;
 use crate::wire;
 
 /// How the query is written.
@@ -384,28 +381,6 @@ pub(super) fn given(answers: &Answers) -> AnswersParams {
     AnswersParams {
         values,
         wildcards: answers.wildcards.clone(),
-    }
-}
-
-/// Where `cursor` lets the documents start or, for the `end`, stop, in words (FS-207).
-#[must_use]
-pub fn cursor_words(cursor: &Cursor, end: bool, this: &DatabaseName) -> String {
-    let settings = DisplaySettings::default();
-    let context = ShowContext {
-        settings: &settings,
-        this,
-        system: None,
-    };
-    let values = cursor.values.iter().map(|operand| match operand {
-        Operand::Value(value) => display_text(Some(value), &context),
-        Operand::Parameter(name) => format!("${}", inert(name).0),
-    });
-    let values = values.collect::<Vec<_>>().join(", ");
-    match (end, cursor.before) {
-        (false, true) => tr!("Starts at {values}", values = values),
-        (false, false) => tr!("Starts after {values}", values = values),
-        (true, true) => tr!("Ends before {values}", values = values),
-        (true, false) => tr!("Ends at {values}", values = values),
     }
 }
 

@@ -163,6 +163,8 @@ fn every_operator_is_offered_and_one_without_a_value_has_no_editor() {
             "<=",
             ">",
             ">=",
+            "between",
+            "starts with",
             "array-contains",
             "array-contains-any",
             "in",
@@ -173,7 +175,11 @@ fn every_operator_is_offered_and_one_without_a_value_has_no_editor() {
             "is not NaN"
         ]
     );
-    rig.click(&mut stage, "ListBoxOption", "is null");
+    // The list scrolls to it.
+    for _ in 0..12 {
+        rig.press(&mut stage, "down");
+    }
+    rig.press(&mut stage, "enter");
     assert!(stage.tree().find("TextInput", "Value").is_none());
     assert!(stage.tree().find("ComboBox", "Type").is_none());
     run(&rig, &mut stage);
@@ -769,21 +775,95 @@ fn a_start_and_an_end_are_shown_and_go_with_the_order_they_are_of() {
     );
     rig.click(&mut stage, "Button", "Actions for the query");
     rig.click(&mut stage, "MenuItem", "Paste a query");
-    assert!(says(&mut stage, "Starts at 33") && says(&mut stage, "Ends before 47"));
+    let held = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let values = tree.all("TextInput").filter(|it| it.name == "Value");
+        values.map(|it| it.value.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&mut stage), ["33", "47"]);
+    assert!(stage.node("RadioButton", "Ends before").toggled.as_deref() == Some("True"));
     run(&rig, &mut stage);
     assert_eq!(ids(&mut stage), ["emil", "ada", "berto"]);
     pictures(&rig, &mut stage, "query-range", true);
     rig.click(&mut stage, "Button", "Remove the end");
-    assert!(!says(&mut stage, "Ends before 47"));
+    assert_eq!(held(&mut stage), ["33"]);
     run(&rig, &mut stage);
     assert_eq!(ids(&mut stage), ["emil", "ada", "berto", "fumiko", "dana"]);
     // A change of the order takes the value away, and the view says so.
     rig.click(&mut stage, "RadioButton", "Descending");
-    assert!(!says(&mut stage, "Starts at 33"));
+    assert!(held(&mut stage).is_empty());
     assert!(says(
         &mut stage,
         "values of the start or the end were removed"
     ));
+}
+
+#[test]
+fn a_start_is_entered_and_taken_from_a_document() {
+    covers!(UI: "FS-207");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add order");
+    types(&rig, &mut stage, "age");
+    rig.click(&mut stage, "Button", "Add a start");
+    types(&rig, &mut stage, "41");
+    rig.click(&mut stage, "RadioButton", "Starts after");
+    rig.click(&mut stage, "Button", "Add an end");
+    types(&rig, &mut stage, "50");
+    rig.network.forget_sent();
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["fumiko"]);
+    rig.click(&mut stage, "Button", "Remove the end");
+    rig.click(&mut stage, "Button", "Remove the start");
+    run(&rig, &mut stage);
+    assert_eq!(queries(&rig), 2);
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    rig.click(&mut stage, "MenuItem", "Start after this document");
+    assert_eq!(queries(&rig), 2, "it is written, and not run");
+    pictures(&rig, &mut stage, "query-start-after", false);
+    rig.adapt(&mut stage, first());
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["fumiko", "dana"]);
+}
+
+#[test]
+fn a_text_is_found_by_its_start_and_a_number_between_two() {
+    covers!(UI: "FS-206");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    condition(&rig, &mut stage, "name", "starts with", "D");
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["dana"]);
+    rig.click(&mut stage, "Button", "Clear");
+    condition(&rig, &mut stage, "age", "between", "");
+    for kind in ["Integer", "Integer"] {
+        let tree = stage.tree();
+        let types = tree.all("ComboBox").filter(|it| it.name == "Type");
+        let text = types.into_iter().find(|it| !it.value.contains(kind));
+        if let Some(select) = text.cloned() {
+            stage.click(&select);
+            rig.click(&mut stage, "ListBoxOption", kind);
+        }
+    }
+    let tree = stage.tree();
+    let values: Vec<_> = tree
+        .all("TextInput")
+        .filter(|it| it.name == "Value")
+        .cloned()
+        .collect();
+    assert_eq!(values.len(), 2);
+    for (field, text) in values.iter().zip(["36", "47"]) {
+        stage.click(field);
+        types(&rig, &mut stage, text);
+    }
+    pictures(&rig, &mut stage, "query-between", false);
+    rig.adapt(&mut stage, first());
+    run(&rig, &mut stage);
+    assert_eq!(ids(&mut stage), ["ada", "berto", "fumiko"]);
+    // The JSON shows the two conditions that are sent.
+    as_json(&rig, &mut stage);
+    let text = stage.node("MultilineTextInput", "Query as JSON").value;
+    assert!(text.contains("GREATER_THAN_OR_EQUAL") && text.contains("LESS_THAN_OR_EQUAL"));
 }
 
 #[test]

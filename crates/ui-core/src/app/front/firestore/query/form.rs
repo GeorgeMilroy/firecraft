@@ -21,18 +21,24 @@ pub type PartId = u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operator {
     Compares(FieldOperator),
+    /// A text that begins with the value: written as the range of those texts (FS-206).
+    StartsWith,
+    /// From one value to another, both included: written as two conditions (FS-206).
+    Between,
     Is(UnaryOperator),
 }
 
 impl Operator {
     /// Every operator, the most used first.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Compares(FieldOperator::Equal),
         Self::Compares(FieldOperator::NotEqual),
         Self::Compares(FieldOperator::LessThan),
         Self::Compares(FieldOperator::LessThanOrEqual),
         Self::Compares(FieldOperator::GreaterThan),
         Self::Compares(FieldOperator::GreaterThanOrEqual),
+        Self::Between,
+        Self::StartsWith,
         Self::Compares(FieldOperator::ArrayContains),
         Self::Compares(FieldOperator::ArrayContainsAny),
         Self::Compares(FieldOperator::In),
@@ -49,6 +55,8 @@ impl Operator {
     pub fn label(self) -> String {
         match self {
             Self::Compares(op) => op.symbol().as_str().to_owned(),
+            Self::StartsWith => tr!("starts with"),
+            Self::Between => tr!("between"),
             Self::Is(UnaryOperator::IsNull) => tr!("is null"),
             Self::Is(UnaryOperator::IsNotNull) => tr!("is not null"),
             Self::Is(UnaryOperator::IsNan) => tr!("is NaN"),
@@ -58,6 +66,13 @@ impl Operator {
 
     #[must_use]
     pub const fn takes_value(self) -> bool {
+        !matches!(self, Self::Is(_))
+    }
+
+    /// Whether its value can be asked for when the query runs: one that is written as others are
+    /// needs its values for that.
+    #[must_use]
+    pub const fn can_ask(self) -> bool {
         matches!(self, Self::Compares(_))
     }
 
@@ -94,6 +109,24 @@ pub struct ConditionForm {
     pub field: String,
     pub operator: Operator,
     pub compared: Compared,
+    /// The end of a range; kept, and not used, by any other operator.
+    pub until: Draft,
+}
+
+/// The value of an order that a cursor starts or ends at.
+#[derive(Clone, PartialEq)]
+pub struct CursorValue {
+    pub id: PartId,
+    pub compared: Compared,
+}
+
+/// Where the documents start or end (FS-207).
+#[derive(Clone, PartialEq)]
+pub struct CursorForm {
+    /// A value for each of the first orders, in their order.
+    pub values: Vec<CursorValue>,
+    /// It is just before the document with these values, not just after it.
+    pub before: bool,
 }
 
 impl ConditionForm {
@@ -191,9 +224,8 @@ pub struct Form {
     pub offset: String,
     /// The fields that are returned; none for every field (FS-045).
     pub fields: Vec<FieldForm>,
-    /// The cursors of a query that was pasted or opened: shown, and only removed here.
-    pub start_at: Option<Cursor>,
-    pub end_at: Option<Cursor>,
+    pub start_at: Option<CursorForm>,
+    pub end_at: Option<CursorForm>,
     /// A change of the orders took values of a cursor away (FS-207).
     cursors_cut: bool,
     pub aggregations: Vec<AggregationForm>,
@@ -334,8 +366,8 @@ impl Form {
             let field = form.field_form(field.format());
             form.fields.push(field);
         }
-        form.start_at.clone_from(&query.start_at);
-        form.end_at.clone_from(&query.end_at);
+        form.start_at = form.cursor_of(query.start_at.as_ref(), &query.orders, &reader);
+        form.end_at = form.cursor_of(query.end_at.as_ref(), &query.orders, &reader);
         for aggregation in &query.aggregations {
             let (function, field, up_to) = match &aggregation.function {
                 AggregationFunction::Count { up_to } => (Function::Count, String::new(), *up_to),
@@ -351,6 +383,31 @@ impl Form {
             });
         }
         form
+    }
+
+    fn cursor_of(
+        &mut self,
+        cursor: Option<&Cursor>,
+        orders: &[Order],
+        reads: &Reads<'_>,
+    ) -> Option<CursorForm> {
+        let cursor = cursor?;
+        let mut orders = orders.iter();
+        let values = cursor.values.iter().map(|operand| {
+            let order = orders.next();
+            let on_id = order.is_some_and(|order| is_document_name(&order.field));
+            CursorValue {
+                id: self.number(),
+                compared: match operand {
+                    Operand::Value(value) => Compared::Value(reads.draft(value, on_id)),
+                    Operand::Parameter(name) => Compared::Asked { name: name.clone() },
+                },
+            }
+        });
+        Some(CursorForm {
+            values: values.collect(),
+            before: cursor.before,
+        })
     }
 
     fn nodes_of(&mut self, filters: &[Filter], reads: &Reads<'_>) -> Vec<Node> {
@@ -382,6 +439,7 @@ impl Form {
                         field,
                         operator,
                         compared,
+                        until: text_draft(),
                     })
                 }
             })
@@ -601,6 +659,7 @@ impl Form {
                 if let Compared::Value(draft) = &mut condition.compared {
                     *draft = as_ids(draft, list);
                 }
+                condition.until = as_ids(&condition.until, false);
             }
         }
         self.suit_asked(id);
@@ -614,6 +673,12 @@ impl Form {
         };
         let (had, has) = (condition.operator.takes_list(), operator.takes_list());
         condition.operator = operator;
+        let asks = matches!(condition.compared, Compared::Asked { .. });
+        if asks && operator.takes_value() && !operator.can_ask() {
+            condition.compared = Compared::Value(text_draft());
+            self.forget_unused();
+            return;
+        }
         let Compared::Value(draft) = &mut condition.compared else {
             self.suit_asked(id);
             return;
@@ -628,6 +693,90 @@ impl Form {
                 _ => text_draft(),
             };
             *draft = first;
+        }
+        if operator == Operator::StartsWith && !matches!(draft, Draft::String(_)) {
+            *draft = as_ids(draft, false);
+        }
+        let is_blank = matches!(&condition.until, Draft::String(text) if text.is_empty());
+        if operator == Operator::Between && is_blank {
+            condition.until = emptied(draft);
+        }
+    }
+
+    /// Sets the end of the range of the condition `id`.
+    pub fn set_until(&mut self, id: PartId, given: Draft) {
+        if let Some(condition) = condition_mut(&mut self.root, id) {
+            condition.until = given;
+        }
+    }
+
+    const fn cursor_mut(&mut self, end: bool) -> &mut Option<CursorForm> {
+        if end {
+            &mut self.end_at
+        } else {
+            &mut self.start_at
+        }
+    }
+
+    /// Has the documents start, or `end`, at a value of the next order that has none there yet:
+    /// an empty one of the type `kind`. Gives its number.
+    pub fn add_cursor_value(
+        &mut self,
+        end: bool,
+        kind: Option<Kind>,
+        this: &DatabaseName,
+    ) -> Option<PartId> {
+        let id = self.number();
+        let held = self
+            .cursor_mut(end)
+            .as_ref()
+            .map_or(0, |it| it.values.len());
+        let order = self.orders.get(held)?;
+        let kind = kind.filter(|kind| *kind != Kind::Null && !is_name(&order.field.text));
+        let draft = kind.and_then(|kind| blank(kind, this));
+        let cursor = self.cursor_mut(end).get_or_insert_with(|| CursorForm {
+            values: Vec::new(),
+            before: !end,
+        });
+        cursor.values.push(CursorValue {
+            id,
+            compared: Compared::Value(draft.unwrap_or_else(text_draft)),
+        });
+        self.cursors_cut = false;
+        Some(id)
+    }
+
+    /// Takes the last value of the start, or of the `end`, away. Gives the one before it.
+    pub fn drop_cursor_value(&mut self, end: bool) -> Option<PartId> {
+        let cursor = self.cursor_mut(end);
+        let held = cursor.as_mut()?;
+        held.values.pop();
+        let last = held.values.last().map(|it| it.id);
+        if last.is_none() {
+            *cursor = None;
+        }
+        self.forget_unused();
+        last
+    }
+
+    pub fn remove_cursor(&mut self, end: bool) {
+        *self.cursor_mut(end) = None;
+        self.forget_unused();
+    }
+
+    /// Whether the start, or the `end`, is before the document with its values, or after it.
+    pub const fn set_before(&mut self, end: bool, before: bool) {
+        if let Some(cursor) = self.cursor_mut(end) {
+            cursor.before = before;
+        }
+    }
+
+    /// Sets the value `id` of a cursor.
+    pub fn set_cursor_draft(&mut self, id: PartId, given: Draft) {
+        let cursors = [&mut self.start_at, &mut self.end_at];
+        let mut values = cursors.into_iter().flatten().flat_map(|it| &mut it.values);
+        if let Some(value) = values.find(|value| value.id == id) {
+            value.compared = Compared::Value(given);
         }
     }
 
@@ -650,13 +799,18 @@ impl Form {
             &condition.compared,
             Compared::Value(Draft::String(text)) if text.is_empty()
         );
-        let one = condition.operator != Operator::Compares(FieldOperator::ArrayContains)
+        let of_items = Operator::Compares(FieldOperator::ArrayContains);
+        let one = ![of_items, Operator::StartsWith].contains(&condition.operator)
             && !condition.operator.takes_list();
         if untouched
             && one
             && kind != Kind::Null
             && let Some(draft) = blank(kind, this)
         {
+            let is_blank = matches!(&condition.until, Draft::String(text) if text.is_empty());
+            if is_blank && condition.operator == Operator::Between {
+                condition.until = draft.clone();
+            }
             condition.compared = Compared::Value(draft);
         }
     }
@@ -794,6 +948,17 @@ const fn empty_condition(id: PartId) -> ConditionForm {
         field: String::new(),
         operator: Operator::Compares(FieldOperator::Equal),
         compared: Compared::Value(text_draft()),
+        until: text_draft(),
+    }
+}
+
+/// An empty value of the type of `draft`, where that is entered as a text.
+fn emptied(draft: &Draft) -> Draft {
+    match draft {
+        Draft::Integer(_) => Draft::Integer(String::new()),
+        Draft::Double(_) => Draft::Double(String::new()),
+        Draft::Timestamp(_) => Draft::Timestamp(String::new()),
+        _ => text_draft(),
     }
 }
 

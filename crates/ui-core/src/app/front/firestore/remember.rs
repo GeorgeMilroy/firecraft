@@ -6,7 +6,7 @@
 //! became is looked up on this device once it ran. What comes back from the store may be damaged
 //! or of another place: a query is taken only when it reads what its tab shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use firecraft_engine::commands::query_history::{self, EntryView};
 use firecraft_engine::commands::view_state::ViewState;
@@ -17,6 +17,7 @@ use firecraft_model::firestore::query::{Answers, Query, read_query};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use super::collection::{DataView, Kept, Ran};
+use super::document::{Document, Section};
 use super::library::answers_of;
 use super::query::check::{asks_where, elsewhere};
 use super::query::index::{part_of, text};
@@ -26,6 +27,7 @@ use crate::app::connections::Connections;
 use crate::app::following::ended;
 use crate::app::front::session::{view_joined, view_split};
 use crate::app::workspace::model::{Detail, TabId, Workspace};
+use crate::data_views::tree_nodes::NodePath;
 use crate::tokens::workspace::{RUN_LOOKUPS, RUNS_LOOKED_THROUGH};
 use crate::wire;
 
@@ -58,6 +60,32 @@ impl Returned {
                 "Its query was changed after it ran last. It is here as it was run, without those \
                  changes."
             ),
+        }
+    }
+}
+
+/// Where a tab was scrolled to (UX-308). In memory only: a restart forgets it (UX-024).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scrolled {
+    /// How many rows were above the view, the part of one included; in points at the usual size
+    /// where what is shown has no rows of one height.
+    pub down: f64,
+    /// How far it was scrolled across, in points at the usual size.
+    pub across: f64,
+}
+
+/// The part of a document that a tab shows, and which of its fields are unfolded there.
+#[derive(Clone)]
+pub(super) struct Unfolded {
+    pub section: Section,
+    pub open: HashSet<NodePath>,
+}
+
+impl Unfolded {
+    fn of(document: &Document) -> Self {
+        Self {
+            section: document.section,
+            open: document.open.clone(),
         }
     }
 }
@@ -207,11 +235,19 @@ pub(super) struct Remembered {
     entries: Vec<Entry>,
     coming: HashMap<(TabId, Spot), Coming>,
     returned: HashMap<(TabId, Spot), Returned>,
+    /// Where tabs were scrolled to that hold nothing now, until what they show is there again.
+    scrolled: HashMap<(TabId, Spot), Scrolled>,
+    /// How such a tab showed a document.
+    sections: HashMap<(TabId, Spot), Unfolded>,
 }
 
 impl Remembered {
     /// Drops what no tab stands for any more.
     pub(super) fn let_go(&mut self, workspace: &Workspace) {
+        self.scrolled
+            .retain(|(tab, spot), _| is_kept_for(workspace, *tab, spot));
+        self.sections
+            .retain(|(tab, spot), _| is_kept_for(workspace, *tab, spot));
         self.coming
             .retain(|(tab, spot), _| is_kept_for(workspace, *tab, spot));
         self.returned
@@ -221,6 +257,22 @@ impl Remembered {
     /// Whether the query that `tab` has at `spot` is still on its way.
     pub(super) fn is_coming(&self, tab: TabId, spot: &Spot) -> bool {
         self.coming.contains_key(&(tab, spot.clone()))
+    }
+
+    /// Notes what `tab` showed of a document that it lets go of.
+    pub(super) fn leaves_document(&mut self, tab: TabId, document: &Document) {
+        self.sections
+            .insert((tab, document.spot().clone()), Unfolded::of(document));
+    }
+
+    /// How `tab` showed the document at `spot` last, once.
+    pub(super) fn take_section(&mut self, tab: TabId, spot: &Spot) -> Option<Unfolded> {
+        self.sections.remove(&(tab, spot.clone()))
+    }
+
+    /// What `tab` shows at `spot` next is not what it was scrolled in.
+    pub(super) fn forget_scrolled(&mut self, tab: TabId, spot: &Spot) {
+        self.scrolled.remove(&(tab, spot.clone()));
     }
 
     /// The tab was loaded: what was said of its query was read.
@@ -270,8 +322,28 @@ impl Firestore {
         }
     }
 
+    /// Notes that `tab`, which does not hold what is at `spot` any more, was scrolled to `at`.
+    pub fn left_scrolled(&mut self, tab: TabId, spot: Spot, at: Scrolled) {
+        self.remembered.scrolled.insert((tab, spot), at);
+    }
+
+    /// Where `tab` is to be scrolled to, once: when what it shows was read again as far as it is
+    /// read at first.
+    pub fn take_scrolled(&mut self, tab: TabId, spot: &Spot) -> Option<Scrolled> {
+        let there = match self.tabs.get(&tab) {
+            Some(Content::Collection(it)) => it.is_read() && !it.is_loading(),
+            Some(Content::Document(it)) => it.row().is_some() && !it.is_loading(),
+            None => self
+                .listed(spot)
+                .is_some_and(|it| it.is_read() && !it.is_loading()),
+        };
+        there
+            .then(|| self.remembered.scrolled.remove(&(tab, spot.clone())))
+            .flatten()
+    }
+
     /// Gives `to`, which shows the same place, the query and the view of `from`: a duplicate, or
-    /// a tab that is opened again. What is still on its way for `from` comes for `to` as well.
+    /// a tab that is opened again, which comes back to where `from` was scrolled to as well. What is still on its way for `from` comes for `to` as well.
     pub(in crate::app::front) fn hand_on(
         &mut self,
         engine: &Invoker,
@@ -282,6 +354,16 @@ impl Firestore {
         let (from, to) = ((from, spot.clone()), (to, spot.clone()));
         if let Some(kept) = self.kept_of(from.0, spot) {
             self.kept.insert(to.clone(), kept);
+        }
+        if let Some(at) = self.remembered.scrolled.get(&from).copied() {
+            self.remembered.scrolled.insert(to.clone(), at);
+        }
+        let section = match self.tabs.get(&from.0) {
+            Some(Content::Document(it)) if it.spot() == spot => Some(Unfolded::of(it)),
+            _ => self.remembered.sections.get(&from).cloned(),
+        };
+        if let Some(section) = section {
+            self.remembered.sections.insert(to.clone(), section);
         }
         if let Some(coming) = self.remembered.coming.get(&from) {
             let coming = coming.again(engine);

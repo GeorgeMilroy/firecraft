@@ -630,7 +630,8 @@ All notable changes to FireCraft are recorded here. The format follows
   their menu and from the command palette; **All tabs** lists them where they do not fit. **New
   tab** opens a tab of the database in use with **Go to path** open in it, and reads nothing.
 - **Recently closed** lists the last tabs that were closed, with their connection and environment,
-  and opens one again with its query, local filter and view, not loaded. **Clear results** empties
+  and opens one again with its query, local filter and view, not loaded; once it is loaded it
+  scrolls back to where it was, as far as its first page reaches. **Clear results** empties
   a tab and keeps them.
 - The workspace is split to the right and below into up to four panes, resized with the pointer or
   the keyboard, and tabs are moved between them. A document that several panes show is edited in

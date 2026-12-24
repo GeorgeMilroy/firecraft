@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::choice::asks_for_menu;
-use super::table::{Cell, Finds, Rows, frame_around};
+use super::table::{Cell, Finds, Rows, frame_around, to_f64, whole};
 use super::{Look, inner_ring, is_ringed};
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
@@ -121,6 +121,30 @@ impl Cards {
         self.active = row;
         self.scroll
             .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn height(&self) -> Option<f64> {
+        let state = self.scroll.0.borrow();
+        let height = f32::from(state.last_item_size?.contents.height);
+        let count = self.rows.count();
+        (count > 0 && height > 0.0).then(|| f64::from(height) / to_f64(count))
+    }
+
+    /// How many cards are above the view, the part of one included.
+    #[must_use]
+    pub fn scrolled(&self) -> f64 {
+        let above = -f64::from(f32::from(self.scroll.0.borrow().base_handle.offset().y));
+        self.height()
+            .map_or(0.0, |height| (above / height).max(0.0))
+    }
+
+    /// Scrolls to where [`Self::scrolled`] was `down`, or as far as there are cards once they are
+    /// drawn.
+    pub fn scroll_back(&mut self, down: f64, cx: &mut Context<Self>) {
+        let last = self.rows.count().saturating_sub(1);
+        self.scroll
+            .scroll_to_item_strict(whole(down).min(last), ScrollStrategy::Top);
         cx.notify();
     }
 

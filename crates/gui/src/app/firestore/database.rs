@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, Window, div, px};
 use super::super::AppView;
 use super::super::parts::{empty, facts, id_of, loading, titled, words as text};
 use super::super::rows;
-use super::tab::{middle, read};
+use super::tab::{middle_scrolled, read};
 use crate::components::button::{Button, Height};
 use crate::icons::{Draw as _, Icon};
 use crate::text::Type;
@@ -157,6 +157,7 @@ impl AppView {
                 theme,
             ));
         }
-        vec![bar, middle("database", content, theme)]
+        let handle = self.pane(tab).map(|pane| pane.scroll.clone());
+        vec![bar, middle_scrolled("database", content, handle, theme)]
     }
 }

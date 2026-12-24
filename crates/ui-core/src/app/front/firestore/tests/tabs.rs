@@ -13,9 +13,11 @@ mod a_tab {
     use serde_json::json;
 
     use super::super::{Action, DataView, LayoutClass, Mood, Reading, Rig};
+    use crate::app::front::firestore::document::Section;
     use crate::app::front::firestore::edit::Edit;
     use crate::app::front::firestore::query::form::Operator;
     use crate::app::front::firestore::query::local::LocalFilter;
+    use crate::app::front::firestore::remember::Scrolled;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::writing::WriteDeed;
     use crate::app::front::leaving::Leave;
@@ -126,6 +128,52 @@ mod a_tab {
         assert_eq!(rig.front.tab_title(again), "Paid");
         rig.loads_paid_orders(again);
         assert!(!rig.front.firestore.kept.keys().any(|(of, _)| *of == tab));
+    }
+
+    #[test]
+    fn comes_back_to_where_it_was_scrolled_to_once_it_is_read_again() {
+        covers!("UX-308");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let orders = rig.root().at("orders");
+        let at = Scrolled {
+            down: 7.5,
+            across: 40.0,
+        };
+        rig.act(Action::CloseTab(tab));
+        rig.front.firestore.left_scrolled(tab, orders.clone(), at);
+        rig.act(Action::ReopenTab(0));
+        let again = rig.focused();
+        let taken = |rig: &mut Rig| rig.front.firestore.take_scrolled(again, &orders);
+        assert_eq!(taken(&mut rig), None, "nothing is read yet");
+        rig.read(Reading::Load(again));
+        assert_eq!(taken(&mut rig), Some(at));
+        assert_eq!(taken(&mut rig), None, "it is scrolled back once");
+        // Other rows begin at their first.
+        rig.read(Reading::Clear(again));
+        rig.front.firestore.left_scrolled(again, orders.clone(), at);
+        rig.read(Reading::Open(orders.clone()));
+        assert_eq!(taken(&mut rig), None);
+        // Nothing is kept for a tab that cannot come back.
+        let gone = TabId::from_raw(99);
+        rig.front.firestore.left_scrolled(gone, orders.clone(), at);
+        rig.settle();
+        assert_eq!(rig.front.firestore.take_scrolled(gone, &orders), None);
+    }
+
+    #[test]
+    fn of_a_document_comes_back_to_the_part_it_showed() {
+        covers!("UX-308");
+        let mut rig = Rig::with_orders();
+        let spot = rig.root().at("orders/o-1");
+        rig.read(Reading::Open(spot));
+        let tab = rig.focused();
+        rig.front.firestore.document_mut(tab).unwrap().section = Section::Json;
+        rig.act(Action::CloseTab(tab));
+        rig.act(Action::ReopenTab(0));
+        let again = rig.focused();
+        rig.read(Reading::Load(again));
+        let section = rig.front.firestore.document(again).unwrap().section;
+        assert_eq!(section, Section::Json);
     }
 
     #[test]

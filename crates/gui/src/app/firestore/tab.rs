@@ -15,7 +15,9 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, KeyDownEvent, Role, Stateful, Window, div, relative};
+use gpui::{
+    AnyElement, Context, Div, KeyDownEvent, Role, ScrollHandle, Stateful, Window, div, relative,
+};
 
 use super::super::AppView;
 use super::super::parts::{banner, empty, failure, heading, id_of, loading, say};
@@ -55,19 +57,32 @@ pub(in crate::app) fn middle(
     content: impl IntoElement,
     theme: &Theme,
 ) -> AnyElement {
+    middle_scrolled(id, content, None, theme)
+}
+
+/// The same, scrolled by `handle`.
+pub(super) fn middle_scrolled(
+    id: &'static str,
+    content: impl IntoElement,
+    handle: Option<ScrollHandle>,
+    theme: &Theme,
+) -> AnyElement {
+    let area = ScrollArea::new(
+        id,
+        [tr!("Tab").into(), tr!("Tab, across").into()],
+        div().w_full().p(theme.space.l).child(content),
+    )
+    .down_only();
+    let area = match handle {
+        Some(handle) => area.handle(handle),
+        None => area,
+    };
     div()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .child(
-            ScrollArea::new(
-                id,
-                [tr!("Tab").into(), tr!("Tab, across").into()],
-                div().w_full().p(theme.space.l).child(content),
-            )
-            .down_only(),
-        )
+        .child(area)
         .into_any_element()
 }
 

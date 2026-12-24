@@ -12,6 +12,7 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
+use firecraft_ui_core::app::front::firestore::remember::Scrolled;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -27,7 +28,9 @@ use firecraft_ui_core::data_views::tree_nodes::NodePath;
 use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use gpui::{
+    App, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window, point, px,
+};
 
 use super::super::AppView;
 use super::query::Inputs;
@@ -35,7 +38,7 @@ use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fie
 use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
-use crate::components::table::{Column, Event, Order, Places, Rows, Table};
+use crate::components::table::{Column, Event, Order, Places, Rows, Table, near, to_f64, whole};
 use crate::icons::DataIcon;
 use crate::text::Type;
 use crate::theme::Theme;
@@ -244,6 +247,10 @@ pub(in crate::app) struct Pane {
     spot: Spot,
     kept: HashMap<Way, Kept>,
     beside: Option<Beside>,
+    /// The way it was shown last.
+    way: Option<Way>,
+    /// What scrolls the list of a database.
+    pub(super) scroll: ScrollHandle,
     /// Counts what the user folded and unfolded.
     folds: u64,
     prepared: Option<Rc<Prepared>>,
@@ -273,6 +280,61 @@ impl Pane {
 
     pub(super) fn details(&self) -> Option<&Entity<Details>> {
         self.beside.as_ref().map(|beside| &beside.panel)
+    }
+
+    /// Where it is scrolled to, for a tab that lets go of it (UX-308). What is unfolded is not
+    /// unfolded any more when the documents are read again, so that rows count without it.
+    fn scrolled(&self, cx: &App) -> Scrolled {
+        let scale = f64::from(Theme::of(cx).scale);
+        if self.spot.kind() == SpotKind::Database {
+            let above = -f64::from(f32::from(self.scroll.offset().y));
+            return Scrolled {
+                down: above.max(0.0) / scale,
+                across: 0.0,
+            };
+        }
+        let Some(kept) = self.way.and_then(|way| self.kept.get(&way)) else {
+            return Scrolled::default();
+        };
+        let (down, across) = match &kept.surface {
+            Surface::Grid(table) => table.read(cx).scrolled(),
+            Surface::Cards(cards) => (cards.read(cx).scrolled(), 0.0),
+        };
+        let row = whole(down);
+        let folded = match &kept.held {
+            Held::Documents(_) => row,
+            Held::Nodes(nodes) => nodes.folded(row).unwrap_or(row),
+            Held::Lines(lines) => lines.line(row).unwrap_or(row),
+        };
+        Scrolled {
+            down: if folded == row { down } else { to_f64(folded) },
+            across: across / scale,
+        }
+    }
+
+    /// Scrolls to `at`, unless the user scrolled meanwhile.
+    fn scroll_back(&self, at: Scrolled, cx: &mut App) {
+        let scale = f64::from(Theme::of(cx).scale);
+        if self.spot.kind() == SpotKind::Database {
+            if self.scroll.offset() == gpui::Point::default() {
+                self.scroll
+                    .set_offset(point(px(0.0), near(-at.down * scale)));
+            }
+            return;
+        }
+        match self.way.and_then(|way| self.surface(way)) {
+            Some(Surface::Grid(table)) => table.update(cx, |table, cx| {
+                if table.scrolled() == (0.0, 0.0) {
+                    table.scroll_back((at.down, at.across * scale), cx);
+                }
+            }),
+            Some(Surface::Cards(cards)) => cards.update(cx, |cards, cx| {
+                if cards.scrolled() == 0.0 {
+                    cards.scroll_back(at.down, cx);
+                }
+            }),
+            None => {}
+        }
     }
 }
 
@@ -407,15 +469,25 @@ impl AppView {
     /// tabs in view in line with what was read. Nothing is asked of the engine.
     pub(in crate::app) fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let front = &self.front;
-        self.panes.retain(|tab, pane| {
-            let of_collection = front.firestore.collection(*tab).map(Collection::spot);
-            let of_document = front
-                .firestore
-                .document(*tab)
-                .map(|document| document.spot());
+        let shows = |tab: TabId, pane: &Pane| {
+            if pane.spot.kind() == SpotKind::Database {
+                let state = front.workspace.tab(tab);
+                return state.is_some_and(|tab| {
+                    tab.loaded() && Spot::of(&tab.visit().place).as_ref() == Some(&pane.spot)
+                });
+            }
+            let of_collection = front.firestore.collection(tab).map(Collection::spot);
+            let of_document = (front.firestore.document(tab)).map(|document| document.spot());
             of_collection.or(of_document) == Some(&pane.spot)
-        });
-        for tab in front.tabs_in_view(self.class) {
+        };
+        let left = self.panes.extract_if(|tab, pane| !shows(*tab, pane));
+        let left: Vec<_> = left
+            .map(|(tab, pane)| (tab, pane.scrolled(cx), pane.spot))
+            .collect();
+        for (tab, at, spot) in left {
+            self.front.firestore.left_scrolled(tab, spot, at);
+        }
+        for tab in self.front.tabs_in_view(self.class) {
             if let Some(spot) = self.front.spot_of(tab) {
                 self.sync_pane(tab, spot, window, cx);
             }
@@ -424,13 +496,13 @@ impl AppView {
 
     fn sync_pane(&mut self, tab: TabId, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
         let kind = spot.kind();
-        if kind == SpotKind::Database {
-            return;
-        }
+        let of = spot.clone();
         let mut pane = self.panes.remove(&tab).unwrap_or_else(|| Pane {
             spot,
             kept: HashMap::new(),
             beside: None,
+            way: None,
+            scroll: ScrollHandle::new(),
             folds: 0,
             prepared: None,
             query: None,
@@ -439,12 +511,19 @@ impl AppView {
             filtered: cx.focus_handle(),
             begin: cx.focus_handle().tab_stop(true),
         });
-        let there = if kind == SpotKind::Collection {
-            self.sync_collection(tab, &mut pane, window, cx)
-        } else {
-            self.sync_document(tab, &mut pane, window, cx)
+        let there = match kind {
+            SpotKind::Database => {
+                let state = self.front.workspace.tab(tab);
+                state.is_some_and(|tab| tab.loaded()).then_some(())
+            }
+            SpotKind::Collection => self.sync_collection(tab, &mut pane, window, cx),
+            SpotKind::Document => self.sync_document(tab, &mut pane, window, cx),
         };
         if there.is_some() {
+            pane.way = self.current_way(tab);
+            if let Some(at) = self.front.firestore.take_scrolled(tab, &of) {
+                pane.scroll_back(at, cx);
+            }
             self.panes.insert(tab, pane);
         }
     }

@@ -508,11 +508,15 @@ impl Firestore {
 
     /// Drops what `tab` holds, but for what it keeps of a collection.
     fn put_away(&mut self, tab: TabId) {
-        if let Some(Content::Collection(collection)) = self.tabs.remove(&tab) {
-            let spot = collection.spot().clone();
-            if let Some(kept) = collection.leave() {
-                self.kept.insert((tab, spot), kept);
+        match self.tabs.remove(&tab) {
+            Some(Content::Collection(collection)) => {
+                let spot = collection.spot().clone();
+                if let Some(kept) = collection.leave() {
+                    self.kept.insert((tab, spot), kept);
+                }
             }
+            Some(Content::Document(document)) => self.remembered.leaves_document(tab, &document),
+            None => {}
         }
     }
 
@@ -738,6 +742,11 @@ impl Firestore {
         };
         self.put_away(tab);
         self.remembered.was_loaded(tab);
+        let section = self.remembered.take_section(tab, &spot).filter(|_| again);
+        if !again {
+            // It is opened, not gone back to.
+            self.remembered.forget_scrolled(tab, &spot);
+        }
         workspace.set_loaded(tab, true);
         let in_tab = engine.in_tab(tab_name(tab));
         let content = match spot.kind() {
@@ -752,7 +761,14 @@ impl Firestore {
                     None => Collection::open(&in_tab, spot, this),
                 }))
             }
-            SpotKind::Document => Content::Document(Box::new(Document::open(&in_tab, spot, this))),
+            SpotKind::Document => {
+                let mut document = Document::open(&in_tab, spot, this);
+                if let Some(before) = section {
+                    document.section = before.section;
+                    document.open = before.open;
+                }
+                Content::Document(Box::new(document))
+            }
         };
         self.tabs.insert(tab, content);
     }
@@ -1157,6 +1173,8 @@ impl Firestore {
         if let Some(collection) = self.collection_mut(tab) {
             if matches!(then, Then::Run(_)) {
                 collection.run(&engine, edition, answers);
+                let spot = collection.spot().clone();
+                self.remembered.forget_scrolled(tab, &spot);
             } else {
                 collection.calculate(&engine, edition, answers);
             }

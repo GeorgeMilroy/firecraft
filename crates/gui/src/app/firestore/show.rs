@@ -426,6 +426,11 @@ impl Nodes {
         }
     }
 
+    /// The row of the document that `row` is, or is in, while no document is open.
+    pub(super) fn folded(&self, row: usize) -> Option<usize> {
+        self.nth(self.document(row)?.0)
+    }
+
     /// How many documents are shown.
     fn shown(&self) -> usize {
         match &self.passes {

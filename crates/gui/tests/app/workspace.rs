@@ -416,6 +416,101 @@ fn closed_tabs_are_listed_and_results_are_cleared() {
     assert!(ids(&mut stage).contains(&"ada".to_owned()));
 }
 
+/// The orders in view, scrolled down by `by` with the wheel.
+fn scrolled(stage: &mut Stage<AppView>, by: f32) -> Vec<String> {
+    let at = stage.node("Grid", "Documents of orders").middle();
+    stage.scroll(at, (0.0, -by));
+    ids(stage)
+}
+
+#[test]
+fn a_reopened_tab_scrolls_back_once_it_is_loaded() {
+    covers!(UI: "UX-308");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    let reopened = |rig: &Rig, stage: &mut Stage<AppView>| {
+        rig.press(stage, "secondary-w");
+        rig.press(stage, "secondary-shift-t");
+        assert!(says(stage, "Not loaded"));
+        rig.click(stage, "Button", "Load");
+    };
+    let there = scrolled(&mut stage, 400.0);
+    assert!(!there.contains(&"0000".to_owned()), "{there:?}");
+    rig.network.forget_sent();
+    reopened(&rig, &mut stage);
+    assert_eq!(asked(&rig), 1, "only its first page is read");
+    assert_eq!(ids(&mut stage), there);
+
+    // What was on the second page is not there: it goes as far as the first one reaches.
+    rig.click(&mut stage, "Button", "Load more");
+    let there = scrolled(&mut stage, 9_000.0);
+    assert!(there.contains(&"0099".to_owned()), "{there:?}");
+    reopened(&rig, &mut stage);
+    assert_eq!(ids(&mut stage).last().map(String::as_str), Some("0049"));
+
+    // The rows of a query that is run anew are read from the first one on.
+    rig.press(&mut stage, "secondary-w");
+    rig.click(&mut stage, "TreeItem", "orders");
+    assert_eq!(ids(&mut stage)[0], "0000");
+}
+
+#[test]
+fn a_reopened_tab_scrolls_back_in_every_view() {
+    covers!(UI: "UX-308");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 500.0));
+    collection(&rig, &mut stage, "orders");
+    let first_of = |stage: &mut Stage<AppView>, role: &str| {
+        let grid = stage.tree();
+        let grid = grid.nodes.iter().find(|it| it.role == role).unwrap();
+        let [left, top, ..] = grid.bounds.unwrap();
+        let tree = stage.tree();
+        let cells = ["GridCell", "ListItem"].map(|role| tree.all(role).collect::<Vec<_>>());
+        let inside = |node: &&&Node| {
+            let at = node.bounds.unwrap();
+            at[0] >= left && at[3] > top + 1.0
+        };
+        let first = cells.iter().flatten().find(inside);
+        first.map(|node| node.name.clone()).unwrap()
+    };
+    for (view, role) in [
+        ("Cards", "List"),
+        ("Tree", "TreeGrid"),
+        ("JSON", "TreeGrid"),
+    ] {
+        let narrow = view == "Cards";
+        stage.resize(if narrow { 480.0 } else { 1_280.0 }, 500.0);
+        rig.settle(&mut stage);
+        if !narrow {
+            rig.click(&mut stage, "RadioButton", view);
+        }
+        let node = stage.tree();
+        let node = node.nodes.iter().find(|node| node.role == role).unwrap();
+        let top = first_of(&mut stage, role);
+        stage.scroll(node.middle(), (0.0, -350.0));
+        let there = first_of(&mut stage, role);
+        assert_ne!(there, top, "{view}");
+        rig.press(&mut stage, "secondary-w");
+        rig.press(&mut stage, "secondary-shift-t");
+        rig.click(&mut stage, "Button", "Load");
+        assert_eq!(first_of(&mut stage, role), there, "{view}");
+    }
+
+    // The list of a database, which has no rows of one height.
+    stage.resize(1_280.0, 330.0);
+    rig.click(&mut stage, "TreeItem", DEFAULT);
+    let row = |stage: &mut Stage<AppView>| stage.node("Button", "Collection users");
+    let top = row(&mut stage);
+    stage.scroll(top.middle(), (0.0, -40.0));
+    let there = row(&mut stage);
+    assert_ne!(there.bounds, top.bounds);
+    rig.press(&mut stage, "secondary-w");
+    rig.press(&mut stage, "secondary-shift-t");
+    rig.click(&mut stage, "Button", "Load");
+    assert_eq!(row(&mut stage).bounds, there.bounds);
+}
+
 #[test]
 fn a_pane_is_split_and_resized_and_left_with_the_keys() {
     covers!(UI: "UX-022", "UX-310", "UX-120");

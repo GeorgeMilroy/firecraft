@@ -568,7 +568,7 @@ fn gutter(most: usize, theme: &Theme) -> f64 {
 const WIDTH_STEP: f32 = 1.25;
 
 #[allow(clippy::cast_precision_loss, reason = "exact up to 2^53 rows")]
-fn to_f64(count: usize) -> f64 {
+pub(crate) fn to_f64(count: usize) -> f64 {
     count as f64
 }
 
@@ -577,7 +577,7 @@ fn to_f64(count: usize) -> f64 {
     clippy::cast_sign_loss,
     reason = "saturates, and the numbers are not negative"
 )]
-fn whole(number: f64) -> usize {
+pub(crate) fn whole(number: f64) -> usize {
     number as usize
 }
 
@@ -585,7 +585,7 @@ fn whole(number: f64) -> usize {
     clippy::cast_possible_truncation,
     reason = "a place in the element, which the toolkit counts in f32"
 )]
-fn near(number: f64) -> Pixels {
+pub(crate) fn near(number: f64) -> Pixels {
     px(number as f32)
 }
 
@@ -990,6 +990,28 @@ impl Table {
             self.offset = offset;
             cx.notify();
         }
+    }
+
+    /// How many rows are above the view, the part of one included, and how far it is scrolled
+    /// across, in points.
+    #[must_use]
+    pub fn scrolled(&self) -> (f64, f64) {
+        let row = self.frame.row;
+        let down = if row > 0.0 { self.offset.1 / row } else { 0.0 };
+        (down, self.offset.0)
+    }
+
+    /// Scrolls to where [`Self::scrolled`] was `down` and `across`, or as far as there are rows and
+    /// columns once it is drawn.
+    pub fn scroll_back(&mut self, (down, across): (f64, f64), cx: &mut Context<Self>) {
+        let theme = Theme::of(cx);
+        let row = if self.lines {
+            line_height(&theme)
+        } else {
+            f32::from(theme.row)
+        };
+        self.offset = (across, down * f64::from(row));
+        cx.notify();
     }
 
     fn column_id(&self, column: usize) -> SharedString {

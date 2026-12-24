@@ -61,10 +61,13 @@ impl AppView {
         events.push(cx.subscribe_in(
             &path,
             window,
-            |this, _, event: &field::Event, window, cx| {
-                if matches!(event, field::Event::Submitted) {
-                    this.add_target_path(window, cx);
+            |this, field, event: &field::Event, window, cx| match event {
+                field::Event::Submitted => this.add_target_path(window, cx),
+                field::Event::Changed => {
+                    let text = field.read(cx).value().to_owned();
+                    this.change_choosing(|choosing| choosing.type_path(&text), window, cx);
                 }
+                _ => {}
             },
         ));
         let first = filter.as_ref().map(|filter| filter.focus_handle(cx));

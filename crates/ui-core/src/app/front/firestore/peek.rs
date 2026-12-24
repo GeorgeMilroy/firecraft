@@ -142,17 +142,15 @@ impl Peek {
         in_front(workspace).as_ref() == Some(&self.over)
     }
 
-    /// Reads the document, or reads it again: one read, of the tab when that shows the same
-    /// connection (PRD-050).
+    /// The tab that it lies over, and what that shows.
+    pub(super) const fn over(&self) -> &(TabId, Place) {
+        &self.over
+    }
+
+    /// Reads the document, or reads it again: one read, of `engine`'s tab.
     pub(super) fn read(&mut self, engine: &Reader) {
-        let (tab, place) = &self.over;
-        let (tab, connection) = (*tab, place.connection.clone());
         if let Shows::Document(document) = &mut self.shows {
-            if document.spot().connection == connection {
-                document.read(&engine.in_tab(tab));
-            } else {
-                document.read(engine);
-            }
+            document.read(engine);
         }
     }
 

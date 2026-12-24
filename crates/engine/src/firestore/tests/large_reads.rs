@@ -320,6 +320,54 @@ fn a_run_on_several_targets_is_judged_by_its_total() {
     assert_eq!(rig.limits(), [json!(10), json!(10), json!(9)]);
 }
 
+/// A run that reads several pages of a target is judged by all of them, reads them with the first
+/// one's read time, and stops at the number that was confirmed (FS-012, PRD-015). A target can be
+/// recorded on its own (FS-055).
+#[test]
+fn a_run_on_several_targets_reads_and_judges_every_page_that_is_asked_for() {
+    covers!(C: "FS-012");
+    let rig = rig();
+    let id = rig.real();
+    rig.threshold(30);
+    let at = run_query_at(GOOGLE, "(default)", "");
+    let run = |query: Value| {
+        json!({"query": query, "page_size": 10, "targets": [
+            {"connection": id, "pages": 3},
+            {"connection": id, "recordHistory": true},
+        ]})
+    };
+    let all = run(users_query(&json!({})));
+    assert_eq!(asked(rig.unconfirmed(MANY, &all).error()), asks(30, 40));
+    // The limit of the query holds for the pages together.
+    let short = run(users_query(&json!({"limit": 25})));
+    assert_eq!(asked(rig.unconfirmed(MANY, &short).error()), asks(30, 35));
+    rig.firestore.forget_sent();
+    rig.firestore.answer(&at, 200, &users(0, 10));
+    let ran = rig.confirming(MANY, &all, "40");
+    assert_eq!(rig.limits(), [json!(10), json!(10), json!(10), json!(10)]);
+    let targets = &ran.ok()["targets"];
+    let page = &targets[0]["page"];
+    assert_eq!(
+        (&page["received"], &page["loaded"]),
+        (&json!(30), &json!(30))
+    );
+    assert_eq!(targets[1]["page"]["loaded"], 10);
+    assert_eq!(
+        (&targets[0]["recorded"], &targets[1]["recorded"]),
+        (&json!(false), &json!(true))
+    );
+    let ran = rig.confirming(MANY, &all, "34");
+    assert_eq!(rig.limits(), [json!(10), json!(10), json!(10), json!(4)]);
+    assert_eq!(
+        ran.ok()["targets"][1]["page"]["confirmed_items_reached"],
+        true
+    );
+    // Nobody confirms less than the threshold, and the targets after the bound are not read.
+    let ran = rig.confirming(MANY, &all, "30");
+    assert_eq!(rig.limits(), [json!(10), json!(10), json!(10)]);
+    assert_eq!(ran.ok()["targets"][1]["not_read"], true);
+}
+
 /// A saved query is judged as the query it holds: on one target and on several, with its limit
 /// and its offset, and confirmed with a number above the threshold.
 #[test]

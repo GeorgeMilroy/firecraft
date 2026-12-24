@@ -8,15 +8,18 @@
 
 pub mod choosing;
 pub mod goal;
+mod landing;
 mod tab;
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_engine::commands::data_views::SavedViewShown;
 use firecraft_engine::commands::firestore_queries::{
     FailureView, PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery,
+    TargetParams,
 };
 use firecraft_engine::commands::query_history;
 use firecraft_engine::commands::view_state::ViewState;
@@ -28,6 +31,7 @@ use firecraft_model::firestore::query::{Answers, Query, read_query, write_query}
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
+use self::landing::{Landings, Left};
 use super::collection::{
     Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, not_all,
 };
@@ -85,8 +89,18 @@ pub struct Line {
     pub not_read: bool,
     read: bool,
     asks: Option<LargeRead>,
+    /// How many pages of it are shown: a refresh reads as many again (FS-012).
+    pages: u32,
+    /// The query ran on it, so that what is read from now on is no run (FS-055).
+    ran: bool,
+    /// What tells whether the page on its way, when it is to be recorded, was.
+    record: Option<RunRecord>,
     /// Its connection is not there any more, so nothing is asked of it.
     pub gone: bool,
+    /// That connection was removed, and is not only one that cannot be read now (LOC-015).
+    removed: bool,
+    /// What is on its way for it is not taken: its documents went while it was read.
+    skips: bool,
 }
 
 impl Line {
@@ -110,15 +124,30 @@ impl Line {
             not_read: false,
             read: false,
             asks: None,
+            pages: 1,
+            ran: false,
+            record: None,
             gone: false,
+            removed: false,
+            skips: false,
         }
     }
 
     /// The same target, of which nothing was read.
     fn anew(&self) -> Self {
-        let mut line = Self::new(self.goal.clone());
-        line.gone = self.gone;
-        line
+        Self {
+            ran: self.ran,
+            gone: self.gone,
+            removed: self.removed,
+            ..Self::new(self.goal.clone())
+        }
+    }
+
+    /// Notes whether the page that ended, or is given up, was a run that the history was told of.
+    fn note_run(&mut self) {
+        if let Some(record) = self.record.take() {
+            self.ran |= !matches!(record.now(), Recorded::NotYet | Recorded::NotRun);
+        }
     }
 
     /// How many of its documents are shown.
@@ -165,7 +194,9 @@ impl Line {
     fn take_page(&mut self, output: PageOutput) {
         let coming = std::mem::take(&mut self.unread_coming);
         self.unread = self.unread.saturating_add(coming.max(output.unread));
-        if !self.read {
+        if self.read {
+            self.pages = self.pages.saturating_add(1);
+        } else {
             self.first_read_time = output.first_read_time;
         }
         self.read = true;
@@ -221,6 +252,7 @@ impl Line {
         if self.is_loading() {
             self.awaited = false;
             self.running = None;
+            self.note_run();
             self.halted = Some(Halted::stopped(self.missing()));
         }
     }
@@ -254,6 +286,8 @@ struct Body {
     arrived: usize,
     /// Which line the target of the running command with this number is.
     asked: Vec<usize>,
+    /// The documents that a change took out, each with where it was.
+    left: Vec<Left>,
 }
 
 impl Body {
@@ -272,12 +306,17 @@ impl Body {
         before.fold(0, |sum, line| sum.saturating_add(line.shown))
     }
 
-    /// Takes in a part of the target `at`.
-    fn take_part(&mut self, at: usize, json: Option<&Json>) {
+    /// Takes in a part of the target `at`, with what `landed` while it was on its way.
+    fn take_part(&mut self, at: usize, json: Option<&Json>, landed: &Landings) {
         let start = self.start(at);
         let Some(line) = self.lines.get_mut(at) else {
             return;
         };
+        if line.skips {
+            return;
+        }
+        // Whatever arrives was sent by then.
+        line.ran = true;
         if let Some(refusal) = json.and_then(refusal_in) {
             line.refusal = refusal;
             return;
@@ -292,6 +331,9 @@ impl Body {
             return;
         };
         let row = rows::row(document, line.goal.way.is_group());
+        let Some(row) = landed.as_it_is(&line.goal, row) else {
+            return;
+        };
         self.tally.read(self.arrived, &row, !line.read);
         self.arrived = self.arrived.saturating_add(1);
         self.rows
@@ -306,6 +348,7 @@ impl Body {
             return;
         };
         line.unread_coming = 0;
+        self.left.retain(|it| it.line != at || it.place <= from);
         if line.shown <= from {
             return;
         }
@@ -313,7 +356,12 @@ impl Body {
             line.shown = line.shown.saturating_sub(1);
             let _ = self.rows.remove(start.saturating_add(line.shown));
         }
-        // They may have brought a name, or a type.
+        self.recount();
+    }
+
+    /// Counts anew what the documents hold: one that went, or is another one now, may have brought
+    /// a name or a type.
+    fn recount(&mut self) {
         self.tally = Tally::anew(self.tally.watched().clone());
         for (at, row) in self.rows.iter().enumerate() {
             self.tally.read(at, row, true);
@@ -347,6 +395,10 @@ pub struct Several {
     running: Option<Running<RunManyOutput>>,
     /// The run on its way is one that the history records, and no refresh.
     is_run: bool,
+    /// What was changed while a page was on its way.
+    landed: Landings,
+    /// Rows changed since the columns were counted.
+    recounts: bool,
     asks: Option<LargeRead>,
     confirmed: Option<LargeRead>,
     /// Why nothing was run, or not anew.
@@ -433,6 +485,8 @@ impl Several {
             coming: None,
             running: None,
             is_run: false,
+            landed: Landings::default(),
+            recounts: false,
             asks: None,
             confirmed: None,
             halted: None,
@@ -559,8 +613,9 @@ impl Several {
 
     // ----- asking -------------------------------------------------------------------------------
 
-    /// Asks for the first page of every target: a new run, or the same documents again. What is
-    /// shown stays until those of a refresh have come.
+    /// Asks for the first page of every target: a new run; or for the same documents again, as many
+    /// pages as were read (FS-012). What is shown stays until those of a refresh have come. A
+    /// target on which the query never ran runs now, whatever asks for it (FS-055).
     pub(super) fn read(&mut self, engine: &Reader, connections: &Connections, run: bool) {
         self.confirmed = None;
         self.is_run = run;
@@ -576,17 +631,28 @@ impl Several {
         let Some(plan) = self.plan.clone() else {
             return;
         };
+        // Each keeps what it says while its pages are read anew.
+        for line in &mut self.shown.lines {
+            line.stop();
+        }
         let mut lines: Vec<Line> = self.shown.lines.iter().map(Line::anew).collect();
         let mut asked = Vec::new();
         let mut targets = Vec::new();
-        for (at, line) in lines.iter_mut().enumerate() {
+        let mut never_ran = false;
+        for (at, (line, before)) in lines.iter_mut().zip(&self.shown.lines).enumerate() {
             let project = connections.get(&line.goal.connection);
             line.this =
                 project.and_then(|it| DatabaseName::new(&it.project_id, &line.goal.database));
             if line.this.is_some() {
                 line.awaited = true;
+                line.pages = if self.is_run { 1 } else { before.pages };
+                never_ran |= !line.ran;
                 asked.push(at);
-                targets.push(line.goal.params());
+                targets.push(TargetParams {
+                    pages: NonZeroU32::new(line.pages),
+                    record_history: (!self.is_run && !line.ran).then_some(true),
+                    ..line.goal.params()
+                });
             }
         }
         if targets.is_empty() {
@@ -604,7 +670,7 @@ impl Several {
             record_history: self.is_run,
         };
         let running = engine.call_confirming::<RunMany>(params, self.confirmed);
-        if self.is_run {
+        if self.is_run || (never_ran && self.names_no_run()) {
             self.record = running.history();
         }
         self.running = Some(running);
@@ -612,10 +678,6 @@ impl Several {
             asked,
             ..Body::new(lines, &self.arranged)
         };
-        // Each keeps what it says while its page is read anew.
-        for line in &mut self.shown.lines {
-            line.stop();
-        }
         if self.shown.lines.iter().any(Line::is_read) {
             self.coming = Some(body);
         } else {
@@ -629,6 +691,7 @@ impl Several {
         let (Some(plan), Some(whole), None) = (self.plan.clone(), whole, &self.running) else {
             return;
         };
+        let names_no_run = self.names_no_run();
         // A page that was not read to its end is read anew.
         self.shown.cut(at, whole);
         let Some(line) = self.shown.lines.get_mut(at) else {
@@ -660,13 +723,26 @@ impl Several {
             read_time: line.first_read_time.clone().filter(|_| line.next.is_some()),
             after: line.next.clone(),
             // One that the run did not come to runs now.
-            record_history: line.not_read,
+            record_history: !line.ran,
         };
         line.halted = None;
         line.asks = None;
+        line.skips = false;
         line.refusal = Refusal::default();
-        line.running = Some(engine.call_confirming::<RunQuery>(params, line.confirmed));
+        let running = engine.call_confirming::<RunQuery>(params, line.confirmed);
+        line.record = running.history().filter(|_| !line.ran);
+        if names_no_run && let Some(record) = &line.record {
+            self.record = Some(record.clone());
+        }
+        line.running = Some(running);
         self.show();
+    }
+
+    /// Whether the tab names no entry of the history for its query, and waits for none.
+    fn names_no_run(&mut self) -> bool {
+        self.follow_record();
+        let waits = |it: &RunRecord| it.now() == Recorded::OnItsWay;
+        self.entry.is_none() && !self.record.as_ref().is_some_and(waits)
     }
 
     /// Goes on after the question before a large read, or does not.
@@ -723,7 +799,19 @@ impl Several {
 
     // ----- following ----------------------------------------------------------------------------
 
-    /// Takes the documents of a connection that went out, and asks nothing of it any more.
+    /// The connection `id` was removed.
+    pub(super) fn connection_went(&mut self, id: &str) {
+        for body in [Some(&mut self.shown), self.coming.as_mut()] {
+            let lines = body.into_iter().flat_map(|body| &mut body.lines);
+            for line in lines.filter(|line| line.goal.connection == id) {
+                line.removed = true;
+                self.renote = true;
+            }
+        }
+    }
+
+    /// Takes the documents of a connection that went out, and asks nothing of it any more. Those of
+    /// one that is another project's now go too: they are not that project's.
     pub(super) fn follow_connections(&mut self, connections: &Connections) {
         if !matches!(connections.load(), Some(Load::Ready(_))) {
             return;
@@ -737,11 +825,26 @@ impl Several {
                 let Some(line) = body.lines.get_mut(at) else {
                     continue;
                 };
-                let gone = connections.get(&line.goal.connection).is_none();
-                if gone && !line.gone {
+                let view = connections.get(&line.goal.connection);
+                let gone = view.is_none();
+                // One that is only not to be read now may come back, and is kept (LOC-015).
+                let removed = gone && (line.removed || !connections.has_unreadable());
+                self.renote |= removed != line.removed;
+                line.removed = removed;
+                let this = view.zip(line.this.as_ref()).and_then(|(view, this)| {
+                    let other = view.project_id != this.project();
+                    let now = || DatabaseName::new(&view.project_id, &line.goal.database);
+                    other.then(now).flatten()
+                });
+                if (gone && !line.gone) || this.is_some() {
+                    let halted = this.is_some().then(Halted::another_project);
                     *line = Line {
                         shown: line.shown,
                         gone,
+                        removed,
+                        this,
+                        halted,
+                        skips: true,
                         ..Line::new(line.goal.clone())
                     };
                     body.cut(at, 0);
@@ -778,7 +881,8 @@ impl Several {
                     let number = json.as_ref().and_then(target_in);
                     let at = number.and_then(|number| body.asked.get(number).copied());
                     // What names no target counts, so that nothing is left out in silence.
-                    body.take_part(at.unwrap_or(0), json.as_ref().filter(|_| at.is_some()));
+                    let json = json.as_ref().filter(|_| at.is_some());
+                    body.take_part(at.unwrap_or(0), json, &self.landed);
                     changed = true;
                 }
                 Some(Step::Ended(result)) => {
@@ -803,7 +907,8 @@ impl Several {
                     None => break,
                     Some(Step::Part(part)) => {
                         room = less(room, part.len());
-                        self.shown.take_part(at, part_of(&part).as_ref());
+                        let json = part_of(&part);
+                        self.shown.take_part(at, json.as_ref(), &self.landed);
                         changed = true;
                     }
                     Some(Step::Ended(result)) => {
@@ -816,6 +921,9 @@ impl Several {
         if changed {
             self.show();
         }
+        if !self.landed.is_empty() && !self.is_loading() {
+            self.landed = Landings::default();
+        }
         over
     }
 
@@ -825,6 +933,7 @@ impl Several {
             return;
         };
         line.running = None;
+        line.note_run();
         match result {
             Ok(output) => line.take_page(output),
             Err(error) => {
@@ -873,6 +982,11 @@ impl Several {
                 continue;
             };
             line.awaited = false;
+            line.ran |= target.recorded;
+            // What was asked of a target whose documents went is not what there is of it now.
+            if line.skips {
+                continue;
+            }
             line.not_read = target.not_read;
             if let Some(page) = target.page {
                 line.take_page(page);
@@ -971,7 +1085,9 @@ impl Several {
     pub(super) fn noted(&mut self, detail: &Detail) -> (Detail, bool) {
         self.follow_record();
         if std::mem::take(&mut self.renote) {
-            let goals: Vec<_> = self.lines().iter().map(|line| line.goal.clone()).collect();
+            // Nothing is kept of a connection that was removed (CON-136).
+            let lines = self.lines().iter().filter(|line| !line.removed);
+            let goals: Vec<_> = lines.map(|line| line.goal.clone()).collect();
             self.noted = kept(&goals, self.arranged.layout().as_ref()).map(Into::into);
         }
         let detail = Detail {
@@ -1047,25 +1163,19 @@ impl Several {
         Some(line.goal.spot_of(self.shown.rows.get(row)?))
     }
 
-    /// The document at `spot`, when it was loaded here.
+    /// The document at `spot`, when it was loaded here: as the last one of the targets that brought
+    /// it has it, since two can overlap.
     #[must_use]
     pub fn found(&self, spot: &Spot) -> Option<&DataRow> {
-        (0..self.shown.lines.len()).find_map(|line| self.found_in(line, spot))
+        let all = (0..self.shown.lines.len()).filter_map(|line| self.found_in(line, spot));
+        all.max_by_key(|row| rows::changed_at(row))
     }
 
     /// The document at `spot`, when the target `at` brought it.
     pub(super) fn found_in(&self, at: usize, spot: &Spot) -> Option<&DataRow> {
-        let line = self.shown.lines.get(at)?;
-        let goal = &line.goal;
-        if goal.connection != spot.connection || goal.database != spot.database {
-            return None;
-        }
-        let rows = self.shown.rows.iter_from(self.shown.start(at));
-        let mut rows = rows.take(line.shown).map(|row| &**row);
-        rows.find(|row| {
-            let path = spot.path().unwrap_or_default();
-            path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot
-        })
+        let place = self.shown.place_in(at, spot)?;
+        let row = self.shown.start(at).saturating_add(place);
+        self.shown.rows.get(row).map(|row| &**row)
     }
 
     /// The query has a projection, so that no row is the whole document (FS-045).

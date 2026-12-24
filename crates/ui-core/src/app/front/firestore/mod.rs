@@ -192,9 +192,10 @@ pub enum Reading {
     Write(WriteDeed),
     /// Shows a document over the tab in front, to be read only (UX-312). One that the tab has not
     /// loaded is read at once when `told`, because what that costs was said, and otherwise once
-    /// the peek has said it.
+    /// the peek has said it. `line` is the target whose row it is, in a result of several.
     Peek {
         spot: Spot,
+        line: Option<usize>,
         told: bool,
     },
     /// The same for a saved query, by its ID, which is on this device.
@@ -581,11 +582,22 @@ impl Firestore {
     }
 
     /// What `tab` has loaded of the document at `spot`; none when a peek has to read it. A row
-    /// that a query brought some fields of is not the document.
+    /// that a query brought some fields of is not the document. In a result of several targets it is
+    /// as the target `line` has it, which is that of the row that is meant, or else as the last one
+    /// that brought it.
     #[must_use]
-    pub fn known_in(&self, tab: TabId, spot: &Spot) -> Option<document::Found> {
+    pub fn known_in(
+        &self,
+        tab: TabId,
+        line: Option<usize>,
+        spot: &Spot,
+    ) -> Option<document::Found> {
         if let Some(several) = self.several(tab) {
-            let row = several.found(spot).filter(|_| !several.is_partial())?;
+            let row = match line {
+                Some(line) => several.found_in(line, spot),
+                None => several.found(spot),
+            };
+            let row = row.filter(|_| !several.is_partial())?;
             return Some(document::Found::Document(row.clone()));
         }
         match self.tabs.get(&tab)? {
@@ -623,6 +635,7 @@ impl Firestore {
                     Content::Collection(collection) => collection.knows(&spot, &path),
                     Content::Document(document) => *document.spot() == spot,
                 });
+                let shown = shown || self.results.values().any(|it| it.knows(&spot));
                 let peeked = self.peek.as_ref().and_then(Peek::shown_document);
                 if shown || peeked.is_some_and(|it| *it.spot() == spot) {
                     self.writing.read_again(spot, this, path);
@@ -638,6 +651,9 @@ impl Firestore {
                 }
                 Content::Document(_) => {}
             }
+        }
+        for result in self.results.values_mut() {
+            result.landed(&spot, &path, now.as_ref());
         }
         let peeked = self.peek.as_mut().and_then(Peek::document_mut);
         // One that waits for the user to have it read goes on waiting.
@@ -739,6 +755,7 @@ impl Firestore {
         for landed in found {
             self.land(landed);
         }
+        self.results.values_mut().for_each(Several::settle_landed);
         if ended {
             self.meter.note();
         }
@@ -1466,17 +1483,17 @@ impl Firestore {
                 });
                 self.writing = writing;
             }
-            Reading::Peek { spot, told } => {
+            Reading::Peek { spot, line, told } => {
                 let tab = workspace.focused_tab().map(|tab| tab.id());
                 let this = project(&spot.connection)
                     .and_then(|project| DatabaseName::new(&project, &spot.database));
                 if let (Some(tab), Some(this), SpotKind::Document) = (tab, this, spot.kind()) {
-                    let found = self.known_in(tab, &spot);
+                    let found = self.known_in(tab, line, &spot);
                     let reads = found.is_none() && told;
                     self.peeks = self.peeks.wrapping_add(1);
                     self.peek = Peek::document(workspace, self.peeks, (spot, this), found);
-                    if let Some(peek) = self.peek.as_mut().filter(|_| reads) {
-                        peek.read(engine);
+                    if reads {
+                        self.read_peek(engine);
                     }
                 }
             }
@@ -1484,11 +1501,7 @@ impl Firestore {
                 self.peeks = self.peeks.wrapping_add(1);
                 self.peek = Peek::saved(workspace, self.peeks, invoker, &id);
             }
-            Reading::ReadPeek => {
-                if let Some(peek) = &mut self.peek {
-                    peek.read(engine);
-                }
-            }
+            Reading::ReadPeek => self.read_peek(engine),
             Reading::StopPeek => {
                 if let Some(peek) = &mut self.peek {
                     peek.stop();
@@ -1511,6 +1524,31 @@ impl Firestore {
             },
         }
         false
+    }
+
+    /// Reads what is peeked at: one read, of the tab in front when that shows its connection, in one
+    /// of its targets when it has several (PRD-050).
+    fn read_peek(&mut self, engine: &Reader) {
+        let Some(peek) = &mut self.peek else {
+            return;
+        };
+        let (tab, place) = peek.over();
+        let spot = peek.shown_document().map(Document::spot);
+        let counts = spot.is_some_and(|spot| {
+            let result = self.results.get(tab);
+            let mut lines = result.into_iter().flat_map(Several::lines);
+            place.connection == spot.connection
+                || lines.any(|line| {
+                    let goal = &line.goal;
+                    goal.connection == spot.connection && goal.database == spot.database
+                })
+        });
+        let engine = if counts {
+            engine.in_tab(*tab)
+        } else {
+            engine.clone()
+        };
+        peek.read(&engine);
     }
 
     /// Opens the document that was peeked at in a tab, which reads it only when the peek did not.
@@ -2087,6 +2125,7 @@ mod tests {
     mod session;
     mod several;
     mod several_columns;
+    mod several_followed;
     mod sorting;
     mod tabs;
     mod unread;

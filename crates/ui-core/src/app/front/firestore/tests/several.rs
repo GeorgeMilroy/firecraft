@@ -81,7 +81,7 @@ mod targets {
                 .collect()
         }
 
-        fn shown_of(&self) -> Vec<(usize, More, bool)> {
+        pub(in super::super) fn shown_of(&self) -> Vec<(usize, More, bool)> {
             let lines = self.result().lines().iter();
             lines
                 .map(|line| (line.loaded(), line.more(), line.halted.is_some()))
@@ -192,10 +192,15 @@ mod targets {
         assert_eq!(shown.spot_of(15), None);
         assert_eq!(shown.target_of(14), Some((1, 2)));
         // A peek takes what was read, of that document alone.
-        let known = rig.front.firestore.known_in(result, &spots[1]);
+        let known = rig.front.firestore.known_in(result, None, &spots[1]);
         assert!(matches!(known, Some(Found::Document(row)) if row.id == "b0000"));
         let swapped = rig.root().at("orders/b0000");
-        assert!(rig.front.firestore.known_in(result, &swapped).is_none());
+        assert!(
+            rig.front
+                .firestore
+                .known_in(result, None, &swapped)
+                .is_none()
+        );
         // Opening a document leaves the result where it is.
         rig.read(Reading::Open(spots[1].clone()));
         assert_ne!(rig.front(), result);

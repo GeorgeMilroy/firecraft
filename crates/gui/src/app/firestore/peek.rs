@@ -63,12 +63,18 @@ struct Fields {
 impl AppView {
     /// Offers to peek at `spot`, and says before what that costs; none for what is no document.
     pub(super) fn peek_offer(&self, spot: &Spot, label: String) -> Deed {
+        self.peek_offer_from(spot, None, label)
+    }
+
+    /// The same for the row of a result of several targets, that of its target `line`.
+    pub(super) fn peek_offer_from(&self, spot: &Spot, line: Option<usize>, label: String) -> Deed {
         let tab = self.tab_in_front();
-        let known = tab.and_then(|tab| self.front.firestore.known_in(tab, spot));
+        let known = tab.and_then(|tab| self.front.firestore.known_in(tab, line, spot));
         // What was in memory when the menu opened may be gone when it is chosen, and then nothing
         // was said of a read: the peek asks for it.
         let reading = Reading::Peek {
             spot: spot.clone(),
+            line,
             told: known.is_none(),
         };
         let deed = Deed::new(label, Some(Icon::Eye), vec![read(reading)]);
@@ -85,9 +91,9 @@ impl AppView {
     /// that is meant there, and what the reference that is pointed at refers to. The palette has no
     /// room to say what that costs, so the peek does.
     pub(in crate::app) fn peek_offers(&self, tab: TabId, cx: &gpui::App) -> Vec<Offer> {
-        let peeks = |label: String, spot: Spot, keys: bool| {
+        let peeks = |label: String, spot: Spot, line: Option<usize>, keys: bool| {
             Deed::does(label, Some(Icon::Eye), move |this, window, cx| {
-                this.peek_at(spot.clone(), window, cx);
+                this.peek_from(spot.clone(), line, window, cx);
             })
             .shortcut(Self::peek_keys().filter(|_| keys))
         };
@@ -98,12 +104,13 @@ impl AppView {
         let document = meant.map(|spot| {
             let document = self.name_away(tab, &spot);
             let label = tr!("Peek at the document {document}", document = document);
-            peeks(label, spot, !refers).into()
+            let line = self.line_meant(tab, &spot, cx);
+            peeks(label, spot, line, !refers).into()
         });
         let referred = referred.map(|spot| {
             let path = short_name(spot.path().unwrap_or_default());
             let label = tr!("Peek at what it refers to: {path}", path = path);
-            peeks(label, spot, true).into()
+            peeks(label, spot, None, true).into()
         });
         document.into_iter().chain(referred).collect()
     }
@@ -143,8 +150,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.peek_from(spot, None, window, cx);
+    }
+
+    /// The same for the row of a result of several targets, that of its target `line`.
+    pub(super) fn peek_from(
+        &mut self,
+        spot: Spot,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if spot.kind() == SpotKind::Document {
-            self.perform(read(Reading::Peek { spot, told: false }), window, cx);
+            let told = false;
+            self.perform(read(Reading::Peek { spot, line, told }), window, cx);
         } else {
             self.say_briefly(only_items(), window, cx);
         }

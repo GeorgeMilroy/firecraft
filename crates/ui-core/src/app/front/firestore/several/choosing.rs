@@ -6,7 +6,7 @@ use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::firestore::queries::MAX_TARGETS;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Answers, Query, names_documents};
+use firecraft_model::firestore::query::{Answers, ParentSegment, Query, names_documents};
 use firecraft_model::firestore::{CollectionPath, check_id};
 
 use super::super::is_offered;
@@ -53,6 +53,8 @@ pub struct Choosing {
     pub problem: Option<String>,
     /// What is typed is an ID, and every collection with it is meant.
     pub group: bool,
+    /// A collection is typed that was not added yet.
+    pending: bool,
     /// Counts the questions, so that a view takes each over anew.
     pub number: u64,
 }
@@ -110,7 +112,14 @@ impl Choosing {
         number: u64,
     ) -> Option<Self> {
         let way = if query.target.all_descendants {
-            Way::of(&query.target)?
+            // With the IDs that were given for those that its path leaves open.
+            let mut target = query.target.clone();
+            for segment in &mut target.parent {
+                if let ParentSegment::Wildcard(name) = segment {
+                    *segment = ParentSegment::Id(answers.wildcards.get(name)?.clone());
+                }
+            }
+            Way::of(&target)?
         } else {
             Way::Collection(at.path()?.to_owned())
         };
@@ -167,6 +176,7 @@ impl Choosing {
             filter: String::new(),
             problem: None,
             group: false,
+            pending: false,
             number,
         })
     }
@@ -218,6 +228,12 @@ impl Choosing {
         }
     }
 
+    /// Takes over what stands in the field of another collection: it is not run without that, nor
+    /// is what it reads counted before it is added.
+    pub fn type_path(&mut self, typed: &str) {
+        self.pending = !self.scoped && !typed.trim().is_empty();
+    }
+
     /// Adds the collection at the path `typed`, or with `group` every collection with that ID.
     /// Whether it can be read.
     pub fn add_path(&mut self, typed: &str, group: bool) -> bool {
@@ -252,6 +268,7 @@ impl Choosing {
             self.problem = Some(too_many());
             return false;
         }
+        self.pending = false;
         true
     }
 
@@ -269,6 +286,9 @@ impl Choosing {
         match self.count() {
             0 => Some(tr!("Choose at least one database and one collection.")),
             count if count > MAX_TARGETS => Some(too_many()),
+            _ if self.pending => Some(tr!(
+                "Add the collection that you typed, or clear its field."
+            )),
             // Its own collection is the first one.
             _ if self.paths.iter().skip(1).any(|path| path.chosen)
                 && names_documents(&self.query) =>

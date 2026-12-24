@@ -15,9 +15,14 @@ use firecraft_store::queries::{KnownName, KnownNames, QueryHistory};
 use firecraft_store::records::RecordId;
 use firecraft_store::retention::Place;
 use firecraft_store::usage::UsageHistory;
-use firecraft_store::workspace::{self, PaneNode, SavedView, SavedViews, Session};
+use firecraft_store::workspace::{
+    self, PaneNode, SavedView, SavedViews, Session, SessionTab, ViewState, WorkspaceSession,
+};
 use firecraft_store::{Change, Found, RecordKey};
 use firecraft_store::{Deletion, Store};
+use serde_json::Value;
+
+use crate::commands::workspace_session::{TARGET_CONNECTION, TARGETS_VIEW};
 
 /// The code of a removal refused on the web below the root of the origin, while the store holds
 /// records the app does not save there (SEC-079): the connection is removed from the app at the
@@ -130,6 +135,10 @@ pub(crate) async fn saved_for(
     }
     let session = match workspace::load_session(store).await? {
         Found::Present(session) if names_any(&session.panes, connections) => {
+            let session = WorkspaceSession {
+                panes: without_targets(session.panes, connections),
+                ..session
+            };
             vec![Change::Put(
                 workspace::session_key(),
                 workspace::repaired(session, |tab| !connections.contains(&tab.connection_id)),
@@ -187,9 +196,73 @@ fn names_any(panes: &PaneNode, connections: &[RecordId]) -> bool {
     match panes {
         PaneNode::Pane { tabs } => tabs
             .iter()
-            .any(|tab| connections.contains(&tab.connection_id)),
+            .any(|tab| connections.contains(&tab.connection_id) || targets_any(tab, connections)),
         PaneNode::Split { first, second, .. } => {
             names_any(first, connections) || names_any(second, connections)
         }
+    }
+}
+
+/// The targets of a tab that shows one query on several (FS-211); none for any other tab.
+fn targets_of(tab: &SessionTab) -> Option<&ViewState> {
+    let view = tab.view.as_ref();
+    view.filter(|view| view.view_kind == TARGETS_VIEW)
+}
+
+/// Whether a target of `tab` is of one of `connections`.
+fn targets_any(tab: &SessionTab, connections: &[RecordId]) -> bool {
+    targets_of(tab).is_some_and(|view| {
+        // Those that cannot be read may name it all the same.
+        let named = |id: &RecordId| view.columns.contains(id.as_str());
+        connections.iter().any(named)
+    })
+}
+
+/// `panes`, whose tabs of several targets keep those of other connections than `connections`. A
+/// tab keeps no target when what it holds of them cannot be read.
+fn without_targets(panes: PaneNode, connections: &[RecordId]) -> PaneNode {
+    match panes {
+        PaneNode::Pane { tabs } => PaneNode::Pane {
+            tabs: tabs
+                .into_iter()
+                .map(|tab| {
+                    if targets_any(&tab, connections) {
+                        SessionTab {
+                            view: tab.view.map(|view| without_targets_of(view, connections)),
+                            ..tab
+                        }
+                    } else {
+                        tab
+                    }
+                })
+                .collect(),
+        },
+        PaneNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => PaneNode::Split {
+            direction,
+            ratio,
+            first: Box::new(without_targets(*first, connections)),
+            second: Box::new(without_targets(*second, connections)),
+        },
+    }
+}
+
+fn without_targets_of(view: ViewState, connections: &[RecordId]) -> ViewState {
+    let stays = |target: &Value| {
+        let of = target.get(TARGET_CONNECTION).and_then(Value::as_str);
+        of.is_some_and(|of| connections.iter().all(|id| id.as_str() != of))
+    };
+    let targets = serde_json::from_str(&view.columns).unwrap_or_default();
+    let left = match targets {
+        Value::Array(targets) => targets.into_iter().filter(stays).collect(),
+        _ => Vec::new(),
+    };
+    ViewState {
+        columns: Value::Array(left).to_string(),
+        ..view
     }
 }

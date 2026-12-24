@@ -8,6 +8,7 @@ use firecraft_model::firestore::{DocumentPath, FieldPath, Timestamp};
 
 use super::{Collection, Source};
 use crate::app::front::firestore::query::check::collection_at;
+use crate::app::front::firestore::rows::changed_at as written;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Version, only};
 use crate::data_views::rows::DataRow;
@@ -21,10 +22,6 @@ pub(super) struct Patch {
     now: Option<Version>,
     /// When the version that was deleted was written.
     was: Option<Timestamp>,
-}
-
-fn written(row: &DataRow) -> Option<Timestamp> {
-    Version::of_row(row).map(|version| version.updated)
 }
 
 /// `at` after the row at `gone` went.

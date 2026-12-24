@@ -17,7 +17,11 @@ mod a_peek {
     impl Rig {
         fn peeks(&mut self, path: &str, told: bool) {
             let spot = self.root().at(path);
-            self.read(Reading::Peek { spot, told });
+            self.read(Reading::Peek {
+                spot,
+                line: None,
+                told,
+            });
         }
 
         fn peek(&self) -> &Peek {
@@ -105,7 +109,11 @@ mod a_peek {
         let tab = rig.open("orders");
         rig.forget();
         let spot = rig.root().at("secret/place");
-        let peek = Reading::Peek { spot, told: true };
+        let peek = Reading::Peek {
+            spot,
+            line: None,
+            told: true,
+        };
         let shown = format!("{peek:?}");
         assert!(!shown.contains("place"), "{shown}");
         rig.front
@@ -175,7 +183,11 @@ mod a_peek {
         assert_eq!((halted(&rig), rig.status()), (None, paid()));
         let spot = rig.root().at("orders/o04");
         rig.front.perform(
-            Action::Firestore(Reading::Peek { spot, told: true }),
+            Action::Firestore(Reading::Peek {
+                spot,
+                line: None,
+                told: true,
+            }),
             LayoutClass::Expanded,
         );
         rig.read(Reading::StopPeek);

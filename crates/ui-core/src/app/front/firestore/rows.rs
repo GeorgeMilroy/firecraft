@@ -2,7 +2,7 @@
 
 use firecraft_engine::commands::firestore::ListedEntry;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Document, Map, Value};
+use firecraft_model::firestore::{DatabaseName, Document, Map, Timestamp, Value};
 use firecraft_model::json::Limits;
 use firecraft_model::typed_json::{MAX_JSON_DEPTH, read_document};
 
@@ -31,6 +31,14 @@ pub(super) fn row(document: Document, whole_path: bool) -> DataRow {
         },
         fields: document.fields,
         metadata: vec![time(document.create_time), time(document.update_time)],
+    }
+}
+
+/// When the document of `row` was last changed, as [`row`] noted it.
+pub(super) fn changed_at(row: &DataRow) -> Option<Timestamp> {
+    match row.metadata.get(1) {
+        Some(Some(MetaValue::Value(Value::Timestamp(time)))) => Some(*time),
+        _ => None,
     }
 }
 

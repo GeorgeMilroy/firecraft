@@ -2298,6 +2298,8 @@ async fn plan(context: &Context, params: &RunParams) -> Result<Plan, Error> {
                         collection: None,
                         collection_group: None,
                         parent: None,
+                        pages: None,
+                        record_history: None,
                     })
                     .collect(),
                 page_size: params.page_size,

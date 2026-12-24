@@ -56,6 +56,16 @@ impl Halted {
         Self::of(Why::Refused, what, next)
     }
 
+    /// What was read is of the project that the connection was of before.
+    pub(super) fn another_project() -> Self {
+        let what = tr!(
+            "The connection is of another project now, so what was read of the one before is not \
+             shown any more."
+        );
+        let next = tr!("Choose Try again to run the query on the project it is of now.");
+        Self::of(Why::Refused, what, next)
+    }
+
     fn of(why: Why, what: String, next_step: String) -> Self {
         Self {
             why,

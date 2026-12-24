@@ -31,6 +31,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, poll_fn};
+use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::{Mutex, PoisonError};
@@ -837,13 +838,18 @@ async fn query_read_asked(
     context: &Context,
     query: &Value,
     page_size_given: Option<u32>,
-    targets: u64,
+    targets: &[TargetParams],
     loaded: u64,
 ) -> Result<Option<Confirmation>, Error> {
     let query = documents_query(query)?;
     let settings = settings_of(context).await?;
     let size = page_size(page_size_given, settings.firestore_page_size)?;
-    let ask = ReadAsk::of_query(&query, loaded, u64::from(size.get()), targets);
+    let size = u64::from(size.get());
+    let ask = if targets.is_empty() {
+        ReadAsk::of_query(&query, loaded, size, 1)
+    } else {
+        targets_ask(&query, size, targets)
+    };
     Ok(large_read_asked(&ask, settings.large_read_threshold()))
 }
 
@@ -928,7 +934,7 @@ impl Command for RunQuery {
             context,
             &params.query,
             params.page_size,
-            1,
+            &[],
             params.loaded,
         ))
     }
@@ -1272,6 +1278,15 @@ pub struct TargetParams {
     /// given.
     #[serde(default)]
     pub parent: Option<String>,
+    /// How many pages of it are read, one after the other; 1 when not given. A result that is
+    /// read again gives as many as it holds (FS-012).
+    #[serde(default)]
+    pub pages: Option<NonZeroU32>,
+    /// Whether the run on this target is recorded, where that differs from the `recordHistory` of
+    /// all: a target whose first run was stopped or declined runs when the others are only read
+    /// again (FS-055).
+    #[serde(default, rename = "recordHistory")]
+    pub record_history: Option<bool>,
 }
 
 impl std::fmt::Debug for TargetParams {
@@ -1330,6 +1345,16 @@ pub struct TargetOutput {
     pub error: Option<FailureView>,
     /// It was not read: the number of a confirmed large read was reached before it (PRD-015).
     pub not_read: bool,
+    /// The query history was given this run (FS-055): it was asked for, and nothing refused the
+    /// query before it was sent.
+    pub recorded: bool,
+}
+
+/// What a run of `query` on `targets` reads at most, in pages of `size` documents.
+fn targets_ask(query: &Query, size: u64, targets: &[TargetParams]) -> ReadAsk {
+    let times = u64::try_from(targets.len()).unwrap_or(u64::MAX);
+    let pages = targets.iter().map(|target| u64::from(target.pages()));
+    ReadAsk::of_query(query, 0, size, times).with_pages(query, size, pages)
 }
 
 /// What `firestore.queries.run_many` returns.
@@ -1357,16 +1382,85 @@ pub struct RunMany;
 struct TargetPlace {
     database: Option<String>,
     path: Option<PathKey>,
+    /// The run was given to the history.
+    recorded: bool,
 }
 
-/// Runs the first page of `query`, of `page` documents, on `target`, whose number is `number`.
-/// The first run that is recorded tells `told` its entry.
+impl TargetParams {
+    fn pages(&self) -> u32 {
+        self.pages.map_or(1, NonZeroU32::get)
+    }
+}
+
+/// What `first` and the page after it, `next`, hold together.
+fn joined(first: PageOutput, next: PageOutput) -> PageOutput {
+    PageOutput {
+        received: first.received.saturating_add(next.received),
+        unread: first.unread.saturating_add(next.unread),
+        first_read_time: first.first_read_time,
+        spans_two_times: first.spans_two_times || next.spans_two_times,
+        skipped: first.skipped,
+        reads: first.reads.saturating_add(next.reads),
+        reads_at_least: first.reads_at_least || next.reads_at_least,
+        warnings: first.warnings,
+        warnings_more: first.warnings_more,
+        ..next
+    }
+}
+
+/// Reads the pages after `first`, which `ask` read: `pages` in all, of `size` documents each and
+/// together no more than are `left` of a confirmed number. What fails leaves what was read, with
+/// the error (PRD-014).
+async fn read_further(
+    ask: &PageAsk<'_>,
+    first: PageOutput,
+    (pages, size): (u32, u64),
+    mut left: Option<u64>,
+) -> Result<PageOutput, PageError> {
+    let mut all = first;
+    for _ in 1..pages {
+        let Some(next) = all.next.as_ref().filter(|_| all.error.is_none()) else {
+            break;
+        };
+        let after = read_cursor(next, ask.database.name()).map_err(PageError::failed)?;
+        let asked = ReadAsk::of_query(ask.query, all.loaded, size, 1).page;
+        let page = left.map_or(asked, |left| left.min(asked));
+        if page == 0 {
+            break;
+        }
+        let first_read_time =
+            read_time_param(all.first_read_time.as_ref()).map_err(PageError::failed)?;
+        let ask = PageAsk {
+            loaded: all.loaded,
+            after: Some(&after),
+            page: u32::try_from(page).unwrap_or(u32::MAX),
+            first_read_time,
+            ..*ask
+        };
+        match read_page(&ask).await {
+            Ok(next) => {
+                left = left.map(|left| left.saturating_sub(next.received));
+                all = joined(all, next);
+            }
+            Err(PageError::Failed(_, view, reads)) => {
+                all.reads = all.reads.saturating_add(reads);
+                all.error = Some(*view);
+            }
+            Err(stop) => return Err(stop),
+        }
+    }
+    Ok(all)
+}
+
+/// Runs `query` on `target`, whose number is `number`: its first page, of `page` documents, and
+/// those after it that it asks for, while anything is `left` of a confirmed number. The first run
+/// that is recorded tells `told` its entry.
 async fn run_target(
     context: &Context,
     query: &Query,
     params: &RunManyParams,
     target: &TargetParams,
-    (number, page): (usize, u64),
+    (number, page, left): (usize, u64, Option<u64>),
     place: &mut TargetPlace,
     told: &mut Option<RunRecord>,
 ) -> Result<PageOutput, PageError> {
@@ -1395,7 +1489,8 @@ async fn run_target(
         .firestore
         .edition(&reach.listings(), database.name().database());
     let warned = check_violations(&resolved, edition).map_err(PageError::failed)?;
-    if params.record_history {
+    if target.record_history.unwrap_or(params.record_history) {
+        place.recorded = true;
         record_query_run(
             context,
             // It is an entry for each target. The first stands for the run: it holds the query and
@@ -1420,7 +1515,17 @@ async fn run_target(
         first_read_time: None,
         warnings: &warned,
     };
-    read_page(&ask).await
+    let first = read_page(&ask).await?;
+    let spent = first.received.saturating_add(first.skipped);
+    let left = left.map(|left| left.saturating_sub(spent));
+    let pages = (target.pages(), u64::from(size.get()));
+    let mut all = read_further(&ask, first, pages, left).await?;
+    // Nothing else ends it before its pages are read or the query has no more.
+    let read = all.received.saturating_add(all.skipped);
+    all.confirmed_items_reached = all.error.is_none()
+        && all.more_may_follow
+        && left.is_some_and(|left| left.saturating_add(spent) <= read);
+    Ok(all)
 }
 
 impl Command for RunMany {
@@ -1443,12 +1548,11 @@ impl Command for RunMany {
         if params.targets.is_empty() || params.targets.len() > MAX_TARGETS {
             return Box::pin(async { Ok(None) });
         }
-        let targets = u64::try_from(params.targets.len()).unwrap_or(u64::MAX);
         Box::pin(query_read_asked(
             context,
             &params.query,
             params.page_size,
-            targets,
+            &params.targets,
             0,
         ))
     }
@@ -1468,8 +1572,7 @@ impl Command for RunMany {
             let query = documents_query(&params.query)?;
             let settings = settings_of(&context).await?;
             let size = u64::from(page_size(params.page_size, settings.firestore_page_size)?.get());
-            let times = u64::try_from(count).unwrap_or(u64::MAX);
-            let ask = ReadAsk::of_query(&query, 0, size, times);
+            let ask = targets_ask(&query, size, &params.targets);
             // The items all targets may still read, when their number was confirmed.
             let mut left = large_read_allowed(
                 &ask,
@@ -1489,6 +1592,7 @@ impl Command for RunMany {
                 let mut place = TargetPlace {
                     database: target.database.clone(),
                     path: None,
+                    recorded: false,
                 };
                 let mut shown = TargetOutput {
                     target: number,
@@ -1499,6 +1603,7 @@ impl Command for RunMany {
                     page: None,
                     error: None,
                     not_read: false,
+                    recorded: false,
                 };
                 let page = ask.page_within(left);
                 if page == 0 && ask.page > 0 {
@@ -1513,13 +1618,14 @@ impl Command for RunMany {
                     &query,
                     &params,
                     target,
-                    (number, page),
+                    (number, page, left),
                     &mut place,
                     &mut told,
                 )
                 .await;
                 let spent;
                 shown.database = place.database;
+                shown.recorded = place.recorded;
                 match place.path {
                     Some(PathKey::Path(path)) => shown.path = Some(path),
                     Some(PathKey::Group(id)) => {
@@ -1529,14 +1635,13 @@ impl Command for RunMany {
                     Some(PathKey::None | PathKey::Other) | None => {}
                 }
                 match read {
-                    Ok(mut read) => {
+                    Ok(read) => {
                         spent = read.received.saturating_add(read.skipped);
                         output.documents = output
                             .documents
                             .saturating_add(read.received.saturating_sub(read.unread));
                         output.unread = output.unread.saturating_add(read.unread);
                         output.read = output.read.saturating_add(1);
-                        read.confirmed_items_reached = page < ask.page && read.more_may_follow;
                         shown.page = Some(read);
                     }
                     Err(PageError::Stop(error)) => return Err(error),

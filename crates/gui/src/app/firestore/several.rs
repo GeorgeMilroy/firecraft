@@ -68,6 +68,9 @@ const TARGET: &str = "//";
 const PLACE_BITS: u32 = 26;
 
 /// One target, as the rows name it.
+/// How far from its place a document is looked for when others came or went before it.
+const NEAR: usize = 64;
+
 struct Named {
     goal: Goal,
     /// How many rows it has.
@@ -127,13 +130,17 @@ impl Documents {
         Some(&self.row(at)?.0.show.as_ref()?.this)
     }
 
-    /// Where the document that `before` has under `key` is here; none when another one, or none,
-    /// is there now.
+    /// Where the document that `before` has under `key` is here; none when it is gone, or further
+    /// from its place than a few changed documents put it.
     fn found(&self, before: &Self, key: usize) -> Option<usize> {
         let was = before.row(before.place_of(key)?)?;
-        let at = self.place_of(key)?;
-        let now = self.row(at)?;
-        (was.1.id == now.1.id && was.0.goal == now.0.goal).then_some(at)
+        let is_it = |key: &usize| {
+            let now = self.place_of(*key).and_then(|at| self.row(at));
+            now.is_some_and(|now| was.1.id == now.1.id && was.0.goal == now.0.goal)
+        };
+        // A document that was deleted moves those after it, and an undo moves them back.
+        let near = (0..=NEAR).flat_map(|by| [key.checked_sub(by), key.checked_add(by)]);
+        self.place_of(near.flatten().find(is_it)?)
     }
 }
 
@@ -432,6 +439,21 @@ impl AppView {
     }
 
     // ----- what is asked of the table -----------------------------------------------------------
+    /// The number of the target whose row is meant with the document at `spot`: the one that is
+    /// pointed at, or else one that is selected.
+    pub(super) fn line_meant(&self, tab: TabId, spot: &Spot, cx: &gpui::App) -> Option<usize> {
+        let (table, documents) = self.shown_result(tab)?;
+        let table = table.read(cx);
+        let pointed = table
+            .pointed()
+            .filter(|row| documents.spot(*row).as_ref() == Some(spot));
+        let row = pointed.or_else(|| {
+            let mut selected = table.selected_places().into_iter();
+            selected.find(|row| documents.spot(*row).as_ref() == Some(spot))
+        })?;
+        documents.target(row).map(|(line, ..)| line)
+    }
+
 
     fn on_result(
         &mut self,
@@ -539,19 +561,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let spot = match self.referred_in_result(tab, row, column) {
-            Some(Some(spot)) => Some(spot),
+            Some(Some(spot)) => Some((spot, None)),
             Some(None) => {
                 let said =
                     tr!("It refers to another project, which this connection does not read.");
                 self.say_briefly(said, window, cx);
                 return;
             }
-            None => self
-                .shown_result(tab)
-                .and_then(|(_, documents)| documents.spot(row)),
+            None => self.shown_result(tab).and_then(|(_, documents)| {
+                let line = documents.target(row).map(|(line, ..)| line);
+                Some((documents.spot(row)?, line))
+            }),
         };
-        if let Some(spot) = spot {
-            self.peek_at(spot, window, cx);
+        if let Some((spot, line)) = spot {
+            self.peek_from(spot, line, window, cx);
         }
     }
 
@@ -651,6 +674,7 @@ impl AppView {
             return Vec::new();
         };
         let refers = self.referred_in_result(tab, row, column);
+        let line = documents.target(row).map(|(line, ..)| line);
         let mut offers: Vec<Offer> = vec![
             Deed::new(
                 tr!("Open in tab"),
@@ -661,7 +685,7 @@ impl AppView {
                 "This result is read-only. The document can be edited in its own tab."
             ))
             .into(),
-            self.peek_offer(&spot, tr!("Peek at the document"))
+            self.peek_offer_from(&spot, line, tr!("Peek at the document"))
                 .shortcut(Self::peek_keys().filter(|_| refers.is_none()))
                 .into(),
         ];
@@ -1322,7 +1346,8 @@ fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Pla
     let kept = table.places(false);
     let place = |row: usize| now.found(before, before.key_of(row)).filter(|_| same);
     let selected = table.selected().iter().copied();
-    let selected = selected.filter(|key| same && now.found(before, *key).is_some());
+    let selected = selected.filter(|_| same);
+    let selected = selected.filter_map(|key| Some(now.key_of(now.found(before, key)?)));
     let active = kept.active.and_then(place);
     Places {
         active: active.or(kept.active),

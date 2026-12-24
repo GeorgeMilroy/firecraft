@@ -238,6 +238,55 @@ fn removing_a_connection_removes_what_was_saved_for_it() {
     }
 }
 
+/// A tab that shows one query on several targets names a connection for each. Those of the one that
+/// is removed go, wherever it stands among them, and the others stay (CON-136).
+#[test]
+fn removing_a_connection_removes_its_targets_from_the_tabs_of_others() {
+    covers!("CON-136");
+    let rig = rig();
+    let gone = id_of(&rig.add_token(&json!({ "name": "Shop" })));
+    let stays = rig.emulator();
+    let target = |connection: &str| json!({"connection": connection, "database": "(default)", "collection": "orders"});
+    let tab = |first: &str, targets: &str| {
+        json!({
+            "connection": first, "service": "firestore",
+            "tab_type": "firestore.query_result", "path": "orders",
+            "view": {"view_kind": "targets", "columns": targets, "sort": "[]", "preview": ""},
+        })
+    };
+    let both = |first: &str, second: &str| json!([target(first), target(second)]).to_string();
+    let damaged = format!("[{{\"connection\":\"{gone}\"");
+    let tabs = [
+        tab(&stays, &both(&stays, &gone)),
+        tab(&gone, &both(&gone, &stays)),
+        tab(&stays, &damaged),
+    ];
+    let split = json!({"split": {
+        "direction": "horizontal", "ratio": 5000,
+        "first": {"pane": {"tabs": tabs}},
+        "second": {"pane": {"tabs": [tab(&stays, &both(&gone, &stays))]}},
+    }});
+    rig.run(
+        "workspace_session.save",
+        &json!({"session": {"panes": split, "focused": null}}),
+    )
+    .unwrap();
+    rig.confirmed("connections.remove", &json!({"connection": gone}), "Shop")
+        .unwrap();
+    let session = rig.run("workspace_session.get", &json!({})).unwrap();
+    assert!(!session.to_string().contains(&gone), "{session}");
+    let panes = &session["session"]["panes"]["split"];
+    let first = panes["first"]["pane"]["tabs"].as_array().unwrap();
+    let columns = |tab: &Value| -> Value {
+        serde_json::from_str(tab["view"]["columns"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(first.len(), 2);
+    assert_eq!(columns(&first[0]), json!([target(&stays)]));
+    assert_eq!(columns(&first[1]), json!([]));
+    let second = &panes["second"]["pane"]["tabs"][0];
+    assert_eq!(columns(second), json!([target(&stays)]));
+}
+
 /// The short form of the removal, for typed calls, asks the same confirmation and keeps the
 /// activity entries (CON-136).
 #[test]

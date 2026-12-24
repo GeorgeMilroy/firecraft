@@ -112,6 +112,9 @@ pub struct ReadAsk {
     pub page: u64,
     /// How many times this is read: the targets of a run on several (FS-211), 1 for any other.
     pub times: u64,
+    /// The documents that the pages after the first can deliver, of all targets together, where a
+    /// run on several reads more than one page of some (FS-012).
+    pub further: u64,
 }
 
 impl ReadAsk {
@@ -123,6 +126,7 @@ impl ReadAsk {
             skipped: 0,
             page: size,
             times: 1,
+            further: 0,
         }
     }
 
@@ -137,13 +141,27 @@ impl ReadAsk {
             skipped: query.offset.map_or(0, u64::from),
             page: size.min(left),
             times,
+            further: 0,
+        }
+    }
+
+    /// The same for a run on targets of which each reads as many pages as `pages` says.
+    #[must_use]
+    pub fn with_pages(self, query: &Query, size: u64, pages: impl Iterator<Item = u64>) -> Self {
+        let each = |pages: u64| {
+            let all = Self::of_query(query, self.loaded, size.saturating_mul(pages), 1);
+            all.page.saturating_sub(self.page)
+        };
+        Self {
+            further: pages.map(each).fold(0, u64::saturating_add),
+            ..self
         }
     }
 
     /// The items read in all once this is read.
     #[must_use]
     pub const fn total(&self) -> u64 {
-        self.loaded.saturating_add(
+        self.loaded.saturating_add(self.further).saturating_add(
             self.skipped
                 .saturating_add(self.page)
                 .saturating_mul(self.times),

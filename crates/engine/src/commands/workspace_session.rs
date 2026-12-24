@@ -44,6 +44,13 @@ pub enum Direction {
     Vertical,
 }
 
+/// The kind of the view of a tab that shows one query on several targets (FS-211): its `columns`
+/// are the targets, as a JSON list of objects.
+pub const TARGETS_VIEW: &str = "targets";
+/// The member of such a target that holds its connection's ID, so that a removal finds it
+/// (CON-136).
+pub const TARGET_CONNECTION: &str = "connection";
+
 /// One tab.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

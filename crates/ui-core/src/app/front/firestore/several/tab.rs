@@ -80,6 +80,13 @@ impl Firestore {
         });
     }
 
+    /// The connection `id` was removed: nothing that names it is kept for the next start.
+    pub(in crate::app::front) fn connection_went(&mut self, id: &str) {
+        for result in self.results.values_mut() {
+            result.connection_went(id);
+        }
+    }
+
     /// Takes in what arrived for them. Whether a request ended.
     pub(in super::super) fn follow_results(
         &mut self,
@@ -267,8 +274,9 @@ impl Firestore {
         connections: &Connections,
     ) {
         if !query.needs_answers() {
-            if let Some(at) = place_of(&query, &at, &Answers::default()) {
-                self.choose(query, Answers::default(), &at, connections);
+            match place_of(&query, &at, &Answers::default()) {
+                Some(at) => self.choose(query, Answers::default(), &at, connections),
+                None => self.refuses_targets(),
             }
             return;
         }
@@ -301,6 +309,15 @@ impl Firestore {
             |view| self.known_databases(view),
             self.questions,
         );
+        if self.choosing.is_none() {
+            self.refuses_targets();
+        }
+    }
+
+    fn refuses_targets(&mut self) {
+        self.refuses(Some(tr!(
+            "The query was not run: what it reads cannot be a collection of a database."
+        )));
     }
 
     /// Runs what was chosen, in a tab of its own.

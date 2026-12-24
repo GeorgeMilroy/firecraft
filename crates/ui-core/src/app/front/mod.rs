@@ -425,6 +425,7 @@ impl Front {
             gone.extend(missing.map(str::to_owned));
         }
         for id in gone {
+            self.firestore.connection_went(&id);
             let _ = self.workspace.remove_connection(&id);
             if self.active.as_ref() == Some(&id) {
                 self.active = None;

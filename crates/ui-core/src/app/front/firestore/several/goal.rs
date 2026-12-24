@@ -3,6 +3,7 @@
 
 use firecraft_engine::commands::firestore_queries::{PlaceParams, TargetParams};
 use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, ViewState};
+use firecraft_engine::commands::workspace_session::{TARGET_CONNECTION, TARGETS_VIEW as KIND};
 use firecraft_engine::firestore::queries::MAX_TARGETS;
 use firecraft_model::firestore::query::{ParentSegment, Target};
 use firecraft_model::firestore::{CollectionPath, DocumentPath, check_id};
@@ -142,6 +143,8 @@ impl Goal {
             collection: place.collection,
             collection_group: place.collection_group,
             parent: place.parent,
+            pages: None,
+            record_history: None,
         }
     }
 
@@ -165,7 +168,7 @@ impl Goal {
             Way::Group { id, below } => (id, below.as_ref()),
         };
         let mut members = vec![
-            (wire!("connection"), &self.connection),
+            (TARGET_CONNECTION, &self.connection),
             (wire!("database"), &self.database),
         ];
         members.push(if self.way.is_group() {
@@ -195,16 +198,13 @@ impl Goal {
             _ => return None,
         };
         let goal = Self {
-            connection: of(wire!("connection")).filter(|id| !id.is_empty())?,
+            connection: of(TARGET_CONNECTION).filter(|id| !id.is_empty())?,
             database: of(wire!("database")).filter(|id| !id.is_empty())?,
             way,
         };
         goal.way.target().is_some().then_some(goal)
     }
 }
-
-/// The kind of view that a session keeps for a tab of several targets.
-const KIND: &str = wire!("targets");
 
 /// `goals`, and the `layout` of their columns, in the form that the session keeps; none when the
 /// goals take more room than there is, and then the tab comes back without them. A layout without

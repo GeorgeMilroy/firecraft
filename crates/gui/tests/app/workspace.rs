@@ -4,9 +4,13 @@
 use firecraft_engine::commands::view_state::Service;
 use firecraft_engine::commands::workspace_session::{Panes, Save, SaveParams, SessionView, Tab};
 use firecraft_gui::app::AppView;
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::fakes::FakeKvStore;
 use firecraft_ports::{PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
+use firecraft_ui_core::app::view::Load;
+use firecraft_ui_core::tokens::workspace::{SESSION_PAUSE, SESSION_TRIES};
 use gpui::{Modifiers, MouseButton};
 
 use crate::editing::{has, is_unsaved, types};
@@ -1007,6 +1011,45 @@ fn tabs_that_cannot_be_shown_or_read_say_so() {
     pictures(&rig, &mut stage, "session-unreadable", true);
     rig.click(&mut stage, "Button", "Open Settings, Data");
     assert!(has(&mut stage, "Button", "Clear tabs and panes"));
+}
+
+#[test]
+fn tabs_that_the_store_did_not_give_are_asked_for_again() {
+    covers!(UI: "UX-024");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let open = tabs(&mut stage);
+    drop(stage);
+    let mut stage = rig.mount_waiting(first());
+    let is_read = |stage: &mut Stage<AppView>| {
+        stage.change(|view, _, _| matches!(view.front().connections.load(), Some(Load::Ready(_))))
+    };
+    for _ in 0..50 {
+        if is_read(&mut stage) {
+            break;
+        }
+        rig.spawner.run_until_stalled();
+        stage.settle();
+    }
+    assert_eq!(tabs_of(&mut stage), 0, "they were read before");
+    let faults = rig.saved.kv.faults();
+    for _ in 0..SESSION_TRIES {
+        let busy = Error::new(Category::Internal, error_code!("test.disk_busy"));
+        faults.fail_next(FakeKvStore::GET, busy);
+    }
+    for _ in 0..SESSION_TRIES {
+        assert!(!says(&mut stage, "could not be read"));
+        rig.follow(&mut stage);
+        rig.clock.advance(SESSION_PAUSE);
+    }
+    rig.follow(&mut stage);
+    assert_eq!(faults.pending(), 0);
+    assert!(says(&mut stage, "test.disk_busy"));
+    pictures(&rig, &mut stage, "session-unanswered", true);
+    rig.click(&mut stage, "Button", "Try again");
+    assert_eq!(tabs(&mut stage), open);
+    assert!(!says(&mut stage, "test.disk_busy"));
 }
 
 #[test]

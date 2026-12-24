@@ -1,0 +1,363 @@
+//! The path bar of a tab (UX-027, UX-314): the path from the database to what is shown, whose
+//! parts open what they name and have a menu, and the field in which the path is typed.
+
+use firecraft_i18n::tr;
+use firecraft_ui_core::app::connections;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Role, Subscription, Window, div,
+};
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{environment_tag, id_of, words};
+use super::copy::copy_text;
+use super::navigator::icon_of;
+use super::tab::read;
+use crate::clipboard;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::choice::asks_for_menu;
+use crate::components::field::{Breaks, Event, TextField};
+use crate::components::menu::Place;
+use crate::icons::Icon;
+use crate::keys;
+use crate::semantics::{Describe as _, States};
+use crate::text::{Type, spoken};
+use crate::theme::Theme;
+
+/// The path of a tab while it is typed.
+pub(in crate::app) struct PathEdit {
+    tab: TabId,
+    /// What the tab showed when typing began: a path is never applied to another place.
+    spot: Spot,
+    field: Entity<TextField>,
+    _events: Subscription,
+}
+
+/// What the field holds first, and from where it is selected (UX-314).
+fn typed_first(spot: &Spot) -> (String, usize) {
+    let path = spot.path().unwrap_or_default().to_owned();
+    match spot.kind() {
+        SpotKind::Database => (path, 0),
+        SpotKind::Collection => {
+            let path = format!("{path}/");
+            let end = path.len();
+            (path, end)
+        }
+        SpotKind::Document => {
+            let from = path.rfind('/').map_or(0, |at| at.saturating_add(1));
+            (path, from)
+        }
+    }
+}
+
+/// Whether the bar has room for what its menu offers too.
+pub(super) const fn is_roomy(class: LayoutClass) -> bool {
+    matches!(class, LayoutClass::Expanded | LayoutClass::Wide)
+}
+
+impl AppView {
+    /// Begins to type the path of `tab`.
+    pub(in crate::app) fn edit_path(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spot) = self.front.spot_of(tab) else {
+            return;
+        };
+        let (text, from) = typed_first(&spot);
+        let field = cx.new(|cx| {
+            TextField::new(tr!("Path in the database"), Breaks::of_path(), window, cx)
+                .label_hidden()
+                .placeholder(tr!("collection/document"))
+                .mono()
+                .compact()
+                .text(text)
+        });
+        field.update(cx, |field, cx| field.select_from(from, cx));
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event, window, cx| match event {
+                Event::Submitted => this.open_path(window, cx),
+                Event::Changed => {
+                    field.update(cx, |field, cx| field.set_error(None, cx));
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let focus = field.focus_handle(cx);
+        self.path_edit = Some(PathEdit {
+            tab,
+            spot,
+            field,
+            _events: events,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the path of `tab` is being typed.
+    pub(super) fn is_path_edited(&self, tab: TabId) -> bool {
+        self.path_edit.as_ref().is_some_and(|edit| edit.tab == tab)
+    }
+
+    /// Ends typing the path; the focus goes to the pane if the field had it.
+    fn end_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.path_edit.take() {
+            if edit.field.focus_handle(cx).is_focused(window) {
+                self.focus_workspace(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Ends typing the path of a tab that shows something else now.
+    pub(in crate::app) fn sync_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stale = |edit: &PathEdit| self.front.spot_of(edit.tab).as_ref() != Some(&edit.spot);
+        if self.path_edit.as_ref().is_some_and(stale) {
+            self.end_path(window, cx);
+        }
+    }
+
+    /// Opens the path that was typed. One that is not valid is refused under the field, and
+    /// nothing is opened.
+    fn open_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.path_edit else {
+            return;
+        };
+        let (spot, field) = (edit.spot.clone(), edit.field.clone());
+        let typed = self.front.typed_place(&spot, field.read(cx).value());
+        match typed {
+            Ok(to) => {
+                self.end_path(window, cx);
+                self.perform(read(Reading::Open(to)), window, cx);
+            }
+            Err(said) => field.update(cx, |field, cx| field.set_error(Some(said.into()), cx)),
+        }
+    }
+
+    /// A click that opens `spot`: with `Mod` held, in a tab of its own (UX-020).
+    pub(super) fn opens(
+        &self,
+        spot: &Spot,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        let spot = spot.clone();
+        cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let spot = spot.clone();
+            let reading = if keys::command(event.modifiers()) {
+                Reading::OpenInNewTab(spot)
+            } else {
+                Reading::Open(spot)
+            };
+            this.perform(read(reading), window, cx);
+        })
+    }
+
+    /// `part`, which opens `spot`, with what the middle button does and with its menu.
+    pub(super) fn with_menu(
+        &self,
+        part: impl IntoElement,
+        spot: &Spot,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let (beside, pressed, asked) = (spot.clone(), spot.clone(), spot.clone());
+        div()
+            .id(id_of("of", spot.path().unwrap_or_default()))
+            .min_w(Theme::of(cx).target)
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    let reading = Reading::OpenInNewTab(beside.clone());
+                    this.perform(read(reading), window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.segment_menu(&pressed, event.position, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if asks_for_menu(event) {
+                    cx.stop_propagation();
+                    let at = this.tab_in_front().map(|tab| this.under_strip(tab));
+                    let at = at.unwrap_or_default();
+                    this.segment_menu(&asked, at, window, cx);
+                }
+            }))
+            .child(part)
+    }
+
+    fn segment_menu(
+        &mut self,
+        spot: &Spot,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut offers: Vec<Offer> = vec![
+            Deed::new(
+                tr!("Open"),
+                Some(icon_of(spot.kind())),
+                vec![read(Reading::Open(spot.clone()))],
+            )
+            .into(),
+            Deed::new(
+                tr!("Open in a new tab"),
+                Some(Icon::Plus),
+                vec![read(Reading::OpenInNewTab(spot.clone()))],
+            )
+            .into(),
+        ];
+        offers.push(match spot.path() {
+            Some(path) => copy_text(tr!("Copy the path up to here"), path.to_owned()),
+            None => copy_text(tr!("Copy ID"), spot.id().to_owned()),
+        });
+        let name = tr!("Actions for {name}", name = spot.id());
+        self.open_menu(name, offers, Place::At(at), window, cx);
+    }
+
+    /// The path from the database to `spot`, or the field in which it is typed, with what can be
+    /// done with it.
+    pub(super) fn path_bar(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let class = self.class_in(tab);
+        let mut parts = Vec::new();
+        // Beside other panes, each says itself where a change would go (UX-309, UX-123).
+        if self.is_split()
+            && let Some(view) = self.front.connections.get(&spot.connection)
+        {
+            parts.push(
+                div()
+                    .flex_none()
+                    .child(environment_tag(connections::environment(view)))
+                    .into_any_element(),
+            );
+        }
+        let edit = self.path_edit.as_ref().filter(|edit| edit.tab == tab);
+        if let Some(edit) = edit {
+            let c = theme.colors;
+            parts.push(
+                div()
+                    .id("path-edit")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap(theme.space.xs)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.end_path(window, cx);
+                        }
+                    }))
+                    .when(class != LayoutClass::Compact, |el| {
+                        el.child(
+                            words(&spot.database, Type::MonoSmall, c.text_secondary, theme)
+                                .flex_none()
+                                .py(theme.space.xs),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(edit.field.clone()))
+                    .child(
+                        Button::new("open-path", tr!("Open"))
+                            .height(Height::Compact)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_path(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::icon_only("leave-path", Icon::X, tr!("Leave the path as it is"))
+                            .kind(Kind::Quiet)
+                            .height(Height::Compact)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.end_path(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            return parts;
+        }
+        parts.push(self.trail(tab, spot, theme, cx).into_any_element());
+        parts.push(
+            Button::icon_only("edit-path", Icon::Code, tr!("Edit the path"))
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_path(tab, window, cx);
+                }))
+                .into_any_element(),
+        );
+        // A narrow window has it in the menu.
+        if let Some(path) = spot.path().filter(|_| is_roomy(class)) {
+            let path = path.to_owned();
+            parts.push(
+                Button::icon_only("copy-path", Icon::Copy, tr!("Copy path"))
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        clipboard::write(path.clone(), cx).detach();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        parts
+    }
+
+    /// The path from the database to `spot`, whose parts open what they name.
+    fn trail(&self, tab: TabId, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let c = theme.colors;
+        let mut parts = spot.trail();
+        let last = parts.pop();
+        let slash = || words("/", Type::Small, c.text_muted, theme).flex_none();
+        let mut line = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(theme.space.xxs)
+            .overflow_hidden();
+        // A narrow window has room for the one above; Back and the sidebar lead further up.
+        let skipped = if self.class_in(tab) == LayoutClass::Compact {
+            parts.len().saturating_sub(1)
+        } else {
+            0
+        };
+        for part in parts.into_iter().skip(skipped) {
+            let name = tr!("{kind} {id}", kind = part.kind().name(), id = part.id());
+            let button = Button::new(id_of("part", part.path().unwrap_or_default()), name)
+                .shown(part.id().to_owned())
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .fits()
+                .on_click(self.opens(&part, cx));
+            line = line.child(self.with_menu(button, &part, cx)).child(slash());
+        }
+        line.children(last.map(|last| {
+            let name = div()
+                .id("place")
+                .semantics(Role::Heading, spoken(last.id()), States::default())
+                .min_w_0()
+                .truncate()
+                .px(theme.space.xs)
+                .child(words(last.id(), Type::Mono, c.text, theme).truncate());
+            self.with_menu(name, &last, cx)
+        }))
+    }
+}

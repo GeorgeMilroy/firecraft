@@ -719,7 +719,16 @@ impl AppView {
     }
 
     /// The bar over the data.
-    pub(super) fn find_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The bar, in the tab that it searches: the one in front, and no other in view.
+    pub(super) fn find_bar(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.tab_in_front() != Some(tab) {
+            return None;
+        }
         let open = self.finding.as_ref().filter(|_| self.can_find())?;
         let c = theme.colors;
         let search = open.search.borrow();

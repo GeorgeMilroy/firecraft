@@ -22,7 +22,9 @@ mod settings;
 mod shell;
 mod side;
 mod switcher;
+mod tabs;
 mod wake;
+mod workspace;
 
 use std::collections::HashMap;
 
@@ -34,7 +36,7 @@ use firecraft_ui_core::app::front::{Action, Front, Host};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::Destination;
-use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::app::workspace::model::{Direction, TabId};
 use firecraft_ui_core::appearance::Motion;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::tokens::workspace::NUMBERED_TABS;
@@ -99,8 +101,10 @@ pub struct AppView {
     /// The sidebar's filter.
     filter: Entity<TextField>,
     rows: Rows,
-    /// Where the tab strip was drawn, for a menu asked for with the keyboard.
-    strip: Bounds<Pixels>,
+    /// The panes with their strips of tabs.
+    workspace: workspace::Panes,
+    /// The path that is typed in a tab.
+    path_edit: Option<firestore::path::PathEdit>,
     /// Where the buttons that open the switcher were drawn: the path's, and the tab strip's.
     switcher_at: [Bounds<Pixels>; 2],
     /// Where the part of the path that names the database was drawn.
@@ -168,7 +172,7 @@ impl AppView {
             cx.notify();
         });
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
-            window.focus(&this.handles.workspace, cx);
+            this.focus_workspace(window, cx);
         });
         // A window of another width class shows the same documents in another view.
         let resized = cx.observe_window_bounds(window, |this, window, cx| {
@@ -224,7 +228,8 @@ impl AppView {
             search,
             filter,
             rows: Rows::default(),
-            strip: Bounds::default(),
+            workspace: workspace::Panes::default(),
+            path_edit: None,
             switcher_at: [Bounds::default(); 2],
             picker_at: Bounds::default(),
             handles: Handles {
@@ -308,7 +313,9 @@ impl AppView {
     /// dialog, in line with the state.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dress(cx);
+        self.sync_workspace(window, cx);
         self.sync_picker(window, cx);
+        self.sync_path(window, cx);
         self.sync_going(window, cx);
         self.sync_chooser(window, cx);
         self.sync_expanded(window, cx);
@@ -326,6 +333,7 @@ impl AppView {
         self.held
             .toasts
             .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
+        self.open_asked(window, cx);
         cx.notify();
     }
 
@@ -475,7 +483,29 @@ impl AppView {
         if pressed(shortcuts::REOPEN_CLOSED_TAB) && !self.front.workspace.closed().is_empty() {
             return Some(Action::ReopenTab(0));
         }
+        if pressed(if web {
+            shortcuts::NEW_TAB_WEB
+        } else {
+            shortcuts::NEW_TAB
+        }) {
+            return Some(Action::NewTab);
+        }
         let shown = self.front.workspace.focused_tab()?.id();
+        if self.front.destination == Destination::Overview {
+            for (shortcut, action) in [
+                (shortcuts::FOCUS_NEXT_PANE, Action::NextPane),
+                (shortcuts::FOCUS_PREVIOUS_PANE, Action::PreviousPane),
+                (
+                    shortcuts::MOVE_TAB_TO_NEXT_PANE,
+                    Action::MoveTabToNextPane(shown),
+                ),
+                (shortcuts::SPLIT, Action::Split(shown, Direction::Right)),
+            ] {
+                if pressed(shortcut) {
+                    return Some(action);
+                }
+            }
+        }
         let [close, next, previous] = if web {
             [
                 shortcuts::CLOSE_TAB_WEB,

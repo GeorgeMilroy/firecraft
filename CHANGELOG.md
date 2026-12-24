@@ -626,6 +626,21 @@ All notable changes to FireCraft are recorded here. The format follows
   current one, and steps through them with `F3` and `Shift+F3`. The current match stays on its cell
   when more rows come or the order changes. A cell that is being edited stays that cell: when it is
   out of view, a line says which one it is and leads back to it.
+- Tabs can be dragged to another place, duplicated, pinned, renamed and closed together, from
+  their menu and from the command palette; **All tabs** lists them where they do not fit. **New
+  tab** opens a tab of the database in use with its path open for typing, and reads nothing.
+- **Recently closed** lists the last tabs that were closed, with their connection and environment,
+  and opens one again with its query and view, not loaded. **Clear results** empties a tab and
+  keeps its query and view.
+- The workspace is split to the right and below into up to four panes, resized with the pointer or
+  the keyboard, and tabs are moved between them. A document that several panes show is edited in
+  one of them. A narrow window shows one pane at a time and keeps the split.
+- The open tabs, their order, panes, pins and titles are there again after a restart. Nothing is
+  read until **Load** is chosen, and a tab says what that reads.
+- The path of a tab can be typed over and copied, and each part of it has a menu. A path that is
+  not valid is refused with the part and the rule it breaks.
+- **Change connection** shows the same path, query and view with another connection. What was read
+  goes at once, and where the database is not known there, those that are known are offered.
 
 ### Changed
 

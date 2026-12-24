@@ -6,6 +6,7 @@ use firecraft_model::UtcTime;
 use firecraft_model::firestore::Timestamp;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::front::firestore::spot::SpotKind;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
@@ -18,6 +19,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::{banner, empty, say};
 use super::panes::{Surface, Way};
+use super::path::is_roomy;
 use super::tab::{middle, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
@@ -124,7 +126,7 @@ impl AppView {
                 .into_any_element()
         }));
         parts.extend(self.filter_panel(tab, collection, theme, cx));
-        parts.extend(self.find_bar(theme, cx));
+        parts.extend(self.find_bar(tab, theme, cx));
         if collection.rows().is_empty() {
             parts.push(self.no_documents(tab, collection, theme, cx));
         } else if collection.order().is_empty() {
@@ -138,6 +140,7 @@ impl AppView {
             parts.push(self.data(tab, collection, theme, cx));
         }
         parts.extend(self.cell_line(tab, theme, cx));
+        parts.extend(self.edited_elsewhere(tab, theme, cx));
         parts.extend(self.unseen_edits(tab, theme, cx));
         parts.push(self.foot(tab, collection, theme, cx));
         parts
@@ -149,7 +152,7 @@ impl AppView {
         collection: &Collection,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let compact = self.class == LayoutClass::Compact;
+        let compact = self.class_in(tab) == LayoutClass::Compact;
         let views = DataView::ALL
             .iter()
             .map(|view| Item::new(id_of(*view), view.name()).icon(icon_of(*view)))
@@ -179,7 +182,7 @@ impl AppView {
             return controls;
         }
         // Where there is less room, the menu beside the path offers it alone.
-        if matches!(self.class, LayoutClass::Expanded | LayoutClass::Wide) {
+        if is_roomy(self.class_in(tab)) {
             controls.push(self.columns_button(collection, cx));
         }
         controls.push(if compact {
@@ -260,7 +263,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
-        let way = self.way_of(collection);
+        let way = self.way_of(tab, collection);
         let pane = self.pane(tab);
         let surface = pane
             .and_then(|pane| pane.surface(way))
@@ -285,7 +288,7 @@ impl AppView {
                     ))
                     .into_any_element(),
             })
-            .filter(|_| self.class != LayoutClass::Compact);
+            .filter(|_| self.class_in(tab) != LayoutClass::Compact);
         let not_all = collection.why_not_all();
         let json = (way == Way::Json)
             .then(|| self.json_strip(tab, &collection.looks.json, not_all, theme, cx));
@@ -424,7 +427,7 @@ impl AppView {
         let mut said = vec![collection.count()];
         // Another view does not show what is selected in the table, and nothing is done with it there.
         let selected = collection.selected().len();
-        if selected > 1 && self.way_of(collection) == Way::Table {
+        if selected > 1 && self.way_of(tab, collection) == Way::Table {
             said.push(tr!(
                 one: "{count} selected",
                 other: "{count} selected",
@@ -560,7 +563,18 @@ impl AppView {
         if !offers.is_empty() && !matches!(offers.last(), Some(Offer::Line)) {
             offers.push(Offer::Line);
         }
-        if let Some((_, spot)) = self.front.firestore_tab() {
+        if let Some(spot) = self.front.spot_of(tab) {
+            if spot.kind() != SpotKind::Database {
+                offers.push(self.clear_offer(tab).into());
+            }
+            offers.push(
+                Deed::does(
+                    tr!("Edit the path"),
+                    Some(Icon::Code),
+                    move |this, window, cx| this.edit_path(tab, window, cx),
+                )
+                .into(),
+            );
             offers.push(
                 Deed::new(
                     tr!("Open in a new tab"),
@@ -575,5 +589,16 @@ impl AppView {
             }
         }
         offers
+    }
+
+    /// Emptying `tab` of what was read, with its query and its view kept (UX-311).
+    pub(in crate::app) fn clear_offer(&self, tab: TabId) -> Deed {
+        let loaded = self.front.workspace.tab(tab).is_some_and(|it| it.loaded());
+        Deed::new(
+            tr!("Clear results"),
+            Some(Icon::Eraser),
+            vec![read(Reading::Clear(tab))],
+        )
+        .unless((!loaded).then(|| tr!("Nothing is loaded.")))
     }
 }

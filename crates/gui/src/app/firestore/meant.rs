@@ -47,7 +47,7 @@ impl AppView {
             let document = state.document(tab)?;
             return document.row().map(|_| Meant::one(document.spot().clone()));
         };
-        let way = self.way_of(collection);
+        let way = self.way_of(tab, collection);
         let pane = self.pane(tab)?;
         let held = pane.held(way)?;
         let of_menu = row.is_some();

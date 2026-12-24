@@ -252,21 +252,7 @@ impl AppView {
 
     /// Where the application can go, and what it can look for.
     pub(super) fn place_offers(&self) -> Vec<Offer> {
-        let closed: Vec<Offer> = self
-            .front
-            .workspace
-            .closed()
-            .iter()
-            .enumerate()
-            .map(|(place, closed)| {
-                Deed::new(
-                    closed.shown_title.clone(),
-                    None,
-                    vec![Action::ReopenTab(place)],
-                )
-                .into()
-            })
-            .collect();
+        let closed = self.closed_offers();
         let none = closed
             .is_empty()
             .then(|| tr!("No tab was closed in this session."));

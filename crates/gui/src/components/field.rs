@@ -461,6 +461,14 @@ impl TextField {
         cx.notify();
     }
 
+    /// Selects the text from byte `from` to its end; the caret stands there when nothing is after.
+    pub fn select_from(&mut self, from: usize, cx: &mut Context<Self>) {
+        let from = self.text.floor_char_boundary(from);
+        self.selected = from..self.text.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
     /// Takes the text out and leaves the field empty, with no copy of it in the history.
     pub fn take(&mut self, cx: &mut Context<Self>) -> String {
         let text = std::mem::take(&mut self.text);

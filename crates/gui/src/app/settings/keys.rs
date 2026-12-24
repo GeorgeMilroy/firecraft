@@ -65,6 +65,20 @@ impl AppView {
             ),
             (tr!("Go to the last tab"), Some(shortcuts::last_tab(web))),
             (
+                tr!("Open a new tab"),
+                Some(pick(shortcuts::NEW_TAB, shortcuts::NEW_TAB_WEB)),
+            ),
+            (tr!("Split the pane to the right"), Some(shortcuts::SPLIT)),
+            (tr!("Go to the next pane"), Some(shortcuts::FOCUS_NEXT_PANE)),
+            (
+                tr!("Go to the previous pane"),
+                Some(shortcuts::FOCUS_PREVIOUS_PANE),
+            ),
+            (
+                tr!("Move the tab to the next pane"),
+                Some(shortcuts::MOVE_TAB_TO_NEXT_PANE),
+            ),
+            (
                 tr!("Close the tab"),
                 Some(pick(shortcuts::CLOSE_TAB, shortcuts::CLOSE_TAB_WEB)),
             ),

@@ -300,7 +300,8 @@ fn the_switcher_goes_to_another_project_and_groups_by_credential() {
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.open_project(&mut stage, "Analytics");
-    rig.click(&mut stage, "Button", "Open a project");
+    let button = stage.tree().starting("Button", "Analytics · ");
+    stage.click(&button);
     let tree = stage.tree();
     let dialog = tree.get("Dialog", "Connections");
     assert!(
@@ -315,12 +316,6 @@ fn the_switcher_goes_to_another_project_and_groups_by_credential() {
     rig.settle(&mut stage);
     assert_eq!(tabs(&mut stage).len(), 2);
     assert!(stage.tree().find("Dialog", "Connections").is_none());
-
-    // The part of the path that names the connection opens the same list.
-    rig.click(&mut stage, "Tab", "Analytics");
-    let button = stage.tree().starting("Button", "Analytics · ");
-    stage.click(&button);
-    assert!(stage.tree().find("Dialog", "Connections").is_some());
 }
 
 #[test]

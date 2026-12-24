@@ -552,7 +552,7 @@ impl AppView {
                         Type::Mono,
                     ),
                 ],
-                self.class == LayoutClass::Compact,
+                self.drawn_class() == LayoutClass::Compact,
                 theme,
             ))
             .children(refresh.map(|refresh| div().flex().child(refresh)))
@@ -593,7 +593,11 @@ impl AppView {
         let (sentence, page) = revoking(view.method);
         part(&tr!("Credential"), theme)
             .children(self.gcloud(view, theme, cx))
-            .child(facts(&rows, self.class == LayoutClass::Compact, theme))
+            .child(facts(
+                &rows,
+                self.drawn_class() == LayoutClass::Compact,
+                theme,
+            ))
             .child(say(&sentence, Type::Small, c.text_secondary, theme).pt(theme.space.xs))
             .children(page.map(|page| self.page(page, theme, cx)))
     }

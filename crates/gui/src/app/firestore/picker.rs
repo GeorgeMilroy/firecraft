@@ -33,6 +33,8 @@ use crate::theme::Theme;
 /// The panel while it is open.
 pub(in crate::app) struct Open {
     connection: String,
+    /// The database that is chosen is opened in a tab of its own, which reads nothing (UX-020).
+    new_tab: bool,
     focus: FocusHandle,
     opener: Opener,
     typed: Entity<TextField>,
@@ -92,6 +94,19 @@ impl AppView {
 
     /// Opens the panel, and lists the databases when nothing did yet: the user asks for them.
     pub(in crate::app) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_as(false, window, cx);
+    }
+
+    /// Opens the panel to choose the database of a new tab.
+    pub(in crate::app) fn open_picker_for_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_as(true, window, cx);
+    }
+
+    fn open_picker_as(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_databases() {
             return;
         }
@@ -112,6 +127,7 @@ impl AppView {
         window.focus(&focus, cx);
         self.picker = Some(Open {
             connection: connection.clone(),
+            new_tab,
             focus,
             opener,
             typed,
@@ -170,8 +186,13 @@ impl AppView {
             return;
         }
         let spot = Spot::database(&open.connection, id);
+        let action = if open.new_tab {
+            Action::NewTabAt(spot)
+        } else {
+            Action::Firestore(Reading::OpenTyped(spot))
+        };
         self.close_picker(window, cx);
-        self.perform(Action::Firestore(Reading::OpenTyped(spot)), window, cx);
+        self.perform(action, window, cx);
     }
 
     pub(in crate::app) fn picker_panel(
@@ -387,6 +408,11 @@ impl AppView {
         }
         let ink = if shut.is_some() { c.text_muted } else { c.text };
         let spot = Spot::database(&open.connection, &database.id);
+        let action = if open.new_tab {
+            Action::NewTabAt(spot)
+        } else {
+            Action::Firestore(Reading::Open(spot))
+        };
         rows::row(
             id_of("database-row", &database.id),
             &name,
@@ -424,7 +450,7 @@ impl AppView {
         .when(shut.is_none(), |el| {
             el.on_click(cx.listener(move |this, _, window, cx| {
                 this.close_picker(window, cx);
-                this.perform(Action::Firestore(Reading::Open(spot.clone())), window, cx);
+                this.perform(action.clone(), window, cx);
             }))
         })
         .into_any_element()

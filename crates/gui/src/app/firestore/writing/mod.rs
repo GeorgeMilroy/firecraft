@@ -25,7 +25,7 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, FocusHandle, Focusable as _, Subscription, Window, div};
+use gpui::{AnyElement, Context, Entity, Focusable as _, Subscription, Window, div};
 
 pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
@@ -72,8 +72,6 @@ pub(in crate::app) struct Editors {
     begun: Option<Spot>,
     /// The edit that was shown last.
     shown: Option<u64>,
-    /// The button that begins an edit, where the focus goes when one ends.
-    begin: FocusHandle,
     /// The notices of changes that may still be shown.
     notices: Vec<Notice>,
     /// The window is closing.
@@ -108,7 +106,6 @@ impl Editors {
             open: HashMap::new(),
             begun: None,
             shown: None,
-            begin: cx.focus_handle().tab_stop(true),
             notices: Vec::new(),
             closing: false,
             cell: None,
@@ -165,11 +162,6 @@ impl AppView {
         self.perform(read(Reading::Write(deed)), window, cx);
     }
 
-    /// The button that begins an edit, for the panel that draws it.
-    pub(super) const fn begin_edit(&self) -> &FocusHandle {
-        &self.editors.begin
-    }
-
     /// Why nothing can be written where `spot` is.
     pub(super) fn why_not_written(&self, spot: &Spot) -> Option<String> {
         match self.front.connections.get(&spot.connection) {
@@ -185,8 +177,8 @@ impl AppView {
             return Some(document.spot().clone());
         }
         let collection = state.collection(tab)?;
-        let beside = self.class != LayoutClass::Compact
-            && self.way_of(collection) == Way::Table
+        let beside = self.class_in(tab) != LayoutClass::Compact
+            && self.way_of(tab, collection) == Way::Table
             && collection.looks.details;
         let (at, _) = collection.current().filter(|_| beside)?;
         (!collection.missing().contains(&at))
@@ -194,9 +186,30 @@ impl AppView {
             .flatten()
     }
 
+    /// The tab in view that shows the edit of the document at `spot`: the one it was begun in,
+    /// else the one in use, else the first. The others show the document as it was read, so
+    /// that what is typed is in one place alone.
+    pub(super) fn home_of(&self, spot: &Spot) -> Option<TabId> {
+        let edit = self.front.firestore.writing.edit_at(spot)?;
+        let front = self.front.firestore_tab().map(|(tab, _)| tab);
+        let shown: Vec<TabId> = self
+            .front
+            .tabs_in_view(self.class)
+            .into_iter()
+            .filter(|tab| self.document_in(*tab).as_ref() == Some(spot))
+            .collect();
+        let first = [Some(edit.tab), front].into_iter().flatten();
+        first
+            .chain(shown.first().copied())
+            .find(|tab| shown.contains(tab))
+    }
+
     /// The edit that `tab` shows.
     pub(super) fn edit_in(&self, tab: TabId) -> Option<&Edit> {
         let spot = self.document_in(tab)?;
+        if self.home_of(&spot).is_some_and(|home| home != tab) {
+            return None;
+        }
         // What is typed in a cell is shown there and nowhere else.
         let edit = self.front.firestore.writing.edit_at(&spot);
         edit.filter(|_| !self.is_in_cell(&spot))
@@ -212,6 +225,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.editors.begun = Some(spot.clone());
+        if let Some(home) = self.home_of(&spot).filter(|home| *home != tab) {
+            // It is edited in another pane, and typing goes on there.
+            self.perform(Action::ShowTab(home), window, cx);
+            return;
+        }
         self.show_beside(tab, &spot, false, cx);
         if self.document_in(tab).as_ref() == Some(&spot) {
             self.write(WriteDeed::Edit(tab, spot), window, cx);
@@ -230,7 +248,7 @@ impl AppView {
         switch: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let narrow = self.class == LayoutClass::Compact;
+        let narrow = self.class_in(tab) == LayoutClass::Compact;
         let Some(collection) = self.front.firestore.collection_mut(tab) else {
             return false;
         };
@@ -309,12 +327,16 @@ impl AppView {
         self.editors
             .open
             .retain(|number, _| writing.edit(*number).is_some());
-        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
-        let edit = tab.and_then(|tab| self.edit_in(tab));
-        let shown = edit.map(|edit| (edit.number, edit.drafts().clone(), closed(edit)));
-        if let Some((number, drafts, closed)) = &shown {
-            let editor = self.editors.open.entry(*number).or_insert_with(|| {
-                let drafts = drafts.clone();
+        // Each pane shows the edit of its own tab; the one in use has the focus and the shortcut.
+        let front = self.front.firestore_tab().map(|(tab, _)| tab);
+        let mut shown = None;
+        for tab in self.front.tabs_in_view(self.class) {
+            let edit = self.edit_in(tab);
+            let edit = edit.map(|edit| (edit.number, edit.drafts().clone(), closed(edit)));
+            let Some((number, drafts, closed)) = edit else {
+                continue;
+            };
+            let editor = self.editors.open.entry(number).or_insert_with(|| {
                 let view = cx.new(|cx| FieldsEditor::new(drafts, window, cx));
                 let events = cx.subscribe_in(&view, window, Self::on_fields);
                 Editor {
@@ -322,11 +344,12 @@ impl AppView {
                     _events: events,
                 }
             });
-            editor
-                .view
-                .update(cx, |view, cx| view.sync(closed.clone(), cx));
+            editor.view.update(cx, |view, cx| view.sync(closed, cx));
+            if front == Some(tab) {
+                shown = Some(number);
+            }
         }
-        self.focus_editor(shown.map(|(number, ..)| number), window, cx);
+        self.focus_editor(shown, window, cx);
         self.say_news(window, cx);
         self.front.mark_unsaved();
         if self.front.quits() && !self.editors.closing {
@@ -391,7 +414,14 @@ impl AppView {
                 .take()
                 .filter(|(number, _)| Some(*number) == self.editors.shown)
                 .and_then(|(_, tab)| Some(self.table_of(tab)?.focus_handle(cx)));
-            window.focus(table.as_ref().unwrap_or(&self.editors.begin), cx);
+            let front = self
+                .front
+                .firestore_tab()
+                .and_then(|(tab, _)| self.pane(tab));
+            match table.or_else(|| front.map(|pane| pane.begin.clone())) {
+                Some(focus) => window.focus(&focus, cx),
+                None => self.focus_workspace(window, cx),
+            }
         }
         if !ended || self.dialog.is_none() {
             self.editors.shown = shown;
@@ -483,8 +513,11 @@ impl AppView {
     pub(super) fn edit_button(&self, tab: TabId, spot: &Spot, cx: &mut Context<Self>) -> Button {
         let button = Button::new("edit-document", tr!("Edit"))
             .icon(Icon::Pencil)
-            .height(Height::Compact)
-            .focus(self.editors.begin.clone());
+            .height(Height::Compact);
+        let button = match self.pane(tab) {
+            Some(pane) => button.focus(pane.begin.clone()),
+            None => button,
+        };
         if let Some(reason) = self.why_not_written(spot) {
             return button.disabled(reason);
         }
@@ -689,6 +722,33 @@ impl AppView {
                 .children(notes)
                 .into_any_element()
         })
+    }
+
+    /// That the document of `tab` is edited in another pane, and the way there.
+    pub(super) fn edited_elsewhere(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let spot = self.document_in(tab)?;
+        let home = self.home_of(&spot).filter(|home| *home != tab)?;
+        let said = tr!(
+            "{document} is being edited in another pane. Here it is as it was read.",
+            document = short(spot.id())
+        );
+        Some(
+            strip("edited-elsewhere", theme)
+                .border_t(theme.hairline)
+                .child(say(&said, Type::Caption, theme.colors.warning, theme))
+                .child(
+                    Button::new("go-to-edit", tr!("Go to the editor"))
+                        .icon(Icon::Pencil)
+                        .height(Height::Compact)
+                        .on_click(self.on(Action::ShowTab(home), cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The edits of `tab` with unsaved changes that it does not show now.

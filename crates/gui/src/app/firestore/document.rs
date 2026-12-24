@@ -92,8 +92,9 @@ impl AppView {
                 parts.push(self.below(tab, spot, theme, cx));
             }
             Some(Found::Document(_)) => {
+                parts.extend(self.edited_elsewhere(tab, theme, cx));
                 parts.extend(self.near_limit(spot, document, theme));
-                parts.extend(self.find_bar(theme, cx));
+                parts.extend(self.find_bar(tab, theme, cx));
                 parts.push(match document.section {
                     Section::Metadata => self.document_facts(spot, document, theme),
                     Section::Fields | Section::Json => self.document_data(tab, document, theme, cx),
@@ -250,7 +251,7 @@ impl AppView {
                 Type::MonoSmall,
             ));
         }
-        let stacked = self.class == LayoutClass::Compact;
+        let stacked = self.drawn_class() == LayoutClass::Compact;
         middle(
             "document-facts",
             div()
@@ -280,17 +281,22 @@ impl AppView {
         };
         let held_up = listed.halted().or(listed.not_refreshed()).is_some();
         let quiet = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
-        let entries = listed.entries().iter().map(|entry| {
-            Button::new(
-                id_of("below", entry.spot.id()),
-                tr!("Collection {id}", id = entry.spot.id()),
-            )
-            .shown(entry.spot.id().to_owned())
-            .icon(Icon::Folder)
-            .height(Height::Compact)
-            .fits()
-            .on_click(self.on(read(Reading::Open(entry.spot.clone())), cx))
-        });
+        let entries: Vec<_> = listed
+            .entries()
+            .iter()
+            .map(|entry| {
+                let button = Button::new(
+                    id_of("below", entry.spot.id()),
+                    tr!("Collection {id}", id = entry.spot.id()),
+                )
+                .shown(entry.spot.id().to_owned())
+                .icon(Icon::Folder)
+                .height(Height::Compact)
+                .fits()
+                .on_click(self.opens(&entry.spot, cx));
+                self.with_menu(button, &entry.spot, cx)
+            })
+            .collect();
         line.children(entries)
             .when(listed.is_loading(), |el| {
                 el.child(quiet(&tr!("Listing"))).child(

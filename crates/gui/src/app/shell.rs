@@ -6,35 +6,25 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
-use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::{Destination, Region, overlays};
 use firecraft_ui_core::app::stored;
-use firecraft_ui_core::app::workspace::model::{Tab, TabId};
-use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::tokens::breakpoint;
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Div, ExternalPaths, Role, SharedString, Stateful, Window, canvas, div,
-    point, px,
-};
+use gpui::{Context, Div, ExternalPaths, Role, SharedString, Stateful, Window, div, px};
 
-use super::firestore::navigator;
+use super::AppView;
 use super::home::guarded;
-use super::offers::{Deed, Offer};
 use super::overview::is_offline;
-use super::parts::{banner, id_of, plus, region, say, tone, words};
-use super::{AppView, switcher};
+use super::parts::{banner, id_of, region, say, tone, words};
 use crate::components::button::{Button, Height, Kind};
-use crate::components::choice::{Choice, Item};
-use crate::components::menu::{self, Place};
+use crate::components::menu;
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
 use crate::icons::{Draw as _, Icon};
-use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
 use crate::theme::Theme;
@@ -302,16 +292,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let data = self
-            .front
-            .firestore_tab()
-            .filter(|_| self.front.destination == Destination::Overview);
-        if let Some((tab, spot)) = data {
+        if self.front.destination == Destination::Overview {
             let notice = self.store_notice(theme, cx);
             return self
                 .workspace_region(theme, cx)
                 .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
-                .child(self.firestore_view(tab, &spot, theme, window, cx));
+                .child(self.panes(theme, window, cx));
         }
         if let Some(pane) = self
             .activity
@@ -325,21 +311,13 @@ impl AppView {
                 .child(self.activity_view(pane, theme, cx));
         }
         let (key, content) = match self.front.destination {
-            Destination::Overview => {
-                let id = self
-                    .front
-                    .workspace
-                    .focused_tab()
-                    .map(|tab| tab.visit().place.connection.clone())
-                    .unwrap_or_default();
-                let content = self.overview(&id, theme, window, cx);
-                (SharedString::from(id), content)
-            }
             Destination::Start if self.front.is_first_start() => {
                 (SharedString::from("first"), self.first_start(theme, cx))
             }
-            // Drawn above, over the whole workspace, as soon as its pane is there.
-            Destination::Activity => (SharedString::from("activity"), div().into_any_element()),
+            // Drawn above, the Activity view as soon as its pane is there.
+            Destination::Overview | Destination::Activity => {
+                (SharedString::default(), div().into_any_element())
+            }
             Destination::Start => (SharedString::default(), self.home(theme, window, cx)),
             Destination::Settings => {
                 // Each section begins at its top.
@@ -418,183 +396,13 @@ impl AppView {
             .h_full()
             .flex()
             .flex_col()
-            // Panes will divide what lies below the strip.
-            .children(self.tab_strip(theme, cx))
-            .children(self.app_outcomes(theme, cx))
-    }
-
-    fn tab_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let workspace = &self.front.workspace;
-        let tabs: Vec<TabId> = workspace.tabs().iter().map(|tab| tab.id()).collect();
-        if tabs.is_empty() {
-            return None;
-        }
-        let items: Vec<Item> = workspace
-            .tabs()
-            .iter()
-            .map(|tab| {
-                let view = self.front.connections.get(&tab.visit().place.connection);
-                let mut item = Item::new(format!("{:?}", tab.id()), self.front.tab_title(tab.id()))
-                    .pinned(tab.pinned());
-                if let Some(view) = view {
-                    let environment = connections::environment(view);
-                    let mut name = connections::short_name(view);
-                    // The tab of a place is known by its type; the overview by its environment.
-                    let spot = Spot::of(&tab.visit().place);
-                    if let Some(spot) = &spot {
-                        name = tr!("{kind} · {name}", kind = spot.kind().name(), name = name);
-                    }
-                    let icon = spot.map_or_else(
-                        || environment.icon(),
-                        |spot| navigator::icon_of(spot.kind()),
-                    );
-                    let mut detail = if tab.pinned() {
-                        tr!("{name} · pinned", name = name)
-                    } else {
-                        name
-                    };
-                    if tab.unsaved() {
-                        detail = tr!("{name} · unsaved changes", name = detail);
-                    }
-                    item = item
-                        .icon(icon)
-                        .tone(tone(environment.status()))
-                        .detail(detail)
-                        .marked(tab.unsaved());
-                }
-                item
+            // Over the tabs it is drawn with the panes.
+            .when(self.front.destination != Destination::Overview, |el| {
+                el.children(self.tab_strip(None, theme, cx))
             })
-            .collect();
-        let chosen = (self.front.destination == Destination::Overview)
-            .then(|| workspace.focused_tab().map(Tab::id))
-            .flatten()
-            .and_then(|shown| tabs.iter().position(|tab| *tab == shown));
-        let (choose, close, menu) = (tabs.clone(), tabs.clone(), tabs);
-        let measured = cx.entity();
-        let strip = Choice::tabs("tabs", tr!("Tabs"), items, chosen.unwrap_or(usize::MAX))
-            .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-                if let Some(tab) = choose.get(at) {
-                    this.perform(Action::ShowTab(*tab), window, cx);
-                }
+            .children(self.app_outcomes(theme, cx))
+            .children(self.session_notice(theme, cx).map(|notice| {
+                div().flex_none().p(theme.space.s).child(notice)
             }))
-            .on_close(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-                if let Some(tab) = close.get(at) {
-                    this.perform(Action::CloseTab(*tab), window, cx);
-                }
-            }))
-            .on_menu({
-                let view = cx.entity().downgrade();
-                move |at, place, window, cx| {
-                    let Some(tab) = menu.get(at).copied() else {
-                        return;
-                    };
-                    let _ = view.update(cx, |this, cx| {
-                        let place = place.unwrap_or_else(|| {
-                            point(
-                                plus(this.strip.left(), Theme::of(cx).space.m),
-                                this.strip.bottom(),
-                            )
-                        });
-                        let title = this.front.tab_title(tab);
-                        let offers = this.tab_offers(tab);
-                        this.open_menu(
-                            tr!("Actions for the tab {title}", title = title),
-                            offers,
-                            Place::At(place),
-                            window,
-                            cx,
-                        );
-                    });
-                }
-            });
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(theme.space.xs)
-                .px(theme.space.xs)
-                .bg(theme.colors.surface)
-                .border_b(theme.hairline)
-                .border_color(theme.colors.border)
-                .child(strip)
-                .child(switcher::plus_button(self, cx))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), _, cx| {
-                            measured.update(cx, |this, _| this.strip = bounds);
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn tab_offers(&self, tab: TabId) -> Vec<Offer> {
-        let workspace = &self.front.workspace;
-        let web = self.front.platform == firecraft_ports::PlatformKind::Web;
-        let pinned = workspace.tab(tab).is_some_and(|tab| tab.pinned());
-        let nowhere = |left: bool| {
-            (!workspace.can_move(tab, left)).then(|| tr!("There is no place to move it to."))
-        };
-        let alone = |tabs: Vec<TabId>| {
-            tabs.is_empty()
-                .then(|| tr!("There is no unpinned tab to close."))
-        };
-        let pin = if pinned {
-            Deed::new(
-                tr!("Unpin tab"),
-                Some(Icon::Pin),
-                vec![Action::UnpinTab(tab)],
-            )
-        } else {
-            Deed::new(tr!("Pin tab"), Some(Icon::Pin), vec![Action::PinTab(tab)])
-        };
-        vec![
-            pin.into(),
-            Deed::new(
-                tr!("Move tab left"),
-                Some(Icon::ChevronLeft),
-                vec![Action::MoveTabLeft(tab)],
-            )
-            .unless(nowhere(true))
-            .into(),
-            Deed::new(
-                tr!("Move tab right"),
-                Some(Icon::ChevronRight),
-                vec![Action::MoveTabRight(tab)],
-            )
-            .unless(nowhere(false))
-            .into(),
-            Offer::Line,
-            Deed::new(tr!("Close tab"), Some(Icon::X), vec![Action::CloseTab(tab)])
-                .shortcut(Some(keys::shown(if web {
-                    shortcuts::CLOSE_TAB_WEB
-                } else {
-                    shortcuts::CLOSE_TAB
-                })))
-                .into(),
-            Deed::new(
-                tr!("Close other tabs"),
-                None,
-                vec![Action::CloseOtherTabs(tab)],
-            )
-            .unless(alone(workspace.others(tab)))
-            .into(),
-            Deed::new(
-                tr!("Close tabs to the right"),
-                None,
-                vec![Action::CloseTabsToTheRight(tab)],
-            )
-            .unless(alone(workspace.to_the_right(tab)))
-            .into(),
-        ]
     }
 }

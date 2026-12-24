@@ -2,9 +2,11 @@
 //! what is loaded, and the states of a tab that is not read, is being read or was refused.
 
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::halted::{Halted, Why};
 use firecraft_ui_core::app::front::firestore::query::index::Index;
+use firecraft_ui_core::app::front::firestore::remember::Returned;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -16,14 +18,15 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, KeyDownEvent, Role, Stateful, Window, div, relative};
 
 use super::super::AppView;
-use super::super::parts::{banner, empty, failure, heading, id_of, loading, say, words};
+use super::super::parts::{banner, empty, failure, heading, id_of, loading, say};
+use super::path::is_roomy;
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, spoken};
+use crate::text::Type;
 use crate::theme::Theme;
 
 pub(in crate::app) fn read(reading: Reading) -> Action {
@@ -121,7 +124,8 @@ impl AppView {
             .into_any_element()
     }
 
-    /// A tab that was reopened, or gone back to, reads nothing before the user asks (UX-024).
+    /// A tab that was restored, reopened or gone back to reads nothing before the user asks, and
+    /// says what that would read (UX-024).
     fn not_loaded(
         &self,
         tab: TabId,
@@ -129,29 +133,92 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let what = match spot.kind() {
+        let billed = !self
+            .front
+            .connections
+            .get(&spot.connection)
+            .is_some_and(is_emulator);
+        let pages = self.front.preferences().page_size;
+        let mut what = vec![match spot.kind() {
             SpotKind::Database => tr!("Loading it lists the root collections of the database."),
             SpotKind::Collection => match self.front.firestore.runs_again(tab, spot) {
-                Some(query) => tr!(
-                    "Loading it runs its query again: {query}. Each document counts as one read.",
-                    query = query
-                ),
+                Some(query) => tr!("Loading it runs its query again: {query}.", query = query),
                 None => tr!(
-                    "Loading it reads the first page of the collection. Each document counts as \
-                     one read."
+                    one: "Loading it reads the first page of the collection: up to {count} document.",
+                    other: "Loading it reads the first page of the collection: up to {count} documents.",
+                    count = pages
                 ),
             },
             SpotKind::Document => tr!("Loading it reads the document: one read."),
-        };
+        }];
+        if billed && spot.kind() == SpotKind::Collection {
+            what.push(tr!("Each document counts as one read."));
+        }
+        let returned = self.front.firestore.returned(tab, spot);
+        what.extend(returned.map(Returned::said));
+        let view = self.front.connections.get(&spot.connection);
+        // What the connection needs before anything can be read (UX-006).
+        let said = view.and_then(connections::said);
+        what.extend(said.map(|said| format!("{}. {}", said.state, said.next_step)));
         let load = Button::new("load", tr!("Load"))
             .kind(Kind::Primary)
-            .icon(Icon::RefreshCw)
-            .on_click(self.on(read(Reading::Load(tab)), cx))
-            .into_any_element();
-        middle(
-            "not-loaded",
-            empty(Icon::History, &tr!("Not loaded"), &what, Some(load), theme),
-            theme,
+            .icon(Icon::RefreshCw);
+        let load = if returned == Some(Returned::Reading) {
+            load.disabled(tr!("Wait until its query was read from this device."))
+        } else {
+            load.on_click(self.on(read(Reading::Load(tab)), cx))
+        };
+        let title = tr!("Not loaded");
+        let text = what.join(" ");
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.m)
+            .children(self.other_databases(tab, spot, theme, cx))
+            .child(empty(
+                Icon::History,
+                &title,
+                &text,
+                Some(load.into_any_element()),
+                theme,
+            ));
+        middle("not-loaded", content, theme)
+    }
+
+    /// The databases that the connection of `tab` is known to have, where that of the tab is not
+    /// among them (UX-309, CON-111).
+    fn other_databases(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let known = self.front.other_databases(spot)?;
+        let said = tr!(
+            "This connection is not known to have the database {database}. You can load it all \
+             the same, or show the path in another database:",
+            database = spot.database.as_str()
+        );
+        let buttons = known.into_iter().map(|database| {
+            let action = Action::SetDatabase(tab, database.clone());
+            Button::new(id_of("use-database", &database), database)
+                .icon(Icon::Database)
+                .height(Height::Compact)
+                .fits()
+                .on_click(self.on(action, cx))
+                .into_any_element()
+        });
+        Some(
+            banner(
+                "other-database",
+                Status::Warning,
+                &said,
+                buttons.collect(),
+                theme,
+            )
+            .into_any_element(),
         )
     }
 
@@ -379,37 +446,60 @@ impl AppView {
         } else {
             refresh.disabled(tr!("It is not loaded yet."))
         };
-        let compact = self.class == LayoutClass::Compact;
+        let compact = self.class_in(tab) == LayoutClass::Compact;
+        // A narrow window has it in the menu.
+        let clear =
+            (is_roomy(self.class_in(tab)) && spot.kind() != SpotKind::Database).then(|| {
+                let clear = Button::icon_only("clear-results", Icon::Eraser, tr!("Clear results"))
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact);
+                if loaded {
+                    clear.on_click(self.on(read(Reading::Clear(tab)), cx))
+                } else {
+                    clear.disabled(tr!("Nothing is loaded."))
+                }
+            });
         let first = div()
             .min_w_0()
             .flex()
             .items_center()
             .gap(theme.space.xs)
-            .map(|el| if compact { el.w_full() } else { el.flex_1() })
-            .child(step(
-                "tab-back",
-                Icon::ChevronLeft,
-                tr!("Back"),
-                Reading::Back(tab),
-                back,
-                tr!("The tab showed nothing before this."),
-            ))
-            .child(step(
-                "tab-forward",
-                Icon::ChevronRight,
-                tr!("Forward"),
-                Reading::Forward(tab),
-                forward,
-                tr!("There is nothing to go forward to."),
-            ))
-            .child(refresh)
-            .child(self.trail(spot, theme, cx))
-            .child(self.menu_button(
+            .map(|el| if compact { el.w_full() } else { el.flex_1() });
+        let back = step(
+            "tab-back",
+            Icon::ChevronLeft,
+            tr!("Back"),
+            Reading::Back(tab),
+            back,
+            tr!("The tab showed nothing before this."),
+        );
+        let forward = step(
+            "tab-forward",
+            Icon::ChevronRight,
+            tr!("Forward"),
+            Reading::Forward(tab),
+            forward,
+            tr!("There is nothing to go forward to."),
+        );
+        let path = self.path_bar(tab, spot, theme, cx);
+        // In a narrow window the field of the path has the whole line while it is open.
+        let first = if compact && self.is_path_edited(tab) {
+            first.children(path)
+        } else {
+            let menu = self.menu_button(
                 "tab-actions",
                 tr!("Actions for {name}", name = spot.id()),
                 move |this| this.here_offers(tab),
                 cx,
-            ));
+            );
+            first
+                .child(back)
+                .child(forward)
+                .child(refresh)
+                .children(clear)
+                .children(path)
+                .child(menu)
+        };
         div()
             .id("tab-bar")
             .semantics(Role::Toolbar, tr!("Path and view"), States::default())
@@ -449,50 +539,5 @@ impl AppView {
                 )
             })
             .into_any_element()
-    }
-
-    /// The path from the database to `spot`, whose parts open what they name.
-    fn trail(&self, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let c = theme.colors;
-        let mut parts = spot.trail();
-        let last = parts.pop();
-        let slash = || words("/", Type::Small, c.text_muted, theme).flex_none();
-        let mut line = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(theme.space.xxs)
-            .overflow_hidden();
-        // A narrow window has room for the one above; Back and the sidebar lead further up.
-        let skipped = if self.class == LayoutClass::Compact {
-            parts.len().saturating_sub(1)
-        } else {
-            0
-        };
-        for part in parts.into_iter().skip(skipped) {
-            let name = tr!("{kind} {id}", kind = part.kind().name(), id = part.id());
-            line = line
-                .child(
-                    div().min_w_0().child(
-                        Button::new(id_of("part", part.path().unwrap_or_default()), name)
-                            .shown(part.id().to_owned())
-                            .kind(Kind::Quiet)
-                            .height(Height::Compact)
-                            .fits()
-                            .on_click(self.on(read(Reading::Open(part.clone())), cx)),
-                    ),
-                )
-                .child(slash());
-        }
-        line.children(last.map(|last| {
-            div()
-                .id("place")
-                .semantics(Role::Heading, spoken(last.id()), States::default())
-                .min_w_0()
-                .truncate()
-                .px(theme.space.xs)
-                .child(words(last.id(), Type::Mono, c.text, theme).truncate())
-        }))
     }
 }

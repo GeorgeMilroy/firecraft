@@ -1,0 +1,724 @@
+//! Tabs and panes: opening, naming, moving and closing tabs, splitting, what stays from one start
+//! to the next, the path of a tab and changing its connection.
+
+use firecraft_engine::commands::view_state::Service;
+use firecraft_engine::commands::workspace_session::{Panes, Save, SaveParams, SessionView, Tab};
+use firecraft_gui::app::AppView;
+use firecraft_ports::{PlatformKind, Table};
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Node, Stage};
+use gpui::{Modifiers, MouseButton};
+
+use crate::editing::{has, is_unsaved, types};
+use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, says, select, stocked, tabs};
+use crate::pictures::{first, pictures};
+use crate::rig::{Rig, window};
+use crate::shell::{is_sound, is_walked};
+
+/// How many requests went to Firestore since the last look.
+fn asked(rig: &Rig) -> usize {
+    let sent = rig.network.sent();
+    rig.network.forget_sent();
+    let ours = sent.iter().filter(|sent| sent.starts_with("firestore."));
+    ours.count()
+}
+
+/// Chooses `offer` in the menu of the tab `tab`.
+fn choose(rig: &Rig, stage: &mut Stage<AppView>, tab: &str, offer: &str) {
+    menu_of(rig, stage, "Tab", tab);
+    rig.click(stage, "MenuItem", offer);
+}
+
+fn pane(stage: &mut Stage<AppView>, name: &str) -> Node {
+    stage.node("Group", name)
+}
+
+/// The nodes of `role` named `name` in the pane `pane`.
+fn within(stage: &mut Stage<AppView>, pane: &str, role: &str, name: &str) -> Vec<Node> {
+    let tree = stage.tree();
+    let outer = tree.get("Group", pane);
+    let inside = tree.nodes.iter().filter(|node| tree.is_inside(node, outer));
+    inside
+        .filter(|node| node.role == role && node.name.starts_with(name))
+        .cloned()
+        .collect()
+}
+
+fn click_in(rig: &Rig, stage: &mut Stage<AppView>, pane: &str, role: &str, name: &str) {
+    let nodes = within(stage, pane, role, name);
+    let exact = nodes.iter().find(|node| node.name == name);
+    let node = exact
+        .or(nodes.first())
+        .unwrap_or_else(|| panic!("{pane}: {role} {name}"));
+    stage.click(node);
+    rig.settle(stage);
+}
+
+fn tabs_of(stage: &mut Stage<AppView>) -> usize {
+    tabs(stage).len()
+}
+
+fn focused(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    tree.focused()
+        .map(|node| node.name.clone())
+        .unwrap_or_default()
+}
+
+/// Two panes with the collection `users`, the right one in use.
+fn halves(rig: &Rig) -> Stage<AppView> {
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(rig, &mut stage, "users");
+    rig.press(&mut stage, "secondary-\\");
+    stage
+}
+
+#[test]
+fn a_new_tab_asks_nothing_and_takes_a_path() {
+    covers!(UI: "UX-020", "UX-027");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    // Without a connection there is only the list of them.
+    rig.press(&mut stage, "secondary-t");
+    assert!(has(&mut stage, "Dialog", "Connections"));
+    stage.press("escape");
+    assert!(tabs(&mut stage).is_empty());
+
+    // The overview names no database, so that is asked for first.
+    rig.open_project(&mut stage, "Shop, live");
+    rig.press(&mut stage, "secondary-t");
+    assert!(has(&mut stage, "Dialog", "Databases"));
+    stage.press("escape");
+    assert_eq!(tabs(&mut stage).len(), 1, "closing the list opens no tab");
+    rig.press(&mut stage, "secondary-t");
+    rig.network.forget_sent();
+    let row = stage.tree().starting("Button", "(default), ");
+    stage.click(&row);
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage).len(), 2);
+    assert_eq!(focused(&mut stage), "Path in the database");
+    assert!(says(&mut stage, "Not loaded"));
+    assert_eq!(asked(&rig), 0);
+
+    stage.enter("users//ada");
+    rig.press(&mut stage, "enter");
+    assert!(says(
+        &mut stage,
+        "Part 2 of the path is not valid: it is empty"
+    ));
+    assert!(says(&mut stage, "navigation.path_invalid"));
+    assert_eq!(asked(&rig), 0);
+    stage.press("ctrl-a");
+    stage.enter("users/ada");
+    rig.press(&mut stage, "enter");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "ada"]);
+    assert!(asked(&rig) > 0);
+    // From a tab of a database it opens at once, after that tab.
+    rig.press(&mut stage, "secondary-t");
+    assert_eq!(tabs(&mut stage).len(), 3);
+    assert_eq!(asked(&rig), 0);
+    stage.press("escape");
+    assert!(!has(&mut stage, "TextInput", "Path in the database"));
+}
+
+#[test]
+fn the_path_is_typed_copied_and_opened_in_parts() {
+    covers!(UI: "UX-027", "UX-020");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Copy path");
+    assert_eq!(stage.clipboard().as_deref(), Some("users"));
+    // On a collection the ID of a document is typed next.
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.enter("ada");
+    rig.press(&mut stage, "enter");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "ada");
+    // The ID of a document is selected, so that another takes its place.
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.enter("berto");
+    rig.press(&mut stage, "enter");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "berto");
+
+    let part = stage.node("Button", "Collection users");
+    stage.click_with(part.middle(), MouseButton::Right, Modifiers::none());
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Copy the path up to here");
+    assert_eq!(stage.clipboard().as_deref(), Some("users"));
+    let after = tabs(&mut stage).len().saturating_add(1);
+    let part = stage.node("Button", "Collection users");
+    stage.click_with(part.middle(), MouseButton::Left, Modifiers::control());
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage).len(), after, "a tab of its own");
+    // With the keyboard the part has the same menu.
+    rig.click(&mut stage, "Tab", "berto");
+    for _ in 0..60 {
+        if focused(&mut stage) == "Collection users" {
+            break;
+        }
+        stage.press("tab");
+    }
+    stage.press("shift-f10");
+    assert!(has(&mut stage, "MenuItem", "Open in a new tab"));
+    stage.press("escape");
+    assert_eq!(focused(&mut stage), "Collection users");
+}
+
+#[test]
+fn a_tab_is_duplicated_renamed_and_named_by_itself_again() {
+    covers!(UI: "UX-021", "UX-306", "UX-307");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.forget_sent();
+    choose(&rig, &mut stage, "users", "Duplicate tab");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users", "users"]);
+    assert!(says(&mut stage, "Not loaded"));
+    assert_eq!(asked(&rig), 0);
+
+    choose(&rig, &mut stage, "users", "Rename tab…");
+    assert_eq!(focused(&mut stage), "Title");
+    // What is there is selected, and hostile text stays what it is.
+    stage.enter("People\u{202e}gnp");
+    rig.press(&mut stage, "enter");
+    let named = tabs(&mut stage);
+    assert!(
+        named[1].starts_with("People") && !named[1].contains('\u{202e}'),
+        "{named:?}"
+    );
+    choose(&rig, &mut stage, "People", "Use the automatic title");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users", "users"]);
+
+    let tab = stage.tree().starting("Tab", "users");
+    assert_eq!(tab.description, "Shop, live · Production · Collection");
+    // The palette offers the same for the tab in front.
+    stage.press("secondary-k");
+    stage.enter("rename tab");
+    assert!(says(&mut stage, "Rename tab…"));
+}
+
+#[test]
+fn tabs_are_dragged_to_another_place_and_listed_where_they_do_not_fit() {
+    covers!(UI: "UX-021");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    for name in [
+        "Shop, live",
+        "Shop, staging",
+        "Analytics",
+        "On this machine",
+    ] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    let [from, onto] = ["Shop, live", "Analytics"].map(|name| stage.node("Tab", name).middle());
+    stage.drag(from, onto);
+    rig.settle(&mut stage);
+    let order = [
+        "Shop, staging",
+        "Analytics",
+        "Shop, live",
+        "On this machine",
+    ];
+    assert_eq!(tabs(&mut stage), order);
+    assert!(!has(&mut stage, "Button", "All tabs"));
+    stage.resize(360.0, 800.0);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "All tabs");
+    let tree = stage.tree();
+    let listed: Vec<&str> = tree
+        .all("MenuItem")
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(
+        listed[0],
+        "Shop, staging · Shop, staging · Staging · read-only"
+    );
+    assert_eq!(listed.len(), 4);
+    let item = stage.tree().starting("MenuItem", "Analytics");
+    stage.click(&item);
+    rig.settle(&mut stage);
+    assert!(stage.tree().get("Tab", "Analytics").selected == Some(true));
+}
+
+#[test]
+fn closed_tabs_are_listed_and_results_are_cleared() {
+    covers!(UI: "UX-311", "UX-023");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", "Clear results");
+    assert!(says(&mut stage, "Not loaded"));
+    assert!(!has(&mut stage, "GridCell", "ada"));
+    assert!(stage.node("Button", "Clear results").disabled);
+    rig.click(&mut stage, "Button", "Back");
+    assert_eq!(asked(&rig), 0, "neither reads anything");
+    rig.click(&mut stage, "Button", "Forward");
+    rig.press(&mut stage, "secondary-w");
+    rig.click(&mut stage, "Button", "Menu");
+    rig.click(&mut stage, "MenuItem", "Recently closed");
+    rig.click(&mut stage, "MenuItem", "users · Shop, live · Production");
+    assert!(says(&mut stage, "Not loaded"));
+    assert_eq!(asked(&rig), 0);
+    rig.click(&mut stage, "Button", "Load");
+    assert_eq!(asked(&rig), 1);
+    assert!(ids(&mut stage).contains(&"ada".to_owned()));
+}
+
+#[test]
+fn a_pane_is_split_and_resized_and_left_with_the_keys() {
+    covers!(UI: "UX-022", "UX-310", "UX-120");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let [left, right] = ["Pane 1 of 2", "Pane 2 of 2"].map(|name| pane(&mut stage, name));
+    assert!((left.width() - right.width()).abs() < 2.0);
+    assert!(right.description.contains("in use"));
+    // The second shows the same and has read nothing.
+    assert_eq!(within(&mut stage, "Pane 2 of 2", "Button", "Load").len(), 1);
+    assert_eq!(
+        within(&mut stage, "Pane 1 of 2", "GridCell", "ada").len(),
+        1
+    );
+
+    rig.press(&mut stage, "secondary-alt-]");
+    assert!(
+        pane(&mut stage, "Pane 1 of 2")
+            .description
+            .contains("in use")
+    );
+    assert!(
+        !pane(&mut stage, "Pane 2 of 2")
+            .description
+            .contains("in use")
+    );
+    // Tab goes on from the pane that was gone to.
+    stage.press("tab");
+    let owner = stage.tree().focus_owner().cloned().unwrap();
+    let tree = stage.tree();
+    assert!(
+        tree.is_inside(&owner, tree.get("Group", "Pane 1 of 2")),
+        "{owner}"
+    );
+    // Whatever brings the focus into a pane, it is the one in use.
+    let load = within(&mut stage, "Pane 2 of 2", "Button", "Edit the path")[0].clone();
+    stage.click(&load);
+    rig.settle(&mut stage);
+    assert!(
+        pane(&mut stage, "Pane 2 of 2")
+            .description
+            .contains("in use")
+    );
+    stage.press("escape");
+
+    let name = "Between pane 1 and pane 2";
+    let bar = stage.node("Splitter", name);
+    let (x, y) = bar.middle();
+    stage.drag((x, y), (x + 100.0, y));
+    let dragged = pane(&mut stage, "Pane 1 of 2").width();
+    assert!((dragged - left.width() - 100.0).abs() < 3.0);
+    for _ in 0..200 {
+        if focused(&mut stage) == name {
+            break;
+        }
+        stage.press("tab");
+    }
+    assert_eq!(focused(&mut stage), name);
+    rig.press(&mut stage, "left");
+    assert!((dragged - pane(&mut stage, "Pane 1 of 2").width() - 8.0).abs() < 2.0);
+    rig.press(&mut stage, "shift-left");
+    assert!((dragged - pane(&mut stage, "Pane 1 of 2").width() - 72.0).abs() < 2.0);
+    rig.press(&mut stage, "home");
+    assert!((pane(&mut stage, "Pane 1 of 2").width() - 240.0).abs() < 2.0);
+    assert_eq!(focused(&mut stage), name);
+
+    // The tab goes to the other pane, and the pane it leaves closes.
+    rig.click(&mut stage, "Button", "Load");
+    rig.press(&mut stage, "secondary-alt-shift-]");
+    assert!(!says(&mut stage, "Pane 1 of"));
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users", "users"]);
+}
+
+#[test]
+fn a_tab_is_dragged_into_another_pane() {
+    covers!(UI: "UX-022");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let from = within(&mut stage, "Pane 1 of 2", "Tab", "Shop, live")[0].middle();
+    let onto = within(&mut stage, "Pane 2 of 2", "Tab", "users")[0].middle();
+    stage.drag(from, onto);
+    rig.settle(&mut stage);
+    assert_eq!(within(&mut stage, "Pane 1 of 2", "Tab", "").len(), 1);
+    let second = within(&mut stage, "Pane 2 of 2", "Tab", "");
+    let second: Vec<&str> = second.iter().map(|tab| tab.name.as_str()).collect();
+    assert_eq!(second, ["Shop, live", "users"]);
+    assert!(
+        pane(&mut stage, "Pane 2 of 2")
+            .description
+            .contains("in use")
+    );
+}
+
+#[test]
+fn a_narrow_window_shows_one_pane_and_the_split_comes_back() {
+    covers!(UI: "UX-022", "UX-040");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    // The first is wide enough for two panes, and of the narrow class.
+    for width in [560.0, 360.0] {
+        stage.resize(width, 800.0);
+        rig.settle(&mut stage);
+        assert!(!says(&mut stage, "Pane 1 of"), "{width}");
+    }
+    assert_eq!(tabs(&mut stage), ["users", "Shop, live", "users"]);
+    assert_eq!(stage.tree().all("Splitter").count(), 0);
+    menu_of(&rig, &mut stage, "Tab", "users");
+    let split = stage.node("MenuItem", "Split right");
+    assert!(split.disabled && split.description.contains("one pane at a time"));
+    stage.press("escape");
+    stage.resize(1_920.0, 1_000.0);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "Pane 2 of 2"));
+}
+
+#[test]
+fn a_fifth_pane_and_one_too_small_are_refused_with_the_reason() {
+    covers!(UI: "UX-022", "UX-083");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    for _ in 0..2 {
+        // The navigator has a splitter too.
+        let count = stage.tree().all("Splitter").count();
+        let name = format!("Pane {count} of {count}");
+        let tab = within(&mut stage, &name, "Tab", "users")[0].middle();
+        stage.click_with(tab, MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "MenuItem", "Split below");
+    }
+    let tab = within(&mut stage, "Pane 4 of 4", "Tab", "users")[0].middle();
+    stage.click_with(tab, MouseButton::Right, Modifiers::none());
+    rig.settle(&mut stage);
+    let split = stage.node("MenuItem", "Split below");
+    assert!(split.disabled && split.description.contains("four panes"));
+}
+
+#[test]
+fn a_document_that_two_panes_show_is_edited_in_one() {
+    covers!(UI: "UX-022", "UX-365");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    rig.press(&mut stage, "enter");
+    rig.press(&mut stage, "secondary-\\");
+    rig.click(&mut stage, "Button", "Load");
+    click_in(&rig, &mut stage, "Pane 2 of 2", "Button", "Edit");
+    types(&rig, &mut stage, "age", "Value", "37");
+    assert_eq!(
+        within(&mut stage, "Pane 2 of 2", "Button", "Save…").len(),
+        1
+    );
+    assert!(within(&mut stage, "Pane 1 of 2", "Button", "Save…").is_empty());
+    assert!(says(&mut stage, "ada is being edited in another pane"));
+    let marked = |stage: &mut Stage<AppView>, pane: &str| {
+        within(stage, pane, "Tab", "ada")[0]
+            .description
+            .contains("unsaved changes")
+    };
+    // Both are marked: either shows the edit when the other is not in view.
+    assert!(marked(&mut stage, "Pane 2 of 2") && marked(&mut stage, "Pane 1 of 2"));
+
+    // The tab that holds the edit asks first; the other goes without a question.
+    click_in(
+        &rig,
+        &mut stage,
+        "Pane 1 of 2",
+        "Button",
+        "Go to the editor",
+    );
+    assert!(
+        pane(&mut stage, "Pane 2 of 2")
+            .description
+            .contains("in use")
+    );
+    rig.press(&mut stage, "secondary-w");
+    assert!(says(&mut stage, "Leave changes that are not saved?"));
+    rig.click(&mut stage, "Button", "Stay");
+    assert!(marked(&mut stage, "Pane 2 of 2"));
+    rig.press(&mut stage, "secondary-alt-]");
+    rig.press(&mut stage, "secondary-w");
+    assert!(!says(&mut stage, "Leave changes that are not saved?"));
+}
+
+#[test]
+fn another_connection_takes_everything_of_the_old_one_away() {
+    covers!(UI: "UX-309", "UX-365");
+    let rig = stocked();
+    let mut stage = crate::editing::editing(&rig, "ada");
+    types(&rig, &mut stage, "age", "Value", "37");
+    choose(&rig, &mut stage, "users", "Change connection…");
+    let tree = stage.tree();
+    let rows: Vec<String> = tree
+        .all("Button")
+        .filter(|row| row.name.contains(" · ") && row.name.contains(", demo"))
+        .map(|row| row.name.clone())
+        .collect();
+    assert!(rows.len() >= 2, "{rows:?}");
+    let local = rows.iter().find(|name| name.contains("Local")).unwrap();
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", local);
+    assert!(says(&mut stage, "Leave changes that are not saved?"));
+    rig.click(&mut stage, "Button", "Discard the changes");
+    assert_eq!(
+        asked(&rig),
+        0,
+        "nothing is asked for before the user loads it"
+    );
+    assert!(!is_unsaved(&mut stage, "users"));
+    assert!(says(&mut stage, "Not loaded"));
+    assert!(!has(&mut stage, "GridCell", "ada") && !says(&mut stage, "Ada Example"));
+    let tab = stage.tree().starting("Tab", "users");
+    assert!(tab.description.contains("Local"), "{}", tab.description);
+    assert!(says(&mut stage, "Local · Read and write"));
+}
+
+#[test]
+fn an_unknown_database_offers_those_of_the_connection() {
+    covers!(UI: "UX-309");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    browse(&rig, &mut stage, "Shop, live");
+    rig.click(&mut stage, "TreeItem", "reports");
+    choose(&rig, &mut stage, "reports", "Change connection…");
+    let tree = stage.tree();
+    let local = tree
+        .all("Button")
+        .find(|row| row.name.starts_with("On this machine · "))
+        .unwrap()
+        .clone();
+    rig.network.forget_sent();
+    stage.click(&local);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "not known to have the database reports"));
+    rig.click(&mut stage, "Button", DEFAULT);
+    assert!(!says(&mut stage, "not known to have the database"));
+    assert!(says(&mut stage, "Not loaded"));
+    assert_eq!(asked(&rig), 0);
+}
+
+#[test]
+fn the_tabs_and_panes_are_there_again_and_read_nothing() {
+    covers!(UI: "UX-024", "UX-307");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    choose(&rig, &mut stage, "Shop, live", "Pin tab");
+    let tab = within(&mut stage, "Pane 2 of 2", "Tab", "users")[0].middle();
+    stage.click_with(tab, MouseButton::Right, Modifiers::none());
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Rename tab…");
+    stage.enter("Everybody");
+    rig.press(&mut stage, "enter");
+    drop(stage);
+
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    again.network.firestore(crate::firestore::shop);
+    let mut stage = again.mount(window(1_920.0, 1_000.0));
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users", "Everybody"]);
+    assert!(says(
+        &mut stage,
+        "Shop, live · Production · Overview · pinned"
+    ));
+    assert_eq!(
+        within(&mut stage, "Pane 2 of 2", "Tab", "Everybody").len(),
+        1
+    );
+    assert_eq!(asked(&again), 0);
+    assert!(says(&mut stage, "up to 50 documents"));
+    click_in(&again, &mut stage, "Pane 1 of 2", "Tab", "users");
+    assert_eq!(asked(&again), 0, "looking at a tab reads nothing");
+    click_in(&again, &mut stage, "Pane 1 of 2", "Button", "Load");
+    assert_eq!(asked(&again), 1, "only the tab that was loaded");
+    assert_eq!(within(&mut stage, "Pane 2 of 2", "Button", "Load").len(), 1);
+}
+
+#[test]
+fn tabs_that_cannot_be_shown_or_read_say_so() {
+    covers!(UI: "UX-024", "UX-306");
+    let rig = stocked();
+    let shop = rig.connections();
+    let shop = shop.iter().find(|it| it.name == "Shop, live").unwrap();
+    let tab = |tab_type: &str, path: &str, title: Option<&str>| Tab {
+        connection: shop.id.clone(),
+        database: Some(String::from("(default)")),
+        service: Service::Firestore,
+        tab_type: tab_type.to_owned(),
+        path: path.to_owned(),
+        page_size: None,
+        query: None,
+        view: None,
+        saved_view: None,
+        title: title.map(ToOwned::to_owned),
+        pinned: false,
+    };
+    let tabs = vec![
+        tab("later.type", "somewhere", Some("Later")),
+        tab("firestore.collection", "a//../\u{202e}b", None),
+    ];
+    let session = SessionView {
+        panes: Panes::Pane { tabs },
+        focused: None,
+    };
+    let _ = rig.call::<Save>(SaveParams { session });
+    let mut stage = rig.mount_again(first());
+    assert_eq!(tabs_of(&mut stage), 2);
+    rig.click(&mut stage, "Tab", "Later");
+    assert!(says(&mut stage, "This version cannot show the tab"));
+    for name in stage.tree().all("Tab").map(|tab| tab.name.clone()) {
+        assert!(!name.contains('\u{202e}'), "{name:?}");
+    }
+    assert_eq!(asked(&rig), 0);
+    pictures(&rig, &mut stage, "tab-of-later", true);
+    drop(stage);
+
+    let records = Table::new("records");
+    let mut damaged = Vec::new();
+    for (key, mut value) in rig.saved.kv.entries(records) {
+        if key.starts_with(b"workspace_session/") {
+            *value.last_mut().unwrap() ^= 1;
+            damaged.push(key.clone());
+            rig.saved.kv.tamper(records, key, value);
+        }
+    }
+    assert_eq!(damaged.len(), 1);
+    let mut stage = rig.mount_again(first());
+    assert!(says(&mut stage, "The tabs of last time could not be read"));
+    assert!(says(&mut stage, "workspace_session.unreadable"));
+    assert_eq!(tabs_of(&mut stage), 0);
+    pictures(&rig, &mut stage, "session-unreadable", true);
+    rig.click(&mut stage, "Button", "Open Settings, Data");
+    assert!(has(&mut stage, "Button", "Clear tabs and panes"));
+}
+
+#[test]
+fn a_pane_chosen_in_a_menu_or_the_palette_stays_the_one_in_use() {
+    covers!(UI: "UX-310", "UX-121");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    rig.click(&mut stage, "Button", "Load");
+    let used = |stage: &mut Stage<AppView>, name: &str| {
+        let used = pane(stage, name).description.contains("in use");
+        let tree = stage.tree();
+        used && tree
+            .focus_owner()
+            .is_some_and(|owner| tree.is_inside(owner, tree.get("Group", name)))
+    };
+    // The focus is on a row of the second pane, where the menu and the palette leave it.
+    click_in(&rig, &mut stage, "Pane 2 of 2", "GridCell", "ada");
+    assert!(used(&mut stage, "Pane 2 of 2"));
+    stage.press("secondary-k");
+    stage.enter("go to the next pane");
+    rig.press(&mut stage, "enter");
+    stage.press("tab");
+    assert!(used(&mut stage, "Pane 1 of 2"));
+
+    let tab = within(&mut stage, "Pane 1 of 2", "Tab", "users")[0].middle();
+    stage.click_with(tab, MouseButton::Right, Modifiers::none());
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Go to the next pane");
+    // What had the focus in that pane has it again.
+    assert!(used(&mut stage, "Pane 2 of 2"));
+    assert!(
+        focused(&mut stage).starts_with("ada"),
+        "{}",
+        focused(&mut stage)
+    );
+}
+
+#[test]
+fn a_middle_click_opens_a_tab_of_its_own() {
+    covers!(UI: "UX-020", "UX-305");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let item = stage.node("TreeItem", "orders");
+    stage.click_with(item.middle(), MouseButton::Middle, Modifiers::none());
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users", "orders"]);
+    // One that is open already comes to the front.
+    rig.click(&mut stage, "TreeItem", "users");
+    assert_eq!(tabs(&mut stage).len(), 3);
+    assert_eq!(stage.node("Tab", "users").selected, Some(true));
+    rig.click(&mut stage, "TreeItem", "teams");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "teams", "orders"]);
+}
+
+#[test]
+fn panes_speak_and_are_walked_in_every_window() {
+    covers!(UI: "UX-044", "UX-121");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    // Both tables have a cell that the keys act on; only the focused one says so.
+    rig.click(&mut stage, "Button", "Load");
+    for width in [360.0, 800.0, 1_280.0, 1_920.0] {
+        let setup = window(width, 900.0);
+        rig.adapt(&mut stage, setup);
+        rig.settle(&mut stage);
+        is_sound("panes", setup, &mut stage);
+        is_walked("panes", width, &mut stage);
+    }
+}
+
+#[test]
+fn pictures_of_panes() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    rig.click(&mut stage, "Button", "Load");
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    pictures(&rig, &mut stage, "panes", false);
+    rig.adapt(&mut stage, window(1_920.0, 1_000.0));
+    rig.settle(&mut stage);
+    for name in ["Pane 2 of 2", "Pane 1 of 3"] {
+        let tab = within(&mut stage, name, "Tab", "users")[0].middle();
+        stage.click_with(tab, MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "MenuItem", "Split below");
+    }
+    pictures(&rig, &mut stage, "panes-four", false);
+}
+
+#[test]
+fn pictures_of_what_is_asked_of_a_tab() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "Tab", "users");
+    pictures(&rig, &mut stage, "tab-menu", true);
+    rig.click(&mut stage, "MenuItem", "Rename tab…");
+    pictures(&rig, &mut stage, "tab-rename", true);
+    stage.press("escape");
+    rig.adapt(&mut stage, first());
+    choose(&rig, &mut stage, "users", "Change connection…");
+    pictures(&rig, &mut stage, "tab-connection", false);
+    stage.press("escape");
+    rig.adapt(&mut stage, first());
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.enter("__x__");
+    rig.press(&mut stage, "enter");
+    pictures(&rig, &mut stage, "path-refused", false);
+}
+
+#[test]
+fn pictures_of_an_unknown_database() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    browse(&rig, &mut stage, "Shop, live");
+    rig.click(&mut stage, "TreeItem", "reports");
+    choose(&rig, &mut stage, "reports", "Change connection…");
+    let local = stage.tree().starting("Button", "On this machine · ");
+    stage.click(&local);
+    rig.settle(&mut stage);
+    pictures(&rig, &mut stage, "tab-unknown-database", true);
+}

@@ -18,6 +18,7 @@ use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emul
 use firecraft_ui_core::app::front::leaving::{Leave, Leaving};
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
+use firecraft_ui_core::app::front::tabs::TabQuestion;
 use firecraft_ui_core::app::front::vault::Deed;
 use firecraft_ui_core::app::google::address;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -106,6 +107,8 @@ pub(super) enum Kind {
     Writing(u64),
     /// What is not saved would be lost.
     Leaving(u64),
+    /// The title of a tab, or its connection.
+    Tab(TabQuestion),
 }
 
 /// What is typed and chosen in the open dialog.
@@ -129,6 +132,8 @@ pub(super) enum Fields {
     Passphrase(Passphrase),
     Library(library::Fields),
     Writing(Box<writing::Inputs>),
+    /// The title of a tab.
+    Title(Entity<TextField>),
 }
 
 pub(super) struct Settings {
@@ -217,6 +222,7 @@ impl AppView {
                 let leaving = self.front.leaving();
                 leaving.map(|leaving| Kind::Leaving(leaving.number))
             })
+            .or_else(|| self.front.tab_question().map(Kind::Tab))
             .or_else(|| {
                 self.large_read()
                     .map(|question| Kind::LargeRead(question.asker))
@@ -410,6 +416,24 @@ impl AppView {
                 first = focus.or(first);
                 events.extend(more);
                 Fields::Writing(Box::new(inputs))
+            }
+            (Kind::Tab(TabQuestion::Title(tab)), _) => {
+                let tab = *tab;
+                let own = self
+                    .front
+                    .workspace
+                    .tab(tab)
+                    .and_then(|it| it.custom_title());
+                let text = own.map_or_else(|| self.front.automatic_title(tab), str::to_owned);
+                let typed = cx.new(|cx| {
+                    TextField::new(tr!("Title"), Breaks::of_name(), window, cx)
+                        .text(text)
+                        .hint(tr!("Leave it empty for the title the tab has of itself."))
+                });
+                typed.update(cx, |typed, cx| typed.select_from(0, cx));
+                events.push(self.submits(&typed, window, cx));
+                first = Some(gpui::Focusable::focus_handle(typed.read(cx), cx));
+                Fields::Title(typed)
             }
             _ => Fields::None,
         };
@@ -609,6 +633,7 @@ impl AppView {
             Kind::Library(kind) => self.library_words(*kind),
             Kind::Writing(number) => self.writing_words(*number),
             Kind::Leaving(_) => self.leaving_words(),
+            Kind::Tab(question) => self.tab_words(*question),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -647,6 +672,7 @@ impl AppView {
                 self.front.perform(action, self.class);
             }
             Kind::Leaving(number) => front.answer_leaving(*number, Leave::Stay),
+            Kind::Tab(_) => front.leave_tab_question(),
             Kind::Add => front.cancel_adding(),
             Kind::Replace(_) => front.with_adding(|adding, _| adding.keep_credential()),
             Kind::Remove(_) => front.home.cancel_remove(),
@@ -718,6 +744,9 @@ impl AppView {
             (Kind::Passphrase(deed), Fields::Passphrase(fields)) => {
                 fields.send(*deed, &mut front.vault, &engine, window, cx);
             }
+            (Kind::Tab(TabQuestion::Title(_)), Fields::Title(typed)) => {
+                front.rename_tab(typed.read(cx).value());
+            }
             (Kind::LargeRead(asker), _) => {
                 let answer = Reading::Answer(asker.clone(), true);
                 front.perform(Action::Firestore(answer), self.class);
@@ -783,6 +812,9 @@ impl AppView {
             (Kind::Leaving(number), _) => {
                 Some(self.leaving_layer(*number, &shown.cancel, theme, cx))
             }
+            (Kind::Tab(TabQuestion::Connection(tab)), _) => {
+                Some(self.connections_layer(*tab, &shown.cancel, theme, window, cx))
+            }
             _ => None,
         };
         if let Some((content, actions)) = own {
@@ -840,8 +872,18 @@ impl AppView {
         let danger = |label: String| Button::new("confirm", label).kind(Look::Danger);
         let main = |label: String| Button::new("confirm", label).kind(Look::Primary);
         match &shown.kind {
-            // Drawn by `adding` and by `writing`.
-            Kind::Add | Kind::Writing(_) | Kind::Leaving(_) => (body(), main(String::new())),
+            // Drawn by `adding`, by `writing` and by `tabs`.
+            Kind::Add
+            | Kind::Writing(_)
+            | Kind::Leaving(_)
+            | Kind::Tab(TabQuestion::Connection(_)) => (body(), main(String::new())),
+            Kind::Tab(TabQuestion::Title(_)) => {
+                let typed = match &shown.fields {
+                    Fields::Title(typed) => Some(typed.clone()),
+                    _ => None,
+                };
+                (body().children(typed), main(tr!("Rename")))
+            }
             Kind::Replace(_) => {
                 let stacked = self.class == LayoutClass::Compact;
                 let asked = front.adding.as_ref().and_then(|adding| adding.confirms());

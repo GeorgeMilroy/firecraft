@@ -21,6 +21,7 @@ use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddEmulator, AddEmulatorParams, AddServiceAccount,
     AddServiceAccountParams, Arrange, ArrangeParams, List, ListParams, Placement,
 };
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily};
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Decide, AnswerParams, AnswerSignIn, ListAccounts,
     ListAccountsParams, SetClient, SetClientParams, SignInOutput,
@@ -254,6 +255,7 @@ pub struct Rig {
     pub spawner: FakeSpawner,
     pub platform: PlatformKind,
     pub saved: Saved,
+    mounted: std::cell::Cell<bool>,
     pub network: Network,
     pub browser: Browser,
     pub process: FakeProcess,
@@ -327,6 +329,7 @@ impl Rig {
             spawner,
             platform,
             saved: saved.unwrap_or_else(Saved::new),
+            mounted: std::cell::Cell::new(false),
             network,
             browser,
             process,
@@ -537,7 +540,18 @@ impl Rig {
     }
 
     /// Mounts the application as `setup` says and runs the engine until it has nothing to do.
+    /// What was open in one that was mounted before is forgotten first.
     pub fn mount(&self, setup: Setup) -> Stage<AppView> {
+        if self.mounted.replace(true) {
+            let family = DataFamily::WorkspaceSession;
+            // Where the store is not open there is nothing to forget.
+            let _ = self.call_confirming::<Clear>(ClearParams { family }, "workspace_session");
+        }
+        self.mount_again(setup)
+    }
+
+    /// The same, with the tabs that were saved.
+    pub fn mount_again(&self, setup: Setup) -> Stage<AppView> {
         let mut stage = self.mount_waiting(setup);
         self.settle(&mut stage);
         stage
@@ -593,7 +607,14 @@ impl Rig {
         let between = ACTIVITY_TYPING.saturating_sub(ACTIVITY_CHANGES);
         let pauses = [ACTIVITY_TYPING, ACTIVITY_CHANGES, between];
         let next = || self.clock.nearest_sleeper();
-        while let Some(left) = next().filter(|left| pauses.contains(left)) {
+        // So is the pause before the open tabs are saved.
+        let is_due = |stage: &mut Stage<AppView>, left: &std::time::Duration| {
+            stage.change(|view, _, _| {
+                let front = view.front();
+                front.session.due_in(front.now()) == Some(*left)
+            })
+        };
+        while let Some(left) = next().filter(|left| pauses.contains(left) || is_due(stage, left)) {
             self.clock.advance(left);
             self.follow(stage);
         }

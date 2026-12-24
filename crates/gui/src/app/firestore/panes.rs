@@ -254,6 +254,8 @@ pub(in crate::app) struct Pane {
     /// The same of the local filter.
     pub(super) filter: Option<Inputs>,
     pub(super) filtered: FocusHandle,
+    /// The button that begins an edit, where the focus goes when one ends.
+    pub(super) begin: FocusHandle,
 }
 
 impl Pane {
@@ -384,9 +386,11 @@ impl AppView {
     }
 
     /// How the collection in `tab` is shown in this window.
-    pub(super) fn way_of(&self, collection: &Collection) -> Way {
+    pub(super) fn way_of(&self, tab: TabId, collection: &Collection) -> Way {
         match collection.looks.view {
-            DataView::Table if self.class == LayoutClass::Compact && !collection.looks.as_table => {
+            DataView::Table
+                if self.class_in(tab) == LayoutClass::Compact && !collection.looks.as_table =>
+            {
                 Way::Cards
             }
             DataView::Table => Way::Table,
@@ -399,8 +403,8 @@ impl AppView {
         self.panes.get(&tab)
     }
 
-    /// Lets go of the views whose tab shows something else now, and brings those of the tab in
-    /// front in line with what was read. Nothing is asked of the engine.
+    /// Lets go of the views whose tab shows something else now, and brings those of the
+    /// tabs in view in line with what was read. Nothing is asked of the engine.
     pub(in crate::app) fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let front = &self.front;
         self.panes.retain(|tab, pane| {
@@ -411,9 +415,14 @@ impl AppView {
                 .map(|document| document.spot());
             of_collection.or(of_document) == Some(&pane.spot)
         });
-        let Some((tab, spot)) = front.firestore_tab() else {
-            return;
-        };
+        for tab in front.tabs_in_view(self.class) {
+            if let Some(spot) = self.front.spot_of(tab) {
+                self.sync_pane(tab, spot, window, cx);
+            }
+        }
+    }
+
+    fn sync_pane(&mut self, tab: TabId, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
         let kind = spot.kind();
         if kind == SpotKind::Database {
             return;
@@ -428,6 +437,7 @@ impl AppView {
             written: cx.focus_handle(),
             filter: None,
             filtered: cx.focus_handle(),
+            begin: cx.focus_handle().tab_stop(true),
         });
         let there = if kind == SpotKind::Collection {
             self.sync_collection(tab, &mut pane, window, cx)
@@ -440,7 +450,14 @@ impl AppView {
     }
 
     /// `rows` are the revision and the load of what is shown.
-    fn seen(&self, rows: (u64, u64), pane: &Pane, form: JsonForm, cx: &Context<Self>) -> Seen {
+    fn seen(
+        &self,
+        tab: TabId,
+        rows: (u64, u64),
+        pane: &Pane,
+        form: JsonForm,
+        cx: &Context<Self>,
+    ) -> Seen {
         let (revision, loads) = rows;
         Seen {
             revision,
@@ -450,7 +467,7 @@ impl AppView {
             form,
             settings: self.front.display().0,
             scale: Theme::of(cx).scale,
-            compact: self.class == LayoutClass::Compact,
+            compact: self.class_in(tab) == LayoutClass::Compact,
         }
     }
 
@@ -463,10 +480,10 @@ impl AppView {
     ) -> Option<()> {
         let theme = Theme::of(cx);
         let collection = self.front.firestore.collection(tab)?;
-        let way = self.way_of(collection);
+        let way = self.way_of(tab, collection);
         let form = collection.looks.json.form;
         let rows = (collection.revision(), collection.loads());
-        let mut seen = self.seen(rows, pane, form, cx);
+        let mut seen = self.seen(tab, rows, pane, form, cx);
         if matches!(way, Way::Table | Way::Cards) {
             seen.arrangement = collection.arrangement();
         }
@@ -495,7 +512,8 @@ impl AppView {
                 Way::Tree => {
                     let nodes = Rc::new(Nodes::of(collection, show));
                     let widest = collection.widest_id();
-                    let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
+                    let columns =
+                        tree_columns(widest, self.class_in(tab) == LayoutClass::Compact, &theme);
                     let held = Held::Nodes(nodes.clone());
                     self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
                 }
@@ -557,7 +575,7 @@ impl AppView {
         };
         let form = document.json.form;
         let rows = (document.revision(), document.loads());
-        let seen = self.seen(rows, pane, form, cx);
+        let seen = self.seen(tab, rows, pane, form, cx);
         if pane.kept.get(&way).is_some_and(|kept| kept.seen == seen) {
             return Some(());
         }
@@ -570,7 +588,7 @@ impl AppView {
                 .max()
                 .unwrap_or(0);
             let nodes = Rc::new(Nodes::alone(row.clone(), &document.open, show));
-            let columns = tree_columns(widest, self.class == LayoutClass::Compact, &theme);
+            let columns = tree_columns(widest, self.class_in(tab) == LayoutClass::Compact, &theme);
             let held = Held::Nodes(nodes.clone());
             let name = tr!("Fields of {document}", document = pane.spot.id());
             self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
@@ -753,7 +771,7 @@ impl AppView {
         let current = collection
             .current()
             .filter(|(at, _)| !collection.missing().contains(at))
-            .filter(|_| collection.looks.details && self.class != LayoutClass::Compact);
+            .filter(|_| collection.looks.details && self.class_in(tab) != LayoutClass::Compact);
         let Some((at, row)) = current else {
             pane.beside = None;
             return;
@@ -767,7 +785,7 @@ impl AppView {
                 None => Use::Ready,
             }
         });
-        let begin = self.begin_edit().clone();
+        let begin = pane.begin.clone();
         let offer = |panel: &Entity<Details>, cx: &mut Context<Self>| {
             if let Some(usable) = usable.clone() {
                 panel.update(cx, |panel, cx| panel.set_edit(&begin, usable, cx));
@@ -843,7 +861,7 @@ impl AppView {
 
     pub(super) fn current_way(&self, tab: TabId) -> Option<Way> {
         if let Some(collection) = self.front.firestore.collection(tab) {
-            return Some(self.way_of(collection));
+            return Some(self.way_of(tab, collection));
         }
         match self.front.firestore.document(tab)?.section {
             Section::Fields => Some(Way::Tree),
@@ -908,7 +926,7 @@ impl AppView {
                 self.open_spot(spot, window, cx);
             }
             cards::Event::Menu(row, at) => {
-                let at = at.unwrap_or_else(|| gpui::point(self.strip.left(), self.strip.bottom()));
+                let at = at.unwrap_or_else(|| self.under_strip(tab));
                 self.data_menu(tab, Way::Cards, Some(*row), "", at, window, cx);
             }
         }

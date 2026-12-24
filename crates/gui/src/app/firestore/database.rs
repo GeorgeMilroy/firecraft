@@ -84,7 +84,9 @@ impl AppView {
                             .truncate(),
                     )
                     .child(Icon::ChevronRight.draw(theme.icon_xs, c.text_muted))
-                    .on_click(self.on(read(Reading::Open(entry.spot.clone())), cx))
+                    .on_click(self.opens(&entry.spot, cx))
+                    .map(|row| self.with_menu(row, &entry.spot, cx))
+                    .w_full()
                     .into_any_element()
                 })
                 .collect();
@@ -148,7 +150,7 @@ impl AppView {
             if database.added_by_hand {
                 said.push((tr!("In the list"), tr!("Added by hand"), Type::Small));
             }
-            let stacked = self.class == LayoutClass::Compact;
+            let stacked = self.class_in(tab) == LayoutClass::Compact;
             content = content.child(titled(
                 &tr!("About the database"),
                 facts(&said, stacked, theme),

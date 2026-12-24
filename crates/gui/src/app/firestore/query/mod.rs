@@ -168,7 +168,7 @@ impl AppView {
             self.changed_note(tab, collection, theme),
         ];
         let noted: Vec<AnyElement> = noted.into_iter().flatten().collect();
-        let narrow = self.class == LayoutClass::Compact;
+        let narrow = self.drawn_class() == LayoutClass::Compact;
         let noted = (narrow && !noted.is_empty()).then(|| {
             div()
                 .w_full()
@@ -279,7 +279,7 @@ impl AppView {
         let edition = self.front.firestore.edition_in(tab);
         (collection.is_read() && !collection.is_loading() && collection.is_changed(edition)).then(
             || {
-                let said = if self.class == LayoutClass::Compact {
+                let said = if self.drawn_class() == LayoutClass::Compact {
                     tr!("Changed")
                 } else {
                     tr!("Changed since the last run")
@@ -298,7 +298,7 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let compact = self.class == LayoutClass::Compact;
+        let compact = self.drawn_class() == LayoutClass::Compact;
         let clear = Button::new("clear-query", tr!("Clear"))
             .kind(Kind::Quiet)
             .height(Height::Compact);
@@ -501,7 +501,7 @@ impl AppView {
             .unless(reason)
             .into(),
         );
-        if self.class == LayoutClass::Compact {
+        if self.class_in(tab) == LayoutClass::Compact {
             offers.push(Offer::Line);
             let clear = Deed::does(tr!("Clear the query"), None, move |this, window, cx| {
                 this.clear_query(tab, window, cx);
@@ -524,7 +524,7 @@ impl AppView {
 
     /// A part of the query with its name, beside it or in a narrow window above it.
     fn row(&self, name: &str, content: impl IntoElement, theme: &Theme) -> AnyElement {
-        let stacked = self.class == LayoutClass::Compact;
+        let stacked = self.drawn_class() == LayoutClass::Compact;
         div()
             .w_full()
             .flex()

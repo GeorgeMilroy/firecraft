@@ -156,6 +156,16 @@ impl AppView {
             .unless(front.blocked())
             .into(),
         ];
+        let keys_of = if self.is_web() {
+            shortcuts::NEW_TAB_WEB
+        } else {
+            shortcuts::NEW_TAB
+        };
+        offers.push(
+            Deed::new(tr!("New tab"), Some(Icon::Plus), vec![Action::NewTab])
+                .shortcut(Some(keys::shown(keys_of)))
+                .into(),
+        );
         offers.extend(self.place_offers());
         offers.extend(self.undo_offer());
         all.offers(Group::Commands, wire!("app"), "", offers);
@@ -223,6 +233,15 @@ impl AppView {
                 vec![Action::Firestore(read)],
             )
             .shortcut(Some(keys::shown(refresh_keys)))
+            .into(),
+        );
+        offers.push(self.clear_offer(id).into());
+        offers.push(
+            Deed::does(
+                tr!("Edit the path"),
+                Some(Icon::Code),
+                move |this, window, cx| this.edit_path(id, window, cx),
+            )
             .into(),
         );
         if tab.can_go_back() {

@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, div, px,
+    App, Context, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, div, px,
 };
 
 use super::tag::Tone;
@@ -22,6 +22,36 @@ use crate::theme::Theme;
 
 type Chosen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type Asked = Rc<dyn Fn(usize, Option<Point<Pixels>>, &mut Window, &mut App)>;
+
+type Dropped = Rc<dyn Fn(&SharedString, usize, &mut Window, &mut App)>;
+
+/// A tab that is being dragged, to another place on its strip or to another strip.
+#[derive(Clone, Debug)]
+pub struct Dragged {
+    /// The item's own, by which the view knows it.
+    pub id: SharedString,
+    label: SharedString,
+}
+
+/// What follows the pointer.
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        div()
+            .max_w(px(theme.widths.tab[1]))
+            .px(theme.space.m)
+            .py(theme.space.xs)
+            .rounded(theme.radius_control)
+            .border(theme.hairline)
+            .border_color(theme.colors.border_strong)
+            .bg(theme.colors.raised)
+            .shadow(theme.popover_shadow())
+            .typeset(Type::Small, &theme)
+            .text_color(theme.colors.text)
+            .truncate()
+            .child(inert(&self.label))
+    }
+}
 
 /// One of the items to choose from.
 #[derive(Clone, Debug)]
@@ -131,6 +161,8 @@ pub struct Choice {
     on_choose: Option<Chosen>,
     on_close: Option<Chosen>,
     on_menu: Option<Asked>,
+    on_drop: Option<Dropped>,
+    scroll: Option<ScrollHandle>,
 }
 
 impl Choice {
@@ -152,6 +184,8 @@ impl Choice {
             on_choose: None,
             on_close: None,
             on_menu: None,
+            on_drop: None,
+            scroll: None,
         }
     }
 
@@ -237,6 +271,30 @@ impl Choice {
     }
 }
 
+impl Choice {
+    /// Lets tabs be dragged, and takes one that is dropped on the item at a place, from here or
+    /// from another strip. The menu has to offer the same, for the keyboard.
+    #[must_use]
+    pub fn on_drop(
+        self,
+        dropped: impl Fn(&SharedString, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            on_drop: Some(Rc::new(dropped)),
+            ..self
+        }
+    }
+
+    /// Scrolls tabs by `handle`, from which the view sees whether they fit.
+    #[must_use]
+    pub fn scrolled_by(self, handle: ScrollHandle) -> Self {
+        Self {
+            scroll: Some(handle),
+            ..self
+        }
+    }
+}
+
 /// Whether a key asks for the menu of what has the focus, as the systems have it.
 pub(crate) fn asks_for_menu(event: &KeyDownEvent) -> bool {
     let key = event.keystroke.key.as_str();
@@ -252,6 +310,7 @@ struct Group {
     on_choose: Option<Chosen>,
     on_close: Option<Chosen>,
     on_menu: Option<Asked>,
+    on_drop: Option<Dropped>,
     invalid: bool,
     /// Whether the item with the focus shows its tooltip.
     tips: bool,
@@ -551,6 +610,21 @@ impl Group {
                     .bg(c.warning)
             }))
             .children(cross)
+            .when_some(self.on_drop.clone(), |el, dropped| {
+                let accent = c.accent;
+                let dragged = Dragged {
+                    id: item.id.clone(),
+                    label: item.label.clone(),
+                };
+                el.on_drag(dragged, |dragged, _, _, cx| {
+                    let dragged = dragged.clone();
+                    cx.new(|_| dragged)
+                })
+                .drag_over::<Dragged>(move |style, _, _, _| style.bg(c.pressed).text_color(accent))
+                .on_drop(move |dragged: &Dragged, window, cx| {
+                    dropped(&dragged.id, at, window, cx);
+                })
+            })
             .when(ringed, |el| {
                 el.child(inner_ring(theme, theme.radius_control))
             });
@@ -604,6 +678,7 @@ impl RenderOnce for Choice {
             tips,
             group_id: self.id.clone(),
             on_menu: self.on_menu.clone(),
+            on_drop: self.on_drop.clone(),
         };
         let draw = |(at, item): (usize, &Item)| {
             let chosen = self.chosen == Some(at);
@@ -655,7 +730,8 @@ impl RenderOnce for Choice {
             Shape::Tabs => {
                 // Brings the current tab into view when it becomes current, and not on every
                 // frame, so that the user can scroll away from it.
-                let (handle, last) = scroll.read(cx).clone();
+                let (own, last) = scroll.read(cx).clone();
+                let handle = self.scroll.unwrap_or(own);
                 if last != Some(current) {
                     handle.scroll_to_item(current);
                     scroll.update(cx, |state, _| state.1 = Some(current));

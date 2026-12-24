@@ -36,7 +36,7 @@ fn person(name: &str, age: i64, born: &str) -> Value {
 }
 
 /// A small shop.
-fn shop(firestore: &mut Documents) {
+pub fn shop(firestore: &mut Documents) {
     firestore.list(PROJECT, DEFAULT, &json!({}));
     firestore.list(
         PROJECT,

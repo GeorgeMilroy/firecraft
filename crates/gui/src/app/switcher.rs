@@ -7,6 +7,8 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections::{self, Lock};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::editing::with_colour;
+use firecraft_ui_core::app::workspace::model::PaneId;
+use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::tokens::SEARCH_ABOVE;
 use gpui::prelude::*;
 use gpui::{
@@ -24,7 +26,7 @@ use crate::components::field::{Breaks, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::icons::{Draw as _, Icon};
-use crate::keys::{FocusNext, FocusPrevious};
+use crate::keys::{self, FocusNext, FocusPrevious};
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
@@ -102,28 +104,49 @@ pub(super) fn button(
         .into_any_element()
 }
 
-/// The button after the last tab, which opens a project in a tab of its own.
-pub(super) fn plus_button(this: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+/// The button after the last tab of `pane`, which opens another there (UX-020).
+pub(super) fn plus_button(
+    this: &AppView,
+    pane: Option<PaneId>,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let keys = if this.is_web() {
+        shortcuts::NEW_TAB_WEB
+    } else {
+        shortcuts::NEW_TAB
+    };
+    let front = pane.is_none_or(|pane| pane == this.front.workspace.focused_pane());
     div()
         .relative()
         .flex_none()
         .child(
-            Button::icon_only("open-project", Icon::Plus, tr!("Open a project"))
+            Button::icon_only("new-tab", Icon::Plus, tr!("New tab"))
                 .height(Height::Compact)
+                .shortcut(keys::shown(keys))
                 .expanded(
                     this.switcher
                         .as_ref()
                         .is_some_and(|open| open.from == From::Strip),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_switcher(From::Strip, window, cx);
+                    this.perform(Action::NewTab, window, cx);
                 })),
         )
-        .child(measure(From::Strip, cx))
+        .children(front.then(|| measure(From::Strip, cx)))
         .into_any_element()
 }
 
 impl AppView {
+    /// Lists the connections where the user asked for a tab and there is none to open it for.
+    pub(super) fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = if self.front.workspace.is_empty() {
+            From::Path
+        } else {
+            From::Strip
+        };
+        self.open_switcher(from, window, cx);
+    }
+
     fn open_switcher(&mut self, from: From, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {

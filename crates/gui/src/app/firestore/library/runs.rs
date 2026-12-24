@@ -276,7 +276,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
-        let (entry, compact) = (run.entry, self.class == LayoutClass::Compact);
+        let (entry, compact) = (run.entry, self.drawn_class() == LayoutClass::Compact);
         let told = self.told_run(run);
         let ago = run.time.map(|at| dates::ago(at, self.front.now()));
         let at = (run.time).map(|at| dates::date_time(at, self.front.formatting()));

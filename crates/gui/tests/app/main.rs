@@ -41,3 +41,4 @@ mod settings;
 mod shell;
 mod unread;
 mod vault;
+mod workspace;

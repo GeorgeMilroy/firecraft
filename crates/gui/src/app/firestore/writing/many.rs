@@ -26,12 +26,13 @@ use super::super::super::offers::{Deed, Offer};
 use super::super::super::parts::{banner, failure, loading, say};
 use super::super::query::inputs::source;
 use super::super::tab::read;
-use super::dialogs::answers;
+use super::dialogs::{answers, listed};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::diff::Differences;
 use crate::components::editor::{self, Allowed, EVERY, ValueEditor};
 use crate::components::field::{self, Breaks, TextField};
+use crate::components::paths::Paths;
 use crate::components::suggest::{self, SuggestField};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
@@ -47,7 +48,11 @@ pub(super) struct Inputs {
     value: Option<Entity<ValueEditor>>,
     /// What is changed in each of the documents that are shown.
     diffs: Vec<Entity<Differences>>,
-    /// The revision that `diffs` are of.
+    /// The documents that keep the change from being made, by the reason, where they are many, and
+    /// then those that are left as they are.
+    blocked: Vec<Option<Entity<Paths>>>,
+    skipped: Vec<Option<Entity<Paths>>>,
+    /// The revision that `diffs` and the lists are of.
     of: u64,
 }
 
@@ -276,6 +281,8 @@ impl AppView {
             to,
             value,
             diffs: Vec::new(),
+            blocked: Vec::new(),
+            skipped: Vec::new(),
             of: 0,
         };
         (inputs, first, events)
@@ -323,6 +330,15 @@ impl AppView {
         if inputs.of != many.revision {
             inputs.of = many.revision;
             inputs.diffs.clear();
+            let plan = &many.plan;
+            let blocked = plan.blocked.iter();
+            inputs.blocked = blocked
+                .map(|(_, all)| listed(&many.paths(all), cx))
+                .collect();
+            let skipped = plan.skipped.iter();
+            inputs.skipped = skipped
+                .map(|(_, all)| listed(&many.paths(all), cx))
+                .collect();
         }
         let changed = many.plan.changed.iter().take(many.shown);
         for at in changed.skip(inputs.diffs.len()) {
@@ -389,7 +405,7 @@ impl AppView {
             .children(lasts)
             .children(Self::reading_whole(many, view, theme));
         let judged = fault.is_none() && many.to_read() == 0;
-        let body = body.children(Self::blocked(many, theme));
+        let body = body.children(Self::blocked(many, inputs, theme));
         let sends = judged && many.plan.blocked.is_empty() && !many.plan.changed.is_empty();
         let undo = (sends && many.lasts.is_none()).then(|| {
             line(tr!(
@@ -470,8 +486,21 @@ impl AppView {
         })
     }
 
+    /// The documents at `all`, in their `list` where they are many.
+    fn named(
+        many: &Many,
+        all: &[usize],
+        list: Option<&Option<Entity<Paths>>>,
+        theme: &Theme,
+    ) -> Div {
+        match list {
+            Some(Some(list)) => Self::named_paths(&[], Some(list), theme),
+            _ => Self::named_paths(&many.paths(all), None, theme),
+        }
+    }
+
     /// The documents that keep the change from being made.
-    fn blocked(many: &Many, theme: &Theme) -> Vec<Div> {
+    fn blocked(many: &Many, inputs: &Inputs, theme: &Theme) -> Vec<Div> {
         let blocked = many.plan.blocked.iter().enumerate();
         let blocked = blocked.map(|(at, (why, all))| {
             let said = block_words(*why, all.len());
@@ -487,7 +516,7 @@ impl AppView {
                     Vec::new(),
                     theme,
                 ))
-                .child(Self::named_paths(&many.paths(all), theme))
+                .child(Self::named(many, all, inputs.blocked.get(at), theme))
         });
         blocked.collect()
     }
@@ -519,7 +548,8 @@ impl AppView {
             );
             say(&said, Type::Button, c.text, theme).w_full()
         });
-        let groups = many.plan.skipped.iter().map(|(why, all)| {
+        let groups = many.plan.skipped.iter().enumerate();
+        let groups = groups.map(|(at, (why, all))| {
             let said = skip_words(*why, all.len());
             gpui::div()
                 .w_full()
@@ -527,7 +557,7 @@ impl AppView {
                 .flex_col()
                 .gap(theme.space.xxs)
                 .child(say(&said, Type::Small, c.text, theme).w_full())
-                .child(Self::named_paths(&many.paths(all), theme))
+                .child(Self::named(many, all, inputs.skipped.get(at), theme))
         });
         let more = changed.saturating_sub(many.shown);
         let more = (more > 0).then(|| {

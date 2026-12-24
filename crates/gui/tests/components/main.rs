@@ -8,6 +8,7 @@ mod editor;
 mod field;
 mod menu;
 mod overlay;
+mod paths;
 mod scroll;
 mod select;
 mod table;

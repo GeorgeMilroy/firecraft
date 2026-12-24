@@ -2,7 +2,7 @@
 //!
 //! Small controls ([`button`], [`toggle`], [`choice`], [`tag`]) are built where they are drawn
 //! and keep nothing but their focus. Those with a state of their own ([`field`], [`select`],
-//! [`menu`], [`dialog`], [`toast`], [`table`], [`cards`], [`details`], [`diff`], [`fields`], [`palette`]) are entities that a view creates once and that
+//! [`menu`], [`dialog`], [`toast`], [`table`], [`cards`], [`details`], [`diff`], [`fields`], [`palette`], [`paths`]) are entities that a view creates once and that
 //! emit events.
 //!
 //! Every control has an id that is unique among its siblings, a name for assistive technology,
@@ -23,6 +23,7 @@ pub mod form;
 mod inview;
 pub mod menu;
 pub mod palette;
+pub mod paths;
 pub(crate) mod popup;
 mod reveal;
 pub mod scroll;

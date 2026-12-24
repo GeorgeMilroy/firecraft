@@ -1,17 +1,19 @@
 //! Creating, duplicating and deleting Firestore documents, and undoing a change.
 
 use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Setup, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
 use crate::editing::{beside, has, held, others_set, select, types, wait};
-use crate::firestore::{collection, menu_of, says, stocked};
+use crate::firestore::{DEFAULT, collection, menu_of, says, stocked};
 use crate::pictures::{first, pictures};
 use crate::querying::{choose, last};
 use crate::rig::{PROJECT, Rig, window};
+use crate::shell::{is_sound, is_walked, windows};
 
 /// Selects the rows from `first` to `last` of the table.
 pub fn select_to(rig: &Rig, stage: &mut Stage<AppView>, first: &str, last: &str) {
@@ -384,6 +386,119 @@ fn pictures_of_deleting_and_undoing() {
     others_set(&rig, "users/ada", &json!({"age": {"integerValue": "99"}}));
     rig.confirm(&mut stage);
     pictures(&rig, &mut stage, "undo-conflict", true);
+}
+
+/// Asks to delete the fifty orders of the first page.
+fn fifty(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = rig.mount(setup);
+    collection(rig, &mut stage, "orders");
+    select(rig, &mut stage, "0000");
+    rig.press(&mut stage, "secondary-a");
+    act(rig, &mut stage, "0001", "Delete 50 documents…");
+    stage
+}
+
+#[test]
+fn the_question_before_a_deletion_leads_to_every_document() {
+    covers!(UI: "FS-216", "SEC-052", "UX-120", "UX-121", "UX-128");
+    let rig = stocked();
+    let mut stage = fifty(&rig, first());
+    let tree = stage.tree();
+    let list = tree.get("List", "All 50 documents").clone();
+    let first = tree.get("ListItem", "orders/0000");
+    assert_eq!((first.position, first.set_size), (Some(1), Some(50)));
+    assert!(tree.all("ListItem").count() < 50, "all are built");
+    // The list leaves room for what else the question says.
+    assert!(tree.is_inside(&list, tree.get("AlertDialog", "Delete 50 documents?")));
+    assert!(list.height() < 400.0);
+    // Nothing is deleted from the list, and the project is typed first as before.
+    let field = tree.starting("TextInput", "Type the project ID");
+    assert_eq!(tree.focused().unwrap().id, field.id);
+    stage.press("shift-tab");
+    let on = |stage: &mut Stage<AppView>| stage.tree().focused().unwrap().name.clone();
+    assert_eq!(on(&mut stage), "orders/0000");
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..50 {
+        seen.push(on(&mut stage));
+        stage.press("down");
+    }
+    let all: Vec<String> = (0..50).map(|at| format!("orders/{at:04}")).collect();
+    assert_eq!(seen, all);
+    rig.press(&mut stage, "enter");
+    assert_eq!(rig.network.commits(), 0);
+    stage.press("tab");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Delete 50 documents");
+    assert_eq!(rig.network.commits(), 1);
+    assert!(held(&rig, "orders/0049").is_none() && held(&rig, "orders/0050").is_some());
+}
+
+/// Opens the dialog that removes a field from fifty orders, twelve of which do not have it.
+fn field_of_fifty(rig: &Rig) -> Stage<AppView> {
+    rig.network.firestore(|firestore| {
+        for at in 0..12 {
+            firestore.put(DEFAULT, &format!("orders/{at:04}"), json!({}));
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "orders");
+    menu_of(rig, &mut stage, "ColumnHeader", "number");
+    rig.click(&mut stage, "MenuItem", "In the 50 loaded documents");
+    rig.click(&mut stage, "MenuItem", "Remove this field…");
+    stage
+}
+
+#[test]
+fn the_question_before_a_change_of_many_leads_to_every_document() {
+    covers!(UI: "FS-218", "SEC-052", "UX-121");
+    let rig = stocked();
+    let mut stage = field_of_fifty(&rig);
+    let is_last = |stage: &mut Stage<AppView>, list: &str, count: u64, last: &str| {
+        let list = stage.tree().get("List", list).clone();
+        assert!(list.name.contains(&count.to_string()));
+        let tree = stage.tree();
+        let mut items = tree.all("ListItem");
+        let item = items.find(|item| item.set_size == Some(count));
+        let item = item.unwrap().clone();
+        stage.click(&item);
+        stage.press("end");
+        assert_eq!(stage.tree().focused().unwrap().name, last);
+    };
+    is_last(&mut stage, "All 12 documents", 12, "orders/0011");
+    rig.click(&mut stage, "Button", "Remove it from 38 documents");
+    is_last(&mut stage, "All 38 documents", 38, "orders/0049");
+    stage.press("home");
+    assert_eq!(stage.tree().focused().unwrap().name, "orders/0012");
+}
+
+#[test]
+fn a_question_with_many_documents_speaks_and_is_walked_in_every_window() {
+    covers!(UI: "UX-120", "UX-121", "UX-044");
+    let rig = stocked();
+    let mut stage = fifty(&rig, first());
+    for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+        rig.adapt(&mut stage, setup);
+        rig.settle(&mut stage);
+        is_sound("delete-many", setup, &mut stage);
+        if setup.pointer == Pointer::Fine {
+            is_walked("delete-many", setup.width, &mut stage);
+        }
+    }
+}
+
+#[test]
+fn pictures_of_many_documents() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = fifty(&rig, first());
+    pictures(&rig, &mut stage, "delete-many", false);
+    stage.press("shift-tab end");
+    rig.settle(&mut stage);
+    pictures(&rig, &mut stage, "delete-many-end", true);
+    let rig = stocked();
+    let mut stage = field_of_fifty(&rig);
+    pictures(&rig, &mut stage, "field-many-skipped", true);
 }
 
 /// Chooses the deletion of `count` documents in the palette. The documents that its question names.

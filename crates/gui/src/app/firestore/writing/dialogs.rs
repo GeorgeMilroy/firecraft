@@ -42,6 +42,7 @@ use crate::components::compared::Versions;
 use crate::components::diff::Differences;
 use crate::components::field::{self, Breaks, TextField};
 use crate::components::fields::{self, FieldsEditor};
+use crate::components::paths::Paths;
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
@@ -49,7 +50,7 @@ use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
 
-/// How many documents are named in one question.
+/// How many documents a question names one below the other. More are in a list that scrolls.
 const NAMED: usize = 10;
 /// How many changes are named that are passed over for an earlier one.
 const PASSED: usize = 20;
@@ -65,6 +66,9 @@ pub(in crate::app) struct Inputs {
     diffs: Vec<Entity<Differences>>,
     /// The versions of each field that the user changed in a document that others changed.
     sides: Vec<Entity<Versions>>,
+    /// The lists of the documents that a question is about, where they are many: one, or one for
+    /// each change that it names.
+    named: Vec<Option<Entity<Paths>>>,
     /// Those of a change of a field in several documents.
     many: Option<super::many::Inputs>,
 }
@@ -87,6 +91,15 @@ fn mine(over: bool) -> [SharedString; 2] {
 
 fn theirs() -> [SharedString; 2] {
     [tr!("Before").into(), tr!("Now").into()]
+}
+
+/// The list of the documents at `paths`, when they are more than are drawn one below the other.
+pub(super) fn listed(paths: &[String], cx: &mut App) -> Option<Entity<Paths>> {
+    let count = paths.len();
+    (count > NAMED).then(|| {
+        let name = tr!(one: "{count} document", other: "All {count} documents", count = count);
+        cx.new(|cx| Paths::new(name, paths, cx))
+    })
 }
 
 /// Whether something of the document is gone after `diff`.
@@ -129,6 +142,12 @@ fn versions_of(side: &Side, this: &DatabaseName) -> Versions {
         values.push(side.theirs.as_ref());
     }
     Versions::new(names, Compared::new(&values, this))
+}
+
+/// The changes that `passing` names, in the order they are drawn.
+fn passing_named(passing: &Passing) -> impl Iterator<Item = &Named> {
+    let skipped = passing.skipped.iter().take(PASSED);
+    skipped.map(|(named, _)| named).chain(&passing.next)
 }
 
 /// A press that gives `answer` to the question `number`.
@@ -423,6 +442,7 @@ impl AppView {
                     let names = mine(question.what == What::Overwrite);
                     differ(tr!("What is changed"), names, diff, &question.this);
                 }
+                inputs.named = vec![listed(&question.paths, cx)];
                 if question.asks == Asks::Project {
                     let label = tr!(
                         "Type the project ID {project} to confirm",
@@ -480,7 +500,10 @@ impl AppView {
                 let shown = shown.into_iter().map(|differences| cx.new(|_| differences));
                 inputs.diffs = shown.collect();
             }
-            Sheet::Passing(_) => {}
+            Sheet::Passing(passing) => {
+                let named = passing_named(passing);
+                inputs.named = named.map(|it| listed(&it.done.paths, cx)).collect();
+            }
             Sheet::Many(many) => {
                 let (many, focus, more) = self.many_inputs(many, window, cx);
                 first = focus;
@@ -616,25 +639,20 @@ impl AppView {
             .child(say(&place, Type::Caption, c.text_secondary, theme))
     }
 
-    /// The documents that a question is about, by their paths.
-    pub(super) fn named_paths(paths: &[String], theme: &Theme) -> Div {
+    /// The documents that a question is about, by their paths: all of them, in the `list` that was
+    /// [made](listed) of them where they are many.
+    pub(super) fn named_paths(
+        paths: &[String],
+        list: Option<&Entity<Paths>>,
+        theme: &Theme,
+    ) -> Div {
         let c = theme.colors;
-        let more = paths.len().saturating_sub(NAMED);
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(theme.space.xxs)
-            .children(
-                paths
-                    .iter()
-                    .take(NAMED)
-                    .map(|path| whole(path, Type::MonoSmall, c.text, theme)),
-            )
-            .when(more > 0, |el| {
-                let said = tr!(one: "and {count} more", other: "and {count} more", count = more);
-                el.child(say(&said, Type::Caption, c.text_secondary, theme))
-            })
+        let named = div().w_full().flex().flex_col().gap(theme.space.xxs);
+        if let Some(list) = list {
+            return named.child(list.clone());
+        }
+        let paths = paths.iter();
+        named.children(paths.map(|path| whole(path, Type::MonoSmall, c.text, theme)))
     }
 
     /// The content of the question, and its buttons: the one that sends is the last.
@@ -670,7 +688,11 @@ impl AppView {
         match sheet {
             Sheet::Review(review) => (
                 body.child(Self::goes_to(&review.target, theme))
-                    .child(Self::named_paths(std::slice::from_ref(&review.path), theme))
+                    .child(Self::named_paths(
+                        std::slice::from_ref(&review.path),
+                        None,
+                        theme,
+                    ))
                     .children(review.lasts.as_ref().map(|reason| {
                         let said = tr!(
                             "This cannot be undone: {reason}. The values that are replaced or \
@@ -706,7 +728,7 @@ impl AppView {
                 };
                 let body = body
                     .child(Self::goes_to(target, theme))
-                    .child(Self::named_paths(&[edit.path().format()], theme));
+                    .child(Self::named_paths(&[edit.path().format()], None, theme));
                 Self::meanwhile_layer(number, meanwhile, inputs, body, back, theme, cx)
             }
             Sheet::Differs(differs) => {
@@ -718,7 +740,9 @@ impl AppView {
                     .is_some_and(|it| writing.is_last(it));
                 Self::differs_layer(differs, (last, passes), inputs, body, &back, view, theme)
             }
-            Sheet::Passing(passing) => Self::passing_layer(passing, body, &back, view, theme),
+            Sheet::Passing(passing) => {
+                Self::passing_layer(passing, inputs, body, &back, view, theme)
+            }
             Sheet::Many(many) => match &inputs.many {
                 Some(inputs) => Self::many_layer(many, inputs, body, cancel, theme, cx),
                 None => (body, vec![back(tr!("Close")).into_any_element()]),
@@ -730,13 +754,17 @@ impl AppView {
     /// The changes that are left as they are, why, and the one that can be undone before them.
     fn passing_layer(
         passing: &Passing,
+        inputs: &Inputs,
         body: Div,
         back: &impl Fn(String) -> Button,
         view: &WeakEntity<Self>,
         theme: &Theme,
     ) -> (Div, Vec<AnyElement>) {
         let c = theme.colors;
-        let named = |id: (&'static str, usize), named: &Named, why: Option<&str>| {
+        // As they are gone through where the lists are made.
+        let mut lists = inputs.named.iter();
+        let mut named = |id: (&'static str, usize), named: &Named, why: Option<&str>| {
+            let list = lists.next().and_then(Option::as_ref);
             let place = named.target.as_ref().map_or_else(
                 || {
                     let gone = tr!("A connection that is not saved any more");
@@ -752,12 +780,13 @@ impl AppView {
                 .gap(theme.space.xxs)
                 .child(say(&named.done.what(), Type::Button, c.text, theme).w_full())
                 .child(place)
-                .child(Self::named_paths(&named.done.paths, theme))
+                .child(Self::named_paths(&named.done.paths, list, theme))
                 .children(why.map(|why| say(why, Type::Small, c.text, theme).w_full()))
         };
         let heading = |text: String| say(&text, Type::Caption, c.text_secondary, theme).w_full();
         let skipped = passing.skipped.iter().enumerate().take(PASSED);
         let skipped = skipped.map(|(at, (it, why))| named(("skipped", at), it, Some(why)));
+        let skipped: Vec<_> = skipped.collect();
         let more = passing.skipped.len().saturating_sub(PASSED);
         let more = (more > 0).then(|| {
             let said = tr!(
@@ -993,7 +1022,11 @@ impl AppView {
             });
         let body = body
             .child(Self::goes_to(&question.target, theme))
-            .child(Self::named_paths(&question.paths, theme))
+            .child(Self::named_paths(
+                &question.paths,
+                inputs.named.first().and_then(Option::as_ref),
+                theme,
+            ))
             .children(lines)
             .children(inputs.diffs.clone())
             .children(inputs.project.clone());

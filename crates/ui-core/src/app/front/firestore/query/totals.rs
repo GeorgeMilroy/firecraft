@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use firecraft_engine::RunRecord;
 use firecraft_engine::commands::firestore_queries::{
     Aggregate, AggregateOutput, AggregateParams, AggregateView, FunctionName,
 };
@@ -85,15 +86,18 @@ impl Totals {
         spot: &Spot,
         query: Query,
         answers: Answers,
-    ) {
+    ) -> Option<RunRecord> {
         self.asked = Some(Arc::new((query, answers)));
-        self.again(engine, spot);
+        self.again(engine, spot)
     }
 
-    pub(in crate::app::front::firestore) fn again(&mut self, engine: &Reader, spot: &Spot) {
-        let Some(asked) = &self.asked else {
-            return;
-        };
+    /// Asks for what was asked last. Gives what tells which entry of the history that becomes.
+    pub(in crate::app::front::firestore) fn again(
+        &mut self,
+        engine: &Reader,
+        spot: &Spot,
+    ) -> Option<RunRecord> {
+        let asked = self.asked.as_ref()?;
         self.halted = None;
         self.shown = None;
         self.refusal = Refusal::default();
@@ -106,6 +110,7 @@ impl Totals {
             read_time: None,
             record_history: true,
         }));
+        self.running.as_ref().and_then(Running::history)
     }
 
     pub(in crate::app::front::firestore) fn stop(&mut self) {

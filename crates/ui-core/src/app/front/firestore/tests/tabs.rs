@@ -552,6 +552,40 @@ mod a_tab {
     }
 
     #[test]
+    fn that_goes_back_to_a_connection_keeps_what_it_showed_and_not_what_was_there_before() {
+        covers!("UX-309");
+        for database in [false, true] {
+            let (mut rig, tab) = Rig::with_paid_orders();
+            let here = rig.connection.clone();
+            let there = rig.add_emulator("demo-other", "There");
+            rig.settle();
+            rig.put_in("other", "orders/x1");
+            let _ = rig.open("users");
+            let goes = |rig: &mut Rig, back: bool| {
+                rig.act(match (database, back) {
+                    (true, true) => Action::SetDatabase(tab, String::from("(default)")),
+                    (true, false) => Action::SetDatabase(tab, String::from("other")),
+                    (false, true) => Action::SetConnection(tab, here.clone()),
+                    (false, false) => Action::SetConnection(tab, there.clone()),
+                });
+            };
+            goes(&mut rig, false);
+            rig.read(Reading::Load(tab));
+            let orders = rig.front.spot_of(tab).unwrap().at("orders");
+            rig.read(Reading::Open(orders));
+            assert_eq!(rig.focused(), tab);
+            assert_eq!(rig.collection(tab).looks.view, DataView::Table);
+            goes(&mut rig, true);
+            let orders = rig.root().at("orders");
+            assert_eq!(rig.front.spot_of(tab), Some(orders.clone()));
+            assert_eq!(rig.front.firestore.runs_again(tab, &orders), None);
+            rig.read(Reading::Load(tab));
+            assert_eq!(rig.ids(tab).len(), 20, "another query is back");
+            assert_eq!(rig.collection(tab).looks.view, DataView::Table);
+        }
+    }
+
+    #[test]
     fn with_an_edit_or_a_question_does_not_take_it_to_another_connection() {
         covers!("UX-309", "UX-365");
         let (mut rig, tab, spot) = Rig::with_alice();

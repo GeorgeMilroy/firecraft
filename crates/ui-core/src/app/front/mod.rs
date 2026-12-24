@@ -367,6 +367,7 @@ impl Front {
     pub fn follow(&mut self) {
         self.system_time.follow(self.clock.now_utc());
         let state = self.engine.engine().store_state();
+        let removing = self.data.removes_tabs();
         let changes = self.engine.engine().take_changes();
         let previous = std::mem::replace(&mut self.state, state.clone());
 
@@ -438,7 +439,11 @@ impl Front {
             &self.engine,
             &self.workspace,
             &self.connections,
-            self.clock.now_utc(),
+            activity::Timing {
+                clock: &self.clock,
+                spawner: &self.spawner,
+                wake: &self.wake,
+            },
         );
         let opened = self.firestore.follow_library(
             &self.engine,
@@ -464,6 +469,7 @@ impl Front {
         self.follow_going();
         self.follow_leaving();
         self.mark_unsaved();
+        self.follow_removing(removing);
         self.follow_session(&state, &changes);
         self.follow_tab_question();
         self.begin();

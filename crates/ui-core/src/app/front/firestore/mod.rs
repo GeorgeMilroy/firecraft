@@ -64,6 +64,7 @@ use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
 use crate::app::connections::Connections;
+use crate::app::front::activity::Timing;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
 use crate::data_views::layout::ColumnKey;
@@ -113,6 +114,8 @@ pub enum Reading {
     StopListing(Spot),
     /// Reads what a tab that is not loaded shows.
     Load(TabId),
+    /// Asks the history once more for the query of a restored tab, which it did not give.
+    ReadQueryAgain(TabId),
     /// Lets go of what a tab has read, and keeps its query and its view (UX-311).
     Clear(TabId),
     Refresh(TabId),
@@ -617,10 +620,11 @@ impl Firestore {
         engine: &Invoker,
         workspace: &Workspace,
         connections: &Connections,
-        now: UtcTime,
+        timing: Timing<'_>,
     ) {
+        let now = timing.clock.now_utc();
         self.let_go(workspace);
-        self.follow_restored(connections);
+        self.follow_restored(engine, connections, timing);
         let reader = Reader::new(engine, &self.endings, &self.sizes);
         // What was cancelled may have read something until then (FS-140).
         let mut ended = self.endings.ended();
@@ -839,6 +843,9 @@ impl Firestore {
             }
             SpotKind::Collection => {
                 let kept = self.kept.remove(&(tab, spot.clone()));
+                let looked = self.remembered.give_up(tab, &spot);
+                let kept = kept
+                    .or_else(|| looked.map(|looked| Kept::restored(&spot, &this, None, looked)));
                 Content::Collection(Box::new(match kept {
                     Some(kept) => Collection::open_again(&in_tab, spot, this, kept, again),
                     None => Collection::open(&in_tab, spot, this),
@@ -867,7 +874,7 @@ impl Firestore {
         let (tab, _) = workspace.open(Visit::at(spot.place()), new_tab);
         let there = workspace.tab(tab).is_some_and(|tab| tab.loaded())
             // Its query is on its way, and what it reads is said once it is there.
-            || self.remembered.is_coming(tab, spot);
+            || self.remembered.is_awaited(tab, spot);
         if !there {
             self.load(engine, workspace, tab, project, false);
         }
@@ -987,6 +994,12 @@ impl Firestore {
                 }
                 if let Some(project) = project_of(workspace, tab) {
                     self.load(engine, workspace, tab, &project, true);
+                }
+            }
+            Reading::ReadQueryAgain(tab) => {
+                let shown = workspace.tab(tab);
+                if let Some(spot) = shown.and_then(|tab| Spot::of(&tab.visit().place)) {
+                    self.remembered.ask_again(invoker, tab, &spot);
                 }
             }
             Reading::Refresh(tab) => self.refresh(engine, workspace, tab),

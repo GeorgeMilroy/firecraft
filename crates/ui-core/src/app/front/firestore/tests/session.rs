@@ -4,6 +4,7 @@
 mod restored_tabs {
     use firecraft_engine::Caller;
     use firecraft_engine::commands::connections::{Remove, RemoveParams};
+    use firecraft_engine::commands::data::DataFamily;
     use firecraft_engine::commands::view_state::Service;
     use firecraft_engine::commands::view_state::ViewState;
     use firecraft_engine::commands::workspace_session::{
@@ -815,6 +816,347 @@ mod restored_tabs {
         let runs = again.front.firestore.runs_again(orders, &spot);
         assert_eq!(runs.as_deref(), Some("1 condition"));
         assert_eq!(again.asked(), Vec::<String>::new());
+    }
+
+    /// The query of the pattern whose user is asked for, with the status that is paid.
+    fn paid_of_any_user() -> String {
+        serde_json::json!({
+            "firecraft": "query", "formatVersion": 1, "parent": "users/{uid}", "parameters": [],
+            "structuredQuery": {
+                "from": [{"collectionId": "orders"}],
+                "where": {"fieldFilter": {"field": {"fieldPath": "status"}, "op": "EQUAL",
+                                          "value": {"stringValue": "paid"}}},
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn come_back_with_a_query_that_asked_for_an_id_in_its_path() {
+        covers!("UX-024", "FS-057");
+        let mut rig = Rig::new();
+        for (path, status) in [
+            ("users/alice/orders/a1", "paid"),
+            ("users/alice/orders/a2", "open"),
+            ("users/alice/orders/a3", "open"),
+            ("users/bob/orders/b1", "paid"),
+        ] {
+            rig.put(path, serde_json::json!({"status": {"stringValue": status}}));
+        }
+        let tab = rig.open("users/alice/orders");
+        rig.collection(tab).paste_query(&paid_of_any_user());
+        rig.ask(Reading::Run(tab));
+        rig.read(Reading::Settle(true));
+        assert_eq!(rig.ids(tab), ["a1"]);
+        assert_eq!(rig.saved_tabs()[1].query, Some(1));
+
+        let mut again = rig.started_again();
+        let tab = again.focused();
+        let spot = again.root().at("users/alice/orders");
+        assert_eq!(again.front.firestore.returned(tab, &spot), None);
+        again.act(Action::PinTab(tab));
+        let mut saved = again.saved_tabs().into_iter();
+        let saved = saved.find(|tab| tab.path == "users/alice/orders");
+        assert_eq!(saved.unwrap().query, Some(1));
+        again.read(Reading::Load(tab));
+        assert_eq!(again.ids(tab), ["a1"]);
+
+        // Its entry says whose orders they were: in the tab of another user it is not taken.
+        let mut tabs = rig.saved_tabs();
+        tabs.retain(|tab| tab.query.is_some());
+        tabs[0].path = String::from("users/bob/orders");
+        rig.saves(Panes::Pane { tabs }, None);
+        let again = rig.started_again();
+        let bob = again.front.workspace.tabs()[0].id();
+        let spot = again.root().at("users/bob/orders");
+        let returned = again.front.firestore.returned(bob, &spot);
+        assert_eq!(returned, Some(Returned::Gone));
+    }
+
+    #[test]
+    fn keep_their_query_when_the_history_does_not_answer() {
+        covers!("UX-024");
+        let (rig, _) = Rig::with_paid_orders();
+        let busy = |rig: &Rig| {
+            let error = firecraft_model::Error::new(
+                firecraft_model::Category::Internal,
+                firecraft_model::error_code!("test.disk_busy"),
+            );
+            rig.kv.faults().fail_next(FakeKvStore::GET, error);
+        };
+        let of_orders = |rig: &Rig| {
+            let tabs = rig.saved_tabs().into_iter();
+            let mut tabs = tabs.filter(|tab| tab.path == "orders");
+            tabs.next().unwrap().query
+        };
+        // One that passes is not even said.
+        let mut again = rig.begins_again();
+        busy(&again);
+        again.follow();
+        assert_eq!(again.kv.faults().pending(), 0);
+        assert_eq!(again.returned(), Some(Returned::Reading));
+        again.clock.advance(SESSION_PAUSE);
+        again.follow();
+        assert_eq!(again.returned(), None);
+        let orders = again.orders_tab();
+        again.loads_paid_orders(orders);
+
+        // It is not asked for without end, and what is saved goes on naming the query.
+        let fails = |rig: &Rig| {
+            let mut again = rig.begins_again();
+            for _ in 0..SESSION_TRIES {
+                assert_eq!(again.returned(), Some(Returned::Reading));
+                busy(&again);
+                again.follow();
+                assert_eq!(again.kv.faults().pending(), 0);
+                again.clock.advance(SESSION_PAUSE);
+            }
+            busy(&again);
+            again.follow();
+            assert_eq!(again.kv.faults().pending(), 1, "it was asked for again");
+            // Something else meets that one.
+            let engine = again.engine.by(Caller::Interface);
+            let mut other = engine.call::<Get>(GetParams {});
+            again.spawner.run_until_stalled();
+            assert!(block_on(other.outcome()).unwrap().is_err());
+            assert_eq!(again.returned(), Some(Returned::Unread("test.disk_busy")));
+            again
+        };
+        let mut again = fails(&rig);
+        let orders = again.orders_tab();
+        assert!(again.returned().unwrap().said().contains("test.disk_busy"));
+        again.act(Action::PinTab(orders));
+        assert_eq!(of_orders(&again), Some(1));
+        assert_eq!(again.started_again().loads_orders(), [(None, 10)]);
+        again.forget();
+        // Opening its collection leads to the tab, which says what there is to choose from.
+        assert_eq!(again.open("orders"), orders);
+        assert_eq!(again.asked(), Vec::<String>::new());
+        again.read(Reading::ReadQueryAgain(orders));
+        assert_eq!(again.returned(), None);
+        again.loads_paid_orders(orders);
+
+        // The user can load the tab without it, as it was looked at.
+        let mut again = fails(&rig);
+        let orders = again.orders_tab();
+        again.read(Reading::Load(orders));
+        assert_eq!(again.ids(orders).len(), 20);
+        assert_eq!(again.collection(orders).looks.view, DataView::Json);
+        assert_eq!(again.returned(), None);
+        assert_eq!(of_orders(&again), None);
+    }
+
+    #[test]
+    fn come_back_with_the_query_before_one_that_was_not_answered() {
+        covers!("UX-024", "PRD-015");
+        // The tab was restored, and nothing was read in it.
+        let (rig, _) = Rig::with_paid_orders();
+        let mut again = rig.started_again();
+        let tab = again.orders_tab();
+        again.mood(Mood::Refuses);
+        again.read(Reading::Load(tab));
+        again.mood(Mood::Answers);
+        again.set("safety.large_read_items", 5);
+        again.change(tab, |form| form.limit = String::from("9"));
+        again.read(Reading::Run(tab));
+        assert!(again.front.firestore.question(Some(tab)).is_some());
+        let mut third = again.started_again();
+        third.set("safety.large_read_items", 1_000);
+        assert_eq!(third.loads_orders(), [(Some(Returned::AsRun), 10)]);
+
+        // What was read is let go while the question is open.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        rig.set("safety.large_read_items", 5);
+        rig.change(tab, |form| form.limit = String::from("9"));
+        rig.read(Reading::Run(tab));
+        assert!(rig.front.firestore.question(Some(tab)).is_some());
+        rig.read(Reading::Clear(tab));
+        let mut again = rig.started_again();
+        again.set("safety.large_read_items", 1_000);
+        assert_eq!(again.loads_orders(), [(Some(Returned::AsRun), 10)]);
+    }
+
+    #[test]
+    fn come_back_with_a_query_whose_collection_was_opened_again() {
+        covers!("UX-024");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let _ = rig.open("orders/o00");
+        assert_eq!(rig.open("orders"), tab);
+        assert_eq!(rig.ids(tab).len(), 20);
+        assert_eq!(rig.started_again().loads_orders(), [(None, 10)]);
+        // It was not loaded since the start before.
+        let mut again = rig.started_again();
+        let tab = again.open("orders");
+        assert_eq!(again.ids(tab).len(), 20);
+        assert_eq!(again.started_again().loads_orders(), [(None, 10)]);
+        // One that was changed since is as it was run.
+        again.change(tab, |form| form.limit = String::from("3"));
+        again.settle();
+        let loaded = again.started_again().loads_orders();
+        assert_eq!(loaded, [(Some(Returned::AsRun), 10)]);
+        // One that was taken away is not wanted back.
+        again.collection(tab).clear_query();
+        again.settle();
+        assert_eq!(again.started_again().loads_orders(), [(None, 20)]);
+    }
+
+    #[test]
+    fn come_back_with_what_was_calculated_or_say_that_it_was_not() {
+        covers!("UX-024", "FS-055", "FS-047");
+        let written = |rig: &mut Rig| {
+            let tab = rig.orders_tab();
+            rig.collection(tab).builder.form().aggregations.len()
+        };
+        // The documents were read, and nothing was calculated.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let _ = rig.change(tab, Form::add_aggregation);
+        rig.read(Reading::Run(tab));
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(Some(Returned::WithoutTotals), 10)]);
+        assert_eq!(written(&mut again), 0);
+
+        // Once it is calculated too, that is the run with both.
+        rig.read(Reading::Calculate(tab));
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(None, 10)]);
+        assert_eq!(written(&mut again), 1);
+        // Loading reads the documents alone.
+        let tab = again.orders_tab();
+        assert!(again.collection(tab).totals().asked().is_none());
+        assert_eq!(again.started_again().loads_orders(), [(None, 10)]);
+
+        // Nothing but the calculation was asked for.
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.only(tab, "status", EQUAL, Draft::String(String::from("paid")));
+        let _ = rig.change(tab, Form::add_aggregation);
+        rig.read(Reading::Calculate(tab));
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(None, 10)]);
+        assert_eq!(written(&mut again), 1);
+
+        // Of the whole collection, which has no query of its own.
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        let _ = rig.change(tab, Form::add_aggregation);
+        rig.settle();
+        let said = Some(Returned::WithoutTotals);
+        assert_eq!(rig.started_again().loads_orders(), [(said, 20)]);
+        rig.read(Reading::Calculate(tab));
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(None, 20)]);
+        assert_eq!(written(&mut again), 1);
+    }
+
+    #[test]
+    fn say_what_became_of_their_query_until_they_are_loaded() {
+        covers!("UX-024");
+        let mut never_run = Rig::with_orders();
+        let tab = never_run.open("orders");
+        never_run.only(tab, "status", EQUAL, Draft::String(String::from("paid")));
+        never_run.settle();
+        let (mut edited, tab) = Rig::with_paid_orders();
+        edited.change(tab, |form| form.limit = String::from("3"));
+        edited.settle();
+        let (mut cleared, _) = Rig::with_paid_orders();
+        cleared.clear_history();
+        let (mut calculates, tab) = Rig::with_paid_orders();
+        let _ = calculates.change(tab, Form::add_aggregation);
+        calculates.settle();
+        for (rig, said) in [
+            (never_run, Returned::NeverRun),
+            (edited, Returned::AsRun),
+            (cleared, Returned::Gone),
+            (calculates, Returned::WithoutTotals),
+        ] {
+            let mut again = rig.started_again();
+            for _ in 0..3 {
+                assert_eq!(again.returned(), Some(said));
+                // The tabs are saved again, and the tab was not loaded.
+                let tab = again.orders_tab();
+                again.act(Action::PinTab(tab));
+                again = again.started_again();
+            }
+            let _ = again.loads_orders();
+            assert_eq!(again.started_again().returned(), None, "{said:?}");
+        }
+    }
+
+    #[test]
+    fn beyond_the_bounds_are_not_saved_over_when_a_tab_was_opened_first() {
+        covers!("UX-024");
+        let (first, _) = Rig::with_paid_orders();
+        let id = first.connection.clone();
+        let tabs = vec![tab(&id, "firestore.database", ""); RESTORED_TABS + 1];
+        first.saves(Panes::Pane { tabs }, None);
+        let before = first.session();
+        let mut rig = Rig::over(first.network.clone(), first.kv.clone(), first.keys.clone());
+        rig.connection.clone_from(&id);
+        for _ in 0..50 {
+            if matches!(rig.front.connections.load(), Some(Load::Ready(_))) {
+                break;
+            }
+            rig.wakes();
+        }
+        assert!(rig.front.workspace.is_empty(), "it was read before");
+        let does = |rig: &mut Rig, action| rig.front.perform(action, LayoutClass::Expanded);
+        does(&mut rig, Action::OpenConnection(id));
+        let new = Action::NewTabAt(rig.root());
+        does(&mut rig, new);
+        let open = rig.front.workspace.tabs().len();
+        rig.settle();
+        assert!(rig.front.session.problem().is_some(), "nothing is said");
+        assert_eq!(rig.front.workspace.tabs().len(), open);
+        assert_eq!(rig.session(), before);
+    }
+
+    #[test]
+    fn stay_cleared_whatever_was_to_be_saved_just_then() {
+        covers!("UX-024", "LOC-042");
+        let family = DataFamily::WorkspaceSession;
+        // A tab was changed and is not saved yet, and it is asked whether to clear what is.
+        let asks = || {
+            let (mut rig, tab) = Rig::with_paid_orders();
+            rig.front
+                .perform(Action::PinTab(tab), LayoutClass::Expanded);
+            rig.front.data.ask_clear(&rig.front.engine, family);
+            rig.follow();
+            rig
+        };
+        let confirms = |rig: &mut Rig| {
+            let engine = rig.front.engine.clone();
+            rig.front.data.confirm_clear(&engine);
+            assert!(rig.front.data.clear.is_none(), "it was not confirmed");
+            assert!(rig.front.data.is_clearing(family));
+        };
+        for under_way in [false, true] {
+            let mut rig = asks();
+            rig.clock.advance(SESSION_PAUSE);
+            rig.spawner.run_until_stalled();
+            if under_way {
+                // The pause is over and the save is sent. The clearing is sent after it ended.
+                rig.front.follow();
+                confirms(&mut rig);
+                assert!(rig.front.data.holds_a_removal(), "both are under way");
+            } else {
+                // The clearing is sent first, and the same wake finds the pause over.
+                confirms(&mut rig);
+                assert!(!rig.front.data.holds_a_removal());
+                rig.front.follow();
+            }
+            rig.settle();
+            assert!(!rig.front.data.is_clearing(family));
+            assert!(rig.session().is_none(), "it was saved again: {under_way}");
+            // The next change of the tabs is saved.
+            rig.act(Action::NewTabAt(rig.root()));
+            assert_eq!(rig.saved_tabs().len(), 3);
+        }
+        // Closing waits for it too, and writes nothing after it.
+        let mut rig = asks();
+        confirms(&mut rig);
+        assert!(!rig.front.may_quit());
+        rig.closes();
+        assert!(rig.session().is_none());
     }
 
     #[test]

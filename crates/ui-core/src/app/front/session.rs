@@ -62,6 +62,8 @@ pub struct Keeper {
     kept: Option<Session>,
     /// The user cleared what was saved, and nothing was saved since.
     cleared: bool,
+    /// What was saved is being removed, or was until just now: a save would write it again.
+    removing: bool,
     wait: Wait,
     /// When the pause before the next save is over.
     due: Option<UtcTime>,
@@ -321,6 +323,21 @@ fn session_written(session: &Session) -> SessionView {
 }
 
 impl Front {
+    /// Holds the saving of the open tabs while the saved ones are removed, and until what that
+    /// changed was taken in: they were being removed at the last look when this `was` so.
+    pub(super) fn follow_removing(&mut self, was: bool) {
+        self.session.removing = was || self.data.removes_tabs();
+        if was && !self.data.removes_tabs() {
+            // Its change is taken in with the next wake at the latest.
+            self.wake.notify();
+        }
+    }
+
+    /// Whether nothing of the open tabs may be written now.
+    fn is_removing_session(&self) -> bool {
+        self.session.removing || self.data.removes_tabs()
+    }
+
     /// Reads the session once the saved data is open, restores it, and saves what changed since.
     pub(super) fn follow_session(&mut self, state: &StoreState, changes: &Changes) {
         let family = DataFamily::WorkspaceSession;
@@ -332,7 +349,11 @@ impl Front {
             ) {
                 self.session.phase = Phase::Open;
             }
-            // What was cleared stays so until the tabs change.
+            // What was cleared stays so until the tabs change. What there was to say of them until
+            // now is no change.
+            let _ = self
+                .firestore
+                .note_details(&mut self.workspace, &self.connections);
             self.session.kept = Some(self.workspace.session());
             self.session.refused = 0;
             self.session.cleared = true;
@@ -411,17 +432,18 @@ impl Front {
         }
     }
 
-    /// Puts the saved tabs in place, unless the user opened one meanwhile.
+    /// Puts the saved tabs in place, unless the user opened one meanwhile. A record that cannot be
+    /// read is found out either way, so that it is not saved over.
     fn restore(&mut self, view: SessionView) {
-        if !self.workspace.is_empty() {
-            return;
-        }
         let restored = session_read(view)
             .and_then(|session| Workspace::from_session(&session, &self.workspace).ok());
         let Some(mut restored) = restored else {
             self.session.phase = Phase::Unreadable;
             return;
         };
+        if !self.workspace.is_empty() {
+            return;
+        }
         let connections = restored.connections().into_iter();
         let missing: BTreeSet<String> = connections
             .filter(|id| self.connections.get(id).is_none())
@@ -489,24 +511,27 @@ impl Front {
     }
 
     fn keep_session(&mut self) {
-        if !self.keeps_session() {
-            self.session.due = None;
-            return;
-        }
         if let Some(saving) = &mut self.session.saving
             && let Some(result) = ended(saving)
         {
             self.session.saving = None;
+            self.data.set_saves_tabs(&self.engine, false);
             match result {
                 Ok(_) => self.session.refused = 0,
                 Err(error) if error.code() == SESSION_UNREADABLE => {
                     self.session.phase = Phase::Unreadable;
-                    return;
                 }
                 // It is sent again after the next pause, a few times, and then with the next
                 // change.
                 Err(_) => self.session.refused = self.session.refused.saturating_add(1),
             }
+        }
+        if !self.keeps_session() {
+            self.session.due = None;
+            return;
+        }
+        if self.is_removing_session() {
+            return;
         }
         let waited = self.session.due.is_some();
         let over = waited && self.is_pause_over();
@@ -550,6 +575,7 @@ impl Front {
             session: session_written(&session),
         };
         self.session.saving = Some(self.engine.call::<saved::Save>(params));
+        self.data.set_saves_tabs(&self.engine, true);
         if self.session.kept.as_ref() != Some(&session) {
             // Something else is tried as often again.
             self.session.refused = 0;
@@ -571,7 +597,7 @@ impl Front {
         if !desktop || !self.keeps_session() {
             return false;
         }
-        if self.session.saving.is_some() {
+        if self.session.saving.is_some() || self.is_removing_session() {
             return true;
         }
         let expected = self

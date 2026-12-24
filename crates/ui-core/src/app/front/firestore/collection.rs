@@ -205,6 +205,53 @@ impl PartialEq for Asked {
 
 impl Eq for Asked {}
 
+/// What was run in a tab last, as far as it may be needed to say which run that was: a run that is
+/// refused, or that waits for an answer, turns out not to have been one, and then the one before
+/// it is the last (UX-024).
+#[derive(Clone, Default)]
+struct Runs(Vec<Arc<Asked>>);
+
+impl Runs {
+    /// `asked` was sent, and may become a run.
+    fn sent(&mut self, asked: Arc<Asked>) {
+        let is_other = |it: &Arc<Asked>| !Arc::ptr_eq(it, &asked);
+        self.0
+            .retain(|it| is_other(it) && it.entry() != Entry::NeverRan);
+        // Of the documents and of the totals, what came before one that did run is not the last.
+        for totals in [false, true] {
+            let last = self.0.iter().rposition(|it| {
+                it.calculates() == totals && !matches!(it.entry(), Entry::Expected(None))
+            });
+            if let Some(last) = last {
+                let mut at = 0_usize;
+                self.0.retain(|it| {
+                    let stays = at >= last || it.calculates() != totals;
+                    at = at.saturating_add(1);
+                    stays
+                });
+            }
+        }
+        self.0.push(asked);
+    }
+
+    /// The run that the tab comes back with when `written` is what stands there: the last one, or
+    /// one of the same documents with the same answers that asked for exactly what is written.
+    fn last(&self, written: Option<&Query>) -> Option<&Arc<Asked>> {
+        let mut ran = self.0.iter().rev();
+        let last = ran.find(|it| it.entry() != Entry::NeverRan)?;
+        let mut same = ran.filter(|it| {
+            it.entry() != Entry::NeverRan
+                && it.answers == last.answers
+                && rows_of(&it.query) == rows_of(&last.query)
+                && Some(&in_place(&it.query)) == written
+        });
+        if Some(&in_place(&last.query)) == written {
+            return Some(last);
+        }
+        same.next().or(Some(last))
+    }
+}
+
 impl Asked {
     fn new(query: Query, answers: Answers) -> Self {
         Self {
@@ -221,6 +268,11 @@ impl Asked {
             answers: self.answers.clone(),
             noted: Mutex::new(self.noted().clone()),
         }
+    }
+
+    /// Whether counts, sums or averages were asked for, and not documents.
+    const fn calculates(&self) -> bool {
+        !self.query.aggregations.is_empty()
     }
 
     fn noted(&self) -> MutexGuard<'_, Noted> {
@@ -300,6 +352,7 @@ pub(super) struct Kept {
     filter: LocalFilter,
     opened: Opened,
     by: Source,
+    runs: Runs,
     looked: Arc<Outlook>,
     details: bool,
 }
@@ -342,6 +395,7 @@ pub struct Collection {
     /// The query being written.
     pub builder: Builder,
     opened: Opened,
+    runs: Runs,
     /// Its counts, sums and averages.
     totals: Totals,
     /// What of the loaded rows is shown.
@@ -435,11 +489,20 @@ impl Kept {
     ) -> Self {
         let mut builder = Builder::new(spot.clone(), this.clone());
         let mut opened = Opened::default();
+        let mut runs = Runs::default();
         let by = match query {
             Some((entry, query, answers)) => {
                 builder.put(&query);
                 opened.answered = Some(Answered::new(&query, answers.clone()));
-                Source::Query(Arc::new(Asked::new(query, answers).kept_as(entry)))
+                let ran = Arc::new(Asked::new(query, answers).kept_as(entry));
+                runs.sent(Arc::clone(&ran));
+                Source::Query(if ran.calculates() {
+                    // What is calculated is asked for apart, and only when the user says so.
+                    let rows = rows_of(&ran.query);
+                    Arc::new(Asked::new(rows, ran.answers.clone()))
+                } else {
+                    ran
+                })
             }
             None => plain_at(spot),
         };
@@ -449,6 +512,7 @@ impl Kept {
             filter: LocalFilter::new(spot.clone(), this.clone()),
             opened,
             by,
+            runs,
             looked,
             details: false,
         }
@@ -478,13 +542,16 @@ impl Kept {
             filter: LocalFilter::new(spot.clone(), this.clone()),
             opened: Opened::default(),
             by: by.unwrap_or_else(|| plain_at(spot)),
+            // They were of the old place.
+            runs: Runs::default(),
             ..self
         }
     }
 
     /// The query that was run here last, and how the written one stands to it.
     pub(super) fn ran(&self) -> Ran {
-        Ran::of(&self.builder, &self.by, &plain_at(self.builder.spot()))
+        let plain = plain_at(self.builder.spot());
+        Ran::of(&self.builder, &self.by, &self.runs, &plain)
     }
 
     pub(super) const fn outlook(&self) -> &Arc<Outlook> {
@@ -508,36 +575,78 @@ fn plain_at(spot: &Spot) -> Source {
     })
 }
 
-/// What a tab was last asked to read by its query, for the session (UX-024).
+/// How the query that is written stands to the one that was run last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// Nothing is written, or what was run.
+    #[default]
+    AsRun,
+    /// It asks for the same documents, and what it calculates was not calculated.
+    WithTotals,
+    Edited,
+    NeverRun,
+}
+
+/// What was run in a tab last, for the session (UX-024).
 #[derive(Clone, Default)]
 pub(super) struct Ran {
     /// None for the whole collection.
     query: Option<Arc<Asked>>,
-    /// Something is written, and it is not what was run.
-    pub edited: bool,
+    pub stands: Standing,
 }
 
 impl Ran {
-    fn of(builder: &Builder, by: &Source, plain: &Source) -> Self {
-        let query = match by {
-            Source::Query(asked) if by != plain => Some(Arc::clone(asked)),
-            _ => None,
-        };
+    /// `by` is what the rows are read by, or are to be once they are loaded.
+    fn of(builder: &Builder, by: &Source, runs: &Runs, plain: &Source) -> Self {
         // The limits of an edition decide whether it can run, not what it asks.
         let written = builder.checked(Edition::Enterprise);
-        let written = written.query.as_ref().map(rows_of);
-        let asks = |asked: &Arc<Asked>| Some(rows_of(&asked.query)) == written;
-        let edited = match (&query, plain) {
-            (Some(asked), _) => !asks(asked),
-            (None, Source::Query(asked)) => !builder.is_blank() && !asks(asked),
-            (None, Source::Listing) => !builder.is_blank(),
+        let written = written.query.as_ref().map(in_place);
+        let whole = match plain {
+            Source::Query(asked) => Some(&asked.query),
+            Source::Listing => None,
         };
-        Self { query, edited }
+        let shows_all = by == plain || *by == Source::Listing;
+        let writes_all = builder.is_blank() || (written.is_some() && written.as_ref() == whole);
+        if shows_all && writes_all {
+            return Self::default();
+        }
+        let last = runs.last(written.as_ref());
+        // The whole collection has no entry of its own to come back with.
+        let last =
+            last.filter(|asked| asked.calculates() || Some(&in_place(&asked.query)) != whole);
+        let ran = last.map(|asked| &asked.query).or(whole);
+        let same =
+            |of: fn(&Query) -> Query| written.is_some() && written.as_ref().map(of) == ran.map(of);
+        let calculates = |query: &Query| !query.aggregations.is_empty();
+        let stands = if last.is_some() && same(in_place) {
+            Standing::AsRun
+        } else if same(rows_of)
+            && written.as_ref().is_some_and(calculates)
+            && !ran.is_some_and(calculates)
+        {
+            Standing::WithTotals
+        } else if last.is_some() {
+            Standing::Edited
+        } else {
+            Standing::NeverRun
+        };
+        Self {
+            query: last.map(Arc::clone),
+            stands,
+        }
     }
 
     /// Its entry of the history; none for the whole collection.
     pub(super) fn entry(&self) -> Option<Entry> {
         self.query.as_ref().map(|asked| asked.entry())
+    }
+}
+
+/// `query` as the tab of its database has it.
+fn in_place(query: &Query) -> Query {
+    Query {
+        database: None,
+        ..query.clone()
     }
 }
 
@@ -587,6 +696,7 @@ impl Collection {
         collection.builder = kept.builder;
         collection.filter = kept.filter;
         collection.opened = kept.opened;
+        collection.runs = kept.runs;
         let looked = kept.looked;
         collection.looks.view = looked.view;
         collection.looks.as_table = looked.as_table;
@@ -621,6 +731,7 @@ impl Collection {
             filter: self.filter.clone(),
             opened: self.opened.clone(),
             by,
+            runs: self.runs.clone(),
             looked: Arc::new(looked),
             details,
         })
@@ -653,13 +764,8 @@ impl Collection {
 
     /// The query that was run here last, and how the written one stands to it.
     pub(super) fn ran(&self) -> Ran {
-        let plain = self.plain();
-        let ran = Ran::of(&self.builder, &self.asked_by(), &plain);
-        if self.read && ran.entry() == Some(Entry::NeverRan) {
-            // It waits for an answer, or was refused before it ran: the one before it did.
-            return Ran::of(&self.builder, &self.shown.by, &plain);
-        }
-        ran
+        let (by, plain) = (self.asked_by(), self.plain());
+        Ran::of(&self.builder, &by, &self.runs, &plain)
     }
 
     /// The tab for the collection at `spot` that shows `query` in place of it, run.
@@ -767,6 +873,7 @@ impl Collection {
         Self {
             builder: Builder::new(spot.clone(), this.clone()),
             opened: Opened::default(),
+            runs: Runs::default(),
             totals: Totals::default(),
             filter: LocalFilter::new(spot.clone(), this.clone()),
             spot,
@@ -849,12 +956,24 @@ impl Collection {
         let checked = self.builder.checked(edition);
         if let Some(query) = checked.runnable().filter(|it| !it.aggregations.is_empty()) {
             self.opened.answered = Some(Answered::new(query, answers.clone()));
-            self.totals.ask(engine, &self.spot, query.clone(), answers);
+            let query = query.clone();
+            let record = self.totals.ask(engine, &self.spot, query, answers);
+            self.calculates(record);
         }
     }
 
     pub(super) fn calculate_again(&mut self, engine: &Reader) {
-        self.totals.again(engine, &self.spot);
+        let record = self.totals.again(engine, &self.spot);
+        self.calculates(record);
+    }
+
+    /// The totals were asked for: that is a run too (FS-055), and `record` tells its entry.
+    fn calculates(&mut self, record: Option<RunRecord>) {
+        if let (Some(record), Some((query, answers))) = (record, self.totals.asked()) {
+            let asked = Asked::new(query.clone(), answers.clone());
+            asked.runs(record);
+            self.runs.sent(Arc::new(asked));
+        }
     }
 
     pub(super) const fn totals_mut(&mut self) -> &mut Totals {
@@ -1019,6 +1138,7 @@ impl Collection {
         let into = self.reading();
         let (loaded, next, confirmed) = (into.loaded, into.next.clone(), into.confirmed);
         let run = matches!(self.aim, Aim::Anew { run: true, .. });
+        let mut runs = None;
         self.running = Some(match &into.by {
             Source::Listing => {
                 let params = DocumentsListParams {
@@ -1049,10 +1169,14 @@ impl Collection {
                 let running = engine.call_confirming::<RunQuery>(params, confirmed);
                 if run && let Some(record) = running.history() {
                     asked.runs(record);
+                    runs = Some(Arc::clone(asked));
                 }
                 Reading::Query(running)
             }
         });
+        if let Some(asked) = runs {
+            self.runs.sent(asked);
+        }
     }
 
     /// Takes the rows of a page that was not read to its end out again: it is read anew.

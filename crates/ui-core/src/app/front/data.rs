@@ -130,6 +130,13 @@ pub(super) struct Reach<'a> {
     pub wake: &'a Arc<dyn Notify>,
 }
 
+/// A removal that waits for the open tabs to be saved.
+enum Held {
+    Tabs(Statement),
+    /// Everything, with the word that confirms it.
+    All(Statement, String),
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Data {
@@ -138,6 +145,11 @@ pub struct Data {
     stale: bool,
     pub clear: Option<(DataFamily, Asking<ClearOutput>)>,
     clearing: Vec<(DataFamily, Invocation<ClearOutput>)>,
+    /// The open tabs are being saved.
+    saves_tabs: bool,
+    /// What the user confirmed that takes the saved tabs away: it is sent once no saving of them
+    /// is under way, which would write them again.
+    held: Vec<Held>,
     pub erase: Option<Asking<EraseOutput>>,
     erasing: Vec<(Statement, Invocation<EraseOutput>)>,
     /// A file being chosen and read. One at a time: the picker is the system's own window.
@@ -197,18 +209,62 @@ impl Data {
         family: DataFamily,
         statement: &Statement,
     ) {
+        if family == DataFamily::WorkspaceSession && self.saves_tabs {
+            self.held.push(Held::Tabs(statement.clone()));
+            return;
+        }
         let running = engine.call_confirming::<Clear>(ClearParams { family }, statement.given());
         self.clearing.push((family, running));
     }
 
-    #[must_use]
-    pub fn is_clearing(&self, family: DataFamily) -> bool {
-        self.clearing.iter().any(|(other, _)| *other == family)
+    /// Whether the open tabs are being saved, which a removal of them waits for.
+    pub(super) fn set_saves_tabs(&mut self, engine: &Invoker, saves: bool) {
+        self.saves_tabs = saves;
+        if saves {
+            return;
+        }
+        for held in std::mem::take(&mut self.held) {
+            match held {
+                Held::Tabs(statement) => {
+                    self.send_clear(engine, DataFamily::WorkspaceSession, &statement);
+                }
+                Held::All(statement, typed) => self.send_erase(engine, statement, &typed),
+            }
+        }
+    }
+
+    /// Whether something confirmed waits for the open tabs to be saved.
+    #[cfg(test)]
+    pub(super) const fn holds_a_removal(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Whether the saved tabs are being removed, alone or with everything.
+    pub(super) fn removes_tabs(&self) -> bool {
+        self.is_clearing(DataFamily::WorkspaceSession) || self.is_erasing()
     }
 
     #[must_use]
-    pub const fn is_erasing(&self) -> bool {
-        !self.erasing.is_empty()
+    pub fn is_clearing(&self, family: DataFamily) -> bool {
+        let waits = |held: &Held| matches!(held, Held::Tabs(_));
+        self.clearing.iter().any(|(other, _)| *other == family)
+            || (family == DataFamily::WorkspaceSession && self.held.iter().any(waits))
+    }
+
+    #[must_use]
+    pub fn is_erasing(&self) -> bool {
+        let waits = |held: &Held| matches!(held, Held::All(..));
+        !self.erasing.is_empty() || self.held.iter().any(waits)
+    }
+
+    fn send_erase(&mut self, engine: &Invoker, statement: Statement, typed: &str) {
+        if self.saves_tabs {
+            self.held.push(Held::All(statement, typed.to_owned()));
+            return;
+        }
+        let options = Options::default().confirmed(typed);
+        let running = engine.call_with::<EraseAll>(EraseParams {}, options);
+        self.erasing.push((statement, running));
     }
 
     /// Whether an import is on its way, from choosing its file to its end.
@@ -435,10 +491,9 @@ impl Data {
             && let Load::Ready(statement) = &asking.statement
             && typed.trim() == statement.confirm
         {
-            let options = Options::default().confirmed(typed.trim());
-            let running = engine.call_with::<EraseAll>(EraseParams {}, options);
-            self.erasing.push((statement.clone(), running));
+            let statement = statement.clone();
             self.erase = None;
+            self.send_erase(engine, statement, typed.trim());
         }
     }
 

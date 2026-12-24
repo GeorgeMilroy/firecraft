@@ -1469,6 +1469,7 @@ mod activity;
 mod large_reads;
 mod look_up;
 mod queries;
+mod query_files;
 mod saved_queries;
 mod undo;
 mod writes;

@@ -504,6 +504,11 @@ impl AppView {
             .unless(reason)
             .into(),
         );
+        offers.push(
+            Deed::new(tr!("Saved queries"), Some(Icon::Folder), Vec::new())
+                .inner(self.queries_file_offers(None))
+                .into(),
+        );
         offers.push(Offer::Line);
         offers.extend(self.targets_offer(tab));
         if self.class_in(tab) == LayoutClass::Compact {

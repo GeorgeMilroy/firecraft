@@ -644,7 +644,7 @@ impl AppView {
                 let name = query.map(|it| it.name.clone()).unwrap_or_default();
                 (name, self.saved_offers(id))
             }
-            Some(Stands::Folder(path)) => (path.clone(), Self::folder_offers(path)),
+            Some(Stands::Folder(path)) => (path.clone(), self.folder_offers(path)),
             _ => return,
         };
         if !offers.is_empty() {

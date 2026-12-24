@@ -663,6 +663,10 @@ All notable changes to FireCraft are recorded here. The format follows
   its own connection.
 - A query saved for a set of databases runs on all of them from its menu. A database whose
   connection is not saved any more is shown and skipped, with the reason.
+- The saved queries, or those of one folder, are exported to a settings file that holds nothing
+  else, and imported from one. Before anything changes, the import says what is new, asks what
+  becomes of queries that are saved already, and asks which connection is meant where several
+  reach the same project.
 - A written query is saved to a file and opened from one, in the menu of the query and in the
   command palette. A file that cannot be read whole changes nothing and says why; one that can
   opens without running, and never over a query that was written and not kept.

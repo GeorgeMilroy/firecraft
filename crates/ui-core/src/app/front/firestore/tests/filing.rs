@@ -5,6 +5,8 @@
 mod query_files {
     use std::sync::Arc;
 
+    use firecraft_engine::commands::query_files::Existing;
+    use firecraft_engine::commands::saved_queries::ScopeView;
     use firecraft_model::error_code;
     use firecraft_model::firestore::query::{FieldOperator, MAX_QUERY_BYTES};
     use firecraft_model::{Category, Error};
@@ -13,6 +15,8 @@ mod query_files {
     use serde_json::json;
 
     use super::super::{Action, Reading, Rig, SECRET};
+    use crate::app::front::firestore::filing::queries::Importing;
+    use crate::app::front::firestore::library::LibraryDeed;
     use crate::app::front::firestore::query::form::Operator;
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
@@ -223,5 +227,145 @@ mod query_files {
         assert!(said(&rig).contains(SECRET), "the user is told which file");
         let form = format!("{:?}", rig.front.firestore);
         assert!(!form.contains(SECRET), "{form}");
+    }
+
+    // ----- the saved queries in a file (FS-058) -------------------------------------------------
+
+    fn deed(rig: &mut Rig, deed: LibraryDeed) {
+        rig.read(Reading::Library(deed));
+    }
+
+    fn names(rig: &Rig) -> Vec<String> {
+        let saved = rig.front.firestore.library.saved().unwrap();
+        let queries = saved.ready().unwrap().queries.iter();
+        queries.map(|it| it.name.clone()).collect()
+    }
+
+    /// The query written in `tab`, saved, and the file of the saved queries.
+    fn saved_file(rig: &mut Rig, picker: &FakeFilePicker, tab: TabId) -> String {
+        deed(rig, LibraryDeed::SaveNow(tab));
+        let (sink, contents) = FakeFileSink::new();
+        picker.choose_save(Some(sink));
+        deed(rig, LibraryDeed::SaveToFile(None));
+        String::from_utf8(contents.get().unwrap()).unwrap()
+    }
+
+    fn choose(rig: &mut Rig, picker: &FakeFilePicker, contents: &str) {
+        let file = FakeFileSource::new("mine.json", contents.as_bytes().to_vec());
+        picker.choose_files(vec![file]);
+        deed(rig, LibraryDeed::OpenFromFile);
+    }
+
+    fn asked(rig: &mut Rig) -> &mut Importing {
+        rig.front.firestore.filing.importing.as_mut().unwrap()
+    }
+
+    #[test]
+    fn the_saved_queries_of_a_file_are_brought_in_once_the_user_has_chosen() {
+        covers!("FS-058");
+        let (mut rig, tab, picker) = written();
+        let file = saved_file(&mut rig, &picker, tab);
+        assert_eq!(picker.save_requests(), ["firecraft-queries.json"]);
+        assert!(
+            rig.front
+                .firestore
+                .library
+                .done
+                .take()
+                .unwrap()
+                .starts_with('1')
+        );
+        let before = names(&rig);
+
+        choose(&mut rig, &picker, &file);
+        // One that is saved here waits for a choice, and Import alone does nothing.
+        assert!(asked(&mut rig).refusal().is_some());
+        rig.read(Reading::Import(true));
+        assert!(!asked(&mut rig).is_sending());
+        asked(&mut rig).existing = Some(Existing::Skip);
+        assert!(asked(&mut rig).refusal().is_some(), "nothing would change");
+        rig.read(Reading::Import(false));
+        assert!(rig.front.firestore.filing.importing.is_none());
+        assert_eq!(names(&rig), before);
+
+        choose(&mut rig, &picker, &file);
+        asked(&mut rig).existing = Some(Existing::Copy);
+        rig.read(Reading::Import(true));
+        assert!(rig.front.firestore.filing.importing.is_none());
+        // It is listed at once, under a name of its own.
+        assert_eq!(
+            names(&rig),
+            [before[0].clone(), format!("{} (2)", before[0])]
+        );
+        assert!(rig.front.firestore.library.done.is_some());
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn a_connection_that_could_be_two_is_asked_about_and_left_open_until_it_is_chosen() {
+        covers!("FS-058");
+        let (mut rig, tab, picker) = written();
+        let file = saved_file(&mut rig, &picker, tab);
+        let (_, first) = file.split_once("\"id\": \"").unwrap();
+        let connection = rig.connection.clone();
+        assert!(first.contains(&connection));
+        let other = "99999999-9999-4999-8999-999999999999";
+        rig.add_emulator("demo-project", "There");
+        rig.settle();
+        choose(&mut rig, &picker, &file.replace(&connection, other));
+        let importing = asked(&mut rig);
+        importing.existing = Some(Existing::Replace);
+        let of = importing.review.ambiguous[0].clone();
+        assert_eq!((of.candidates.len(), importing.chosen(&of)), (2, None));
+        assert_eq!(importing.unresolved(), 1);
+        importing.choose(0, Some(1));
+        assert_eq!(
+            (importing.chosen(&of), importing.unresolved()),
+            (Some(1), 0)
+        );
+        importing.choose(0, None);
+        assert_eq!(importing.unresolved(), 1);
+        importing.choose(0, Some(1));
+        rig.read(Reading::Import(true));
+        let saved = rig.front.firestore.library.saved().unwrap();
+        let ScopeView::Databases(all) = &saved.ready().unwrap().queries[0].scope else {
+            panic!("another scope");
+        };
+        assert_eq!(all[0].connection, of.candidates[1].id);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_brought_in_asks_nothing_and_says_why() {
+        covers!("FS-058", "SEC-061", "SEC-091");
+        let (mut rig, tab, picker) = written();
+        let file = saved_file(&mut rig, &picker, tab);
+        let before = names(&rig);
+        let bad = [
+            String::from("nothing"),
+            String::from("{\"firecraft\": \"settings\", \"formatVersion\": 2}"),
+            file.replace("\"formatVersion\": 2", "\"formatVersion\": 3"),
+            file.replace("\"name\"", "\"nome\""),
+            file.replace("\"scope\": {", &format!("\"scope\": {{\"{SECRET}\": 1,")),
+        ];
+        for contents in bad {
+            assert_ne!(contents, file);
+            rig.front.firestore.library.problem = None;
+            choose(&mut rig, &picker, &contents);
+            assert!(rig.front.firestore.filing.importing.is_none());
+            assert!(
+                said(&rig).contains("mine.json was not imported"),
+                "{}",
+                said(&rig)
+            );
+            assert!(!said(&rig).contains(SECRET));
+        }
+        assert_eq!(names(&rig), before);
+        choose(&mut rig, &picker, &file.replace(&before[0], SECRET));
+        let importing = asked(&mut rig);
+        assert_eq!(importing.review.queries[0].name, SECRET);
+        let form = format!("{importing:?}") + &format!("{:?}", rig.front.firestore);
+        assert!(!form.contains(SECRET), "{form}");
+        let deed = LibraryDeed::SaveToFile(Some(SECRET.to_owned()));
+        assert!(!format!("{:?}", Reading::Library(deed)).contains(SECRET));
     }
 }

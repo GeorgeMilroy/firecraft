@@ -57,6 +57,12 @@ pub const TAKEN_AT_ONCE: usize = 64;
 /// How many databases are listed at once where the targets of a query are chosen: more are looked
 /// for by name.
 pub const LISTED_TARGETS: usize = 60;
+
+/// How many saved queries of a file are listed before they are brought in, how many of its
+/// connections are asked about, and how many connections each of these can be (FS-058).
+pub const LISTED_IMPORTS: usize = 50;
+pub const LISTED_UNSURE: usize = 10;
+pub const LISTED_CANDIDATES: usize = 20;
 pub const TAKEN_BYTES: usize = 256 * 1_024;
 /// How many documents that others took the place of are let go before the interface goes on.
 pub const LET_GO_AT_ONCE: usize = 1_000;

@@ -363,6 +363,8 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "firestore.queries.run",
             "firestore.queries.run_many",
             "firestore.queries.save",
+            "firestore.query_files.export",
+            "firestore.query_files.import",
             "firestore.query_folders.delete",
             "firestore.query_folders.move",
             "known_names.list",
@@ -412,7 +414,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 100);
+    assert_eq!(h.engine.registry().len(), 102);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -2185,6 +2187,7 @@ fn no_command_reaches_an_emulators_wiping_operations() {
                     "data_views.",
                     "firestore.history.",
                     "firestore.queries.",
+                    "firestore.query_files.",
                     "firestore.query_folders.",
                     "settings.",
                     "usage."

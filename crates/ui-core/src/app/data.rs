@@ -1005,5 +1005,5 @@ pub fn import_leaves_out(review: &ImportOutput) -> Vec<String> {
 /// The sections of the file this version skips.
 #[must_use]
 pub fn import_skips() -> String {
-    tr!("These sections of the file are skipped, because this version does not import them:")
+    tr!("These sections of the file are skipped, because they are not imported here:")
 }

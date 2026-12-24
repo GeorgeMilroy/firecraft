@@ -411,6 +411,176 @@
     "formatVersion": {
       "const": 2
     },
+    "savedQueries": {
+      "description": "The saved queries. At most 1000.",
+      "items": {
+        "additionalProperties": false,
+        "description": "One saved query of the file.",
+        "properties": {
+          "folder": {
+            "description": "Its folder, the names joined by `/`.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its ID, a UUID of version 4.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name.",
+            "type": "string"
+          },
+          "query": {
+            "description": "Its query JSON (docs/formats/query-v1.schema.json), as text.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Where it runs.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "One connection.",
+                "properties": {
+                  "connection": {
+                    "additionalProperties": false,
+                    "description": "The connection of a scope. It is found by its ID, or else by its project and destination.",
+                    "properties": {
+                      "destination": {
+                        "anyOf": [
+                          {
+                            "description": "Where the requests of a connection go (SEC-054): a connection of the one is never taken for\none of the other.",
+                            "oneOf": [
+                              {
+                                "const": "project",
+                                "description": "A project at Google.",
+                                "type": "string"
+                              },
+                              {
+                                "const": "emulator",
+                                "description": "An emulator.",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Where its requests go, when it is known."
+                      },
+                      "id": {
+                        "description": "The connection's ID, a UUID of version 4.",
+                        "type": "string"
+                      },
+                      "projectId": {
+                        "description": "Its project, when it is known.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "connection"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A chosen set of 1 to 20 databases across connections.",
+                "properties": {
+                  "databases": {
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One database of a scope (FS-212).",
+                      "properties": {
+                        "connection": {
+                          "additionalProperties": false,
+                          "description": "Its connection.",
+                          "properties": {
+                            "destination": {
+                              "anyOf": [
+                                {
+                                  "description": "Where the requests of a connection go (SEC-054): a connection of the one is never taken for\none of the other.",
+                                  "oneOf": [
+                                    {
+                                      "const": "project",
+                                      "description": "A project at Google.",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "const": "emulator",
+                                      "description": "An emulator.",
+                                      "type": "string"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Where its requests go, when it is known."
+                            },
+                            "id": {
+                              "description": "The connection's ID, a UUID of version 4.",
+                              "type": "string"
+                            },
+                            "projectId": {
+                              "description": "Its project, when it is known.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id"
+                          ],
+                          "type": "object"
+                        },
+                        "database": {
+                          "description": "The database ID.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "connection",
+                        "database"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "databases"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "all",
+                "description": "Every connection.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "scope",
+          "query"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1000,
+      "type": "array"
+    },
     "settings": {
       "additionalProperties": true,
       "description": "The settings, each by its stable key. A key this build does not know is skipped on import.",

@@ -34,6 +34,7 @@ use crate::connections::transfer::{self, FileConnection, MAX_FILE_CONNECTIONS};
 use crate::params;
 
 mod data;
+pub mod saved_queries;
 pub use data::DataSettings;
 
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
@@ -642,7 +643,7 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FILE_DEPTH: usize = 64;
 
 /// The sections of LOC-045, by their name in the file. This build reads and writes `settings`
-/// and `connections`; the others are named in the summary of an import as skipped.
+/// and `connections`, and `savedQueries` in a file of its own ([`saved_queries`]); the others are named in the summary of an import as skipped.
 pub const FILE_SECTIONS: &[&str] = &[
     "settings",
     "connections",
@@ -701,6 +702,19 @@ pub fn export(settings: &Settings, connections: &[FileConnection]) -> String {
 #[must_use]
 pub fn export_connections(connections: &[FileConnection]) -> String {
     file_of(None, connections)
+}
+
+/// The settings file that holds `queries` and nothing else (FS-058).
+#[must_use]
+pub(crate) fn export_saved_queries(queries: &[saved_queries::FileQuery]) -> String {
+    let queries = serde_json::to_value(queries).unwrap_or_else(|_| Value::Array(Vec::new()));
+    let mut file = serde_json::json!({
+        "firecraft": FILE_KIND,
+        "formatVersion": FORMAT_VERSION,
+        "savedQueries": queries,
+    });
+    file.sort_all_objects();
+    serde_json::to_string_pretty(&file).unwrap_or_default()
 }
 
 fn file_of(settings: Option<Map<String, Value>>, connections: &[FileConnection]) -> String {
@@ -778,7 +792,8 @@ fn value_schema(key: &str) -> Value {
 ///
 /// It states the header, a file without a `manifest` member (until UX-340), the `settings`
 /// section with every setting a file may hold (device-local settings are never written to a
-/// file), and the `connections` section, whose connections take no member they do not declare. A setting this build does not know may be in the section, and a section this build
+/// file), and the `connections` and `savedQueries` sections, whose items take no member they do
+/// not declare. A setting this build does not know may be in the section, and a section this build
 /// does not read may be in the file: a reader skips both and says so (LOC-045, SEC-065).
 #[must_use]
 pub fn file_schema() -> Value {
@@ -796,6 +811,10 @@ pub fn file_schema() -> Value {
         serde_json::json!({ "const": FORMAT_VERSION }),
     );
     sections.insert(String::from("connections"), connections_schema());
+    sections.insert(
+        String::from(saved_queries::SECTION),
+        saved_queries::schema(),
+    );
     sections.insert(
         String::from("settings"),
         serde_json::json!({
@@ -872,6 +891,41 @@ pub struct SettingsFile {
 /// located as [`transfer::read_section`] says); all `InvalidInput` except `FILE_NEWER`, which is
 /// `Unsupported`.
 pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
+    let (members, version) = read_members(contents)?;
+    let mut read = SettingsFile {
+        settings: None,
+        connections: None,
+        skipped: Vec::new(),
+        unknown_sections: 0,
+    };
+    for (name, value) in &members {
+        if HEADER.contains(&name.as_str()) {
+            continue;
+        }
+        match FILE_SECTIONS
+            .iter()
+            .find(|section| **section == name.as_str())
+        {
+            Some(&"settings") => {
+                let Value::Object(values) = value else {
+                    return Err(Error::new(Category::InvalidInput, FILE_INVALID_SECTION)
+                        .with_fact(text!("section"), text!("settings")));
+                };
+                read.settings = Some(values.clone().into_iter().collect());
+            }
+            Some(&"connections") => {
+                read.connections = Some(transfer::read_section(value, version)?);
+            }
+            Some(section) => read.skipped.push(section),
+            None => read.unknown_sections = read.unknown_sections.saturating_add(1),
+        }
+    }
+    Ok(read)
+}
+
+/// The members of a settings file whose header says a version that this build reads, and that
+/// version.
+fn read_members(contents: &str) -> Result<(Map<String, Value>, u64), Error> {
     if contents.len() > MAX_FILE_BYTES {
         return Err(Error::new(Category::InvalidInput, FILE_TOO_LARGE)
             .with_fact(text!("limit"), MAX_FILE_BYTES));
@@ -908,32 +962,39 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
     if members.contains_key("manifest") {
         return Err(Error::new(Category::InvalidInput, FILE_MANIFEST));
     }
-    let mut read = SettingsFile {
-        settings: None,
-        connections: None,
+    Ok((members, version))
+}
+
+/// What a settings file holds of the saved queries, once read.
+pub(crate) struct QueriesFile {
+    /// The `savedQueries` section, if the file has one: each query checked, none twice.
+    pub(crate) queries: Option<Vec<saved_queries::ReadQuery>>,
+    /// The other sections of LOC-045 that the file holds.
+    pub(crate) skipped: Vec<&'static str>,
+    /// How many members of the file this build does not know.
+    pub(crate) unknown_sections: usize,
+}
+
+/// Reads the saved queries of a settings file (FS-058): the header and the bounds are those of
+/// [`read_file`], and the other sections are named and not read.
+///
+/// # Errors
+///
+/// As [`read_file`], and [`FILE_INVALID_SECTION`] for a saved query that fails its checks.
+pub(crate) fn read_saved_queries(contents: &str) -> Result<QueriesFile, Error> {
+    let (members, _) = read_members(contents)?;
+    let mut read = QueriesFile {
+        queries: None,
         skipped: Vec::new(),
         unknown_sections: 0,
     };
     for (name, value) in &members {
-        if HEADER.contains(&name.as_str()) {
-            continue;
-        }
-        match FILE_SECTIONS
-            .iter()
-            .find(|section| **section == name.as_str())
-        {
-            Some(&"settings") => {
-                let Value::Object(values) = value else {
-                    return Err(Error::new(Category::InvalidInput, FILE_INVALID_SECTION)
-                        .with_fact(text!("section"), text!("settings")));
-                };
-                read.settings = Some(values.clone().into_iter().collect());
-            }
-            Some(&"connections") => {
-                read.connections = Some(transfer::read_section(value, version)?);
-            }
-            Some(section) => read.skipped.push(section),
-            None => read.unknown_sections = read.unknown_sections.saturating_add(1),
+        if name == saved_queries::SECTION {
+            read.queries = Some(saved_queries::read_section(value)?);
+        } else if let Some(section) = FILE_SECTIONS.iter().find(|it| **it == name.as_str()) {
+            read.skipped.push(section);
+        } else if !HEADER.contains(&name.as_str()) {
+            read.unknown_sections = read.unknown_sections.saturating_add(1);
         }
     }
     Ok(read)

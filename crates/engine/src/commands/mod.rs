@@ -18,6 +18,7 @@ pub mod known_names;
 #[cfg(any(test, feature = "testkit"))]
 pub mod probe;
 pub mod projects;
+pub mod query_files;
 pub mod query_history;
 pub mod saved_queries;
 pub mod settings;
@@ -137,6 +138,8 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(saved_queries::Export)?;
     registry.register(saved_queries::Import)?;
     registry.register(saved_queries::Run)?;
+    registry.register(query_files::Export)?;
+    registry.register(query_files::Import)?;
     registry.register(query_history::List)?;
     registry.register(query_history::Get)?;
     registry.register(query_history::Delete)?;

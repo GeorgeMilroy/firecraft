@@ -179,10 +179,11 @@ impl AppView {
         ]
     }
 
-    pub(in crate::app) fn folder_offers(path: &str) -> Vec<Offer> {
+    pub(in crate::app) fn folder_offers(&self, path: &str) -> Vec<Offer> {
         let deed =
             |label, icon, deed| Deed::new(label, Some(icon), vec![read(Reading::Library(deed))]);
-        vec![
+        let mut offers = self.queries_file_offers(Some(path));
+        offers.extend([
             deed(
                 tr!("Rename or move the folder"),
                 Icon::Pencil,
@@ -196,6 +197,7 @@ impl AppView {
             )
             .danger()
             .into(),
-        ]
+        ]);
+        offers
     }
 }

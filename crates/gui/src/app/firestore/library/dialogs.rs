@@ -43,6 +43,8 @@ pub(in crate::app) enum Kind {
     Remove(u64),
     /// Where a query runs.
     Choose(u64),
+    /// What becomes of the saved queries of a file.
+    Import(u64),
 }
 
 /// The control of an answer.
@@ -112,6 +114,9 @@ impl AppView {
         if let Some(asking) = &firestore.asking {
             return Some(Kind::Ask(asking.number));
         }
+        if let Some(importing) = &firestore.filing.importing {
+            return Some(Kind::Import(importing.number));
+        }
         let choosing = firestore.choosing.as_ref();
         choosing.map(|it| Kind::Choose(it.number))
     }
@@ -175,6 +180,10 @@ impl AppView {
                 };
                 return (tr!("Where should the query run?"), text, Tone::Neutral);
             }
+            Kind::Import(_) => {
+                let words = Self::importing_words(firestore.filing.importing.as_ref());
+                return (words.0, words.1, Tone::Neutral);
+            }
             Kind::Remove(_) => {
                 let title = match library.removing.as_ref().map(|removing| &removing.what) {
                     Some(Doomed::Run(_)) => tr!("Delete this run from the history?"),
@@ -207,7 +216,7 @@ impl AppView {
         kind: Kind,
     ) -> (Fields, Option<FocusHandle>, Vec<Subscription>) {
         match kind {
-            Kind::Remove(_) => (Fields::None, None, Vec::new()),
+            Kind::Remove(_) | Kind::Import(_) => (Fields::None, None, Vec::new()),
             Kind::Save(_) => self.saving_fields(window, cx),
             Kind::Ask(_) => self.asking_fields(window, cx),
             Kind::Choose(_) => self.choosing_fields(window, cx),
@@ -401,6 +410,7 @@ impl AppView {
             Kind::Save(_) => Reading::StopSaving,
             Kind::Remove(_) => Reading::Delete(false),
             Kind::Choose(_) => Reading::RunOnTargets(false),
+            Kind::Import(_) => Reading::Import(false),
         };
         self.perform(read(reading), window, cx);
     }
@@ -414,6 +424,7 @@ impl AppView {
                 self.perform(read(Reading::Settle(true)), window, cx);
                 self.to_first_problem(number, window, cx);
             }
+            Some(Kind::Import(_)) => self.perform(read(Reading::Import(true)), window, cx),
             Some(Kind::Choose(_)) => {
                 self.held.to_result = true;
                 self.perform(read(Reading::RunOnTargets(true)), window, cx);
@@ -481,6 +492,10 @@ impl AppView {
                 Some(choosing) => {
                     self.choosing_body(choosing, (filter.as_ref(), path), body, theme, cx)
                 }
+                None => (body, main(String::new())),
+            },
+            (Kind::Import(_), _) => match &firestore.filing.importing {
+                Some(importing) => self.importing_body(importing, body, theme, cx),
                 None => (body, main(String::new())),
             },
             (Kind::Remove(_), _) => match &firestore.library.removing {

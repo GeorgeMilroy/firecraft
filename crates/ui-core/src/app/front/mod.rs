@@ -1100,7 +1100,12 @@ impl Front {
     }
 
     fn read_firestore(&mut self, reading: Reading, class: LayoutClass) {
-        if matches!(reading, Reading::SaveFile(_) | Reading::OpenFile) {
+        if matches!(
+            reading,
+            Reading::SaveFile(_)
+                | Reading::OpenFile
+                | Reading::Library(LibraryDeed::SaveToFile(_) | LibraryDeed::OpenFromFile)
+        ) {
             let reach = Reach {
                 engine: &self.engine,
                 spawner: &self.spawner,
@@ -1109,6 +1114,10 @@ impl Front {
             };
             match reading {
                 Reading::SaveFile(tab) => self.firestore.save_file(&reach, tab),
+                Reading::Library(LibraryDeed::SaveToFile(folder)) => {
+                    self.firestore.save_queries(&reach, folder);
+                }
+                Reading::Library(LibraryDeed::OpenFromFile) => self.firestore.open_queries(&reach),
                 _ => self.firestore.open_file(&reach, &self.workspace),
             }
             return;

@@ -432,7 +432,7 @@ fn save_invalid(rule: StaticText) -> Error {
 
 /// `name` as a query is saved under it: trimmed, not empty, and with nothing hidden in it, so
 /// that two names that look the same are the same (SEC-128).
-fn query_name(name: &str) -> Result<String, Error> {
+pub(crate) fn query_name(name: &str) -> Result<String, Error> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARACTERS {
         return Err(Error::new(Category::InvalidInput, NAME_INVALID)
@@ -476,7 +476,7 @@ fn folder_name(folder: &str) -> Result<String, Error> {
 /// `folder` as a query is put in it: as [`folder_name`] has it, and with nothing hidden in it
 /// (SEC-128). A folder that is only looked for may be one another build kept, and is not held to
 /// that, so that it can still be renamed and deleted.
-fn new_folder(folder: &str) -> Result<String, Error> {
+pub(crate) fn new_folder(folder: &str) -> Result<String, Error> {
     let folder = folder_name(folder)?;
     if folder.contains(must_escape) {
         return Err(folder_invalid(text!("hidden_character")));
@@ -485,7 +485,7 @@ fn new_folder(folder: &str) -> Result<String, Error> {
 }
 
 /// A folder that must be one, not the place outside every folder.
-fn some_folder(folder: &str) -> Result<String, Error> {
+pub(crate) fn some_folder(folder: &str) -> Result<String, Error> {
     let folder = folder_name(folder)?;
     if folder.is_empty() {
         return Err(folder_invalid(text!("empty_name")));
@@ -831,7 +831,7 @@ async fn database_differs(context: &Context, databases: Differing) -> Error {
 }
 
 /// The target a saved query is found by, from its query.
-fn stored_target(query: &Query) -> QueryTarget {
+pub(crate) fn stored_target(query: &Query) -> QueryTarget {
     let view = target_view(query);
     if view.collection_group {
         QueryTarget::CollectionGroup(view.path)
@@ -842,7 +842,7 @@ fn stored_target(query: &Query) -> QueryTarget {
 
 /// The text `query` is kept as: a query JSON the format's schema admits, so never one of more
 /// aggregations than it allows (FS-303).
-fn kept_text(query: &Query) -> Result<String, Error> {
+pub(crate) fn kept_text(query: &Query) -> Result<String, Error> {
     if query.aggregations.len() > MAX_AGGREGATIONS {
         return Err(QueryTextError::Parts {
             parts: vec![Part {
@@ -860,12 +860,16 @@ fn kept_text(query: &Query) -> Result<String, Error> {
     Ok(text)
 }
 
-async fn saved(context: &Context, slot: &mut Slot) -> Result<Saved, Error> {
+pub(crate) async fn saved(context: &Context, slot: &mut Slot) -> Result<Saved, Error> {
     let store = kept_in(context, slot)?.map(|store| &*store);
     context.local().queries.saved(store).await
 }
 
-async fn put(context: &Context, slot: &mut Slot, queries: Vec<SavedQuery>) -> Result<(), Error> {
+pub(crate) async fn put(
+    context: &Context,
+    slot: &mut Slot,
+    queries: Vec<SavedQuery>,
+) -> Result<(), Error> {
     let store = kept_in(context, slot)?;
     context.local().queries.save(store, queries).await
 }
@@ -886,7 +890,7 @@ fn find(saved: &Saved, id: &str) -> Result<SavedQuery, Error> {
         .ok_or_else(|| Error::new(Category::NotFound, NOT_FOUND))
 }
 
-const fn meta(
+pub(crate) const fn meta(
     id: StaticText,
     title: firecraft_i18n::Key,
     summary: firecraft_i18n::Key,
@@ -1656,7 +1660,7 @@ pub struct MoveFolderOutput {
 pub struct MoveFolder;
 
 /// The saved queries in `folder` and in the folders within it.
-fn in_folder(saved: Saved, folder: &str) -> Result<Vec<SavedQuery>, Error> {
+pub(crate) fn in_folder(saved: Saved, folder: &str) -> Result<Vec<SavedQuery>, Error> {
     let found: Vec<SavedQuery> = saved
         .queries
         .into_iter()

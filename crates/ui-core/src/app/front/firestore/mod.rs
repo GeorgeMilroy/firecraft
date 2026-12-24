@@ -155,6 +155,8 @@ pub enum Reading {
     /// Saves the query that is written in a tab to a file, or opens one from a file (FS-214).
     SaveFile(TabId),
     OpenFile,
+    /// Brings in the saved queries that were read of a file, or does not (FS-058).
+    Import(bool),
     /// What is asked of the runs and the saved queries.
     Library(LibraryDeed),
     /// Deletes what was asked about, or does not.
@@ -1169,6 +1171,7 @@ impl Firestore {
             }
             // They need the file picker, which the front has.
             Reading::SaveFile(_) | Reading::OpenFile => {}
+            Reading::Import(go_on) => self.answer_import(invoker, go_on),
             Reading::Library(deed) => self.do_deed(invoker, workspace, connections, deed),
             Reading::Delete(true) => self.library.confirm_delete(invoker),
             Reading::Delete(false) => self.library.removing = None,
@@ -1530,6 +1533,8 @@ impl Firestore {
                 self.library.open_on_scope(engine, &id, front);
             }
             LibraryDeed::Delete(what) => self.library.ask_delete(engine, connections, what),
+            // They need the file picker, which the front has.
+            LibraryDeed::SaveToFile(_) | LibraryDeed::OpenFromFile => {}
             LibraryDeed::Fold(folder) => self.library.fold(folder),
             LibraryDeed::SaveNow(tab) => {
                 let edition = self.edition_in(tab);
@@ -1633,6 +1638,10 @@ impl Firestore {
             if let Some(collection) = collection.filter(|it| Arc::ptr_eq(it.mark(), &mark)) {
                 collection.set_origin(Some(origin));
             }
+        }
+        if self.follow_queries(engine) {
+            // Nothing else may wake the interface.
+            self.read_library(engine, state);
         }
         let filed = self.follow_files(connections);
         let reader = Reader::new(engine, &self.endings, &self.sizes);

@@ -1,6 +1,8 @@
 //! A query saved to a file that the user chooses, and one opened from a file (FS-214), in
 //! `FireCraft`'s query JSON (FS-303). Everything happens on this device.
 
+pub mod queries;
+
 use std::sync::Arc;
 
 use firecraft_i18n::tr;
@@ -37,6 +39,9 @@ pub struct Filing {
     saving: Option<Answer<()>>,
     /// A query of a file is in its tab, until the view has moved the focus to it.
     pub(super) opened: bool,
+    queries: queries::Queries,
+    /// The saved queries of a file, while the user is asked about them.
+    pub importing: Option<queries::Importing>,
 }
 
 impl std::fmt::Debug for Filing {

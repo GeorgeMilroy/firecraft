@@ -747,3 +747,86 @@ fn a_file_that_is_no_query_leaves_what_is_written_and_says_why() {
         assert_eq!(text_of(&mut stage, "Value"), "40");
     }
 }
+
+/// Two saved queries, and the file they were written to: one of them is changed there, and one is
+/// for a project that two connections have.
+fn queries_file(rig: &Rig, stage: &mut Stage<AppView>) -> String {
+    older(rig, stage);
+    save(rig, stage, "Over forty", "people/ages");
+    save_as(rig, stage, "Of the team");
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    in_menu(rig, stage, "Export the saved queries to a file…");
+    assert!(says(stage, "2 saved queries were written to the file."));
+    let file = String::from_utf8(contents.get().unwrap()).unwrap();
+    let mut file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let mut set = |at: &str, value: &str| *file.pointer_mut(at).unwrap() = value.into();
+    set("/savedQueries/0/id", "11111111-1111-4111-8111-111111111111");
+    set("/savedQueries/0/name", "New here");
+    set(
+        "/savedQueries/0/scope/databases/0/connection/id",
+        "99999999-9999-4999-8999-999999999999",
+    );
+    file.to_string()
+}
+
+fn save_as(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    rig.click(stage, "Button", "Actions for the query");
+    rig.click(stage, "MenuItem", "Save as a new query");
+    types(rig, stage, name);
+    rig.press(stage, "enter");
+}
+
+fn in_menu(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    rig.click(stage, "Button", "Actions for the query");
+    rig.click(stage, "MenuItem", "Saved queries");
+    rig.click(stage, "MenuItem", name);
+}
+
+/// Another connection to the project of the one that is open, and the question about the file.
+fn importing(rig: &Rig, stage: &mut Stage<AppView>) {
+    let file = queries_file(rig, stage);
+    dismissed(rig, stage);
+    rig.add_token("Shop, second");
+    rig.settle(stage);
+    let file = FakeFileSource::new("team.json", file.into_bytes());
+    rig.picker.choose_files(vec![file]);
+    in_menu(rig, stage, "Import saved queries from a file…");
+}
+
+#[test]
+fn pictures_of_saved_queries_of_a_file() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    importing(&rig, &mut stage);
+    pictures(&rig, &mut stage, "queries-import", false);
+}
+
+#[test]
+fn saved_queries_of_a_file_are_brought_in_with_the_keyboard_after_a_choice() {
+    covers!(UI: "UX-121", "UX-044");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    importing(&rig, &mut stage);
+    assert_eq!(
+        dialog(&mut stage).as_deref(),
+        Some("Import 2 saved queries from team.json?")
+    );
+    for setup in windows(&[Pointer::Fine]) {
+        rig.adapt(&mut stage, setup);
+        rig.settle(&mut stage);
+        is_sound("importing", setup, &mut stage);
+        is_walked("importing", setup.width, &mut stage);
+    }
+    assert!(last(&mut stage, "Button", "Import").disabled);
+    rig.click(&mut stage, "RadioButton", "Add that of the file as a copy");
+    rig.click(&mut stage, "RadioButton", "Shop, second · Staging");
+    let import = last(&mut stage, "Button", "Import");
+    assert!(!import.disabled);
+    stage.click(&import);
+    rig.settle(&mut stage);
+    assert_eq!(dialog(&mut stage), None);
+    assert_eq!(kept(&rig).len(), 4);
+    assert!(stage.tree().focused().is_some());
+}

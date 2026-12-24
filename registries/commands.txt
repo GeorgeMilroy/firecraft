@@ -105,3 +105,5 @@ firestore.documents.delete
 firestore.documents.delete_selected
 firestore.documents.update_many
 activity.look_up
+firestore.query_files.export
+firestore.query_files.import

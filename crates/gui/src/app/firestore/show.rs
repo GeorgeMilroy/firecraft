@@ -732,6 +732,12 @@ impl Rows for Lines {
         }
     }
 
+    fn drawing(&self, rows: Range<usize>) {
+        if let Self::Listed(listed) = self {
+            listed.show(rows);
+        }
+    }
+
     fn cell(&self, row: usize, _: &str) -> Cell {
         let Some(line) = self.line(row) else {
             return Cell::default();

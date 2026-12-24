@@ -13,6 +13,7 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_ui_core::data_views::list::touched;
+use firecraft_ui_core::data_views::listed_json::documents_written;
 use serde_json::json;
 
 use crate::finding::position;
@@ -250,4 +251,36 @@ fn a_page_costs_the_same_however_much_is_loaded() {
             many.0
         );
     }
+}
+
+#[test]
+fn a_frame_of_a_large_json_writes_only_the_documents_that_come_into_view() {
+    covers!(UI: "UX-111");
+    let mut loading = Loading::new();
+    while loading.rows() < FEW {
+        loading.more();
+    }
+    loading.look(Way::Json, true);
+    // More documents than are kept besides those in view.
+    loading
+        .rig
+        .adapt(&mut loading.stage, window(1_280.0, 1_600.0));
+    loading.rig.settle(&mut loading.stage);
+    // A line is wider than the window, and its middle is not in it.
+    let line = loading.stage.tree().starting("GridCell", "  \"row00003\"");
+    let at = (800.0, line.middle().1);
+    let mut most = 0;
+    for turn in 0..40 {
+        let before = documents_written();
+        // Three lines, where a document has five.
+        loading.stage.scroll(at, (0.0, -60.0));
+        if turn > 0 {
+            most = most.max(documents_written() - before);
+        }
+    }
+    assert!(
+        !has(&mut loading.stage, "GridCell", "  \"row00003\": {"),
+        "it scrolled"
+    );
+    assert!((1..=2).contains(&most), "{most} documents in one frame");
 }

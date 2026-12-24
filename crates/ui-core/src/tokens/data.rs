@@ -46,8 +46,10 @@ pub const NUMBER_CHARACTERS: usize = 10;
 /// they are divided.
 pub const LIST_WIDTH: usize = 64;
 pub const LIST_HALF: usize = LIST_WIDTH / 2;
-/// How many documents of a long JSON text are kept written, for the view that draws them.
+/// How many documents of a long JSON text are kept written besides those in view, and how many
+/// bytes of them.
 pub const WRITTEN_KEPT: usize = 8;
+pub const WRITTEN_BYTES: usize = 4 * 1_024 * 1_024;
 /// How much of a page is taken in before the interface goes on, in documents and in bytes of
 /// their JSON.
 pub const TAKEN_AT_ONCE: usize = 64;

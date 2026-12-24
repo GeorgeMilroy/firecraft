@@ -3,8 +3,8 @@
 //! place, and the others are not written again. What is kept of each is only how long it is; its
 //! text is written when it is drawn, searched or copied.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,8 +18,19 @@ use super::line_marks::LineMarks;
 use super::list::{List, Weigh};
 use super::rows::DataRow;
 use super::search::mark_of;
-use crate::tokens::data::{LARGE_VALUE_BYTES, WRITTEN_KEPT};
+use crate::tokens::data::{LARGE_VALUE_BYTES, WRITTEN_BYTES, WRITTEN_KEPT};
 use crate::wire;
+
+thread_local! {
+    static WRITTEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many documents were written on this thread for a view to read their lines. Tests hold the
+/// work for a frame to it; a build without debug assertions does not count.
+#[must_use]
+pub fn documents_written() -> u64 {
+    WRITTEN.with(Cell::get)
+}
 
 /// The names of Typed JSON's markers begin with it, so that a name that does has an object of its
 /// own around it.
@@ -258,11 +269,39 @@ struct Written {
     marks: RefCell<LineMarks>,
 }
 
-/// The lines of a [`ListedJson`] as a view reads them, which keeps the few documents that it
-/// reads over and over.
+/// The documents that are kept written.
+#[derive(Default)]
+struct Kept {
+    /// The one that was read last at the end.
+    written: Vec<Rc<Written>>,
+    /// Those in view.
+    shown: Range<usize>,
+}
+
+impl Kept {
+    /// Lets go of what is too much. Those in view stay, however large: they are read again for
+    /// the next frame. So does the one that was read last.
+    fn let_go(&mut self) {
+        let (mut others, mut bytes) = (0_usize, 0_usize);
+        let mut stays: Vec<bool> = Vec::with_capacity(self.written.len());
+        for written in self.written.iter().rev() {
+            if self.shown.contains(&written.entry) {
+                stays.push(true);
+                continue;
+            }
+            bytes = bytes.saturating_add(written.text.len());
+            stays.push(others == 0 || (others < WRITTEN_KEPT && bytes <= WRITTEN_BYTES));
+            others = others.saturating_add(1);
+        }
+        self.written.retain(|_| stays.pop().unwrap_or_default());
+    }
+}
+
+/// The lines of a [`ListedJson`] as a view reads them, which keeps the documents that it reads
+/// over and over.
 pub struct ListedLines {
     json: ListedJson,
-    written: RefCell<VecDeque<Rc<Written>>>,
+    kept: RefCell<Kept>,
 }
 
 impl ListedLines {
@@ -270,7 +309,7 @@ impl ListedLines {
     pub fn new(json: ListedJson) -> Self {
         Self {
             json,
-            written: RefCell::default(),
+            kept: RefCell::default(),
         }
     }
 
@@ -279,10 +318,26 @@ impl ListedLines {
         &self.json
     }
 
+    /// Notes that `lines` are in view: the documents they are of are kept written.
+    pub fn show(&self, lines: Range<usize>) {
+        let entries = &self.json.entries;
+        let of = |line: usize| {
+            let below = line.saturating_sub(self.json.head());
+            let found = entries.at_weight(below);
+            found.map_or(entries.len(), |(at, _)| at)
+        };
+        let last = of(lines.end.saturating_sub(1));
+        let mut kept = self.kept.borrow_mut();
+        kept.shown = of(lines.start)..last.saturating_add(1);
+        kept.let_go();
+    }
+
     fn entry(&self, at: usize) -> Option<Rc<Written>> {
-        let mut kept = self.written.borrow_mut();
-        if let Some(found) = kept.iter().find(|it| it.entry == at) {
-            return Some(found.clone());
+        let mut kept = self.kept.borrow_mut();
+        if let Some(place) = kept.written.iter().position(|it| it.entry == at) {
+            let found = kept.written.remove(place);
+            kept.written.push(found.clone());
+            return Some(found);
         }
         let entry = self.json.entries.get(at)?;
         // As it is alone, which is what its lines are known by.
@@ -294,10 +349,11 @@ impl ListedLines {
             text,
             marks: RefCell::default(),
         });
-        if kept.len() >= WRITTEN_KEPT {
-            kept.pop_front();
+        if cfg!(debug_assertions) {
+            WRITTEN.with(|written| written.set(written.get().saturating_add(1)));
         }
-        kept.push_back(found.clone());
+        kept.written.push(found.clone());
+        kept.let_go();
         Some(found)
     }
 
@@ -364,7 +420,7 @@ mod tests {
     use firecraft_model::firestore::{DatabaseName, Map, Value};
     use firecraft_testkit::covers;
 
-    use super::{ListedJson, ListedLines};
+    use super::{ListedJson, ListedLines, WRITTEN_BYTES, documents_written};
     use crate::data_views::json::{Outline, plain_value_text, value_text};
     use crate::data_views::json_state::JsonForm;
     use crate::data_views::line_marks::LineMarks;
@@ -453,6 +509,48 @@ mod tests {
         for line in (0..outline.len()).rev() {
             assert_eq!(view.mark(line), marks.of(&text, &outline, line), "{line}");
         }
+    }
+
+    /// `count` documents, each of 5 lines, the first of which holds `bytes`.
+    fn long(count: usize, bytes: usize) -> ListedJson {
+        let rows: Vec<_> = (0..count)
+            .map(|at| {
+                let text = Value::String("x".repeat(bytes));
+                let more = ["b", "c"].map(|name| (name, Value::Null));
+                row(&format!("{at:04}"), &[&[("a", text)][..], &more].concat())
+            })
+            .collect();
+        let mut json = ListedJson::new(JsonForm::Typed, this());
+        json.add(rows.iter());
+        json
+    }
+
+    #[test]
+    fn what_is_in_view_is_written_once_however_much_it_is() {
+        covers!("FS-027");
+        let view = ListedLines::new(long(81, 600_000));
+        let frame = |from: usize| {
+            let before = documents_written();
+            let lines = from..from.saturating_add(100);
+            view.show(lines.clone());
+            for line in lines {
+                assert!(!view.line(line).is_empty());
+            }
+            documents_written().saturating_sub(before)
+        };
+        // More than are kept besides, by their number and by their bytes.
+        assert_eq!(frame(1), 20);
+        assert_eq!(frame(1), 0);
+        assert_eq!(frame(2), 1, "the first line of one more");
+        assert_eq!(frame(6), 0);
+        assert_eq!(frame(1), 0, "those just out of view are there");
+        // What is out of view is let go.
+        frame(300);
+        let kept = view.kept.borrow();
+        let others = kept.written.iter().filter(|it| it.entry < 59);
+        let bytes: usize = others.map(|it| it.text.len()).sum();
+        assert!(kept.written.len() < 32, "{}", kept.written.len());
+        assert!((1..=WRITTEN_BYTES).contains(&bytes), "{bytes}");
     }
 
     #[test]

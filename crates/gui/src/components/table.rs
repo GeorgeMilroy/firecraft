@@ -184,6 +184,8 @@ pub trait Rows {
     fn open(&self, _row: usize) -> Option<bool> {
         None
     }
+    /// `rows` are about to be drawn, and most likely in the next frame too.
+    fn drawing(&self, _rows: Range<usize>) {}
     /// What the row at `row` is selected by, which stays with it when others come between.
     fn key_of(&self, row: usize) -> usize {
         row
@@ -1952,6 +1954,7 @@ impl Draw<'_> {
         let theme = &self.theme;
         let c = theme.colors;
         let count = self.table.rows.count();
+        self.table.rows.drawing(self.frame.rows(count));
         let rows: Vec<_> = self.frame.rows(count).map(|row| self.row(row)).collect();
         div()
             .relative()

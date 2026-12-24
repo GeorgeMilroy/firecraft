@@ -65,9 +65,11 @@ impl AppView {
     pub(super) fn peek_offer(&self, spot: &Spot, label: String) -> Deed {
         let tab = self.tab_in_front();
         let known = tab.and_then(|tab| self.front.firestore.known_in(tab, spot));
+        // What was in memory when the menu opened may be gone when it is chosen, and then nothing
+        // was said of a read: the peek asks for it.
         let reading = Reading::Peek {
             spot: spot.clone(),
-            told: true,
+            told: known.is_none(),
         };
         let deed = Deed::new(label, Some(Icon::Eye), vec![read(reading)]);
         if spot.kind() != SpotKind::Document {

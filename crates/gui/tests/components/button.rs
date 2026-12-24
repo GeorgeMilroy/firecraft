@@ -123,3 +123,24 @@ fn a_disabled_button_shows_its_reason_on_hover_and_on_focus() {
     stage.press("tab tab");
     assert!(below(&stage.picture()) > 1_000, "on focus");
 }
+
+#[test]
+fn a_key_that_was_down_before_the_button_had_the_focus_does_not_press_it() {
+    covers!(UI: "UX-121");
+    for key in ["space", "enter"] {
+        let log = Log::default();
+        let mut stage = bar(&log);
+        stage.press("tab");
+        // It was pressed elsewhere, repeats here, and is let go.
+        stage.repeat(key);
+        stage.repeat(key);
+        stage.let_go(key);
+        assert!(log.take().is_empty(), "{key}");
+        // One that goes down on the button presses it once, however long it is held.
+        stage.hold(key);
+        stage.repeat(key);
+        assert!(log.take().is_empty(), "{key}: not before it is let go");
+        stage.let_go(key);
+        assert_eq!(log.take(), ["save"], "{key}");
+    }
+}

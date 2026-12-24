@@ -264,10 +264,32 @@ impl<V: Render + 'static> Stage<V> {
     /// # Panics
     /// The key is not one the toolkit knows.
     pub fn hold(&mut self, key: &str) {
+        self.down(key, false);
+    }
+
+    /// What a key that is held down sends again and again.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn repeat(&mut self, key: &str) {
+        self.down(key, true);
+    }
+
+    /// Lets go of a key that is held.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn let_go(&mut self, key: &str) {
+        let keystroke = self.stroke(key);
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+        self.settle();
+    }
+
+    fn down(&mut self, key: &str, is_held: bool) {
         let keystroke = self.stroke(key);
         self.send(PlatformInput::KeyDown(KeyDownEvent {
             keystroke,
-            is_held: false,
+            is_held,
             prefer_character_input: false,
         }));
         self.settle();

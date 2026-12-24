@@ -166,6 +166,67 @@ fn a_document_that_is_not_loaded_is_read_once_after_it_was_said() {
 }
 
 #[test]
+fn a_document_that_went_while_its_menu_was_open_is_asked_for_first() {
+    covers!(UI: "UX-312", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    assert!(!says(&mut stage, "one read"), "it is loaded");
+    rig.network.firestore(|firestore| {
+        firestore.remove(DEFAULT, "users/berto");
+    });
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    // Enter goes down on the entry of the menu, and is held for longer than that takes.
+    for _ in 0..20 {
+        if focused(&mut stage) == "Peek at the document" {
+            break;
+        }
+        stage.press("down");
+    }
+    stage.hold("enter");
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", "Peek at berto"));
+    assert!(says(&mut stage, NOT_LOADED));
+    assert_eq!(focused(&mut stage), "Read the document");
+    stage.repeat("enter");
+    stage.repeat("enter");
+    stage.let_go("enter");
+    rig.settle(&mut stage);
+    assert_eq!(asked(&rig), Vec::<String>::new(), "nobody was told");
+    rig.press(&mut stage, "enter");
+    assert_eq!(asked(&rig).len(), 1);
+    assert!(says(&mut stage, "No document at this path"));
+}
+
+#[test]
+fn the_keys_of_a_peek_do_not_read_when_they_are_held() {
+    covers!(UI: "UX-312", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    let team = stage.tree().starting("GridCell", "teams/blue");
+    stage.click(&team);
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    stage.hold("shift-space");
+    rig.settle(&mut stage);
+    assert_eq!(focused(&mut stage), "Read the document");
+    // Shift is let go first, as it often is.
+    stage.repeat("shift-space");
+    stage.repeat("space");
+    stage.let_go("space");
+    rig.settle(&mut stage);
+    assert_eq!(asked(&rig), Vec::<String>::new());
+    rig.press(&mut stage, "space");
+    assert_eq!(asked(&rig).len(), 1);
+}
+
+#[test]
 fn a_reference_is_peeked_at_from_its_cell_its_menu_and_the_details() {
     covers!(UI: "FS-204", "UX-312");
     let rig = stocked();

@@ -467,7 +467,14 @@ impl RenderOnce for Button {
                         .active(move |style| style.bg(press))
                 })
                 .when_some(self.clicked, |el, clicked| {
-                    el.on_click(move |event, window, cx| clicked(event, window, cx))
+                    // A key that was down before the button had the focus was pressed for
+                    // something else: letting it go is no press of the button.
+                    el.capture_key_down(|event, window, _| {
+                        if event.is_held {
+                            window.prevent_default();
+                        }
+                    })
+                    .on_click(move |event, window, cx| clicked(event, window, cx))
                 });
         }
         let tipped =

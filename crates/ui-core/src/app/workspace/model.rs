@@ -83,6 +83,10 @@ impl KindId {
     /// The overview of a connection (UX-361): never replaced by another resource (UX-020).
     pub const OVERVIEW: Self = Self(Cow::Borrowed(wire!("connection.overview")));
 
+    /// The result of a query on several targets (FS-300): it holds what no other tab can show
+    /// again, so nothing replaces it either (UX-020).
+    pub const QUERY_RESULT: Self = Self(Cow::Borrowed(wire!("firestore.query_result")));
+
     /// A type named by a constant of its package.
     #[must_use]
     pub const fn fixed(name: &'static str) -> Self {
@@ -105,6 +109,12 @@ impl KindId {
     #[must_use]
     pub fn is_overview(&self) -> bool {
         *self == Self::OVERVIEW
+    }
+
+    /// Whether opening a resource leaves such a tab as it is (UX-020).
+    #[must_use]
+    pub fn stays(&self) -> bool {
+        self.is_overview() || *self == Self::QUERY_RESULT
     }
 }
 
@@ -763,8 +773,8 @@ impl Workspace {
         match self.focused_tab() {
             Some(focused)
                 if focused.visit.place.connection == place.connection
-                    && !focused.visit.place.kind.is_overview()
-                    && !place.kind.is_overview() =>
+                    && !focused.visit.place.kind.stays()
+                    && !place.kind.stays() =>
             {
                 Target::Replace(focused.id)
             }

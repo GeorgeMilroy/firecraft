@@ -2,6 +2,7 @@
 //! its tab; the saved queries, in the navigator; and the dialogs that name one, ask before one is
 //! deleted and ask for the values that a query leaves open. Opening one sends nothing.
 
+mod choosing;
 mod dialogs;
 mod runs;
 mod side;
@@ -27,6 +28,8 @@ pub(in crate::app) struct Held {
     rows: Rows,
     /// A query is being opened, and the focus goes to it.
     opens: bool,
+    /// A query was sent to several targets, and the focus goes to its result.
+    pub(in crate::app) to_result: bool,
 }
 
 impl Held {
@@ -35,6 +38,7 @@ impl Held {
             toasts: cx.new(|cx| Toasts::new(tr!("Dismiss"), cx)),
             rows: Rows::default(),
             opens: false,
+            to_result: false,
         }
     }
 

@@ -95,6 +95,8 @@ pub struct AppView {
     side: side::Side,
     /// The tables and trees of the Firestore tabs.
     panes: HashMap<TabId, firestore::panes::Pane>,
+    /// The tables of the queries that run on several targets.
+    results: HashMap<TabId, firestore::several::Pane>,
     /// What the view keeps for the runs and the saved queries.
     held: firestore::library::Held,
     /// The editors of the documents that are edited.
@@ -226,6 +228,7 @@ impl AppView {
             finding: None,
             side: side::Side::default(),
             panes: HashMap::new(),
+            results: HashMap::new(),
             held,
             editors,
             search,
@@ -333,6 +336,7 @@ impl AppView {
         self.sync_palette(cx);
         self.sync_dialog(window, cx);
         self.sync_library(window, cx);
+        self.sync_results(window, cx);
         let sheet =
             (self.dialog.is_some() || self.peek.is_some()) && self.class == LayoutClass::Compact;
         self.held
@@ -550,7 +554,9 @@ impl AppView {
 
     /// What `event` asks of the Firestore tab `tab`: to read it again, or to go back or forward.
     fn read_with(&self, event: &KeyDownEvent, tab: TabId) -> Option<Reading> {
-        self.front.firestore_tab()?;
+        if self.front.firestore_tab().is_none() && !self.is_result(tab) {
+            return None;
+        }
         let web = self.is_web();
         let state = self.front.workspace.tab(tab)?;
         let refresh = if web {

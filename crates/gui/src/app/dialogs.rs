@@ -53,6 +53,24 @@ use crate::theme::Theme;
 /// What a large read is of, and how much of it there would be.
 fn read_facts(question: &Question) -> Vec<(String, String, Type)> {
     let (spot, read) = (&question.spot, &question.read);
+    if question.targets > 1 {
+        return vec![
+            (
+                tr!("Targets"),
+                question.targets.to_string(),
+                Type::MonoSmall,
+            ),
+            (
+                tr!("The first pages"),
+                tr!(
+                    one: "up to {count} document",
+                    other: "up to {count} documents",
+                    count = read.items
+                ),
+                Type::Small,
+            ),
+        ];
+    }
     vec![
         (tr!("Database"), spot.database.clone(), Type::MonoSmall),
         (
@@ -255,7 +273,7 @@ impl AppView {
     }
 
     fn large_read(&self) -> Option<Question> {
-        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        let tab = self.front.workspace.focused_tab().map(|tab| tab.id());
         self.front.firestore.question(tab)
     }
 
@@ -600,10 +618,16 @@ impl AppView {
                 tr!("Read more documents?"),
                 self.large_read()
                     .map(|question| {
-                        let billed = !front
-                            .connections
-                            .get(&question.spot.connection)
-                            .is_some_and(is_emulator);
+                        let several = front.workspace.focused_tab();
+                        let several = several.and_then(|tab| front.firestore.several(tab.id()));
+                        let several = several.filter(|_| question.targets > 1);
+                        let billed = several.map_or_else(
+                            || {
+                                let view = front.connections.get(&question.spot.connection);
+                                !view.is_some_and(is_emulator)
+                            },
+                            |several| self.is_billed(several),
+                        );
                         let items = question.read.items;
                         if billed {
                             tr!(
@@ -869,7 +893,9 @@ impl AppView {
             Kind::Settings(_)
                 | Kind::AddFrom(..)
                 | Kind::Import
-                | Kind::Library(library::Kind::Ask(_) | library::Kind::Save(_))
+                | Kind::Library(
+                    library::Kind::Ask(_) | library::Kind::Save(_) | library::Kind::Choose(_)
+                )
         );
         Some(
             if form {
@@ -1042,6 +1068,7 @@ impl AppView {
                             front
                                 .connections
                                 .get(&question.spot.connection)
+                                .filter(|_| question.targets == 1)
                                 .map(|view| named(view, theme)),
                         )
                         .child(facts(

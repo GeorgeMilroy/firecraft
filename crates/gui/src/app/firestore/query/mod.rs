@@ -501,6 +501,8 @@ impl AppView {
             .unless(reason)
             .into(),
         );
+        offers.push(Offer::Line);
+        offers.extend(self.targets_offer(tab));
         if self.class_in(tab) == LayoutClass::Compact {
             offers.push(Offer::Line);
             let clear = Deed::does(tr!("Clear the query"), None, move |this, window, cx| {
@@ -509,6 +511,22 @@ impl AppView {
             offers.push(clear.unless(collection.and_then(nothing_to_clear)).into());
         }
         offers
+    }
+
+    /// Running the query that is written in `tab` on several targets (FS-211).
+    pub(in crate::app) fn targets_offer(&self, tab: TabId) -> Option<Offer> {
+        let collection = self.front.firestore.collection(tab)?;
+        let edition = self.front.firestore.edition_in(tab);
+        let ready = collection.builder.checked(edition).runnable().is_some();
+        Some(
+            Deed::new(
+                tr!("Run on several targets…"),
+                Some(Icon::Rows2),
+                vec![read(Reading::ChooseTargets(tab))],
+            )
+            .unless((!ready).then(|| tr!("Finish the parts that are marked first.")))
+            .into(),
+        )
     }
 
     fn clear_query(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {

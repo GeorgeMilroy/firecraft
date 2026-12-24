@@ -27,6 +27,7 @@ use super::document::{Document, Section};
 use super::library::answers_of;
 use super::query::check::{asks_where, elsewhere};
 use super::query::index::{part_of, text};
+use super::several::QUERY_RESULT;
 use super::spot::{Spot, SpotKind};
 use super::{Content, Firestore};
 use crate::app::connections::Connections;
@@ -603,7 +604,7 @@ impl Firestore {
                     && !self.remembered.is_awaited(*tab, spot)
             })
             .collect();
-        let mut expected = false;
+        let mut expected = self.note_results(workspace, connections);
         let mut views = std::mem::take(&mut self.remembered.views);
         views.retain(|of, _| tabs.iter().any(|(tab, _)| tab == of));
         for (tab, spot) in tabs {
@@ -666,11 +667,32 @@ impl Firestore {
         expected
     }
 
+    /// The same of the tabs of queries on several targets.
+    fn note_results(&mut self, workspace: &mut Workspace, connections: &Connections) -> bool {
+        let mut expected = false;
+        let mut noted = Vec::new();
+        for tab in workspace.tabs() {
+            let Visit { place, detail } = tab.visit();
+            if connections.get(&place.connection).is_some()
+                && let Some(result) = self.results.get_mut(&tab.id())
+            {
+                let (now, waits) = result.noted(detail);
+                expected |= waits;
+                noted.extend((now != *detail).then(|| (tab.id(), now)));
+            }
+        }
+        for (tab, detail) in noted {
+            workspace.set_detail(tab, detail);
+        }
+        expected
+    }
+
     fn note_page_sizes(&self, workspace: &mut Workspace, connections: &Connections) {
         let tabs = workspace.tabs().into_iter().filter_map(|tab| {
             let Visit { place, detail } = tab.visit();
             let size = self.sizes.get(&tab.id()).copied();
-            let there = Spot::of(place).is_some() && connections.get(&place.connection).is_some();
+            let ours = Spot::of(place).is_some() || place.kind == QUERY_RESULT;
+            let there = ours && connections.get(&place.connection).is_some();
             (there && size != detail.page_size).then(|| {
                 let page_size = size;
                 let detail = Detail {
@@ -696,7 +718,11 @@ impl Firestore {
     ) {
         for tab in workspace.tabs() {
             let detail = &tab.visit().detail;
-            let Some(spot) = Spot::of(&tab.visit().place) else {
+            let place = &tab.visit().place;
+            if place.kind == QUERY_RESULT && is_there(&place.connection) {
+                let _ = self.set_page_size(tab.id(), detail.page_size);
+            }
+            let Some(spot) = Spot::of(place) else {
                 continue;
             };
             if !is_there(&spot.connection) {

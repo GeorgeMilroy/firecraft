@@ -1,0 +1,1280 @@
+//! The tab of a query that runs on several targets (FS-211, FS-300): a line for each target with
+//! what was read of it, over one table of all documents. It is for reading only: a document is
+//! edited in a tab of its own, and what is offered for a row is about the document of the target
+//! that brought the row, in its own database and connection.
+
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_ui_core::app::connections;
+use firecraft_ui_core::app::front::firestore::collection::Rows as Loaded;
+use firecraft_ui_core::app::front::firestore::many::Among;
+use firecraft_ui_core::app::front::firestore::meter::words as figures;
+use firecraft_ui_core::app::front::firestore::several::choosing::path_words;
+use firecraft_ui_core::app::front::firestore::several::goal::Goal;
+use firecraft_ui_core::app::front::firestore::several::{Line, Several};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, tab_name};
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::copy::{
+    Copied, columns_csv, id_name, reserved_name, tab_separated, typed_rows,
+};
+use firecraft_ui_core::data_views::glyphs::type_name;
+use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
+use firecraft_ui_core::data_views::rows::{DataRow, More};
+use firecraft_ui_core::data_views::settings::DisplaySettings;
+use firecraft_ui_core::data_views::value::{inert, show};
+use firecraft_ui_core::shortcuts;
+use firecraft_ui_core::wire;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Role, SharedString, Subscription,
+    Window, div, px, relative,
+};
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::super::parts::{empty, say};
+use super::copy::copy_text;
+use super::meant::Meant;
+use super::panes::{referred, wide};
+use super::show::{Showing, cell_of, id_cell};
+use super::tab::{middle, read, strip};
+use crate::clipboard;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::menu;
+use crate::components::scroll::ScrollArea;
+use crate::components::table::{Cell, Column, Event, Places, Rows, Table};
+use crate::components::tag::{Tag, Tone};
+use crate::icons::{DataIcon, Draw as _, Icon};
+use crate::keys;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// The column that names the target. No field has this name: a path as it is written has no
+/// slash outside of backquotes.
+const TARGET: &str = "//";
+
+/// The bits of a row's key that say which document of its target it is. The others say which
+/// target, of which there are twenty at most.
+const PLACE_BITS: u32 = 26;
+
+/// One target, as the rows name it.
+struct Named {
+    goal: Goal,
+    /// How many rows it has.
+    count: usize,
+    cell: Cell,
+    /// What a copy names it by: the connection, the database and the path.
+    text: String,
+    show: Option<Showing>,
+}
+
+/// The documents of all targets, those of a target together.
+struct Documents {
+    rows: Loaded,
+    targets: Vec<Named>,
+    /// The names of the columns, in their order.
+    names: Vec<String>,
+    /// Where the values of each are, and whether they all have one type.
+    columns: HashMap<String, (ColumnKey, bool)>,
+}
+
+impl Documents {
+    /// The target of the row at `at`, its number, and the place of the row among its own.
+    fn target(&self, at: usize) -> Option<(usize, usize, &Named)> {
+        let mut left = at;
+        for (number, target) in self.targets.iter().enumerate() {
+            if left < target.count {
+                return Some((number, left, target));
+            }
+            left = left.saturating_sub(target.count);
+        }
+        None
+    }
+
+    fn row(&self, at: usize) -> Option<(&Named, &DataRow)> {
+        Some((self.target(at)?.2, self.rows.get(at)?))
+    }
+
+    /// Where the document of the row at `at` is.
+    fn spot(&self, at: usize) -> Option<Spot> {
+        let (target, row) = self.row(at)?;
+        Some(target.goal.spot_of(row))
+    }
+
+    fn value(&self, at: usize, name: &str) -> Option<Value> {
+        let (target, row) = self.row(at)?;
+        if name == TARGET {
+            return Some(Value::String(target.text.clone()));
+        }
+        match &self.columns.get(name)?.0 {
+            ColumnKey::Id => Some(Value::String(row.id.clone())),
+            ColumnKey::Field(path) => value_at(&row.fields, path).cloned(),
+            ColumnKey::Metadata(_) => None,
+        }
+    }
+
+    fn this(&self, at: usize) -> Option<&DatabaseName> {
+        Some(&self.row(at)?.0.show.as_ref()?.this)
+    }
+
+    /// Where the document that `before` has under `key` is here; none when another one, or none,
+    /// is there now.
+    fn found(&self, before: &Self, key: usize) -> Option<usize> {
+        let was = before.row(before.place_of(key)?)?;
+        let at = self.place_of(key)?;
+        let now = self.row(at)?;
+        (was.1.id == now.1.id && was.0.goal == now.0.goal).then_some(at)
+    }
+}
+
+impl Rows for Documents {
+    fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cell(&self, at: usize, column: &str) -> Cell {
+        let Some((target, row)) = self.row(at) else {
+            return Cell::default();
+        };
+        if column == TARGET {
+            return target.cell.clone();
+        }
+        let (Some((key, shared)), Some(showing)) = (self.columns.get(column), &target.show) else {
+            return Cell::default();
+        };
+        match key {
+            ColumnKey::Id => id_cell(&row.id, false, showing),
+            ColumnKey::Field(path) => {
+                let value = value_at(&row.fields, path);
+                cell_of(&show(value, &showing.context()), !shared)
+            }
+            ColumnKey::Metadata(_) => Cell::default(),
+        }
+    }
+
+    /// Its ID and its target: the first cell is the same for every document of a target.
+    fn name(&self, at: usize) -> Option<SharedString> {
+        let (target, row) = self.row(at)?;
+        Some(format!("{}, {}", inert(&row.id).0, target.text).into())
+    }
+
+    /// The number of its target and its place there, which rows of other targets do not change.
+    fn key_of(&self, at: usize) -> usize {
+        self.target(at).map_or(usize::MAX, |(number, place, _)| {
+            number.checked_shl(PLACE_BITS).unwrap_or(usize::MAX) | place
+        })
+    }
+
+    fn place_of(&self, key: usize) -> Option<usize> {
+        let number = key.checked_shr(PLACE_BITS)?;
+        let place = key ^ number.checked_shl(PLACE_BITS)?;
+        let target = self.targets.get(number)?;
+        let before = self.targets.iter().take(number);
+        let before = before.fold(0_usize, |sum, it| sum.saturating_add(it.count));
+        (place < target.count).then(|| before.saturating_add(place))
+    }
+}
+
+/// What the table was last brought in line with.
+#[derive(Clone, PartialEq)]
+struct Seen {
+    revision: u64,
+    loads: u64,
+    settings: DisplaySettings,
+    scale: f32,
+    compact: bool,
+    /// What the connections are called, with their environments.
+    names: Vec<String>,
+}
+
+/// What the view keeps of such a tab.
+pub(in crate::app) struct Pane {
+    table: Option<(Entity<Table>, Rc<Documents>, Seen, Subscription)>,
+    /// The widths that the user gave columns, in points at the usual size.
+    widths: HashMap<String, f32>,
+    /// The lines of the targets are folded away.
+    folded: bool,
+    /// The first control of the tab, where the focus goes when it is opened.
+    first: FocusHandle,
+}
+
+/// The connection and the database of a target, as they stand beside each other.
+fn beside(connection: &str, database: &str) -> String {
+    tr!(
+        "{connection} / {database}",
+        connection = connection,
+        database = inert(database).0
+    )
+}
+
+impl AppView {
+    /// The connection of `goal` with its environment, or that it is gone.
+    fn connection_of(&self, goal: &Goal) -> String {
+        let view = self.front.connections.get(&goal.connection);
+        view.map_or_else(
+            || tr!("Connection not saved any more"),
+            connections::short_name,
+        )
+    }
+
+    /// Whether `tab` shows a query on several targets.
+    pub(in crate::app) fn is_result(&self, tab: TabId) -> bool {
+        self.front.firestore.several(tab).is_some()
+    }
+
+    /// Brings the tables of the tabs in view in line with what was read.
+    pub(in crate::app) fn sync_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = &self.front;
+        self.results
+            .retain(|tab, _| front.workspace.tab(*tab).is_some());
+        for (tab, pane) in &mut self.results {
+            let rows = front.firestore.several(*tab).map(Several::rows);
+            if rows.is_none_or(|rows| rows.is_empty()) {
+                pane.table = None;
+            }
+        }
+        for tab in self.front.tabs_in_view(self.class) {
+            if self.is_result(tab) {
+                self.sync_result(tab, window, cx);
+            }
+        }
+        // A run was just asked for: the keyboard goes on in its tab.
+        if self.held.to_result
+            && self.dialog.is_none()
+            && let Some(tab) = self.tab_in_front()
+        {
+            self.held.to_result = false;
+            if let Some(pane) = self.results.get(&tab) {
+                window.focus(&pane.first, cx);
+            }
+        }
+    }
+
+    fn sync_result(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = Theme::of(cx);
+        let mut pane = self.results.remove(&tab).unwrap_or_else(|| Pane {
+            table: None,
+            widths: HashMap::new(),
+            folded: false,
+            first: cx.focus_handle().tab_stop(true),
+        });
+        if let Some(several) = self.front.firestore.several(tab)
+            && !several.rows().is_empty()
+        {
+            let lines = several.lines().iter();
+            let seen = Seen {
+                revision: several.revision(),
+                loads: several.loads(),
+                settings: self.front.display().0,
+                scale: theme.scale,
+                compact: self.class_in(tab) == LayoutClass::Compact,
+                names: lines.map(|line| self.connection_of(&line.goal)).collect(),
+            };
+            let busy = several.is_loading();
+            if pane
+                .table
+                .as_ref()
+                .is_none_or(|(_, _, was, _)| *was != seen)
+            {
+                let documents = Rc::new(self.documents_of(several, &seen.names));
+                let columns = result_columns(several, &seen, &pane.widths, &theme);
+                if let Some((table, before, was, _)) = &mut pane.table {
+                    let same = was.loads == seen.loads;
+                    table.update(cx, |table, cx| {
+                        table.set_columns(columns, cx);
+                        let places = follow(&documents, before, table, same);
+                        table.set_rows_at(documents.clone(), places, cx);
+                    });
+                    *before = documents;
+                    *was = seen;
+                } else {
+                    let rows = documents.clone();
+                    let table = cx.new(|cx| {
+                        let bars = [tr!("Rows").into(), tr!("Columns").into()];
+                        let name = tr!("Documents of all targets");
+                        Table::new(name, bars, columns, rows, cx).numbered().peeks()
+                    });
+                    let events =
+                        cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
+                            this.on_result(tab, event, window, cx);
+                        });
+                    pane.table = Some((table, documents, seen, events));
+                }
+            }
+            if let Some((table, ..)) = &pane.table {
+                table.update(cx, |table, cx| table.set_busy(busy, cx));
+            }
+        }
+        self.results.insert(tab, pane);
+    }
+
+    fn documents_of(&self, several: &Several, names: &[String]) -> Documents {
+        let all = several.lines().len();
+        let targets = several.lines().iter().zip(names).enumerate();
+        let targets = targets.map(|(at, (line, name))| {
+            let goal = line.goal.clone();
+            let text = format!(
+                "{} / {}",
+                beside(name, &goal.database),
+                path_words(&goal.way)
+            );
+            let view = self.front.connections.get(&goal.connection);
+            let icon = view.map_or(Icon::CircleAlert, |view| {
+                connections::environment(view).icon()
+            });
+            // Whole, where the column has no room for it.
+            let tip = tr!(
+                "Target {number} of {all}: {name}",
+                number = at.saturating_add(1).to_string(),
+                all = all.to_string(),
+                name = &text
+            );
+            Named {
+                cell: Cell::new(text.clone()).icon(icon).tip(tip),
+                count: line.loaded(),
+                show: line.this().map(|this| self.showing(this)),
+                text,
+                goal,
+            }
+        });
+        let columns = several.columns().iter();
+        Documents {
+            names: columns.clone().map(|column| column.name()).collect(),
+            targets: targets.collect(),
+            rows: several.rows().clone(),
+            columns: columns
+                .map(|column| (column.name(), (column.key.clone(), column.kind.is_some())))
+                .collect(),
+        }
+    }
+
+    fn shown_result(&self, tab: TabId) -> Option<(&Entity<Table>, &Rc<Documents>)> {
+        let (table, documents, ..) = self.results.get(&tab)?.table.as_ref()?;
+        Some((table, documents))
+    }
+
+    /// The documents that the result in `tab` means ([`AppView::meant`]): each with the target
+    /// that brought it.
+    pub(super) fn meant_in_result(
+        &self,
+        tab: TabId,
+        row: Option<usize>,
+        cx: &gpui::App,
+    ) -> Option<Meant> {
+        let (table, documents) = self.shown_result(tab)?;
+        let table = table.read(cx);
+        let row = row.or(table.pointed());
+        let pointed = row.and_then(|row| documents.spot(row));
+        let selected = table.selected_places();
+        let is_in = row.is_none_or(|row| selected.contains(&row));
+        if selected.is_empty() || !is_in {
+            return pointed.map(Meant::one);
+        }
+        let all: Vec<Spot> = selected
+            .iter()
+            .filter_map(|row| documents.spot(*row))
+            .collect();
+        Some(Meant {
+            one: match all.as_slice() {
+                [one] => Some(one.clone()),
+                _ => pointed,
+            },
+            all,
+            among: if table.is_all_selected() {
+                Among::AllSelected
+            } else {
+                Among::Picked
+            },
+        })
+    }
+
+    // ----- what is asked of the table -----------------------------------------------------------
+
+    fn on_result(
+        &mut self,
+        tab: TabId,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            Event::Opened { row, .. } => {
+                let spot = self
+                    .shown_result(tab)
+                    .and_then(|(_, documents)| documents.spot(*row));
+                self.open_spot(spot, window, cx);
+            }
+            Event::Peek { row, column } => self.peek_in_result(tab, *row, column, window, cx),
+            Event::Copy => self.copy_result(tab, false, window, cx),
+            Event::Menu {
+                row: Some(row),
+                column,
+                at,
+            } => {
+                let offers = self.result_offers(tab, *row, column, cx);
+                if !offers.is_empty() {
+                    let name = tr!("Actions for the row");
+                    self.open_menu(name, offers, menu::Place::At(*at), window, cx);
+                }
+            }
+            Event::Resized(column, width) => {
+                let width = width / Theme::of(cx).scale;
+                if let Some(pane) = self.results.get_mut(&tab) {
+                    pane.widths.insert(column.to_string(), width);
+                }
+            }
+            Event::Fits(column) => {
+                if let Some(pane) = self.results.get_mut(&tab) {
+                    pane.widths.remove(column.as_ref());
+                    if let Some((_, _, seen, _)) = &mut pane.table {
+                        // Drawn anew.
+                        seen.scale = 0.0;
+                    }
+                }
+                self.settle(window, cx);
+            }
+            Event::Sort(_) => {
+                let said = tr!(
+                    "The documents of each target stay together, in the order of the query. Write \
+                     the order in the query to change it."
+                );
+                self.say_briefly(said, window, cx);
+            }
+            Event::Selected => cx.notify(),
+            Event::Menu { row: None, .. }
+            | Event::Moved { .. }
+            | Event::Expand { .. }
+            | Event::Fold(_) => {}
+        }
+    }
+
+    /// Where the reference at `row` and `column` leads: to a database of its own project.
+    fn referred_in_result(&self, tab: TabId, row: usize, column: &str) -> Option<Option<Spot>> {
+        let (_, documents) = self.shown_result(tab)?;
+        let Some(Value::Reference(reference)) = documents.value(row, column) else {
+            return None;
+        };
+        let same = documents
+            .this(row)
+            .is_some_and(|this| this.project() == reference.database.project());
+        let spot = documents.spot(row).filter(|_| same);
+        Some(spot.map(|spot| referred(&spot, &reference)))
+    }
+
+    fn peek_in_result(
+        &mut self,
+        tab: TabId,
+        row: usize,
+        column: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spot = match self.referred_in_result(tab, row, column) {
+            Some(Some(spot)) => Some(spot),
+            Some(None) => {
+                let said =
+                    tr!("It refers to another project, which this connection does not read.");
+                self.say_briefly(said, window, cx);
+                return;
+            }
+            None => self
+                .shown_result(tab)
+                .and_then(|(_, documents)| documents.spot(row)),
+        };
+        if let Some(spot) = spot {
+            self.peek_at(spot, window, cx);
+        }
+    }
+
+    fn result_offers(
+        &self,
+        tab: TabId,
+        row: usize,
+        column: &str,
+        cx: &Context<Self>,
+    ) -> Vec<Offer> {
+        let Some((table, documents)) = self.shown_result(tab) else {
+            return Vec::new();
+        };
+        let Some(spot) = documents.spot(row) else {
+            return Vec::new();
+        };
+        let refers = self.referred_in_result(tab, row, column);
+        let mut offers: Vec<Offer> = vec![
+            Deed::new(
+                tr!("Open in tab"),
+                Some(Icon::ExternalLink),
+                vec![read(Reading::Open(spot.clone()))],
+            )
+            .note(tr!(
+                "This result is read-only. The document can be edited in its own tab."
+            ))
+            .into(),
+            self.peek_offer(&spot, tr!("Peek at the document"))
+                .shortcut(Self::peek_keys().filter(|_| refers.is_none()))
+                .into(),
+        ];
+        if let Some(Some(spot)) = &refers {
+            offers.push(
+                self.peek_offer(spot, tr!("Peek at what it refers to"))
+                    .shortcut(Self::peek_keys())
+                    .into(),
+            );
+            offers.push(
+                Deed::new(
+                    tr!("Open what it refers to"),
+                    Some(Icon::ExternalLink),
+                    vec![read(Reading::Open(spot.clone()))],
+                )
+                .into(),
+            );
+        }
+        offers.push(Offer::Line);
+        let copies = |label: String, rows: BTreeSet<usize>, column: Option<String>, form: Form| {
+            // What is copied is what the menu was opened over, though more came since.
+            let documents = documents.clone();
+            Deed::does(label, Some(Icon::Copy), move |_, _, cx| {
+                if let Some(text) = written(&documents, &rows, column.as_deref(), form) {
+                    clipboard::write(text, cx).detach();
+                }
+            })
+        };
+        let one = BTreeSet::from([row]);
+        let absent = documents.value(row, column).is_none();
+        let absent = absent.then(|| tr!("The document does not have this field."));
+        offers.push(
+            copies(
+                tr!("Copy the value"),
+                one.clone(),
+                Some(column.to_owned()),
+                Form::Tabs,
+            )
+            .unless(absent.clone())
+            .into(),
+        );
+        offers.push(
+            copies(
+                tr!("Copy the value as Typed JSON"),
+                one.clone(),
+                Some(column.to_owned()),
+                Form::Typed,
+            )
+            .shortcut(Some(self.copy_json_keys()))
+            .unless(absent)
+            .into(),
+        );
+        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
+        let path = spot.path().unwrap_or_default().to_owned();
+        offers.push(copy_text(tr!("Copy path"), path));
+        offers.push(Offer::Line);
+        let table = table.read(cx);
+        let selected = table.selected_places();
+        let is_in = selected.contains(&row);
+        let rows = if is_in { selected } else { one };
+        // What was selected all at once stands for everything (SEC-061).
+        let everything = is_in && table.is_all_selected();
+        let not_all = self.front.firestore.several(tab);
+        let not_all = not_all
+            .and_then(Several::why_not_all)
+            .filter(|_| everything);
+        let mixed = (!of_one_database(documents, &rows)).then(|| {
+            tr!(
+                "The rows are of several databases, and Typed JSON does not say which. Select rows \
+                 of one database."
+            )
+        });
+        for (label, form, reason) in [
+            (tr!("Copy the rows with their target"), Form::Tabs, None),
+            (tr!("Copy the rows as CSV with a header"), Form::Csv, None),
+            (tr!("Copy the rows as Typed JSON"), Form::Typed, mixed),
+        ] {
+            offers.push(
+                copies(label, rows.clone(), None, form)
+                    .unless(not_all.clone())
+                    .unless(reason)
+                    .into(),
+            );
+        }
+        offers
+    }
+
+    /// The copy of the keyboard: the active cell, or the selected rows when they are several.
+    fn copy_result(
+        &mut self,
+        tab: TabId,
+        typed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((table, documents)) = self.shown_result(tab) else {
+            return;
+        };
+        let (table, documents) = (table.read(cx), documents.clone());
+        let selected = table.selected_places();
+        let several = selected.len() > 1;
+        let column = table.active_column_id().to_string();
+        let active = table.active().row;
+        if table.is_all_selected() && self.front.firestore.refuses_all(tab) {
+            self.settle(window, cx);
+            return;
+        }
+        let rows = if several {
+            selected
+        } else {
+            active.into_iter().collect()
+        };
+        let form = if typed { Form::Typed } else { Form::Tabs };
+        if several && typed && !of_one_database(&documents, &rows) {
+            let said =
+                tr!("Nothing was copied: rows of several databases cannot be one Typed JSON text.");
+            self.say_briefly(said, window, cx);
+            return;
+        }
+        let column = (!several).then_some(column.as_str());
+        if let Some(text) = written(&documents, &rows, column, form) {
+            clipboard::write(text, cx).detach();
+        }
+    }
+
+    /// What can be done with the tab itself.
+    fn result_here(&self, tab: TabId) -> Vec<Offer> {
+        vec![
+            Self::page_size_offer(tab).into(),
+            self.clear_offer(tab).into(),
+        ]
+    }
+
+    // ----- what is drawn ------------------------------------------------------------------------
+
+    pub(in crate::app) fn result_view(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let several = self.front.firestore.several(tab)?;
+        let loaded = self.front.workspace.tab(tab).is_some_and(|it| it.loaded());
+        // What was asked of the history may have gone while the tab was loaded.
+        let loaded = loaded && !(several.is_lost() && several.asked().is_none());
+        let mut parts = vec![self.result_bar(tab, several, loaded, theme, cx)];
+        if loaded {
+            parts.extend(self.result_body(tab, several, theme, cx));
+        } else {
+            parts.push(self.result_not_loaded(tab, several, theme, cx));
+        }
+        let view = div()
+            .id("query-result")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(theme.colors.canvas)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if keys::is(this.copy_json_shortcut(), event) {
+                    cx.stop_propagation();
+                    this.copy_result(tab, true, window, cx);
+                }
+            }))
+            .children(parts);
+        Some(view.into_any_element())
+    }
+
+    fn result_bar(
+        &self,
+        tab: TabId,
+        several: &Several,
+        loaded: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let pane = self.results.get(&tab);
+        let refresh = Button::icon_only("refresh", Icon::RefreshCw, tr!("Refresh"))
+            .kind(Kind::Quiet)
+            .height(Height::Compact)
+            .shortcut(keys::shown(if self.is_web() {
+                shortcuts::REFRESH_WEB
+            } else {
+                shortcuts::REFRESH
+            }));
+        let refresh = match pane {
+            Some(pane) => refresh.focus(pane.first.clone()),
+            None => refresh,
+        };
+        let refresh = if loaded {
+            refresh.on_click(self.on(read(Reading::Refresh(tab)), cx))
+        } else {
+            refresh.disabled(tr!("It is not loaded yet."))
+        };
+        let asked = several.in_short().unwrap_or_else(|| {
+            if several.asked().is_some() {
+                tr!("Every document, in the order of their IDs")
+            } else {
+                // It is read when the tab is loaded.
+                tr!("The query that ran last")
+            }
+        });
+        let title = tr!(
+            one: "Query on {count} target",
+            other: "Query on {count} targets",
+            count = several.lines().len()
+        );
+        let folded = pane.is_some_and(|pane| pane.folded);
+        let targets = loaded.then(|| {
+            Button::new("targets", tr!("Targets"))
+                .tip(tr!("Shows what was read of each target over the documents"))
+                .height(Height::Compact)
+                .pressed(!folded)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(pane) = this.results.get_mut(&tab) {
+                        pane.folded = !folded;
+                    }
+                    cx.notify();
+                }))
+        });
+        let actions = self.menu_button(
+            "tab-actions",
+            tr!("Actions for the result"),
+            move |this| this.result_here(tab),
+            cx,
+        );
+        div()
+            .id("tab-bar")
+            .semantics(Role::Toolbar, tr!("Query and targets"), States::default())
+            .flex_none()
+            .w_full()
+            .p(theme.space.s)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.space.s)
+            .bg(c.surface)
+            .border_b(theme.hairline)
+            .border_color(c.border)
+            .child(refresh)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(theme.widths.tab[1]))
+                    .flex()
+                    .flex_col()
+                    .child(say(&title, Type::Button, c.text, theme))
+                    .child(say(&asked, Type::Caption, c.text_secondary, theme)),
+            )
+            .children(targets)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn result_not_loaded(
+        &self,
+        tab: TabId,
+        several: &Several,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if several.is_lost() && several.asked().is_none() {
+            let text = tr!(
+                "What ran here is not in the history on this device any more, so it cannot be run \
+                 again. Run the query on its targets from the tab of a collection."
+            );
+            let title = tr!("The query was not kept");
+            return middle(
+                "not-kept",
+                empty(Icon::History, &title, &text, None, theme),
+                theme,
+            );
+        }
+        let pages = self.front.page_size(tab);
+        let mut what = vec![tr!(
+            one: "Loading it runs the query on {count} target again: up to {pages} documents \
+                  of it.",
+            other: "Loading it runs the query on {count} targets again: up to {pages} documents \
+                    of each.",
+            count = several.lines().len(),
+            pages = pages.to_string()
+        )];
+        if self.is_billed(several) {
+            what.push(tr!("Each document counts as one read."));
+        }
+        let names: Vec<String> = several
+            .lines()
+            .iter()
+            .map(|line| self.target_words(line))
+            .collect();
+        let load = Button::new("load", tr!("Load"))
+            .icon(Icon::RefreshCw)
+            .kind(Kind::Primary)
+            .on_click(self.on(read(Reading::Load(tab)), cx));
+        let list = names
+            .iter()
+            .map(|name| say(name, Type::Small, theme.colors.text_secondary, theme));
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme.space.m)
+            .child(empty(
+                Icon::History,
+                &tr!("Not loaded"),
+                &what.join(" "),
+                Some(load.into_any_element()),
+                theme,
+            ))
+            .children(list);
+        middle("not-loaded", content, theme)
+    }
+
+    /// Whether what one of the targets reads is billed.
+    pub(in crate::app) fn is_billed(&self, several: &Several) -> bool {
+        several.lines().iter().any(|line| {
+            let view = self.front.connections.get(&line.goal.connection);
+            view.is_some_and(|view| !is_emulator(view))
+        })
+    }
+
+    fn target_words(&self, line: &Line) -> String {
+        let name = beside(&self.connection_of(&line.goal), &line.goal.database);
+        format!("{name} / {}", path_words(&line.goal.way))
+    }
+
+    fn result_body(
+        &self,
+        tab: TabId,
+        several: &Several,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut parts = Vec::new();
+        let folded = self.results.get(&tab).is_some_and(|pane| pane.folded);
+        if several.asked().is_none() && several.is_loading() {
+            let text = tr!("Reading the query from this device");
+            return vec![self.reading(tab, &text, theme, cx)];
+        }
+        if let (Some(halted), Some(line)) = (&several.halted, several.lines().first()) {
+            let spot = line.goal.spot();
+            let again = Reading::Refresh(tab);
+            parts.push(self.halted_over(("halted", None), halted, &spot, again, theme, cx));
+        }
+        if !folded {
+            parts.push(self.targets(tab, several, theme, cx));
+        }
+        let table = self.shown_result(tab).map(|(table, _)| table.clone());
+        let text = match table {
+            Some(table) if !several.rows().is_empty() => {
+                parts.push(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(table)
+                        .into_any_element(),
+                );
+                None
+            }
+            _ if several.is_loading() => Some(tr!("Running the query")),
+            _ if several.asks().is_some() => Some(tr!("Nothing is read before you answer.")),
+            _ if several.is_read() => Some(tr!("No document that was read can be shown.")),
+            _ => Some(tr!("No target was read.")),
+        };
+        parts.extend(text.map(|text| {
+            let text = if several.is_read() && several.unread() == 0 && !several.is_loading() {
+                tr!("No document matches the query.")
+            } else {
+                text
+            };
+            middle(
+                "no-rows",
+                say(&text, Type::Small, theme.colors.text_secondary, theme),
+                theme,
+            )
+        }));
+        parts.push(self.result_foot(tab, several, theme, cx));
+        parts
+    }
+
+    /// The summary: a line for each target, with its error when it has one.
+    fn targets(
+        &self,
+        tab: TabId,
+        several: &Several,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lines = several.lines().iter().enumerate();
+        let lines: Vec<AnyElement> = lines
+            .map(|(at, line)| self.target_line(tab, several, at, line, theme, cx))
+            .collect();
+        let content = div()
+            .id("target-lines")
+            .semantics(Role::List, tr!("Targets"), States::default())
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(lines);
+        div()
+            .flex_none()
+            .w_full()
+            // Enough of the documents stays in view.
+            .max_h(relative(theme.widths.query.refusal))
+            .flex()
+            .flex_col()
+            .bg(theme.colors.surface)
+            .border_b(theme.hairline)
+            .border_color(theme.colors.border)
+            .child(
+                ScrollArea::new(
+                    "targets-scroll",
+                    [tr!("Targets").into(), tr!("Targets, across").into()],
+                    content,
+                )
+                .down_only(),
+            )
+            .into_any_element()
+    }
+
+    fn target_line(
+        &self,
+        tab: TabId,
+        several: &Several,
+        at: usize,
+        line: &Line,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let name = self.target_words(line);
+        let state = target_state(line);
+        let unread = (line.unread() > 0).then(|| {
+            tr!(
+                one: "{count} cannot be read here",
+                other: "{count} cannot be read here",
+                count = line.unread()
+            )
+        });
+        let spoken: Vec<String> = [Some(name.clone()), Some(state.clone()), unread.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let view = self.front.connections.get(&line.goal.connection);
+        let icon = view.map_or(Icon::CircleAlert, |view| {
+            connections::environment(view).icon()
+        });
+        let again = Reading::MoreOf(tab, at);
+        let more = line.has_next() && line.halted.is_none() && !several.is_running();
+        let more = more.then(|| {
+            Button::new(
+                ("load-more", at),
+                tr!("Load more from {name}", name = &name),
+            )
+            .shown(tr!("Load more"))
+            .height(Height::Compact)
+            .on_click(self.on(read(again.clone()), cx))
+        });
+        // What was agreed to was read before it was its turn.
+        let not_read = (line.not_read && !line.is_loading() && line.halted.is_none()).then(|| {
+            Button::new(("read-target", at), tr!("Read {name}", name = &name))
+                .shown(tr!("Read it"))
+                .height(Height::Compact)
+                .on_click(self.on(read(again.clone()), cx))
+        });
+        let halted = line.halted.as_ref().filter(|_| !line.gone);
+        let halted = halted.map(|halted| {
+            div().id(("target-halted", at)).w_full().child(self.halted(
+                halted,
+                &line.goal.spot(),
+                again.clone(),
+                theme,
+                cx,
+            ))
+        });
+        div()
+            .id(("target", at))
+            .semantics(Role::ListItem, spoken.join(", "), States::default())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .px(theme.space.m)
+            .py(theme.space.xs)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.space.s)
+                    .child(icon.draw(theme.icon_xs, c.text_secondary))
+                    .child(say(&name, Type::Small, c.text, theme))
+                    .child(say(&state, Type::Caption, c.text_secondary, theme))
+                    .children(unread.map(|text| {
+                        Tag::new(("target-unread", at), text)
+                            .tone(Tone::Warning)
+                            .icon(Icon::CircleAlert)
+                    }))
+                    .children(more)
+                    .children(not_read),
+            )
+            .children(halted)
+            .into_any_element()
+    }
+
+    fn result_foot(
+        &self,
+        tab: TabId,
+        several: &Several,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors;
+        let (done, failed) = several.counted();
+        let mut said = vec![several.count()];
+        said.push(tr!(
+            "{done} of {all} targets read",
+            done = done.to_string(),
+            all = several.lines().len().to_string()
+        ));
+        if failed > 0 {
+            said.push(tr!(
+                one: "{count} target is not complete",
+                other: "{count} targets are not complete",
+                count = failed
+            ));
+        }
+        if several.unread() > 0 {
+            said.push(tr!(
+                one: "{count} document cannot be read here",
+                other: "{count} documents cannot be read here",
+                count = several.unread()
+            ));
+        }
+        let selected = self.shown_result(tab);
+        let selected = selected.map_or(0, |(table, _)| table.read(cx).selected().len());
+        if selected > 1 {
+            said.push(tr!(
+                one: "{count} selected",
+                other: "{count} selected",
+                count = selected
+            ));
+        }
+        // The reads of each connection are its own (FS-140).
+        let mut counted: Vec<Spot> = Vec::new();
+        for line in several.lines() {
+            let base = line.goal.base();
+            let Some(view) = self.front.connections.get(&base.connection) else {
+                continue;
+            };
+            if counted.contains(&base) {
+                continue;
+            }
+            let emulator = is_emulator(view);
+            let meter = &self.front.firestore.meter;
+            let shown = figures(&meter.of_tab(&tab_name(tab), &base, emulator)).shown;
+            let name = beside(&view.name, &base.database);
+            said.push(if emulator {
+                tr!(
+                    "{name}: {figures}, not billed",
+                    name = name,
+                    figures = shown
+                )
+            } else {
+                tr!("{name}: {figures}", name = name, figures = shown)
+            });
+            counted.push(base);
+        }
+        let partial = several.is_partial().then(|| {
+            Tag::new(
+                "partial",
+                tr!("Partial documents: only chosen fields were read"),
+            )
+            .tone(Tone::Info)
+            .icon(Icon::Info)
+        });
+        let stop = several.is_loading().then(|| {
+            Button::new("stop", tr!("Stop"))
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::Stop(tab)), cx))
+        });
+        strip("result-foot", theme)
+            .border_t(theme.hairline)
+            .min_h(theme.control)
+            .children(partial)
+            .children(said.into_iter().enumerate().map(|(at, said)| {
+                let ink = if at == 0 { c.text } else { c.text_secondary };
+                say(&said, Type::Caption, ink, theme)
+            }))
+            .child(div().flex_1())
+            .children(stop)
+            .into_any_element()
+    }
+}
+
+/// How far a target was read, in words.
+fn target_state(line: &Line) -> String {
+    if line.gone {
+        return tr!("Its connection is not saved any more, so nothing is read from it.");
+    }
+    let loaded = tr!(
+        one: "{count} document loaded",
+        other: "{count} documents loaded",
+        count = line.loaded()
+    );
+    if line.is_loading() {
+        return tr!("{loaded}, reading", loaded = loaded);
+    }
+    if line.not_read {
+        return tr!("Not read: what you agreed to read was reached before it.");
+    }
+    if !line.is_read() {
+        return tr!("Not read");
+    }
+    match line.more() {
+        More::None => tr!("{loaded}, all there are", loaded = loaded),
+        _ => tr!("{loaded}, more may exist", loaded = loaded),
+    }
+}
+
+/// What `table`, over `before`, keeps among `now`: the same documents, wherever they are.
+fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Places {
+    let kept = table.places(false);
+    let place = |row: usize| now.found(before, before.key_of(row)).filter(|_| same);
+    let selected = table.selected().iter().copied();
+    let selected = selected.filter(|key| same && now.found(before, *key).is_some());
+    let active = kept.active.and_then(place);
+    Places {
+        active: active.or(kept.active),
+        anchor: place(kept.anchor).unwrap_or(kept.anchor),
+        pointed: kept.pointed && active.is_some(),
+        selected: Some(selected.collect()),
+    }
+}
+
+fn result_columns(
+    several: &Several,
+    seen: &Seen,
+    widths: &HashMap<String, f32>,
+    theme: &Theme,
+) -> Vec<Column> {
+    let [narrow, widest] = theme.widths.column;
+    let sides =
+        2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
+    let given = |name: &str| widths.get(name).map(|width| width * theme.scale);
+    let of_target = several.lines().iter().zip(&seen.names).map(|(line, name)| {
+        let text = beside(name, &line.goal.database);
+        let path = path_words(&line.goal.way);
+        text.chars()
+            .count()
+            .saturating_add(path.chars().count())
+            .saturating_add(3)
+    });
+    let longest = wide(of_target.max().unwrap_or(0), theme) + sides;
+    // In a narrow window there is to be room for the documents beside it.
+    let most = if seen.compact { narrow * 2.0 } else { widest };
+    let target = given(TARGET).unwrap_or_else(|| longest.min(most));
+    let mut all = vec![Column::new(TARGET, tr!("Target"), target.clamp(narrow, widest)).pinned()];
+    let group = several.lines().iter().any(|line| line.goal.way.is_group());
+    all.extend(several.columns().iter().map(|column| {
+        let name = column.name();
+        let is_id = column.key == ColumnKey::Id;
+        let label = match (is_id, group) {
+            (true, true) => tr!("ID or path"),
+            (true, false) => tr!("ID"),
+            (false, _) => name.clone(),
+        };
+        let kind = column.kind.filter(|_| !is_id);
+        let said = kind.map(type_name);
+        let head = label.chars().count().saturating_add(
+            said.as_ref()
+                .map_or(0, |said| said.chars().count().saturating_add(3)),
+        );
+        let width =
+            given(&name).unwrap_or_else(|| wide(column.characters.max(head), theme) + sides);
+        let mut drawn = Column::new(name, label, width.clamp(narrow, widest));
+        if let (Some(kind), Some(said)) = (kind, said) {
+            drawn = drawn.type_icon(DataIcon::of(kind)).kind(said);
+        }
+        drawn
+    }));
+    all
+}
+
+/// The forms that rows are copied in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Tabs,
+    Typed,
+    Csv,
+}
+
+/// Whether the rows at `rows` are all of one database of one connection: a text that does not name
+/// the target would hide where each came from, and a reference is only right in its own.
+fn of_one_database(documents: &Documents, rows: &BTreeSet<usize>) -> bool {
+    let all = rows.iter();
+    let mut all = all.map(|row| Some(documents.target(*row)?.2.goal.base()));
+    let first = all.next();
+    first.is_none_or(|first| all.all(|this| this == first))
+}
+
+/// The cells at `rows` in the columns as they are shown, or in `column` alone, as text. Whole
+/// rows begin with their target. Each row is written as a value of its own database.
+fn written(
+    documents: &Documents,
+    rows: &BTreeSet<usize>,
+    column: Option<&str>,
+    form: Form,
+) -> Option<String> {
+    let names: Vec<String> = match column {
+        Some(column) => vec![column.to_owned()],
+        None => {
+            let names = documents.names.iter().cloned();
+            std::iter::once(TARGET.to_owned()).chain(names).collect()
+        }
+    };
+    let header = |name: &String| match (name == TARGET, documents.columns.get(name)) {
+        (true, _) => reserved_name(wire!("target")),
+        (_, Some((ColumnKey::Id, _))) => id_name(),
+        _ => name.clone(),
+    };
+    let headers: Vec<String> = names.iter().map(header).collect();
+    let row = |at: usize| Copied {
+        headers: headers.clone(),
+        rows: vec![names.iter().map(|name| documents.value(at, name)).collect()],
+    };
+    let first = documents.this(*rows.first()?)?;
+    Some(match form {
+        Form::Typed => typed_rows(
+            &Copied {
+                headers: headers.clone(),
+                rows: rows.iter().flat_map(|at| row(*at).rows).collect(),
+            },
+            first,
+        ),
+        Form::Tabs => {
+            let lines = rows
+                .iter()
+                .filter_map(|at| Some(tab_separated(&row(*at), documents.this(*at)?)));
+            lines.collect::<Vec<_>>().join("\n")
+        }
+        Form::Csv => {
+            let none = Copied {
+                headers: headers.clone(),
+                rows: Vec::new(),
+            };
+            let mut text = columns_csv(&none, first);
+            let head = text.len();
+            for at in rows {
+                let one = columns_csv(&row(*at), documents.this(*at)?);
+                text.push_str(one.get(head..)?);
+            }
+            text
+        }
+    })
+}

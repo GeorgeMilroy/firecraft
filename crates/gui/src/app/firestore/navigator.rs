@@ -19,6 +19,7 @@ use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{self, Reading, halted::Why, listed::Listed, words};
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::shell::Destination;
+use firecraft_ui_core::app::workspace::model;
 use gpui::{Context, SharedString, Window};
 
 use super::super::AppView;
@@ -293,6 +294,14 @@ pub(in crate::app) const fn icon_of(kind: SpotKind) -> Icon {
         SpotKind::Collection => Icon::Folder,
         SpotKind::Document => Icon::FileText,
     }
+}
+
+/// The icon of what the tab at `place` shows; none for a tab that is not of Firestore.
+pub(in crate::app) fn icon_of_place(place: &model::Place) -> Option<Icon> {
+    if place.kind == model::KindId::QUERY_RESULT {
+        return Some(Icon::Rows2);
+    }
+    Spot::of(place).map(|spot| icon_of(spot.kind()))
 }
 
 impl AppView {

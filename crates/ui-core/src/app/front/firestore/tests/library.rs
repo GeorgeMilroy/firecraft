@@ -565,7 +565,7 @@ mod kept_queries {
     }
 
     #[test]
-    fn a_query_of_several_databases_runs_on_the_one_in_front_or_says_so() {
+    fn a_query_of_several_databases_runs_on_the_one_in_front_or_asks_where() {
         covers!("FS-056");
         let mut rig = Rig::with_orders();
         rig.put_in("other", "orders/one");
@@ -584,7 +584,9 @@ mod kept_queries {
         rig.read(Reading::Open(third.clone()));
         rig.forget();
         rig.deed(LibraryDeed::OpenSaved { id, run: true });
-        assert!(rig.problem());
+        // None of them is in front, so it asks where, and sends nothing yet.
+        assert!(!rig.problem());
+        assert!(rig.front.firestore.choosing.is_some());
         assert_eq!((rig.front_spot(), rig.sent()), (third, 0));
     }
 

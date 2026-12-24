@@ -1,0 +1,251 @@
+//! The tabs of queries that run on several targets, among the others of Firestore.
+
+use firecraft_engine::Invoker;
+use firecraft_engine::commands::saved_queries::DatabaseView;
+use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
+use firecraft_model::firestore::DatabaseName;
+use firecraft_model::firestore::query::{Answers, Query};
+
+use super::choosing::Choosing;
+use super::{QUERY_RESULT, Several};
+use crate::app::connections::Connections;
+use crate::app::front::firestore::asking::{Asking, Then, ids_in, place_of};
+use crate::app::front::firestore::collection::Answered;
+use crate::app::front::firestore::running::Reader;
+use crate::app::front::firestore::spot::Spot;
+use crate::app::front::firestore::{Asker, Firestore, Reading, words};
+use crate::app::workspace::model::{TabId, Visit, Workspace};
+
+impl Firestore {
+    /// The result that `tab` shows of a query on several targets.
+    #[must_use]
+    pub fn several(&self, tab: TabId) -> Option<&Several> {
+        self.results.get(&tab)
+    }
+
+    /// The databases that `view` is known to have: its default one, those that were added by hand
+    /// or marked, and those that were listed and open (CON-111).
+    #[must_use]
+    pub fn known_databases(&self, view: &ConnectionView) -> Vec<String> {
+        let mut all = vec![view.default_database.clone()];
+        let resources = view.resources.iter();
+        let ours = resources.filter(|it| it.kind == ResourceKindName::FirestoreDatabase);
+        all.extend(ours.map(|it| it.name.clone()));
+        if let Some(databases) = self.databases(&view.id) {
+            for database in databases.all() {
+                if words::shut(database).is_some() {
+                    all.retain(|id| *id != database.id);
+                } else {
+                    all.push(database.id.clone());
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|id| seen.insert(id.clone()));
+        all
+    }
+
+    /// Takes the tabs of `workspace` that show such a result, and lets go of what no tab shows.
+    pub(in super::super) fn let_go_of_results(&mut self, workspace: &Workspace) {
+        for tab in workspace.tabs() {
+            if tab.visit().place.kind == QUERY_RESULT {
+                let result = self.results.entry(tab.id());
+                let result = result.or_insert_with(|| Several::restored(&tab.visit().detail));
+                if !tab.loaded() {
+                    result.put_away();
+                }
+            }
+        }
+        self.results.retain(|tab, result| {
+            if workspace.tab(*tab).is_some() {
+                return true;
+            }
+            // One that was closed can be opened again, and reads its targets then.
+            result.put_away();
+            workspace.closed().iter().any(|closed| closed.tab == *tab)
+        });
+    }
+
+    /// Takes in what arrived for them. Whether a request ended.
+    pub(in super::super) fn follow_results(
+        &mut self,
+        reader: &Reader,
+        connections: &Connections,
+    ) -> bool {
+        let mut ended = false;
+        for (tab, result) in &mut self.results {
+            if result.follow(&reader.in_tab(*tab), connections) {
+                ended = true;
+                for line in result.lines() {
+                    self.library.ran(&line.goal.connection, &line.goal.database);
+                }
+            }
+        }
+        ended
+    }
+
+    /// `to` shows the same query on the same targets as `from`, and has read nothing.
+    pub(in crate::app::front) fn hand_on_result(&mut self, from: TabId, to: TabId) {
+        if let Some(result) = self.results.get(&from).map(Several::copied) {
+            let size = self.page_size(from);
+            let _ = self.set_page_size(to, size);
+            self.results.insert(to, result);
+        }
+    }
+
+    /// Does what was asked of such a tab. None when it is not about one.
+    pub(in super::super) fn perform_on_results(
+        &mut self,
+        reading: &Reading,
+        (engine, invoker): (&Reader, &Invoker),
+        workspace: &mut Workspace,
+        connections: &Connections,
+    ) -> Option<bool> {
+        let (tab, again) = match reading {
+            Reading::ChooseTargets(tab) => {
+                self.begin_targets(*tab, connections);
+                return Some(false);
+            }
+            Reading::RunOnTargets(false) => {
+                self.choosing = None;
+                return Some(false);
+            }
+            Reading::RunOnTargets(true) => {
+                return Some(self.run_on_targets(engine, workspace, connections));
+            }
+            Reading::MoreOf(tab, at) => {
+                self.results.get_mut(tab)?.more(&engine.in_tab(*tab), *at);
+                return Some(false);
+            }
+            Reading::Load(tab) => (*tab, true),
+            Reading::Clear(tab)
+            | Reading::Refresh(tab)
+            | Reading::Stop(tab)
+            | Reading::Again(tab)
+            | Reading::Answer(Asker::Tab(tab), _) => (*tab, false),
+            _ => return None,
+        };
+        let result = self.results.get_mut(&tab)?;
+        let reader = engine.in_tab(tab);
+        match reading {
+            Reading::Clear(_) => workspace.set_loaded(tab, false),
+            Reading::Stop(_) => {
+                result.stop();
+                // Without its query there is nothing that it shows.
+                if !result.is_loaded() {
+                    workspace.set_loaded(tab, false);
+                }
+            }
+            Reading::Answer(_, go_on) => result.answer(&reader, connections, *go_on),
+            _ if result.is_lost() && result.asked().is_none() => {}
+            _ => {
+                workspace.set_loaded(tab, true);
+                if result.asked().is_none() {
+                    result.load(invoker);
+                } else {
+                    result.read(&reader, connections, again);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// Asks where the query that is written in `tab` runs: once it is answered, when it asks for
+    /// something itself (FS-208).
+    fn begin_targets(&mut self, tab: TabId, connections: &Connections) {
+        let edition = self.edition_in(tab);
+        let Some(collection) = self.collection(tab) else {
+            return;
+        };
+        let checked = collection.builder.checked(edition);
+        let Some(query) = checked.runnable().cloned() else {
+            return;
+        };
+        let mut at = collection.spot().clone();
+        if let Some(named) = &query.database {
+            at.database.clone_from(named);
+        }
+        let mut given = collection.answered().cloned().unwrap_or_default();
+        if let Some(ids) = ids_in(&query, collection.spot()) {
+            given.answers.wildcards.extend(ids.wildcards);
+        }
+        self.preset = None;
+        self.choose_answered(query, at, given, connections);
+    }
+
+    /// Asks for what `query` needs, with what was `given` before as a start, and then where it
+    /// runs. `at` is the collection that it reads now, or the database.
+    pub(in super::super) fn choose_answered(
+        &mut self,
+        query: Query,
+        at: Spot,
+        given: Answered,
+        connections: &Connections,
+    ) {
+        if !query.needs_answers() {
+            if let Some(at) = place_of(&query, &at, &Answers::default()) {
+                self.choose(query, Answers::default(), &at, connections);
+            }
+            return;
+        }
+        let edition = self.edition(&at);
+        let project = connections.get(&at.connection);
+        let this = project.and_then(|it| DatabaseName::new(&it.project_id, &at.database));
+        if let Some(this) = this {
+            self.questions = self.questions.wrapping_add(1);
+            let number = self.questions;
+            let asking = Asking::new(Then::Choose, query, at, this, edition, &given, number);
+            self.asking = Some(asking);
+        }
+    }
+
+    /// Opens the question where `query`, which reads `at`, runs.
+    pub(in super::super) fn choose(
+        &mut self,
+        query: Query,
+        answers: Answers,
+        at: &Spot,
+        connections: &Connections,
+    ) {
+        self.questions = self.questions.wrapping_add(1);
+        let scope: Option<Vec<DatabaseView>> = self.preset.take();
+        self.choosing = Choosing::new(
+            (query, answers),
+            at,
+            scope.as_deref(),
+            connections,
+            |view| self.known_databases(view),
+            self.questions,
+        );
+    }
+
+    /// Runs what was chosen, in a tab of its own.
+    fn run_on_targets(
+        &mut self,
+        engine: &Reader,
+        workspace: &mut Workspace,
+        connections: &Connections,
+    ) -> bool {
+        if self
+            .choosing
+            .as_ref()
+            .is_none_or(|choosing| choosing.refusal().is_some())
+        {
+            return false;
+        }
+        let Some((query, answers, goals)) = self.choosing.take().and_then(Choosing::settle) else {
+            return false;
+        };
+        let Some(mut result) = Several::new(&query, answers, goals) else {
+            return false;
+        };
+        let Some(place) = result.place() else {
+            return false;
+        };
+        let (tab, _) = workspace.open(Visit::at(place), true);
+        workspace.set_loaded(tab, true);
+        result.read(&engine.in_tab(tab), connections, true);
+        self.results.insert(tab, result);
+        true
+    }
+}

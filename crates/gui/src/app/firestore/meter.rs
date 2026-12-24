@@ -21,7 +21,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Button> {
         let state = &self.front.firestore;
-        let tab = self.front.firestore_tab();
+        let tab = self.front.firestore_tab().or_else(|| {
+            // A result of several targets counts with its first one here, and says all below it.
+            let tab = self.tab_in_front()?;
+            let first = state.several(tab)?.lines().first()?;
+            Some((tab, first.goal.base()))
+        });
         if tab.is_none() && state.databases(&view.id).is_none() {
             return None;
         }

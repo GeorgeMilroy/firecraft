@@ -657,6 +657,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - **Change connection** shows the same path, query and view with another connection. What was read
   goes at once, and so does the local filter; where the database is not known there, those that are
   known are offered.
+- One query on up to 20 targets: databases of one or several connections, collections and
+  collection groups. Its results stand in one read-only tab with a Target column that stays in
+  place. Each target is read, paged, counted and refused on its own, and a row opens in a tab of
+  its own connection.
 
 ### Changed
 

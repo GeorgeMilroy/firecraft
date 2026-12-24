@@ -18,7 +18,7 @@ use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::Destination;
 use firecraft_ui_core::app::workspace::model::{
-    Area, Direction, PaneId, SplitId, Splitter, Tab, TabId,
+    Area, Direction, KindId, PaneId, SplitId, Splitter, Tab, TabId,
 };
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
@@ -516,6 +516,9 @@ impl AppView {
                 .child(self.firestore_view(tab, &spot, theme, window, cx))
                 .into_any_element();
         }
+        if let Some(result) = self.result_view(tab, theme, cx) {
+            return content.child(result).into_any_element();
+        }
         let shown = match place {
             Some(place) if place.kind.is_overview() => {
                 let id = place.connection.clone();
@@ -641,6 +644,7 @@ impl AppView {
         let kind = match Spot::of(place) {
             Some(spot) => spot.kind().name(),
             None if place.kind.is_overview() => tr!("Overview"),
+            None if place.kind == KindId::QUERY_RESULT => tr!("Query result"),
             None => tr!("Unknown type"),
         };
         tr!(
@@ -652,10 +656,8 @@ impl AppView {
 
     /// The icon of its type; the overview has that of its environment.
     fn tab_icon(&self, tab: &Tab, view: &ConnectionView) -> Icon {
-        Spot::of(&tab.visit().place).map_or_else(
-            || connections::environment(view).icon(),
-            |spot| navigator::icon_of(spot.kind()),
-        )
+        navigator::icon_of_place(&tab.visit().place)
+            .unwrap_or_else(|| connections::environment(view).icon())
     }
 
     /// The strip of `pane`, or of all of them; none where there is no tab.
@@ -907,6 +909,7 @@ impl AppView {
                 Some(Icon::Database),
                 vec![Action::ChangeConnection(tab)],
             )
+            .unless(self.front.why_not_change_connection(tab))
             .unless(alone)
             .into(),
         );
@@ -1012,10 +1015,8 @@ impl AppView {
                     ),
                     None => closed.shown_title.clone(),
                 };
-                let icon = Spot::of(at).map_or_else(
-                    || view.map(|view| connections::environment(view).icon()),
-                    |spot| Some(navigator::icon_of(spot.kind())),
-                );
+                let icon = navigator::icon_of_place(at)
+                    .or_else(|| view.map(|view| connections::environment(view).icon()));
                 let keys = (place == 0 && !self.is_web())
                     .then(|| keys::shown(shortcuts::REOPEN_CLOSED_TAB));
                 Deed::new(label, icon, vec![Action::ReopenTab(place)])

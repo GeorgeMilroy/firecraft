@@ -260,6 +260,32 @@ fn a_page_after_the_first_is_not_a_run() {
     assert_eq!(rig.history(&json!({}))["total"], 0);
 }
 
+/// UX-024: a run on several targets says the entry of the first target that ran, which holds the
+/// query and the answers of all of them. One that was refused before has none.
+#[test]
+fn a_run_on_several_targets_says_the_entry_of_the_first_that_ran() {
+    covers!("UX-024", "FS-055");
+    let rig = rig();
+    let real = rig.real();
+    let at = run_query_at(GOOGLE, "(default)", "");
+    rig.firestore.answer(&at, 200, &answer(&[]));
+    let gone = json!({"connection": "00000000-0000-4000-8000-000000000000"});
+    let said = |targets: Value| {
+        let params = json!({
+            "query": users_query(&json!({})), "recordHistory": true, "targets": targets,
+        });
+        let running = rig.invoker().invoke("firestore.queries.run_many", &params);
+        rig.spawner.run_until_stalled();
+        running.history().now()
+    };
+    let there = |path: &str| json!({"connection": real, "collection": path});
+    let targets = json!([gone, there("users"), there("people")]);
+    assert_eq!(said(targets), Recorded::As(1));
+    let entry = rig.ok("firestore.history.get", &json!({"entry": 1}));
+    assert_eq!(entry["run"]["query"]["target"]["path"], "users");
+    assert_eq!(said(json!([gone])), Recorded::NotRun);
+}
+
 /// A run on several targets is one entry for each target's connection and database, with the
 /// query as it was moved there; an aggregation is a run too (FS-055).
 #[test]

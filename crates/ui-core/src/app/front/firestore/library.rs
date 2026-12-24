@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use firecraft_engine::commands::query_history::{self, EntryView};
 use firecraft_engine::commands::saved_queries::{
-    self, DatabaseParams, DatabaseUse, FolderView, SavedQueryView, ScopeParams, ScopeView,
+    self, DatabaseParams, DatabaseUse, DatabaseView, FolderView, SavedQueryView, ScopeParams,
+    ScopeView,
 };
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{
@@ -44,6 +45,9 @@ pub enum LibraryDeed {
     OpenRun { entry: u64, run: bool },
     /// The same of a saved query, by its ID.
     OpenSaved { id: String, run: bool },
+    /// Asks where a saved query runs that is saved for several databases, by its ID, and runs it on
+    /// those that are chosen (FS-212).
+    RunOnScope(String),
     /// Asks for the name to save something under, or the new name of something saved.
     Name(Naming),
     /// Writes the query of the tab over the saved query that it was opened from.
@@ -61,6 +65,7 @@ impl std::fmt::Debug for LibraryDeed {
             Self::ReadAgain => wire!("read_again"),
             Self::OpenRun { .. } => wire!("open_run"),
             Self::OpenSaved { .. } => wire!("open_saved"),
+            Self::RunOnScope(_) => wire!("run_on_scope"),
             Self::Name(_) => wire!("name"),
             Self::SaveChanges(_) => wire!("save_changes"),
             Self::Delete(_) => wire!("delete"),
@@ -582,6 +587,8 @@ pub(super) struct Found {
     pub front: Option<InFront>,
     pub origin: Option<Origin>,
     pub run: bool,
+    /// The databases it is saved for, when it runs on those (FS-212).
+    pub scope: Option<Vec<DatabaseView>>,
 }
 
 /// What was given to a run, as the history keeps it.
@@ -605,6 +612,8 @@ enum Fetch {
 struct Opening {
     fetch: Fetch,
     run: bool,
+    /// It runs on the databases that it is saved for.
+    on_scope: bool,
     front: Option<InFront>,
 }
 
@@ -817,7 +826,12 @@ impl Library {
     ) {
         let params = query_history::EntryParams { entry };
         let fetch = Fetch::Run(engine.call::<query_history::Get>(params));
-        self.opening = Some(Opening { fetch, run, front });
+        self.opening = Some(Opening {
+            fetch,
+            run,
+            on_scope: false,
+            front,
+        });
     }
 
     pub(super) fn open_saved(
@@ -829,7 +843,20 @@ impl Library {
     ) {
         let params = saved_queries::IdParams { id: id.to_owned() };
         let fetch = Fetch::Saved(engine.call::<saved_queries::Get>(params));
-        self.opening = Some(Opening { fetch, run, front });
+        self.opening = Some(Opening {
+            fetch,
+            run,
+            on_scope: false,
+            front,
+        });
+    }
+
+    /// Reads the saved query `id` to run it on the databases that it is saved for.
+    pub(super) fn open_on_scope(&mut self, engine: &Invoker, id: &str, front: Option<InFront>) {
+        self.open_saved(engine, id, true, front);
+        if let Some(opening) = &mut self.opening {
+            opening.on_scope = true;
+        }
     }
 
     fn follow_opening(&mut self) -> Option<Found> {
@@ -838,20 +865,31 @@ impl Library {
             Fetch::Run(running) => ended(running)?.map(|got| {
                 let query = read_query(got.text.as_bytes()).ok();
                 let place = Ok((got.run.connection, Some(got.run.database)));
-                (query, Some(got.answers), place, None, true)
+                (query, Some(got.answers), place, None, (true, None))
             }),
             Fetch::Saved(running) => ended(running)?.map(|got| {
                 let query = read_query(got.text.as_bytes()).ok();
                 let named = query.as_ref().and_then(|query| query.database.clone());
                 let (saved, front) = (got.saved, opening.front.as_ref());
-                let place = place_for(&saved.scope, &saved.databases, named, front);
+                let mut place = place_for(&saved.scope, &saved.databases, named, front);
+                let mut scope = None;
+                if let ScopeView::Databases(all) = &saved.scope
+                    && opening.run
+                    && all.len() > 1
+                    && (opening.on_scope || place.is_err())
+                    && let Some(first) = all.iter().find(|on| on.unresolved.is_none())
+                {
+                    place = Ok((first.connection.clone(), Some(first.database.clone())));
+                    scope = Some(all.clone());
+                }
                 // One whose text names another database than its scope is looked at first.
                 let may_run = !saved.databases.needs_choice;
-                (query, None, place, Some((saved.id, saved.name)), may_run)
+                let origin = Some((saved.id, saved.name));
+                (query, None, place, origin, (may_run, scope))
             }),
         };
         let Opening { run, front, .. } = self.opening.take()?;
-        let (query, answers, place, origin, may_run) = match found {
+        let (query, answers, place, origin, (may_run, scope)) = match found {
             Ok(found) => found,
             Err(error) => {
                 self.problem = Some(report(&error, &tr!("The query was not opened.")));
@@ -887,6 +925,7 @@ impl Library {
             database,
             front,
             run: run && may_run,
+            scope,
         })
     }
 

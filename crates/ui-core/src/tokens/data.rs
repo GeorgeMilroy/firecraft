@@ -53,6 +53,10 @@ pub const WRITTEN_BYTES: usize = 4 * 1_024 * 1_024;
 /// How much of a page is taken in before the interface goes on, in documents and in bytes of
 /// their JSON.
 pub const TAKEN_AT_ONCE: usize = 64;
+
+/// How many databases are listed at once where the targets of a query are chosen: more are looked
+/// for by name.
+pub const LISTED_TARGETS: usize = 60;
 pub const TAKEN_BYTES: usize = 256 * 1_024;
 /// How many documents that others took the place of are let go before the interface goes on.
 pub const LET_GO_AT_ONCE: usize = 1_000;

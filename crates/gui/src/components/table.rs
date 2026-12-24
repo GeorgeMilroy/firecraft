@@ -176,6 +176,10 @@ pub trait Rows {
     fn number(&self, row: usize) -> usize {
         row.saturating_add(1)
     }
+    /// What `row` is called; none where the text of its first cell says it.
+    fn name(&self, _row: usize) -> Option<SharedString> {
+        None
+    }
     /// How many rows hold `row`, one inside the other.
     fn level(&self, _row: usize) -> usize {
         0
@@ -1947,12 +1951,16 @@ impl Draw<'_> {
         let c = theme.colors;
         let selected = self.table.is_selected(row);
         let top = to_f64(row) * self.frame.row - self.frame.down.offset;
+        let named = || {
+            let first = self.table.columns.first()?;
+            let cell = self.table.rows.cell(row, &first.id);
+            Some(cell.spoken.clone().unwrap_or_else(|| inert(&cell.text)))
+        };
         let first = self
             .table
-            .columns
-            .first()
-            .map(|column| self.table.rows.cell(row, &column.id))
-            .map(|cell| cell.spoken.clone().unwrap_or_else(|| inert(&cell.text)))
+            .rows
+            .name(row)
+            .or_else(named)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| SharedString::from(row.saturating_add(1).to_string()));
         div()

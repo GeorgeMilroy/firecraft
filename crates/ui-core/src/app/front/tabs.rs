@@ -2,17 +2,18 @@
 //! is decided in [`Workspace`](crate::app::workspace::model::Workspace); here it is joined with what a
 //! tab holds, with the connection in use and with what must be asked first.
 
-use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
+use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 
 use super::firestore::spot::Spot;
-use super::firestore::words;
 use super::{Action, Front};
 use crate::app::connections;
 use crate::app::layout::LayoutClass;
 use crate::app::settings::Setting;
 use crate::app::shell::Destination;
-use crate::app::workspace::model::{Area, Direction, PaneId, Place, SplitRefusal, TabId, Visit};
+use crate::app::workspace::model::{
+    Area, Direction, KindId, PaneId, Place, SplitRefusal, TabId, Visit,
+};
 use crate::data_views::value::inert;
 use crate::status::Environment;
 
@@ -142,22 +143,7 @@ impl Front {
         let Some(view) = self.connections.get(connection) else {
             return Vec::new();
         };
-        let mut all = vec![view.default_database.clone()];
-        let resources = view.resources.iter();
-        let ours = resources.filter(|it| it.kind == ResourceKindName::FirestoreDatabase);
-        all.extend(ours.map(|it| it.name.clone()));
-        if let Some(databases) = self.firestore.databases(connection) {
-            for database in databases.all() {
-                if words::shut(database).is_some() {
-                    all.retain(|id| *id != database.id);
-                } else {
-                    all.push(database.id.clone());
-                }
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        all.retain(|id| seen.insert(id.clone()));
-        all
+        self.firestore.known_databases(view)
     }
 
     /// The databases to offer in place of the one of `spot`, when its connection is not known to
@@ -180,6 +166,16 @@ impl Front {
     pub(super) fn title_of(&self, place: &Place) -> String {
         if let Some(spot) = Spot::of(place) {
             return inert(spot.id()).0;
+        }
+        if place.kind == KindId::QUERY_RESULT {
+            let id = place
+                .path
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next());
+            return tr!(
+                "{id}, several targets",
+                id = inert(id.unwrap_or_default()).0
+            );
         }
         self.connections
             .get(&place.connection)
@@ -329,6 +325,7 @@ impl Front {
         if let Some(spot) = self.spot_of(tab) {
             self.firestore.hand_on(&self.engine, tab, copy, &spot);
         }
+        self.firestore.hand_on_result(tab, copy);
         true
     }
 
@@ -338,8 +335,11 @@ impl Front {
         let Some(tab) = self.workspace.reopen(place) else {
             return false;
         };
-        if let Some((was, Some(spot))) = was {
-            self.firestore.hand_on(&self.engine, was, tab, &spot);
+        if let Some((was, spot)) = was {
+            if let Some(spot) = spot {
+                self.firestore.hand_on(&self.engine, was, tab, &spot);
+            }
+            self.firestore.hand_on_result(was, tab);
         }
         true
     }
@@ -385,9 +385,24 @@ impl Front {
 
     // ----- another connection -------------------------------------------------------------------
 
+    /// Why `tab` cannot change to another connection (UX-083); none when it can.
+    #[must_use]
+    pub fn why_not_change_connection(&self, tab: TabId) -> Option<String> {
+        let kind = &self.workspace.tab(tab)?.visit().place.kind;
+        (*kind == KindId::QUERY_RESULT).then(|| {
+            tr!(
+                "This result is of several targets, each with a connection of its own. Run the \
+                 query on other targets instead."
+            )
+        })
+    }
+
     /// Shows the same place of `tab` with the connection `id` (UX-309). What was read goes at
     /// once, and nothing is asked for.
     fn set_connection(&mut self, tab: TabId, id: &str) -> bool {
+        if self.why_not_change_connection(tab).is_some() {
+            return false;
+        }
         let from = self.spot_of(tab);
         let Some(project) = self.connections.get(id).map(|it| it.project_id.clone()) else {
             return false;

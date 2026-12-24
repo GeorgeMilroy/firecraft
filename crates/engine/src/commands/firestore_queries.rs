@@ -66,6 +66,7 @@ use crate::firestore::queries::{
 use crate::firestore::{Reach, collection_path, document_path, page_size, reach, record_query_run};
 use crate::invocation::PartialResult;
 use crate::meter::{Figures, PathKey};
+use crate::recorded::RunRecord;
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// A query that cannot run as asked (FS-048, FS-057): as the query model names it.
@@ -263,6 +264,11 @@ pub struct FailureView {
     /// **Index this query may need** (FS-051), derived from the query by FireCraft (KC-606);
     /// only for a query sent to a real database and refused in a category FS-051 names.
     pub index: Option<IndexNeeded>,
+    /// The error itself, for an interface in this process, which says it in its own words. It is
+    /// not a part of the result.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub source: Error,
 }
 
 impl FailureView {
@@ -293,6 +299,7 @@ impl FailureView {
                 .collect(),
             message,
             index,
+            source: error.clone(),
         }
     }
 }
@@ -1321,15 +1328,16 @@ struct TargetPlace {
     path: Option<PathKey>,
 }
 
-/// Runs the first page of `query` on `target`, the target's number being `number`.
+/// Runs the first page of `query`, of `page` documents, on `target`, whose number is `number`.
+/// The first run that is recorded tells `told` its entry.
 async fn run_target(
     context: &Context,
     query: &Query,
     params: &RunManyParams,
     target: &TargetParams,
-    number: usize,
-    page: u64,
+    (number, page): (usize, u64),
     place: &mut TargetPlace,
+    told: &mut Option<RunRecord>,
 ) -> Result<PageOutput, PageError> {
     let reach = reach(context, &target.connection)
         .await
@@ -1359,8 +1367,9 @@ async fn run_target(
     if params.record_history {
         record_query_run(
             context,
-            // It is an entry for each target, and none stands for the run.
-            None,
+            // It is an entry for each target. The first stands for the run: it holds the query and
+            // the answers that every other one has.
+            told.take().as_ref(),
             reach.connection(),
             database.name().database(),
             context.ports().clock.now_utc(),
@@ -1444,6 +1453,7 @@ impl Command for RunMany {
                 documents: 0,
                 unread: 0,
             };
+            let mut told = Some(context.history().clone());
             for (number, target) in params.targets.iter().enumerate() {
                 let mut place = TargetPlace {
                     database: target.database.clone(),
@@ -1467,8 +1477,16 @@ impl Command for RunMany {
                     output.targets.push(shown);
                     continue;
                 }
-                let read =
-                    run_target(&context, &query, &params, target, number, page, &mut place).await;
+                let read = run_target(
+                    &context,
+                    &query,
+                    &params,
+                    target,
+                    (number, page),
+                    &mut place,
+                    &mut told,
+                )
+                .await;
                 let spent;
                 shown.database = place.database;
                 match place.path {

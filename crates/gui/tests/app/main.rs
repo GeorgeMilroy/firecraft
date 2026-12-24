@@ -39,6 +39,7 @@ mod querying;
 mod rig;
 mod say;
 mod settings;
+mod several;
 mod shell;
 mod unread;
 mod vault;

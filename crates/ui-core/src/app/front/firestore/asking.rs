@@ -80,6 +80,8 @@ pub enum Then {
     Open,
     /// Opens it and runs it there.
     OpenAndRun,
+    /// Asks on which targets it runs (FS-211).
+    Choose,
 }
 
 /// The open question. See the module documentation.

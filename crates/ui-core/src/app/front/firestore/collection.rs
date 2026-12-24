@@ -25,6 +25,7 @@ use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind};
 use firecraft_model::json::{Style, write};
 
 use self::arranged::Arranged;
+pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
 use super::halted::{Halted, Why};
@@ -671,6 +672,21 @@ impl std::fmt::Debug for Collection {
             .field(wire!("unread"), &self.unread())
             .finish_non_exhaustive()
     }
+}
+
+/// Why nothing is done with everything of a result of which `unread` documents cannot be read.
+pub(super) fn not_all(unread: u64) -> Option<String> {
+    (unread > 0).then(|| {
+        tr!(
+            one: "{count} document of this result cannot be read here, so nothing is done with \
+                  all of it at once. Select the rows you mean in the table, one by one or as a \
+                  range.",
+            other: "{count} documents of this result cannot be read here, so nothing is done \
+                    with all of it at once. Select the rows you mean in the table, one by one \
+                    or as a range.",
+            count = unread
+        )
+    })
 }
 
 impl Collection {
@@ -1946,18 +1962,7 @@ impl Collection {
     /// that the user picked goes on.
     #[must_use]
     pub fn why_not_all(&self) -> Option<String> {
-        let unread = self.unread();
-        (unread > 0).then(|| {
-            tr!(
-                one: "{count} document of this result cannot be read here, so nothing is done with \
-                      all of it at once. Select the rows you mean in the table, one by one or as a \
-                      range.",
-                other: "{count} documents of this result cannot be read here, so nothing is done \
-                        with all of it at once. Select the rows you mean in the table, one by one \
-                        or as a range.",
-                count = unread
-            )
-        })
+        not_all(self.unread())
     }
 
     /// How the documents at `spots`, for which something is offered now, were chosen. The rows that

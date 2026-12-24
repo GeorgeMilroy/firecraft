@@ -1,0 +1,1056 @@
+//! The tab of one query that runs on several targets (FS-211): collections, collection groups and
+//! databases, of one connection or of several. The documents stand in one table, those of a target
+//! together; each target is counted, read on, refused and tried again on its own. The documents
+//! live here only, and go with the tab (SEC-091).
+//!
+//! The first pages are one command, so that one question stands before a large read of all of them
+//! (PRD-015). Everything after that is a target's own.
+
+pub mod choosing;
+pub mod goal;
+mod tab;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use firecraft_engine::commands::firestore_queries::{
+    FailureView, PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery,
+};
+use firecraft_engine::commands::query_history;
+use firecraft_engine::{Invocation, Invoker, Recorded, RunRecord};
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+use firecraft_model::firestore::query::{Answers, Query, read_query, write_query};
+use firecraft_model::firestore::{DatabaseName, FieldPath};
+use firecraft_model::json::{Style, Value as Json, write};
+
+use self::goal::{Goal, Way, kept, read_kept, target_in};
+use super::collection::{Column, Rows, Tally, not_all};
+use super::halted::Halted;
+use super::library::answers_of;
+use super::query::index::{Index, Refusal, member, part_of, refusal_in};
+use super::query::{given, in_short};
+use super::rows;
+use super::running::{LargeRead, Reader, Running, Step};
+use super::spot::Spot;
+use super::words::{Sought, after_unreadable, is_unreadable};
+use crate::app::connections::Connections;
+use crate::app::following::ended;
+use crate::app::view::Load;
+use crate::app::workspace::model::{Detail, KindId, Place};
+use crate::data_views::layout::ColumnKey;
+use crate::data_views::rows::{DataRow, More};
+use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
+use crate::wire;
+
+/// The result of a query on several targets (FS-300).
+pub const QUERY_RESULT: KindId = KindId::QUERY_RESULT;
+
+/// What a tab runs.
+pub struct Plan {
+    /// The query, on the first of the targets. Its parameters are still in it.
+    query: Query,
+    answers: Answers,
+}
+
+/// One target, and how far it was read.
+pub struct Line {
+    pub goal: Goal,
+    /// The database that its documents are of; none before it was asked.
+    this: Option<DatabaseName>,
+    /// How many of its documents are shown, and how many are of pages that were read whole.
+    shown: usize,
+    whole: usize,
+    /// How many documents were read in all, as the engine counts them for the next page.
+    loaded: u64,
+    unread: u64,
+    unread_coming: u64,
+    next: Option<String>,
+    more: More,
+    first_read_time: Option<String>,
+    confirmed: Option<LargeRead>,
+    /// It is a part of the run that is on its way, and nothing ended it yet.
+    awaited: bool,
+    running: Option<Running<PageOutput>>,
+    refusal: Refusal,
+    pub halted: Option<Halted>,
+    /// What was agreed to be read was reached before it (PRD-015).
+    pub not_read: bool,
+    read: bool,
+    asks: Option<LargeRead>,
+    /// Its connection is not there any more, so nothing is asked of it.
+    pub gone: bool,
+}
+
+impl Line {
+    fn new(goal: Goal) -> Self {
+        Self {
+            goal,
+            this: None,
+            shown: 0,
+            whole: 0,
+            loaded: 0,
+            unread: 0,
+            unread_coming: 0,
+            next: None,
+            more: More::None,
+            first_read_time: None,
+            confirmed: None,
+            awaited: false,
+            running: None,
+            refusal: Refusal::default(),
+            halted: None,
+            not_read: false,
+            read: false,
+            asks: None,
+            gone: false,
+        }
+    }
+
+    /// The same target, of which nothing was read.
+    fn anew(&self) -> Self {
+        let mut line = Self::new(self.goal.clone());
+        line.gone = self.gone;
+        line
+    }
+
+    /// How many of its documents are shown.
+    #[must_use]
+    pub const fn loaded(&self) -> usize {
+        self.shown
+    }
+
+    /// How many arrived and cannot be read (SEC-061).
+    #[must_use]
+    pub const fn unread(&self) -> u64 {
+        self.unread.saturating_add(self.unread_coming)
+    }
+
+    #[must_use]
+    pub const fn more(&self) -> More {
+        self.more
+    }
+
+    /// Whether a page of it was read to its end.
+    #[must_use]
+    pub const fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// Whether something of it is on its way.
+    #[must_use]
+    pub const fn is_loading(&self) -> bool {
+        self.awaited || self.running.is_some()
+    }
+
+    /// Whether its next page can be asked for.
+    #[must_use]
+    pub const fn has_next(&self) -> bool {
+        self.next.is_some() && !self.is_loading() && !self.gone
+    }
+
+    #[must_use]
+    pub const fn this(&self) -> Option<&DatabaseName> {
+        self.this.as_ref()
+    }
+
+    /// Takes in the end of a page whose documents are there.
+    fn take_page(&mut self, output: PageOutput) {
+        let coming = std::mem::take(&mut self.unread_coming);
+        self.unread = self.unread.saturating_add(coming.max(output.unread));
+        if !self.read {
+            self.first_read_time = output.first_read_time;
+        }
+        self.read = true;
+        self.not_read = false;
+        self.whole = self.shown;
+        self.loaded = output.loaded;
+        self.next = output.next;
+        self.more = if output.more_may_follow {
+            More::MayExist
+        } else {
+            More::None
+        };
+        self.halted = output.error.map(|error| {
+            if error.code == wire!("firestore.next_page_unknown") {
+                Halted::next_page_unknown()
+            } else {
+                let next = if is_unreadable(error.code) {
+                    after_unreadable()
+                } else {
+                    tr!(
+                        "The server stopped before the end (code {code}). Choose Try again.",
+                        code = error.code
+                    )
+                };
+                let what = tr!("Not all of this target was read. What arrived is shown.");
+                with_refusal(Halted::stopped_by_server(what, next), &error)
+            }
+        });
+    }
+
+    /// A page of it, or its first, was refused.
+    fn refuse(&mut self, error: &Error, refusal: Refusal) {
+        let what = self.missing();
+        self.halted = Some(Halted {
+            said: refusal.said,
+            index: refusal.index,
+            ..Halted::refused_query(error, &what, Sought::Listing)
+        });
+    }
+
+    /// What is not there of it.
+    fn missing(&self) -> String {
+        if self.shown > self.whole || self.unread_coming > 0 {
+            tr!("Not all of this target was read. What arrived is shown.")
+        } else if self.read {
+            tr!("The next page of this target was not read.")
+        } else {
+            tr!("This target was not read.")
+        }
+    }
+
+    fn stop(&mut self) {
+        if self.is_loading() {
+            self.awaited = false;
+            self.running = None;
+            self.halted = Some(Halted::stopped(self.missing()));
+        }
+    }
+}
+
+/// `halted` with what the server said, and the index that is needed.
+fn with_refusal(halted: Halted, error: &FailureView) -> Halted {
+    let Refusal { said, index } = refusal_of(error);
+    Halted {
+        said,
+        index,
+        ..halted
+    }
+}
+
+fn refusal_of(error: &FailureView) -> Refusal {
+    Refusal {
+        said: error.message.as_ref().map(|it| it.shown.clone()),
+        index: error.index.as_ref().map(Index::from),
+    }
+}
+
+/// What was read together of all targets. The documents of a target stand together, in the order
+/// of the targets.
+#[derive(Default)]
+struct Body {
+    lines: Vec<Line>,
+    rows: Rows,
+    tally: Tally,
+    /// How many documents arrived, those that went again among them.
+    arrived: usize,
+    /// Which line the target of the running command with this number is.
+    asked: Vec<usize>,
+}
+
+impl Body {
+    fn new(lines: Vec<Line>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+
+    /// Where the documents of the target `line` begin. There are twenty at most.
+    fn start(&self, line: usize) -> usize {
+        let before = self.lines.iter().take(line);
+        before.fold(0, |sum, line| sum.saturating_add(line.shown))
+    }
+
+    /// Takes in a part of the target `at`.
+    fn take_part(&mut self, at: usize, json: Option<&Json>) {
+        let start = self.start(at);
+        let Some(line) = self.lines.get_mut(at) else {
+            return;
+        };
+        if let Some(refusal) = json.and_then(refusal_in) {
+            line.refusal = refusal;
+            return;
+        }
+        // One that is no document counts as one that cannot be read, whatever it is (SEC-061).
+        let document = json
+            .and_then(|json| member(json, wire!("document")))
+            .zip(line.this.as_ref())
+            .and_then(|(json, this)| rows::document(&write(json, Style::Compact), this));
+        let Some(document) = document else {
+            line.unread_coming = line.unread_coming.saturating_add(1);
+            return;
+        };
+        let row = rows::row(document, line.goal.way.is_group());
+        self.tally.read(self.arrived, &row, !line.read);
+        self.arrived = self.arrived.saturating_add(1);
+        self.rows
+            .insert(start.saturating_add(line.shown), Arc::new(row));
+        line.shown = line.shown.saturating_add(1);
+    }
+
+    /// Takes the documents of the target `at` from the one numbered `from` on out again.
+    fn cut(&mut self, at: usize, from: usize) {
+        let start = self.start(at);
+        let Some(line) = self.lines.get_mut(at) else {
+            return;
+        };
+        line.unread_coming = 0;
+        if line.shown <= from {
+            return;
+        }
+        while line.shown > from {
+            line.shown = line.shown.saturating_sub(1);
+            let _ = self.rows.remove(start.saturating_add(line.shown));
+        }
+        // They may have brought a name, or a type.
+        self.tally = Tally::default();
+        for (at, row) in self.rows.iter().enumerate() {
+            self.tally.read(at, row, true);
+        }
+        self.arrived = self.rows.len();
+    }
+
+    /// The columns: the ID, and every field at the top of the documents.
+    fn columns(&self, before: &[Column]) -> Vec<Column> {
+        let known: HashMap<&ColumnKey, usize> = before
+            .iter()
+            .map(|column| (&column.key, column.characters))
+            .collect();
+        // A column keeps its width while others are read.
+        let wide = |key: &ColumnKey, now: usize| known.get(key).map_or(now, |was| now.max(*was));
+        let fields = self.tally.discovery.names().iter().filter_map(|name| {
+            let key = ColumnKey::Field(FieldPath::of(name)?);
+            Some(Column {
+                characters: wide(&key, self.tally.characters(name)),
+                kind: self.tally.kind(name),
+                key,
+            })
+        });
+        let id = Column {
+            characters: wide(&ColumnKey::Id, self.tally.id_characters()),
+            key: ColumnKey::Id,
+            kind: None,
+        };
+        std::iter::once(id).chain(fields).collect()
+    }
+}
+
+/// See the module documentation.
+pub struct Several {
+    /// None in a restored tab until its query came from the history.
+    plan: Option<Rc<Plan>>,
+    /// The targets as the session keeps them.
+    noted: Option<Arc<str>>,
+    /// The entry of the history that holds the query, and what tells it.
+    entry: Option<u64>,
+    record: Option<RunRecord>,
+    /// Its query is not kept anywhere.
+    lost: bool,
+    fetch: Option<Invocation<query_history::GetOutput>>,
+    shown: Body,
+    /// What takes the place of `shown` once it is whole (FS-012).
+    coming: Option<Body>,
+    running: Option<Running<RunManyOutput>>,
+    /// The run on its way is one that the history records, and no refresh.
+    is_run: bool,
+    asks: Option<LargeRead>,
+    confirmed: Option<LargeRead>,
+    /// Why nothing was run, or not anew.
+    pub halted: Option<Halted>,
+    columns: Rc<Vec<Column>>,
+    revision: u64,
+    loads: u64,
+    behind: bool,
+}
+
+impl std::fmt::Debug for Several {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(wire!("several"))
+            .field(wire!("targets"), &self.shown.lines.len())
+            .field(wire!("rows"), &self.shown.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Several {
+    fn over(plan: Option<Rc<Plan>>, goals: Vec<Goal>) -> Self {
+        Self {
+            plan,
+            noted: kept(&goals).map(Into::into),
+            entry: None,
+            record: None,
+            lost: false,
+            fetch: None,
+            shown: Body::new(goals.into_iter().map(Line::new).collect()),
+            coming: None,
+            running: None,
+            is_run: false,
+            asks: None,
+            confirmed: None,
+            halted: None,
+            columns: Rc::default(),
+            revision: 0,
+            loads: 0,
+            behind: false,
+        }
+    }
+
+    /// `query` on `goals`, of which nothing was asked yet; none without a target that can be.
+    pub(super) fn new(query: &Query, answers: Answers, goals: Vec<Goal>) -> Option<Self> {
+        let query = Query {
+            target: goals.first()?.way.target()?,
+            database: None,
+            // What is calculated is asked for apart, of one collection.
+            aggregations: Vec::new(),
+            ..query.clone()
+        };
+        Some(Self::over(Some(Rc::new(Plan { query, answers })), goals))
+    }
+
+    /// What the session kept in `detail` of such a tab.
+    pub(super) fn restored(detail: &Detail) -> Self {
+        let goals = read_kept(detail.view.as_deref());
+        let mut tab = Self::over(None, goals);
+        tab.noted.clone_from(&detail.view);
+        tab.entry = detail.query;
+        tab.lost = detail.query.is_none();
+        tab
+    }
+
+    /// The same query on the same targets, of which nothing was read, for a duplicate.
+    pub(super) fn copied(&self) -> Self {
+        let lines = self.shown.lines.iter().map(Line::anew).collect();
+        Self {
+            noted: self.noted.clone(),
+            entry: self.entry,
+            record: self.record.clone(),
+            lost: self.lost,
+            shown: Body::new(lines),
+            ..Self::over(self.plan.clone(), Vec::new())
+        }
+    }
+
+    /// Lets go of what was read. The query and its targets stay.
+    pub(super) fn put_away(&mut self) {
+        if self.is_loaded() {
+            let loads = self.loads.wrapping_add(1);
+            let revision = self.revision.wrapping_add(1);
+            *self = Self {
+                loads,
+                revision,
+                ..self.copied()
+            };
+        }
+    }
+
+    fn is_loaded(&self) -> bool {
+        let line = |line: &Line| line.read || line.is_loading() || line.halted.is_some();
+        self.running.is_some()
+            || self.halted.is_some()
+            || self.asks.is_some()
+            || !self.shown.rows.is_empty()
+            || self.shown.lines.iter().any(line)
+    }
+
+    /// The place of the tab: that of its first target.
+    pub(super) fn place(&self) -> Option<Place> {
+        let spot = self.shown.lines.first()?.goal.spot();
+        Some(Place {
+            kind: QUERY_RESULT,
+            ..spot.place()
+        })
+    }
+
+    // ----- asking -------------------------------------------------------------------------------
+
+    /// Asks for the first page of every target: a new run, or the same documents again. What is
+    /// shown stays until those of a refresh have come.
+    pub(super) fn read(&mut self, engine: &Reader, connections: &Connections, run: bool) {
+        self.confirmed = None;
+        self.is_run = run;
+        self.send(engine, connections);
+    }
+
+    fn send(&mut self, engine: &Reader, connections: &Connections) {
+        self.running = None;
+        self.coming = None;
+        self.asks = None;
+        self.halted = None;
+        self.follow_connections(connections);
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        let mut lines: Vec<Line> = self.shown.lines.iter().map(Line::anew).collect();
+        let mut asked = Vec::new();
+        let mut targets = Vec::new();
+        for (at, line) in lines.iter_mut().enumerate() {
+            let project = connections.get(&line.goal.connection);
+            line.this =
+                project.and_then(|it| DatabaseName::new(&it.project_id, &line.goal.database));
+            if line.this.is_some() {
+                line.awaited = true;
+                asked.push(at);
+                targets.push(line.goal.params());
+            }
+        }
+        if targets.is_empty() {
+            self.halted = Some(Halted::stopped_by_server(
+                tr!("The query was not run."),
+                tr!("None of its connections is there any more. Choose other targets."),
+            ));
+            return;
+        }
+        let params = RunManyParams {
+            query: write_query(&plan.query, Style::Compact).into(),
+            answers: given(&plan.answers),
+            targets,
+            page_size: engine.page_size(),
+            record_history: self.is_run,
+        };
+        let running = engine.call_confirming::<RunMany>(params, self.confirmed);
+        if self.is_run {
+            self.record = running.history();
+        }
+        self.running = Some(running);
+        let body = Body {
+            asked,
+            ..Body::new(lines)
+        };
+        // Each keeps what it says while its page is read anew.
+        for line in &mut self.shown.lines {
+            line.stop();
+        }
+        if self.shown.lines.iter().any(Line::is_read) {
+            self.coming = Some(body);
+        } else {
+            self.replace(body);
+        }
+    }
+
+    /// Asks for the next page of the target `at`, or for its first again.
+    pub(super) fn more(&mut self, engine: &Reader, at: usize) {
+        let whole = self.shown.lines.get(at).map(|line| line.whole);
+        let (Some(plan), Some(whole), None) = (self.plan.clone(), whole, &self.running) else {
+            return;
+        };
+        // A page that was not read to its end is read anew.
+        self.shown.cut(at, whole);
+        let Some(line) = self.shown.lines.get_mut(at) else {
+            return;
+        };
+        if line.gone || line.is_loading() || line.this.is_none() {
+            return;
+        }
+        if line.read && line.next.is_none() {
+            // Nothing says where the next page begins: the target is read from its first page on.
+            let mut anew = line.anew();
+            anew.this = line.this.take();
+            anew.confirmed = line.confirmed;
+            anew.shown = line.shown;
+            *line = anew;
+            self.shown.cut(at, 0);
+        }
+        let Some(line) = self.shown.lines.get_mut(at) else {
+            return;
+        };
+        let params = QueryParams {
+            connection: line.goal.connection.clone(),
+            database: Some(line.goal.database.clone()),
+            query: write_query(&plan.query, Style::Compact).into(),
+            answers: given(&plan.answers),
+            place: line.goal.place(),
+            page_size: engine.page_size(),
+            loaded: line.loaded,
+            read_time: line.first_read_time.clone().filter(|_| line.next.is_some()),
+            after: line.next.clone(),
+            // One that the run did not come to runs now.
+            record_history: line.not_read,
+        };
+        line.halted = None;
+        line.asks = None;
+        line.refusal = Refusal::default();
+        line.running = Some(engine.call_confirming::<RunQuery>(params, line.confirmed));
+        self.show();
+    }
+
+    /// Goes on after the question before a large read, or does not.
+    pub(super) fn answer(&mut self, engine: &Reader, connections: &Connections, go_on: bool) {
+        if let Some(asks) = self.asks.take() {
+            if go_on {
+                self.confirmed = Some(asks);
+                self.send(engine, connections);
+            } else {
+                let what = if self.is_read() {
+                    tr!("The targets were not read again: what is shown is from before.")
+                } else {
+                    tr!("The query was not run.")
+                };
+                self.halted = Some(Halted::declined(what));
+            }
+            return;
+        }
+        let at = self.shown.lines.iter().position(|it| it.asks.is_some());
+        let Some(at) = at else {
+            return;
+        };
+        if let Some(line) = self.shown.lines.get_mut(at)
+            && let Some(asks) = line.asks.take()
+        {
+            if go_on {
+                line.confirmed = Some(asks);
+                self.more(engine, at);
+            } else {
+                line.halted = Some(Halted::declined(line.missing()));
+            }
+        }
+    }
+
+    /// Stops every target.
+    pub(super) fn stop(&mut self) {
+        self.fetch = None;
+        if self.running.take().is_some() && self.coming.take().is_some() {
+            let what = tr!("The targets were not read again: what is shown is from before.");
+            self.halted = Some(Halted::stopped(what));
+        }
+        self.shown.lines.iter_mut().for_each(Line::stop);
+        self.show();
+    }
+
+    /// Asks this device for the query of a restored tab, and then runs it.
+    pub(super) fn load(&mut self, invoker: &Invoker) {
+        self.halted = None;
+        if let Some(entry) = self.entry {
+            let params = query_history::EntryParams { entry };
+            self.fetch = Some(invoker.call::<query_history::Get>(params));
+        }
+    }
+
+    // ----- following ----------------------------------------------------------------------------
+
+    /// Takes the documents of a connection that went out, and asks nothing of it any more.
+    pub(super) fn follow_connections(&mut self, connections: &Connections) {
+        if !matches!(connections.load(), Some(Load::Ready(_))) {
+            return;
+        }
+        let mut went = false;
+        for body in [Some(&mut self.shown), self.coming.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            for at in 0..body.lines.len() {
+                let Some(line) = body.lines.get_mut(at) else {
+                    continue;
+                };
+                let gone = connections.get(&line.goal.connection).is_none();
+                if gone && !line.gone {
+                    *line = Line {
+                        shown: line.shown,
+                        gone,
+                        ..Line::new(line.goal.clone())
+                    };
+                    body.cut(at, 0);
+                    went = true;
+                } else if !gone {
+                    line.gone = false;
+                }
+            }
+        }
+        if went {
+            self.show();
+        }
+    }
+
+    /// Takes in what arrived. Whether a request ended.
+    pub(super) fn follow(&mut self, engine: &Reader, connections: &Connections) -> bool {
+        self.follow_connections(connections);
+        self.follow_record();
+        self.follow_fetch(engine, connections);
+        self.behind = false;
+        let mut room = (TAKEN_AT_ONCE, TAKEN_BYTES);
+        let (mut over, mut changed) = (false, false);
+        while let Some(running) = &mut self.running {
+            if room.0 == 0 || room.1 == 0 {
+                self.behind = true;
+                break;
+            }
+            match running.step() {
+                None => break,
+                Some(Step::Part(part)) => {
+                    room = less(room, part.len());
+                    let json = part_of(&part);
+                    let body = self.coming.as_mut().unwrap_or(&mut self.shown);
+                    let number = json.as_ref().and_then(target_in);
+                    let at = number.and_then(|number| body.asked.get(number).copied());
+                    // What names no target counts, so that nothing is left out in silence.
+                    body.take_part(at.unwrap_or(0), json.as_ref().filter(|_| at.is_some()));
+                    changed = true;
+                }
+                Some(Step::Ended(result)) => {
+                    self.running = None;
+                    self.take_run(result);
+                    (over, changed) = (true, true);
+                }
+            }
+        }
+        for at in 0..self.shown.lines.len() {
+            while let Some(running) = self
+                .shown
+                .lines
+                .get_mut(at)
+                .and_then(|line| line.running.as_mut())
+            {
+                if room.0 == 0 || room.1 == 0 {
+                    self.behind = true;
+                    break;
+                }
+                match running.step() {
+                    None => break,
+                    Some(Step::Part(part)) => {
+                        room = less(room, part.len());
+                        self.shown.take_part(at, part_of(&part).as_ref());
+                        changed = true;
+                    }
+                    Some(Step::Ended(result)) => {
+                        self.take_next(at, result);
+                        (over, changed) = (true, true);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.show();
+        }
+        over
+    }
+
+    /// The page of the target `at` ended.
+    fn take_next(&mut self, at: usize, result: Result<PageOutput, Error>) {
+        let Some(line) = self.shown.lines.get_mut(at) else {
+            return;
+        };
+        line.running = None;
+        match result {
+            Ok(output) => line.take_page(output),
+            Err(error) => {
+                line.asks = LargeRead::of(&error, line.loaded, 0);
+                if line.asks.is_none() {
+                    let refusal = std::mem::take(&mut line.refusal);
+                    line.refuse(&error, refusal);
+                }
+            }
+        }
+    }
+
+    /// The run on all targets ended.
+    fn take_run(&mut self, result: Result<RunManyOutput, Error>) {
+        let anew = self.coming.is_some();
+        let body = self.coming.as_mut().unwrap_or(&mut self.shown);
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                self.asks = LargeRead::of(&error, 0, 0);
+                if anew {
+                    self.coming = None;
+                }
+                if self.asks.is_some() {
+                    self.shown
+                        .lines
+                        .iter_mut()
+                        .for_each(|it| it.awaited = false);
+                    return;
+                }
+                let what = if anew {
+                    tr!("The targets were not read again: what is shown is from before.")
+                } else {
+                    for line in &mut self.shown.lines {
+                        line.stop();
+                    }
+                    tr!("The query was not run to its end.")
+                };
+                self.halted = Some(Halted::refused_query(&error, &what, Sought::Listing));
+                return;
+            }
+        };
+        for target in output.targets {
+            let line = body.asked.get(target.target);
+            let Some(line) = line.and_then(|at| body.lines.get_mut(*at)) else {
+                continue;
+            };
+            line.awaited = false;
+            line.not_read = target.not_read;
+            if let Some(page) = target.page {
+                line.take_page(page);
+            } else if let Some(error) = target.error {
+                line.refuse(&error.source, refusal_of(&error));
+            }
+        }
+        // Agreeing covers what was asked, and not the pages after it.
+        self.confirmed = None;
+        for line in &mut body.lines {
+            // A target that the answer does not name was not read.
+            line.stop();
+        }
+        if let Some(body) = self.coming.take() {
+            self.replace(body);
+        }
+    }
+
+    fn replace(&mut self, body: Body) {
+        self.shown = body;
+        self.columns = Rc::default();
+        self.loads = self.loads.wrapping_add(1);
+        self.show();
+    }
+
+    fn show(&mut self) {
+        let columns = self.shown.columns(&self.columns);
+        if columns != *self.columns {
+            self.columns = Rc::new(columns);
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn follow_record(&mut self) {
+        let Some(record) = &self.record else {
+            return;
+        };
+        match record.now() {
+            Recorded::NotYet | Recorded::OnItsWay => return,
+            Recorded::As(entry) => self.entry = Some(entry),
+            Recorded::NotRun => {}
+            Recorded::NotKept => self.entry = None,
+        }
+        self.record = None;
+    }
+
+    fn follow_fetch(&mut self, engine: &Reader, connections: &Connections) {
+        let Some(result) = self.fetch.as_mut().and_then(ended) else {
+            return;
+        };
+        self.fetch = None;
+        let plan = match result {
+            Ok(got) => self.plan_of(got),
+            Err(error) if error.code() == query_history::NOT_FOUND => None,
+            Err(error) => {
+                let what = tr!("The query could not be read from the history on this device.");
+                self.halted = Some(Halted::refused(&error, &what, Sought::Listing));
+                return;
+            }
+        };
+        if let Some(plan) = plan {
+            self.plan = Some(Rc::new(plan));
+            self.read(engine, connections, true);
+        } else {
+            self.lost = true;
+        }
+    }
+
+    /// The query of an entry of the history, when that is of one of the targets: another one was
+    /// not run here.
+    fn plan_of(&self, got: query_history::GetOutput) -> Option<Plan> {
+        let mut query = read_query(got.text.as_bytes()).ok()?;
+        let run = &got.run;
+        let ran = |line: &&Line| {
+            let goal = &line.goal;
+            goal.connection == run.connection
+                && goal.database == run.database
+                && Some(&goal.way) == Way::of(&query.target).as_ref()
+        };
+        self.shown.lines.iter().find(ran)?;
+        query.target = self.shown.lines.first()?.goal.way.target()?;
+        query.database = None;
+        Some(Plan {
+            query,
+            answers: answers_of(got.answers),
+        })
+    }
+
+    /// What the session keeps of it beside `detail`, and whether the history has still to say which
+    /// entry its query became.
+    pub(super) fn noted(&mut self, detail: &Detail) -> (Detail, bool) {
+        self.follow_record();
+        let detail = Detail {
+            query: self.entry,
+            view: self.noted.clone(),
+            ..detail.clone()
+        };
+        (detail, self.record.is_some())
+    }
+
+    // ----- what is shown ------------------------------------------------------------------------
+
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        &self.shown.lines
+    }
+
+    /// The documents, those of a target together. A copy is made at once.
+    #[must_use]
+    pub const fn rows(&self) -> &Rows {
+        &self.shown.rows
+    }
+
+    #[must_use]
+    pub const fn columns(&self) -> &Rc<Vec<Column>> {
+        &self.columns
+    }
+
+    /// Rises with everything that changes what is shown.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Which load the rows are of: another ends every selection (UX-207).
+    #[must_use]
+    pub const fn loads(&self) -> u64 {
+        self.loads
+    }
+
+    /// The target that brought the document at `row`, and the place of the document among its own.
+    #[must_use]
+    pub fn target_of(&self, row: usize) -> Option<(usize, usize)> {
+        let mut left = row;
+        for (at, line) in self.shown.lines.iter().enumerate() {
+            if left < line.shown {
+                return Some((at, left));
+            }
+            left = left.saturating_sub(line.shown);
+        }
+        None
+    }
+
+    /// Where the document at `row` is: with the target that brought it, and no other (FS-211).
+    #[must_use]
+    pub fn spot_of(&self, row: usize) -> Option<Spot> {
+        let (at, _) = self.target_of(row)?;
+        let line = self.shown.lines.get(at)?;
+        Some(line.goal.spot_of(self.shown.rows.get(row)?))
+    }
+
+    /// The document at `spot`, when it was loaded here.
+    #[must_use]
+    pub fn found(&self, spot: &Spot) -> Option<&DataRow> {
+        let mut first = 0_usize;
+        for line in &self.shown.lines {
+            let start = first;
+            first = first.saturating_add(line.shown);
+            let goal = &line.goal;
+            if goal.connection != spot.connection || goal.database != spot.database {
+                continue;
+            }
+            let rows = self.shown.rows.iter_from(start).take(line.shown);
+            let found = rows.map(|row| &**row).find(|row| {
+                let path = spot.path().unwrap_or_default();
+                path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// The query has a projection, so that no row is the whole document (FS-045).
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        let plan = self.plan.as_ref();
+        plan.is_some_and(|plan| plan.query.projected_fields().is_some())
+    }
+
+    /// What the query asks, in a few words; none when it asks for everything or is not known yet.
+    #[must_use]
+    pub fn in_short(&self) -> Option<String> {
+        in_short(&self.plan.as_ref()?.query)
+    }
+
+    /// The query and what was answered to it; none while a restored tab has not read it.
+    #[must_use]
+    pub fn asked(&self) -> Option<(&Query, &Answers)> {
+        let plan = self.plan.as_ref()?;
+        Some((&plan.query, &plan.answers))
+    }
+
+    /// Whether something of the tab is on its way.
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        self.running.is_some()
+            || self.fetch.is_some()
+            || self.shown.lines.iter().any(Line::is_loading)
+    }
+
+    /// Whether every target is read anew, so that none can be read on.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Whether anything was read.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        self.shown.lines.iter().any(Line::is_read) || !self.shown.rows.is_empty()
+    }
+
+    /// Whether the restored tab has nothing that it could run.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost || self.shown.lines.is_empty()
+    }
+
+    pub(super) const fn is_behind(&self) -> bool {
+        self.behind
+    }
+
+    /// The question before a large read that waits for an answer, and the target it is about: all
+    /// of them when there is none.
+    #[must_use]
+    pub fn asks(&self) -> Option<(LargeRead, Option<usize>)> {
+        let of_line = || {
+            let mut lines = self.shown.lines.iter().enumerate();
+            lines.find_map(|(at, line)| Some((line.asks?, Some(at))))
+        };
+        self.asks.map(|asks| (asks, None)).or_else(of_line)
+    }
+
+    /// How many documents arrived and cannot be read, of all targets (SEC-061).
+    #[must_use]
+    pub fn unread(&self) -> u64 {
+        let lines = self.shown.lines.iter();
+        lines.fold(0, |sum, line| sum.saturating_add(line.unread()))
+    }
+
+    /// Why nothing is done with everything at once (SEC-061).
+    #[must_use]
+    pub fn why_not_all(&self) -> Option<String> {
+        not_all(self.unread())
+    }
+
+    /// How many targets were read, and how many could not be.
+    #[must_use]
+    pub fn counted(&self) -> (usize, usize) {
+        let lines = &self.shown.lines;
+        let failed = |line: &&Line| line.halted.is_some() || line.gone || line.not_read;
+        (
+            lines.iter().filter(|line| line.read).count(),
+            lines.iter().filter(failed).count(),
+        )
+    }
+
+    /// What the targets are in the words of a list: how many, and how many databases.
+    #[must_use]
+    pub fn count(&self) -> String {
+        tr!(
+            one: "{count} document loaded",
+            other: "{count} documents loaded",
+            count = self.shown.rows.len()
+        )
+    }
+}
+
+/// What is left of `room`, in parts and bytes, after a part of `bytes`.
+const fn less((parts, room): (usize, usize), bytes: usize) -> (usize, usize) {
+    (parts.saturating_sub(1), room.saturating_sub(bytes))
+}

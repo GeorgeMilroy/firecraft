@@ -65,7 +65,7 @@ const fn color_of(kind: Kind) -> Color {
 }
 
 /// The cell of a value. With `typed`, it says its type too, since nothing else does.
-fn cell_of(shown: &Shown, typed: bool) -> Cell {
+pub(super) fn cell_of(shown: &Shown, typed: bool) -> Cell {
     let Some(kind) = shown.kind else {
         return Cell::new("").spoken(shown.accessible.clone());
     };
@@ -96,7 +96,7 @@ fn cell_of(shown: &Shown, typed: bool) -> Cell {
     }
 }
 
-fn id_cell(id: &str, missing: bool, show: &Showing) -> Cell {
+pub(super) fn id_cell(id: &str, missing: bool, show: &Showing) -> Cell {
     let shown = show_id(id, &show.settings);
     if missing {
         let text = tr!("{id} · No document", id = shown.text.as_str());

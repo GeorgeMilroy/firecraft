@@ -23,6 +23,7 @@ pub(super) mod path;
 pub(super) mod peek;
 pub(super) mod picker;
 mod query;
+pub(super) mod several;
 mod show;
 pub(super) mod tab;
 pub(super) mod writing;

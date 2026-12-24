@@ -167,7 +167,7 @@ fn characters(value: &Value) -> usize {
 
 /// What the columns are made of, counted as the rows are read.
 #[derive(Default)]
-pub(super) struct Tally {
+pub(in super::super) struct Tally {
     pub discovery: Discovery,
     values: HashMap<String, Values>,
     /// The most characters an ID has, on the first page and on all.
@@ -176,7 +176,7 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    fn read(&mut self, at: usize, row: &DataRow, of_first: bool) {
+    pub(in super::super) fn read(&mut self, at: usize, row: &DataRow, of_first: bool) {
         self.discovery.read(&row.fields);
         let id = row.id.chars().count();
         self.widest_id = self.widest_id.max(id);
@@ -197,25 +197,25 @@ impl Tally {
         }
     }
 
-    pub(super) fn kind(&self, name: &str) -> Option<Kind> {
+    pub(in super::super) fn kind(&self, name: &str) -> Option<Kind> {
         self.values.get(name).map_or(Some(Kind::Null), Values::kind)
     }
 
     /// The most characters a value of the first page shows, or of a later one when it has none.
-    pub(super) fn characters(&self, name: &str) -> usize {
+    pub(in super::super) fn characters(&self, name: &str) -> usize {
         let of = self.values.get(name);
         of.and_then(|it| it.first.or(it.widest)).unwrap_or(0)
     }
 
-    pub(super) const fn id_characters(&self) -> usize {
+    pub(in super::super) const fn id_characters(&self) -> usize {
         self.first_id
     }
 
-    pub(super) const fn widest_id(&self) -> usize {
+    pub(in super::super) const fn widest_id(&self) -> usize {
         self.widest_id
     }
 
-    pub(super) fn since(&self, name: &str) -> usize {
+    pub(in super::super) fn since(&self, name: &str) -> usize {
         self.values.get(name).map_or(usize::MAX, |it| it.since)
     }
 }

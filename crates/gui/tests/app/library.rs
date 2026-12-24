@@ -19,7 +19,7 @@ use crate::rig::Rig;
 use crate::shell::{is_sound, is_walked, windows};
 
 /// Adds the condition that the age is above 40.
-fn older(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn older(rig: &Rig, stage: &mut Stage<AppView>) {
     condition(rig, stage, "age", ">", "");
     choose(rig, stage, "Type", "Integer");
     let value = last(stage, "TextInput", "Value");

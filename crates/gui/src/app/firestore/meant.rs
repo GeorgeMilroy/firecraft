@@ -42,6 +42,9 @@ impl AppView {
     /// most is selected, the one pointed at. None when the view points at none, and none for a
     /// path without a document.
     pub(super) fn meant(&self, tab: TabId, row: Option<usize>, cx: &App) -> Option<Meant> {
+        if self.is_result(tab) {
+            return self.meant_in_result(tab, row, cx);
+        }
         let state = &self.front.firestore;
         let Some(collection) = state.collection(tab) else {
             let document = state.document(tab)?;
@@ -100,7 +103,7 @@ impl AppView {
         let collection = self.front.firestore.collection(tab);
         match spot
             .path()
-            .filter(|_| collection.is_some_and(|it| it.is_group()))
+            .filter(|_| self.is_result(tab) || collection.is_some_and(|it| it.is_group()))
         {
             Some(path) => short_name(path),
             None => short(spot.id()),

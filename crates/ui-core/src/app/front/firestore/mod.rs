@@ -26,6 +26,7 @@ pub mod remember;
 pub mod rows;
 mod running;
 mod sending;
+pub mod several;
 pub mod spot;
 pub mod versions;
 pub mod way;
@@ -37,6 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
+use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
 };
@@ -60,6 +62,8 @@ use self::peek::{Peek, Shows};
 use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
+use self::several::Several;
+use self::several::choosing::Choosing;
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
@@ -137,6 +141,12 @@ pub enum Reading {
     CalculateAgain(TabId),
     StopCalculating(TabId),
     HideTotals(TabId),
+    /// Asks on which targets the query that is written in a tab runs (FS-211).
+    ChooseTargets(TabId),
+    /// Runs it on the targets that were chosen, or does not.
+    RunOnTargets(bool),
+    /// Reads on in one target of such a tab, or tries it again.
+    MoreOf(TabId, usize),
     /// Goes on with what the open question for values was asked for, or does not.
     Settle(bool),
     /// Shows the runs of its database in a tab, or the query that is written.
@@ -197,6 +207,8 @@ pub struct Question {
     pub asker: Asker,
     /// The collection it would read.
     pub spot: Spot,
+    /// How many targets it would read, all of them from their first page.
+    pub targets: usize,
     pub read: LargeRead,
 }
 
@@ -226,6 +238,12 @@ pub struct Firestore {
     open: HashSet<Spot>,
     listed: HashMap<Spot, Listed>,
     tabs: HashMap<TabId, Content>,
+    /// The results of queries on several targets, those of the closed tabs among them.
+    results: HashMap<TabId, Several>,
+    /// Where such a query is to run.
+    pub choosing: Option<Choosing>,
+    /// The databases of the saved query that is asked about, when it runs on those alone.
+    preset: Option<Vec<DatabaseView>>,
     /// What each tab keeps of the collections in its history, but the one it shows. In memory
     /// only, and for as long as the tab can go back to them.
     kept: HashMap<(TabId, Spot), Kept>,
@@ -399,8 +417,19 @@ impl Firestore {
     #[must_use]
     pub fn question(&self, focused: Option<TabId>) -> Option<Question> {
         let of_tab = focused.and_then(|tab| {
+            if let Some(several) = self.several(tab) {
+                let (read, at) = several.asks()?;
+                let line = several.lines().get(at.unwrap_or(0))?;
+                return Some(Question {
+                    asker: Asker::Tab(tab),
+                    spot: line.goal.spot(),
+                    targets: at.map_or(several.lines().len(), |_| 1),
+                    read,
+                });
+            }
             let collection = self.collection(tab)?;
             Some(Question {
+                targets: 1,
                 asker: Asker::Tab(tab),
                 spot: collection.spot().clone(),
                 read: collection.asks()?,
@@ -409,6 +438,7 @@ impl Firestore {
         of_tab.or_else(|| {
             self.listed.iter().find_map(|(spot, listed)| {
                 Some(Question {
+                    targets: 1,
                     asker: Asker::Listing(spot.clone()),
                     spot: spot.clone(),
                     read: listed.asks()?,
@@ -474,6 +504,7 @@ impl Firestore {
         if !self.peek.as_ref().is_none_or(stays) {
             self.peek = None;
         }
+        self.let_go_of_results(workspace);
         self.writing.let_go(workspace);
         self.remembered.let_go(workspace);
         self.kept
@@ -528,6 +559,10 @@ impl Firestore {
     /// that a query brought some fields of is not the document.
     #[must_use]
     pub fn known_in(&self, tab: TabId, spot: &Spot) -> Option<document::Found> {
+        if let Some(several) = self.several(tab) {
+            let row = several.found(spot).filter(|_| !several.is_partial())?;
+            return Some(document::Found::Document(row.clone()));
+        }
         match self.tabs.get(&tab)? {
             Content::Document(document) => {
                 let found = document.found().filter(|_| document.spot() == spot);
@@ -663,6 +698,7 @@ impl Firestore {
             false
         });
         ended |= self.take_in(&reader);
+        ended |= self.follow_results(&reader, connections);
         self.lay_out(&reader);
         self.judge_everything();
         ended |= self.writing.follow(&reader, connections);
@@ -686,10 +722,12 @@ impl Firestore {
 
     /// Whether a tab has more to take in, or to let go of, than was done at once.
     pub(super) fn is_behind(&self) -> bool {
-        self.tabs.values().any(|content| match content {
-            Content::Collection(collection) => collection.is_behind(),
-            Content::Document(_) => false,
-        })
+        let results = self.results.values().any(Several::is_behind);
+        results
+            || self.tabs.values().any(|content| match content {
+                Content::Collection(collection) => collection.is_behind(),
+                Content::Document(_) => false,
+            })
     }
 
     /// Takes in what the tabs asked for and what has arrived by now. Whether a request ended.
@@ -918,7 +956,13 @@ impl Firestore {
             project(&tab.visit().place.connection)
         };
         let of_tab = |tab: TabId| engine.in_tab(tab);
+        let to_results = (engine, invoker);
+        if let Some(leads) = self.perform_on_results(&reading, to_results, workspace, connections) {
+            return leads;
+        }
         match reading {
+            // Such a tab is not there any more.
+            Reading::ChooseTargets(_) | Reading::RunOnTargets(_) | Reading::MoreOf(..) => {}
             Reading::Browse(id) => {
                 if let Some(view) = connections.get(&id) {
                     self.browse(engine, view);
@@ -1265,7 +1309,10 @@ impl Firestore {
     /// Says why nothing is done with everything that `tab` shows, when not everything could be read
     /// (SEC-061). Whether that is so.
     pub fn refuses_all(&mut self, tab: TabId) -> bool {
-        let why = self.collection(tab).and_then(Collection::why_not_all);
+        let why = match self.several(tab) {
+            Some(several) => several.why_not_all(),
+            None => self.collection(tab).and_then(Collection::why_not_all),
+        };
         self.refuses(why)
     }
 
@@ -1355,6 +1402,7 @@ impl Firestore {
         if !go_on {
             self.asking = None;
             self.opening = None;
+            self.preset = None;
             return false;
         }
         // The answers are to the query that asked, and to no other that came into the tab since.
@@ -1382,6 +1430,10 @@ impl Firestore {
         let Some(there) = place_of(&query, &asking.at, &answers) else {
             return false;
         };
+        if asking.then == Then::Choose {
+            self.choose(query, answers, &there, connections);
+            return false;
+        }
         let here = there == asking.at || query.target.all_descendants;
         if here && matches!(asking.then, Then::Run(_) | Then::Calculate(_)) {
             self.send(engine, asking.then, answers);
@@ -1397,7 +1449,7 @@ impl Firestore {
                 // What is saved for one database is not changed from a tab of another.
                 origin.filter(|_| there.database == asking.at.database)
             }
-            Then::Open | Then::OpenAndRun => self.opening.take(),
+            Then::Open | Then::OpenAndRun | Then::Choose => self.opening.take(),
         };
         let project = &project.project_id;
         let given = (asking.then != Then::Open).then(|| answers.clone());
@@ -1410,7 +1462,7 @@ impl Firestore {
         let then = match asking.then {
             Then::Run(_) | Then::OpenAndRun => Then::Run(tab),
             Then::Calculate(_) => Then::Calculate(tab),
-            Then::Open => return true,
+            Then::Open | Then::Choose => return true,
         };
         self.send(engine, then, answers);
         true
@@ -1465,6 +1517,10 @@ impl Firestore {
             LibraryDeed::OpenSaved { id, run } => {
                 let front = in_front(workspace);
                 self.library.open_saved(engine, &id, run, front);
+            }
+            LibraryDeed::RunOnScope(id) => {
+                let front = in_front(workspace);
+                self.library.open_on_scope(engine, &id, front);
             }
             LibraryDeed::Delete(what) => self.library.ask_delete(engine, connections, what),
             LibraryDeed::Fold(folder) => self.library.fold(folder),
@@ -1581,6 +1637,11 @@ impl Firestore {
         let database = database.unwrap_or_else(|| view.default_database.clone());
         let base = Spot::database(&view.id, database);
         let query = found.query;
+        if let Some(scope) = found.scope {
+            self.preset = Some(scope);
+            self.choose_answered(query, base, Answered::default(), connections);
+            return false;
+        }
         let mut answers = found.answers;
         // The tab in front counts when it is the one the user asked from, unchanged.
         let here = found
@@ -1729,6 +1790,7 @@ mod tests {
     mod peeking;
     mod queries;
     mod session;
+    mod several;
     mod sorting;
     mod tabs;
     mod unread;

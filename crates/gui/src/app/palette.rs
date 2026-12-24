@@ -11,7 +11,7 @@ use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, has_place};
-use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::front::firestore::spot::SpotKind;
 use firecraft_ui_core::app::front::palette::{Entry, Group};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::{Section, Setting};
@@ -25,7 +25,7 @@ use gpui::{
 };
 
 use super::AppView;
-use super::firestore::navigator::icon_of;
+use super::firestore::navigator::{icon_of, icon_of_place};
 use super::offers::{Act, Deed, Offer, alone};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::palette::{self, Event, Palette, Scope};
@@ -209,12 +209,14 @@ impl AppView {
     /// Reading again, and going back and forward, in the tab in front when it shows Firestore.
     fn reading_offers(&self) -> Vec<Offer> {
         let front = &self.front;
-        let Some((id, _)) = front.firestore_tab() else {
+        let Some(tab) = front.workspace.focused_tab() else {
             return Vec::new();
         };
-        let Some(tab) = front.workspace.tab(id) else {
+        let id = tab.id();
+        let result = self.is_result(id);
+        if front.firestore_tab().is_none() && !result {
             return Vec::new();
-        };
+        }
         let web = self.is_web();
         let (read, refresh) = if tab.loaded() {
             (Reading::Refresh(id), tr!("Refresh"))
@@ -238,9 +240,13 @@ impl AppView {
         );
         offers.push(self.clear_offer(id).into());
         let spot = self.front.spot_of(id);
-        if spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {
+        if result || spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {
             offers.push(Self::page_size_offer(id).into());
         }
+        if result {
+            return offers;
+        }
+        offers.extend(self.targets_offer(id));
         offers.push(
             Deed::does(
                 tr!("Edit the path"),
@@ -284,8 +290,7 @@ impl AppView {
                 continue;
             };
             let environment = connections::environment(view);
-            let spot = Spot::of(place);
-            let icon = spot.map_or_else(|| environment.icon(), |spot| icon_of(spot.kind()));
+            let icon = icon_of_place(place).unwrap_or_else(|| environment.icon());
             all.go(
                 format!("open/{:?}", tab.id()),
                 front.tab_title(tab.id()),

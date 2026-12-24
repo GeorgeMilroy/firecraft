@@ -115,13 +115,15 @@ impl AppView {
     fn side_of(&self, view: &ConnectionView, typed: &str, scroll: ScrollHandle) -> Side {
         let fits = |label: &str| typed.is_empty() || label.to_lowercase().contains(typed);
         let overview = tr!("Overview");
+        // The result of several targets is of no single place in the tree.
+        let result = self.tab_in_front().is_some_and(|tab| self.is_result(tab));
         let mut sections = Vec::new();
         if fits(&overview) {
             sections.push(Section {
                 label: view.project_id.clone().into(),
                 nodes: vec![
                     Node::new("overview", overview, Icon::Info)
-                        .here(self.front.firestore_tab().is_none())
+                        .here(self.front.firestore_tab().is_none() && !result)
                         .leads(),
                 ],
             });

@@ -41,6 +41,8 @@ pub(in crate::app) enum Kind {
     Ask(u64),
     Save(u64),
     Remove(u64),
+    /// Where a query runs.
+    Choose(u64),
 }
 
 /// The control of an answer.
@@ -73,6 +75,11 @@ pub(in crate::app) enum Fields {
         folder: Entity<TextField>,
     },
     Ask(Vec<Control>),
+    Choose {
+        /// Only where there are many databases.
+        filter: Option<Entity<TextField>>,
+        path: Entity<TextField>,
+    },
 }
 
 /// The name of an answer, with its place among them.
@@ -102,7 +109,11 @@ impl AppView {
         if let Some(saving) = &firestore.library.saving {
             return Some(Kind::Save(saving.number));
         }
-        firestore.asking.as_ref().map(|it| Kind::Ask(it.number))
+        if let Some(asking) = &firestore.asking {
+            return Some(Kind::Ask(asking.number));
+        }
+        let choosing = firestore.choosing.as_ref();
+        choosing.map(|it| Kind::Choose(it.number))
     }
 
     /// The title, what is said under it, and the tone.
@@ -123,7 +134,7 @@ impl AppView {
                 let path = inert(&path).0;
                 let title = match asking.then {
                     Then::Open => tr!("Which collection?"),
-                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun => {
+                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun | Then::Choose => {
                         tr!("What the query asks for")
                     }
                 };
@@ -132,7 +143,7 @@ impl AppView {
                         "The query reads {path}. Nothing is sent before you run it.",
                         path = path
                     ),
-                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun => {
+                    Then::Run(_) | Then::Calculate(_) | Then::OpenAndRun | Then::Choose => {
                         tr!("It reads {path}.", path = path)
                     }
                 };
@@ -153,6 +164,17 @@ impl AppView {
                 }
                 None => String::new(),
             },
+            Kind::Choose(_) => {
+                let scoped = firestore.choosing.as_ref().is_some_and(|it| it.scoped);
+                let text = if scoped {
+                    tr!("It runs on the databases it is saved for, on each on its own.")
+                } else {
+                    tr!(
+                        "It runs on every chosen collection in every chosen database, on each on its own."
+                    )
+                };
+                return (tr!("Where should the query run?"), text, Tone::Neutral);
+            }
             Kind::Remove(_) => {
                 let title = match library.removing.as_ref().map(|removing| &removing.what) {
                     Some(Doomed::Run(_)) => tr!("Delete this run from the history?"),
@@ -188,6 +210,7 @@ impl AppView {
             Kind::Remove(_) => (Fields::None, None, Vec::new()),
             Kind::Save(_) => self.saving_fields(window, cx),
             Kind::Ask(_) => self.asking_fields(window, cx),
+            Kind::Choose(_) => self.choosing_fields(window, cx),
         }
     }
 
@@ -341,6 +364,9 @@ impl AppView {
                 }
             }
         }
+        if let Fields::Choose { path, .. } = fields {
+            self.sync_choosing(path, cx);
+        }
         let (Fields::Save { name, folder }, Some(saving)) = (fields, &firestore.library.saving)
         else {
             return;
@@ -374,6 +400,7 @@ impl AppView {
             Kind::Ask(_) => Reading::Settle(false),
             Kind::Save(_) => Reading::StopSaving,
             Kind::Remove(_) => Reading::Delete(false),
+            Kind::Choose(_) => Reading::RunOnTargets(false),
         };
         self.perform(read(reading), window, cx);
     }
@@ -386,6 +413,10 @@ impl AppView {
             Some(Kind::Ask(number)) => {
                 self.perform(read(Reading::Settle(true)), window, cx);
                 self.to_first_problem(number, window, cx);
+            }
+            Some(Kind::Choose(_)) => {
+                self.held.to_result = true;
+                self.perform(read(Reading::RunOnTargets(true)), window, cx);
             }
             None => {}
         }
@@ -426,6 +457,7 @@ impl AppView {
                     Then::Open => tr!("Open"),
                     Then::Run(_) | Then::OpenAndRun => tr!("Run"),
                     Then::Calculate(_) => tr!("Calculate"),
+                    Then::Choose => tr!("Go on"),
                 });
                 (self.asking_body(asking, controls, body, theme, cx), confirm)
             }
@@ -445,6 +477,12 @@ impl AppView {
                 let body = self.saving_body(saving, (name, folder), body, theme, cx);
                 (body, confirm)
             }
+            (Kind::Choose(_), Fields::Choose { filter, path }) => match &firestore.choosing {
+                Some(choosing) => {
+                    self.choosing_body(choosing, (filter.as_ref(), path), body, theme, cx)
+                }
+                None => (body, main(String::new())),
+            },
             (Kind::Remove(_), _) => match &firestore.library.removing {
                 Some(removing) => Self::removing_body(removing, body, theme),
                 None => (body, main(String::new())),

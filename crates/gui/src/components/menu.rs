@@ -540,7 +540,7 @@ impl Menu {
     }
 
     /// The submenu at `depth` beside the item that opened it, or before it when there is no room
-    /// after it.
+    /// after it, or below it when there is none on either side.
     fn submenu(
         &self,
         depth: usize,
@@ -553,18 +553,26 @@ impl Menu {
         let above = self.levels.get(depth.checked_sub(1)?)?;
         let from = (*above.places.get(self.levels.get(depth)?.opener)?)?;
         let gap = f32::from(theme.space.xs) + f32::from(theme.hairline);
-        let (left, right) = (f32::from(from.left()), f32::from(from.right()));
-        let width = theme.widths.menu;
-        let room = f32::from(window.viewport_size().width) - f32::from(theme.space.s);
-        let x = if right + gap + width <= room || left - gap - width < 0.0 {
-            right + gap
+        let margin = f32::from(theme.space.s);
+        let after = f32::from(from.right()) + gap;
+        let before = f32::from(from.left()) - gap;
+        let room = f32::from(window.viewport_size().width) - margin - after;
+        // Its own width follows from its items, so it is held by the edge that touches its item: it
+        // would lie over that item otherwise, and take the press that was meant for it.
+        let (corner, x) = if room >= theme.widths.switcher || room >= before {
+            (Anchor::TopLeft, after)
         } else {
-            left - gap - width
+            (Anchor::TopRight, before)
         };
-        let y = f32::from(from.top()) - gap;
+        let y = if room.max(before - margin) < theme.widths.menu {
+            f32::from(from.bottom()) + gap
+        } else {
+            f32::from(from.top()) - gap
+        };
         let panel = self.panel(depth, theme, window, cx)?;
         Some(
             anchored()
+                .anchor(corner)
                 .position(point(px(x), px(y)))
                 .snap_to_window_with_margin(theme.space.s)
                 .child(

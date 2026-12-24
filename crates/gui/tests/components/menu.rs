@@ -9,6 +9,8 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Subscription, Window, div};
 
 pub struct Bar {
+    /// Whether the button is at the right edge of the window.
+    at_end: bool,
     button: Entity<MenuButton>,
     chosen: Vec<SharedString>,
     _events: Subscription,
@@ -16,7 +18,12 @@ pub struct Bar {
 
 impl Render for Bar {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        keys::root(div().p_4().flex().child(self.button.clone()))
+        let bar = div()
+            .p_4()
+            .flex()
+            .w_full()
+            .when(self.at_end, |el| el.justify_end());
+        keys::root(bar.child(self.button.clone()))
     }
 }
 
@@ -46,12 +53,17 @@ fn entries() -> Vec<Entry> {
 }
 
 fn stage(width: f32) -> Stage<Bar> {
+    stage_of(width, false, entries())
+}
+
+fn stage_of(width: f32, at_end: bool, entries: Vec<Entry>) -> Stage<Bar> {
     Setup::new(width, 420.0).mount(|_, cx| {
-        let button = cx.new(|_| MenuButton::new("Actions", None, entries()));
+        let button = cx.new(|_| MenuButton::new("Actions", None, entries));
         let events = cx.subscribe(&button, |bar: &mut Bar, _, id, _| {
             bar.chosen.push(id.clone())
         });
         Bar {
+            at_end,
             button,
             chosen: Vec::new(),
             _events: events,
@@ -160,4 +172,34 @@ fn a_submenu_stays_in_a_narrow_window() {
         }
     }
     assert_eq!(now(&mut stage), "Code");
+}
+
+#[test]
+fn a_submenu_never_lies_over_the_item_that_opens_it() {
+    covers!(UI: "UX-081");
+    let long = "A tab with a long name · A connection with a name · Production";
+    for (width, at_end) in [(900.0, true), (900.0, false), (360.0, true), (360.0, false)] {
+        let inner = Item::new("long", long).into();
+        let entries = vec![
+            Item::new("first", "First").into(),
+            Item::new("closed", "Recently closed")
+                .entries(vec![inner])
+                .into(),
+        ];
+        let mut stage = stage_of(width, at_end, entries);
+        stage.click_on("Button", "Actions");
+        // The pointer opens it on its way, and the press that follows chooses nothing in it.
+        stage.click_on("MenuItem", "Recently closed");
+        assert!(chosen(&mut stage).is_empty(), "{width}, {at_end}");
+        let tree = stage.tree();
+        let [left, top, right, bottom] = tree.get("Menu", "Recently closed").bounds.unwrap();
+        assert!(left >= 0.0 && right <= width, "{width}, {at_end}");
+        let item = tree.get("MenuItem", "Recently closed").bounds.unwrap();
+        assert!(
+            left >= item[2] || right <= item[0] || top >= item[3] || bottom <= item[1],
+            "{width}, {at_end}: it covers its item"
+        );
+        stage.click_on("MenuItem", long);
+        assert_eq!(chosen(&mut stage), ["long"]);
+    }
 }

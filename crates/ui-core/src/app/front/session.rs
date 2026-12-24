@@ -28,8 +28,8 @@ use crate::app::workspace::model::{
     Direction, KindId, Session, SessionFocus, SessionLayout, SessionTab, Workspace,
 };
 use crate::tokens::workspace::{
-    RATIO_WHOLE, RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE, SESSION_TRIES,
-    SPLIT_RATIO, TITLE_CHARACTERS,
+    LAST_RUN_WAIT, RATIO_WHOLE, RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE,
+    SESSION_TRIES, SPLIT_RATIO, TITLE_CHARACTERS,
 };
 use crate::wire;
 
@@ -40,6 +40,12 @@ enum Phase {
     #[default]
     Unread,
     Reading(Invocation<GetOutput>),
+    /// It could not be read a few times. It is asked for again when the user says so, or when
+    /// the open tabs are not `beside` it any more.
+    Unanswered {
+        code: &'static str,
+        beside: Session,
+    },
     /// What is open may be saved.
     Open,
     /// The record cannot be read, and stays as it is until the user deletes it.
@@ -50,6 +56,8 @@ enum Phase {
 #[derive(Default)]
 pub struct Keeper {
     phase: Phase,
+    /// How often reading it was refused.
+    unanswered: u8,
     /// What was sent last.
     kept: Option<Session>,
     /// The user cleared what was saved, and nothing was saved since.
@@ -60,6 +68,9 @@ pub struct Keeper {
     saving: Option<Invocation<SaveOutput>>,
     /// How often what was sent last was refused.
     refused: u8,
+    /// While the app closes: how long it still waits for a run to say which entry of the history
+    /// it became. Without a time left, it waits no more.
+    closing: Option<Wait>,
     /// The connections of restored tabs whose own records cannot be read, as far as is known.
     withheld: BTreeSet<String>,
 }
@@ -76,13 +87,25 @@ impl Keeper {
     /// Why the tabs of the last time are not here, and none are saved, when that is so.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
-        matches!(self.phase, Phase::Unreadable).then(|| {
-            tr!(
+        match &self.phase {
+            Phase::Unreadable => Some(tr!(
                 "The tabs of last time could not be read, and none are saved now (code {code}). \
                  To have tabs saved again, clear the open tabs and panes under Settings, Data.",
                 code = SESSION_UNREADABLE.as_str()
-            )
-        })
+            )),
+            Phase::Unanswered { code, .. } => Some(tr!(
+                "The tabs of last time could not be read just now, and none are saved until they \
+                 can be (code {code}). They come back only while no other tab is open.",
+                code = *code
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether reading them once more may help.
+    #[must_use]
+    pub const fn can_be_read_again(&self) -> bool {
+        matches!(self.phase, Phase::Unanswered { .. })
     }
 
     /// Whether the connection `id` is saved and cannot be read: its tabs wait for it (LOC-015).
@@ -172,7 +195,7 @@ fn tab_read(tab: saved::Tab) -> Option<SessionTab> {
         path: Some(tab.path).filter(|path| !path.is_empty() && !overview),
         page_size: tab.page_size,
         query: tab.query,
-        view: tab.view.map(view_joined),
+        view: tab.view.map(|view| view_joined(view).into()),
         saved_view: tab.saved_view,
         title: tab.title.map(|title| {
             let title = title.chars();
@@ -303,7 +326,10 @@ impl Front {
         let family = DataFamily::WorkspaceSession;
         if changes.erased || changes.cleared.contains(family.id().as_str()) {
             // The record that could not be read is gone with it.
-            if matches!(self.session.phase, Phase::Unreadable) {
+            if matches!(
+                self.session.phase,
+                Phase::Unreadable | Phase::Unanswered { .. }
+            ) {
                 self.session.phase = Phase::Open;
             }
             // What was cleared stays so until the tabs change.
@@ -317,8 +343,19 @@ impl Front {
         );
         // A tab is restored with the connection that it is of.
         let listed = matches!(self.connections.load(), Some(Load::Ready(_)));
+        if !opened {
+            // Its state says why nothing is read. Once it is open, that is tried anew.
+            self.session.unanswered = 0;
+        }
+        if let Phase::Unanswered { beside, .. } = &self.session.phase
+            && (!opened || *beside != self.workspace.session())
+        {
+            self.read_session_again();
+        }
+        let unread = matches!(self.session.phase, Phase::Unread);
+        let reads = unread && opened && listed && self.is_pause_over();
         match &mut self.session.phase {
-            Phase::Unread if opened && listed => {
+            Phase::Unread if reads => {
                 let reading = self.engine.call::<saved::Get>(GetParams {});
                 self.session.phase = Phase::Reading(reading);
             }
@@ -333,14 +370,45 @@ impl Front {
                         Err(error) if error.code() == SESSION_UNREADABLE => {
                             self.session.phase = Phase::Unreadable;
                         }
-                        // The state of the saved data says why.
-                        Err(_) => self.session.phase = Phase::Unread,
+                        // A passing error: it is asked for again after a pause, a few times.
+                        Err(error) => self.session_unanswered(error.code().as_str()),
                     }
                 }
             }
             _ => {}
         }
         self.note_session();
+    }
+
+    /// Whether the time that this waits for is over.
+    fn is_pause_over(&mut self) -> bool {
+        self.session.wait.is_over(Timing {
+            clock: &self.clock,
+            spawner: &self.spawner,
+            wake: &self.wake,
+        })
+    }
+
+    /// The record could not be read, for a reason that may pass.
+    fn session_unanswered(&mut self, code: &'static str) {
+        self.session.unanswered = self.session.unanswered.saturating_add(1);
+        if self.session.unanswered < SESSION_TRIES {
+            self.session.phase = Phase::Unread;
+            self.session.wait = Wait::Begins(SESSION_PAUSE);
+            // The time begins now.
+            let _ = self.is_pause_over();
+        } else {
+            let beside = self.workspace.session();
+            self.session.phase = Phase::Unanswered { code, beside };
+        }
+    }
+
+    /// Reads the open tabs of the last time once more, after they could not be read.
+    pub(super) fn read_session_again(&mut self) {
+        if self.session.can_be_read_again() {
+            self.session.phase = Phase::Unread;
+            self.session.unanswered = 0;
+        }
     }
 
     /// Puts the saved tabs in place, unless the user opened one meanwhile.
@@ -441,26 +509,18 @@ impl Front {
             }
         }
         let waited = self.session.due.is_some();
-        let over = waited
-            && self.session.wait.is_over(Timing {
-                clock: &self.clock,
-                spawner: &self.spawner,
-                wake: &self.wake,
-            });
-        let looks =
-            self.firestore
-                .note_details(&self.engine, &mut self.workspace, &self.connections, over);
+        let over = waited && self.is_pause_over();
+        // A run that says which entry it became wakes the interface, and that is a change.
+        let _ = self
+            .firestore
+            .note_details(&mut self.workspace, &self.connections);
         let changed = self.is_session_changed();
         if over {
             self.session.due = None;
             if changed {
                 self.save_session();
             }
-            // A run may still be on its way into the history.
-            if looks {
-                self.pause_session();
-            }
-        } else if !waited && (changed || looks) {
+        } else if !waited && changed {
             self.pause_session();
         }
     }
@@ -481,11 +541,7 @@ impl Front {
         self.session.wait = Wait::Begins(SESSION_PAUSE);
         self.session.due = Some(self.clock.now_utc().saturating_add(SESSION_PAUSE));
         // The time begins now.
-        let _ = self.session.wait.is_over(Timing {
-            clock: &self.clock,
-            spawner: &self.spawner,
-            wake: &self.wake,
-        });
+        let _ = self.is_pause_over();
     }
 
     fn save_session(&mut self) {
@@ -502,6 +558,11 @@ impl Front {
         self.session.cleared = false;
     }
 
+    /// The user asks to close the app, or stays: the time to wait for a run is whole again.
+    pub(super) fn closes_anew(&mut self) {
+        self.session.closing = None;
+    }
+
     /// The app closes: what changed is saved without waiting for its time, and what was refused is
     /// sent again. Whether the app waits for that. On the web nothing is written once the page is
     /// being left (LOC-069).
@@ -513,12 +574,23 @@ impl Front {
         if self.session.saving.is_some() {
             return true;
         }
-        let _ = self.firestore.note_details(
-            &self.engine,
-            &mut self.workspace,
-            &self.connections,
-            false,
-        );
+        let expected = self
+            .firestore
+            .note_details(&mut self.workspace, &self.connections);
+        if expected {
+            // A query that ran just now is saved with its entry of the history, or without it
+            // when that takes too long.
+            let closing = &mut self.session.closing;
+            let wait = closing.get_or_insert(Wait::Begins(LAST_RUN_WAIT));
+            let timing = Timing {
+                clock: &self.clock,
+                spawner: &self.spawner,
+                wake: &self.wake,
+            };
+            if !wait.is_over(timing) {
+                return true;
+            }
+        }
         let changed = self.is_session_changed();
         if changed {
             self.save_session();

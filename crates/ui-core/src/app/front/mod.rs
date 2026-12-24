@@ -177,6 +177,8 @@ pub enum Action {
     ZoomReset,
     GroupSwitcher(SwitcherGrouping),
     TryStoreAgain,
+    /// Reads the tabs of the last time once more, after they could not be read.
+    ReadTabsAgain,
     TestConnection(String),
     CancelTest(String),
     ConnectionSettings(String),
@@ -879,6 +881,10 @@ impl Front {
                 if self.reopening.as_ref().is_none_or(Invocation::is_ended) {
                     self.reopening = Some(self.engine.call::<Open>(OpenParams {}));
                 }
+            }
+            Action::ReadTabsAgain => {
+                self.read_session_again();
+                self.wake.notify();
             }
             Action::FindEmulators => self.emulators.discovery.start(&self.engine),
             Action::StopFindingEmulators => self.emulators.discovery.stop(),

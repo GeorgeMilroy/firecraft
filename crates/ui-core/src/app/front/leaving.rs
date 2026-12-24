@@ -253,6 +253,7 @@ impl Front {
         // Asked a second time, it does not wait for the open tabs any more.
         let again = self.ending.take();
         let waits = again.is_none();
+        self.closes_anew();
         self.quits || self.can_end(again.unwrap_or_default(), waits)
     }
 
@@ -267,6 +268,7 @@ impl Front {
     /// which the user can go on typing: so it comes here again when that is over.
     fn can_end(&mut self, given_up: Vec<u64>, waits: bool) -> bool {
         if self.would_lose(&given_up) {
+            self.closes_anew();
             // Another question that was asked meanwhile is answered first, and does not close it.
             if self.leaving.is_none() {
                 let edits = self.edits_of(None);

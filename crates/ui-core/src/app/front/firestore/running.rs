@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_engine::{
-    CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Given, Invocation, Invoker,
+    CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Given, Invocation, Invoker, RunRecord,
 };
 use firecraft_model::{Category, Error, FactValue};
 
@@ -122,6 +122,11 @@ impl<T: 'static> Drop for Running<T> {
 }
 
 impl<T: 'static> Running<T> {
+    /// Where it says which entry of the history it becomes, until it has ended.
+    pub(super) fn history(&self) -> Option<RunRecord> {
+        self.invocation.as_ref().map(Invocation::history)
+    }
+
     pub(super) fn ended(&mut self) -> Option<Result<T, Error>> {
         let result = ended(self.invocation.as_mut()?)?;
         self.invocation = None;

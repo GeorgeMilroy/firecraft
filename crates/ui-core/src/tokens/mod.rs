@@ -296,11 +296,9 @@ pub mod workspace {
     pub const SESSION_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
     /// How the record of the open tabs writes the ratio of a split: in ten-thousandths.
     pub const RATIO_WHOLE: f32 = 10_000.0;
-    /// How many of the newest runs of a database are looked through for one that just ran.
-    pub const RUNS_LOOKED_THROUGH: usize = 10;
-    /// How often a run is looked for that is not in the history: it is written beside the
-    /// request.
-    pub const RUN_LOOKUPS: u8 = 3;
+    /// How long closing the app waits at most for a query that just ran to say which entry of
+    /// the history it became (UX-024).
+    pub const LAST_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
     /// The bounds of the record of the open tabs (UX-024): how many it holds, the longest path or
     /// other text of one in bytes, and the most segments of a path in Firestore. They are beyond
     /// what a user opens, and none is saved beyond them.

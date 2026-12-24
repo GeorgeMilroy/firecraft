@@ -9,12 +9,13 @@ mod loaded;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use firecraft_engine::commands::firestore::{
     DocumentsListOutput, DocumentsListParams, ListDocuments,
 };
 use firecraft_engine::commands::firestore_queries::{PageOutput, QueryParams, RunQuery};
+use firecraft_engine::{Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::query::{
@@ -150,16 +151,119 @@ impl Source {
     fn once_more(self) -> Self {
         match self {
             Self::Listing => Self::Listing,
-            Self::Query(asked) => Self::Query(Arc::new(Asked::clone(&asked))),
+            Self::Query(asked) => Self::Query(Arc::new(asked.once_more())),
+        }
+    }
+
+    /// Whether it is a query that no run was made of.
+    fn never_ran(&self) -> bool {
+        match self {
+            Self::Listing => false,
+            Self::Query(asked) => asked.entry() == Entry::NeverRan,
         }
     }
 }
 
 /// A query, and what was answered to it when it ran.
-#[derive(Clone, PartialEq, Eq)]
 struct Asked {
     query: Query,
     answers: Answers,
+    /// What its runs said of the history. Every tab that has this query from the same run, and
+    /// what is kept of one, finds it here, whenever it is said.
+    noted: Mutex<Noted>,
+}
+
+/// What the runs of one query with one set of answers said of their entry of the history.
+#[derive(Clone, Default)]
+struct Noted {
+    /// The one that was told last. They all hold the same query and answers.
+    entry: Option<u64>,
+    /// It ran, whether or not an entry was kept.
+    ran: bool,
+    /// The runs that have not said it yet, the oldest first.
+    asked: Vec<RunRecord>,
+}
+
+/// The entry of the history that a query became (FS-055, UX-024).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// It never ran: it was refused, or waits for an answer of the user's.
+    NeverRan,
+    /// It ran, and there is none.
+    NotKept,
+    Is(u64),
+    /// A run has not said it yet. The one of an earlier run holds the same.
+    Expected(Option<u64>),
+}
+
+impl PartialEq for Asked {
+    /// What is asked counts, not which run it was.
+    fn eq(&self, other: &Self) -> bool {
+        self.query == other.query && self.answers == other.answers
+    }
+}
+
+impl Eq for Asked {}
+
+impl Asked {
+    fn new(query: Query, answers: Answers) -> Self {
+        Self {
+            query,
+            answers,
+            noted: Mutex::default(),
+        }
+    }
+
+    /// The same, to be run again: the entry of the run before stands for it until then.
+    fn once_more(&self) -> Self {
+        Self {
+            query: self.query.clone(),
+            answers: self.answers.clone(),
+            noted: Mutex::new(self.noted().clone()),
+        }
+    }
+
+    fn noted(&self) -> MutexGuard<'_, Noted> {
+        self.noted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// It is the entry `number` of the history.
+    fn kept_as(self, number: u64) -> Self {
+        {
+            let mut noted = self.noted();
+            noted.entry = Some(number);
+            noted.ran = true;
+        }
+        self
+    }
+
+    /// It runs, and `record` tells which entry that becomes.
+    fn runs(&self, record: RunRecord) {
+        self.noted().asked.push(record);
+    }
+
+    fn entry(&self) -> Entry {
+        let mut noted = self.noted();
+        let Noted { entry, ran, asked } = &mut *noted;
+        asked.retain(|record| {
+            match record.now() {
+                Recorded::NotYet | Recorded::OnItsWay => return true,
+                Recorded::NotRun => {}
+                Recorded::NotKept => *ran = true,
+                Recorded::As(number) => {
+                    *entry = Some(number);
+                    *ran = true;
+                }
+            }
+            false
+        });
+        match (*entry, *ran) {
+            (known, _) if !asked.is_empty() => Entry::Expected(known),
+            (Some(number), _) => Entry::Is(number),
+            (None, true) => Entry::NotKept,
+            (None, false) => Entry::NeverRan,
+        }
+    }
 }
 
 /// What a read is for.
@@ -196,7 +300,7 @@ pub(super) struct Kept {
     filter: LocalFilter,
     opened: Opened,
     by: Source,
-    looked: Outlook,
+    looked: Arc<Outlook>,
     details: bool,
 }
 
@@ -322,20 +426,20 @@ impl Kept {
     }
 
     /// What is kept for the collection at `spot` in place of what a restarted tab showed: a query
-    /// as the history has it, or none, and the view (UX-024).
+    /// as its entry of the history has it, or none, and the view (UX-024).
     pub(super) fn restored(
         spot: &Spot,
         this: &DatabaseName,
-        query: Option<(Query, Answers)>,
-        looked: Outlook,
+        query: Option<(u64, Query, Answers)>,
+        looked: Arc<Outlook>,
     ) -> Self {
         let mut builder = Builder::new(spot.clone(), this.clone());
         let mut opened = Opened::default();
         let by = match query {
-            Some((query, answers)) => {
+            Some((entry, query, answers)) => {
                 builder.put(&query);
                 opened.answered = Some(Answered::new(&query, answers.clone()));
-                Source::Query(Arc::new(Asked { query, answers }))
+                Source::Query(Arc::new(Asked::new(query, answers).kept_as(entry)))
             }
             None => plain_at(spot),
         };
@@ -362,10 +466,9 @@ impl Kept {
                 let ran = ran.moved(spot, this);
                 let checked = ran.checked(Edition::Enterprise);
                 checked.query.as_ref().map(|query| {
-                    Source::Query(Arc::new(Asked {
-                        query: rows_of(query),
-                        answers: Answers::default(),
-                    }))
+                    // It has not run there.
+                    let asked = Asked::new(rows_of(query), Answers::default());
+                    Source::Query(Arc::new(asked))
                 })
             }
             _ => None,
@@ -384,7 +487,7 @@ impl Kept {
         Ran::of(&self.builder, &self.by, &plain_at(self.builder.spot()))
     }
 
-    pub(super) const fn outlook(&self) -> &Outlook {
+    pub(super) const fn outlook(&self) -> &Arc<Outlook> {
         &self.looked
     }
 
@@ -400,10 +503,8 @@ impl Kept {
 /// The whole collection at `spot`, by its names.
 fn plain_at(spot: &Spot) -> Source {
     collection_at(spot).map_or(Source::Listing, |target| {
-        Source::Query(Arc::new(Asked {
-            query: Query::new(target),
-            answers: Answers::default(),
-        }))
+        let asked = Asked::new(Query::new(target), Answers::default());
+        Source::Query(Arc::new(asked))
     })
 }
 
@@ -414,18 +515,6 @@ pub(super) struct Ran {
     query: Option<Arc<Asked>>,
     /// Something is written, and it is not what was run.
     pub edited: bool,
-}
-
-impl PartialEq for Ran {
-    /// Which run it is counts, not what it asks: the same query that is run again is another
-    /// entry of the history once something else was run between.
-    fn eq(&self, other: &Self) -> bool {
-        let same = match (&self.query, &other.query) {
-            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
-            (one, other) => one.is_none() && other.is_none(),
-        };
-        same && self.edited == other.edited
-    }
 }
 
 impl Ran {
@@ -446,24 +535,9 @@ impl Ran {
         Self { query, edited }
     }
 
-    #[must_use]
-    pub(super) const fn is_query(&self) -> bool {
-        self.query.is_some()
-    }
-
-    /// Whether `other` is the same run, whatever is written by now.
-    pub(super) fn is_run_of(&self, other: &Self) -> bool {
-        match (&self.query, &other.query) {
-            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
-            _ => false,
-        }
-    }
-
-    /// Whether `query` is what was run.
-    pub(super) fn is(&self, query: &Query) -> bool {
-        self.query
-            .as_ref()
-            .is_some_and(|asked| rows_of(&asked.query) == rows_of(query))
+    /// Its entry of the history; none for the whole collection.
+    pub(super) fn entry(&self) -> Option<Entry> {
+        self.query.as_ref().map(|asked| asked.entry())
     }
 }
 
@@ -523,8 +597,8 @@ impl Collection {
         if same {
             // Until something is read, what is shown stands for what was: its rows stood so.
             collection.shown.by = by.clone();
-            collection.shown.sort = looked.sort;
-            collection.begin_layout(looked.columns);
+            collection.shown.sort.clone_from(&looked.sort);
+            collection.begin_layout(looked.columns.clone());
         }
         let run = by != plain && matches!(by, Source::Query(_));
         // It is a run of its own, whatever is known of the one before.
@@ -547,7 +621,7 @@ impl Collection {
             filter: self.filter.clone(),
             opened: self.opened.clone(),
             by,
-            looked,
+            looked: Arc::new(looked),
             details,
         })
     }
@@ -571,7 +645,7 @@ impl Collection {
     fn asked_by(&self) -> Source {
         match &self.aim {
             // It was asked for, and has not answered yet.
-            Aim::Anew { by, run: true, .. } => by.clone(),
+            Aim::Anew { by, run, .. } if *run || !self.read => by.clone(),
             _ if self.read => self.shown.by.clone(),
             _ => self.plain(),
         }
@@ -579,7 +653,13 @@ impl Collection {
 
     /// The query that was run here last, and how the written one stands to it.
     pub(super) fn ran(&self) -> Ran {
-        Ran::of(&self.builder, &self.asked_by(), &self.plain())
+        let plain = self.plain();
+        let ran = Ran::of(&self.builder, &self.asked_by(), &plain);
+        if self.read && ran.entry() == Some(Entry::NeverRan) {
+            // It waits for an answer, or was refused before it ran: the one before it did.
+            return Ran::of(&self.builder, &self.shown.by, &plain);
+        }
+        ran
     }
 
     /// The tab for the collection at `spot` that shows `query` in place of it, run.
@@ -736,7 +816,9 @@ impl Collection {
             Aim::Anew { by, .. } => by.clone(),
             Aim::More => self.plain(),
         };
-        self.read_anew(engine, by, self.shown.pages.max(1), false);
+        // A query that was never sent runs now, whatever asks for it (FS-055).
+        let run = !self.read && by != self.plain() && by.never_ran();
+        self.read_anew(engine, by, self.shown.pages.max(1), run);
     }
 
     /// Whether nothing was asked for yet: the tab was opened with a query that is written, and
@@ -758,7 +840,7 @@ impl Collection {
             aggregations: Vec::new(),
             ..query.clone()
         };
-        let by = Source::Query(Arc::new(Asked { query, answers }));
+        let by = Source::Query(Arc::new(Asked::new(query, answers)));
         self.read_anew(engine, by, 1, true);
     }
 
@@ -964,7 +1046,11 @@ impl Collection {
                     after: next,
                     record_history: run,
                 };
-                Reading::Query(engine.call_confirming::<RunQuery>(params, confirmed))
+                let running = engine.call_confirming::<RunQuery>(params, confirmed);
+                if run && let Some(record) = running.history() {
+                    asked.runs(record);
+                }
+                Reading::Query(running)
             }
         });
     }

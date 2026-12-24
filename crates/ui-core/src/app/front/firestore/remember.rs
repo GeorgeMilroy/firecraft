@@ -2,12 +2,14 @@
 //! that is reopened or shows another connection, and for the next start of the app (UX-021,
 //! UX-022, UX-024, UX-308, UX-309).
 //!
-//! The session names a query by its entry in the history, never by its text. Which entry a run
-//! became is looked up on this device once it ran. What comes back from the store may be damaged
-//! or of another place: a query is taken only when it reads what its tab shows.
+//! The session names a query by its entry in the history, never by its text. The run itself says
+//! which entry it became ([`super::collection::Entry`]), once that is written; nothing is looked
+//! for. What comes back from the store may be damaged or of another place: a query is taken only
+//! when it reads what its tab shows.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use firecraft_engine::commands::query_history::{self, EntryView};
 use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, ViewState};
@@ -18,7 +20,7 @@ use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query, read_query};
 use firecraft_model::json::{Style, Value as Json, write};
 
-use super::collection::{DataView, Kept, Outlook, Ran};
+use super::collection::{DataView, Entry, Kept, Outlook, Ran};
 use super::columns::{from_json, is_arranged, kept, sort_from, sort_json};
 use super::document::{Document, Section};
 use super::library::answers_of;
@@ -32,7 +34,6 @@ use crate::app::front::session::{view_joined, view_split};
 use crate::app::workspace::model::{Detail, TabId, Visit, Workspace};
 use crate::data_views::layout::ColumnLayout;
 use crate::data_views::tree_nodes::NodePath;
-use crate::tokens::workspace::{RUN_LOOKUPS, RUNS_LOOKED_THROUGH};
 use crate::wire;
 
 /// What there is to say of the query of a restored tab, when it is not as the user left it.
@@ -102,7 +103,7 @@ enum Stood {
     AsRun,
     Edited,
     NeverRun,
-    /// It ran, and no entry of the history was found for it.
+    /// It ran, and the history has no entry for it, or it is not known.
     NotKept,
 }
 
@@ -129,10 +130,12 @@ const fn name_of(view: DataView) -> &'static str {
 
 /// `present`, a view in the form that the session keeps, with what this build knows of it as it
 /// is now; none when there is nothing to keep. What a later build added stays as it is.
-fn view_noted(present: Option<&str>, looked: &Outlook, stood: Stood) -> Option<String> {
+fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Option<Arc<str>> {
+    let kept_as_it_is = present;
+    let present = present.map(|view| &**view);
     let (before, was) = read_view(present);
     if before == *looked && was == stood {
-        return present.map(str::to_owned);
+        return kept_as_it_is.cloned();
     }
     let none = || String::from("[]");
     let state = present.and_then(view_split).unwrap_or_else(|| ViewState {
@@ -181,11 +184,19 @@ fn view_noted(present: Option<&str>, looked: &Outlook, stood: Stood) -> Option<S
     if columns != written(&before.columns) || noted.columns.len() > room {
         noted.columns = columns;
     }
-    Some(view_joined(noted))
+    Some(view_joined(noted).into())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many views were read, for the test that they are not read with every wake.
+    pub(super) static VIEWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What [`view_noted`] wrote. What is not known takes its default.
 fn read_view(state: Option<&str>) -> (Outlook, Stood) {
+    #[cfg(test)]
+    VIEWS_READ.set(VIEWS_READ.get().saturating_add(1));
     let Some(state) = state.and_then(view_split) else {
         return Default::default();
     };
@@ -208,16 +219,12 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
     (looked, stood)
 }
 
-/// Which entry of the history a run became.
-struct Entry {
-    ran: Ran,
-    state: Looked,
-}
-
-enum Looked {
-    Asked(Invocation<query_history::ListOutput>, u8),
-    Is(u64),
-    Missing(u8),
+/// The view that was noted for a tab last, and what it was made of: a view can be large, and it is
+/// read and written again only when something of it changed.
+struct NotedView {
+    noted: Option<Arc<str>>,
+    looked: Arc<Outlook>,
+    stood: Stood,
 }
 
 /// A query that is on its way from the history, for a restored tab or one that took its place.
@@ -225,13 +232,13 @@ struct Coming {
     /// Where it ran: the tab may show the same place of another connection or database by now.
     ran_at: Spot,
     entry: u64,
-    looked: Outlook,
+    looked: Arc<Outlook>,
     stood: Stood,
     fetch: Invocation<query_history::GetOutput>,
 }
 
 impl Coming {
-    fn of(engine: &Invoker, ran_at: Spot, entry: u64, looked: Outlook, stood: Stood) -> Self {
+    fn of(engine: &Invoker, ran_at: Spot, entry: u64, looked: Arc<Outlook>, stood: Stood) -> Self {
         let params = query_history::EntryParams { entry };
         Self {
             ran_at,
@@ -245,14 +252,15 @@ impl Coming {
     /// The same, asked for once more on this device.
     fn again(&self, engine: &Invoker) -> Self {
         let ran_at = self.ran_at.clone();
-        Self::of(engine, ran_at, self.entry, self.looked.clone(), self.stood)
+        let looked = Arc::clone(&self.looked);
+        Self::of(engine, ran_at, self.entry, looked, self.stood)
     }
 }
 
 /// See the module documentation.
 #[derive(Default)]
 pub(super) struct Remembered {
-    entries: Vec<Entry>,
+    views: HashMap<TabId, NotedView>,
     coming: HashMap<(TabId, Spot), Coming>,
     returned: HashMap<(TabId, Spot), Returned>,
     /// Where tabs were scrolled to that hold nothing now, until what they show is there again.
@@ -452,15 +460,12 @@ impl Firestore {
 
     /// Notes in each tab of `workspace` what the session keeps of its query and view; what this
     /// build does not know of it stays, as does all of a tab whose connection is not listed.
-    /// `again`
-    /// looks once more for runs that were not in the history yet. Whether something is still
-    /// looked for, so that it is worth another look later.
+    /// Whether a run has still to say which entry of the history it became, which wakes the
+    /// interface once it does.
     pub(in crate::app::front) fn note_details(
         &mut self,
-        engine: &Invoker,
         workspace: &mut Workspace,
         connections: &Connections,
-        again: bool,
     ) -> bool {
         self.note_page_sizes(workspace, connections);
         let tabs = workspace.tabs().into_iter();
@@ -472,44 +477,66 @@ impl Firestore {
                     && !self.remembered.is_coming(*tab, spot)
             })
             .collect();
-        let mut entries = std::mem::take(&mut self.remembered.entries);
-        let mut used = Vec::new();
+        let mut expected = false;
+        let mut views = std::mem::take(&mut self.remembered.views);
+        views.retain(|of, _| tabs.iter().any(|(tab, _)| tab == of));
         for (tab, spot) in tabs {
             let (ran, looked) = match self.tabs.get(&tab) {
-                Some(Content::Collection(it)) if *it.spot() == spot => (it.ran(), it.outlook()),
+                Some(Content::Collection(it)) if *it.spot() == spot => {
+                    (it.ran(), Arc::new(it.outlook()))
+                }
                 _ => match self.kept.get(&(tab, spot.clone())) {
-                    Some(kept) => (kept.ran(), kept.outlook().clone()),
+                    Some(kept) => (kept.ran(), Arc::clone(kept.outlook())),
                     None => Default::default(),
                 },
             };
-            let entry = ran
-                .is_query()
-                .then(|| look_for(&mut entries, engine, &ran, &spot, again))
-                .flatten();
-            let stood = match (ran.is_query(), entry, ran.edited) {
-                (false, _, false) | (true, Some(_), false) => Stood::AsRun,
-                (true, Some(_), true) => Stood::Edited,
-                (true, None, _) => Stood::NotKept,
-                (false, _, true) => Stood::NeverRun,
+            let Ran { edited, .. } = ran;
+            let (entry, stood) = match ran.entry() {
+                None if edited => (None, Stood::NeverRun),
+                None => (None, Stood::AsRun),
+                Some(Entry::NeverRan) => (None, Stood::NeverRun),
+                Some(Entry::Is(entry)) if edited => (Some(entry), Stood::Edited),
+                Some(Entry::Is(entry)) => (Some(entry), Stood::AsRun),
+                Some(Entry::NotKept) => (None, Stood::NotKept),
+                Some(Entry::Expected(before)) => {
+                    expected = true;
+                    let stood = match before {
+                        Some(_) if edited => Stood::Edited,
+                        Some(_) => Stood::AsRun,
+                        None => Stood::NotKept,
+                    };
+                    (before, stood)
+                }
             };
-            let present = workspace.tab(tab).map(|tab| tab.visit().detail.clone());
-            let present = present.unwrap_or_default();
-            let detail = Detail {
-                query: entry,
-                view: view_noted(present.view.as_deref(), &looked, stood),
-                ..present
+            let Some(present) = workspace.tab(tab).map(|tab| &tab.visit().detail) else {
+                continue;
             };
-            workspace.set_detail(tab, detail);
-            used.push(ran);
+            let same = views.get(&tab).is_some_and(|last| {
+                last.stood == stood && last.looked == looked && last.noted == present.view
+            });
+            let view = if same {
+                present.view.clone()
+            } else {
+                let noted = view_noted(present.view.as_ref(), &looked, stood);
+                let last = NotedView {
+                    noted: noted.clone(),
+                    looked,
+                    stood,
+                };
+                views.insert(tab, last);
+                noted
+            };
+            if present.query != entry || present.view != view {
+                let detail = Detail {
+                    query: entry,
+                    view,
+                    ..present.clone()
+                };
+                workspace.set_detail(tab, detail);
+            }
         }
-        entries.retain(|entry| used.iter().any(|ran| ran.is_run_of(&entry.ran)));
-        let waits = entries.iter().any(|entry| match entry.state {
-            Looked::Asked(..) => true,
-            Looked::Missing(tries) => tries < RUN_LOOKUPS,
-            Looked::Is(_) => false,
-        });
-        self.remembered.entries = entries;
-        waits
+        self.remembered.views = views;
+        expected
     }
 
     fn note_page_sizes(&self, workspace: &mut Workspace, connections: &Connections) {
@@ -554,6 +581,7 @@ impl Firestore {
                 continue;
             }
             let (looked, stood) = read_view(detail.view.as_deref());
+            let looked = Arc::new(looked);
             if let Some(entry) = detail.query {
                 let coming = Coming::of(engine, spot.clone(), entry, looked, stood);
                 self.remembered.coming.insert((tab.id(), spot), coming);
@@ -574,8 +602,8 @@ impl Firestore {
         connections: &Connections,
         of: (TabId, Spot),
         ran_at: &Spot,
-        query: Option<(Query, Answers)>,
-        looked: Outlook,
+        query: Option<(u64, Query, Answers)>,
+        looked: Arc<Outlook>,
         returned: Option<Returned>,
     ) {
         if let Some(returned) = returned {
@@ -587,15 +615,16 @@ impl Firestore {
         };
         let looked = if returned == Some(Returned::Gone) {
             // The order and the columns were those of the rows of the query.
-            Outlook {
+            Arc::new(Outlook {
                 sort: Vec::new(),
                 columns: None,
-                ..looked
-            }
+                view: looked.view,
+                as_table: looked.as_table,
+            })
         } else {
             looked
         };
-        let worth = query.is_some() || looked != Outlook::default();
+        let worth = query.is_some() || *looked != Outlook::default();
         if let Some(there) = this(&of.1).filter(|_| worth) {
             let kept = if of.1 == *ran_at {
                 Kept::restored(ran_at, &there, query, looked)
@@ -623,7 +652,7 @@ impl Firestore {
                     ..
                 } = coming;
                 let place = (of.clone(), ran_at.clone());
-                (place, *entry, looked.clone(), *stood, result.ok())
+                (place, *entry, Arc::clone(looked), *stood, result.ok())
             }));
             waits
         });
@@ -633,74 +662,14 @@ impl Firestore {
                 if query.database.as_ref() == Some(&spot.database) {
                     query.database = None;
                 }
-                reads(&query, &spot).then(|| (query, answers_of(got.answers)))
+                reads(&query, &spot).then(|| (entry, query, answers_of(got.answers)))
             });
             let returned = match (&query, stood) {
                 (None, _) => Some(Returned::Gone),
                 (Some(_), Stood::Edited) => Some(Returned::AsRun),
                 (Some(_), _) => None,
             };
-            let moved = of.1 != spot;
-            self.bring_back(connections, of.clone(), &spot, query, looked, returned);
-            // In another place it is another query, which has not run there.
-            if !moved
-                && let Some(ran) = self.kept.get(&of).map(Kept::ran)
-                && ran.is_query()
-            {
-                let state = Looked::Is(entry);
-                self.remembered.entries.push(Entry { ran, state });
-            }
+            self.bring_back(connections, of, &spot, query, looked, returned);
         }
-    }
-}
-
-/// The entry of the history that `ran` became, once it was found.
-fn look_for(
-    entries: &mut Vec<Entry>,
-    engine: &Invoker,
-    ran: &Ran,
-    spot: &Spot,
-    again: bool,
-) -> Option<u64> {
-    let ask = || {
-        engine.call::<query_history::List>(query_history::ListParams {
-            connection: Some(spot.connection.clone()),
-            database: Some(spot.database.clone()),
-            limit: Some(RUNS_LOOKED_THROUGH),
-            ..Default::default()
-        })
-    };
-    let known = entries.iter().position(|it| it.ran.is_run_of(ran));
-    let entry = match known.and_then(|at| entries.get_mut(at)) {
-        Some(entry) => entry,
-        None => {
-            entries.push(Entry {
-                ran: ran.clone(),
-                state: Looked::Asked(ask(), 1),
-            });
-            entries.last_mut()?
-        }
-    };
-    if let Looked::Asked(asked, tries) = &mut entry.state
-        && let Some(result) = ended(asked)
-    {
-        let runs = result.map(|page| page.entries).unwrap_or_default();
-        // The newest of them is the one that was run last.
-        let found = runs.into_iter().find(|run| {
-            let query = run.text.as_ref();
-            let query = query.and_then(|text| read_query(text.as_bytes()).ok());
-            query.is_some_and(|query| ran.is(&query))
-        });
-        entry.state = found.map_or(Looked::Missing(*tries), |run| Looked::Is(run.entry));
-    }
-    if again
-        && let Looked::Missing(tries) = entry.state
-        && tries < RUN_LOOKUPS
-    {
-        entry.state = Looked::Asked(ask(), tries.saturating_add(1));
-    }
-    match entry.state {
-        Looked::Is(entry) => Some(entry),
-        _ => None,
     }
 }

@@ -639,7 +639,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The open tabs, their order, panes, pins and titles are there again after a restart. Nothing is
   read until **Load** is chosen, and a tab says what that reads. A tab whose connection cannot be
   read stays in its place and says so. Closing the window looks for unsaved changes again after the
-  tabs were saved.
+  tabs were saved. A tab comes back with the query that it ran, with the values that were given to
+  it, however soon the window closes after it, or says that it does not. When the saved tabs cannot
+  be read just now, the workspace says so and offers to try again.
 - **Page size…** gives a tab a number of its own for the documents that it reads at once, from 10
   to 1000. The columns of a tab, their widths, the order of its loaded rows and its page size are
   there again after a restart.

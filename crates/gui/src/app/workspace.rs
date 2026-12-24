@@ -553,6 +553,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let said = self.front.session.problem()?;
+        if self.front.session.can_be_read_again() {
+            let again = Button::new("read-tabs-again", tr!("Try again"))
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .on_click(self.on(Action::ReadTabsAgain, cx))
+                .into_any_element();
+            return Some(banner(
+                "session",
+                Status::Warning,
+                &said,
+                vec![again],
+                theme,
+            ));
+        }
         let here = (self.settings.as_ref()).is_some_and(|page| page.section == Section::Data);
         let data = (!here).then(|| {
             Button::new("open-session-data", tr!("Open Settings, Data"))

@@ -20,6 +20,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::tokens::workspace as limits;
 use crate::wire;
@@ -146,7 +147,7 @@ pub struct Detail {
     pub query: Option<u64>,
     /// The view settings that a saved view holds, without a local filter's values, in the tab
     /// type's own form.
-    pub view: Option<String>,
+    pub view: Option<Arc<str>>,
     /// The name of the saved view applied, if any.
     pub saved_view: Option<String>,
 }
@@ -1681,7 +1682,7 @@ pub struct SessionTab {
     /// The sequence number of its query's entry in `query_history`.
     pub query: Option<u64>,
     /// Its view settings, without a local filter's values.
-    pub view: Option<String>,
+    pub view: Option<Arc<str>>,
     pub saved_view: Option<String>,
     /// Its custom title, if it has one (UX-307).
     pub title: Option<String>,
@@ -2012,7 +2013,7 @@ mod tests {
             ));
         }
         let mut visit = document("alpha", "kept");
-        visit.detail.view = Some("columns".to_owned());
+        visit.detail.view = Some("columns".into());
         let kept = opened(&mut workspace, visit.clone(), true);
         workspace.rename(kept, Some("Kept"));
         workspace.set_pinned(kept, true);
@@ -2100,7 +2101,7 @@ mod tests {
             Detail {
                 page_size: Some(50),
                 query: Some(12),
-                view: Some("columns".to_owned()),
+                view: Some("columns".into()),
                 saved_view: Some("Recent".to_owned()),
             },
         );

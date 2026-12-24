@@ -14,22 +14,27 @@ mod restored_tabs {
     use firecraft_testkit::covers;
 
     use firecraft_model::firestore::FieldPath;
+    use firecraft_model::firestore::query::FieldOperator;
 
-    use super::super::{Action, DataView, LayoutClass, Reading, Rig};
+    use super::super::{Action, DataView, LayoutClass, Mood, Reading, Rig};
     use crate::app::front::firestore::columns::Arrange;
+    use crate::app::front::firestore::query::form::{Form, Operator};
     use crate::app::front::firestore::query::local::LocalFilter;
-    use crate::app::front::firestore::remember::Returned;
+    use crate::app::front::firestore::remember::{Returned, VIEWS_READ};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::leaving::Leave;
     use crate::app::shell::Destination;
+    use crate::app::view::Load;
     use crate::app::workspace::model::{Direction, TabId};
     use crate::data_views::editors::Draft;
     use crate::data_views::layout::ColumnKey;
     use crate::tokens::data::COLUMN_MAX;
     use crate::tokens::workspace::{
-        RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE, SESSION_TRIES,
-        TITLE_CHARACTERS,
+        LAST_RUN_WAIT, RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE,
+        SESSION_TRIES, TITLE_CHARACTERS,
     };
+
+    const EQUAL: Operator = Operator::Compares(FieldOperator::Equal);
 
     fn tab(connection: &str, tab_type: &str, path: &str) -> Tab {
         Tab {
@@ -180,6 +185,336 @@ mod restored_tabs {
         rig.settle();
         let again = rig.started_again();
         assert_eq!(again.returned(), Some(Returned::NeverRun));
+    }
+
+    /// The orders whose status is asked for when the query runs, with the text of its declaration.
+    fn orders_asking(name: &str) -> String {
+        serde_json::json!({
+            "firecraft": "query", "formatVersion": 1, "parent": "",
+            "parameters": [{"name": name, "type": "stringValue", "whenEmpty": "error"}],
+            "structuredQuery": {
+                "from": [{"collectionId": "orders"}],
+                "where": {"fieldFilter": {"field": {"fieldPath": "status"}, "op": "EQUAL",
+                                          "value": {"$parameter": name}}},
+            },
+        })
+        .to_string()
+    }
+
+    impl Rig {
+        /// Runs what is written in `tab`, and gives `answer` when it is asked. Nothing has gone
+        /// on when this returns.
+        fn begins_to_run(&mut self, tab: TabId, answer: Option<&str>) {
+            self.ask(Reading::Run(tab));
+            if let Some(answer) = answer {
+                let asking = self.front.firestore.asking.as_mut().unwrap();
+                asking.set(0, Draft::String(answer.to_owned()));
+                self.ask(Reading::Settle(true));
+            }
+        }
+
+        /// The user closes the app, which is waited for without any time passing.
+        fn closes(&mut self) {
+            if self.front.may_quit() {
+                return;
+            }
+            for _ in 0..100 {
+                if self.front.quits() {
+                    return;
+                }
+                self.wakes();
+            }
+            panic!("it does not close");
+        }
+
+        /// How many orders each tab of them reads once it is loaded, with what it said before.
+        fn loads_orders(&mut self) -> Vec<(Option<Returned>, usize)> {
+            let tabs = self.front.workspace.tabs().into_iter();
+            let tabs = tabs.filter(|tab| tab.visit().place.path.as_deref() == Some("orders"));
+            let tabs: Vec<TabId> = tabs.map(|tab| tab.id()).collect();
+            let spot = self.root().at("orders");
+            assert_eq!(self.asked(), Vec::<String>::new());
+            let load = |tab| {
+                self.act(Action::ShowTab(tab));
+                let said = self.front.firestore.returned(tab, &spot);
+                self.read(Reading::Load(tab));
+                (said, self.ids(tab).len())
+            };
+            tabs.into_iter().map(load).collect()
+        }
+    }
+
+    #[test]
+    fn come_back_with_the_query_that_ran_however_soon_the_app_closes() {
+        covers!("UX-024", "FS-055");
+        for wakes in [0, 1, 2, 3, 5, 12] {
+            let (mut rig, tab) = Rig::with_paid_orders();
+            let three = |form: &mut Form| form.limit = String::from("3");
+            rig.change(tab, three);
+            rig.begins_to_run(tab, None);
+            for _ in 0..wakes {
+                rig.wakes();
+            }
+            rig.closes();
+            let mut again = rig.started_again();
+            assert_eq!(again.loads_orders(), [(None, 3)], "after {wakes} wakes");
+        }
+        // The answer to the query itself is not waited for: its entry is written before.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        rig.change(tab, |form| form.limit = String::from("3"));
+        rig.mood(Mood::Refuses);
+        rig.begins_to_run(tab, None);
+        rig.closes();
+        rig.mood(Mood::Answers);
+        assert_eq!(rig.started_again().loads_orders(), [(None, 3)]);
+    }
+
+    #[test]
+    fn come_back_with_a_query_that_asked_before_a_large_read() {
+        covers!("UX-024", "PRD-015");
+        for pauses in [0, 1, 2, 3, 5] {
+            let (mut rig, tab) = Rig::with_paid_orders();
+            rig.set("safety.large_read_items", 5);
+            rig.change(tab, |form| form.limit = String::from("9"));
+            rig.ask(Reading::Run(tab));
+            rig.follow();
+            for _ in 0..pauses {
+                rig.clock.advance(SESSION_PAUSE);
+                rig.follow();
+            }
+            // While it waits for the answer, the query before it is the one that ran.
+            assert_eq!(rig.saved_tabs()[1].query, Some(1));
+            if pauses == 5 {
+                let mut asked = rig.started_again();
+                asked.set("safety.large_read_items", 1_000);
+                assert_eq!(asked.loads_orders(), [(Some(Returned::AsRun), 10)]);
+            }
+            let question = rig.front.firestore.question(Some(tab)).unwrap();
+            rig.ask(Reading::Answer(question.asker, true));
+            rig.closes();
+            rig.set("safety.large_read_items", 1_000);
+            let mut again = rig.started_again();
+            assert_eq!(again.loads_orders(), [(None, 9)], "after {pauses} pauses");
+        }
+    }
+
+    #[test]
+    fn come_back_each_with_the_values_it_ran_with() {
+        covers!("UX-024", "FS-057");
+        // One tab, the same query with another value.
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.collection(tab).builder.paste(&orders_asking("s"));
+        rig.begins_to_run(tab, Some("paid"));
+        rig.settle();
+        assert_eq!(rig.ids(tab).len(), 10);
+        rig.begins_to_run(tab, Some("lost"));
+        rig.settle();
+        assert_eq!(rig.ids(tab).len(), 0);
+        assert_eq!(rig.started_again().loads_orders(), [(None, 0)]);
+
+        // Two tabs with one text, closed at once.
+        rig.act(Action::DuplicateTab(tab));
+        let copy = rig.focused();
+        rig.read(Reading::Load(copy));
+        rig.begins_to_run(copy, Some("paid"));
+        rig.begins_to_run(tab, Some("lost"));
+        rig.closes();
+        let loaded = rig.started_again().loads_orders();
+        assert_eq!(loaded, [(None, 0), (None, 10)]);
+    }
+
+    #[test]
+    fn come_back_with_a_long_query() {
+        covers!("UX-024", "FS-055");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        // Longer than the history lists with its entries.
+        let long = orders_asking("s").replace(
+            r#""EQUAL","value":{"$parameter":"s"}"#,
+            &format!(
+                r#""IN","value":{{"arrayValue":{{"values":[{{"stringValue":"paid"}},{{"stringValue":"{}"}}]}}}}"#,
+                "n".repeat(5_000)
+            ),
+        );
+        assert!(long.len() > 5_000);
+        let builder = &mut rig.collection(tab).builder;
+        builder.paste(&long);
+        assert!(builder.refused().is_empty(), "{:?}", builder.refused());
+        rig.begins_to_run(tab, None);
+        rig.settle();
+        assert_eq!(rig.ids(tab).len(), 10);
+        assert_eq!(rig.started_again().loads_orders(), [(None, 10)]);
+    }
+
+    #[test]
+    fn say_so_when_the_query_that_ran_is_not_kept() {
+        covers!("UX-024");
+        // Its entry could not be written.
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.settle();
+        rig.only(tab, "status", EQUAL, Draft::String(String::from("paid")));
+        rig.refuses_saves(1);
+        rig.begins_to_run(tab, None);
+        rig.settle();
+        assert_eq!(rig.ids(tab).len(), 10);
+        rig.clear_history();
+        rig.settle();
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(Some(Returned::Gone), 20)]);
+
+        // A run that does not come as far as its entry is waited for a while, and not longer.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        rig.change(tab, |form| form.limit = String::from("3"));
+        let stands_still = Rig::new();
+        let stands_still = stands_still.engine.by(Caller::Interface);
+        let own = std::mem::replace(&mut rig.front.engine, stands_still);
+        rig.begins_to_run(tab, None);
+        rig.front.engine = own;
+        assert!(!rig.front.may_quit());
+        rig.follow();
+        assert!(!rig.front.quits(), "it was not waited for");
+        rig.clock.advance(LAST_RUN_WAIT);
+        rig.follow();
+        assert!(rig.front.quits(), "it is waited for without end");
+        let mut again = rig.started_again();
+        assert_eq!(again.loads_orders(), [(Some(Returned::Gone), 20)]);
+    }
+
+    #[test]
+    fn come_back_with_a_query_whose_first_read_was_refused() {
+        covers!("UX-024");
+        let refresh: fn(TabId) -> Reading = Reading::Refresh;
+        for first in [Reading::Load, refresh] {
+            for stops in [false, true] {
+                let (mut rig, tab) = Rig::with_paid_orders();
+                rig.read(Reading::Clear(tab));
+                rig.mood(Mood::Refuses);
+                rig.read(first(tab));
+                if stops {
+                    rig.ask(Reading::Refresh(tab));
+                    rig.ask(Reading::Stop(tab));
+                    rig.settle();
+                } else {
+                    rig.read(Reading::Refresh(tab));
+                }
+                rig.mood(Mood::Answers);
+                assert_eq!(rig.started_again().loads_orders(), [(None, 10)]);
+                rig.read(Reading::Clear(tab));
+                rig.read(Reading::Load(tab));
+                assert_eq!(rig.ids(tab).len(), 10, "it reads the whole collection");
+            }
+        }
+    }
+
+    #[test]
+    fn are_asked_for_a_few_times_when_the_store_does_not_answer() {
+        covers!("UX-024");
+        let (first, _) = Rig::with_paid_orders();
+        let begins = |refused: usize| {
+            let mut rig = Rig::over(first.network.clone(), first.kv.clone(), first.keys.clone());
+            rig.connection.clone_from(&first.connection);
+            for _ in 0..50 {
+                if matches!(rig.front.connections.load(), Some(Load::Ready(_))) {
+                    break;
+                }
+                rig.wakes();
+            }
+            assert!(rig.front.workspace.is_empty(), "it was read before");
+            for _ in 0..refused {
+                let error = firecraft_model::Error::new(
+                    firecraft_model::Category::Internal,
+                    firecraft_model::error_code!("test.disk_busy"),
+                );
+                rig.kv.faults().fail_next(FakeKvStore::GET, error);
+            }
+            rig
+        };
+        let still = |rig: &mut Rig| (0..50).for_each(|_| rig.wakes());
+        let left = |rig: &Rig| rig.kv.faults().pending();
+        // One that passes is not even said.
+        let mut rig = begins(1);
+        still(&mut rig);
+        assert!(rig.front.workspace.is_empty() && rig.front.session.problem().is_none());
+        rig.clock.advance(SESSION_PAUSE);
+        still(&mut rig);
+        assert_eq!(rig.front.workspace.tabs().len(), 2);
+
+        // It is asked for once each time, whatever wakes the window, and not for ever.
+        let tries = usize::from(SESSION_TRIES);
+        let mut rig = begins(tries + 1);
+        for asked in 1..=tries {
+            assert!(rig.front.session.problem().is_none());
+            still(&mut rig);
+            assert_eq!(left(&rig), tries + 1 - asked);
+            rig.clock.advance(SESSION_PAUSE);
+        }
+        still(&mut rig);
+        assert_eq!(left(&rig), 1);
+        let said = rig.front.session.problem().expect("nothing is said");
+        assert!(said.contains("test.disk_busy"), "{said}");
+        // The user can ask for it, and then it begins anew.
+        rig.act(Action::ReadTabsAgain);
+        assert_eq!(left(&rig), 0);
+        rig.clock.advance(SESSION_PAUSE);
+        still(&mut rig);
+        assert_eq!(rig.front.workspace.tabs().len(), 2);
+        assert!(rig.front.session.problem().is_none());
+
+        // A tab that is opened meanwhile stays, and is saved once the record can be read.
+        let mut rig = begins(tries);
+        for _ in 0..tries {
+            still(&mut rig);
+            rig.clock.advance(SESSION_PAUSE);
+        }
+        assert!(rig.front.session.problem().is_some());
+        rig.act(Action::OpenConnection(rig.connection.clone()));
+        rig.act(Action::NewTabAt(rig.root()));
+        let open = rig.front.workspace.tabs().len();
+        assert!(rig.front.session.problem().is_none());
+        assert_eq!(rig.saved_tabs().len(), open);
+    }
+
+    #[test]
+    fn with_large_views_are_read_once_and_not_with_every_wake() {
+        covers!("UX-024");
+        let rig = Rig::with_orders();
+        let columns: Vec<_> = (0..900)
+            .map(|at| format!(r#"{{"field":"a{at}","width":90}}"#))
+            .collect();
+        let mut large = tab(&rig.connection, "firestore.collection", "orders");
+        large.view = Some(ViewState {
+            view_kind: String::from("json"),
+            columns: format!("[{}]", columns.join(",")),
+            sort: String::from("[]"),
+            filter: None,
+            preview: String::new(),
+        });
+        rig.saves(
+            Panes::Pane {
+                tabs: vec![large; 20],
+            },
+            None,
+        );
+        let mut again = rig.started_again();
+        let first = again.orders_tab();
+        let view = |rig: &Rig, tab| rig.front.workspace.tab(tab).unwrap().visit().detail.clone();
+        let before = view(&again, first);
+        assert!(before.view.as_deref().unwrap().len() > 20_000);
+        let read = VIEWS_READ.get();
+        for _ in 0..50 {
+            again.wakes();
+        }
+        assert_eq!(VIEWS_READ.get(), read, "nothing changed");
+        assert_eq!(view(&again, first), before);
+        // One that changes is read, and the others are not.
+        again.read(Reading::Load(first));
+        again.collection(first).looks.view = DataView::Tree;
+        again.settle();
+        let changed = VIEWS_READ.get() - read;
+        assert!((1..=4).contains(&changed), "{changed} views were read");
+        assert_ne!(view(&again, first), before);
     }
 
     #[test]

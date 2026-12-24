@@ -163,6 +163,147 @@ mod the_layout_of_the_columns {
         }
     }
 
+    fn at(path: &str) -> ColumnKey {
+        ColumnKey::Field(FieldPath::parse(path).unwrap())
+    }
+
+    fn map(fields: serde_json::Value) -> serde_json::Value {
+        json!({"mapValue": {"fields": fields}})
+    }
+
+    #[test]
+    fn a_split_map_is_shown_itself_while_a_row_holds_something_else_there() {
+        covers!("FS-022");
+        let mut rig = Rig::new();
+        let one = json!({"integerValue": "1"});
+        let inner = map(json!({"y": one}));
+        rig.put(
+            "users/a",
+            json!({"m": map(json!({"x": inner, "b": one})), "z": one}),
+        );
+        let tab = rig.open("users");
+        rig.forget();
+        assert_eq!(rig.drawn(tab), "/ m z");
+        rig.arrange(tab, Arrange::Split(at("m"), true));
+        assert_eq!(rig.drawn(tab), "/ m.b m.x z");
+        rig.arrange(tab, Arrange::Split(at("m.x"), true));
+        assert_eq!(rig.drawn(tab), "/ m.b m.x.y z");
+        let hidden = |rig: &Rig| {
+            rig.front
+                .firestore
+                .collection(tab)
+                .unwrap()
+                .hidden_columns()
+        };
+        assert_eq!(hidden(&rig), 0, "what stands in its fields is not hidden");
+        assert_eq!(rig.sent(), 0);
+        // A map without a field has no other column to be seen in, and null is no map.
+        for other in [map(json!({})), json!({"nullValue": null}), one.clone()] {
+            rig.put("users/b", json!({"m": other}));
+            rig.read(Reading::Refresh(tab));
+            assert_eq!(rig.drawn(tab), "/ m m.b m.x.y z");
+        }
+        rig.put("users/b", json!({"m": map(json!({"new": one}))}));
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.drawn(tab), "/ m.b m.x.y m.new z");
+        rig.arrange(tab, Arrange::UnsplitAll);
+        assert_eq!(rig.drawn(tab), "/ m z");
+    }
+
+    #[test]
+    fn a_new_field_of_a_split_map_stands_beside_the_others_where_places_were_given() {
+        covers!("FS-022");
+        let mut rig = Rig::new();
+        let one = json!({"integerValue": "1"});
+        rig.put("users/a", json!({"m": map(json!({"x": one})), "z": one}));
+        let tab = rig.open("users");
+        rig.arrange(tab, Arrange::Split(at("m"), true));
+        rig.arrange(tab, Arrange::Step(at("z"), true));
+        assert_eq!(rig.drawn(tab), "/ z m.x");
+        rig.arrange(tab, Arrange::Step(at("z"), false));
+        assert_eq!(rig.drawn(tab), "/ m.x z");
+        rig.put("users/b", json!({"m": map(json!({"w": one}))}));
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.drawn(tab), "/ m.x m.w z");
+    }
+
+    #[test]
+    fn an_added_column_is_there_in_every_tab_until_it_is_removed() {
+        covers!("FS-022");
+        let mut rig = Rig::new();
+        let one = json!({"integerValue": "1"});
+        rig.put("users/a", json!({"m": map(json!({"x": one}))}));
+        let tab = rig.open("users");
+        rig.arrange(tab, Arrange::Add(at("m.x")));
+        rig.arrange(tab, Arrange::Add(at("`no such`.one")));
+        assert_eq!(rig.drawn(tab), "/ m m.x `no such`.one");
+        let collection = rig.collection(tab);
+        assert!(
+            collection
+                .why_not_added(&FieldPath::of("__name__").unwrap())
+                .is_some()
+        );
+        assert!(
+            collection
+                .why_not_added(at("m.x").field().unwrap())
+                .is_some()
+        );
+        collection.sort_loaded(Some(("m.x", false)));
+        assert!(collection.sort().is_some());
+        // Split and put together again, the map leaves what was asked for by its path.
+        rig.arrange(tab, Arrange::Split(at("m"), true));
+        assert_eq!(rig.drawn(tab), "/ m.x `no such`.one");
+        assert!(rig.collection(tab).why_not_removed(&at("m.x")).is_some());
+        rig.arrange(tab, Arrange::Split(at("m"), false));
+        assert_eq!(rig.drawn(tab), "/ m m.x `no such`.one");
+        rig.act(crate::app::front::Action::CloseTab(tab));
+        let tab = rig.open("users");
+        assert_eq!(rig.drawn(tab), "/ m m.x `no such`.one", "it is remembered");
+        rig.collection(tab).sort_loaded(Some(("m.x", false)));
+        rig.arrange(tab, Arrange::Remove(at("m.x")));
+        assert_eq!(rig.drawn(tab), "/ m `no such`.one");
+        assert!(
+            rig.collection(tab).sort().is_none(),
+            "nothing shows that order"
+        );
+    }
+
+    #[test]
+    fn a_layout_from_the_store_asks_for_a_bounded_number_of_columns() {
+        covers!("FS-022");
+        use crate::tokens::data::{FIELD_COLUMNS, WATCHED_COLUMNS};
+        let mut rig = Rig::new();
+        let nothing = json!({"nullValue": null});
+        let many = |count: usize| {
+            let names = (0..count).map(|at| (format!("n{at:04}"), nothing.clone()));
+            map(names.collect::<serde_json::Map<_, _>>().into())
+        };
+        rig.put(
+            "users/a",
+            json!({"m": many(FIELD_COLUMNS.saturating_add(7))}),
+        );
+        let mut columns: Vec<_> = (0..WATCHED_COLUMNS.saturating_mul(2))
+            .map(|at| json!({"field": format!("added{at}"), "added": true}))
+            .collect();
+        columns.push(json!({"field": "m", "split": true}));
+        columns.push(json!({"id": true, "added": true, "split": true}));
+        rig.call::<SaveLayout>(SaveLayoutParams {
+            service: Service::Firestore,
+            pattern: "users".into(),
+            layout: Layout {
+                columns: serde_json::Value::from(columns).to_string(),
+                preview: String::new(),
+            },
+        });
+        let tab = rig.open("users");
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let all = [1, 1, FIELD_COLUMNS, WATCHED_COLUMNS].iter().sum::<usize>();
+        assert_eq!(collection.columns().len(), all);
+        assert_eq!(collection.fields_without_column(), 7);
+        let another = FieldPath::of("another").unwrap();
+        assert!(collection.why_not_added(&another).is_some());
+    }
+
     #[test]
     fn a_column_shown_again_stands_where_it_stood() {
         covers!("FS-022");

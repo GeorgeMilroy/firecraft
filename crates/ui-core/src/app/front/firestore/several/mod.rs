@@ -327,12 +327,14 @@ impl Body {
                 characters: wide(&key, self.tally.characters(name)),
                 kind: self.tally.kind(name),
                 key,
+                itself: true,
             })
         });
         let id = Column {
             characters: wide(&ColumnKey::Id, self.tally.id_characters()),
             key: ColumnKey::Id,
             kind: None,
+            itself: true,
         };
         std::iter::once(id).chain(fields).collect()
     }

@@ -18,6 +18,9 @@ pub const SHOWN_CHARACTERS: usize = 1_000;
 pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;
 /// The most field columns a table creates from the loaded rows (FS-022).
 pub const FIELD_COLUMNS: usize = 500;
+/// The most columns that can be added by their path, and the most that can be split (UX-200,
+/// UX-106): each row that arrives is looked through for each of them.
+pub const WATCHED_COLUMNS: usize = 100;
 /// How many columns the column chooser lists at a time, and from how many on it can be searched
 /// (UX-101).
 pub const COLUMNS_LISTED: usize = 100;

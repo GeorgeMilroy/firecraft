@@ -43,6 +43,9 @@ pub struct LayoutColumn {
     pub pinned: bool,
     /// Whether this map column is split into one column per nested field (UX-106).
     pub split: bool,
+    /// Whether the user asked for it by its path, so that it is there without a row that has it
+    /// (UX-200).
+    pub added: bool,
     /// Whether the user gave it its place. The others stand where the rows bring them.
     pub placed: bool,
     /// How many changes of the layout ago the rows last had it: what a layout that grows too
@@ -60,6 +63,7 @@ impl LayoutColumn {
             hidden: false,
             pinned: false,
             split: false,
+            added: false,
             placed: false,
             unseen: 0,
         }
@@ -144,7 +148,25 @@ impl ColumnLayout {
         }
         let kept = known.into_iter().flatten().cloned();
         let columns = if is_placed {
-            kept.chain(of_found).collect()
+            let (nested, others): (Vec<_>, Vec<_>) = of_found.into_iter().partition(|column| {
+                let path = column.key.field();
+                path.is_some_and(|path| path.segments().len() > 1)
+            });
+            let mut columns: Vec<LayoutColumn> = kept.chain(others).collect();
+            for column in nested {
+                // Beside the others of the map that it is a part of.
+                let of = |it: &LayoutColumn| match (it.key.field(), column.key.field()) {
+                    (Some(it), Some(this)) => this
+                        .segments()
+                        .split_last()
+                        .is_some_and(|(_, above)| it.segments().starts_with(above)),
+                    _ => false,
+                };
+                let after = columns.iter().rposition(of);
+                let at = after.map_or(columns.len(), |after| after.saturating_add(1));
+                columns.insert(at, column);
+            }
+            columns
         } else {
             of_found.into_iter().chain(kept).collect()
         };
@@ -166,6 +188,15 @@ impl ColumnLayout {
             self.columns.retain(|column| !column.is_automatic());
         }
         self
+    }
+
+    /// Has the column `key` there, shown, whether or not a row has it (UX-200).
+    pub fn add(&mut self, key: &ColumnKey) {
+        self.ensure(key.clone(), false);
+        if let Some(column) = self.get_mut(key) {
+            column.added = true;
+            column.hidden = false;
+        }
     }
 
     /// The columns as they are drawn: pinned first, then the rest, each group in the layout's
@@ -264,6 +295,7 @@ impl ColumnLayout {
         let pinned = self.columns.get(at).is_some_and(|column| column.pinned);
         if let Some(column) = self.columns.get_mut(at) {
             column.split = true;
+            column.hidden = false;
         }
         let mut place = at.saturating_add(1);
         for path in nested {
@@ -282,16 +314,14 @@ impl ColumnLayout {
     }
 
     /// Collapses the map column `key` into one cell again, removing its nested fields'
-    /// columns (UX-106).
+    /// columns (UX-106), but for those that the user asked for by their path.
     pub fn unsplit(&mut self, key: &ColumnKey) {
         let Some(parent) = key.field().cloned() else {
             return;
         };
         self.columns.retain(|column| {
-            column
-                .key
-                .field()
-                .is_none_or(|path| !is_below(path, &parent))
+            let path = column.key.field();
+            column.added || path.is_none_or(|path| !is_below(path, &parent))
         });
         if let Some(column) = self.get_mut(key) {
             column.split = false;

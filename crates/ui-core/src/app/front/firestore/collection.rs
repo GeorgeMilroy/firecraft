@@ -109,7 +109,8 @@ impl std::fmt::Debug for Looks {
     }
 }
 
-/// A column of the table: the ID, or a field at the top of the documents (FS-022).
+/// A column of the table: the ID, or a field at the top of the documents (FS-022), of a map that is
+/// split (UX-106) or that the user asked for (UX-200).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Column {
     pub key: ColumnKey,
@@ -118,6 +119,9 @@ pub struct Column {
     pub kind: Option<Kind>,
     /// The most characters a value of the first page shows.
     pub characters: usize,
+    /// It is shown itself: a map that is split is shown beside its fields only while a row holds
+    /// something there that their columns do not show (UX-106).
+    pub itself: bool,
 }
 
 impl Column {
@@ -1036,7 +1040,8 @@ impl Collection {
         } else {
             Vec::new()
         };
-        self.coming = Some(Loaded::from(by.clone(), sort));
+        let watched = self.shown.watched().clone();
+        self.coming = Some(Loaded::from(by.clone(), sort, watched));
         self.aim = Aim::Anew { by, pages, run };
         self.send(engine);
     }
@@ -1515,21 +1520,22 @@ impl Collection {
             .map(|column| (&column.key, column.characters))
             .collect();
         let characters = |key: &ColumnKey, new: usize| known.get(key).copied().unwrap_or(new);
-        let names = tally.discovery.names();
-        let mut columns = Vec::with_capacity(names.len().saturating_add(1));
+        let fields = tally.fields();
+        let mut columns = Vec::with_capacity(fields.len().saturating_add(1));
         columns.push(Column {
             characters: characters(&ColumnKey::Id, tally.id_characters()),
             key: ColumnKey::Id,
             kind: None,
+            itself: true,
         });
-        for name in names {
-            let Some(path) = FieldPath::of(name) else {
-                continue;
-            };
+        for path in fields {
+            let (kind, new) = tally.of(&path);
+            let itself = tally.shows_itself(&path);
             let key = ColumnKey::Field(path);
             columns.push(Column {
-                characters: characters(&key, tally.characters(name)),
-                kind: tally.kind(name),
+                characters: characters(&key, new),
+                kind,
+                itself,
                 key,
             });
         }
@@ -1877,10 +1883,8 @@ impl Collection {
     /// The first row that has a value in the column `key`.
     #[must_use]
     pub fn first_with(&self, key: &ColumnKey) -> usize {
-        match key.field().map(FieldPath::segments) {
-            Some([name]) => self.shown.tally.since(name),
-            _ => 0,
-        }
+        let path = key.field();
+        path.map_or(0, |path| self.shown.tally.since_path(path))
     }
 
     /// Where the document at `spot` is shown, which was last `seen` there. Only rows that came
@@ -1917,7 +1921,7 @@ impl Collection {
     /// How many further fields have no column (FS-022).
     #[must_use]
     pub fn fields_without_column(&self) -> usize {
-        self.shown.tally.discovery.not_shown()
+        self.shown.tally.not_shown()
     }
 
     /// The rows that are paths without a document.

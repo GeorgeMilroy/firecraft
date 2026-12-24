@@ -34,6 +34,14 @@ pub enum Arrange {
     Place(ColumnKey, ColumnKey, bool),
     /// Has this width, in points, or the automatic one.
     Width(ColumnKey, Option<f32>),
+    /// Is there, whether or not a loaded row has the field (UX-200).
+    Add(ColumnKey),
+    /// Is there only as the rows bring it.
+    Remove(ColumnKey),
+    /// Has a column for each field of its maps, or is one cell again (UX-106).
+    Split(ColumnKey, bool),
+    /// Every map is one cell again.
+    UnsplitAll,
     /// Every column is shown again, as a table shows them that nobody arranged.
     Reset,
 }
@@ -58,9 +66,9 @@ pub(super) fn arranged(
 ) -> Option<ColumnLayout> {
     let named = match how {
         Arrange::Hide(key, _) | Arrange::Pin(key, _) | Arrange::Step(key, _) => vec![key],
-        Arrange::Width(key, _) => vec![key],
+        Arrange::Width(key, _) | Arrange::Add(key) | Arrange::Split(key, _) => vec![key],
         Arrange::Place(key, target, _) => vec![key, target],
-        Arrange::Reset => Vec::new(),
+        Arrange::Remove(_) | Arrange::UnsplitAll | Arrange::Reset => Vec::new(),
     };
     let mut after = layout.over(found);
     named
@@ -77,11 +85,23 @@ pub(super) fn arranged(
             after.move_to(key, target, *last);
         }
         Arrange::Width(key, width) => after.set_width(key, *width),
+        Arrange::Add(key) => after.add(key),
+        // The rows bring it again when they have it.
+        Arrange::Remove(key) => after.columns.retain(|column| column.key != *key),
+        Arrange::Split(key, true) => after.split(key, Vec::new()),
+        Arrange::Split(key, false) => after.unsplit(key),
+        Arrange::UnsplitAll => after.unsplit_all(),
         Arrange::Reset => after = ColumnLayout::automatic().over(found),
     }
     if after == before {
         return None;
     }
+    let left: HashSet<&ColumnKey> = after.columns.iter().map(|column| &column.key).collect();
+    let found: Vec<ColumnKey> = found
+        .iter()
+        .filter(|it| left.contains(it))
+        .cloned()
+        .collect();
     let there: HashSet<&ColumnKey> = found.iter().collect();
     for column in &mut after.columns {
         column.unseen = if there.contains(&column.key) {
@@ -96,7 +116,7 @@ pub(super) fn arranged(
         let keys = layout.columns.iter().map(|column| column.key.clone());
         keys.filter(|key| there.contains(key)).collect::<Vec<_>>()
     };
-    let same = stands(&differing.over(found)) == stands(&after);
+    let same = stands(&differing.over(&found)) == stands(&after);
     Some(if same { differing } else { after })
 }
 
@@ -352,6 +372,7 @@ fn column_json(column: &LayoutColumn) -> Value {
     members.extend(flag(wire!("hidden"), column.hidden));
     members.extend(flag(wire!("pinned"), column.pinned));
     members.extend(flag(wire!("split"), column.split));
+    members.extend(flag(wire!("added"), column.added));
     members.extend(flag(wire!("placed"), column.placed));
     members.extend(unseen);
     Value::Object(members)
@@ -415,6 +436,7 @@ pub(super) fn from_json(text: &str) -> Option<ColumnLayout> {
             width,
             pinned: flag(wire!("pinned")),
             split: flag(wire!("split")),
+            added: flag(wire!("added")) && key != ColumnKey::Id,
             placed: flag(wire!("placed")),
             unseen: column
                 .get(wire!("unseen"))

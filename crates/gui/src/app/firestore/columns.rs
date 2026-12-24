@@ -3,6 +3,7 @@
 //! `firecraft_ui_core::app::front::firestore::columns`.
 
 use firecraft_i18n::tr;
+use firecraft_model::firestore::FieldPath;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, Column, DataView};
@@ -10,6 +11,7 @@ use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::rows::path_error;
 use firecraft_ui_core::tokens::data::{COLUMNS_LISTED, COLUMNS_SEARCHED};
 use gpui::prelude::*;
 use gpui::{
@@ -41,8 +43,10 @@ pub(in crate::app) struct Open {
     opener: Opener,
     /// Finds columns by their names, where there are many.
     search: Option<Entity<TextField>>,
+    /// The path of a field that is to have a column (UX-200).
+    path: Entity<TextField>,
     scroll: ScrollHandle,
-    _events: Option<Subscription>,
+    _events: Vec<Subscription>,
 }
 
 /// The name of a column as the table's header shows it.
@@ -161,6 +165,9 @@ impl AppView {
         } else {
             tr!("Pin to the left edge")
         };
+        let maps = Self::map_offers(collection, key).into_iter();
+        let maps = maps.map(|(label, how)| does(label, Some(Icon::Braces), how));
+        let maps: Vec<Offer> = maps.map(Offer::from).collect();
         let is_id = *key == ColumnKey::Id;
         let hide = does(
             tr!("Hide the column"),
@@ -181,7 +188,38 @@ impl AppView {
             offers.push(does(tr!("Automatic width"), None, fit).into());
         }
         offers.push(hide.into());
+        if collection.is_added(key) {
+            let remove = Arrange::Remove(key.clone());
+            let remove = does(tr!("Remove the column"), Some(Icon::X), remove);
+            offers.push(remove.unless(collection.why_not_removed(key)).into());
+        }
+        if !maps.is_empty() {
+            offers.push(Offer::Line);
+            offers.extend(maps);
+        }
+        offers.push(Offer::Line);
         offers.push(Self::chooser_offer());
+        offers
+    }
+
+    /// How the maps of the column `key`, or of the one around it, can be shown (UX-106).
+    fn map_offers(collection: &Collection, key: &ColumnKey) -> Vec<(String, Arrange)> {
+        let mut offers = Vec::new();
+        if collection.is_split(key) {
+            let how = Arrange::Split(key.clone(), false);
+            offers.push((tr!("Show its maps in one cell"), how));
+        } else if collection.why_not_split(key).is_none() {
+            let how = Arrange::Split(key.clone(), true);
+            offers.push((tr!("Split into a column for each field"), how));
+        }
+        if let Some(around) = collection.split_around(key) {
+            let label = tr!("Show {column} as one column", column = around.format());
+            let how = Arrange::Split(ColumnKey::Field(around), false);
+            offers.push((label, how));
+        }
+        if !offers.is_empty() && collection.is_any_split() {
+            offers.push((tr!("Show every map as one column"), Arrange::UnsplitAll));
+        }
         offers
     }
 
@@ -240,13 +278,26 @@ impl AppView {
                     .compact()
             })
         });
-        let events = search.as_ref().map(|search| {
+        let path = cx.new(|cx| {
+            TextField::new(tr!("Add a column"), Breaks::of_path(), window, cx)
+                .placeholder(tr!("Such as address.city"))
+                .mono()
+                .compact()
+        });
+        let mut events = Vec::from_iter(search.as_ref().map(|search| {
             cx.subscribe(search, |_, _, event, cx| {
                 if matches!(event, field::Event::Changed) {
                     cx.notify();
                 }
             })
-        });
+        }));
+        events.push(
+            cx.subscribe_in(&path, window, |this, path, event, window, cx| match event {
+                field::Event::Changed => path.update(cx, |path, cx| path.set_error(None, cx)),
+                field::Event::Submitted => this.add_column(window, cx),
+                _ => {}
+            }),
+        );
         let focus = search
             .as_ref()
             .map_or_else(|| place.clone(), |search| search.focus_handle(cx));
@@ -256,10 +307,43 @@ impl AppView {
             place,
             opener,
             search,
+            path,
             scroll: ScrollHandle::new(),
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Has a column there for the path that was typed, or says at the field why not.
+    fn add_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, field)) = self.chooser.as_ref().map(|it| (it.tab, it.path.clone())) else {
+            return;
+        };
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return;
+        };
+        let read = FieldPath::parse(field.read(cx).value().trim());
+        let read = read.map_err(|error| path_error(error.rule, error.at));
+        let refused = |path: FieldPath| match collection.why_not_added(&path) {
+            Some(why) => Err(why),
+            None => Ok(path),
+        };
+        match read.and_then(refused) {
+            Err(why) => field.update(cx, |field, cx| {
+                field.set_error(Some(why.into()), cx);
+                field.focus(window, cx);
+            }),
+            Ok(path) => {
+                let added = tr!("The column {column} is there now.", column = path.format());
+                let how = Reading::Arrange(tab, Arrange::Add(ColumnKey::Field(path)));
+                self.perform(Action::Firestore(how), window, cx);
+                field.update(cx, |field, cx| {
+                    field.take(cx);
+                    field.focus(window, cx);
+                });
+                self.say_briefly(added, window, cx);
+            }
+        }
     }
 
     fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -332,12 +416,32 @@ impl AppView {
             if collection.neighbour(key, left).is_none() {
                 return button.disabled(if hidden {
                     tr!("The column is hidden.")
+                } else if !collection.is_shown(key) {
+                    tr!("The columns of its fields stand in its place.")
                 } else {
                     tr!("It is the last one on that side.")
                 });
             }
             button.on_click(self.on(arrange(Arrange::Step(key.clone(), left)), cx))
         };
+        let split = collection.is_split(key);
+        let parts = (split || collection.why_not_split(key).is_none()).then(|| {
+            small(
+                id("column-split"),
+                Icon::Braces,
+                tr!("Split {column} into its fields", column = name.as_str()),
+            )
+            .pressed(split)
+            .on_click(self.on(arrange(Arrange::Split(key.clone(), !split)), cx))
+        });
+        let remove = collection.is_added(key).then(|| {
+            let label = tr!("Remove {column}", column = name.as_str());
+            let button = small(id("column-removed"), Icon::X, label);
+            match collection.why_not_removed(key) {
+                Some(why) => button.disabled(why),
+                None => button.on_click(self.on(arrange(Arrange::Remove(key.clone())), cx)),
+            }
+        });
         let kind = column.kind.filter(|_| *key != ColumnKey::Id);
         div()
             .id(id("column"))
@@ -361,6 +465,8 @@ impl AppView {
                         theme,
                     ))
             }))
+            .children(remove)
+            .children(parts)
             .child(pin)
             .child(step(true, cx))
             .child(step(false, cx))
@@ -420,6 +526,9 @@ impl AppView {
         } else {
             reset.disabled(tr!("Nothing was changed."))
         };
+        let add = Button::new("add-column", tr!("Add"))
+            .height(Height::Compact)
+            .on_click(cx.listener(|this, _, window, cx| this.add_column(window, cx)));
         let across = tr!("{list}, across", list = title.as_str());
         let (next, previous) = (open.place.clone(), open.place.clone());
         let room = f32::from(size.width) - 2.0 * f32::from(theme.space.s);
@@ -480,6 +589,15 @@ impl AppView {
                 .children(note.map(|note| {
                     say(&note, Type::Caption, c.text_secondary, theme).px(theme.space.m)
                 }))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(theme.space.s)
+                        .px(theme.space.m)
+                        .child(div().flex_1().min_w_0().child(open.path.clone()))
+                        .child(add),
+                )
                 .child(
                     div()
                         .flex()

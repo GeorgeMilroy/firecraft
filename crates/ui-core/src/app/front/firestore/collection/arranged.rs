@@ -2,9 +2,15 @@
 
 use std::sync::Arc;
 
+use firecraft_i18n::tr;
+use firecraft_model::firestore::FieldPath;
+use firecraft_model::firestore::query::is_document_name;
+
 use super::super::columns::{Arrange, Arranging, arranged, is_arranged, pattern};
+use super::loaded::Watched;
 use super::{Collection, Column};
-use crate::data_views::layout::{ColumnKey, ColumnLayout};
+use crate::data_views::layout::{ColumnKey, ColumnLayout, is_below};
+use crate::tokens::data::WATCHED_COLUMNS;
 
 /// The layout of the columns, and what it makes of those that the loaded rows have.
 #[derive(Default)]
@@ -44,6 +50,18 @@ impl Collection {
         self.arranged.kept = layout.is_some();
         self.arranged.layout = layout.clone().unwrap_or_default();
         self.arranged.own = layout;
+        self.watch();
+    }
+
+    /// Has the columns made that the layout asks for beyond the fields at the top.
+    fn watch(&mut self) {
+        let watched = Watched::of(&self.arranged.layout);
+        if let Some(coming) = &mut self.coming {
+            coming.watch(&watched);
+        }
+        if self.shown.watch(&watched) && self.read {
+            self.name_columns(false);
+        }
     }
 
     /// The layout of the columns, when the user arranged them.
@@ -63,7 +81,14 @@ impl Collection {
         self.arranged.kept = layout.as_ref().is_some_and(is_arranged);
         self.arranged.layout = layout.unwrap_or_default();
         self.arranged.of = Some((pattern, version));
+        self.watch();
         self.arrange();
+        // Rows do not stand in the order of a column that is not there any more.
+        let watched = self.shown.watched();
+        let lost = self.shown.sort.iter().any(|key| watched.lacks(&key.column));
+        if lost {
+            self.sort_loaded(None);
+        }
     }
 
     /// The change that `how` is of this table; none when it changes nothing.
@@ -106,10 +131,10 @@ impl Collection {
         let by_key: std::collections::HashMap<_, _> =
             columns.iter().map(|column| (&column.key, column)).collect();
         let layout = arranged.whole.columns.iter();
-        // A column kept as split is shown itself as long as nothing shows its parts (UX-106).
         let (pinned, others): (Vec<_>, Vec<_>) = layout
             .filter(|column| !column.hidden)
             .filter_map(|column| Some((column.pinned, *by_key.get(&column.key)?)))
+            .filter(|(_, column)| column.itself)
             .partition(|(pinned, _)| *pinned);
         let shown = pinned.into_iter().chain(others);
         arranged.shown = Arc::new(shown.map(|(_, column)| column.clone()).collect());
@@ -138,7 +163,91 @@ impl Collection {
     /// How many columns of the loaded rows are hidden.
     #[must_use]
     pub fn hidden_columns(&self) -> usize {
-        self.columns.len().saturating_sub(self.arranged.shown.len())
+        let columns = self.columns.iter();
+        columns.filter(|column| self.is_hidden(&column.key)).count()
+    }
+
+    /// Whether the map column `key` has a column for each of its fields (UX-106).
+    #[must_use]
+    pub fn is_split(&self, key: &ColumnKey) -> bool {
+        let column = self.arranged.whole.get(key);
+        column.is_some_and(|column| column.split)
+    }
+
+    /// Whether a map column is split.
+    #[must_use]
+    pub fn is_any_split(&self) -> bool {
+        self.arranged.whole.columns.iter().any(|it| it.split)
+    }
+
+    /// The map column that is split around `key`, the nearest one.
+    #[must_use]
+    pub fn split_around(&self, key: &ColumnKey) -> Option<FieldPath> {
+        let path = key.field()?;
+        let columns = self.arranged.whole.columns.iter().filter(|it| it.split);
+        let around = columns.filter_map(|column| column.key.field());
+        let around = around.filter(|it| is_below(path, it));
+        around.max_by_key(|it| it.segments().len()).cloned()
+    }
+
+    /// Whether the column `key` is there because the user asked for it by its path (UX-200).
+    #[must_use]
+    pub fn is_added(&self, key: &ColumnKey) -> bool {
+        let column = self.arranged.whole.get(key);
+        column.is_some_and(|column| column.added)
+    }
+
+    /// Whether the table shows the column `key` itself: a map that is split is shown beside its
+    /// fields only while a row holds something else there.
+    #[must_use]
+    pub fn is_shown(&self, key: &ColumnKey) -> bool {
+        self.arranged.shown.iter().any(|column| column.key == *key)
+    }
+
+    /// Why the column `key` has no column for each of its fields.
+    #[must_use]
+    pub fn why_not_split(&self, key: &ColumnKey) -> Option<String> {
+        let path = key.field();
+        if !path.is_some_and(|path| self.shown.tally.has_map(path)) {
+            return Some(tr!("No loaded document holds a map there."));
+        }
+        self.shown.watched().is_full(true).then(|| {
+            tr!(
+                "No more than {number} columns can be split.",
+                number = WATCHED_COLUMNS.to_string()
+            )
+        })
+    }
+
+    /// Why the column `key`, which was added, cannot be taken away again.
+    #[must_use]
+    pub fn why_not_removed(&self, key: &ColumnKey) -> Option<String> {
+        let brought = key.field().is_some_and(|it| self.shown.tally.brings(it));
+        brought.then(|| tr!("Loaded documents bring this column. Hide it instead."))
+    }
+
+    /// Why no column is added for `path`, when it cannot be: what it asks for is there, or there
+    /// are enough.
+    #[must_use]
+    pub fn why_not_added(&self, path: &FieldPath) -> Option<String> {
+        if is_document_name(path) {
+            return Some(tr!("The document ID has a column of its own."));
+        }
+        let key = ColumnKey::Field(path.clone());
+        if self.is_shown(&key) {
+            return Some(tr!("The table shows this column already."));
+        }
+        if self.is_split(&key) && !self.is_hidden(&key) {
+            return Some(tr!(
+                "This map is split: the table shows a column for each of its fields."
+            ));
+        }
+        self.shown.watched().is_full(false).then(|| {
+            tr!(
+                "No more than {number} columns can be added.",
+                number = WATCHED_COLUMNS.to_string()
+            )
+        })
     }
 
     #[must_use]

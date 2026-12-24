@@ -1345,6 +1345,35 @@ mod restored_tabs {
     }
 
     #[test]
+    fn have_the_columns_again_that_were_added_and_split() {
+        covers!("UX-024");
+        let mut rig = Rig::with_orders();
+        let one = serde_json::json!({"integerValue": "1"});
+        let map = serde_json::json!({"mapValue": {"fields": {"in": one}}});
+        rig.put("orders/o00", serde_json::json!({"m": map}));
+        let tab = rig.open("orders");
+        let at = |path: &str| {
+            let path = firecraft_model::firestore::FieldPath::parse(path);
+            crate::data_views::layout::ColumnKey::Field(path.unwrap())
+        };
+        rig.arrange(tab, Arrange::Split(at("m"), true));
+        rig.arrange(tab, Arrange::Add(at("a.b")));
+        rig.arrange(tab, Arrange::Width(at("a.b"), Some(77.0)));
+        rig.collection(tab).sort_loaded(Some(("m.in", false)));
+        rig.settle();
+        let drawn = rig.drawn(tab);
+        assert!(drawn.contains("m.in") && drawn.ends_with("a.b"), "{drawn}");
+
+        let mut again = rig.started_again();
+        let tab = again.orders_tab();
+        again.read(Reading::Load(tab));
+        assert_eq!(again.drawn(tab), drawn);
+        assert_eq!(again.collection(tab).width_of(&at("a.b")), Some(77.0));
+        assert!(again.collection(tab).sort().is_some());
+        assert_eq!(again.session(), rig.session());
+    }
+
+    #[test]
     fn keep_the_values_of_documents_and_filters_to_themselves() {
         covers!("UX-024", "SEC-091");
         let mut rig = Rig::with_orders();

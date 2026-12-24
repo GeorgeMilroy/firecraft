@@ -2,23 +2,23 @@
 //! order and which of them pass the local filter. A document that arrives is added to each of
 //! these, and nothing is worked out anew for the ones before it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use firecraft_model::firestore::query::Query;
-use firecraft_model::firestore::{DatabaseName, Kind, Value};
+use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
 use super::super::query::local::LocalFilter;
 use super::super::rows::metadata;
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
 use super::Source;
-use crate::data_views::layout::Discovery;
+use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, More, SortKey, SortNotes, compared, sorted};
 use crate::tokens::data::{
-    GEOPOINT_CHARACTERS, MEASURED_CHARACTERS, NUMBER_CHARACTERS, TIMESTAMP_CHARACTERS,
-    WIDE_CHARACTERS,
+    FIELD_COLUMNS, GEOPOINT_CHARACTERS, MEASURED_CHARACTERS, NUMBER_CHARACTERS,
+    TIMESTAMP_CHARACTERS, WATCHED_COLUMNS, WIDE_CHARACTERS,
 };
 
 /// Loaded documents. A copy is made at once, and shares them.
@@ -116,7 +116,96 @@ impl Ordered {
     }
 }
 
-/// What the values of a field at the top of the documents are.
+/// The field at the top of the documents that `paths` begin with, all with the same one.
+fn its_first(paths: &[FieldPath]) -> Option<&String> {
+    paths.first()?.segments().first()
+}
+
+/// Which columns a layout asks for beyond the fields at the top of the documents: a bounded number
+/// of each, since it may come from the store.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Watched {
+    /// The maps that have a column for each of their fields (UX-106).
+    split: Vec<FieldPath>,
+    /// The fields that the user asked for by their path (UX-200).
+    added: Vec<FieldPath>,
+}
+
+impl Watched {
+    pub(super) fn of(layout: &ColumnLayout) -> Self {
+        let which = |which: fn(&crate::data_views::layout::LayoutColumn) -> bool| {
+            let columns = layout.columns.iter().filter(|column| which(column));
+            let paths = columns.filter_map(|column| column.key.field().cloned());
+            paths.take(WATCHED_COLUMNS).collect()
+        };
+        Self {
+            split: which(|column| column.split),
+            added: which(|column| column.added),
+        }
+    }
+
+    /// Whether the column `key` is one that nothing but the layout brings, and it does not.
+    pub(super) fn lacks(&self, key: &ColumnKey) -> bool {
+        let Some(path) = key.field() else {
+            return false;
+        };
+        let Some((_, above)) = path.segments().split_last() else {
+            return false;
+        };
+        let is_split = |above: &[String]| self.split.iter().any(|it| it.segments() == above);
+        !above.is_empty() && !is_split(above) && !self.added.contains(path)
+    }
+
+    pub(super) fn is_full(&self, split: bool) -> bool {
+        let paths = if split { &self.split } else { &self.added };
+        paths.len() >= WATCHED_COLUMNS
+    }
+}
+
+/// The fields of a map column that is split.
+#[derive(Default)]
+struct Parts {
+    /// In the order in which each first appears.
+    names: Vec<String>,
+    values: HashMap<String, Values>,
+    /// Those that were found when there were columns enough.
+    beyond: HashSet<String>,
+    /// A row has something there that the columns of the fields do not show.
+    other: bool,
+}
+
+impl Parts {
+    /// Reads what a row has there. `room` is how many further names get a column.
+    fn read(&mut self, at: usize, value: &Value, of_first: bool, room: &mut usize) {
+        let Value::Map(map) = value else {
+            self.other = true;
+            return;
+        };
+        // One without a field has none to show it, and one without a name no path.
+        self.other |= map.is_empty();
+        for (name, value) in map {
+            if let Some(values) = self.values.get_mut(name) {
+                values.read(value, of_first);
+            } else if name.is_empty() {
+                self.other = true;
+            } else if self.beyond.contains(name) {
+            } else if *room == 0 {
+                self.beyond.insert(name.clone());
+            } else {
+                *room = room.saturating_sub(1);
+                let mut values = Values {
+                    since: at,
+                    ..Values::default()
+                };
+                values.read(value, of_first);
+                self.values.insert(name.clone(), values);
+                self.names.push(name.clone());
+            }
+        }
+    }
+}
+
+/// What the values of a field are.
 #[derive(Default)]
 struct Values {
     /// The types they have.
@@ -170,6 +259,11 @@ fn characters(value: &Value) -> usize {
 pub(in super::super) struct Tally {
     pub discovery: Discovery,
     values: HashMap<String, Values>,
+    watched: Watched,
+    parts: HashMap<FieldPath, Parts>,
+    /// How many fields of split maps have a column.
+    nested: usize,
+    added: HashMap<FieldPath, Values>,
     /// The most characters an ID has, on the first page and on all.
     first_id: usize,
     widest_id: usize,
@@ -195,6 +289,123 @@ impl Tally {
                 self.values.insert(name.clone(), values);
             }
         }
+        self.read_below(at, row, of_first);
+    }
+
+    /// Reads of `row` what the layout asks for beyond the fields at the top.
+    fn read_below(&mut self, at: usize, row: &DataRow, of_first: bool) {
+        for path in &self.watched.split {
+            if let Some(value) = value_at(&row.fields, path) {
+                let mut room = FIELD_COLUMNS.saturating_sub(self.nested);
+                let before = room;
+                let parts = self.parts.entry(path.clone()).or_default();
+                parts.read(at, value, of_first, &mut room);
+                let more = before.saturating_sub(room);
+                self.nested = self.nested.saturating_add(more);
+            }
+        }
+        for path in &self.watched.added {
+            if let Some(value) = value_at(&row.fields, path) {
+                let new = || Values {
+                    since: at,
+                    ..Values::default()
+                };
+                let values = self.added.entry(path.clone()).or_insert_with(new);
+                values.read(value, of_first);
+            }
+        }
+    }
+
+    /// What was read at `path` where the rows bring a column for it by themselves, or for a map
+    /// that is split.
+    fn brought(&self, path: &FieldPath) -> Option<&Values> {
+        let nested = || {
+            let (name, above) = path.segments().split_last()?;
+            let above = FieldPath::new(above.to_vec())?;
+            self.parts.get(&above)?.values.get(name)
+        };
+        match path.segments() {
+            [name] => self.values.get(name),
+            _ => nested(),
+        }
+    }
+
+    fn values_at(&self, path: &FieldPath) -> Option<&Values> {
+        self.brought(path).or_else(|| self.added.get(path))
+    }
+
+    /// Whether the column of `path` is there without being asked for by its path.
+    pub(super) fn brings(&self, path: &FieldPath) -> bool {
+        self.brought(path).is_some()
+    }
+
+    /// The columns of the fields: those at the top in the order in which each first appears, the
+    /// fields of each map that is split after it, and those that were asked for and that nothing else
+    /// brings after what there is of the same field, or at the end.
+    pub(super) fn fields(&self) -> Vec<FieldPath> {
+        let mut all = Vec::new();
+        for name in self.discovery.names() {
+            if let Some(path) = FieldPath::of(name) {
+                self.with_parts(path, &mut all);
+            }
+        }
+        let there: HashSet<&FieldPath> = all.iter().collect();
+        let further = self.watched.added.iter().filter(|it| !there.contains(it));
+        let further: Vec<FieldPath> = further.cloned().collect();
+        let mut seen: HashSet<FieldPath> = all.iter().cloned().collect();
+        for path in further {
+            let mut its = Vec::new();
+            self.with_parts(path, &mut its);
+            // Beside what the rows bring of the same field.
+            let of = |it: &FieldPath| it.segments().first() == its_first(&its);
+            let after = all.iter().rposition(of);
+            let at = after.map_or(all.len(), |after| after.saturating_add(1));
+            let new = its.into_iter().filter(|it| seen.insert(it.clone()));
+            all.splice(at..at, new.collect::<Vec<_>>());
+        }
+        all
+    }
+
+    fn with_parts(&self, path: FieldPath, all: &mut Vec<FieldPath>) {
+        let parts = self.parts.get(&path);
+        let parts = parts.map(|it| it.names.iter().filter_map(|name| path.child(name)));
+        let parts: Vec<FieldPath> = parts.into_iter().flatten().collect();
+        all.push(path);
+        for part in parts {
+            self.with_parts(part, all);
+        }
+    }
+
+    /// Whether the column of `path` is shown itself: it is not split, or a row has something
+    /// there that the columns of its fields do not show (UX-106).
+    pub(super) fn shows_itself(&self, path: &FieldPath) -> bool {
+        let parts = self.parts.get(path);
+        parts.is_none_or(|parts| parts.other || parts.names.is_empty())
+    }
+
+    /// Whether a row has a map at `path`.
+    pub(super) fn has_map(&self, path: &FieldPath) -> bool {
+        let values = self.values_at(path);
+        values.is_some_and(|values| values.kinds.contains(&Kind::Map))
+    }
+
+    /// How many fields were found that have no column.
+    pub(super) fn not_shown(&self) -> usize {
+        let nested = self.parts.values().map(|parts| parts.beyond.len());
+        nested.fold(self.discovery.not_shown(), usize::saturating_add)
+    }
+
+    /// The type that the values at `path` share, and the most characters one shows.
+    pub(super) fn of(&self, path: &FieldPath) -> (Option<Kind>, usize) {
+        self.values_at(path).map_or((None, 0), |values| {
+            let characters = values.first.or(values.widest).unwrap_or(0);
+            (values.kind(), characters)
+        })
+    }
+
+    /// The first row that has a value at `path`.
+    pub(super) fn since_path(&self, path: &FieldPath) -> usize {
+        self.values_at(path).map_or(usize::MAX, |it| it.since)
     }
 
     pub(in super::super) fn kind(&self, name: &str) -> Option<Kind> {
@@ -215,7 +426,8 @@ impl Tally {
         self.widest_id
     }
 
-    pub(in super::super) fn since(&self, name: &str) -> usize {
+    #[cfg(test)]
+    pub(super) fn since(&self, name: &str) -> usize {
         self.values.get(name).map_or(usize::MAX, |it| it.since)
     }
 }
@@ -264,10 +476,14 @@ pub(super) struct Loaded {
 }
 
 impl Loaded {
-    pub(super) fn from(by: Source, sort: Vec<SortKey>) -> Self {
+    pub(super) fn from(by: Source, sort: Vec<SortKey>, watched: Watched) -> Self {
         Self {
             by,
             sort,
+            tally: Tally {
+                watched,
+                ..Tally::default()
+            },
             // Until the end of a page says otherwise.
             more: More::MayExist,
             ..Self::default()
@@ -368,11 +584,35 @@ impl Loaded {
     /// Finds and counts anew what the columns are made of, in all rows: one that changed or came
     /// in between may have brought a name, or have been the last with one.
     pub(super) fn recount(&mut self) {
-        self.tally = Tally::default();
+        self.tally = Tally {
+            watched: std::mem::take(&mut self.tally.watched),
+            ..Tally::default()
+        };
         for (at, row) in self.rows.iter().enumerate() {
             let of_first = self.pages == 0 || at < self.first;
             self.tally.read(at, row, of_first);
         }
+    }
+
+    pub(super) const fn watched(&self) -> &Watched {
+        &self.tally.watched
+    }
+
+    /// Has the columns that `watched` asks for made of all rows, and of those to come. Whether that
+    /// changes anything.
+    pub(super) fn watch(&mut self, watched: &Watched) -> bool {
+        if self.tally.watched == *watched {
+            return false;
+        }
+        self.tally.watched.clone_from(watched);
+        self.tally.parts.clear();
+        self.tally.added.clear();
+        self.tally.nested = 0;
+        for (at, row) in self.rows.iter().enumerate() {
+            let of_first = self.pages == 0 || at < self.first;
+            self.tally.read_below(at, row, of_first);
+        }
+        true
     }
 
     pub(super) fn end_page(&mut self) {
@@ -479,7 +719,7 @@ mod tests {
             spot: &spot,
             this: &this,
         };
-        let mut loaded = Loaded::from(Source::Listing, Vec::new());
+        let mut loaded = Loaded::from(Source::Listing, Vec::new(), Watched::default());
         let rows = [row("a", &["age", "name"]), row("c", &["name"])];
         loaded.append(rows.map(|row| (row, false)).into(), lens);
         loaded.end_page();
@@ -542,7 +782,7 @@ mod tests {
                 this: &this,
             };
             for sort in &sorts {
-                let mut parts = Loaded::from(Source::Listing, sort.clone());
+                let mut parts = Loaded::from(Source::Listing, sort.clone(), Watched::default());
                 let mut rows = rows().into_iter();
                 for size in [1, 49, 3, 47, 25, 25] {
                     parts.append(rows.by_ref().take(size).collect(), lens);

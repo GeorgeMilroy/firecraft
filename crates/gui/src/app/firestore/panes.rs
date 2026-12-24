@@ -784,6 +784,7 @@ impl AppView {
             key: ColumnKey::Id,
             kind: None,
             characters: 0,
+            itself: true,
         }
         .name();
         let cards = cx.new(|cx| Cards::new(name, title, lines, rows, cx));

@@ -293,3 +293,94 @@ fn cards_show_the_pinned_columns_first() {
     of_header(&rig, &mut stage, "active", "Hide the column");
     pictures(&rig, &mut stage, "cards-arranged", true);
 }
+
+#[test]
+fn a_column_is_added_by_its_path_before_any_row_has_it() {
+    covers!(UI: "UX-200", "UX-101");
+    let rig = stocked();
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "users");
+    let before = sent(&rig);
+    rig.click(&mut stage, "Button", "Columns");
+    let add = |stage: &mut Stage<AppView>, path: &str| {
+        let field = stage.node("TextInput", "Add a column");
+        stage.click(&field);
+        stage.press("secondary-a");
+        stage.enter(path);
+        rig.press(stage, "enter");
+    };
+    for (path, why) in [
+        ("address..city", "A segment is empty"),
+        ("a-b", "goes in backquotes"),
+        ("__name__", "a column of its own"),
+        ("team", "shows this column already"),
+    ] {
+        add(&mut stage, path);
+        assert_says(&mut stage, why);
+        let field = stage.node("TextInput", "Add a column");
+        assert_eq!(field.value, path, "it is there to be put right");
+    }
+    pictures(&rig, &mut stage, "columns-add-refused", true);
+    rig.adapt(&mut stage, wide());
+    add(&mut stage, "address.city");
+    let field = stage.node("TextInput", "Add a column");
+    assert!(field.value.is_empty());
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some("Add a column"));
+    add(&mut stage, "`not yet`.there");
+    pictures(&rig, &mut stage, "columns-added", false);
+    rig.adapt(&mut stage, wide());
+    rig.press(&mut stage, "escape");
+    let there = headers(&mut stage);
+    let at = there.iter().position(|name| name == "address");
+    let next = at.and_then(|at| there.get(at.saturating_add(1)));
+    assert_eq!(next.map(String::as_str), Some("address.city"));
+    let cells = stage.tree();
+    let lisbon = cells
+        .all("GridCell")
+        .filter(|it| it.name.contains("Lisbon"));
+    assert!(lisbon.count() >= 6);
+    pictures(&rig, &mut stage, "columns-added-table", true);
+    rig.adapt(&mut stage, wide());
+    of_header(&rig, &mut stage, "address.city", "Remove the column");
+    assert!(!headers(&mut stage).contains(&"address.city".to_owned()));
+    rig.click(&mut stage, "Button", "Columns");
+    assert!(has(&mut stage, "CheckBox", "`not yet`.there"));
+    rig.click(&mut stage, "Button", "Remove `not yet`.there");
+    assert!(!has(&mut stage, "CheckBox", "`not yet`.there"));
+    assert_eq!(sent(&rig), before, "nothing is asked of the server");
+}
+
+#[test]
+fn a_map_is_split_into_columns_and_put_together_again() {
+    covers!(UI: "UX-106");
+    let rig = stocked();
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "users");
+    let before = sent(&rig);
+    menu_of(&rig, &mut stage, "ColumnHeader", "team");
+    let split = "Split into a column for each field";
+    assert!(!items(&mut stage).contains(&split.to_owned()), "no map");
+    rig.press(&mut stage, "escape");
+    of_header(&rig, &mut stage, "address", split);
+    let there = headers(&mut stage);
+    assert!(!there.contains(&"address".to_owned()));
+    let at = there.iter().position(|name| name == "address.city");
+    let next = at.and_then(|at| there.get(at.saturating_add(1)));
+    assert_eq!(next.map(String::as_str), Some("address.geo"));
+    assert!(!has(&mut stage, "Button", "1 column hidden"));
+    pictures(&rig, &mut stage, "columns-split", false);
+    rig.adapt(&mut stage, wide());
+    menu_of(&rig, &mut stage, "ColumnHeader", "address.city");
+    pictures(&rig, &mut stage, "columns-split-menu", true);
+    rig.adapt(&mut stage, wide());
+    rig.click(&mut stage, "MenuItem", "Show address as one column");
+    let there = headers(&mut stage);
+    assert!(there.contains(&"address".to_owned()));
+    assert!(!there.iter().any(|name| name.starts_with("address.")));
+    rig.click(&mut stage, "Button", "Columns");
+    rig.click(&mut stage, "Button", "Split address into its fields");
+    rig.press(&mut stage, "escape");
+    assert!(headers(&mut stage).contains(&"address.geo".to_owned()));
+    assert_eq!(sent(&rig), before, "nothing is asked of the server");
+}

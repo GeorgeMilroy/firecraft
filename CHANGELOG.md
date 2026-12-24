@@ -673,6 +673,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - The saved queries that fit a collection stand as chips over its results: one click runs one, and
   the pencil beside it opens it in the builder. **Save current query** saves in one step, under the
   collection's ID and the time, and offers to rename it.
+- **Columns** adds a column for the path of any field, whether or not a loaded document has it, and
+  removes it again. A map can be split into a column for each of its fields, from its header or from
+  **Columns**; its own column stays while a document holds something else there. Both are remembered
+  with the layout, and with a tab over a restart.
 
 ### Changed
 

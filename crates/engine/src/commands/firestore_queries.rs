@@ -936,6 +936,7 @@ impl Command for RunQuery {
             if params.record_history && after.is_none() {
                 record_query_run(
                     &context,
+                    Some(context.history()),
                     reach.connection(),
                     database.name().database(),
                     context.ports().clock.now_utc(),
@@ -1139,6 +1140,7 @@ impl Command for Aggregate {
             if params.record_history {
                 record_query_run(
                     &context,
+                    Some(context.history()),
                     reach.connection(),
                     database.name().database(),
                     now,
@@ -1357,6 +1359,8 @@ async fn run_target(
     if params.record_history {
         record_query_run(
             context,
+            // It is an entry for each target, and none stands for the run.
+            None,
             reach.connection(),
             database.name().database(),
             context.ports().clock.now_utc(),

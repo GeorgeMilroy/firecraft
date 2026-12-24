@@ -40,6 +40,7 @@ use super::{AsyncLock, Slot, StoreState};
 use crate::commands::settings::COMMIT_FAILED;
 use crate::firestore::ListingsOf;
 use crate::meter::{self, Meter, PathKey, Taken};
+use crate::recorded::Writing;
 use crate::settings::{Settings, TimeZone};
 
 /// How often, at most, the usage history is written while the program runs (PRD-051).
@@ -234,8 +235,15 @@ impl Background {
     /// Records `run` in the query history (FS-055) on a task of its own, or, given `session`,
     /// for the session only (SEC-079). A run of a connection removed meanwhile leaves nothing
     /// (CON-136), and nothing is written while the store is not open for writing; a write that
-    /// fails is logged without the query and fails nothing.
-    pub(crate) fn record_run(&self, session: Option<SessionQueries>, run: HistoryEntry) {
+    /// fails is logged without the query and fails nothing. `writing` is told the number of the
+    /// entry in the store, and says that there is none however else this ends: one that is kept
+    /// for the session only is another entry's number in the store.
+    pub(crate) fn record_run(
+        &self,
+        session: Option<SessionQueries>,
+        run: HistoryEntry,
+        mut writing: Option<Writing>,
+    ) {
         let background = self.clone();
         let on_its_way = OnItsWay::new(&self.inner.pending);
         let task: BoxFuture<'static, ()> = Box::pin(async move {
@@ -248,9 +256,19 @@ impl Background {
                 return;
             }
             let Ok(store) = held.store() else { return };
-            if let Err(error) = record(store, session.as_ref(), run).await {
-                background.log(text!("query run not recorded"), &error);
+            let recorded = record(store, session.as_ref(), run).await;
+            // Whoever is told may ask for the store at once.
+            drop(held);
+            match recorded {
+                Ok(Some(number)) => {
+                    if let Some(writing) = &mut writing {
+                        writing.became(number);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => background.log(text!("query run not recorded"), &error),
             }
+            drop(writing);
         });
         if let Err(error) = self.inner.spawner.spawn(task) {
             self.log(text!("query run not recorded"), &error);
@@ -501,25 +519,26 @@ async fn missing<'a>(
     Ok(gone)
 }
 
-/// Records `run` in `store`, or in `session`, unless its connection is gone.
+/// Records `run` in `store`, or in `session`, unless its connection is gone. The number of its
+/// entry in the store, when it has one.
 async fn record(
     store: &mut Store,
     session: Option<&SessionQueries>,
     run: HistoryEntry,
-) -> Result<(), Error> {
+) -> Result<Option<u64>, Error> {
     if !missing(store, std::iter::once(&run.connection_id))
         .await?
         .is_empty()
     {
-        return Ok(());
+        return Ok(None);
     }
     let Some(session) = session else {
-        return queries::record_run(store, run).await.map(|_| ());
+        return queries::record_run(store, run).await.map(Some);
     };
     let (settings, _) = crate::commands::settings::load(store).await?;
     let kept = settings.data.policy(settings.time_zone).query_history_items;
     session.record(run, usize::try_from(kept).unwrap_or(usize::MAX));
-    Ok(())
+    Ok(None)
 }
 
 /// The date `YYYY-MM-DD` of `millis` in a time zone `offset_minutes` east of UTC.

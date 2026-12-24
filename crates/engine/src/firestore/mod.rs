@@ -64,6 +64,7 @@ use crate::connections::uses::UseNote;
 use crate::connections::view::{NOT_READY, parse_id, record_access};
 use crate::invocation::Progress;
 use crate::meter::{Caused, Figures, PathKey, Service, Source};
+use crate::recorded::RunRecord;
 use crate::settings::{INVALID_VALUE, Settings};
 
 use self::databases::Unsupported;
@@ -213,15 +214,20 @@ pub(crate) const MAX_RUN_BYTES: usize = 2 * firecraft_model::firestore::query::M
 /// It is called once for each run as FS-055 defines it, when the call's parameters hold
 /// `recordHistory: true`, after the query is resolved and checked and before its request is sent;
 /// a run on several targets calls it once per target (FS-211). The entry is written on a task that
-/// no request waits for, and one that cannot be written fails nothing.
+/// no request waits for, and one that cannot be written fails nothing. Which entry the run became
+/// is said to `told`, when it is given, once it is written (UX-024).
 pub(crate) fn record_query_run(
     context: &Context,
+    told: Option<&RunRecord>,
     connection: &RecordId,
     database: &str,
     at: UtcTime,
     query: &Query,
     answers: &Answers,
 ) {
+    let local = context.local();
+    // Whatever happens from here on, it is said when this goes.
+    let writing = told.map(|told| told.begins(local.notify()));
     let parameters: BTreeMap<String, String> = answers
         .values
         .iter()
@@ -250,7 +256,6 @@ pub(crate) fn record_query_run(
         );
         return;
     }
-    let local = context.local();
     let session =
         (local.runner.retention.place() == Place::BelowRoot).then(|| local.queries.clone());
     local.background.record_run(
@@ -263,6 +268,7 @@ pub(crate) fn record_query_run(
             parameters,
             wildcards,
         },
+        writing,
     );
 }
 

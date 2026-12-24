@@ -19,6 +19,7 @@ use crate::Options;
 use crate::commands::firestore_queries as queries;
 use crate::commands::query_history;
 use crate::commands::saved_queries as saved;
+use crate::recorded::Recorded;
 
 const SECRET: &str = "s3cret-value";
 const GONE: &str = "99999999-9999-4999-8999-999999999999";
@@ -183,6 +184,58 @@ fn a_run_is_recorded_as_it_was_asked_with_the_values_given() {
     rig.ok("firestore.documents.query", &params);
     assert_eq!(numbers(&rig.history(&json!({}))), [2, 1]);
     assert!(!rig.logged().contains(SECRET));
+}
+
+/// A run says itself which entry of the history it became, whatever became of its answer and of
+/// its handle; what is no run, was refused before it ran or has no saved entry says so (FS-055,
+/// UX-024).
+#[test]
+fn a_run_says_which_entry_of_the_history_it_became() {
+    covers!("FS-055", "UX-024");
+    let source = new_source();
+    let rig = rig_with(&source);
+    let id = rig.real();
+    let at = run_query_at(GOOGLE, "(default)", "/users/alice");
+    rig.firestore.answer(&at, 200, &answer(&[]));
+    let begin = |params: &Value| rig.invoker().invoke("firestore.documents.query", params);
+    let said = |params: &Value| {
+        let invocation = begin(params);
+        rig.spawner.run_until_stalled();
+        assert!(invocation.is_ended());
+        invocation.history().now()
+    };
+    let asked = |least: &str, record: bool| {
+        json!({"connection": id, "query": orders_of_a_user(), "answers": answers(least),
+               "recordHistory": record})
+    };
+    assert_eq!(said(&asked("3", true)), Recorded::As(1));
+    assert_eq!(said(&asked("4", true)), Recorded::As(2), "other values");
+    assert_eq!(said(&asked("4", true)), Recorded::As(2), "the same again");
+    assert_eq!(said(&asked("3", true)), Recorded::As(3), "after another");
+    assert_eq!(said(&asked("5", false)), Recorded::NotRun);
+    let mut unread = asked("5", true);
+    unread["answers"] = json!({});
+    assert_eq!(said(&unread), Recorded::NotRun, "it was refused");
+    // It ran, though Google refused it.
+    rig.firestore.answer(&at, 400, "{}");
+    assert_eq!(said(&asked("6", true)), Recorded::As(4));
+    // Nothing is said before, and what is said outlives the handle.
+    let invocation = begin(&asked("7", true));
+    let record = invocation.history();
+    assert_eq!(record.now(), Recorded::NotYet);
+    rig.spawner.run_until_stalled();
+    drop(invocation);
+    assert_eq!(record.now(), Recorded::As(5));
+    assert_eq!(format!("{record:?}"), "RunRecord(As(5))");
+
+    // It ran, and no entry of the store holds it.
+    source.kv.faults().fail_next(
+        FakeKvStore::WRITE,
+        Error::new(Category::Internal, error_code!("test.write_failed")),
+    );
+    assert_eq!(said(&asked("8", true)), Recorded::NotKept);
+    rig.engine.set_place(Place::BelowRoot);
+    assert_eq!(said(&asked("9", true)), Recorded::NotKept, "of the session");
 }
 
 /// The pages after the first are part of the run that read the first (FS-055).
@@ -852,7 +905,7 @@ fn a_late_run_of_a_removed_connection_is_not_recorded() {
     })
     .unwrap();
     rig.remove(&id);
-    rig.engine.local().background.record_run(None, entry);
+    rig.engine.local().background.record_run(None, entry, None);
     rig.spawner.run_until_stalled();
     assert_eq!(rig.history(&json!({}))["total"], 0);
 }

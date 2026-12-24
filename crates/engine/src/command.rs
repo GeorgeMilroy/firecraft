@@ -319,6 +319,11 @@ impl Context {
         &self.local
     }
 
+    /// Where the invocation says which entry of the query history it became.
+    pub(crate) fn history(&self) -> &crate::recorded::RunRecord {
+        self.events.history()
+    }
+
     /// Keeps this work running through a cancel while the value returned lives: around a change
     /// of remote data, which is not dropped once it has left (ARC-037).
     ///

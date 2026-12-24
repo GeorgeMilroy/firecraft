@@ -454,6 +454,11 @@ impl Local {
         std::mem::take(&mut *self.changes.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// What is called when the interface has something to look at.
+    pub(crate) fn notify(&self) -> Option<Arc<dyn Notify>> {
+        self.notify.clone()
+    }
+
     /// Records a change and tells the interface.
     pub(crate) fn changed(&self, record: impl FnOnce(&mut Changes)) {
         record(&mut self.changes.lock().unwrap_or_else(PoisonError::into_inner));

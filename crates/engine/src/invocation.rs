@@ -91,6 +91,8 @@ use firecraft_model::{
 use firecraft_ports::{BoxFuture, Clock, Logger, MaybeSend, MaybeSync};
 use serde_json::Value;
 
+use crate::recorded::RunRecord;
+
 /// Something the engine calls when an invocation has events to read after having none, and when
 /// its terminal event arrives, so that the interface can repaint then, and only then (ARC-043).
 /// Any `Fn()` that may be shared is one.
@@ -185,6 +187,8 @@ pub(crate) trait Emitter: MaybeSend + MaybeSync {
     fn keep(&self) -> bool;
     /// Lets a cancel drop the work again.
     fn let_go(&self);
+    /// Where the run says which entry of the query history it became.
+    fn history(&self) -> &RunRecord;
 }
 
 /// The work of an invocation kept running through a cancel, while this value lives (ARC-037).
@@ -257,6 +261,7 @@ pub(crate) struct Channel<T> {
     state: Mutex<State<T>>,
     cancelled: AtomicBool,
     notify: Option<Arc<dyn Notify>>,
+    history: RunRecord,
 }
 
 impl<T> Channel<T> {
@@ -276,6 +281,7 @@ impl<T> Channel<T> {
             }),
             cancelled: AtomicBool::new(false),
             notify,
+            history: RunRecord::new(),
         }
     }
 
@@ -335,6 +341,10 @@ impl<T> Channel<T> {
     /// has been cancelled). Wakes the consumer and calls the engine's [`Notify`] as the module
     /// documentation says, after releasing the lock.
     pub(crate) fn push(&self, event: Event<T>) -> bool {
+        if event.is_terminal() {
+            // Whoever reads the end finds the last word on the entry, or that it is being written.
+            self.history.ends();
+        }
         let (queued, wakeups) = Self::enqueue(&mut self.lock(), event);
         self.deliver(wakeups);
         queued
@@ -523,6 +533,10 @@ impl<T: MaybeSend> Emitter for Channel<T> {
     fn let_go(&self) {
         self.lock().kept = false;
     }
+
+    fn history(&self) -> &RunRecord {
+        &self.history
+    }
 }
 
 /// The future of [`Context::partial_result`](crate::Context::partial_result).
@@ -641,6 +655,15 @@ impl<T> Invocation<T> {
     #[must_use]
     pub fn is_ended(&self) -> bool {
         self.channel.lock().closed
+    }
+
+    /// Which entry of the query history the run becomes, for a command that records its run
+    /// there when it is told to (`recordHistory`, FS-055); for a run on several targets, which is
+    /// an entry for each, it says nothing. What is returned outlives this handle, and the
+    /// engine's [`Notify`] is called when the entry was written or could not be.
+    #[must_use]
+    pub fn history(&self) -> RunRecord {
+        self.channel.history.clone()
     }
 
     /// Waits for the end and returns the result, skipping progress and partial results.

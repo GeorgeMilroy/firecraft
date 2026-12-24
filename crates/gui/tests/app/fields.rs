@@ -391,3 +391,47 @@ fn pictures_of_documents_known_in_part() {
     from_header(&rig, &mut stage, "name", "Remove this field…");
     pictures(&rig, &mut stage, "field-partial", true);
 }
+
+fn columns(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let headers = tree.all("ColumnHeader");
+    headers.map(|header| header.name.clone()).collect()
+}
+
+#[test]
+fn the_columns_are_the_fields_of_the_documents_after_a_change() {
+    covers!(UI: "FS-022", "FS-218");
+    let rig = stocked();
+    let mut stage = rig.mount(crate::rig::window(2_600.0, 1_600.0));
+    collection(&rig, &mut stage, "users");
+    // A document that comes in between the others brings a field of its own.
+    rig.click(&mut stage, "Button", "Create a document");
+    choose(&rig, &mut stage, "Add a field of this type", "String");
+    stage.enter("zeta");
+    rig.settle(&mut stage);
+    let id = stage.tree().get("TextInput", "Document ID").clone();
+    stage.click(&id);
+    stage.press("secondary-a");
+    stage.enter("bea");
+    rig.settle(&mut stage);
+    rig.confirm(&mut stage);
+    assert!(held(&rig, "users/bea").is_some());
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    rig.click(&mut stage, "MenuItem", "In the 8 loaded documents");
+    rig.click(&mut stage, "MenuItem", "Rename this field…");
+    stage.enter("years");
+    rig.settle(&mut stage);
+    // The new one has no such field.
+    rig.click(&mut stage, "Button", "Rename it in 7 documents");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Rename it in 7 documents");
+    assert_eq!(rig.network.commits(), 2);
+    let shown = columns(&mut stage);
+    let named = |name: &str| shown.iter().any(|header| header.starts_with(name));
+    assert!(named("years") && named("zeta"), "{shown:?}");
+    assert!(!named("age"), "{shown:?}");
+    // They are those of a collection that is read now.
+    rig.click(&mut stage, "Button", "Refresh");
+    assert_eq!(columns(&mut stage), shown);
+}

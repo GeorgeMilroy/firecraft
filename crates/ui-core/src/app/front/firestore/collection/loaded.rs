@@ -178,10 +178,6 @@ pub(super) struct Tally {
 impl Tally {
     fn read(&mut self, at: usize, row: &DataRow, of_first: bool) {
         self.discovery.read(&row.fields);
-        self.count(at, row, of_first);
-    }
-
-    fn count(&mut self, at: usize, row: &DataRow, of_first: bool) {
         let id = row.id.chars().count();
         self.widest_id = self.widest_id.max(id);
         if of_first {
@@ -369,21 +365,13 @@ impl Loaded {
         self.passes = passes;
     }
 
-    /// Counts anew what the columns are made of. Names are found in the rows that were not read
-    /// for them yet, and in all when there are fewer than were.
+    /// Finds and counts anew what the columns are made of, in all rows: one that changed or came
+    /// in between may have brought a name, or have been the last with one.
     pub(super) fn recount(&mut self) {
-        let discovery = &mut self.tally.discovery;
-        if self.rows.len() < discovery.scanned() {
-            *discovery = Discovery::default();
-        }
-        for row in self.rows.iter_from(discovery.scanned()) {
-            discovery.read(&row.fields);
-        }
-        self.tally.values.clear();
-        (self.tally.first_id, self.tally.widest_id) = (0, 0);
+        self.tally = Tally::default();
         for (at, row) in self.rows.iter().enumerate() {
-            self.tally
-                .count(at, row, self.pages == 0 || at < self.first);
+            let of_first = self.pages == 0 || at < self.first;
+            self.tally.read(at, row, of_first);
         }
     }
 
@@ -470,6 +458,38 @@ mod tests {
             (row, at.is_multiple_of(9))
         };
         (0..150).map(row).collect()
+    }
+
+    #[test]
+    fn the_names_are_those_of_all_rows_after_some_changed() {
+        covers!("FS-022");
+        let row = |id: &str, names: &[&str]| DataRow {
+            id: id.to_owned(),
+            fields: names
+                .iter()
+                .map(|name| ((*name).to_owned(), Value::Null))
+                .collect(),
+            metadata: Vec::new(),
+        };
+        let spot = Spot::database("here", "(default)").at("things");
+        let this = DatabaseName::new("demo-project", "(default)").unwrap();
+        let filter = LocalFilter::new(spot.clone(), this.clone());
+        let lens = Lens {
+            filter: &filter,
+            spot: &spot,
+            this: &this,
+        };
+        let mut loaded = Loaded::from(Source::Listing, Vec::new());
+        let rows = [row("a", &["age", "name"]), row("c", &["name"])];
+        loaded.append(rows.map(|row| (row, false)).into(), lens);
+        loaded.end_page();
+        loaded
+            .rows
+            .replace(0, Arc::new(row("a", &["name", "years"])));
+        loaded.rows.insert(1, Arc::new(row("b", &["zeta"])));
+        loaded.recount();
+        assert_eq!(loaded.tally.discovery.names(), ["name", "years", "zeta"]);
+        assert_eq!(loaded.tally.since("zeta"), 1);
     }
 
     fn known(loaded: &Loaded) -> impl PartialEq + std::fmt::Debug + use<> {

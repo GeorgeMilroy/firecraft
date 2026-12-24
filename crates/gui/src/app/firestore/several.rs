@@ -43,6 +43,7 @@ use super::super::offers::{Deed, Offer};
 use super::super::parts::{empty, say};
 use super::copy::copy_text;
 use super::meant::Meant;
+use super::meter::of_each_kind;
 use super::panes::{referred, wide};
 use super::path::is_roomy;
 use super::show::{Showing, cell_of, id_cell};
@@ -67,10 +68,10 @@ const TARGET: &str = "//";
 /// target, of which there are twenty at most.
 const PLACE_BITS: u32 = 26;
 
-/// One target, as the rows name it.
 /// How far from its place a document is looked for when others came or went before it.
 const NEAR: usize = 64;
 
+/// One target, as the rows name it.
 struct Named {
     goal: Goal,
     /// How many rows it has.
@@ -438,7 +439,6 @@ impl AppView {
         })
     }
 
-    // ----- what is asked of the table -----------------------------------------------------------
     /// The number of the target whose row is meant with the document at `spot`: the one that is
     /// pointed at, or else one that is selected.
     pub(super) fn line_meant(&self, tab: TabId, spot: &Spot, cx: &gpui::App) -> Option<usize> {
@@ -454,6 +454,7 @@ impl AppView {
         documents.target(row).map(|(line, ..)| line)
     }
 
+    // ----- what is asked of the table -----------------------------------------------------------
 
     fn on_result(
         &mut self,
@@ -673,8 +674,8 @@ impl AppView {
         let Some(spot) = documents.spot(row) else {
             return Vec::new();
         };
-        let refers = self.referred_in_result(tab, row, column);
         let line = documents.target(row).map(|(line, ..)| line);
+        let refers = self.referred_in_result(tab, row, column);
         let mut offers: Vec<Offer> = vec![
             Deed::new(
                 tr!("Open in tab"),
@@ -1141,11 +1142,30 @@ impl AppView {
                 count = line.unread()
             )
         });
-        let spoken: Vec<String> = [Some(name.clone()), Some(state.clone()), unread.clone()]
-            .into_iter()
-            .flatten()
-            .collect();
+        // Two targets of one database share its reads, which stand with the first of them.
+        let base = line.goal.base();
+        let mut before = several.lines().iter().take(at);
+        let is_first = before.all(|line| line.goal.base() != base);
         let view = self.front.connections.get(&line.goal.connection);
+        let reads = view.filter(|_| is_first).map(|view| {
+            let emulator = is_emulator(view);
+            let meter = &self.front.firestore.meter;
+            let shown = figures(&meter.of_tab(&tab_name(tab), &base, emulator)).shown;
+            if emulator {
+                tr!("{figures} from this database, not billed", figures = shown)
+            } else {
+                tr!("{figures} from this database", figures = shown)
+            }
+        });
+        let spoken: Vec<String> = [
+            Some(name.clone()),
+            Some(state.clone()),
+            unread.clone(),
+            reads.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let icon = view.map_or(Icon::CircleAlert, |view| {
             connections::environment(view).icon()
         });
@@ -1201,6 +1221,9 @@ impl AppView {
                             .tone(Tone::Warning)
                             .icon(Icon::CircleAlert)
                     }))
+                    .children(
+                        reads.map(|reads| say(&reads, Type::Caption, c.text_secondary, theme)),
+                    )
                     .children(more)
                     .children(not_read),
             )
@@ -1264,31 +1287,12 @@ impl AppView {
                 count = laid.not_shown()
             ));
         }
-        // The reads of each connection are its own (FS-140).
-        let mut counted: Vec<Spot> = Vec::new();
-        for line in several.lines() {
-            let base = line.goal.base();
-            let Some(view) = self.front.connections.get(&base.connection) else {
-                continue;
-            };
-            if counted.contains(&base) {
-                continue;
-            }
-            let emulator = is_emulator(view);
-            let meter = &self.front.firestore.meter;
-            let shown = figures(&meter.of_tab(&tab_name(tab), &base, emulator)).shown;
-            let name = beside(&view.name, &base.database);
-            said.push(if emulator {
-                tr!(
-                    "{name}: {figures}, not billed",
-                    name = name,
-                    figures = shown
-                )
-            } else {
-                tr!("{name}: {figures}", name = name, figures = shown)
-            });
-            counted.push(base);
-        }
+        // Those of each database stand with its target (FS-140), so that this stays short.
+        let own = self.of_its_databases(several, |meter, spot, emulator| {
+            meter.of_tab(&tab_name(tab), spot, emulator)
+        });
+        let [billed, local] = own.map(|sum| sum.map(|sum| figures(&sum).shown));
+        said.extend(of_each_kind(billed.as_deref(), local.as_deref()));
         let partial = several.is_partial().then(|| {
             Tag::new(
                 "partial",

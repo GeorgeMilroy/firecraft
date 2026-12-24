@@ -60,7 +60,7 @@ use self::tabs::{Opens, TabQuestion};
 use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
-use super::connections::{self, Connections};
+use super::connections::{self, Connections, Mixed};
 use super::emulators::Emulators;
 use super::following::ended;
 use super::kept::EngineStore;
@@ -687,6 +687,26 @@ impl Front {
     pub fn shown(&self) -> Option<&ConnectionView> {
         self.active()
             .filter(|_| self.destination == Destination::Overview)
+    }
+
+    /// The connections of the targets of the result in `tab`, when those are of several (UX-004).
+    #[must_use]
+    pub fn mixed(&self, tab: TabId) -> Option<Mixed<'_>> {
+        let mut views: Vec<&ConnectionView> = Vec::new();
+        for line in self.firestore.several(tab)?.lines() {
+            let view = self.connections.get(&line.goal.connection);
+            if let Some(view) = view.filter(|view| !views.iter().any(|it| it.id == view.id)) {
+                views.push(view);
+            }
+        }
+        Mixed::of(views)
+    }
+
+    /// The same of what the workspace shows, which the top bar and the status bar name.
+    #[must_use]
+    pub fn mixed_shown(&self) -> Option<Mixed<'_>> {
+        let _ = self.shown()?;
+        self.mixed(self.workspace.focused_tab()?.id())
     }
 
     /// The name of the OAuth client that `view` signed in with.

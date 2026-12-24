@@ -73,10 +73,12 @@ fn measure(from: From, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
     .size_full()
 }
 
-/// The part of the path that names the connection shown, and goes to another.
+/// The part of the path that names the connection shown, and goes to another: as `shown`, and in
+/// full as `name`.
 pub(super) fn button(
     this: &AppView,
-    view: &ConnectionView,
+    name: String,
+    shown: String,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     div()
@@ -84,8 +86,8 @@ pub(super) fn button(
         // The group gives way first: which connection it is stays readable.
         .min_w(px(MIN_NAME * Theme::of(cx).widths.tag))
         .child(
-            Button::new("switcher", connections::short_name(view))
-                .shown(view.name.clone())
+            Button::new("switcher", name)
+                .shown(shown)
                 .trailing(Icon::ChevronDown)
                 .kind(Kind::Quiet)
                 .height(Height::Compact)

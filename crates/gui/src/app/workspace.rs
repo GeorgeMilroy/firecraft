@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::connections;
+use firecraft_ui_core::app::connections::{self, Mixed};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::tabs::Opens;
@@ -623,8 +623,11 @@ impl AppView {
             }
             return item.pinned(tab.pinned()).detail(detail);
         };
-        let environment = connections::environment(view);
-        let mut detail = self.tab_detail(tab, view);
+        let mixed = self.front.mixed(tab.id());
+        let environment = mixed
+            .as_ref()
+            .map_or_else(|| connections::environment(view), Mixed::environment);
+        let mut detail = self.tab_detail(tab, view, mixed.as_ref());
         if tab.pinned() {
             detail = tr!("{name} · pinned", name = detail);
         }
@@ -638,8 +641,8 @@ impl AppView {
             .marked(tab.unsaved())
     }
 
-    /// The connection with its tag, and then the type (UX-306).
-    fn tab_detail(&self, tab: &Tab, view: &ConnectionView) -> String {
+    /// The connection with its tag, or how many there are, and then the type (UX-306).
+    fn tab_detail(&self, tab: &Tab, view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> String {
         let place = &tab.visit().place;
         let kind = match Spot::of(place) {
             Some(spot) => spot.kind().name(),
@@ -649,7 +652,7 @@ impl AppView {
         };
         tr!(
             "{name} · {kind}",
-            name = connections::short_name(view),
+            name = mixed.map_or_else(|| connections::short_name(view), Mixed::name),
             kind = kind
         )
     }

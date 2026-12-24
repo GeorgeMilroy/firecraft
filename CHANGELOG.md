@@ -690,6 +690,10 @@ All notable changes to FireCraft are recorded here. The format follows
   that all targets share. A value is shown whole with **Expand value**, the tab scrolls back once it
   is loaded again, and **Start after this document** writes the query for the target of that
   document into a tab of its own.
+- A result of several targets follows what is changed or deleted elsewhere, reads as many pages
+  again as it had when it is refreshed, and drops the documents of a connection that was removed or
+  is another project's by now. Its tab, the top bar and the status bar say how many connections it
+  has, under the tag of the one that asks for most care.
 - An exported settings file holds the settings, the connections and the saved queries as you choose
   them; the saved queries, which may hold values from your data, are left out until you do. An
   import brings the three in at once, and the queries find the connections that come with them.

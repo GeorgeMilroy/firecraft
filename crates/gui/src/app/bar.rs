@@ -4,14 +4,14 @@
 
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::connections::Lock;
+use firecraft_ui_core::app::connections::{Lock, Mixed};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::{Destination, Region};
 use firecraft_ui_core::app::{connections, emulators};
 use firecraft_ui_core::shortcuts;
-use firecraft_ui_core::status::Status;
+use firecraft_ui_core::status::{Environment, Status};
 use gpui::prelude::*;
 use gpui::{Context, Div, Role, Stateful, div, px};
 
@@ -39,7 +39,10 @@ impl AppView {
     pub(super) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = theme.colors;
         let shown = self.front.shown();
-        let ground = shown.map_or(c.surface, |view| c.bar(connections::environment(view)));
+        let mixed = self.front.mixed_shown();
+        let of_one = shown.map(connections::environment);
+        let environment = mixed.as_ref().map(Mixed::environment).or(of_one);
+        let ground = environment.map_or(c.surface, |environment| c.bar(environment));
         let open = self.front.sides.get(self.class).navigator.open;
         let toggle = shown.map(|_| {
             Button::icon_only(
@@ -67,11 +70,20 @@ impl AppView {
             .flex()
             .items_center()
             .gap(theme.space.xs);
-        let middle = match shown {
-            Some(view) => middle
+        let middle = match (shown, &mixed) {
+            // Which they are stands with the targets, and none is named in the place of all.
+            (Some(_), Some(mixed)) => middle
+                .child(switcher::button(self, mixed.name(), mixed.count(), cx))
+                .child(self.access(mixed.environment(), mixed.lock(), mixed.is_open(), theme)),
+            (Some(view), None) => middle
                 .children(self.path(view, theme, cx))
-                .child(self.access(view, theme)),
-            None => {
+                .child(self.access(
+                    connections::environment(view),
+                    connections::lock_in(view, &self.front.database_shown(view)),
+                    emulators::not_encrypted(view),
+                    theme,
+                )),
+            (None, _) => {
                 let name = tr!("FireCraft");
                 middle.child(
                     words(&name, Type::Heading, c.text, theme)
@@ -131,7 +143,12 @@ impl AppView {
             path.push(slash(theme).into_any_element());
         }
         path.extend(colour_mark(view, theme));
-        path.push(switcher::button(self, view, cx));
+        path.push(switcher::button(
+            self,
+            connections::short_name(view),
+            view.name.clone(),
+            cx,
+        ));
         if !compact {
             path.push(slash(theme).into_any_element());
             if self.has_databases() {
@@ -186,18 +203,22 @@ impl AppView {
     }
 
     /// Which environment this is, and whether anything can be changed there.
-    fn access(&self, view: &ConnectionView, theme: &Theme) -> Stateful<Div> {
+    fn access(
+        &self,
+        environment: Environment,
+        lock: Lock,
+        open: bool,
+        theme: &Theme,
+    ) -> Stateful<Div> {
         let c = theme.colors;
         let compact = self.class == LayoutClass::Compact;
-        let environment = connections::environment(view);
         let (mark, _) = tone(environment.status()).colors(&c);
-        let lock = connections::lock_in(view, &self.front.database_shown(view));
         let (icon, access) = match lock {
             Lock::Connection => (Icon::Lock, tr!("Read-only")),
             Lock::Database => (Icon::Lock, tr!("Database read-only")),
             Lock::None => (Icon::Pencil, tr!("Read and write")),
         };
-        let open = emulators::not_encrypted(view).then(|| tr!("Not encrypted"));
+        let open = open.then(|| tr!("Not encrypted"));
         let mut said = tr!(
             "{environment} · {access}",
             environment = environment.name(),

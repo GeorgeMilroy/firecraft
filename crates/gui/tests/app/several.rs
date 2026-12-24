@@ -183,8 +183,8 @@ fn each_row_names_its_target_and_opens_the_document_of_that_target() {
         "2 documents loaded, all there are",
         "5 documents loaded",
         "2 of 2 targets read",
-        "Shop, live / (default): at least 3 reads",
-        "On this machine / (default): at least 2 reads, not billed",
+        "at least 3 reads from this database",
+        "at least 2 reads from this database, not billed",
     ] {
         assert!(says(&mut stage, part), "{part}");
     }
@@ -201,6 +201,188 @@ fn each_row_names_its_target_and_opens_the_document_of_that_target() {
         let named = |it: &&Node| it.name.contains("On this machine · Local");
         assert!(tree.all(role).find(named).is_some(), "{role}");
     }
+}
+
+/// A tab of two connections is neither the one nor the other: it names how many there are, and has
+/// the look of the one that asks for most care.
+#[test]
+fn a_result_of_two_connections_is_named_as_that_and_looks_like_production() {
+    covers!(UI: "UX-004", "UX-005", "FS-300");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    asks_where(&rig, &mut stage);
+    // The tab begins on the project, and the emulator is no less in it.
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    confirm(&rig, &mut stage);
+    let named = "2 connections, Production among them";
+    let tree = stage.tree();
+    let tab = tree.find("Tab", "users, several targets").unwrap();
+    assert_eq!(tab.description, format!("{named} · Query result"));
+    for role in ["Button", "Status"] {
+        assert!(tree.find(role, named).is_some(), "{role}");
+    }
+    assert!(tree.find("Button", "Test connection").is_none());
+    assert!(!tree.all("Status").any(|it| it.name.contains("Shop, live")));
+    let mut buttons = tree.all("Button");
+    let meter = buttons.find(|it| {
+        it.name
+            .ends_with("from the databases of this result in this session")
+    });
+    let meter = meter.unwrap().clone();
+    assert!(
+        meter.name.contains(" · at least 2 reads, not billed"),
+        "{meter}"
+    );
+    stage.click(&meter);
+    rig.settle(&mut stage);
+    for name in ["Shop, live", "On this machine"] {
+        let _ = last(
+            &mut stage,
+            "MenuItem",
+            &format!("Count {name} from zero again"),
+        );
+    }
+    rig.press(&mut stage, "escape");
+    // The tab of the collection is of one, and named after it.
+    rig.click(&mut stage, "Tab", "users");
+    let tree = stage.tree();
+    assert!(tree.find("Button", "Shop, live · Production").is_some());
+    let status = tree.all("Status").find(|it| it.name.contains("Shop, live"));
+    assert!(status.is_some());
+}
+
+/// Twenty databases with their reads leave room for the documents in the smallest window, with the
+/// list of the targets open and folded away.
+#[test]
+fn twenty_databases_leave_room_for_the_documents_in_a_narrow_window() {
+    covers!(UI: "FS-211", "UX-046");
+    let rig = peopled();
+    let all = rig.connections();
+    let local = all.iter().find(|it| it.name == "On this machine").unwrap();
+    let connection = local.id.clone();
+    let name = |at: usize| format!("archive-of-the-year-20{at:02}");
+    rig.network.emulated(|firestore| {
+        for at in 0..20 {
+            let fields = json!({"name": {"stringValue": format!("Person {at:02}")}});
+            firestore.put(&name(at), &format!("users/p{at:02}"), fields);
+        }
+    });
+    let shop = all.iter().find(|it| it.name == "Shop, live").unwrap();
+    let mut databases = vec![DatabaseParams {
+        connection: shop.id.clone(),
+        database: String::from("(default)"),
+    }];
+    databases.extend((1..20).map(|at| DatabaseParams {
+        connection: connection.clone(),
+        database: name(at),
+    }));
+    rig.call::<Save>(SaveParams {
+        name: Some(String::from("Every year")),
+        scope: Some(ScopeParams::Databases(databases)),
+        query: Some(
+            json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "users"}]}}),
+        ),
+        ..SaveParams::default()
+    })
+    .unwrap();
+    let mut stage = building(&rig);
+    let row = stage.tree().starting("TreeItem", "Every year");
+    stage.click_with(
+        row.middle(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Run on its databases…");
+    confirm(&rig, &mut stage);
+    assert!(says(&mut stage, "20 of 20 targets read"));
+    for folded in [false, true] {
+        if folded {
+            rig.adapt(&mut stage, first());
+            rig.click(&mut stage, "Button", "Targets");
+        }
+        let picture = if folded {
+            "targets-many-folded"
+        } else {
+            "targets-many"
+        };
+        pictures(&rig, &mut stage, picture, false);
+        rig.adapt(&mut stage, window(360.0, 640.0));
+        let cells = stage.tree();
+        let seen: Vec<&Node> = cells
+            .all("GridCell")
+            .filter(|it| it.height() > 0.0)
+            .collect();
+        let rows: std::collections::BTreeSet<_> = seen.iter().filter_map(|it| it.row).collect();
+        assert!(rows.len() >= 4, "{folded}: {rows:?}");
+        // One figure for all of them, which is the same as before.
+        assert!(says(&mut stage, "19 reads, not billed"));
+        assert_eq!(
+            says(&mut stage, "1 read from this database, not billed"),
+            !folded
+        );
+    }
+}
+
+#[test]
+fn what_is_typed_as_another_collection_is_added_or_cleared_before_the_run() {
+    covers!(UI: "FS-211", "UX-083");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    asks_where(&rig, &mut stage);
+    assert!(!last(&mut stage, "Button", "Run").disabled);
+    rig.click(&mut stage, "TextInput", "Another collection");
+    types(&rig, &mut stage, "orders");
+    assert!(last(&mut stage, "Button", "Run").disabled);
+    assert!(says(&mut stage, "Add the collection that you typed"));
+    rig.click(&mut stage, "Button", "Add");
+    assert!(says(&mut stage, "2 targets. At most 100 documents"));
+    assert!(!last(&mut stage, "Button", "Run").disabled);
+    rig.click(&mut stage, "TextInput", "Another collection");
+    types(&rig, &mut stage, "users/ada");
+    rig.press(&mut stage, "enter");
+    assert!(
+        last(&mut stage, "Button", "Run").disabled,
+        "it is still there"
+    );
+    rig.press(&mut stage, "secondary-a");
+    rig.press(&mut stage, "backspace");
+    assert!(!last(&mut stage, "Button", "Run").disabled);
+}
+
+/// What is selected stays selected when a document before it goes, and nothing takes its place.
+#[test]
+fn a_row_stays_selected_when_a_document_before_it_is_deleted() {
+    covers!(UI: "FS-211", "UX-207");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    let before = ids(&mut stage).len();
+    let chosen = |stage: &mut Stage<AppView>| -> Vec<String> {
+        let tree = stage.tree();
+        let rows = tree.all("Row").filter(|it| it.selected == Some(true));
+        rows.map(|it| it.name.clone()).collect()
+    };
+    let all: Vec<String> = {
+        let tree = stage.tree();
+        tree.all("GridCell")
+            .filter(|it| it.column == Some(1))
+            .map(|it| it.name.clone())
+            .collect()
+    };
+    let (gone, stays) = (all[0].clone(), all[1].clone());
+    select(&rig, &mut stage, &stays, gpui::Modifiers::none());
+    let selected = chosen(&mut stage);
+    assert_eq!(selected.len(), 1, "{all:?}");
+    rig.click(&mut stage, "Tab", "users");
+    menu_of(&rig, &mut stage, "GridCell", &gone);
+    rig.click(&mut stage, "MenuItem", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    rig.click(&mut stage, "Tab", "users, several targets");
+    assert_eq!(Some(ids(&mut stage).len()), before.checked_sub(1));
+    assert_eq!(chosen(&mut stage), selected);
 }
 
 #[test]

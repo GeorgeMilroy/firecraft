@@ -174,7 +174,19 @@ impl AppView {
         let mut signals = None;
         let mut said = name.clone();
         let mut mark = Tone::Neutral;
-        if let Some(view) = shown {
+        let mixed = self.front.mixed_shown();
+        if let Some(mixed) = &mixed {
+            // How each is reached stands on its own overview.
+            let environment = mixed.environment();
+            name = mixed.count();
+            said = mixed.name();
+            let tag = if compact {
+                environment.name()
+            } else {
+                tr!("{tag} among them", tag = environment.name())
+            };
+            signals = Some((environment, tag));
+        } else if let Some(view) = shown {
             let (tone, state) = self.reach(view);
             mark = tone;
             name = tr!(
@@ -217,9 +229,14 @@ impl AppView {
             ));
         }
         if let Some(view) = shown {
-            right.extend(self.meter(view, cx).map(IntoElement::into_any_element));
+            let meter = match &mixed {
+                Some(mixed) => self.meter_of_result(mixed, cx),
+                None => self.meter(view, cx),
+            };
+            right.extend(meter.map(IntoElement::into_any_element));
         }
-        if let Some(view) = shown.filter(|_| !compact) {
+        // What is about one connection has no place for several.
+        if let Some(view) = shown.filter(|_| !compact && mixed.is_none()) {
             if let Some(last) = &view.last_test {
                 right.push(quiet(&tested_at(last, self.front.formatting())));
             }
@@ -232,7 +249,7 @@ impl AppView {
             if connections::usable(view) {
                 right.push(guarded(test, testing.as_deref()).into_any_element());
             }
-        } else if !compact && !self.front.connections.listed().is_empty() {
+        } else if shown.is_none() && !compact && !self.front.connections.listed().is_empty() {
             right.push(quiet(&tr!(
                 one: "{count} project",
                 other: "{count} projects",

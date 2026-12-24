@@ -504,6 +504,77 @@ pub fn lock_in(view: &ConnectionView, database: &str) -> Lock {
     }
 }
 
+/// The connections that one tab shows documents of, when there are several (UX-004). Whatever names
+/// one connection says how many there are, and has the tone of the one that asks for most care.
+pub struct Mixed<'a> {
+    views: Vec<&'a ConnectionView>,
+}
+
+impl<'a> Mixed<'a> {
+    /// None of fewer than two.
+    #[must_use]
+    pub fn of(views: Vec<&'a ConnectionView>) -> Option<Self> {
+        (views.len() > 1).then_some(Self { views })
+    }
+
+    #[must_use]
+    pub fn views(&self) -> &[&'a ConnectionView] {
+        &self.views
+    }
+
+    /// How many they are.
+    #[must_use]
+    pub fn count(&self) -> String {
+        tr!(
+            one: "{count} connection",
+            other: "{count} connections",
+            count = self.views.len()
+        )
+    }
+
+    /// The environment of the one that asks for most care.
+    #[must_use]
+    pub fn environment(&self) -> Environment {
+        let has = |tag: &Environment| self.views.iter().any(|view| environment(view) == *tag);
+        // They are listed from the one that asks for most.
+        let mut all = Environment::ALL.into_iter();
+        all.find(has).unwrap_or(Environment::Production)
+    }
+
+    /// How many they are, and that environment.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let named = tr!(
+            "{connections}, {tag} among them",
+            connections = self.count(),
+            tag = self.environment().name()
+        );
+        if self.is_open() {
+            tr!("{before} · not encrypted", before = named)
+        } else {
+            named
+        }
+    }
+
+    /// Whether the traffic of one is not encrypted.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.views
+            .iter()
+            .any(|view| super::emulators::not_encrypted(view))
+    }
+
+    /// The lock that all of them have.
+    #[must_use]
+    pub fn lock(&self) -> Lock {
+        if self.views.iter().all(|view| view.read_only) {
+            Lock::Connection
+        } else {
+            Lock::None
+        }
+    }
+}
+
 /// What the switcher and the rail call a connection: its name and tag, and its lock.
 pub fn short_name(view: &ConnectionView) -> String {
     guarded(

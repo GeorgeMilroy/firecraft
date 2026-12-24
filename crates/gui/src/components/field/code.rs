@@ -13,7 +13,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::{Edit, TextField, field_is_dragged, follow_pointer};
+use super::{Edit, TextField, ends_line, field_is_dragged, follow_pointer};
 use crate::components::reveal;
 use crate::components::value::Value as Color;
 use crate::text::inert;
@@ -123,7 +123,7 @@ pub(super) fn taken(before: &str, text: &str) -> String {
                 letters.next_if_eq(&'\n');
                 '\n'
             }
-            '\u{2028}' | '\u{2029}' if !in_string => '\n',
+            _ if !in_string && ends_line(c) => '\n',
             _ => c,
         };
         match c {
@@ -684,6 +684,10 @@ mod tests {
                 "[\"a\u{2028}\u{2029}\"\u{2028}]",
                 "[\"a\\u2028\\u2029\"\n]",
             ),
+            // The others that end a line, which JSON does not know between its values either.
+            ("", "[1,\u{b}2,\u{c}3,\u{85}4]", "[1,\n2,\n3,\n4]"),
+            // In a string they are no line breaks to it: it is refused, or keeps its value.
+            ("[\"", "\u{b}\u{c}\u{85}", "\u{b}\u{c}\u{85}"),
             // The quotes and backslashes that are escaped end no string.
             ("", "[\"\\\"\t\\\\\",\t1]", "[\"\\\"\\t\\\\\",  1]"),
             // A part of a text goes where the caret is.

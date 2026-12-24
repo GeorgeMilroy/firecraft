@@ -44,7 +44,7 @@ impl AppView {
                 tr!("Change the connection of {title}", title = title(tab)),
                 tr!(
                     "The tab keeps its path, its query and its view. What it has read goes, and \
-                     nothing is read before you load it."
+                     so does its local filter. Nothing is read before you load it."
                 ),
                 Tone::Neutral,
             ),

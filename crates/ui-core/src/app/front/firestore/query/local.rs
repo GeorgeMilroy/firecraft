@@ -1,6 +1,8 @@
 //! The **local filter** (FS-053): conditions and a text search over the documents that are
 //! loaded. It sends nothing, and what the server would answer may differ.
 
+use std::rc::Rc;
+
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{Filter, GroupOperator, Query, filter_matches};
 use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition};
@@ -22,12 +24,13 @@ struct Shown {
 }
 
 /// See the module documentation.
+#[derive(Clone)]
 pub struct LocalFilter {
     /// Its controls are unfolded.
     pub open: bool,
     text: String,
     pub(super) builder: Builder,
-    shown: Option<Shown>,
+    shown: Option<Rc<Shown>>,
 }
 
 /// Counts only (SEC-091).
@@ -132,11 +135,11 @@ impl LocalFilter {
         system: SystemTime,
         edition: Edition,
     ) {
-        self.shown = Some(Shown {
+        self.shown = Some(Rc::new(Shown {
             settings,
             system,
             edition,
-        });
+        }));
     }
 
     fn filter(&self) -> Option<Filter> {

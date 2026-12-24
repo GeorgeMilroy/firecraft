@@ -235,26 +235,58 @@ impl Front {
         }
     }
 
-    /// Whether anything is not saved, or still on its way: a host asks before it closes.
-    #[must_use]
-    pub fn has_unsaved(&self) -> bool {
-        self.firestore.writing.has_unsaved() || self.firestore.writing.is_busy()
+    /// Whether closing now would lose something: what was typed and not saved, or a change on its
+    /// way that is not one of `given_up`.
+    fn would_lose(&self, given_up: &[u64]) -> bool {
+        let writing = &self.firestore.writing;
+        let mut edits = writing.edits().iter();
+        edits.any(|edit| edit.is_unsaved() && !edit.is_saving())
+            || writing.is_making()
+            || writing.under_way().iter().any(|it| !given_up.contains(it))
     }
 
-    /// The user closes the application. Whether it may close at once; otherwise it is asked, and
-    /// [`Front::quits`] says when it may.
+    /// The user closes the application. Whether it may close at once; otherwise it is asked, or
+    /// the open tabs are being saved, and [`Front::quits`] says when it may.
     pub fn may_quit(&mut self) -> bool {
-        if self.quits {
-            return true;
+        // What is asked about something else gives way to this.
+        self.leaving = None;
+        // Asked a second time, it does not wait for the open tabs any more.
+        let again = self.ending.take();
+        let waits = again.is_none();
+        self.quits || self.can_end(again.unwrap_or_default(), waits)
+    }
+
+    /// Closes the application, unless there is something to ask or to wait for first.
+    fn end(&mut self, given_up: Vec<u64>) {
+        self.quits = self.quits || self.can_end(given_up, true);
+    }
+
+    /// The one place that says that the application may close. Whatever led here, it looks first
+    /// at what is not saved now, and asks where that is anything; what the user does not wait for
+    /// is `given_up`. Then the open tabs are saved, which takes a moment and no answer, and in
+    /// which the user can go on typing: so it comes here again when that is over.
+    fn can_end(&mut self, given_up: Vec<u64>, waits: bool) -> bool {
+        if self.would_lose(&given_up) {
+            // Another question that was asked meanwhile is answered first, and does not close it.
+            if self.leaving.is_none() {
+                let edits = self.edits_of(None);
+                let new = self.firestore.writing.is_making();
+                self.ask_leaving(After::Quit, edits, new);
+            }
+            return false;
         }
-        if !self.has_unsaved() {
-            // The open tabs are saved first, which takes a moment and no answer.
-            return !self.save_session_last();
+        if waits && self.save_session_last() {
+            self.ending = Some(given_up);
+            return false;
         }
-        let edits = self.edits_of(None);
-        let new = self.firestore.writing.is_making();
-        self.ask_leaving(After::Quit, edits, new);
-        false
+        true
+    }
+
+    /// Goes on closing, when that waited for the open tabs to be saved.
+    pub(super) fn follow_ending(&mut self) {
+        if let Some(given_up) = self.ending.take() {
+            self.end(given_up);
+        }
     }
 
     /// Whether the application is to close now, as was asked.
@@ -274,7 +306,8 @@ impl Front {
             // Only what is on its way is left, and the user does not wait for it.
             Leave::Discard if only_waits && leaving.quits() => {
                 self.leaving = None;
-                self.quits = !self.save_session_last();
+                let given_up = self.firestore.writing.under_way();
+                self.end(given_up);
             }
             Leave::Discard => {
                 let edits = leaving.edits.clone();
@@ -311,8 +344,6 @@ impl Front {
 
     /// Goes on with what was asked for once nothing would be lost by it.
     pub(super) fn follow_leaving(&mut self) {
-        // The app was asked to close, and only waited for its tabs to be saved.
-        self.quits |= self.is_session_closed();
         let writing = &self.firestore.writing;
         let Some(leaving) = &mut self.leaving else {
             return;
@@ -338,7 +369,7 @@ impl Front {
             match leaving.after {
                 _ if !leaving.waits => {}
                 After::Nothing => {}
-                After::Quit => self.quits = !self.save_session_last(),
+                After::Quit => self.end(Vec::new()),
                 After::Act(action, class) => self.perform(*action, class),
             }
         } else if leaving.waits && !left.iter().any(|edit| edit.is_saving()) {

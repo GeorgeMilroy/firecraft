@@ -7,10 +7,12 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::tokens::workspace::TRAIL_PARTS;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Role, Subscription, Window, div,
+    MouseDownEvent, Pixels, Point, Role, SharedString, Subscription, Window, div,
 };
 
 use super::super::AppView;
@@ -22,7 +24,7 @@ use super::tab::read;
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::asks_for_menu;
-use crate::components::field::{Breaks, Event, TextField};
+use crate::components::field::{Breaks, Event, TextField, message};
 use crate::components::menu::Place;
 use crate::icons::Icon;
 use crate::keys;
@@ -36,6 +38,8 @@ pub(in crate::app) struct PathEdit {
     /// What the tab showed when typing began: a path is never applied to another place.
     spot: Spot,
     field: Entity<TextField>,
+    /// Why what is typed was not opened.
+    wrong: Option<SharedString>,
     _events: Subscription,
 }
 
@@ -56,6 +60,16 @@ fn typed_first(spot: &Spot) -> (String, usize) {
     }
 }
 
+/// Opening the part `spot` of a path, from the menu of those that are not shown.
+fn open_offer(spot: &Spot) -> Offer {
+    Deed::new(
+        inert(spot.path().unwrap_or_else(|| spot.id())).0,
+        Some(icon_of(spot.kind())),
+        vec![read(Reading::Open(spot.clone()))],
+    )
+    .into()
+}
+
 /// Whether the bar has room for what its menu offers too.
 pub(super) const fn is_roomy(class: LayoutClass) -> bool {
     matches!(class, LayoutClass::Expanded | LayoutClass::Wide)
@@ -69,7 +83,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(spot) = self.front.spot_of(tab) else {
+        let spot = self.front.spot_of(tab);
+        // The path of a connection that cannot be read is not shown either.
+        let known = |spot: &Spot| self.front.connections.get(&spot.connection).is_some();
+        let Some(spot) = spot.filter(known) else {
             return;
         };
         let (text, from) = typed_first(&spot);
@@ -79,6 +96,7 @@ impl AppView {
                 .placeholder(tr!("collection/document"))
                 .mono()
                 .compact()
+                .error_apart()
                 .text(text)
         });
         field.update(cx, |field, cx| field.select_from(from, cx));
@@ -89,6 +107,9 @@ impl AppView {
                 Event::Submitted => this.open_path(window, cx),
                 Event::Changed => {
                     field.update(cx, |field, cx| field.set_error(None, cx));
+                    if let Some(edit) = &mut this.path_edit {
+                        edit.wrong = None;
+                    }
                     cx.notify();
                 }
                 _ => {}
@@ -99,6 +120,7 @@ impl AppView {
             tab,
             spot,
             field,
+            wrong: None,
             _events: events,
         });
         window.focus(&focus, cx);
@@ -108,6 +130,13 @@ impl AppView {
     /// Whether the path of `tab` is being typed.
     pub(super) fn is_path_edited(&self, tab: TabId) -> bool {
         self.path_edit.as_ref().is_some_and(|edit| edit.tab == tab)
+    }
+
+    /// Why the path that is typed for `tab` was not opened, for the whole width of the bar: the
+    /// field itself has too little.
+    pub(super) fn path_refusal(&self, tab: TabId, theme: &Theme) -> Option<Div> {
+        let edit = self.path_edit.as_ref().filter(|edit| edit.tab == tab)?;
+        Some(message(edit.wrong.as_ref()?, true, theme))
     }
 
     /// Ends typing the path; the focus goes to the pane if the field had it.
@@ -131,7 +160,7 @@ impl AppView {
     /// Opens the path that was typed. One that is not valid is refused under the field, and
     /// nothing is opened.
     fn open_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = &self.path_edit else {
+        let Some(edit) = &mut self.path_edit else {
             return;
         };
         let (spot, field) = (edit.spot.clone(), edit.field.clone());
@@ -141,7 +170,11 @@ impl AppView {
                 self.end_path(window, cx);
                 self.perform(read(Reading::Open(to)), window, cx);
             }
-            Err(said) => field.update(cx, |field, cx| field.set_error(Some(said.into()), cx)),
+            Err(said) => {
+                edit.wrong = Some(said.clone().into());
+                field.update(cx, |field, cx| field.set_error(Some(said.into()), cx));
+                cx.notify();
+            }
         }
     }
 
@@ -339,7 +372,35 @@ impl AppView {
         } else {
             0
         };
-        for part in parts.into_iter().skip(skipped) {
+        let mut shown = parts.split_off(skipped);
+        // A path can be a hundred collections deep: the database and the nearest parts are shown,
+        // and those between them are in a menu.
+        let between = shown.len().saturating_sub(TRAIL_PARTS);
+        let between: Vec<Spot> = if between > 0 {
+            shown.drain(1..=between).collect()
+        } else {
+            Vec::new()
+        };
+        for (at, part) in shown.into_iter().enumerate() {
+            if at == 1 && !between.is_empty() {
+                let between = between.clone();
+                let name = tr!(
+                    one: "{count} more part of the path",
+                    other: "{count} more parts of the path",
+                    count = between.len()
+                );
+                let more = Button::new("path-between", name.clone())
+                    .shown("…")
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .fits()
+                    .on_click(self.opens_menu(
+                        name.into(),
+                        move |_| between.iter().map(open_offer).collect(),
+                        cx,
+                    ));
+                line = line.child(more).child(slash());
+            }
             let name = tr!("{kind} {id}", kind = part.kind().name(), id = part.id());
             let button = Button::new(id_of("part", part.path().unwrap_or_default()), name)
                 .shown(part.id().to_owned())

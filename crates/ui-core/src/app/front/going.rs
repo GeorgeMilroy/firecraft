@@ -215,6 +215,35 @@ fn read(path: &str, database: &Spot, project: &str) -> Result<Spot, PathError> {
     Ok(database.at(path))
 }
 
+/// The place that the whole name `whole`, which was `typed`, names, or why it is refused
+/// (FS-007). `is_known` says whether the connection is known to have its database; none while
+/// that is being read. Nothing is asked of the server for it.
+fn read_whole(
+    typed: &str,
+    whole: &WholeName<'_>,
+    spot: &Spot,
+    project: &str,
+    is_known: Option<bool>,
+) -> Option<Result<Spot, String>> {
+    let cut = |id: &str| inert(&id.chars().take(NAMED_SEGMENT).collect::<String>()).0;
+    if whole.project != project {
+        return Some(Err(with_code(&tr!(
+            "This is a name in the project {other}, and the connection is one of {project}.",
+            other = cut(whole.project),
+            project = project
+        ))));
+    }
+    if whole.database != spot.database && !is_known? {
+        return Some(Err(with_code(&tr!(
+            "This is a name in the database {database}, which is not known of this connection.",
+            database = cut(whole.database)
+        ))));
+    }
+    let database = Spot::database(&spot.connection, whole.database);
+    let read = read_end(typed, whole.path, &database, project);
+    Some(read.map_err(|error| refused(typed, error)))
+}
+
 impl Going {
     fn new(base: Base) -> Self {
         Self {
@@ -392,7 +421,7 @@ impl Going {
     }
 
     /// Reads a whole name (FS-007): one of the project and of a database of the connection is
-    /// the path that it ends with, and another is refused. Nothing is asked of the server for it.
+    /// the path that it ends with, and another is refused.
     fn reads_whole(
         &self,
         whole: &WholeName<'_>,
@@ -400,28 +429,14 @@ impl Going {
         project: &str,
         databases: &BTreeSet<String>,
     ) -> Typed {
-        let cut = |id: &str| inert(&id.chars().take(NAMED_SEGMENT).collect::<String>()).0;
-        if whole.project != project {
-            return Typed::Refused(with_code(&tr!(
-                "This is a name in the project {other}, and the connection is one of {project}.",
-                other = cut(whole.project),
-                project = project
-            )));
-        }
-        if whole.database != spot.database && !self.is_database(whole.database, databases) {
-            let asked = (None, whole.database.to_owned());
-            if !whole.database.is_empty() && !self.answers.contains_key(&asked) {
-                return Typed::Waits;
-            }
-            return Typed::Refused(with_code(&tr!(
-                "This is a name in the database {database}, which is not known of this connection.",
-                database = cut(whole.database)
-            )));
-        }
-        let database = Spot::database(&spot.connection, whole.database);
-        match read_end(&self.typed, whole.path, &database, project) {
-            Ok(spot) => Typed::Opens(spot),
-            Err(error) => Typed::Refused(refused(&self.typed, error)),
+        let asked = (None, whole.database.to_owned());
+        let known = self.is_database(whole.database, databases);
+        let answered = whole.database.is_empty() || self.answers.contains_key(&asked);
+        let known = (known || answered).then_some(known);
+        match read_whole(&self.typed, whole, spot, project, known) {
+            None => Typed::Waits,
+            Some(Ok(spot)) => Typed::Opens(spot),
+            Some(Err(why)) => Typed::Refused(why),
         }
     }
 
@@ -604,6 +619,34 @@ impl Front {
         if let Some(going) = &mut self.going {
             going.follow(&self.engine, &databases);
         }
+    }
+
+    /// The place that `text` names when it is typed over the path of `spot`: a path in the same
+    /// database, the database itself for an empty one, or what a whole name says. One slash at
+    /// either end is taken for the user being on the way to a document. Which other databases
+    /// there are decides nothing here: that is asked in Go to path.
+    ///
+    /// # Errors
+    ///
+    /// The rule that the path breaks, and where, in words (FS-007, UX-026).
+    pub fn typed_place(&self, spot: &Spot, text: &str) -> Result<Spot, String> {
+        let root = Spot::database(&spot.connection, &spot.database);
+        let view = self.connections.get(&spot.connection);
+        let project = view
+            .map(|view| view.project_id.as_str())
+            .unwrap_or_default();
+        if let Some(whole) = WholeName::of(text) {
+            let known = self.known_databases(&spot.connection);
+            let known = known.iter().any(|id| id == whole.database);
+            // What is known is known at once here.
+            return read_whole(text, &whole, spot, project, Some(known)).unwrap_or(Ok(root));
+        }
+        let text = text.strip_prefix('/').unwrap_or(text);
+        let text = text.strip_suffix('/').unwrap_or(text);
+        if text.is_empty() {
+            return Ok(root);
+        }
+        read(text, &root, project).map_err(|error| refused(text, error))
     }
 
     /// What the text that is typed names.

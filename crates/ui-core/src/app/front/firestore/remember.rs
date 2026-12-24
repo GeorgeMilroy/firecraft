@@ -14,6 +14,7 @@ use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query, read_query};
+use firecraft_model::json::{Style, Value as Json, write};
 
 use super::collection::{DataView, Kept, Ran};
 use super::library::answers_of;
@@ -94,27 +95,47 @@ const fn name_of(view: DataView) -> &'static str {
     }
 }
 
-/// A view in the form that the session keeps.
-fn view_text((view, as_table): (DataView, bool), stood: Stood) -> String {
+/// `present`, a view in the form that the session keeps, with what this build knows of it as it
+/// is now; none when there is nothing to keep. What a later build added stays as it is.
+fn view_noted(present: Option<&str>, looks: (DataView, bool), stood: Stood) -> Option<String> {
+    if read_view(present) == (looks, stood) {
+        return present.map(str::to_owned);
+    }
+    let (view, as_table) = looks;
     let empty = || String::from("[]");
+    let mut state = present.and_then(view_split).unwrap_or_else(|| ViewState {
+        view_kind: String::new(),
+        columns: empty(),
+        sort: empty(),
+        filter: None,
+        preview: String::new(),
+    });
+    let ((before, _), _) = read_view(present);
+    if before != view || state.view_kind.is_empty() {
+        name_of(view).clone_into(&mut state.view_kind);
+    }
     // How cards are shown in a narrow window, and how the query stood, are this tab type's own.
     let cards = if as_table {
         name_of(DataView::Table)
     } else {
         wire!("cards")
     };
-    let own = [(wire!("cards"), cards), (wire!("query"), stood.name())];
-    let own = own.map(|(key, value)| format!("\"{key}\":\"{value}\""));
-    view_joined(ViewState {
-        view_kind: name_of(view).to_owned(),
-        columns: empty(),
-        sort: empty(),
-        filter: None,
-        preview: format!("{{{}}}", own.join(",")),
-    })
+    let mut own = match part_of(&state.preview) {
+        Some(Json::Object(members)) => members,
+        _ => Vec::new(),
+    };
+    for (key, value) in [(wire!("cards"), cards), (wire!("query"), stood.name())] {
+        let value = Json::String(value.to_owned());
+        match own.iter_mut().find(|(name, _)| name == key) {
+            Some((_, kept)) => *kept = value,
+            None => own.push((key.to_owned(), value)),
+        }
+    }
+    state.preview = write(&Json::Object(own), Style::Compact);
+    Some(view_joined(state))
 }
 
-/// What [`view_text`] wrote. What is not known takes its default.
+/// What [`view_noted`] wrote. What is not known takes its default.
 fn read_view(state: Option<&str>) -> ((DataView, bool), Stood) {
     let Some(state) = state.and_then(view_split) else {
         return Default::default();
@@ -145,42 +166,78 @@ enum Looked {
     Missing(u8),
 }
 
-/// A restored tab whose query is on its way from the history.
+/// A query that is on its way from the history, for a restored tab or one that took its place.
 struct Coming {
-    spot: Spot,
+    /// Where it ran: the tab may show the same place of another connection or database by now.
+    ran_at: Spot,
     entry: u64,
     looks: (DataView, bool),
     stood: Stood,
     fetch: Invocation<query_history::GetOutput>,
 }
 
+impl Coming {
+    fn of(
+        engine: &Invoker,
+        ran_at: Spot,
+        entry: u64,
+        looks: (DataView, bool),
+        stood: Stood,
+    ) -> Self {
+        let params = query_history::EntryParams { entry };
+        Self {
+            ran_at,
+            entry,
+            looks,
+            stood,
+            fetch: engine.call::<query_history::Get>(params),
+        }
+    }
+
+    /// The same, asked for once more on this device.
+    fn again(&self, engine: &Invoker) -> Self {
+        let ran_at = self.ran_at.clone();
+        Self::of(engine, ran_at, self.entry, self.looks, self.stood)
+    }
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub(super) struct Remembered {
     entries: Vec<Entry>,
-    coming: HashMap<TabId, Coming>,
+    coming: HashMap<(TabId, Spot), Coming>,
     returned: HashMap<(TabId, Spot), Returned>,
 }
 
 impl Remembered {
     /// Drops what no tab stands for any more.
     pub(super) fn let_go(&mut self, workspace: &Workspace) {
-        let shows = |tab: TabId, spot: &Spot| {
-            let tab = workspace.tab(tab);
-            tab.is_some_and(|tab| Spot::of(&tab.visit().place).as_ref() == Some(spot))
-        };
-        self.coming.retain(|tab, coming| shows(*tab, &coming.spot));
-        self.returned.retain(|(tab, spot), _| shows(*tab, spot));
+        self.coming
+            .retain(|(tab, spot), _| is_kept_for(workspace, *tab, spot));
+        self.returned
+            .retain(|(tab, spot), _| is_kept_for(workspace, *tab, spot));
     }
 
-    pub(super) fn is_coming(&self, tab: TabId) -> bool {
-        self.coming.contains_key(&tab)
+    /// Whether the query that `tab` has at `spot` is still on its way.
+    pub(super) fn is_coming(&self, tab: TabId, spot: &Spot) -> bool {
+        self.coming.contains_key(&(tab, spot.clone()))
     }
 
     /// The tab was loaded: what was said of its query was read.
     pub(super) fn was_loaded(&mut self, tab: TabId) {
         self.returned.retain(|(of, _), _| *of != tab);
     }
+}
+
+/// Whether what is kept of `spot` for `tab` can be shown again: the tab shows it or can go back or
+/// forward to it, or was closed there and can be reopened (UX-023, UX-308).
+pub(super) fn is_kept_for(workspace: &Workspace, tab: TabId, spot: &Spot) -> bool {
+    let shows = |place| Spot::of(place).as_ref() == Some(spot);
+    let mut closed = workspace.closed().iter().filter(|it| it.tab == tab);
+    closed.any(|closed| shows(&closed.visit.place))
+        || workspace
+            .tab(tab)
+            .is_some_and(|tab| tab.visits().any(|visit| shows(&visit.place)))
 }
 
 fn is_of(run: &EntryView, spot: &Spot) -> bool {
@@ -196,7 +253,7 @@ impl Firestore {
     /// What there is to say of the query of a restored tab.
     #[must_use]
     pub fn returned(&self, tab: TabId, spot: &Spot) -> Option<Returned> {
-        if self.remembered.is_coming(tab) {
+        if self.remembered.is_coming(tab, spot) {
             return Some(Returned::Reading);
         }
         let of = (tab, spot.clone());
@@ -214,10 +271,24 @@ impl Firestore {
     }
 
     /// Gives `to`, which shows the same place, the query and the view of `from`: a duplicate, or
-    /// a tab that is opened again.
-    pub(in crate::app::front) fn hand_on(&mut self, from: TabId, to: TabId, spot: &Spot) {
-        if let Some(kept) = self.kept_of(from, spot) {
-            self.kept.insert((to, spot.clone()), kept);
+    /// a tab that is opened again. What is still on its way for `from` comes for `to` as well.
+    pub(in crate::app::front) fn hand_on(
+        &mut self,
+        engine: &Invoker,
+        from: TabId,
+        to: TabId,
+        spot: &Spot,
+    ) {
+        let (from, to) = ((from, spot.clone()), (to, spot.clone()));
+        if let Some(kept) = self.kept_of(from.0, spot) {
+            self.kept.insert(to.clone(), kept);
+        }
+        if let Some(coming) = self.remembered.coming.get(&from) {
+            let coming = coming.again(engine);
+            self.remembered.coming.insert(to.clone(), coming);
+        }
+        if let Some(returned) = self.remembered.returned.get(&from).copied() {
+            self.remembered.returned.insert(to, returned);
         }
     }
 
@@ -232,30 +303,46 @@ impl Firestore {
     ) {
         let kept = self.kept_of(tab, from);
         self.tabs.remove(&tab);
-        self.remembered.coming.remove(&tab);
+        let returned = self.returned(tab, from);
         self.remembered.was_loaded(tab);
+        let to_key = (tab, to.clone());
+        if let Some(coming) = self.remembered.coming.remove(&(tab, from.clone())) {
+            self.remembered.coming.insert(to_key, coming);
+        } else if let Some(returned) = returned {
+            self.remembered.returned.insert(to_key, returned);
+        }
         let this = DatabaseName::new(project, &to.database);
         if let (Some(kept), Some(this)) = (kept, this) {
             self.kept.insert((tab, to.clone()), kept.moved(to, &this));
         }
     }
 
+    /// The query that `tab` had cannot come to `spot` with it.
+    pub(in crate::app::front) fn lost_its_query(&mut self, tab: TabId, spot: Spot) {
+        self.remembered.returned.insert((tab, spot), Returned::Gone);
+    }
+
     // ----- for the next start -------------------------------------------------------------------
 
-    /// Notes in each tab of `workspace` what the session keeps of its query and view. `again`
+    /// Notes in each tab of `workspace` what the session keeps of its query and view; what this
+    /// build does not know of it stays, as does all of a tab whose connection is not listed.
+    /// `again`
     /// looks once more for runs that were not in the history yet. Whether something is still
     /// looked for, so that it is worth another look later.
     pub(in crate::app::front) fn note_details(
         &mut self,
         engine: &Invoker,
         workspace: &mut Workspace,
+        connections: &Connections,
         again: bool,
     ) -> bool {
         let tabs = workspace.tabs().into_iter();
         let tabs: Vec<(TabId, Spot)> = tabs
             .filter_map(|tab| Some((tab.id(), Spot::of(&tab.visit().place)?)))
             .filter(|(tab, spot)| {
-                spot.kind() == SpotKind::Collection && !self.remembered.is_coming(*tab)
+                spot.kind() == SpotKind::Collection
+                    && connections.get(&spot.connection).is_some()
+                    && !self.remembered.is_coming(*tab, spot)
             })
             .collect();
         let mut entries = std::mem::take(&mut self.remembered.entries);
@@ -280,12 +367,12 @@ impl Firestore {
                 (true, None, _) => Stood::NotKept,
                 (false, _, true) => Stood::NeverRun,
             };
-            let view = (looks != Default::default() || stood != Stood::AsRun)
-                .then(|| view_text(looks, stood));
+            let present = workspace.tab(tab).map(|tab| tab.visit().detail.clone());
+            let present = present.unwrap_or_default();
             let detail = Detail {
                 query: entry,
-                view,
-                ..Detail::default()
+                view: view_noted(present.view.as_deref(), looks, stood),
+                ..present
             };
             workspace.set_detail(tab, detail);
             used.push(ran);
@@ -300,33 +387,27 @@ impl Firestore {
         waits
     }
 
-    /// Begins to bring back the queries and views of the tabs of a restored `workspace`. All of
-    /// it is on this device.
+    /// Begins to bring back the queries and views of the tabs of a restored `workspace` whose
+    /// connection `is_there`. All of it is on this device.
     pub(in crate::app::front) fn restore(
         &mut self,
         engine: &Invoker,
         workspace: &Workspace,
         connections: &Connections,
+        is_there: impl Fn(&str) -> bool,
     ) {
         for tab in workspace.tabs() {
             let detail = &tab.visit().detail;
             let Some(spot) = Spot::of(&tab.visit().place) else {
                 continue;
             };
-            if spot.kind() != SpotKind::Collection {
+            if spot.kind() != SpotKind::Collection || !is_there(&spot.connection) {
                 continue;
             }
             let (looks, stood) = read_view(detail.view.as_deref());
             if let Some(entry) = detail.query {
-                let params = query_history::EntryParams { entry };
-                let coming = Coming {
-                    spot,
-                    entry,
-                    looks,
-                    stood,
-                    fetch: engine.call::<query_history::Get>(params),
-                };
-                self.remembered.coming.insert(tab.id(), coming);
+                let coming = Coming::of(engine, spot.clone(), entry, looks, stood);
+                self.remembered.coming.insert((tab.id(), spot), coming);
                 continue;
             }
             let returned = match stood {
@@ -334,50 +415,60 @@ impl Firestore {
                 Stood::NotKept | Stood::Edited => Some(Returned::Gone),
                 Stood::AsRun => None,
             };
-            self.bring_back(connections, tab.id(), spot, None, looks, returned);
+            let of = (tab.id(), spot.clone());
+            self.bring_back(connections, of, &spot, None, looks, returned);
         }
     }
 
     fn bring_back(
         &mut self,
         connections: &Connections,
-        tab: TabId,
-        spot: Spot,
+        of: (TabId, Spot),
+        ran_at: &Spot,
         query: Option<(Query, Answers)>,
         looks: (DataView, bool),
         returned: Option<Returned>,
     ) {
         if let Some(returned) = returned {
-            let of = (tab, spot.clone());
-            self.remembered.returned.insert(of, returned);
+            self.remembered.returned.insert(of.clone(), returned);
         }
-        let project = connections.get(&spot.connection).map(|it| &it.project_id);
-        let this = project.and_then(|project| DatabaseName::new(project, &spot.database));
-        if let Some(this) = this.filter(|_| query.is_some() || looks != Default::default()) {
-            let kept = Kept::restored(&spot, &this, query, looks);
-            self.kept.insert((tab, spot), kept);
+        let this = |spot: &Spot| {
+            let view = connections.get(&spot.connection)?;
+            DatabaseName::new(&view.project_id, &spot.database)
+        };
+        let worth = query.is_some() || looks != Default::default();
+        if let Some(there) = this(&of.1).filter(|_| worth) {
+            let kept = if of.1 == *ran_at {
+                Kept::restored(ran_at, &there, query, looks)
+            } else {
+                // It ran in the place that the tab showed before (UX-309).
+                let was = this(ran_at).unwrap_or_else(|| there.clone());
+                Kept::restored(ran_at, &was, query, looks).moved(&of.1, &there)
+            };
+            self.kept.insert(of, kept);
         }
     }
 
     /// Takes in the queries of restored tabs that were read.
     pub(super) fn follow_restored(&mut self, connections: &Connections) {
         let mut over = Vec::new();
-        self.remembered.coming.retain(|tab, coming| {
+        self.remembered.coming.retain(|of, coming| {
             let result = ended(&mut coming.fetch);
             let waits = result.is_none();
             over.extend(result.map(|result| {
                 let Coming {
-                    spot,
+                    ran_at,
                     entry,
                     looks,
                     stood,
                     ..
                 } = coming;
-                (*tab, spot.clone(), *entry, *looks, *stood, result.ok())
+                let place = (of.clone(), ran_at.clone());
+                (place, *entry, *looks, *stood, result.ok())
             }));
             waits
         });
-        for (tab, spot, entry, looks, stood, got) in over {
+        for ((of, spot), entry, looks, stood, got) in over {
             let query = got.filter(|got| is_of(&got.run, &spot)).and_then(|got| {
                 let mut query = read_query(got.text.as_bytes()).ok()?;
                 if query.database.as_ref() == Some(&spot.database) {
@@ -390,9 +481,11 @@ impl Firestore {
                 (Some(_), Stood::Edited) => Some(Returned::AsRun),
                 (Some(_), _) => None,
             };
-            let of = (tab, spot.clone());
-            self.bring_back(connections, tab, spot, query, looks, returned);
-            if let Some(ran) = self.kept.get(&of).map(Kept::ran)
+            let moved = of.1 != spot;
+            self.bring_back(connections, of.clone(), &spot, query, looks, returned);
+            // In another place it is another query, which has not run there.
+            if !moved
+                && let Some(ran) = self.kept.get(&of).map(Kept::ran)
                 && ran.is_query()
             {
                 let state = Looked::Is(entry);

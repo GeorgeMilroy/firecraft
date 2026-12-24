@@ -3,9 +3,7 @@
 //! tab holds, with the connection in use and with what must be asked first.
 
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
-use firecraft_engine::firestore::PATH_INVALID;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{AnyPath, DatabaseName, IdRule, PathError, PathRule};
 
 use super::firestore::spot::Spot;
 use super::firestore::words;
@@ -16,39 +14,6 @@ use crate::app::shell::Destination;
 use crate::app::workspace::model::{Area, Direction, PaneId, Place, SplitRefusal, TabId, Visit};
 use crate::data_views::value::inert;
 use crate::status::Environment;
-
-/// Why a path that was typed is refused, with the code of the refusal.
-fn path_refused(error: PathError) -> String {
-    let rule = match error.rule {
-        PathRule::Id(IdRule::Empty) => tr!("it is empty"),
-        PathRule::Id(IdRule::TooLong) => tr!("it is longer than 1,500 bytes"),
-        PathRule::Id(IdRule::Dot | IdRule::DotDot) => tr!("it is one or two dots alone"),
-        PathRule::Id(IdRule::Reserved) => {
-            tr!("it begins and ends with two underscores, which Firestore reserves")
-        }
-        PathRule::Id(IdRule::Slash) | PathRule::NotDocument | PathRule::NotCollection => {
-            tr!("it is not allowed there")
-        }
-        PathRule::NameTooLong => {
-            return tr!(
-                "The path makes a name longer than 6 KiB. Code {code}",
-                code = PATH_INVALID.as_str()
-            );
-        }
-        PathRule::TooDeep => {
-            return tr!(
-                "The path goes through more than 100 collections. Code {code}",
-                code = PATH_INVALID.as_str()
-            );
-        }
-    };
-    tr!(
-        "Part {number} of the path is not valid: {rule}. Code {code}",
-        number = error.segment,
-        rule = rule,
-        code = PATH_INVALID.as_str()
-    )
-}
 
 /// What is asked of the user about one tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +39,8 @@ pub enum Opens {
     Connections,
     /// The list of the databases, for a new tab of the one that is chosen.
     Databases,
-    /// The path of a tab, to be typed.
-    Path(TabId),
+    /// Go to path, for the database of the new tab in front (UX-020).
+    Path,
 }
 
 /// A connection that a tab can change to.
@@ -330,9 +295,8 @@ impl Front {
             return false;
         };
         if let Some(spot) = self.spot_of(tab) {
-            self.firestore.hand_on(tab, copy, &spot);
+            self.firestore.hand_on(&self.engine, tab, copy, &spot);
         }
-        self.show_overview(copy);
         true
     }
 
@@ -343,9 +307,8 @@ impl Front {
             return false;
         };
         if let Some((was, Some(spot))) = was {
-            self.firestore.hand_on(was, tab, &spot);
+            self.firestore.hand_on(&self.engine, was, tab, &spot);
         }
-        self.show_overview(tab);
         true
     }
 
@@ -355,22 +318,15 @@ impl Front {
         Spot::of(&self.workspace.tab(tab)?.visit().place)
     }
 
-    /// The overview of a connection shows what is saved, so there is nothing to load.
-    fn show_overview(&mut self, tab: TabId) {
-        let place = self.workspace.tab(tab).map(|tab| &tab.visit().place);
-        if place.is_some_and(|place| place.kind.is_overview()) {
-            self.workspace.set_loaded(tab, true);
-        }
-    }
-
     // ----- a new tab ----------------------------------------------------------------------------
 
-    /// **New tab** (UX-020): the database of the tab in front, with its path to be typed; or
+    /// **New tab** (UX-020): the database of the tab in front, with Go to path open in it; or
     /// first the database, or the connection, where there is none.
     fn ask_new_tab(&mut self) {
         let in_front = self.destination == Destination::Overview;
         let spot = self.firestore_tab().filter(|_| in_front);
-        if let Some((_, spot)) = spot {
+        let known = |spot: &Spot| self.connections.get(&spot.connection).is_some();
+        if let Some((_, spot)) = spot.filter(|(_, spot)| known(spot)) {
             self.open_new_tab(&Spot::database(spot.connection, spot.database));
         } else if self.active().is_some() {
             self.destination = Destination::Overview;
@@ -390,34 +346,9 @@ impl Front {
         if self.connections.get(&spot.connection).is_none() {
             return;
         }
-        let (tab, _) = self.workspace.open(Visit::at(spot.place()), true);
+        let _ = self.workspace.open(Visit::at(spot.place()), true);
         self.follow_tab();
-        self.opens = Some(Opens::Path(tab));
-    }
-
-    /// The place that `text` names when it is typed over the path of `spot`: a path in the same
-    /// database, or the database itself for an empty one. One slash at either end is taken for
-    /// the user being on the way to a document.
-    ///
-    /// # Errors
-    ///
-    /// The rule that the path breaks, and where, in words (FS-007, UX-026).
-    pub fn typed_place(&self, spot: &Spot, text: &str) -> Result<Spot, String> {
-        // Line ends and tabs come with a paste; a space can be part of an ID.
-        let text = text.trim_matches(['\r', '\n', '\t']);
-        let text = text.strip_prefix('/').unwrap_or(text);
-        let text = text.strip_suffix('/').unwrap_or(text);
-        let root = Spot::database(&spot.connection, &spot.database);
-        if text.is_empty() {
-            return Ok(root);
-        }
-        let path = AnyPath::parse(text).map_err(path_refused)?;
-        let project = self.connections.get(&spot.connection);
-        let database = project.and_then(|view| DatabaseName::new(&view.project_id, &spot.database));
-        if let Some(database) = database {
-            path.check_limits(&database).map_err(path_refused)?;
-        }
-        Ok(root.at(path.format()))
+        self.opens = Some(Opens::Path);
     }
 
     // ----- another connection -------------------------------------------------------------------
@@ -455,8 +386,14 @@ impl Front {
     fn was_moved(&mut self, tab: TabId, from: Option<Spot>, project: &str) {
         if let (Some(from), Some(to)) = (from, self.spot_of(tab)) {
             self.firestore.moved(tab, &from, &to, project);
+            // Its query stays in the history of a connection that cannot be read.
+            let detail = self.workspace.tab(tab).map(|tab| &tab.visit().detail);
+            if self.session.withholds(&from.connection)
+                && detail.is_some_and(|detail| detail.query.is_some())
+            {
+                self.firestore.lost_its_query(tab, to);
+            }
         }
-        self.show_overview(tab);
         self.firestore.let_go(&self.workspace);
     }
 

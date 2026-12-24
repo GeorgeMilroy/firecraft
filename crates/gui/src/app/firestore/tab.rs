@@ -500,17 +500,9 @@ impl AppView {
                 .children(path)
                 .child(menu)
         };
-        div()
-            .id("tab-bar")
-            .semantics(Role::Toolbar, tr!("Path and view"), States::default())
-            .flex_none()
-            .w_full()
+        let line = div()
             .flex()
             .gap(theme.space.s)
-            .p(theme.space.s)
-            .bg(theme.colors.surface)
-            .border_b(theme.hairline)
-            .border_color(theme.colors.border)
             .map(|el| {
                 if compact {
                     el.flex_col()
@@ -519,6 +511,7 @@ impl AppView {
                 }
             })
             .child(first)
+            .children(self.path_refusal(tab, theme).filter(|_| compact))
             // The path of a narrow window leaves out what is further up, the database among it.
             .when(compact && spot.trail().len() > 2, |el| {
                 let text = tr!("In the database {database}", database = spot.database.as_str());
@@ -537,7 +530,18 @@ impl AppView {
                         .gap(theme.space.s)
                         .children(controls),
                 )
-            })
+            });
+        div()
+            .id("tab-bar")
+            .semantics(Role::Toolbar, tr!("Path and view"), States::default())
+            .flex_none()
+            .w_full()
+            .p(theme.space.s)
+            .bg(theme.colors.surface)
+            .border_b(theme.hairline)
+            .border_color(theme.colors.border)
+            .child(line)
+            .children(self.path_refusal(tab, theme).filter(|_| !compact))
             .into_any_element()
     }
 }

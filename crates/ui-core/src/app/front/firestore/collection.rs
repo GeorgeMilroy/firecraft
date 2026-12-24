@@ -145,8 +145,18 @@ enum Source {
     Query(Arc<Asked>),
 }
 
+impl Source {
+    /// The same, as another run.
+    fn once_more(self) -> Self {
+        match self {
+            Self::Listing => Self::Listing,
+            Self::Query(asked) => Self::Query(Arc::new(Asked::clone(&asked))),
+        }
+    }
+}
+
 /// A query, and what was answered to it when it ran.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Asked {
     query: Query,
     answers: Answers,
@@ -168,10 +178,11 @@ enum Aim {
 }
 
 /// What a tab keeps of a collection that it went away from: the query as it was written, the one
-/// that was run, and the view; never a document (UX-023, FS-012).
+/// that was run, the local filter and the view; never a document (UX-023, FS-012).
 #[derive(Clone)]
 pub(super) struct Kept {
     builder: Builder,
+    filter: LocalFilter,
     opened: Opened,
     by: Source,
     view: DataView,
@@ -320,6 +331,8 @@ impl Kept {
         };
         Self {
             builder,
+            // Its values are not in the record (UX-024).
+            filter: LocalFilter::new(spot.clone(), this.clone()),
             opened,
             by,
             view,
@@ -329,9 +342,9 @@ impl Kept {
     }
 
     /// The same for the collection at `spot` of another connection or database: what was written
-    /// means the documents there. What was answered, the saved query that it came from and its
-    /// cursors belong to the old place and stay behind, and a query that needs an answer is only
-    /// written (UX-309).
+    /// means the documents there. What was answered, the saved query that it came from, its
+    /// cursors and the local filter belong to the old place and stay behind, and a query that
+    /// needs an answer is only written (UX-309).
     pub(super) fn moved(self, spot: &Spot, this: &DatabaseName) -> Self {
         let by = match &self.by {
             Source::Query(asked) if !asked.query.needs_answers() => {
@@ -350,6 +363,7 @@ impl Kept {
         };
         Self {
             builder: self.builder.moved(spot, this),
+            filter: LocalFilter::new(spot.clone(), this.clone()),
             opened: Opened::default(),
             by: by.unwrap_or_else(|| plain_at(spot)),
             ..self
@@ -488,6 +502,7 @@ impl Collection {
     ) -> Self {
         let mut collection = Self::new(spot, this);
         collection.builder = kept.builder;
+        collection.filter = kept.filter;
         collection.opened = kept.opened;
         collection.looks.view = kept.view;
         collection.looks.as_table = kept.as_table;
@@ -495,6 +510,8 @@ impl Collection {
         let plain = collection.plain();
         let by = if again { kept.by } else { plain.clone() };
         let run = by != plain && matches!(by, Source::Query(_));
+        // It is a run of its own, whatever is known of the one before.
+        let by = if run { by.once_more() } else { by };
         collection.read_anew(engine, by, 1, run);
         collection
     }
@@ -505,9 +522,11 @@ impl Collection {
         let by = self.asked_by();
         let looks = &self.looks;
         let looked = (looks.view, looks.as_table, looks.details) != Default::default();
-        let anything = by != self.plain() || !self.builder.is_blank() || looked;
+        let filters = !self.filter.is_empty();
+        let anything = by != self.plain() || !self.builder.is_blank() || looked || filters;
         anything.then(|| Kept {
             builder: self.builder.clone(),
+            filter: self.filter.clone(),
             opened: self.opened.clone(),
             by,
             view: looks.view,

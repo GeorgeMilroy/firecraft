@@ -301,10 +301,16 @@ pub mod workspace {
     /// How often a run is looked for that is not in the history: it is written beside the
     /// request.
     pub const RUN_LOOKUPS: u8 = 3;
-    /// The most tabs that are restored, and the longest path of one in bytes: more than any
-    /// that a user opens, and a bound for a record that is damaged.
+    /// The bounds of the record of the open tabs (UX-024): how many it holds, the longest path or
+    /// other text of one in bytes, and the most segments of a path in Firestore. They are beyond
+    /// what a user opens, and none is saved beyond them.
     pub const RESTORED_TABS: usize = 500;
     pub const RESTORED_TEXT: usize = 8_192;
+    pub const RESTORED_SEGMENTS: usize = 200;
+    /// The most parts of a path that its bar shows before the last one; the others are in a menu.
+    pub const TRAIL_PARTS: usize = 6;
+    /// How often the open tabs are sent to be saved before that is left to their next change.
+    pub const SESSION_TRIES: u8 = 3;
     /// The most characters a custom tab title keeps (UX-307).
     pub const TITLE_CHARACTERS: usize = 120;
 }

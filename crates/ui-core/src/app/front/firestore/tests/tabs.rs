@@ -2,15 +2,20 @@
 
 #[cfg(test)]
 mod a_tab {
-    use firecraft_engine::commands::connections::{AddResource, AddResourceParams};
+    use firecraft_engine::commands::connections::{
+        AddResource, AddResourceParams, Remove, RemoveParams,
+    };
+    use firecraft_engine::commands::workspace_session::{Get, GetParams};
     use firecraft_engine::connections::view::ResourceKindName;
     use firecraft_model::firestore::query::FieldOperator;
+    use firecraft_ports::fakes::block_on;
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::{Action, DataView, LayoutClass, Mood, Reading, Rig};
     use crate::app::front::firestore::edit::Edit;
     use crate::app::front::firestore::query::form::Operator;
+    use crate::app::front::firestore::query::local::LocalFilter;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::writing::WriteDeed;
     use crate::app::front::leaving::Leave;
@@ -109,7 +114,7 @@ mod a_tab {
 
     #[test]
     fn is_reopened_with_its_query_and_view_and_reads_nothing() {
-        covers!("UX-307");
+        covers!("UX-307", "UX-024");
         let (mut rig, tab) = Rig::with_paid_orders();
         rig.act(Action::RenameTab(tab));
         rig.front.rename_tab("  Paid  ");
@@ -149,7 +154,11 @@ mod a_tab {
         rig.act(Action::NewTab);
         let new = rig.focused();
         assert_eq!(rig.front.spot_of(new), Some(rig.root()));
-        assert_eq!(rig.front.take_opens(), Some(Opens::Path(new)));
+        assert_eq!(rig.front.take_opens(), Some(Opens::Path));
+        // Go to path is of the database of the new tab.
+        rig.front.open_going();
+        assert_eq!(rig.front.going().unwrap().within(), Some(&rig.root()));
+        rig.front.close_going();
         assert_eq!(rig.front.take_opens(), None);
         assert_eq!(rig.sent(), 0);
         assert_eq!(rig.tabs(), ["Here", "orders", "(default)"]);
@@ -190,17 +199,28 @@ mod a_tab {
         for (text, path) in [
             ("users/ada", "users/ada"),
             ("/users/ada/", "users/ada"),
-            ("orders\r\n", "orders"),
             ("users/ ada ", "users/ ada "),
+            // The whole name, as other tools show it.
+            (
+                "projects/demo-project/databases/(default)/documents/users/ada",
+                "users/ada",
+            ),
         ] {
             assert_eq!(typed(text).unwrap(), rig.root().at(path));
         }
         assert_eq!(typed("").unwrap(), rig.root());
+        for name in [
+            "projects/demo-other/databases/(default)/documents/users/ada",
+            "projects/demo-project/databases/elsewhere/documents/users/ada",
+        ] {
+            let said = typed(name).unwrap_err();
+            assert!(said.starts_with("This is a name in the "), "{said}");
+        }
         let long = format!("users/{}", "a".repeat(7_000));
         for text in ["users//x", "users/..", "users/__x__", long.as_str()] {
             let said = typed(text).unwrap_err();
             assert!(said.contains("navigation.path_invalid"), "{said}");
-            assert!(said.contains('2') || text.len() > 6_000, "{said}");
+            assert!(said.contains("Segment 2") || text.len() > 6_000, "{said}");
             assert!(said.len() < 300, "{said}");
         }
     }
@@ -217,6 +237,116 @@ mod a_tab {
         rig.settle();
         assert!(rig.front.firestore.collection(tab).is_none());
         assert!(!rig.front.workspace.tab(tab).unwrap().loaded());
+    }
+
+    /// Filters the loaded rows of `tab` for `text`, and gives how many pass.
+    fn filters(rig: &mut Rig, tab: TabId, text: &str) -> usize {
+        let (settings, _) = rig.front.display();
+        let time = std::sync::Arc::new(firecraft_ports::fakes::FakeTimeFormat::default());
+        let display = (settings, crate::dates::SystemTime::new(time));
+        let edition = firecraft_model::firestore::Edition::Standard;
+        let set = |filter: &mut LocalFilter| filter.set_text(text);
+        rig.collection(tab).change_filter(set, display, edition);
+        rig.collection(tab).passes().unwrap().len()
+    }
+
+    #[test]
+    fn keeps_its_local_filter_until_it_shows_another_database_or_connection() {
+        covers!("UX-021", "UX-023", "UX-309");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let there = rig.add_emulator("demo-other", "There");
+        rig.settle();
+        assert_eq!(filters(&mut rig, tab, "o04"), 1);
+        let passes = |rig: &mut Rig, tab: TabId, how: &str| {
+            assert!(!rig.front.workspace.tab(tab).unwrap().loaded(), "{how}");
+            rig.read(Reading::Load(tab));
+            let collection = rig.collection(tab);
+            let text = collection.filter().text().to_owned();
+            (text, collection.passes().map(|it| it.len()))
+        };
+        let kept = (String::from("o04"), Some(1));
+        rig.read(Reading::Clear(tab));
+        assert_eq!(passes(&mut rig, tab, "clear"), kept);
+        rig.act(Action::DuplicateTab(tab));
+        let copy = rig.focused();
+        assert_eq!(passes(&mut rig, copy, "duplicate"), kept);
+        rig.act(Action::CloseTab(copy));
+        rig.act(Action::ReopenTab(0));
+        let copy = rig.focused();
+        assert_eq!(passes(&mut rig, copy, "reopen"), kept);
+        rig.read(Reading::Open(rig.root().at("orders/o01")));
+        rig.read(Reading::Back(copy));
+        assert_eq!(passes(&mut rig, copy, "back"), kept);
+        rig.read(Reading::Forward(copy));
+        rig.read(Reading::Back(copy));
+
+        // The session holds none of it.
+        rig.settle();
+        let saved = rig.call::<Get>(GetParams {}).session.unwrap();
+        let saved = serde_json::to_string(&saved).unwrap();
+        assert!(
+            saved.contains("orders") && !saved.contains("o04"),
+            "{saved}"
+        );
+
+        rig.act(Action::SetDatabase(copy, String::from("reports")));
+        assert_eq!(passes(&mut rig, copy, "database"), (String::new(), None));
+        rig.act(Action::SetConnection(tab, there));
+        assert_eq!(passes(&mut rig, tab, "connection"), (String::new(), None));
+    }
+
+    #[test]
+    fn does_not_go_back_to_a_connection_that_was_removed() {
+        covers!("UX-023", "UX-309");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let there = rig.add_emulator("demo-other", "There");
+        rig.settle();
+        // It shows a place of the first connection, and then one of the other.
+        rig.read(Reading::Open(rig.root().at("orders/o01")));
+        rig.act(Action::SetConnection(tab, there.clone()));
+        rig.read(Reading::Open(
+            Spot::database(&there, "(default)").at("orders/o02"),
+        ));
+        let state = |rig: &Rig| rig.front.workspace.tab(tab).unwrap().history_len();
+        assert_eq!(state(&rig), 3);
+        assert_eq!(rig.front.firestore.kept.len(), 1);
+        // Another tab, whose connection the history of this one does not name, keeps its own.
+        let params = RemoveParams {
+            connection: rig.connection.clone(),
+        };
+        let engine = rig.engine.by(firecraft_engine::Caller::Interface);
+        let mut running = engine.call_confirming::<Remove>(params, vec![String::from("Here")]);
+        rig.spawner.run_until_stalled();
+        let _ = block_on(running.outcome());
+        rig.settle();
+        assert_eq!(state(&rig), 2, "it goes back to what is gone");
+        assert!(rig.front.firestore.kept.is_empty(), "its query is kept");
+        rig.read(Reading::Back(tab));
+        assert_eq!(rig.front.spot_of(tab).unwrap().connection, there);
+        assert!(!rig.front.workspace.tab(tab).unwrap().can_go_back());
+    }
+
+    #[test]
+    fn of_an_overview_asks_nothing_of_the_connection_it_changes_to() {
+        covers!("UX-309");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let there = rig.add_emulator("demo-other", "There");
+        rig.settle();
+        let overview = rig.front.workspace.tabs()[0].id();
+        rig.act(Action::ShowTab(overview));
+        rig.forget();
+        rig.act(Action::SetConnection(overview, there.clone()));
+        assert_eq!(rig.front.active().unwrap().id, there);
+        assert_eq!(rig.sent(), 0);
+        // Nor when the user only looks at it, or at a copy.
+        rig.act(Action::ShowTab(tab));
+        rig.forget();
+        rig.act(Action::ShowTab(overview));
+        rig.act(Action::DuplicateTab(overview));
+        assert_eq!(rig.sent(), 0);
+        // Opening the connection does ask whether its emulators run.
+        rig.act(Action::OpenConnection(there));
+        assert!(rig.sent() > 0);
     }
 
     #[test]

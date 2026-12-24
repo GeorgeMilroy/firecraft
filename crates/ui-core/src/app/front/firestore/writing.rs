@@ -1211,10 +1211,9 @@ impl Writing {
         !self.sent.is_empty()
     }
 
-    /// Whether anything that the user typed is not saved.
-    #[must_use]
-    pub fn has_unsaved(&self) -> bool {
-        self.edits.iter().any(Edit::is_unsaved) || self.is_making()
+    /// The changes that are on their way, by their numbers.
+    pub(in crate::app::front) fn under_way(&self) -> Vec<u64> {
+        self.sent.iter().map(|sent| sent.change.step).collect()
     }
 
     pub(super) fn take_landed(&mut self) -> Vec<Landed> {

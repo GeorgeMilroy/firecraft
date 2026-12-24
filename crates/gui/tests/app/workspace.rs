@@ -75,7 +75,7 @@ fn halves(rig: &Rig) -> Stage<AppView> {
 
 #[test]
 fn a_new_tab_asks_nothing_and_takes_a_path() {
-    covers!(UI: "UX-020", "UX-027");
+    covers!(UI: "UX-020", "UX-026");
     let rig = stocked();
     let mut stage = rig.mount(first());
     // Without a connection there is only the list of them.
@@ -96,16 +96,14 @@ fn a_new_tab_asks_nothing_and_takes_a_path() {
     stage.click(&row);
     rig.settle(&mut stage);
     assert_eq!(tabs(&mut stage).len(), 2);
-    assert_eq!(focused(&mut stage), "Path in the database");
+    assert!(has(&mut stage, "Dialog", "Go to path"));
+    assert_eq!(focused(&mut stage), "Path");
     assert!(says(&mut stage, "Not loaded"));
     assert_eq!(asked(&rig), 0);
 
     stage.enter("users//ada");
     rig.press(&mut stage, "enter");
-    assert!(says(
-        &mut stage,
-        "Part 2 of the path is not valid: it is empty"
-    ));
+    assert!(says(&mut stage, "Segment 2 is empty."));
     assert!(says(&mut stage, "navigation.path_invalid"));
     assert_eq!(asked(&rig), 0);
     stage.press("ctrl-a");
@@ -113,12 +111,164 @@ fn a_new_tab_asks_nothing_and_takes_a_path() {
     rig.press(&mut stage, "enter");
     assert_eq!(tabs(&mut stage), ["Shop, live", "ada"]);
     assert!(asked(&rig) > 0);
-    // From a tab of a database it opens at once, after that tab.
+    // From a tab of a database it opens at once, after that tab, and offers the names that were
+    // seen before.
+    rig.click(&mut stage, "TreeItem", DEFAULT);
+    rig.network.forget_sent();
     rig.press(&mut stage, "secondary-t");
     assert_eq!(tabs(&mut stage).len(), 3);
+    stage.enter("use");
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let mut offered = tree.all("ListBoxOption");
+    assert!(
+        offered.any(|name| name.name.starts_with("users")),
+        "nothing completes it"
+    );
     assert_eq!(asked(&rig), 0);
     stage.press("escape");
-    assert!(!has(&mut stage, "TextInput", "Path in the database"));
+    stage.press("escape");
+    assert!(!has(&mut stage, "Dialog", "Go to path"));
+    assert_eq!(tabs(&mut stage).len(), 3, "the tab stays");
+}
+
+#[test]
+fn the_window_stays_when_something_is_typed_while_the_tabs_are_saved() {
+    covers!(UI: "UX-365");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    rig.press(&mut stage, "enter");
+    rig.click(&mut stage, "Button", "Edit");
+    let field = crate::editing::part(&mut stage, "name", "TextInput", "Value");
+    // The panes are not saved yet when the window is asked to close.
+    stage.press("secondary-\\");
+    let field = within(&mut stage, "Pane 1 of 2", "TextInput", "Value")
+        .into_iter()
+        .find(|node| node.value == field.value)
+        .unwrap();
+    stage.click(&field);
+    let may = stage.change(|view, window, cx| view.may_close(window, cx));
+    assert!(!may);
+    stage.enter("Mine");
+    rig.spawner.run_until_stalled();
+    stage.settle();
+    assert!(!stage.change(|view, _, _| view.front().quits()));
+    assert!(says(&mut stage, "Close FireCraft with changes"));
+    rig.press(&mut stage, "escape");
+    assert!(!stage.change(|view, _, _| view.front().quits()));
+    assert!(!says(&mut stage, "Close FireCraft with changes"));
+}
+
+#[test]
+fn what_is_deleted_in_a_pane_is_what_is_selected_in_it() {
+    covers!(UI: "UX-022", "SEC-052");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    rig.click(&mut stage, "Button", "Load");
+    click_in(&rig, &mut stage, "Pane 1 of 2", "GridCell", "ada");
+    click_in(&rig, &mut stage, "Pane 2 of 2", "GridCell", "berto");
+    let to = within(&mut stage, "Pane 2 of 2", "GridCell", "chidi")[0].middle();
+    stage.click_with(to, MouseButton::Left, Modifiers::shift());
+    rig.settle(&mut stage);
+    // The menu of each pane is about its own selection, whichever was used last.
+    for (pane, row, offer, named) in [
+        (
+            "Pane 1 of 2",
+            "ada",
+            "Delete the document…",
+            vec!["users/ada"],
+        ),
+        (
+            "Pane 2 of 2",
+            "berto",
+            "Delete 2 documents…",
+            vec!["users/berto", "users/chidi"],
+        ),
+    ] {
+        let at = within(&mut stage, pane, "GridCell", row)[0].middle();
+        stage.click_with(at, MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "MenuItem", offer);
+        let tree = stage.tree();
+        let labels = tree.all("Label").map(|label| label.name.as_str());
+        let mut paths: Vec<&str> = labels.filter(|name| name.starts_with("users/")).collect();
+        paths.dedup();
+        assert_eq!(paths, named, "{pane}");
+        rig.press(&mut stage, "escape");
+    }
+}
+
+#[test]
+fn a_deep_path_shows_its_ends_and_lists_what_is_between() {
+    covers!(UI: "UX-027");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    let segments: Vec<String> = (0..200).map(|at| format!("s{at:03}")).collect();
+    rig.click(&mut stage, "Button", "Edit the path");
+    stage.press("ctrl-a");
+    stage.enter(&segments.join("/"));
+    rig.press(&mut stage, "enter");
+    let tree = stage.tree();
+    let parts = tree.all("Button").filter(|part| {
+        let name = &part.name;
+        name.starts_with("Collection s") || name.starts_with("Document s")
+    });
+    let parts: Vec<&str> = parts.map(|part| part.name.as_str()).collect();
+    assert_eq!(
+        parts,
+        [
+            "Collection s194",
+            "Document s195",
+            "Collection s196",
+            "Document s197",
+            "Collection s198"
+        ]
+    );
+    rig.click(&mut stage, "Button", "194 more parts of the path");
+    rig.click(&mut stage, "MenuItem", "s000");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "s000");
+}
+
+#[test]
+fn a_tab_whose_connection_cannot_be_read_stays_and_says_so() {
+    covers!(UI: "UX-024");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    let records = Table::new("records");
+    let is_of = |family: &str, key: &[u8]| key.starts_with(family.as_bytes());
+    let known: Vec<_> = rig
+        .saved
+        .kv
+        .entries(records)
+        .into_iter()
+        .map(|it| it.0)
+        .collect();
+    let _ = rig.add_emulator("Damaged");
+    rig.settle(&mut stage);
+    let new = rig.saved.kv.entries(records).into_iter();
+    let mut new = new.filter(|(key, _)| is_of("connections/", key) && !known.contains(key));
+    let (key, mut value) = new.next().unwrap();
+    rig.open_project(&mut stage, "Damaged");
+    rig.click(&mut stage, "Button", "Home");
+    rig.open_project(&mut stage, "Shop, live");
+    drop(stage);
+    *value.last_mut().unwrap() ^= 1;
+    rig.saved.kv.tamper(records, key, value);
+
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = again.mount_again(first());
+    assert_eq!(tabs(&mut stage), ["Connection", "Shop, live"]);
+    let tab = stage.node("Tab", "Connection");
+    assert_eq!(tab.description, "Its connection cannot be read");
+    again.click(&mut stage, "Tab", "Connection");
+    assert!(says(
+        &mut stage,
+        "The connection of this tab cannot be read"
+    ));
+    pictures(&again, &mut stage, "tab-connection-unreadable", true);
 }
 
 #[test]
@@ -364,11 +514,24 @@ fn a_narrow_window_shows_one_pane_and_the_split_comes_back() {
     covers!(UI: "UX-022", "UX-040");
     let rig = stocked();
     let mut stage = halves(&rig);
+    let edit = within(&mut stage, "Pane 2 of 2", "Button", "Edit the path")[0].clone();
+    for _ in 0..200 {
+        if stage
+            .tree()
+            .focused()
+            .is_some_and(|node| node.id == edit.id)
+        {
+            break;
+        }
+        stage.press("tab");
+    }
+    assert_eq!(focused(&mut stage), "Edit the path");
     // The first is wide enough for two panes, and of the narrow class.
     for width in [560.0, 360.0] {
         stage.resize(width, 800.0);
         rig.settle(&mut stage);
         assert!(!says(&mut stage, "Pane 1 of"), "{width}");
+        assert_eq!(focused(&mut stage), "Edit the path", "{width}");
     }
     assert_eq!(tabs(&mut stage), ["users", "Shop, live", "users"]);
     assert_eq!(stage.tree().all("Splitter").count(), 0);
@@ -379,6 +542,10 @@ fn a_narrow_window_shows_one_pane_and_the_split_comes_back() {
     stage.resize(1_920.0, 1_000.0);
     rig.settle(&mut stage);
     assert!(says(&mut stage, "Pane 2 of 2"));
+    assert_eq!(focused(&mut stage), "Edit the path");
+    let tree = stage.tree();
+    let owner = tree.focus_owner().unwrap();
+    assert!(tree.is_inside(owner, tree.get("Group", "Pane 2 of 2")));
 }
 
 #[test]

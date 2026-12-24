@@ -216,7 +216,7 @@ impl AppView {
         match self.front.take_opens() {
             Some(Opens::Connections) => self.open_connections(window, cx),
             Some(Opens::Databases) => self.open_picker_for_tab(window, cx),
-            Some(Opens::Path(tab)) => self.edit_path(tab, window, cx),
+            Some(Opens::Path) => self.open_going(window, cx),
             None => {}
         }
     }
@@ -264,11 +264,22 @@ impl AppView {
         if !self.is_split() {
             let shown = self.tab_in_front();
             let content = shown.map(|tab| self.tab_content(tab, theme, window, cx));
+            let pane = self.front.workspace.focused_pane();
+            // It is the pane that it is beside others too, so that what is in it keeps the focus
+            // when the window becomes too narrow for them, or wide enough again (UX-040).
             return place
-                .flex()
-                .flex_col()
-                .children(self.tab_strip(None, theme, cx))
-                .children(content)
+                .child(
+                    div()
+                        .id(("pane", pane.raw()))
+                        .when_some(self.workspace.kept.get(&pane), |el, kept| {
+                            el.track_focus(&kept.focus)
+                        })
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .children(self.tab_strip(None, theme, cx))
+                        .children(content),
+                )
                 .into_any_element();
         }
         let area = self.front.workspace_area();
@@ -471,12 +482,25 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col();
+        let place = self.front.workspace.tab(tab).map(|tab| &tab.visit().place);
+        if place.is_some_and(|place| self.front.session.withholds(&place.connection)) {
+            let said = empty(
+                Icon::Info,
+                &tr!("The connection of this tab cannot be read"),
+                &tr!(
+                    "What was saved for the connection is damaged, or of a later version. The tab \
+                     is kept as it is, and works again once its connection can be read."
+                ),
+                None,
+                theme,
+            );
+            return content.child(said).into_any_element();
+        }
         if let Some(spot) = self.front.spot_of(tab) {
             return content
                 .child(self.firestore_view(tab, &spot, theme, window, cx))
                 .into_any_element();
         }
-        let place = self.front.workspace.tab(tab).map(|tab| &tab.visit().place);
         let shown = match place {
             Some(place) if place.kind.is_overview() => {
                 let id = place.connection.clone();
@@ -561,7 +585,11 @@ impl AppView {
         let item = Item::new(item_id(tab.id()), self.front.tab_title(tab.id()));
         let place = &tab.visit().place;
         let Some(view) = self.front.connections.get(&place.connection) else {
-            return item.pinned(tab.pinned());
+            let mut detail = tr!("Its connection cannot be read");
+            if tab.pinned() {
+                detail = tr!("{name} · pinned", name = detail);
+            }
+            return item.pinned(tab.pinned()).detail(detail);
         };
         let environment = connections::environment(view);
         let mut detail = self.tab_detail(tab, view);

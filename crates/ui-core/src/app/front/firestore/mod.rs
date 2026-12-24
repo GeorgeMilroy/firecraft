@@ -428,16 +428,8 @@ impl Firestore {
         }
         self.writing.let_go(workspace);
         self.remembered.let_go(workspace);
-        let closed = workspace.closed();
-        self.kept.retain(|(tab, spot), _| {
-            let shows = |place| Spot::of(place).as_ref() == Some(spot);
-            // A tab that is reopened has its query and view again (UX-308).
-            let mut closed = closed.iter().filter(|closed| closed.tab == *tab);
-            closed.any(|closed| shows(&closed.visit.place))
-                || workspace
-                    .tab(*tab)
-                    .is_some_and(|tab| tab.visits().any(|visit| shows(&visit.place)))
-        });
+        self.kept
+            .retain(|(tab, spot), _| remember::is_kept_for(workspace, *tab, spot));
     }
 
     /// What `tab` holds of the document at `spot`; none when it does not show it.
@@ -774,7 +766,9 @@ impl Firestore {
         project: &str,
     ) {
         let (tab, _) = workspace.open(Visit::at(spot.place()), new_tab);
-        let there = workspace.tab(tab).is_some_and(|tab| tab.loaded());
+        let there = workspace.tab(tab).is_some_and(|tab| tab.loaded())
+            // Its query is on its way, and what it reads is said once it is there.
+            || self.remembered.is_coming(tab, spot);
         if !there {
             self.load(engine, workspace, tab, project, false);
         }
@@ -887,7 +881,9 @@ impl Firestore {
             }
             Reading::Load(tab) => {
                 // What it reads is said, and not known yet.
-                if self.remembered.is_coming(tab) {
+                let shown = workspace.tab(tab);
+                let shown = shown.and_then(|tab| Spot::of(&tab.visit().place));
+                if shown.is_some_and(|spot| self.remembered.is_coming(tab, &spot)) {
                     return false;
                 }
                 if let Some(project) = project_of(workspace, tab) {

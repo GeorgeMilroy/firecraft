@@ -19,6 +19,7 @@
 //! can never reach a new tab.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use crate::tokens::workspace as limits;
 use crate::wire;
@@ -1340,7 +1341,8 @@ impl Workspace {
     }
 
     /// Closes every tab of the connection `connection`, which was removed: they do not join
-    /// **Recently closed**, and what it held of them goes too (CON-136). Returns the tabs closed.
+    /// **Recently closed**, and what it held of them goes too (CON-136), as do the places of it
+    /// that the other tabs could go back or forward to. Returns the tabs closed.
     pub fn remove_connection(&mut self, connection: &str) -> Vec<TabId> {
         let gone: Vec<TabId> = self
             .tabs()
@@ -1356,7 +1358,23 @@ impl Workspace {
         }
         self.closed
             .retain(|closed| closed.visit.place.connection != connection);
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            for history in [&mut tab.back, &mut tab.forward] {
+                history.retain(|visit| visit.place.connection != connection);
+            }
+        }
         gone
+    }
+
+    /// Every connection that something of the workspace is of: its tabs, the places that they can
+    /// go back or forward to, and the tabs that were closed.
+    #[must_use]
+    pub fn connections(&self) -> BTreeSet<&str> {
+        let open = self.tabs().into_iter().flat_map(Tab::visits);
+        let closed = self.closed.iter().map(|closed| &closed.visit);
+        open.chain(closed)
+            .map(|visit| visit.place.connection.as_str())
+            .collect()
     }
 
     /// The whole workspace as the session record holds it (UX-024).

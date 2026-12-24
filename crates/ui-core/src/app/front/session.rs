@@ -2,12 +2,15 @@
 //! saved data is open, and saved when they changed, at most once a second.
 //!
 //! A restored tab reads nothing. What the record holds may be damaged, or of a build or a
-//! connection that is not there: it is bounded here, and shown as text only.
+//! connection that is not there: it is shown as text only, and a record beyond the bounds of
+//! UX-024 counts as one that cannot be read. A tab whose connection cannot be read stays in its
+//! place, says so and is saved again unchanged.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use firecraft_engine::commands::data::DataFamily;
-use firecraft_engine::commands::view_state::{Service, ViewState};
+use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, Service, ViewState};
 use firecraft_engine::commands::workspace_session::{
     self as saved, Focused, GetOutput, GetParams, Panes, SESSION_UNREADABLE, SaveOutput,
     SaveParams, SessionView,
@@ -25,7 +28,8 @@ use crate::app::workspace::model::{
     Direction, KindId, Session, SessionFocus, SessionLayout, SessionTab, Workspace,
 };
 use crate::tokens::workspace::{
-    RATIO_WHOLE, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE, SPLIT_RATIO, TITLE_CHARACTERS,
+    RATIO_WHOLE, RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE, SESSION_TRIES,
+    SPLIT_RATIO, TITLE_CHARACTERS,
 };
 use crate::wire;
 
@@ -54,8 +58,10 @@ pub struct Keeper {
     /// When the pause before the next save is over.
     due: Option<UtcTime>,
     saving: Option<Invocation<SaveOutput>>,
-    /// The app closes once that was saved.
-    closing: bool,
+    /// How often what was sent last was refused.
+    refused: u8,
+    /// The connections of restored tabs whose own records cannot be read, as far as is known.
+    withheld: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Keeper {
@@ -77,6 +83,12 @@ impl Keeper {
                 code = SESSION_UNREADABLE.as_str()
             )
         })
+    }
+
+    /// Whether the connection `id` is saved and cannot be read: its tabs wait for it (LOC-015).
+    #[must_use]
+    pub fn withholds(&self, id: &str) -> bool {
+        self.withheld.contains(id)
     }
 
     /// How long the next save still waits for its time, when one does.
@@ -119,20 +131,30 @@ pub(in crate::app::front) fn view_split(text: &str) -> Option<ViewState> {
     members.next().is_none().then_some(state)
 }
 
-/// Whether `text` is short enough to be what this app wrote.
-fn bounded(text: &str) -> bool {
-    text.len() <= RESTORED_TEXT
-}
-
-/// A tab of the record as the workspace takes it, or none when it cannot be one.
-fn tab_read(tab: saved::Tab) -> Option<SessionTab> {
+/// Whether `tab` keeps the bounds of a record (UX-024). A tab beyond them is never written, and
+/// a record that holds one is of no build of this app.
+fn is_bounded(tab: &saved::Tab) -> bool {
     let texts = [
         Some(&tab.connection),
         tab.database.as_ref(),
         Some(&tab.tab_type),
         Some(&tab.path),
+        tab.saved_view.as_ref(),
     ];
-    if !texts.into_iter().flatten().all(|text| bounded(text)) {
+    let mut texts = texts.into_iter().flatten();
+    let view = tab.view.as_ref().map_or(0, |view| {
+        let members = [&view.view_kind, &view.columns, &view.sort, &view.preview];
+        let members = members.into_iter().chain(view.filter.as_ref());
+        members.fold(0_usize, |size, text| size.saturating_add(text.len()))
+    });
+    // The path of a document below a hundred collections has two hundred segments (FS-007).
+    let deep = tab.service == Service::Firestore && tab.path.split('/').count() > RESTORED_SEGMENTS;
+    texts.all(|text| text.len() <= RESTORED_TEXT) && view <= MAX_VIEW_BYTES && !deep
+}
+
+/// A tab of the record as the workspace takes it; none when it is beyond the bounds.
+fn tab_read(tab: saved::Tab) -> Option<SessionTab> {
+    if !is_bounded(&tab) {
         return None;
     }
     // The overview belongs to no service, which the record cannot say.
@@ -160,14 +182,14 @@ fn tab_read(tab: saved::Tab) -> Option<SessionTab> {
     })
 }
 
-/// The parts of the record. The engine refuses a tree that is deeper than four panes make, so the
-/// way down is short.
-fn layout_read(panes: Panes, room: &mut usize) -> SessionLayout {
-    match panes {
+/// The parts of the record, with `room` for so many tabs; none when it is beyond the bounds. The
+/// engine refuses a tree that is deeper than four panes make, so the way down is short.
+fn layout_read(panes: Panes, room: &mut usize) -> Option<SessionLayout> {
+    Some(match panes {
         Panes::Pane { tabs } => {
-            let tabs: Vec<_> = tabs.into_iter().filter_map(tab_read).take(*room).collect();
-            *room = room.saturating_sub(tabs.len());
-            SessionLayout::Pane(tabs)
+            *room = room.checked_sub(tabs.len())?;
+            let tabs: Option<Vec<_>> = tabs.into_iter().map(tab_read).collect();
+            SessionLayout::Pane(tabs?)
         }
         Panes::Split {
             direction,
@@ -180,22 +202,22 @@ fn layout_read(panes: Panes, room: &mut usize) -> SessionLayout {
                 saved::Direction::Vertical => Direction::Below,
             },
             ratio: f32::from(ratio) / RATIO_WHOLE,
-            first: Box::new(layout_read(*first, room)),
-            second: Box::new(layout_read(*second, room)),
+            first: Box::new(layout_read(*first, room)?),
+            second: Box::new(layout_read(*second, room)?),
         },
-    }
+    })
 }
 
-fn session_read(view: SessionView) -> Session {
+fn session_read(view: SessionView) -> Option<Session> {
     let mut room = RESTORED_TABS;
     let at = |place: u32| usize::try_from(place).unwrap_or(usize::MAX);
-    Session {
-        layout: layout_read(view.panes, &mut room),
+    Some(Session {
+        layout: layout_read(view.panes, &mut room)?,
         focused: view.focused.map(|focused| SessionFocus {
             pane: at(focused.pane),
             tab: at(focused.tab),
         }),
-    }
+    })
 }
 
 fn tab_written(tab: &SessionTab) -> saved::Tab {
@@ -236,11 +258,16 @@ fn ratio_written(ratio: f32) -> u16 {
     parts
 }
 
-fn layout_written(layout: &SessionLayout) -> Panes {
+/// The parts as they are saved: what is beyond the bounds of a record is left out, so that the
+/// record can be read again.
+fn layout_written(layout: &SessionLayout, room: &mut usize) -> Panes {
     match layout {
-        SessionLayout::Pane(tabs) => Panes::Pane {
-            tabs: tabs.iter().map(tab_written).collect(),
-        },
+        SessionLayout::Pane(tabs) => {
+            let tabs = tabs.iter().map(tab_written).filter(is_bounded);
+            let tabs: Vec<_> = tabs.take(*room).collect();
+            *room = room.saturating_sub(tabs.len());
+            Panes::Pane { tabs }
+        }
         SessionLayout::Split {
             direction,
             ratio,
@@ -252,16 +279,17 @@ fn layout_written(layout: &SessionLayout) -> Panes {
                 Direction::Below => saved::Direction::Vertical,
             },
             ratio: ratio_written(*ratio),
-            first: Box::new(layout_written(first)),
-            second: Box::new(layout_written(second)),
+            first: Box::new(layout_written(first, room)),
+            second: Box::new(layout_written(second, room)),
         },
     }
 }
 
 fn session_written(session: &Session) -> SessionView {
     let at = |place: usize| u32::try_from(place).unwrap_or(u32::MAX);
+    let mut room = RESTORED_TABS;
     SessionView {
-        panes: layout_written(&session.layout),
+        panes: layout_written(&session.layout, &mut room),
         focused: session.focused.map(|focused| Focused {
             pane: at(focused.pane),
             tab: at(focused.tab),
@@ -280,6 +308,7 @@ impl Front {
             }
             // What was cleared stays so until the tabs change.
             self.session.kept = Some(self.workspace.session());
+            self.session.refused = 0;
             self.session.cleared = true;
         }
         let opened = matches!(
@@ -319,27 +348,33 @@ impl Front {
         if !self.workspace.is_empty() {
             return;
         }
-        let session = session_read(view);
-        let Ok(mut restored) = Workspace::from_session(&session, &self.workspace) else {
+        let restored = session_read(view)
+            .and_then(|session| Workspace::from_session(&session, &self.workspace).ok());
+        let Some(mut restored) = restored else {
             self.session.phase = Phase::Unreadable;
             return;
         };
-        let known = |id: &str| self.connections.get(id).is_some();
-        let gone: Vec<String> = restored
-            .tabs()
-            .iter()
-            .map(|tab| tab.visit().place.connection.clone())
-            .filter(|id| !known(id))
+        let connections = restored.connections().into_iter();
+        let missing: BTreeSet<String> = connections
+            .filter(|id| self.connections.get(id).is_none())
+            .map(str::to_owned)
             .collect();
-        for id in gone {
-            let _ = restored.remove_connection(&id);
+        // The engine gives no tab of a connection that was removed, so one that is not listed
+        // cannot be read.
+        if self.connections.has_unreadable() {
+            self.session.withheld = missing;
+        } else {
+            for id in missing {
+                let _ = restored.remove_connection(&id);
+            }
         }
         if restored.is_empty() {
             return;
         }
         self.workspace = restored;
+        let there = |id: &str| self.connections.get(id).is_some();
         self.firestore
-            .restore(&self.engine, &self.workspace, &self.connections);
+            .restore(&self.engine, &self.workspace, &self.connections, there);
         self.session.kept = Some(self.workspace.session());
         self.active = self
             .workspace
@@ -351,13 +386,41 @@ impl Front {
         }
     }
 
+    /// Lets the tabs whose connection could not be read go on with it once it can be, and gives
+    /// up waiting when nothing is unreadable any more.
+    pub(super) fn follow_withheld(&mut self) {
+        if self.session.withheld.is_empty()
+            || !matches!(self.connections.load(), Some(Load::Ready(_)))
+        {
+            return;
+        }
+        let (there, missing): (BTreeSet<String>, BTreeSet<String>) =
+            std::mem::take(&mut self.session.withheld)
+                .into_iter()
+                .partition(|id| self.connections.get(id).is_some());
+        if self.connections.has_unreadable() {
+            self.session.withheld = missing;
+        }
+        if !there.is_empty() {
+            let there = |id: &str| there.contains(id);
+            self.firestore
+                .restore(&self.engine, &self.workspace, &self.connections, there);
+        }
+    }
+
     /// Whether what is open can be saved now.
     fn keeps_session(&self) -> bool {
         matches!(self.session.phase, Phase::Open) && matches!(self.state, StoreState::Ready { .. })
     }
 
-    /// Saves the open tabs when they changed, once the pause that then begins is over.
+    /// Saves the open tabs when they changed, once the pause that then begins is over, and goes
+    /// on closing the app when that waited for it.
     pub(super) fn note_session(&mut self) {
+        self.keep_session();
+        self.follow_ending();
+    }
+
+    fn keep_session(&mut self) {
         if !self.keeps_session() {
             self.session.due = None;
             return;
@@ -366,10 +429,15 @@ impl Front {
             && let Some(result) = ended(saving)
         {
             self.session.saving = None;
-            // What was not saved is sent again with the next change.
-            if result.is_err_and(|error| error.code() == SESSION_UNREADABLE) {
-                self.session.phase = Phase::Unreadable;
-                return;
+            match result {
+                Ok(_) => self.session.refused = 0,
+                Err(error) if error.code() == SESSION_UNREADABLE => {
+                    self.session.phase = Phase::Unreadable;
+                    return;
+                }
+                // It is sent again after the next pause, a few times, and then with the next
+                // change.
+                Err(_) => self.session.refused = self.session.refused.saturating_add(1),
             }
         }
         let waited = self.session.due.is_some();
@@ -379,9 +447,9 @@ impl Front {
                 spawner: &self.spawner,
                 wake: &self.wake,
             });
-        let looks = self
-            .firestore
-            .note_details(&self.engine, &mut self.workspace, over);
+        let looks =
+            self.firestore
+                .note_details(&self.engine, &mut self.workspace, &self.connections, over);
         let changed = self.is_session_changed();
         if over {
             self.session.due = None;
@@ -398,6 +466,9 @@ impl Front {
     }
 
     fn is_session_changed(&self) -> bool {
+        if (1..SESSION_TRIES).contains(&self.session.refused) {
+            return true;
+        }
         match &self.session.kept {
             // That nothing is open is not worth a record where there is none.
             Some(_) if self.session.cleared && self.workspace.is_empty() => false,
@@ -423,30 +494,35 @@ impl Front {
             session: session_written(&session),
         };
         self.session.saving = Some(self.engine.call::<saved::Save>(params));
+        if self.session.kept.as_ref() != Some(&session) {
+            // Something else is tried as often again.
+            self.session.refused = 0;
+        }
         self.session.kept = Some(session);
         self.session.cleared = false;
     }
 
-    /// The app closes: what changed is saved without waiting for its time. Whether the app waits
-    /// for that; asked a second time it does not. On the web nothing is written once the page is
+    /// The app closes: what changed is saved without waiting for its time, and what was refused is
+    /// sent again. Whether the app waits for that. On the web nothing is written once the page is
     /// being left (LOC-069).
     pub(super) fn save_session_last(&mut self) -> bool {
         let desktop = self.platform == firecraft_ports::PlatformKind::Desktop;
-        if !desktop || !self.keeps_session() || self.session.closing {
+        if !desktop || !self.keeps_session() {
             return false;
         }
-        let _ = self
-            .firestore
-            .note_details(&self.engine, &mut self.workspace, false);
-        if self.is_session_changed() {
+        if self.session.saving.is_some() {
+            return true;
+        }
+        let _ = self.firestore.note_details(
+            &self.engine,
+            &mut self.workspace,
+            &self.connections,
+            false,
+        );
+        let changed = self.is_session_changed();
+        if changed {
             self.save_session();
         }
-        self.session.closing = self.session.saving.is_some();
-        self.session.closing
-    }
-
-    /// Whether the app waited for the tabs to be saved before it closes, and that is over.
-    pub(super) fn is_session_closed(&self) -> bool {
-        self.session.closing && self.session.saving.is_none()
+        changed
     }
 }

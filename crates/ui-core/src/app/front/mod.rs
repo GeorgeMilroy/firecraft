@@ -276,6 +276,9 @@ pub struct Front {
     leaving: Option<Leaving>,
     /// The application is to close.
     quits: bool,
+    /// It was asked to close and only waits for the open tabs to be saved, with the changes on
+    /// their way that the user does not wait for.
+    ending: Option<Vec<u64>>,
     /// How many of these dialogs were opened.
     dialogs: u64,
     /// Wakes the view once something it waits for outside the engine is there.
@@ -350,6 +353,7 @@ impl Front {
             adding: None,
             leaving: None,
             quits: false,
+            ending: None,
             dialogs: 0,
             wake,
         }
@@ -402,19 +406,14 @@ impl Front {
         self.overview.follow(&self.connections);
         self.with_adding(|_, _| {});
 
-        let mut gone: Vec<String> = changes.connections.went.iter().cloned().collect();
+        self.follow_withheld();
+        let mut gone = changes.connections.went.clone();
         if matches!(self.connections.load(), Some(Load::Ready(_))) {
-            let kept = self
-                .workspace
-                .tabs()
-                .into_iter()
-                .map(|tab| &tab.visit().place.connection)
-                .chain(&self.active);
-            for id in kept {
-                if self.connections.get(id).is_none() && !gone.contains(id) {
-                    gone.push(id.clone());
-                }
-            }
+            let held = self.workspace.connections().into_iter();
+            let held = held.chain(self.active.as_deref());
+            let missing =
+                held.filter(|id| self.connections.get(id).is_none() && !self.session.withholds(id));
+            gone.extend(missing.map(str::to_owned));
         }
         for id in gone {
             let _ = self.workspace.remove_connection(&id);

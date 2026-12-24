@@ -112,6 +112,11 @@ impl Connections {
         }
     }
 
+    /// Whether some of the saved connections cannot be read (LOC-015).
+    pub fn has_unreadable(&self) -> bool {
+        matches!(&self.load, Some(Load::Ready(listed)) if listed.unreadable > 0)
+    }
+
     /// The emulators discovery found, once listed (CON-030).
     pub fn found(&self) -> &[firecraft_engine::connections::emulators::FoundView] {
         match &self.load {

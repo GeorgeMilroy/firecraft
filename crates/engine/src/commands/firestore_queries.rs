@@ -249,9 +249,9 @@ pub struct FactView {
 }
 
 /// A failure: its category, code and facts, and, for a refused query (FS-051), the server's
-/// message as inert text and the index the query may need.
+/// message as inert text and the index the query may need. This is all that a result holds of it.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-pub struct FailureView {
+pub struct FailureSaid {
     /// The category (ARC-050).
     pub category: &'static str,
     /// The stable code.
@@ -264,16 +264,44 @@ pub struct FailureView {
     /// **Index this query may need** (FS-051), derived from the query by FireCraft (KC-606);
     /// only for a query sent to a real database and refused in a category FS-051 names.
     pub index: Option<IndexNeeded>,
-    /// The error itself, for an interface in this process, which says it in its own words. It is
-    /// not a part of the result.
-    #[serde(skip)]
-    #[schemars(skip)]
+}
+
+/// A failure, with the error itself for an interface in this process, which says it in its own
+/// words: the error is not a part of the result as it is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailureView {
+    said: FailureSaid,
+    /// The error.
     pub source: Error,
+}
+
+impl std::ops::Deref for FailureView {
+    type Target = FailureSaid;
+
+    fn deref(&self) -> &FailureSaid {
+        &self.said
+    }
+}
+
+impl Serialize for FailureView {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.said.serialize(serializer)
+    }
+}
+
+impl JsonSchema for FailureView {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        FailureSaid::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        FailureSaid::json_schema(generator)
+    }
 }
 
 impl FailureView {
     fn of(error: &Error, message: Option<Shown>, index: Option<IndexNeeded>) -> Self {
-        Self {
+        let said = FailureSaid {
             category: error.category().as_str(),
             code: error.code().as_str(),
             facts: error
@@ -299,6 +327,9 @@ impl FailureView {
                 .collect(),
             message,
             index,
+        };
+        Self {
+            said,
             source: error.clone(),
         }
     }

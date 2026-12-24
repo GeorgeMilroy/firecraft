@@ -1372,7 +1372,7 @@ impl Collection {
             self.halted = Some(Halted::next_page_unknown());
         } else if let Some(error) = output.error {
             self.refusal = Refusal {
-                said: error.message.map(|message| message.shown),
+                said: error.message.as_ref().map(|message| message.shown.clone()),
                 index: error.index.as_ref().map(Index::from),
             };
             if self.read && self.coming.is_some() {

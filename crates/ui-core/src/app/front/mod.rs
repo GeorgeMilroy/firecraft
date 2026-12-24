@@ -149,6 +149,8 @@ pub enum Action {
     UseAutomaticTitle(TabId),
     /// Asks which connection a tab is to show.
     ChangeConnection(TabId),
+    /// Asks how many documents a tab is to read at once.
+    AskPageSize(TabId),
     SetConnection(TabId, String),
     SetDatabase(TabId, String),
     MoveTabLeft(TabId),
@@ -856,6 +858,7 @@ impl Front {
             | Action::RenameTab(_)
             | Action::UseAutomaticTitle(_)
             | Action::ChangeConnection(_)
+            | Action::AskPageSize(_)
             | Action::SetConnection(..)
             | Action::SetDatabase(..)
             | Action::MoveTab(..)

@@ -11,7 +11,7 @@ use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, has_place};
-use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::palette::{Entry, Group};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::{Section, Setting};
@@ -236,6 +236,10 @@ impl AppView {
             .into(),
         );
         offers.push(self.clear_offer(id).into());
+        let spot = self.front.spot_of(id);
+        if spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {
+            offers.push(Self::page_size_offer(id).into());
+        }
         offers.push(
             Deed::does(
                 tr!("Edit the path"),

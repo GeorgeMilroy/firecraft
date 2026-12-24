@@ -4,6 +4,7 @@
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::Timestamp;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::spot::SpotKind;
@@ -556,6 +557,10 @@ impl AppView {
                     .into(),
                 );
             }
+        }
+        let spot = self.front.spot_of(tab);
+        if spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {
+            offers.push(Self::page_size_offer(tab).into());
             offers.push(Offer::Line);
         }
         offers.extend(self.find_offer());
@@ -589,6 +594,15 @@ impl AppView {
             }
         }
         offers
+    }
+
+    /// Asking how many documents `tab` reads at once (FS-009).
+    pub(in crate::app) fn page_size_offer(tab: TabId) -> Deed {
+        Deed::new(
+            tr!("Page size…"),
+            Some(Icon::FileText),
+            vec![Action::AskPageSize(tab)],
+        )
     }
 
     /// Emptying `tab` of what was read, with its query and its view kept (UX-311).

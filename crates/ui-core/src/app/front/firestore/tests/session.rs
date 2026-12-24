@@ -13,13 +13,19 @@ mod restored_tabs {
     use firecraft_ports::fakes::{FakeKvStore, block_on};
     use firecraft_testkit::covers;
 
+    use firecraft_model::firestore::FieldPath;
+
     use super::super::{Action, DataView, LayoutClass, Reading, Rig};
+    use crate::app::front::firestore::columns::Arrange;
+    use crate::app::front::firestore::query::local::LocalFilter;
     use crate::app::front::firestore::remember::Returned;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::leaving::Leave;
     use crate::app::shell::Destination;
     use crate::app::workspace::model::{Direction, TabId};
     use crate::data_views::editors::Draft;
+    use crate::data_views::layout::ColumnKey;
+    use crate::tokens::data::COLUMN_MAX;
     use crate::tokens::workspace::{
         RESTORED_SEGMENTS, RESTORED_TABS, RESTORED_TEXT, SESSION_PAUSE, SESSION_TRIES,
         TITLE_CHARACTERS,
@@ -513,6 +519,196 @@ mod restored_tabs {
             again.read(Reading::Refresh(*tab));
         }
         assert!(format!("{:?}", again.front).len() < 1_000);
+    }
+
+    fn field(name: &str) -> ColumnKey {
+        ColumnKey::Field(FieldPath::of(name).unwrap())
+    }
+
+    /// The IDs of `tab` in the order that its rows are shown in.
+    fn in_order(rig: &Rig, tab: TabId) -> Vec<String> {
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let order = collection.order();
+        let rows = (0..order.len()).filter_map(|place| order.row_at(place));
+        rows.map(|row| collection.rows().get(row).unwrap().id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn have_their_columns_sorting_and_page_size_again() {
+        covers!("UX-024", "FS-009");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.act(Action::AskPageSize(tab));
+        rig.front.set_page_size("12").unwrap();
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.ids(tab).len(), 12);
+        rig.arrange(tab, Arrange::Width(field("total"), Some(123.0)));
+        rig.arrange(tab, Arrange::Hide(field("to"), true));
+        rig.arrange(tab, Arrange::Step(field("total"), true));
+        rig.collection(tab).sort_loaded(Some(("total", true)));
+        rig.settle();
+        let saved = rig.saved_tabs().pop().unwrap();
+        assert_eq!(saved.page_size, Some(12));
+        let view = saved.view.unwrap();
+        assert_eq!(view.sort, r#"[{"field":"total","descending":true}]"#);
+        for part in [r#""total","width":123"#, r#""to","hidden":true"#] {
+            assert!(view.columns.contains(part), "{}", view.columns);
+        }
+
+        let mut again = rig.started_again();
+        let tab = again.orders_tab();
+        assert_eq!(again.asked(), Vec::<String>::new());
+        assert_eq!(again.front.page_size(tab), 12);
+        assert_eq!(again.session(), rig.session(), "it is saved as it was");
+        again.read(Reading::Load(tab));
+        let ids = in_order(&again, tab);
+        assert_eq!((ids.len(), ids[0].as_str()), (12, "o11"));
+        assert_eq!(again.drawn(tab), "/ total status");
+        let collection = again.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.width_of(&field("total")), Some(123.0));
+        assert_eq!(again.session(), rig.session());
+
+        // The setting is followed again once the tab has no size of its own.
+        again.act(Action::AskPageSize(tab));
+        again.front.set_page_size(" ").unwrap();
+        again.read(Reading::Refresh(tab));
+        assert_eq!(again.ids(tab).len(), 20);
+        assert!(again.saved_tabs().iter().all(|tab| tab.page_size.is_none()));
+    }
+
+    #[test]
+    fn keep_the_values_of_documents_and_filters_to_themselves() {
+        covers!("UX-024", "SEC-091");
+        let mut rig = Rig::with_orders();
+        rig.put(
+            "orders/secret-id",
+            serde_json::json!({"status": {"stringValue": "secret-value"}}),
+        );
+        let tab = rig.open("orders");
+        let (settings, _) = rig.front.display();
+        let time = std::sync::Arc::new(firecraft_ports::fakes::FakeTimeFormat::default());
+        let display = (settings, crate::dates::SystemTime::new(time));
+        let edition = firecraft_model::firestore::Edition::Standard;
+        let set = |filter: &mut LocalFilter| filter.set_text("secret-value");
+        rig.collection(tab).change_filter(set, display, edition);
+        assert_eq!(rig.collection(tab).passes().unwrap().len(), 1);
+        rig.collection(tab).sort_loaded(Some(("status", false)));
+        rig.arrange(tab, Arrange::Width(field("status"), Some(90.0)));
+        rig.settle();
+        let saved = serde_json::to_string(&rig.session()).unwrap();
+        assert!(
+            saved.contains("status") && !saved.contains("secret"),
+            "{saved}"
+        );
+        assert!(!format!("{:?}", rig.session()).contains("status"));
+    }
+
+    #[test]
+    fn with_a_damaged_view_are_shown_as_a_new_one_is() {
+        covers!("UX-024", "FS-009");
+        let rig = Rig::with_orders();
+        let of = |columns: &str, sort: &str, page_size| {
+            let mut tab = tab(&rig.connection, "firestore.collection", "orders");
+            tab.page_size = page_size;
+            tab.view = Some(ViewState {
+                view_kind: String::from("table"),
+                columns: columns.to_owned(),
+                sort: sort.to_owned(),
+                filter: None,
+                preview: String::new(),
+            });
+            tab
+        };
+        let deep = "[".repeat(20_000);
+        let odd = r#"[7,{"id":true,"hidden":true},{"field":".."},{"field":"total","width":1e300},{"field":"total","hidden":true}]"#;
+        let many = r#"[{"field":"gone","descending":7},{"field":"total"},9]"#;
+        let tabs = vec![
+            of("", "", Some(0)),
+            of(&deep, &deep, Some(9)),
+            of(odd, many, Some(1_001)),
+            of("{\"id\":true}", "[{\"field\":\"\"}]", Some(u32::MAX)),
+        ];
+        rig.saves(Panes::Pane { tabs }, None);
+        let mut again = rig.started_again();
+        let tabs = again.front.workspace.tabs().into_iter();
+        let tabs: Vec<TabId> = tabs.map(|tab| tab.id()).collect();
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(again.asked(), Vec::<String>::new());
+        for tab in &tabs {
+            assert_eq!(again.front.page_size(*tab), 50, "as the setting says");
+            again.read(Reading::Load(*tab));
+            assert_eq!(again.ids(*tab).len(), 20);
+            assert_eq!(again.drawn(*tab), "/ status to total");
+            let collection = again.front.firestore.collection(*tab).unwrap();
+            let width = collection.width_of(&field("total"));
+            assert!(width.is_none_or(|width| width <= COLUMN_MAX), "{width:?}");
+        }
+        // None of them goes on being saved with a size that no page can have.
+        again.act(Action::PinTab(tabs[0]));
+        assert!(again.saved_tabs().iter().all(|tab| tab.page_size.is_none()));
+    }
+
+    #[test]
+    fn show_their_own_columns_where_none_are_remembered_for_the_place() {
+        covers!("UX-024");
+        let rig = Rig::with_orders();
+        let mut own = tab(&rig.connection, "firestore.collection", "orders");
+        own.view = Some(ViewState {
+            view_kind: String::from("table"),
+            columns: String::from(r#"[{"id":true},{"field":"to","hidden":true}]"#),
+            sort: String::from("[]"),
+            filter: None,
+            preview: String::new(),
+        });
+        let tabs = vec![own.clone(), own];
+        rig.saves(Panes::Pane { tabs }, None);
+        let mut again = rig.started_again();
+        let tabs = again.front.workspace.tabs().into_iter();
+        let tabs: Vec<TabId> = tabs.map(|tab| tab.id()).collect();
+        for tab in &tabs {
+            again.read(Reading::Load(*tab));
+            assert_eq!(again.drawn(*tab), "/ status total");
+        }
+        // What the user does next is done to them, and is remembered for the place.
+        again.arrange(tabs[0], Arrange::Step(field("total"), true));
+        for tab in &tabs {
+            assert_eq!(again.drawn(*tab), "/ total status");
+        }
+        let mut third = again.started_again();
+        let tab = third.orders_tab();
+        third.arrange(tab, Arrange::Reset);
+        third.read(Reading::Load(tab));
+        assert_eq!(
+            third.drawn(tab),
+            "/ total status",
+            "nothing was there to reset"
+        );
+        third.arrange(tab, Arrange::Reset);
+        assert_eq!(third.drawn(tab), "/ status to total");
+        let mut fourth = third.started_again();
+        let tab = fourth.orders_tab();
+        fourth.read(Reading::Load(tab));
+        assert_eq!(fourth.drawn(tab), "/ status to total");
+    }
+
+    #[test]
+    fn with_more_columns_than_a_record_holds_are_saved_without_them() {
+        covers!("UX-024");
+        let mut rig = Rig::new();
+        let long = |at: usize| format!("{at:03}{}", "n".repeat(900));
+        let nothing = serde_json::json!({"nullValue": null});
+        let fields: serde_json::Map<_, _> = (0..90).map(|at| (long(at), nothing.clone())).collect();
+        rig.put("orders/one", fields.into());
+        let tab = rig.open("orders");
+        for at in 0..80 {
+            rig.arrange(tab, Arrange::Hide(field(&long(at)), true));
+        }
+        rig.settle();
+        let saved = rig.saved_tabs().pop().unwrap();
+        assert_eq!(saved.path, "orders", "the tab itself is not lost");
+        let view = saved.view.map(|view| view.columns);
+        assert_eq!(view.as_deref(), Some("[]"));
     }
 
     #[test]

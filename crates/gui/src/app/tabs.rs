@@ -1,5 +1,5 @@
-//! The dialogs about one tab: its title (UX-307), and the connection it is to show its place
-//! with (UX-309).
+//! The dialogs about one tab: its title (UX-307), how much it reads at once (FS-009), and
+//! the connection it is to show its place with (UX-309).
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
@@ -38,6 +38,14 @@ impl AppView {
             TabQuestion::Title(tab) => (
                 tr!("Rename the tab {title}", title = title(tab)),
                 String::new(),
+                Tone::Neutral,
+            ),
+            TabQuestion::PageSize(tab) => (
+                tr!("Page size of {title}", title = title(tab)),
+                tr!(
+                    "How many documents this tab reads at once, from the next page on. Each one \
+                     is billed as a read."
+                ),
                 Tone::Neutral,
             ),
             TabQuestion::Connection(tab) => (

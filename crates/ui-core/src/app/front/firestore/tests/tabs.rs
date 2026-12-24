@@ -161,6 +161,55 @@ mod a_tab {
     }
 
     #[test]
+    fn keeps_its_order_and_its_page_size_when_it_is_cleared_copied_or_reopened() {
+        covers!("UX-021", "UX-308", "FS-009");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.act(Action::AskPageSize(tab));
+        assert_eq!(rig.front.tab_question(), Some(TabQuestion::PageSize(tab)));
+        for refused in ["9", "1001", "-20", "2.5", "many"] {
+            assert!(rig.front.set_page_size(refused).is_err(), "{refused}");
+            assert_eq!(rig.front.firestore.page_size(tab), None);
+        }
+        assert!(rig.front.tab_question().is_some(), "it goes on asking");
+        rig.front.set_page_size("10").unwrap();
+        assert_eq!(rig.front.tab_question(), None);
+        assert!(!rig.front.firestore.set_page_size(tab, Some(1_001)));
+        rig.collection(tab).sort_loaded(Some(("total", true)));
+
+        let is_kept = |rig: &mut Rig, tab: TabId| {
+            assert_eq!(rig.front.page_size(tab), 10);
+            rig.read(Reading::Load(tab));
+            assert_eq!(rig.ids(tab).len(), 10);
+            let sort = rig.collection(tab).sort();
+            assert_eq!(sort, Some((String::from("total"), true)));
+        };
+        rig.read(Reading::Clear(tab));
+        is_kept(&mut rig, tab);
+        rig.act(Action::DuplicateTab(tab));
+        let copy = rig.focused();
+        is_kept(&mut rig, copy);
+        rig.act(Action::CloseTab(copy));
+        rig.act(Action::ReopenTab(0));
+        let again = rig.focused();
+        is_kept(&mut rig, again);
+        // The next page is as long, and a read that failed forgets no order.
+        rig.read(Reading::MoreInTab(again));
+        assert_eq!(rig.ids(again).len(), 20);
+        rig.read(Reading::Clear(again));
+        rig.mood(Mood::Refuses);
+        rig.read(Reading::Load(again));
+        rig.mood(Mood::Answers);
+        rig.read(Reading::Again(again));
+        let sort = rig.collection(again).sort();
+        assert_eq!(sort, Some((String::from("total"), true)));
+        // The rows of another query stand as the server gives them.
+        rig.only(again, "status", EQUAL, text("paid"));
+        rig.read(Reading::Run(again));
+        assert_eq!(rig.collection(again).sort(), None);
+    }
+
+    #[test]
     fn of_a_document_comes_back_to_the_part_it_showed() {
         covers!("UX-308");
         let mut rig = Rig::with_orders();

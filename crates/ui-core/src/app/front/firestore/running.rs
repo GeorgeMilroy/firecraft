@@ -2,6 +2,7 @@
 //! that a late answer has nowhere to land.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_engine::{
@@ -9,7 +10,9 @@ use firecraft_engine::{
 };
 use firecraft_model::{Category, Error, FactValue};
 
+use super::tab_name;
 use crate::app::following::ended;
+use crate::app::workspace::model::TabId;
 use crate::tokens::data::AGREED_GROWTH;
 use crate::wire;
 
@@ -39,22 +42,36 @@ impl Endings {
 pub(super) struct Reader {
     engine: Invoker,
     endings: Endings,
+    sizes: PageSizes,
+    /// The tab whose requests these are; none for the navigator.
+    tab: Option<TabId>,
 }
 
+/// The page sizes of the tabs that have one of their own (FS-009).
+pub(super) type PageSizes = Rc<HashMap<TabId, u32>>;
+
 impl Reader {
-    pub(super) fn new(engine: &Invoker, endings: &Endings) -> Self {
+    pub(super) fn new(engine: &Invoker, endings: &Endings, sizes: &PageSizes) -> Self {
         Self {
             engine: engine.clone(),
             endings: endings.clone(),
+            sizes: Rc::clone(sizes),
+            tab: None,
         }
     }
 
     /// The same for the requests of `tab` (PRD-050).
-    pub(super) fn in_tab(&self, tab: String) -> Self {
+    pub(super) fn in_tab(&self, tab: TabId) -> Self {
         Self {
-            engine: self.engine.in_tab(tab),
-            endings: self.endings.clone(),
+            engine: self.engine.in_tab(tab_name(tab)),
+            tab: Some(tab),
+            ..self.clone()
         }
+    }
+
+    /// The page size of the tab, when it has one of its own.
+    pub(super) fn page_size(&self) -> Option<u32> {
+        self.sizes.get(&self.tab?).copied()
     }
 
     pub(super) fn call<C: Command>(&self, params: C::Params) -> Running<C::Output> {

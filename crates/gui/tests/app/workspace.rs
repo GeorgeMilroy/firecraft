@@ -416,6 +416,49 @@ fn closed_tabs_are_listed_and_results_are_cleared() {
     assert!(ids(&mut stage).contains(&"ada".to_owned()));
 }
 
+#[test]
+fn a_tab_has_a_page_size_of_its_own_that_is_there_again() {
+    covers!(UI: "FS-009", "UX-024", "UX-084");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    rig.network.forget_sent();
+    let ask = |rig: &Rig, stage: &mut Stage<AppView>| {
+        rig.click(stage, "Button", "Actions for orders");
+        rig.click(stage, "MenuItem", "Page size…");
+    };
+    ask(&rig, &mut stage);
+    assert_eq!(focused(&mut stage), "Documents on a page");
+    assert!(says(
+        &mut stage,
+        "From 10 to 1000. Leave it empty for the number in Settings, 50."
+    ));
+    stage.enter("9");
+    rig.press(&mut stage, "enter");
+    assert!(says(&mut stage, "Enter a whole number from 10 to 1000."));
+    assert_eq!(focused(&mut stage), "Documents on a page");
+    stage.press("secondary-a");
+    stage.enter("12");
+    rig.click(&mut stage, "Button", "Set the page size");
+    assert!(!has(&mut stage, "Dialog", "Page size of orders"));
+    assert_eq!(asked(&rig), 0, "nothing is read for it");
+    rig.click(&mut stage, "Button", "Refresh");
+    assert_eq!(ids(&mut stage).last().map(String::as_str), Some("0011"));
+
+    drop(stage);
+
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    again.network.firestore(crate::firestore::shop);
+    let mut stage = again.mount(first());
+    let tab = stage.tree().starting("Tab", "orders").clone();
+    stage.click(&tab);
+    again.settle(&mut stage);
+    assert!(says(&mut stage, "up to 12 documents"));
+    assert_eq!(asked(&again), 0);
+    again.click(&mut stage, "Button", "Load");
+    assert_eq!(ids(&mut stage).last().map(String::as_str), Some("0011"));
+}
+
 /// The orders in view, scrolled down by `by` with the wheel.
 fn scrolled(stage: &mut Stage<AppView>, by: f32) -> Vec<String> {
     let at = stage.node("Grid", "Documents of orders").middle();
@@ -959,6 +1002,13 @@ fn pictures_of_what_is_asked_of_a_tab() {
     pictures(&rig, &mut stage, "tab-menu", true);
     rig.click(&mut stage, "MenuItem", "Rename tab…");
     pictures(&rig, &mut stage, "tab-rename", true);
+    stage.press("escape");
+    rig.adapt(&mut stage, first());
+    rig.click(&mut stage, "Button", "Actions for users");
+    rig.click(&mut stage, "MenuItem", "Page size…");
+    stage.enter("5");
+    rig.press(&mut stage, "enter");
+    pictures(&rig, &mut stage, "tab-page-size", true);
     stage.press("escape");
     rig.adapt(&mut stage, first());
     choose(&rig, &mut stage, "users", "Change connection…");

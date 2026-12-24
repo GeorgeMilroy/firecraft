@@ -153,7 +153,7 @@ impl AppView {
             .connections
             .get(&spot.connection)
             .is_some_and(is_emulator);
-        let pages = self.front.preferences().page_size;
+        let pages = self.front.page_size(tab);
         let mut what = vec![match spot.kind() {
             SpotKind::Database => tr!("Loading it lists the root collections of the database."),
             SpotKind::Collection => match self.front.firestore.runs_again(tab, spot) {

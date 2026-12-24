@@ -31,11 +31,11 @@ mod the_layout_of_the_columns {
             rig
         }
 
-        fn arrange(&mut self, tab: TabId, how: Arrange) {
+        pub(in super::super) fn arrange(&mut self, tab: TabId, how: Arrange) {
             self.read(Reading::Arrange(tab, how));
         }
 
-        fn drawn(&self, tab: TabId) -> String {
+        pub(in super::super) fn drawn(&self, tab: TabId) -> String {
             let collection = self.front.firestore.collection(tab).unwrap();
             let names = collection.shown_columns().iter().map(|it| it.name());
             names.collect::<Vec<_>>().join(" ")

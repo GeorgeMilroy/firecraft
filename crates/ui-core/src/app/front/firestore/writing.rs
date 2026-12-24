@@ -36,7 +36,6 @@ use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
 use super::spot::{Spot, SpotKind};
-use super::tab_name;
 use super::versions::{Both, Decision, Pick, Said, Version, said_in};
 use super::way::Way;
 use super::words;
@@ -1383,7 +1382,7 @@ impl Writing {
             }
             // What was not asked for is not taken to be missing (FS-045).
             None => self.opening.push(Opening {
-                running: get(&engine.in_tab(tab_name(tab)), &spot),
+                running: get(&engine.in_tab(tab), &spot),
                 target,
                 spot,
                 tab,
@@ -1664,7 +1663,7 @@ impl Writing {
                 return;
             }
             Answer::ReadWhole => {
-                let engine = engine.in_tab(tab_name(many.tab));
+                let engine = engine.in_tab(many.tab);
                 many.read_whole(&engine);
                 return;
             }
@@ -1923,7 +1922,7 @@ impl Writing {
             edit.problem = Some(said(not_read()));
             return;
         }
-        let engine = engine.in_tab(tab_name(edit.tab));
+        let engine = engine.in_tab(edit.tab);
         let check = Check::begin(&engine, edit.spot(), entry);
         edit.state = State::Checking(entry, check);
     }
@@ -1998,7 +1997,7 @@ impl Writing {
         });
         let engine = change
             .tab
-            .map_or_else(|| engine.clone(), |tab| engine.in_tab(tab_name(tab)));
+            .map_or_else(|| engine.clone(), |tab| engine.in_tab(tab));
         let flight = change.call.send(&engine, given);
         self.sent.push(Sent {
             change,
@@ -2373,7 +2372,7 @@ impl Writing {
                         return;
                     }
                     let entry = *entry;
-                    let engine = engine.in_tab(tab_name(making.tab));
+                    let engine = engine.in_tab(making.tab);
                     making.state = Step3::Checking(entry, Check::begin(&engine, &spot, entry));
                 }
                 return;
@@ -2625,7 +2624,7 @@ impl Writing {
         let mut checked = Vec::new();
         for edit in &mut self.edits {
             let (spot, this) = (edit.spot().clone(), edit.this());
-            let engine = engine.in_tab(tab_name(edit.tab));
+            let engine = engine.in_tab(edit.tab);
             if let State::Checking(entry, check) = &mut edit.state
                 && let Some(result) = check.ended(&engine, &spot, &this)
             {
@@ -2704,7 +2703,7 @@ impl Writing {
         let mut read = false;
         for sheet in &mut self.sheets {
             if let Sheet::Many(many) = sheet {
-                let engine = engine.in_tab(tab_name(many.tab));
+                let engine = engine.in_tab(many.tab);
                 // Each further group of reads goes where the dialog says, or not at all.
                 if many.is_reading() && !many.target.holds(connections) {
                     many.stop_reading(said(not_read()));
@@ -2733,7 +2732,7 @@ impl Writing {
             let Some(spot) = making.sent.clone() else {
                 continue;
             };
-            let engine = engine.in_tab(tab_name(making.tab));
+            let engine = engine.in_tab(making.tab);
             if let Step3::Checking(entry, check) = &mut making.state
                 && let Some(result) = check.ended(&engine, &spot, &making.this)
             {

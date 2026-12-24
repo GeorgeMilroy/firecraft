@@ -32,6 +32,7 @@ pub mod words;
 pub mod writing;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_engine::commands::connections::{AddResource, AddResourceParams, ResourceOutput};
@@ -56,7 +57,7 @@ use self::logged::{Logged, Looking};
 use self::meter::Meter;
 use self::remember::Remembered;
 pub use self::running::LargeRead;
-use self::running::{Endings, Reader, Running};
+use self::running::{Endings, PageSizes, Reader, Running};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
@@ -231,6 +232,8 @@ pub struct Firestore {
     questions: u64,
     /// The remembered layouts of the columns.
     layouts: Layouts,
+    /// The page sizes of the tabs that have one of their own.
+    sizes: PageSizes,
 }
 
 impl std::fmt::Debug for Firestore {
@@ -279,7 +282,7 @@ pub fn unreachable(view: &ConnectionView) -> Option<(&ServiceReport, UtcTime)> {
 
 /// The engine for the requests of `asks`; none is the navigator.
 fn in_tab(engine: &Reader, asks: Option<TabId>) -> Reader {
-    asks.map_or_else(|| engine.clone(), |tab| engine.in_tab(tab_name(tab)))
+    asks.map_or_else(|| engine.clone(), |tab| engine.in_tab(tab))
 }
 
 impl Firestore {
@@ -426,6 +429,12 @@ impl Firestore {
         for tab in left {
             self.put_away(tab);
         }
+        let there = |tab: TabId| {
+            workspace.tab(tab).is_some() || workspace.closed().iter().any(|it| it.tab == tab)
+        };
+        if !self.sizes.keys().all(|tab| there(*tab)) {
+            Rc::make_mut(&mut self.sizes).retain(|tab, _| there(*tab));
+        }
         self.writing.let_go(workspace);
         self.remembered.let_go(workspace);
         self.kept
@@ -538,7 +547,7 @@ impl Firestore {
     ) {
         self.let_go(workspace);
         self.follow_restored(connections);
-        let reader = Reader::new(engine, &self.endings);
+        let reader = Reader::new(engine, &self.endings, &self.sizes);
         // What was cancelled may have read something until then (FS-140).
         let mut ended = self.endings.ended();
         for databases in self.databases.values_mut() {
@@ -609,7 +618,7 @@ impl Firestore {
     fn take_in(&mut self, reader: &Reader) -> bool {
         let mut ended = false;
         for (tab, content) in &mut self.tabs {
-            let engine = reader.in_tab(tab_name(*tab));
+            let engine = reader.in_tab(*tab);
             ended |= match content {
                 Content::Collection(collection) => {
                     let over = collection.follow(&engine).is_some();
@@ -654,13 +663,13 @@ impl Firestore {
         connections: &Connections,
         logged: &Logged,
     ) {
-        let engine = Reader::new(invoker, &self.endings);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes);
         self.writing.undo_logged(&engine, connections, logged);
     }
 
     /// Asks the log what became of one of its changes.
     pub(super) fn look_up_logged(&mut self, invoker: &Invoker, logged: Logged) {
-        let engine = Reader::new(invoker, &self.endings);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes);
         self.looking = Looking::begin(&engine, logged);
     }
 
@@ -748,7 +757,7 @@ impl Firestore {
             self.remembered.forget_scrolled(tab, &spot);
         }
         workspace.set_loaded(tab, true);
-        let in_tab = engine.in_tab(tab_name(tab));
+        let in_tab = engine.in_tab(tab);
         let content = match spot.kind() {
             SpotKind::Database => {
                 self.list_once(engine, &spot, Some(tab));
@@ -805,7 +814,7 @@ impl Firestore {
         let edition = self.edition(&spot);
         let (tab, _) = workspace.open(Visit::at(spot.place()), true);
         workspace.set_loaded(tab, true);
-        let engine = engine.in_tab(tab_name(tab));
+        let engine = engine.in_tab(tab);
         let collection = Collection::open_with(&engine, spot, this, query, edition);
         self.tabs
             .insert(tab, Content::Collection(Box::new(collection)));
@@ -821,13 +830,13 @@ impl Firestore {
         connections: &Connections,
     ) -> bool {
         // What the navigator asks for is no tab's: only a tab's own requests name one (PRD-050).
-        let engine = &Reader::new(invoker, &self.endings);
+        let engine = &Reader::new(invoker, &self.endings, &self.sizes);
         let project = |id: &str| connections.get(id).map(|view| view.project_id.clone());
         let project_of = |workspace: &Workspace, tab: TabId| {
             let tab = workspace.tab(tab)?;
             project(&tab.visit().place.connection)
         };
-        let of_tab = |tab: TabId| engine.in_tab(tab_name(tab));
+        let of_tab = |tab: TabId| engine.in_tab(tab);
         match reading {
             Reading::Browse(id) => {
                 if let Some(view) = connections.get(&id) {
@@ -1122,7 +1131,7 @@ impl Firestore {
         connections: &Connections,
         edits: &[u64],
     ) -> bool {
-        let engine = Reader::new(invoker, &self.endings);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes);
         self.writing.save_all(&engine, connections, edits)
     }
 
@@ -1169,7 +1178,7 @@ impl Firestore {
             return;
         };
         let edition = self.edition_in(tab);
-        let engine = engine.in_tab(tab_name(tab));
+        let engine = engine.in_tab(tab);
         if let Some(collection) = self.collection_mut(tab) {
             if matches!(then, Then::Run(_)) {
                 collection.run(&engine, edition, answers);
@@ -1395,7 +1404,7 @@ impl Firestore {
                 collection.set_origin(Some(origin));
             }
         }
-        let reader = Reader::new(engine, &self.endings);
+        let reader = Reader::new(engine, &self.endings, &self.sizes);
         found.is_some_and(|found| self.open_found(&reader, workspace, connections, found))
     }
 
@@ -1487,7 +1496,7 @@ impl Firestore {
             self.begin(engine, Then::Run(tab));
             return;
         }
-        let of_tab = engine.in_tab(tab_name(tab));
+        let of_tab = engine.in_tab(tab);
         match self.tabs.get_mut(&tab) {
             Some(Content::Collection(collection)) => collection.refresh(&of_tab),
             Some(Content::Document(document)) => document.read(&of_tab),

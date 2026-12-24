@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::super::columns::{Arrange, Arranging, arranged, pattern};
+use super::super::columns::{Arrange, Arranging, arranged, is_arranged, pattern};
 use super::{Collection, Column};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 
@@ -15,6 +15,8 @@ pub(super) struct Arranged {
     whole: ColumnLayout,
     /// The user arranged it, now or before. Otherwise it follows the loaded rows.
     kept: bool,
+    /// The layout that the tab came with, for a pattern without one that is remembered.
+    own: Option<ColumnLayout>,
     /// The pattern whose layout it is, and its version.
     of: Option<(String, u64)>,
     shown: Arc<Vec<Column>>,
@@ -36,16 +38,29 @@ impl Collection {
             .is_none_or(|(of, at)| of != pattern || *at != version)
     }
 
-    /// Shows the columns as `layout` says, or as nobody arranged them.
+    /// Shows the columns as the tab showed them before, until the remembered layout of their
+    /// pattern is known. That one goes before it.
+    pub(super) fn begin_layout(&mut self, layout: Option<ColumnLayout>) {
+        self.arranged.kept = layout.is_some();
+        self.arranged.layout = layout.clone().unwrap_or_default();
+        self.arranged.own = layout;
+    }
+
+    /// The layout of the columns, when the user arranged them.
+    pub(super) fn arranged_columns(&self) -> Option<ColumnLayout> {
+        self.arranged.kept.then(|| self.arranged.layout.clone())
+    }
+
+    /// Shows the columns as `layout` says, or without one as the tab showed them before, or as
+    /// nobody arranged them.
     pub(in super::super) fn take_layout(
         &mut self,
         pattern: String,
         version: u64,
         layout: Option<ColumnLayout>,
     ) {
-        self.arranged.kept = layout
-            .as_ref()
-            .is_some_and(|layout| layout.columns.iter().any(|it| !it.is_automatic()));
+        let layout = layout.or_else(|| self.arranged.own.clone());
+        self.arranged.kept = layout.as_ref().is_some_and(is_arranged);
         self.arranged.layout = layout.unwrap_or_default();
         self.arranged.of = Some((pattern, version));
         self.arrange();

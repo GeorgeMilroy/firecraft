@@ -10,6 +10,7 @@ use super::firestore::words;
 use super::{Action, Front};
 use crate::app::connections;
 use crate::app::layout::LayoutClass;
+use crate::app::settings::Setting;
 use crate::app::shell::Destination;
 use crate::app::workspace::model::{Area, Direction, PaneId, Place, SplitRefusal, TabId, Visit};
 use crate::data_views::value::inert;
@@ -22,12 +23,14 @@ pub enum TabQuestion {
     Title(TabId),
     /// The connection to change it to (UX-309).
     Connection(TabId),
+    /// How many documents it is to read at once (FS-009).
+    PageSize(TabId),
 }
 
 impl TabQuestion {
     const fn tab(self) -> TabId {
         match self {
-            Self::Title(tab) | Self::Connection(tab) => tab,
+            Self::Title(tab) | Self::Connection(tab) | Self::PageSize(tab) => tab,
         }
     }
 }
@@ -270,6 +273,11 @@ impl Front {
                 self.tab_question = there.then_some(TabQuestion::Connection(tab));
                 return;
             }
+            Action::AskPageSize(tab) => {
+                let there = workspace.tab(tab).is_some();
+                self.tab_question = there.then_some(TabQuestion::PageSize(tab));
+                return;
+            }
             Action::UseAutomaticTitle(tab) => {
                 let _ = workspace.rename(tab, None);
                 return;
@@ -287,6 +295,30 @@ impl Front {
             let _ = self.workspace.rename(tab, Some(title));
             self.note_session();
         }
+    }
+
+    /// Gives the tab of the open question the page size that was typed, or without one has it
+    /// follow the setting; or says why it cannot be taken, and goes on asking.
+    pub fn set_page_size(&mut self, typed: &str) -> Result<(), String> {
+        let Some(TabQuestion::PageSize(tab)) = self.tab_question else {
+            return Ok(());
+        };
+        let size = if typed.trim().is_empty() {
+            None
+        } else {
+            Some(Setting::PageSize.read_number(typed)?)
+        };
+        let _ = self.firestore.set_page_size(tab, size);
+        self.tab_question = None;
+        self.note_session();
+        Ok(())
+    }
+
+    /// How many documents `tab` reads at once.
+    #[must_use]
+    pub fn page_size(&self, tab: TabId) -> u32 {
+        let own = self.firestore.page_size(tab);
+        own.unwrap_or(self.preferences().page_size)
     }
 
     /// `copy` shows what `tab` does: it takes its query and its view (UX-021).

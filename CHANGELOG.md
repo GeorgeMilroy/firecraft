@@ -640,6 +640,9 @@ All notable changes to FireCraft are recorded here. The format follows
   read until **Load** is chosen, and a tab says what that reads. A tab whose connection cannot be
   read stays in its place and says so. Closing the window looks for unsaved changes again after the
   tabs were saved.
+- **Page size…** gives a tab a number of its own for the documents that it reads at once, from 10
+  to 1000. The columns of a tab, their widths, the order of its loaded rows and its page size are
+  there again after a restart.
 - The path of a tab can be typed over and copied, and each part of it has a menu. A long path shows
   its ends and lists the rest. A path that is not valid is refused with the segment and the rule it
   breaks.

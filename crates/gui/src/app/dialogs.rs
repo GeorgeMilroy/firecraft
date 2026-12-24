@@ -5,6 +5,7 @@
 
 use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
+use firecraft_engine::firestore::PAGE_SIZES;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::data::clear_title;
 use firecraft_ui_core::app::front::Action;
@@ -107,7 +108,7 @@ pub(super) enum Kind {
     Writing(u64),
     /// What is not saved would be lost.
     Leaving(u64),
-    /// The title of a tab, or its connection.
+    /// The title of a tab, its connection or its page size.
     Tab(TabQuestion),
 }
 
@@ -132,7 +133,7 @@ pub(super) enum Fields {
     Passphrase(Passphrase),
     Library(library::Fields),
     Writing(Box<writing::Inputs>),
-    /// The title of a tab.
+    /// The title of a tab, or its page size.
     Title(Entity<TextField>),
 }
 
@@ -429,6 +430,26 @@ impl AppView {
                     TextField::new(tr!("Title"), Breaks::of_name(), window, cx)
                         .text(text)
                         .hint(tr!("Leave it empty for the title the tab has of itself."))
+                });
+                typed.update(cx, |typed, cx| typed.select_from(0, cx));
+                events.push(self.submits(&typed, window, cx));
+                first = Some(gpui::Focusable::focus_handle(typed.read(cx), cx));
+                Fields::Title(typed)
+            }
+            (Kind::Tab(TabQuestion::PageSize(tab)), _) => {
+                let own = self.front.firestore.page_size(*tab);
+                let text = own.map(|size| size.to_string()).unwrap_or_default();
+                let hint = tr!(
+                    "From {least} to {most}. Leave it empty for the number in Settings, {number}.",
+                    least = PAGE_SIZES.start(),
+                    most = PAGE_SIZES.end(),
+                    number = self.front.preferences().page_size
+                );
+                let typed = cx.new(|cx| {
+                    TextField::new(tr!("Documents on a page"), Breaks::AtEnd, window, cx)
+                        .mono()
+                        .text(text)
+                        .hint(hint)
                 });
                 typed.update(cx, |typed, cx| typed.select_from(0, cx));
                 events.push(self.submits(&typed, window, cx));
@@ -744,6 +765,10 @@ impl AppView {
             (Kind::Passphrase(deed), Fields::Passphrase(fields)) => {
                 fields.send(*deed, &mut front.vault, &engine, window, cx);
             }
+            (Kind::Tab(TabQuestion::PageSize(_)), Fields::Title(typed)) => {
+                let error = front.set_page_size(typed.read(cx).value()).err();
+                typed.update(cx, |typed, cx| typed.set_error(error.map(Into::into), cx));
+            }
             (Kind::Tab(TabQuestion::Title(_)), Fields::Title(typed)) => {
                 front.rename_tab(typed.read(cx).value());
             }
@@ -877,12 +902,16 @@ impl AppView {
             | Kind::Writing(_)
             | Kind::Leaving(_)
             | Kind::Tab(TabQuestion::Connection(_)) => (body(), main(String::new())),
-            Kind::Tab(TabQuestion::Title(_)) => {
+            Kind::Tab(question @ (TabQuestion::Title(_) | TabQuestion::PageSize(_))) => {
                 let typed = match &shown.fields {
                     Fields::Title(typed) => Some(typed.clone()),
                     _ => None,
                 };
-                (body().children(typed), main(tr!("Rename")))
+                let label = match question {
+                    TabQuestion::PageSize(_) => tr!("Set the page size"),
+                    _ => tr!("Rename"),
+                };
+                (body().children(typed), main(label))
             }
             Kind::Replace(_) => {
                 let stacked = self.class == LayoutClass::Compact;

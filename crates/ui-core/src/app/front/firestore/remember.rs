@@ -7,16 +7,19 @@
 //! or of another place: a query is taken only when it reads what its tab shows.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use firecraft_engine::commands::query_history::{self, EntryView};
-use firecraft_engine::commands::view_state::ViewState;
+use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, ViewState};
+use firecraft_engine::firestore::PAGE_SIZES;
 use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query, read_query};
 use firecraft_model::json::{Style, Value as Json, write};
 
-use super::collection::{DataView, Kept, Ran};
+use super::collection::{DataView, Kept, Outlook, Ran};
+use super::columns::{from_json, is_arranged, kept, sort_from, sort_json};
 use super::document::{Document, Section};
 use super::library::answers_of;
 use super::query::check::{asks_where, elsewhere};
@@ -26,7 +29,8 @@ use super::{Content, Firestore};
 use crate::app::connections::Connections;
 use crate::app::following::ended;
 use crate::app::front::session::{view_joined, view_split};
-use crate::app::workspace::model::{Detail, TabId, Workspace};
+use crate::app::workspace::model::{Detail, TabId, Visit, Workspace};
+use crate::data_views::layout::ColumnLayout;
 use crate::data_views::tree_nodes::NodePath;
 use crate::tokens::workspace::{RUN_LOOKUPS, RUNS_LOOKED_THROUGH};
 use crate::wire;
@@ -125,25 +129,28 @@ const fn name_of(view: DataView) -> &'static str {
 
 /// `present`, a view in the form that the session keeps, with what this build knows of it as it
 /// is now; none when there is nothing to keep. What a later build added stays as it is.
-fn view_noted(present: Option<&str>, looks: (DataView, bool), stood: Stood) -> Option<String> {
-    if read_view(present) == (looks, stood) {
+fn view_noted(present: Option<&str>, looked: &Outlook, stood: Stood) -> Option<String> {
+    let (before, was) = read_view(present);
+    if before == *looked && was == stood {
         return present.map(str::to_owned);
     }
-    let (view, as_table) = looks;
-    let empty = || String::from("[]");
-    let mut state = present.and_then(view_split).unwrap_or_else(|| ViewState {
+    let none = || String::from("[]");
+    let state = present.and_then(view_split).unwrap_or_else(|| ViewState {
         view_kind: String::new(),
-        columns: empty(),
-        sort: empty(),
+        columns: none(),
+        sort: none(),
         filter: None,
         preview: String::new(),
     });
-    let ((before, _), _) = read_view(present);
-    if before != view || state.view_kind.is_empty() {
-        name_of(view).clone_into(&mut state.view_kind);
+    let mut noted = state.clone();
+    if before.view != looked.view || state.view_kind.is_empty() {
+        name_of(looked.view).clone_into(&mut noted.view_kind);
+    }
+    if before.sort != looked.sort {
+        noted.sort = sort_json(&looked.sort);
     }
     // How cards are shown in a narrow window, and how the query stood, are this tab type's own.
-    let cards = if as_table {
+    let cards = if looked.as_table {
         name_of(DataView::Table)
     } else {
         wire!("cards")
@@ -159,12 +166,26 @@ fn view_noted(present: Option<&str>, looks: (DataView, bool), stood: Stood) -> O
             None => own.push((key.to_owned(), value)),
         }
     }
-    state.preview = write(&Json::Object(own), Style::Compact);
-    Some(view_joined(state))
+    noted.preview = write(&Json::Object(own), Style::Compact);
+    // A tab whose view takes more room than there is would not be saved at all: it goes without
+    // the columns that its rows had longest ago, or without the layout.
+    let others = [&noted.view_kind, &noted.sort, &noted.preview].map(String::len);
+    let others = others.into_iter().fold(0_usize, usize::saturating_add);
+    let others = others.saturating_add(noted.filter.as_ref().map_or(0, String::len));
+    let room = MAX_VIEW_BYTES.saturating_sub(others);
+    let written = |columns: &Option<ColumnLayout>| {
+        let written = columns.as_ref().map(|columns| kept(columns, room));
+        written.filter(|it| it.len() <= room).unwrap_or_else(none)
+    };
+    let columns = written(&looked.columns);
+    if columns != written(&before.columns) || noted.columns.len() > room {
+        noted.columns = columns;
+    }
+    Some(view_joined(noted))
 }
 
 /// What [`view_noted`] wrote. What is not known takes its default.
-fn read_view(state: Option<&str>) -> ((DataView, bool), Stood) {
+fn read_view(state: Option<&str>) -> (Outlook, Stood) {
     let Some(state) = state.and_then(view_split) else {
         return Default::default();
     };
@@ -174,12 +195,17 @@ fn read_view(state: Option<&str>) -> ((DataView, bool), Stood) {
         .unwrap_or_default();
     let own = part_of(&state.preview);
     let own = |name: &str| own.as_ref().and_then(|own| text(own, name));
-    let as_table = own(wire!("cards")) == Some(name_of(DataView::Table));
     let stood = Stood::ALL
         .into_iter()
         .find(|stood| own(wire!("query")) == Some(stood.name()))
         .unwrap_or_default();
-    ((view, as_table), stood)
+    let looked = Outlook {
+        view,
+        as_table: own(wire!("cards")) == Some(name_of(DataView::Table)),
+        sort: sort_from(&state.sort),
+        columns: from_json(&state.columns).filter(is_arranged),
+    };
+    (looked, stood)
 }
 
 /// Which entry of the history a run became.
@@ -199,24 +225,18 @@ struct Coming {
     /// Where it ran: the tab may show the same place of another connection or database by now.
     ran_at: Spot,
     entry: u64,
-    looks: (DataView, bool),
+    looked: Outlook,
     stood: Stood,
     fetch: Invocation<query_history::GetOutput>,
 }
 
 impl Coming {
-    fn of(
-        engine: &Invoker,
-        ran_at: Spot,
-        entry: u64,
-        looks: (DataView, bool),
-        stood: Stood,
-    ) -> Self {
+    fn of(engine: &Invoker, ran_at: Spot, entry: u64, looked: Outlook, stood: Stood) -> Self {
         let params = query_history::EntryParams { entry };
         Self {
             ran_at,
             entry,
-            looks,
+            looked,
             stood,
             fetch: engine.call::<query_history::Get>(params),
         }
@@ -225,7 +245,7 @@ impl Coming {
     /// The same, asked for once more on this device.
     fn again(&self, engine: &Invoker) -> Self {
         let ran_at = self.ran_at.clone();
-        Self::of(engine, ran_at, self.entry, self.looks, self.stood)
+        Self::of(engine, ran_at, self.entry, self.looked.clone(), self.stood)
     }
 }
 
@@ -322,6 +342,28 @@ impl Firestore {
         }
     }
 
+    /// The page size of `tab`, when it has one of its own (FS-009).
+    #[must_use]
+    pub fn page_size(&self, tab: TabId) -> Option<u32> {
+        self.sizes.get(&tab).copied()
+    }
+
+    /// Gives `tab` a page size of its own for what it reads from now on, or has it follow the
+    /// setting. Whether it is one that a page can have; nothing changes when it is not.
+    pub(in crate::app::front) fn set_page_size(&mut self, tab: TabId, size: Option<u32>) -> bool {
+        if size.is_some_and(|size| !PAGE_SIZES.contains(&size)) {
+            return false;
+        }
+        if self.page_size(tab) != size {
+            let sizes = Rc::make_mut(&mut self.sizes);
+            match size {
+                Some(size) => sizes.insert(tab, size),
+                None => sizes.remove(&tab),
+            };
+        }
+        true
+    }
+
     /// Notes that `tab`, which does not hold what is at `spot` any more, was scrolled to `at`.
     pub fn left_scrolled(&mut self, tab: TabId, spot: Spot, at: Scrolled) {
         self.remembered.scrolled.insert((tab, spot), at);
@@ -351,6 +393,8 @@ impl Firestore {
         to: TabId,
         spot: &Spot,
     ) {
+        let size = self.page_size(from);
+        let _ = self.set_page_size(to, size);
         let (from, to) = ((from, spot.clone()), (to, spot.clone()));
         if let Some(kept) = self.kept_of(from.0, spot) {
             self.kept.insert(to.clone(), kept);
@@ -418,6 +462,7 @@ impl Firestore {
         connections: &Connections,
         again: bool,
     ) -> bool {
+        self.note_page_sizes(workspace, connections);
         let tabs = workspace.tabs().into_iter();
         let tabs: Vec<(TabId, Spot)> = tabs
             .filter_map(|tab| Some((tab.id(), Spot::of(&tab.visit().place)?)))
@@ -430,12 +475,10 @@ impl Firestore {
         let mut entries = std::mem::take(&mut self.remembered.entries);
         let mut used = Vec::new();
         for (tab, spot) in tabs {
-            let (ran, looks) = match self.tabs.get(&tab) {
-                Some(Content::Collection(it)) if *it.spot() == spot => {
-                    (it.ran(), (it.looks.view, it.looks.as_table))
-                }
+            let (ran, looked) = match self.tabs.get(&tab) {
+                Some(Content::Collection(it)) if *it.spot() == spot => (it.ran(), it.outlook()),
                 _ => match self.kept.get(&(tab, spot.clone())) {
-                    Some(kept) => (kept.ran(), kept.looks()),
+                    Some(kept) => (kept.ran(), kept.outlook().clone()),
                     None => Default::default(),
                 },
             };
@@ -453,7 +496,7 @@ impl Firestore {
             let present = present.unwrap_or_default();
             let detail = Detail {
                 query: entry,
-                view: view_noted(present.view.as_deref(), looks, stood),
+                view: view_noted(present.view.as_deref(), &looked, stood),
                 ..present
             };
             workspace.set_detail(tab, detail);
@@ -467,6 +510,25 @@ impl Firestore {
         });
         self.remembered.entries = entries;
         waits
+    }
+
+    fn note_page_sizes(&self, workspace: &mut Workspace, connections: &Connections) {
+        let tabs = workspace.tabs().into_iter().filter_map(|tab| {
+            let Visit { place, detail } = tab.visit();
+            let size = self.sizes.get(&tab.id()).copied();
+            let there = Spot::of(place).is_some() && connections.get(&place.connection).is_some();
+            (there && size != detail.page_size).then(|| {
+                let page_size = size;
+                let detail = Detail {
+                    page_size,
+                    ..detail.clone()
+                };
+                (tab.id(), detail)
+            })
+        });
+        for (tab, detail) in tabs.collect::<Vec<_>>() {
+            workspace.set_detail(tab, detail);
+        }
     }
 
     /// Begins to bring back the queries and views of the tabs of a restored `workspace` whose
@@ -483,12 +545,17 @@ impl Firestore {
             let Some(spot) = Spot::of(&tab.visit().place) else {
                 continue;
             };
-            if spot.kind() != SpotKind::Collection || !is_there(&spot.connection) {
+            if !is_there(&spot.connection) {
                 continue;
             }
-            let (looks, stood) = read_view(detail.view.as_deref());
+            // One that no build writes is not taken: the tab reads what the setting says.
+            let _ = self.set_page_size(tab.id(), detail.page_size);
+            if spot.kind() != SpotKind::Collection {
+                continue;
+            }
+            let (looked, stood) = read_view(detail.view.as_deref());
             if let Some(entry) = detail.query {
-                let coming = Coming::of(engine, spot.clone(), entry, looks, stood);
+                let coming = Coming::of(engine, spot.clone(), entry, looked, stood);
                 self.remembered.coming.insert((tab.id(), spot), coming);
                 continue;
             }
@@ -498,7 +565,7 @@ impl Firestore {
                 Stood::AsRun => None,
             };
             let of = (tab.id(), spot.clone());
-            self.bring_back(connections, of, &spot, None, looks, returned);
+            self.bring_back(connections, of, &spot, None, looked, returned);
         }
     }
 
@@ -508,7 +575,7 @@ impl Firestore {
         of: (TabId, Spot),
         ran_at: &Spot,
         query: Option<(Query, Answers)>,
-        looks: (DataView, bool),
+        looked: Outlook,
         returned: Option<Returned>,
     ) {
         if let Some(returned) = returned {
@@ -518,14 +585,24 @@ impl Firestore {
             let view = connections.get(&spot.connection)?;
             DatabaseName::new(&view.project_id, &spot.database)
         };
-        let worth = query.is_some() || looks != Default::default();
+        let looked = if returned == Some(Returned::Gone) {
+            // The order and the columns were those of the rows of the query.
+            Outlook {
+                sort: Vec::new(),
+                columns: None,
+                ..looked
+            }
+        } else {
+            looked
+        };
+        let worth = query.is_some() || looked != Outlook::default();
         if let Some(there) = this(&of.1).filter(|_| worth) {
             let kept = if of.1 == *ran_at {
-                Kept::restored(ran_at, &there, query, looks)
+                Kept::restored(ran_at, &there, query, looked)
             } else {
                 // It ran in the place that the tab showed before (UX-309).
                 let was = this(ran_at).unwrap_or_else(|| there.clone());
-                Kept::restored(ran_at, &was, query, looks).moved(&of.1, &there)
+                Kept::restored(ran_at, &was, query, looked).moved(&of.1, &there)
             };
             self.kept.insert(of, kept);
         }
@@ -541,16 +618,16 @@ impl Firestore {
                 let Coming {
                     ran_at,
                     entry,
-                    looks,
+                    looked,
                     stood,
                     ..
                 } = coming;
                 let place = (of.clone(), ran_at.clone());
-                (place, *entry, *looks, *stood, result.ok())
+                (place, *entry, looked.clone(), *stood, result.ok())
             }));
             waits
         });
-        for ((of, spot), entry, looks, stood, got) in over {
+        for ((of, spot), entry, looked, stood, got) in over {
             let query = got.filter(|got| is_of(&got.run, &spot)).and_then(|got| {
                 let mut query = read_query(got.text.as_bytes()).ok()?;
                 if query.database.as_ref() == Some(&spot.database) {
@@ -564,7 +641,7 @@ impl Firestore {
                 (Some(_), _) => None,
             };
             let moved = of.1 != spot;
-            self.bring_back(connections, of.clone(), &spot, query, looks, returned);
+            self.bring_back(connections, of.clone(), &spot, query, looked, returned);
             // In another place it is another query, which has not run there.
             if !moved
                 && let Some(ran) = self.kept.get(&of).map(Kept::ran)

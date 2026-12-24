@@ -41,7 +41,7 @@ use super::spot::Spot;
 use super::words::{Sought, after_unreadable, is_unreadable};
 use crate::app::view::said;
 use crate::data_views::json_state::{JsonViewState, Prepared};
-use crate::data_views::layout::ColumnKey;
+use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
 use crate::data_views::rows::{DataRow, More, SortKey};
@@ -177,6 +177,17 @@ enum Aim {
     More,
 }
 
+/// How a tab looks at a collection, as far as it is kept for later and for another tab (UX-024).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Outlook {
+    pub view: DataView,
+    pub as_table: bool,
+    /// The order of FireCraft's own that the loaded rows stand in.
+    pub sort: Vec<SortKey>,
+    /// The layout of the columns, when the user arranged them.
+    pub columns: Option<ColumnLayout>,
+}
+
 /// What a tab keeps of a collection that it went away from: the query as it was written, the one
 /// that was run, the local filter and the view; never a document (UX-023, FS-012).
 #[derive(Clone)]
@@ -185,8 +196,7 @@ pub(super) struct Kept {
     filter: LocalFilter,
     opened: Opened,
     by: Source,
-    view: DataView,
-    as_table: bool,
+    looked: Outlook,
     details: bool,
 }
 
@@ -317,7 +327,7 @@ impl Kept {
         spot: &Spot,
         this: &DatabaseName,
         query: Option<(Query, Answers)>,
-        (view, as_table): (DataView, bool),
+        looked: Outlook,
     ) -> Self {
         let mut builder = Builder::new(spot.clone(), this.clone());
         let mut opened = Opened::default();
@@ -335,8 +345,7 @@ impl Kept {
             filter: LocalFilter::new(spot.clone(), this.clone()),
             opened,
             by,
-            view,
-            as_table,
+            looked,
             details: false,
         }
     }
@@ -375,8 +384,8 @@ impl Kept {
         Ran::of(&self.builder, &self.by, &plain_at(self.builder.spot()))
     }
 
-    pub(super) const fn looks(&self) -> (DataView, bool) {
-        (self.view, self.as_table)
+    pub(super) const fn outlook(&self) -> &Outlook {
+        &self.looked
     }
 
     /// What the query that was run asks, in a few words; none for the whole collection.
@@ -504,11 +513,19 @@ impl Collection {
         collection.builder = kept.builder;
         collection.filter = kept.filter;
         collection.opened = kept.opened;
-        collection.looks.view = kept.view;
-        collection.looks.as_table = kept.as_table;
+        let looked = kept.looked;
+        collection.looks.view = looked.view;
+        collection.looks.as_table = looked.as_table;
         collection.looks.details = kept.details;
         let plain = collection.plain();
+        let same = again || kept.by == plain;
         let by = if again { kept.by } else { plain.clone() };
+        if same {
+            // Until something is read, what is shown stands for what was: its rows stood so.
+            collection.shown.by = by.clone();
+            collection.shown.sort = looked.sort;
+            collection.begin_layout(looked.columns);
+        }
         let run = by != plain && matches!(by, Source::Query(_));
         // It is a run of its own, whatever is known of the one before.
         let by = if run { by.once_more() } else { by };
@@ -520,19 +537,34 @@ impl Collection {
     /// or chosen here.
     pub(super) fn leave(&self) -> Option<Kept> {
         let by = self.asked_by();
-        let looks = &self.looks;
-        let looked = (looks.view, looks.as_table, looks.details) != Default::default();
+        let details = self.looks.details;
+        let looked = self.outlook();
+        let looks = details || looked != Outlook::default();
         let filters = !self.filter.is_empty();
-        let anything = by != self.plain() || !self.builder.is_blank() || looked || filters;
+        let anything = by != self.plain() || !self.builder.is_blank() || looks || filters;
         anything.then(|| Kept {
             builder: self.builder.clone(),
             filter: self.filter.clone(),
             opened: self.opened.clone(),
             by,
-            view: looks.view,
-            as_table: looks.as_table,
-            details: looks.details,
+            looked,
+            details,
         })
+    }
+
+    /// How the user looks at it now.
+    pub(super) fn outlook(&self) -> Outlook {
+        let stands = self.asked_by() == self.shown.by;
+        Outlook {
+            view: self.looks.view,
+            as_table: self.looks.as_table,
+            sort: if stands {
+                self.shown.sort.clone()
+            } else {
+                Vec::new()
+            },
+            columns: self.arranged_columns(),
+        }
     }
 
     /// What its rows are read by, or are asked for by.
@@ -911,7 +943,7 @@ impl Collection {
                     connection,
                     database,
                     collection: path.to_owned(),
-                    page_size: None,
+                    page_size: engine.page_size(),
                     page_token: next,
                     show_missing: true,
                     loaded,
@@ -926,7 +958,7 @@ impl Collection {
                     query: write_query(&asked.query, Style::Compact).into(),
                     answers: given(&asked.answers),
                     place: Default::default(),
-                    page_size: None,
+                    page_size: engine.page_size(),
                     loaded,
                     read_time: into.first_read_time.clone().filter(|_| next.is_some()),
                     after: next,

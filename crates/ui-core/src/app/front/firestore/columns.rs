@@ -16,6 +16,7 @@ use firecraft_model::json::{Limits, Number, Style, Value, read, write};
 use super::running::{Reader, Running};
 use crate::app::view::{ErrorReport, report};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, LayoutColumn};
+use crate::data_views::rows::SortKey;
 use crate::tokens::data::{COLUMN_MAX, COLUMN_MIN, LAYOUT_JSON_DEPTH};
 use crate::wire;
 
@@ -165,9 +166,15 @@ impl Layouts {
                         let mut columns = layout.as_ref().and_then(|it| from_json(&it.columns));
                         of.preview = layout.map_or_else(String::new, |it| it.preview);
                         // What the user did meanwhile is newer, of the columns it was done to.
-                        for how in std::mem::take(&mut of.changed) {
-                            let before = columns.take().unwrap_or_else(ColumnLayout::automatic);
-                            columns = arranged(&before, &how, &of.found).or(Some(before));
+                        let changed = std::mem::take(&mut of.changed);
+                        if columns.is_none() && !changed.is_empty() {
+                            // Nothing was kept: it was done to what the tab showed.
+                            columns = of.layout.take();
+                        } else {
+                            for how in changed {
+                                let before = columns.take().unwrap_or_default();
+                                columns = arranged(&before, &how, &of.found).or(Some(before));
+                            }
                         }
                         of.layout = columns;
                         self.versions = self.versions.wrapping_add(1);
@@ -266,14 +273,72 @@ pub(super) fn pattern(path: &str, group: bool) -> String {
     segments.collect::<Vec<_>>().join("/")
 }
 
-/// A column as it is kept, with what is not as usual.
-fn column_json(column: &LayoutColumn) -> Value {
-    let flag = |name: &str, on: bool| on.then(|| (name.to_owned(), Value::Bool(true)));
-    let key = match &column.key {
+/// Whether the user arranged anything in `layout`.
+pub(super) fn is_arranged(layout: &ColumnLayout) -> bool {
+    layout.columns.iter().any(|column| !column.is_automatic())
+}
+
+/// Which column it is, as it is kept.
+fn key_json(key: &ColumnKey) -> (String, Value) {
+    match key {
         ColumnKey::Id => (wire!("id").to_owned(), Value::Bool(true)),
         ColumnKey::Field(path) => (wire!("field").to_owned(), Value::String(path.format())),
         ColumnKey::Metadata(key) => (wire!("metadata").to_owned(), Value::String(key.clone())),
+    }
+}
+
+/// The column that [`key_json`] wrote among the members of `json`; none when it cannot be told.
+fn key_from(json: &Value) -> Option<ColumnKey> {
+    let text = |name: &str| json.get(name).and_then(Value::as_str);
+    if json.get(wire!("id")).and_then(Value::as_bool) == Some(true) {
+        return Some(ColumnKey::Id);
+    }
+    match text(wire!("field")) {
+        Some(path) => FieldPath::parse(path).ok().map(ColumnKey::Field),
+        None => text(wire!("metadata")).map(|key| ColumnKey::Metadata(key.to_owned())),
+    }
+}
+
+/// The order of the loaded rows as the session keeps it: by which columns, and which way.
+pub(super) fn sort_json(sort: &[SortKey]) -> String {
+    let keys = sort.iter().map(|key| {
+        let mut members = vec![key_json(&key.column)];
+        if key.descending {
+            members.push((wire!("descending").to_owned(), Value::Bool(true)));
+        }
+        Value::Object(members)
+    });
+    write(&Value::Array(keys.collect()), Style::Compact)
+}
+
+/// Reads what [`sort_json`] wrote; what is not of that form is no order.
+pub(super) fn sort_from(text: &str) -> Vec<SortKey> {
+    let Some(kept) = parsed(text) else {
+        return Vec::new();
     };
+    let keys = kept.as_array().unwrap_or_default().iter();
+    // The rows are ordered by one column (UX-103).
+    let keys = keys.take(1).filter_map(|json| {
+        let descending = json.get(wire!("descending")).and_then(Value::as_bool);
+        Some(SortKey {
+            column: key_from(json)?,
+            descending: descending == Some(true),
+        })
+    });
+    keys.collect()
+}
+
+fn parsed(text: &str) -> Option<Value> {
+    let limits = Limits {
+        max_bytes: MAX_VIEW_BYTES,
+        max_depth: LAYOUT_JSON_DEPTH,
+    };
+    read(text.as_bytes(), limits).ok()
+}
+
+/// A column as it is kept, with what is not as usual.
+fn column_json(column: &LayoutColumn) -> Value {
+    let flag = |name: &str, on: bool| on.then(|| (name.to_owned(), Value::Bool(true)));
     let width = column.width.and_then(|width| {
         let number = Number::from_f64(f64::from(width.round()))?;
         Some((wire!("width").to_owned(), Value::Number(number)))
@@ -282,7 +347,7 @@ fn column_json(column: &LayoutColumn) -> Value {
         .then(|| Number::from_f64(f64::from(column.unseen)))
         .flatten()
         .map(|number| (wire!("unseen").to_owned(), Value::Number(number)));
-    let mut members = vec![key];
+    let mut members = vec![key_json(&column.key)];
     members.extend(width);
     members.extend(flag(wire!("hidden"), column.hidden));
     members.extend(flag(wire!("pinned"), column.pinned));
@@ -294,7 +359,7 @@ fn column_json(column: &LayoutColumn) -> Value {
 
 /// The layout as it is kept: the columns in their order. Where it takes more than `room` bytes
 /// it goes without those that the rows had longest ago; those they have stay.
-fn kept(layout: &ColumnLayout, room: usize) -> String {
+pub(super) fn kept(layout: &ColumnLayout, room: usize) -> String {
     let columns = layout.columns.iter().map(|column| {
         let json = column_json(column);
         // With the comma after it.
@@ -322,27 +387,13 @@ fn kept(layout: &ColumnLayout, room: usize) -> String {
 
 /// Reads what [`kept`] wrote. What is not of that form is no layout, and a column that cannot
 /// be told is left out.
-fn from_json(text: &str) -> Option<ColumnLayout> {
-    let limits = Limits {
-        max_bytes: MAX_VIEW_BYTES,
-        max_depth: LAYOUT_JSON_DEPTH,
-    };
-    let kept = read(text.as_bytes(), limits).ok()?;
+pub(super) fn from_json(text: &str) -> Option<ColumnLayout> {
+    let kept = parsed(text)?;
     let mut layout = ColumnLayout::default();
     let mut seen = HashSet::new();
     for column in kept.as_array()? {
-        let text = |name: &str| column.get(name).and_then(Value::as_str);
         let flag = |name: &str| column.get(name).and_then(Value::as_bool) == Some(true);
-        let key = if flag(wire!("id")) {
-            ColumnKey::Id
-        } else if let Some(path) = text(wire!("field")) {
-            let Ok(path) = FieldPath::parse(path) else {
-                continue;
-            };
-            ColumnKey::Field(path)
-        } else if let Some(key) = text(wire!("metadata")) {
-            ColumnKey::Metadata(key.to_owned())
-        } else {
+        let Some(key) = key_from(column) else {
             continue;
         };
         if !seen.insert(key.clone()) {

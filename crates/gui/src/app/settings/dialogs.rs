@@ -500,9 +500,15 @@ impl AppView {
         } else {
             say(&holds, Type::Small, theme.colors.text_secondary, theme).into_any_element()
         };
+        let names = tr!(
+            "The settings hold the names of the fields, or the text of the template, that closed \
+             records show in every tree."
+        );
+        let names = say(&names, Type::Small, theme.colors.text_secondary, theme);
         let confirm = main(tr!("Choose the file…"));
         (
             body.child(settings)
+                .child(names)
                 .child(connections)
                 .child(queries)
                 .child(holds),

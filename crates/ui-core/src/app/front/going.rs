@@ -90,6 +90,8 @@ pub struct Going {
     typed: String,
     answers: HashMap<Asked, Option<ListOutput>>,
     reading: Vec<(Asked, Invocation<ListOutput>)>,
+    /// The databases that were known when it was last asked how the text is read.
+    databases: BTreeSet<String>,
 }
 
 /// Counts only: what is typed and known is the project's data (SEC-091).
@@ -220,6 +222,7 @@ impl Going {
             typed: String::new(),
             answers: HashMap::new(),
             reading: Vec::new(),
+            databases: BTreeSet::new(),
         }
     }
 
@@ -263,6 +266,7 @@ impl Going {
 
     /// What must be known to say how the text is read, and what completes it.
     fn ask_for_typed(&mut self, engine: &Invoker, databases: &BTreeSet<String>) {
+        self.databases.clone_from(databases);
         let Base::Path { spot, .. } = &self.base else {
             return;
         };
@@ -287,7 +291,8 @@ impl Going {
 
     fn follow(&mut self, engine: &Invoker, databases: &BTreeSet<String>) {
         let ended = all_ended(&mut self.reading);
-        if ended.is_empty() {
+        // A database that became known gives the text another way to be read.
+        if ended.is_empty() && self.databases == *databases {
             return;
         }
         for (asked, result) in ended {

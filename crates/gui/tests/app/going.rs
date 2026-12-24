@@ -316,3 +316,24 @@ fn it_opens_from_an_overview_for_its_default_database() {
     rig.press(&mut stage, "enter");
     assert!(has(&mut stage, "Heading", "0001"));
 }
+
+#[test]
+fn a_database_that_becomes_known_meanwhile_leaves_no_path_waiting() {
+    covers!(UI: "UX-026", "FS-007");
+    for text in ["reports/weekly", "reports"] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        rig.open_project(&mut stage, "Shop, live");
+        rig.network.gate.hold();
+        rig.click(&mut stage, "Button", "Open Firestore");
+        rig.press(&mut stage, "secondary-p");
+        // All of it at once, so that nothing was asked about a part of it.
+        stage.set_clipboard(text);
+        rig.press(&mut stage, "secondary-v");
+        rig.network.gate.release();
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "TreeItem", "reports"), "it is known now");
+        rig.press(&mut stage, "enter");
+        assert!(!is_open(&mut stage), "{text} goes on waiting");
+    }
+}

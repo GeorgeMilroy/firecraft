@@ -27,7 +27,7 @@ use firecraft_model::firestore::{FieldPath, Value};
 use super::copy::{self, Copied};
 use super::find::{self, FindState};
 use super::glyphs::{DataIcon, type_name};
-use super::previews::{self, PreviewRecord, RecordPreview, Template};
+use super::previews::{self, PreviewMode, PreviewRecord, RecordPreview, Template};
 use super::settings::{DataFace as _, DisplaySettings};
 use super::table::{More, TableAction};
 use super::value::{self, ShowContext, Shown};
@@ -74,27 +74,6 @@ enum Menu {
     },
     /// The choice of a record's preview (UX-209).
     Preview { at: Rect },
-}
-
-/// The kinds of preview, in the order the choice offers them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PreviewMode {
-    #[default]
-    None,
-    Whole,
-    Fields,
-    Template,
-}
-
-impl PreviewMode {
-    const ALL: [Self; 4] = [Self::None, Self::Whole, Self::Fields, Self::Template];
-
-    fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|mode| *mode == self)
-            .unwrap_or_default()
-    }
 }
 
 /// The choice of preview being made.
@@ -2197,12 +2176,7 @@ fn preview_choice(
     close: &mut bool,
     focus_first: bool,
 ) {
-    let options = [
-        tr!("None"),
-        tr!("Whole record"),
-        tr!("Chosen fields"),
-        tr!("Template"),
-    ];
+    let options = PreviewMode::ALL.map(PreviewMode::name);
     let mut draft = state.draft.clone();
     let group = choice::radio_group(ui, &tr!("Record preview"), &mut draft.mode, &options, None);
     if focus_first {

@@ -22,6 +22,7 @@ pub(super) mod panes;
 pub(super) mod path;
 pub(super) mod peek;
 pub(super) mod picker;
+pub(super) mod previewing;
 mod query;
 pub(super) mod several;
 mod show;

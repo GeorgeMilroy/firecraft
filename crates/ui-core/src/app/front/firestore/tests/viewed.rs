@@ -24,6 +24,7 @@ mod a_saved_view {
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
     use crate::data_views::layout::ColumnKey;
+    use crate::data_views::previews::RecordPreview;
     use crate::dates::SystemTime;
 
     const SECRET: &str = "4711";
@@ -218,6 +219,37 @@ mod a_saved_view {
             refused.message
         );
         assert_eq!(rig.views_at("other").views.len(), 2);
+    }
+
+    #[test]
+    fn keeps_what_closed_documents_show_and_so_does_the_session() {
+        covers!("UX-213", "UX-024");
+        let (mut rig, tab) = Rig::with_three_orders();
+        let shown = |rig: &Rig, tab: TabId| {
+            let laid = rig.front.firestore.laid(tab).unwrap();
+            laid.preview().map(|it| RecordPreview::clone(it))
+        };
+        let template = RecordPreview::Template("{note}, {total|.2}".to_owned());
+        let shows = |preview: &RecordPreview| Arrange::Preview(Some(Arc::new(preview.clone())));
+        rig.arrange(tab, shows(&template));
+        rig.saves_view(tab, "Mine", false);
+        rig.does(ViewDeed::Leave(tab));
+        rig.arrange(tab, shows(&RecordPreview::Whole));
+        rig.applies(tab, "Mine");
+        assert_eq!(shown(&rig, tab), Some(template.clone()));
+        // Changed there it is the tab's own, and neither the view's nor the pattern's.
+        let fields = RecordPreview::Fields(vec![FieldPath::of("total").unwrap()]);
+        rig.arrange(tab, shows(&fields));
+        rig.settle();
+        let mut again = rig.started_again();
+        let tab = again.front.firestore_tab().unwrap().0;
+        again.read(Reading::Load(tab));
+        assert_eq!(again.collection(tab).laid().saved_view(), Some("Mine"));
+        assert_eq!(shown(&again, tab), Some(fields));
+        again.applies(tab, "Mine");
+        assert_eq!(shown(&again, tab), Some(template));
+        again.does(ViewDeed::Leave(tab));
+        assert_eq!(shown(&again, tab), Some(RecordPreview::Whole));
     }
 
     #[test]

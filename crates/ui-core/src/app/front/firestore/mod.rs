@@ -66,7 +66,7 @@ use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
 use self::several::choosing::Choosing;
-use self::several::{Several, is_more_than_columns};
+use self::several::{Several, has_preview, is_more_than_columns};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::views::{Of, SavedViews, ViewDeed, Views};
@@ -971,11 +971,12 @@ impl Firestore {
                 let of = self.views_of(tab);
                 let state = if let Some(several) = self.results.get(&tab) {
                     let before = of.as_ref().and_then(|of| self.views.named(of, name));
-                    if replace && before.is_some_and(is_more_than_columns) {
+                    let is_more = |view: &_| is_more_than_columns(view) || has_preview(view);
+                    if replace && before.is_some_and(is_more) {
                         // What a result does not have would be lost without a word.
                         Some(Err(tr!(
-                            "This view also keeps an order or a local filter, which a result of \
-                             several targets has not. Enter another name, or replace the view from \
+                            "This view also keeps an order, a local filter or a preview of the \
+                             documents, which a result of several targets has not. Enter another name, or replace the view from \
                              the tab of a collection."
                         )))
                     } else {

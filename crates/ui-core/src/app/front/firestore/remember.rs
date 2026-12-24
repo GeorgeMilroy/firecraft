@@ -22,7 +22,9 @@ use firecraft_model::json::{Style, Value as Json, write};
 
 use super::asking::place_of;
 use super::collection::{DataView, Entry, Kept, Outlook, Standing};
-use super::columns::{from_json, is_arranged, kept, sort_from, sort_json};
+use super::columns::{
+    from_json, is_arranged, kept, put_preview, sort_from, sort_json, with_preview,
+};
 use super::document::{Document, Section};
 use super::library::answers_of;
 use super::query::check::{asks_where, elsewhere};
@@ -223,6 +225,11 @@ fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Opt
             None => own.push((key.to_owned(), value)),
         }
     }
+    let preview = |looked: &Outlook| looked.columns.as_ref().and_then(|it| it.preview.clone());
+    let record = preview(looked);
+    if preview(&before) != record {
+        put_preview(&mut own, record.as_deref());
+    }
     noted.preview = write(&Json::Object(own), Style::Compact);
     // A tab whose view takes more room than there is would not be saved at all: it goes without
     // the columns that its rows had longest ago, or without the layout.
@@ -258,8 +265,8 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
         .into_iter()
         .find(|view| name_of(*view) == state.view_kind)
         .unwrap_or_default();
-    let own = part_of(&state.preview);
-    let own = |name: &str| own.as_ref().and_then(|own| text(own, name));
+    let preview = part_of(&state.preview);
+    let own = |name: &str| preview.as_ref().and_then(|own| text(own, name));
     let stood = Stood::ALL
         .into_iter()
         .find(|stood| own(wire!("query")) == Some(stood.name()))
@@ -268,7 +275,7 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
         view,
         as_table: own(wire!("cards")) == Some(name_of(DataView::Table)),
         sort: sort_from(&state.sort),
-        columns: from_json(&state.columns).filter(is_arranged),
+        columns: with_preview(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,
     };
     (looked, stood)

@@ -676,6 +676,9 @@ impl AppView {
             ));
             let pointed = self.pointed(tab, Way::Tree, row);
             offers.extend(pointed.map(Self::copy_document_offer));
+            if let Some(preview) = self.preview_offer(tab) {
+                offers.extend([Offer::Line, preview]);
+            }
         }
         offers
     }

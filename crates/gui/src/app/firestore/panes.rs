@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Reference;
@@ -22,6 +23,7 @@ use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
 };
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::NodePath;
@@ -193,6 +195,8 @@ pub(super) struct Seen {
     arrangement: u64,
     folds: u64,
     form: JsonForm,
+    /// Of the tree: what its closed documents show.
+    preview: Option<Arc<RecordPreview>>,
     settings: DisplaySettings,
     /// The size of the interface, which the widths of the columns follow.
     scale: f32,
@@ -217,6 +221,7 @@ impl Seen {
             revision: self.revision,
             loads: self.loads,
             arrangement: self.arrangement,
+            preview: self.preview.clone(),
             ..before.clone()
         };
         self.of_text() == before.of_text()
@@ -540,6 +545,7 @@ impl AppView {
             arrangement: 0,
             folds: pane.folds,
             form,
+            preview: None,
             settings: self.front.display().0,
             scale: Theme::of(cx).scale,
             compact: self.class_in(tab) == LayoutClass::Compact,
@@ -561,6 +567,9 @@ impl AppView {
         let mut seen = self.seen(tab, rows, pane, form, cx);
         if matches!(way, Way::Table | Way::Cards) {
             seen.arrangement = collection.laid().arrangement();
+        }
+        if way == Way::Tree {
+            seen.preview = Some(self.preview_in(tab));
         }
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
@@ -585,7 +594,7 @@ impl AppView {
                     }
                 }
                 Way::Tree => {
-                    let nodes = Rc::new(Nodes::of(collection, show));
+                    let nodes = Rc::new(Nodes::of(collection, self.preview_in(tab), show));
                     let widest = collection.widest_id();
                     let columns =
                         tree_columns(widest, self.class_in(tab) == LayoutClass::Compact, &theme);

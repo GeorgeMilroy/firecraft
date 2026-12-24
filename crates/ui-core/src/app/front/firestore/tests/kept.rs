@@ -134,7 +134,7 @@ mod a_setting_that_protects {
     fn is_changed_only_by_a_press_on_what_is_asked_about() {
         covers!("SEC-131");
         let mut rig = Rig::new();
-        let mut wanted = *rig.front.settings.shown();
+        let mut wanted = rig.front.settings.shown().clone();
         wanted.production_confirm = 100;
         rig.front.settings.save(&wanted);
         rig.settle();

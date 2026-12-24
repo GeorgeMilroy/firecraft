@@ -339,11 +339,15 @@ impl AppView {
 
     fn sync_entries(&self, pane: &mut Pane, cx: &mut Context<Self>) {
         let activity = &self.front.activity;
-        let drawn = (activity.revision(), *self.front.preferences(), self.class);
+        let drawn = (
+            activity.revision(),
+            self.front.preferences().clone(),
+            self.class,
+        );
         let theme = Theme::of(cx);
         let listed = activity.list().and_then(Load::ready);
         let opened = activity.opened().map(|opened| opened.entry);
-        if pane.drawn != Some(drawn) {
+        if pane.drawn.as_ref() != Some(&drawn) {
             let entries = listed.map_or_else(Vec::new, |listed| listed.entries.clone());
             let formatting = self.front.formatting();
             let times = entries.iter().map(|entry| {
@@ -355,7 +359,7 @@ impl AppView {
                 entries,
             };
             pane.entries = listing.entries.iter().map(|entry| entry.entry).collect();
-            let columns = (pane.drawn.map(|(_, _, class)| class) != Some(self.class))
+            let columns = (pane.drawn.as_ref().map(|(_, _, class)| *class) != Some(self.class))
                 .then(|| columns(self.class, &theme));
             pane.table.update(cx, |table, cx| {
                 if let Some(columns) = columns {

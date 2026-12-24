@@ -543,6 +543,7 @@ impl AppView {
             if collection.looks.view == DataView::Table {
                 offers.push(Self::chooser_offer(false));
             }
+            offers.extend(self.preview_offer(tab));
             offers.push(self.views_offer(tab));
             if !collection.is_group() {
                 offers.push(

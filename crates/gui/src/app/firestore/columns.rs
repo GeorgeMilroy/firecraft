@@ -263,6 +263,20 @@ impl AppView {
         Some((tab, self.front.firestore.laid(tab)?))
     }
 
+    /// Where a change of the layout is kept.
+    pub(super) fn layout_note(laid: Laid<'_>) -> String {
+        match laid.saved_view() {
+            Some(name) => tr!(
+                "Kept in this tab, which shows the saved view {name}.",
+                name = inert(name).0
+            ),
+            None if laid.is_of_several() => {
+                tr!("Kept in this tab: its targets are of several collection paths.")
+            }
+            None => tr!("Remembered for this collection path, in every database."),
+        }
+    }
+
     fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((tab, laid)) = self.table_in_front() else {
             return;
@@ -543,17 +557,7 @@ impl AppView {
             place: &open.place,
             shut: Self::close_chooser,
         };
-        let note_at = tr!("Remembered for this collection path, in every database.");
-        let note_at = match laid.saved_view() {
-            Some(name) => tr!(
-                "Kept in this tab, which shows the saved view {name}.",
-                name = inert(name).0
-            ),
-            None if laid.is_of_several() => {
-                tr!("Kept in this tab: its targets are of several collection paths.")
-            }
-            None => note_at,
-        };
+        let note_at = Self::layout_note(laid);
         let content =
             div()
                 .flex()

@@ -26,8 +26,8 @@ use firecraft_model::firestore::{
 use firecraft_model::outside::{ELLIPSIS, MARK};
 use firecraft_testkit::covers;
 use firecraft_ui_core::data_views::previews::{
-    PathStep, PreviewRecord, RecordPreview, SystemField, Template, TemplatePath, TemplateRule,
-    one_line, preview_line,
+    PathStep, PreviewMode, PreviewRecord, Previewing, RecordPreview, SystemField, Template,
+    TemplatePath, TemplateRule, one_line, preview_line,
 };
 use firecraft_ui_core::data_views::rows::MetaValue;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
@@ -543,4 +543,67 @@ fn doubled_braces_and_plain_text_render_as_themselves() {
         );
         assert_eq!(line, one_line(&text), "{text:?}");
     }
+}
+
+#[test]
+fn what_is_written_is_a_preview_or_says_why_not() {
+    covers!("UX-210");
+    let fields = PreviewMode::Fields
+        .written(" name , `a,b`, name ,")
+        .unwrap();
+    let paths = |paths: &[&[&str]]| {
+        let path = |segments: &&[&str]| {
+            let segments = segments.iter().map(|it| (*it).to_owned()).collect();
+            FieldPath::new(segments).unwrap()
+        };
+        RecordPreview::Fields(paths.iter().map(path).collect())
+    };
+    assert_eq!(fields, paths(&[&["name"], &["a,b"]]), "each once");
+    let refused = |mode: PreviewMode, text: &str| mode.written(text).unwrap_err();
+    assert!(refused(PreviewMode::Fields, "name, a..b").contains("a..b"));
+    assert!(refused(PreviewMode::Fields, " , ").contains("path of a field"));
+    let many: Vec<String> = (0..51).map(|at| format!("f{at}")).collect();
+    assert!(refused(PreviewMode::Fields, &many.join(",")).contains("50"));
+    let long = refused(PreviewMode::Fields, &format!("{0}.{0}", "x".repeat(1_200)));
+    assert!(long.contains("1,500") && long.len() < 100, "{long}");
+    let unclosed = refused(PreviewMode::Template, "Total: {total");
+    assert!(unclosed.contains("character 8"), "{unclosed}");
+    assert!(refused(PreviewMode::Template, "").contains("template"));
+    assert!(refused(PreviewMode::Template, &"x".repeat(2_001)).contains("2000"));
+    // Each reads back from what is kept of it.
+    for preview in [
+        fields,
+        RecordPreview::None,
+        RecordPreview::Whole,
+        PreviewMode::Template.written("{total|.2}").unwrap(),
+    ] {
+        let kept = preview.as_kept();
+        assert_eq!(RecordPreview::from_kept(&kept), Some(preview));
+    }
+}
+
+#[test]
+fn many_large_values_are_not_written_past_what_is_shown() {
+    covers!("UX-210");
+    let fields = map(&[
+        ("large", string(&"x".repeat(100_000))),
+        ("last", string("end")),
+    ]);
+    let paths = ["large", "last"].map(|name| FieldPath::of(name).unwrap());
+    let writes = Previewing::new(RecordPreview::Fields(paths.to_vec()).into());
+    let (settings, this) = (DisplaySettings::default(), this());
+    let cx = ShowContext {
+        settings: &settings,
+        this: &this,
+        system: None,
+    };
+    let record = PreviewRecord {
+        fields: &fields,
+        system: &[],
+    };
+    let line = writes.line(&record, &cx).unwrap();
+    assert_eq!(line.chars().count(), 1_001);
+    assert!(!writes.uses(SystemField::Size));
+    let sized = Previewing::new(RecordPreview::Template("{$size}".into()).into());
+    assert!(sized.uses(SystemField::Size) && !sized.uses(SystemField::Path));
 }

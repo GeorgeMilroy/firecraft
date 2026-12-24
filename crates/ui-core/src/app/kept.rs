@@ -22,6 +22,7 @@ use super::confirming::{Question, Statement};
 use super::following::ended;
 use super::preferences::{PreferenceStore, Preferences};
 use super::settings::Setting;
+use crate::data_views::previews::RecordPreview;
 
 /// A `settings.set` on its way.
 struct Write {
@@ -304,7 +305,7 @@ impl EngineStore {
         }
         if changed && let Some(sent) = &self.sent {
             self.shown = Preferences::from_settings(sent);
-            return Some(self.shown);
+            return Some(self.shown.clone());
         }
         None
     }
@@ -342,17 +343,17 @@ impl EngineStore {
         self.sent = Some(kept.clone());
         self.kept = Some(kept);
         self.ask_anew();
-        Some(self.shown)
+        Some(self.shown.clone())
     }
 }
 
 impl PreferenceStore for EngineStore {
     fn load(&self) -> Preferences {
-        self.shown
+        self.shown.clone()
     }
 
     fn save(&mut self, preferences: &Preferences) {
-        self.shown = *preferences;
+        self.shown = preferences.clone();
         if !self.keeps() {
             return;
         }
@@ -398,7 +399,7 @@ const fn readable(state: &StoreState) -> bool {
 /// The interface names no key itself, so a key the engine renames cannot drift from it.
 pub fn key_of(setting: Setting) -> Option<&'static str> {
     let base = Preferences::default();
-    let mut changed = base;
+    let mut changed = base.clone();
     match setting {
         Setting::Theme => changed.theme = crate::appearance::ThemeChoice::Dark,
         Setting::Density => changed.density = crate::appearance::Density::Compact,
@@ -410,6 +411,7 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
         Setting::Clock => {
             changed.clock = firecraft_engine::settings::ClockFormat::TwentyFourHour;
         }
+        Setting::RecordPreview => changed.record_preview = RecordPreview::Whole.into(),
         Setting::FindEmulators | Setting::Capture => {
             setting.turn(&mut changed, !setting.is_on(&base).unwrap_or_default());
         }

@@ -85,6 +85,8 @@ pub struct AppView {
     going: Option<firestore::going::Open>,
     /// The column chooser.
     chooser: Option<firestore::columns::Open>,
+    /// The choice of what a closed document shows.
+    previewing: Option<firestore::previewing::Open>,
     /// The saved views of a collection.
     saved_views: Option<firestore::views::Open>,
     /// A value that is shown whole.
@@ -225,6 +227,7 @@ impl AppView {
             picker: None,
             going: None,
             chooser: None,
+            previewing: None,
             saved_views: None,
             expanded: None,
             peek: None,
@@ -327,6 +330,7 @@ impl AppView {
         self.sync_path(window, cx);
         self.sync_going(window, cx);
         self.sync_chooser(window, cx);
+        self.sync_preview(window, cx);
         self.sync_views(window, cx);
         self.sync_expanded(window, cx);
         self.sync_peek(window, cx);
@@ -390,6 +394,7 @@ impl AppView {
             || self.picker.is_some()
             || self.going.is_some()
             || self.chooser.is_some()
+            || self.previewing.is_some()
             || self.saved_views.is_some()
             || self.expanded.is_some()
             || self.peek.is_some()

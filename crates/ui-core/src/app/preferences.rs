@@ -13,9 +13,12 @@
 //! engine's typed record and back, so that the interface names no setting key itself: each key
 //! is the engine's.
 
+use std::sync::Arc;
+
 use firecraft_engine::settings::{self, ClockFormat, Settings, SwitcherGrouping, TimeZone};
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
+use crate::data_views::previews::RecordPreview;
 use crate::{tokens, wire};
 
 /// Whether transitions run: as the system asks, or as the user chose (UX-125).
@@ -47,7 +50,7 @@ impl MotionChoice {
 }
 
 /// Every setting the interface shows, as the user chose it, and whether first run was left.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeChoice,
     pub density: Density,
@@ -59,6 +62,8 @@ pub struct Preferences {
     pub time_zone: TimeZone,
     /// The clock dates and times are shown with (ARC-072, UX-212).
     pub clock: ClockFormat,
+    /// What a closed document of a tree shows on its line (UX-209).
+    pub record_preview: Arc<RecordPreview>,
     /// Whether emulator discovery runs once at start, on desktop (CON-117).
     pub find_emulators_at_start: bool,
     /// The Emulator Hub port discovery asks (CON-118).
@@ -156,6 +161,11 @@ impl Preferences {
         };
         engine.time_zone = self.time_zone;
         engine.clock = self.clock;
+        let shown = RecordPreview::from_kept(&engine.record_preview).unwrap_or_default();
+        // One that cannot be shown stays as it is until another is chosen.
+        if shown != *self.record_preview {
+            engine.record_preview = self.record_preview.as_kept();
+        }
         engine.find_emulators_at_start = self.find_emulators_at_start;
         engine.emulator_hub_port = self.emulator_hub_port;
         engine.emulator_ui_port = self.emulator_ui_port;
@@ -163,7 +173,7 @@ impl Preferences {
         engine.switcher_grouping = self.switcher_grouping;
         engine.firestore_page_size = self.page_size;
         engine.large_read_items = self.large_read;
-        let mut own = *self;
+        let mut own = self.clone();
         for (key, field) in NUMBERS {
             let number = (*field(&mut own)).into();
             // Set only when it changes, since setting it drops a stored value that does not fit.
@@ -199,6 +209,9 @@ impl Preferences {
             },
             time_zone: engine.time_zone,
             clock: engine.clock,
+            record_preview: RecordPreview::from_kept(&engine.record_preview)
+                .unwrap_or_default()
+                .into(),
             find_emulators_at_start: engine.find_emulators_at_start,
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,
@@ -262,17 +275,17 @@ pub trait PreferenceStore {
 }
 
 /// Keeps the settings in memory, for the session only (M0).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SessionStore {
     kept: Option<Preferences>,
 }
 
 impl PreferenceStore for SessionStore {
     fn load(&self) -> Preferences {
-        self.kept.unwrap_or_default()
+        self.kept.clone().unwrap_or_default()
     }
 
     fn save(&mut self, preferences: &Preferences) {
-        self.kept = Some(*preferences);
+        self.kept = Some(preferences.clone());
     }
 }

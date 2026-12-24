@@ -96,7 +96,7 @@ async fn save(store: &mut Store, settings: &Settings) -> Result<(), Error> {
 }
 
 /// One setting with its value.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SettingValue {
     /// The stable key, such as `appearance.theme`.
     pub key: &'static str,
@@ -108,6 +108,16 @@ pub struct SettingValue {
     pub default: Value,
     /// Whether changing it can make FireCraft less safe or less private (SEC-065).
     pub weakens: bool,
+}
+
+/// A value may name fields of the user's data, as that of UX-209 does (SEC-091).
+impl fmt::Debug for SettingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingValue")
+            .field("key", &self.key)
+            .field("section", &self.section)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Every setting, or one.
@@ -284,13 +294,20 @@ impl Command for Get {
 // ----- settings.set --------------------------------------------------------------------------
 
 /// `settings.set`: `{"key": "appearance.theme", "value": "dark"}`.
-#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetParams {
     /// The setting's key.
     pub key: String,
     /// Its new value.
     pub value: Value,
+}
+
+/// What a caller sent, neither of which has to be a setting's (SEC-091).
+impl fmt::Debug for SetParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetParams").finish_non_exhaustive()
+    }
 }
 
 /// The `settings.set` command.

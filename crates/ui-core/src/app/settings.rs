@@ -13,6 +13,7 @@ use firecraft_ports::PlatformKind;
 use super::capability;
 use super::preferences::{MotionChoice, Preferences};
 use crate::appearance::{Appearance, Density, ThemeChoice};
+use crate::data_views::previews::PreviewMode;
 use crate::tokens;
 use crate::tokens::settings as numbers;
 
@@ -87,6 +88,7 @@ impl Section {
                 Setting::Motion,
                 Setting::TimeZone,
                 Setting::Clock,
+                Setting::RecordPreview,
             ],
             Self::Behavior => &[
                 Setting::FindEmulators,
@@ -130,6 +132,8 @@ pub enum Setting {
     Motion,
     TimeZone,
     Clock,
+    /// What a closed document of the tree shows on its line (UX-209).
+    RecordPreview,
     FindEmulators,
     HubPort,
     UiPort,
@@ -148,13 +152,14 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
         Self::Motion,
         Self::TimeZone,
         Self::Clock,
+        Self::RecordPreview,
         Self::FindEmulators,
         Self::HubPort,
         Self::UiPort,
@@ -179,6 +184,7 @@ impl Setting {
             Self::Motion => tr!("Motion"),
             Self::TimeZone => tr!("Time zone"),
             Self::Clock => tr!("Clock"),
+            Self::RecordPreview => tr!("Preview of a document"),
             Self::FindEmulators => tr!("Find emulators at start"),
             Self::HubPort => tr!("Emulator Hub port"),
             Self::UiPort => tr!("Emulator UI port"),
@@ -215,6 +221,7 @@ impl Setting {
             | Self::Motion
             | Self::TimeZone
             | Self::Clock
+            | Self::RecordPreview
             | Self::SwitcherGrouping => false,
             Self::FindEmulators
             | Self::HubPort
@@ -265,6 +272,10 @@ impl Setting {
             ),
             Self::TimeZone => tr!("The time zone FireCraft shows dates and times in."),
             Self::Clock => tr!("Whether times are shown with a 12-hour or a 24-hour clock."),
+            Self::RecordPreview => tr!(
+                "What a closed document shows on its line in a tree. A choice for a collection \
+                 path goes before it."
+            ),
             Self::FindEmulators => tr!(
                 "When FireCraft starts, look for emulators running on this computer and list \
                  them. Nothing is added by itself, and nothing but this computer is asked."
@@ -325,6 +336,7 @@ impl Setting {
             Self::Motion => tr!("Reset motion"),
             Self::TimeZone => tr!("Reset time zone"),
             Self::Clock => tr!("Reset clock"),
+            Self::RecordPreview => tr!("Reset preview of a document"),
             Self::FindEmulators => tr!("Reset finding emulators at start"),
             Self::HubPort => tr!("Reset Emulator Hub port"),
             Self::UiPort => tr!("Reset Emulator UI port"),
@@ -459,6 +471,7 @@ impl Setting {
             Self::Motion => motion_name(preferences.motion),
             Self::TimeZone => time_zone_name(preferences.time_zone),
             Self::Clock => clock_name(preferences.clock),
+            Self::RecordPreview => preferences.record_preview.mode().name(),
             Self::FindEmulators | Self::Capture => {
                 self.is_on(preferences).map(on_off).unwrap_or_default()
             }
@@ -483,6 +496,7 @@ impl Setting {
             Self::Motion => preferences.motion == default.motion,
             Self::TimeZone => preferences.time_zone == default.time_zone,
             Self::Clock => preferences.clock == default.clock,
+            Self::RecordPreview => preferences.record_preview == default.record_preview,
             Self::FindEmulators | Self::Capture => self.is_on(preferences) == self.is_on(&default),
             Self::SwitcherGrouping => preferences.switcher_grouping == default.switcher_grouping,
             number => number.number(preferences) == number.number(&default),
@@ -498,6 +512,7 @@ impl Setting {
             Self::Motion => preferences.motion = default.motion,
             Self::TimeZone => preferences.time_zone = default.time_zone,
             Self::Clock => preferences.clock = default.clock,
+            Self::RecordPreview => preferences.record_preview = default.record_preview,
             Self::FindEmulators | Self::Capture => {
                 if let Some(on) = self.is_on(&default) {
                     self.turn(preferences, on);
@@ -521,6 +536,7 @@ impl Setting {
             Self::Motion => MOTIONS.map(motion_name).to_vec(),
             Self::TimeZone => TIME_ZONES.map(time_zone_name).to_vec(),
             Self::Clock => CLOCKS.map(clock_name).to_vec(),
+            Self::RecordPreview => PreviewMode::ALL.map(PreviewMode::name).to_vec(),
             Self::SwitcherGrouping => GROUPINGS.map(grouping_name).to_vec(),
             Self::FindEmulators | Self::Capture => vec![on_off(true), on_off(false)],
             Self::Scale => vec![

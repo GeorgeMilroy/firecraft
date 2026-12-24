@@ -20,7 +20,7 @@ use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::line_marks::LineMarks;
 use firecraft_ui_core::data_views::list::List;
 use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
-use firecraft_ui_core::data_views::previews::RecordPreview;
+use firecraft_ui_core::data_views::previews::{Previewing, RecordPreview};
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
@@ -29,6 +29,7 @@ use firecraft_ui_core::data_views::tree_nodes::{
 use firecraft_ui_core::data_views::value::{self, ShowContext, Shown, show, show_id};
 use firecraft_ui_core::dates::SystemTime;
 
+use super::previewing::{Origin, Writes};
 use crate::components::details::Field;
 use crate::components::table::{Cell, Ink, Manner, Rows};
 use crate::components::value::Value as Color;
@@ -340,7 +341,8 @@ pub(super) struct Nodes {
     alone: bool,
     show: Showing,
     children: LoadedChildren,
-    preview: RecordPreview,
+    /// What writes the lines of closed documents.
+    writes: Writes,
     /// The revision since which rows were only added after these; none for one document.
     base: Option<u64>,
 }
@@ -348,7 +350,7 @@ pub(super) struct Nodes {
 impl Nodes {
     /// The tree of the loaded documents, without those that do not pass the local filter
     /// (FS-053).
-    pub(super) fn of(collection: &Collection, show: Showing) -> Self {
+    pub(super) fn of(collection: &Collection, preview: Arc<RecordPreview>, show: Showing) -> Self {
         let mut nodes = Self {
             rows: collection.rows().clone(),
             missing: collection.missing().clone(),
@@ -358,7 +360,10 @@ impl Nodes {
             alone: false,
             show,
             children: LoadedChildren::default(),
-            preview: RecordPreview::None,
+            writes: Writes {
+                previewing: Rc::new(Previewing::new(preview)),
+                origin: Origin::of(collection),
+            },
             base: Some(collection.grows_since()),
         };
         nodes.unfold();
@@ -378,7 +383,7 @@ impl Nodes {
             alone: true,
             show,
             children: LoadedChildren::default(),
-            preview: RecordPreview::None,
+            writes: Writes::default(),
             base: None,
         };
         nodes.unfold();
@@ -670,7 +675,7 @@ impl Nodes {
             group_kind: "",
             metadata: &[],
             system_fields: &[],
-            record_preview: &self.preview,
+            record_preview: self.writes.previewing.preview(),
             expand_all_requests: 0,
             settings: &self.show.settings,
             this: &self.show.this,
@@ -695,6 +700,16 @@ impl Nodes {
                 Some((at, flat.path.steps().len() == 1))
             }
         }
+    }
+
+    /// What the closed document `record` at `row` shows on its line (UX-209).
+    fn line(&self, row: usize, record: &DataRow) -> Option<String> {
+        let (at, _) = self.document(row)?;
+        if self.missing.contains(&at) || self.open.contains(&NodePath::row(at)) {
+            return None;
+        }
+        let Writes { previewing, origin } = &self.writes;
+        origin.line(record, previewing, &self.show)
     }
 
     /// The value at `row`; none for a document.
@@ -754,12 +769,19 @@ impl Rows for Nodes {
             (KIND, Some(Node::Value(value))) => {
                 Cell::new(type_name(value.kind())).manner(Manner::Quiet)
             }
-            (VALUE, Some(Node::Record(record))) => Cell::new(tr!(
-                one: "{count} field",
-                other: "{count} fields",
-                count = record.fields.len()
-            ))
-            .manner(Manner::Quiet),
+            (VALUE, Some(Node::Record(record))) => {
+                let count = tr!(
+                    one: "{count} field",
+                    other: "{count} fields",
+                    count = record.fields.len()
+                );
+                match self.line(row, record) {
+                    // Nothing of what is chosen is in it.
+                    Some(line) if line.is_empty() => Cell::new(line).spoken(count),
+                    Some(line) => Cell::new(line),
+                    None => Cell::new(count).manner(Manner::Quiet),
+                }
+            }
             (VALUE, Some(Node::Value(value))) => {
                 cell_of(&show(Some(value), &self.show.context()), false)
             }
@@ -1198,7 +1220,7 @@ mod tests {
                     alone: false,
                     show,
                     children: LoadedChildren::default(),
-                    preview: RecordPreview::None,
+                    writes: Writes::default(),
                     base: Some(0),
                 };
                 nodes.unfold();
@@ -1250,7 +1272,7 @@ mod tests {
                     system: Rc::new(SystemTime::new(Arc::new(UnknownTimeFormat))),
                 },
                 children: LoadedChildren::default(),
-                preview: RecordPreview::None,
+                writes: Writes::default(),
                 base: Some(0),
             };
             nodes.unfold();

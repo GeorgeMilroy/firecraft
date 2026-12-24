@@ -226,7 +226,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
         }
     });
     if grouping != screens.preferences.switcher_grouping {
-        let mut preferences = screens.preferences;
+        let mut preferences = screens.preferences.clone();
         preferences.switcher_grouping = grouping;
         screens.set_preferences(preferences);
     }

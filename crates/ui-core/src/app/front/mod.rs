@@ -545,7 +545,7 @@ impl Front {
 
     fn leave_first_start(&mut self) {
         self.left_first_start = true;
-        let mut preferences = *self.preferences();
+        let mut preferences = self.preferences().clone();
         preferences.first_run_completed = true;
         self.set_preferences(preferences);
     }
@@ -793,7 +793,7 @@ impl Front {
     }
 
     fn zoom(&mut self, change: impl FnOnce(&mut Appearance)) {
-        let mut preferences = *self.preferences();
+        let mut preferences = self.preferences().clone();
         let mut appearance = Appearance {
             scale: preferences.scale,
             ..Appearance::default()
@@ -887,7 +887,7 @@ impl Front {
             Action::ZoomOut => self.zoom(Appearance::zoom_out),
             Action::ZoomReset => self.zoom(Appearance::reset_zoom),
             Action::GroupSwitcher(grouping) => {
-                let mut preferences = *self.preferences();
+                let mut preferences = self.preferences().clone();
                 preferences.switcher_grouping = grouping;
                 self.set_preferences(preferences);
             }
@@ -1116,7 +1116,7 @@ impl Front {
         let Some(scope) = self.resetting.asked else {
             return;
         };
-        let mut preferences = *self.preferences();
+        let mut preferences = self.preferences().clone();
         for setting in scope.map_or(&super::settings::Setting::ALL[..], Section::settings) {
             // What the engine goes by is the saved value, which stays.
             if super::stored::why_fixed(*setting, self.settings.state()).is_none() {

@@ -34,8 +34,10 @@ use crate::connections::transfer::{self, FileConnection, MAX_FILE_CONNECTIONS};
 use crate::params;
 
 mod data;
+mod preview;
 pub mod saved_queries;
 pub use data::DataSettings;
+pub use preview::{MAX_PREVIEW_CHARS, MAX_PREVIEW_FIELDS, RecordPreview};
 
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
 /// screen says of the others that they have none yet.
@@ -162,6 +164,8 @@ pub struct Settings {
     pub time_zone: TimeZone,
     /// `appearance.clock` (ARC-072).
     pub clock: ClockFormat,
+    /// `appearance.record_preview` (UX-209).
+    pub record_preview: RecordPreview,
     /// `behavior.find_emulators_at_start` (CON-117).
     pub find_emulators_at_start: bool,
     /// `behavior.emulator_hub_port` (CON-118).
@@ -209,6 +213,7 @@ impl Default for Settings {
             motion: Motion::default(),
             time_zone: TimeZone::default(),
             clock: ClockFormat::default(),
+            record_preview: RecordPreview::default(),
             find_emulators_at_start: true,
             emulator_hub_port: DEFAULT_HUB_PORT,
             emulator_ui_port: DEFAULT_UI_PORT,
@@ -255,6 +260,7 @@ pub const TABLE: &[Setting] = &[
     setting("appearance.motion", Section::Appearance),
     setting("appearance.time_zone", Section::Appearance),
     setting("appearance.clock", Section::Appearance),
+    setting("appearance.record_preview", Section::Appearance),
     setting("behavior.find_emulators_at_start", Section::Behavior),
     setting("behavior.emulator_hub_port", Section::Behavior),
     setting("behavior.emulator_ui_port", Section::Behavior),
@@ -353,6 +359,7 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "appearance.motion" => text!("appearance.motion"),
         "appearance.time_zone" => text!("appearance.time_zone"),
         "appearance.clock" => text!("appearance.clock"),
+        "appearance.record_preview" => text!("appearance.record_preview"),
         "behavior.find_emulators_at_start" => text!("behavior.find_emulators_at_start"),
         "behavior.emulator_hub_port" => text!("behavior.emulator_hub_port"),
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
@@ -434,6 +441,7 @@ impl Settings {
             "appearance.motion" => to_value(&self.motion),
             "appearance.time_zone" => to_value(&self.time_zone),
             "appearance.clock" => to_value(&self.clock),
+            "appearance.record_preview" => to_value(&self.record_preview),
             "behavior.find_emulators_at_start" => Value::from(self.find_emulators_at_start),
             "behavior.emulator_hub_port" => Value::from(self.emulator_hub_port),
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
@@ -485,6 +493,13 @@ impl Settings {
             "appearance.motion" => self.motion = read("appearance.motion", value)?,
             "appearance.time_zone" => self.time_zone = read("appearance.time_zone", value)?,
             "appearance.clock" => self.clock = read("appearance.clock", value)?,
+            "appearance.record_preview" => {
+                let preview: RecordPreview = read("appearance.record_preview", value)?;
+                if !preview.fits() {
+                    return Err(invalid("appearance.record_preview"));
+                }
+                self.record_preview = preview;
+            }
             "behavior.find_emulators_at_start" => {
                 self.find_emulators_at_start = read("behavior.find_emulators_at_start", value)?;
             }
@@ -748,6 +763,25 @@ fn value_schema(key: &str) -> Value {
         "appearance.motion" => of::<Motion>(),
         "appearance.time_zone" => of::<TimeZone>(),
         "appearance.clock" => of::<ClockFormat>(),
+        "appearance.record_preview" => {
+            let mut schema = of::<RecordPreview>();
+            // The limits of `RecordPreview::fits`, in each of its forms that has any.
+            let forms = schema.get_mut("oneOf").and_then(Value::as_array_mut);
+            for form in forms.into_iter().flatten() {
+                if let Some(Value::Object(fields)) = form.pointer_mut("/properties/fields") {
+                    fields.insert(String::from("minItems"), Value::from(1));
+                    fields.insert(String::from("maxItems"), Value::from(MAX_PREVIEW_FIELDS));
+                    if let Some(Value::Object(path)) = fields.get_mut("items") {
+                        path.insert(String::from("maxLength"), Value::from(MAX_PREVIEW_CHARS));
+                    }
+                }
+                if let Some(Value::Object(text)) = form.pointer_mut("/properties/template") {
+                    text.insert(String::from("minLength"), Value::from(1));
+                    text.insert(String::from("maxLength"), Value::from(MAX_PREVIEW_CHARS));
+                }
+            }
+            schema
+        }
         "behavior.emulator_hub_port" | "behavior.emulator_ui_port" => integer(1, u16::MAX),
         "interface.switcher_grouping" => of::<SwitcherGrouping>(),
         "network.retry_attempts" => {

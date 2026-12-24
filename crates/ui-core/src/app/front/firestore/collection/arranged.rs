@@ -8,10 +8,13 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
 use firecraft_model::firestore::query::is_document_name;
 
-use super::super::columns::{Arrange, Arranging, arranged, is_arranged, pattern};
+use super::super::columns::{
+    Arrange, Arranging, arranged, has_arranged_columns, is_arranged, pattern,
+};
 use super::loaded::{Tally, Watched};
 use super::{Collection, Column};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, is_below};
+use crate::data_views::previews::RecordPreview;
 use crate::tokens::data::WATCHED_COLUMNS;
 
 /// The layout of the columns, and what it makes of those that the loaded rows have.
@@ -482,8 +485,15 @@ impl<'a> Laid<'a> {
 
     /// Whether the user arranged the columns.
     #[must_use]
-    pub const fn is_arranged(self) -> bool {
-        self.arranged.kept
+    pub fn is_arranged(self) -> bool {
+        self.arranged.kept && has_arranged_columns(&self.arranged.layout)
+    }
+
+    /// What a closed document of the tree shows on its line, chosen for its resource pattern or
+    /// in the saved view (UX-209); none for what the settings say.
+    #[must_use]
+    pub const fn preview(self) -> Option<&'a Arc<RecordPreview>> {
+        self.arranged.layout.preview.as_ref()
     }
 
     /// Counts the changes of the columns that are shown.

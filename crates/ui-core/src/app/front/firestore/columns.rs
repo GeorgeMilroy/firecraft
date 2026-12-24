@@ -3,24 +3,28 @@
 //! in one is taken over by the others.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_engine::commands::data_views::{
     GetLayout, GetLayoutOutput, GetLayoutParams, Layout, SaveLayout, SaveLayoutOutput,
     SaveLayoutParams,
 };
 use firecraft_engine::commands::view_state::{MAX_VIEW_BYTES, Service, VIEW_TOO_LARGE};
+use firecraft_engine::settings;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
 use firecraft_model::json::{Limits, Number, Style, Value, read, write};
 
+use super::query::index::part_of;
 use super::running::{Reader, Running};
 use crate::app::view::{ErrorReport, report};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, LayoutColumn};
+use crate::data_views::previews::RecordPreview;
 use crate::data_views::rows::SortKey;
 use crate::tokens::data::{COLUMN_MAX, COLUMN_MIN, LAYOUT_JSON_DEPTH};
 use crate::wire;
 
-/// What the user does to the columns of a table. The names in it are the project's; its `Debug`
+/// What the user does to the columns of a table, or to what else its layout holds. The names in it are the project's; its `Debug`
 /// form shows none (SEC-091).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arrange {
@@ -42,8 +46,11 @@ pub enum Arrange {
     Split(ColumnKey, bool),
     /// Every map is one cell again.
     UnsplitAll,
-    /// Every column is shown again, as a table shows them that nobody arranged.
+    /// Every column is shown again, as a table shows them that nobody arranged. The preview is
+    /// not a column, and stays.
     Reset,
+    /// A closed document of the tree shows this on its line, or what the settings say (UX-209).
+    Preview(Option<Arc<RecordPreview>>),
 }
 
 /// Widths come from the pointer and from what was read, and are numbers both times.
@@ -68,7 +75,9 @@ pub(super) fn arranged(
         Arrange::Hide(key, _) | Arrange::Pin(key, _) | Arrange::Step(key, _) => vec![key],
         Arrange::Width(key, _) | Arrange::Add(key) | Arrange::Split(key, _) => vec![key],
         Arrange::Place(key, target, _) => vec![key, target],
-        Arrange::Remove(_) | Arrange::UnsplitAll | Arrange::Reset => Vec::new(),
+        Arrange::Remove(_) | Arrange::UnsplitAll | Arrange::Reset | Arrange::Preview(_) => {
+            Vec::new()
+        }
     };
     let mut after = layout.over(found);
     named
@@ -91,7 +100,8 @@ pub(super) fn arranged(
         Arrange::Split(key, true) => after.split(key, Vec::new()),
         Arrange::Split(key, false) => after.unsplit(key),
         Arrange::UnsplitAll => after.unsplit_all(),
-        Arrange::Reset => after = ColumnLayout::automatic().over(found),
+        Arrange::Reset => after.columns = ColumnLayout::automatic().over(found).columns,
+        Arrange::Preview(preview) => after.preview.clone_from(preview),
     }
     if after == before {
         return None;
@@ -126,7 +136,7 @@ struct Remembered {
     /// Counts what tabs are to take over.
     version: u64,
     layout: Option<ColumnLayout>,
-    /// The preview kept in the same record, which saving the columns must not lose.
+    /// The preview as it is kept, with what a later build added to it, which saving must not lose.
     preview: String,
     /// It was read once.
     read: bool,
@@ -185,6 +195,7 @@ impl Layouts {
                         let layout = output.layout;
                         let mut columns = layout.as_ref().and_then(|it| from_json(&it.columns));
                         of.preview = layout.map_or_else(String::new, |it| it.preview);
+                        columns = with_preview(columns, part_of(&of.preview).as_ref());
                         // What the user did meanwhile is newer, of the columns it was done to.
                         let changed = std::mem::take(&mut of.changed);
                         if columns.is_none() && !changed.is_empty() {
@@ -222,6 +233,7 @@ impl Layouts {
                 of.reading = Some(ask(engine, pattern));
             } else if let Some(layout) = &of.layout {
                 of.unsaved = false;
+                of.preview = preview_text(&of.preview, layout.preview.as_deref());
                 of.saving = Some(engine.call::<SaveLayout>(SaveLayoutParams {
                     service: Service::Firestore,
                     pattern: pattern.clone(),
@@ -295,7 +307,87 @@ pub(super) fn pattern(path: &str, group: bool) -> String {
 
 /// Whether the user arranged anything in `layout`.
 pub(super) fn is_arranged(layout: &ColumnLayout) -> bool {
+    layout.preview.is_some() || has_arranged_columns(layout)
+}
+
+pub(super) fn has_arranged_columns(layout: &ColumnLayout) -> bool {
     layout.columns.iter().any(|column| !column.is_automatic())
+}
+
+/// The member of a kept preview that says what a closed document shows.
+const RECORD: &str = wire!("record");
+
+/// Puts `preview` among `members`, the preview of a view or a layout as it is kept, or takes it
+/// out.
+pub(super) fn put_preview(members: &mut Vec<(String, Value)>, preview: Option<&RecordPreview>) {
+    members.retain(|(name, _)| name != RECORD);
+    let Some(preview) = preview else {
+        return;
+    };
+    let text = |text: String| Value::String(text);
+    let of = |name: &str, value| Value::Object(vec![(name.to_owned(), value)]);
+    let value = match preview.as_kept() {
+        settings::RecordPreview::None => text(wire!("none").to_owned()),
+        settings::RecordPreview::Whole => text(wire!("whole").to_owned()),
+        settings::RecordPreview::Fields(paths) => of(
+            wire!("fields"),
+            Value::Array(paths.into_iter().map(text).collect()),
+        ),
+        settings::RecordPreview::Template(template) => of(wire!("template"), text(template)),
+    };
+    members.push((RECORD.to_owned(), value));
+}
+
+/// What [`put_preview`] put into `kept`; none when there is none that this build knows.
+fn preview_in(kept: &Value) -> Option<Arc<RecordPreview>> {
+    let kept = kept.get(RECORD)?;
+    let read = match kept.as_str() {
+        Some(name) if name == wire!("none") => settings::RecordPreview::None,
+        Some(name) if name == wire!("whole") => settings::RecordPreview::Whole,
+        Some(_) => return None,
+        None => {
+            if let Some(paths) = kept.get(wire!("fields")).and_then(Value::as_array) {
+                let paths = paths.iter().map(|path| path.as_str().map(str::to_owned));
+                settings::RecordPreview::Fields(paths.collect::<Option<_>>()?)
+            } else {
+                let template = kept.get(wire!("template")).and_then(Value::as_str)?;
+                settings::RecordPreview::Template(template.to_owned())
+            }
+        }
+    };
+    RecordPreview::from_kept(&read).map(Arc::new)
+}
+
+/// `layout` with the preview that is in `kept`.
+pub(super) fn with_preview(
+    layout: Option<ColumnLayout>,
+    kept: Option<&Value>,
+) -> Option<ColumnLayout> {
+    let Some(preview) = kept.and_then(preview_in) else {
+        return layout;
+    };
+    Some(ColumnLayout {
+        preview: Some(preview),
+        ..layout.unwrap_or_else(ColumnLayout::automatic)
+    })
+}
+
+/// `kept`, the preview of a layout as it is kept, once it is `preview`. What a later build added
+/// stays as it is.
+fn preview_text(kept: &str, preview: Option<&RecordPreview>) -> String {
+    let before = part_of(kept);
+    if before.as_ref().and_then(preview_in).as_deref() == preview {
+        return kept.to_owned();
+    }
+    let mut members = match before {
+        Some(Value::Object(members)) => members,
+        _ => Vec::new(),
+    };
+    put_preview(&mut members, preview);
+    if members.is_empty() {
+        return String::new();
+    }
+    write(&Value::Object(members), Style::Compact)
 }
 
 /// Which column it is, as it is kept.

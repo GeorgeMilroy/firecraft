@@ -278,15 +278,22 @@ pub fn show(value: Option<&Value>, cx: &ShowContext<'_>) -> Shown {
             |out| preview_array(items, cx, out),
             || tr!(one: "{count} item", other: "{count} items", count = items.len()),
         ),
-        Value::Map(map) => container(
-            kind,
-            cx,
-            |out| preview_map(map, cx, out),
-            || tr!(one: "{count} field", other: "{count} fields", count = map.len()),
-        ),
+        Value::Map(map) => return show_fields(map, cx),
         Value::Vector(values) => Shown::new(kind, vector_text(values)),
     };
     shown.cut_long()
+}
+
+/// A map, or the fields of a record, as a view shows a map.
+#[must_use]
+pub fn show_fields(map: &Map, cx: &ShowContext<'_>) -> Shown {
+    container(
+        Some(Kind::Map),
+        cx,
+        |out| preview_map(map, cx, out),
+        || tr!(one: "{count} field", other: "{count} fields", count = map.len()),
+    )
+    .cut_long()
 }
 
 /// A map or an array: its one-line preview when previews are on (UX-204), its count of entries

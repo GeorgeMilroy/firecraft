@@ -696,6 +696,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - When saved queries come from a file, each one that is saved already has its own choice: skip,
   replace or add as a copy. The list says which names get a number, that a replaced query cannot be
   brought back, and which queries are for a connection that is another project's by now.
+- What a closed document shows on its line in the tree is the user's choice: nothing, the whole
+  document, chosen fields, or a template such as `{name} ({$id})`, whose mistakes are said with
+  their position as it is typed. It is chosen for a collection path or for the whole app in
+  Settings, and saved views keep it.
 
 ### Changed
 

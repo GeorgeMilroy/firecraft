@@ -128,7 +128,7 @@ pub(crate) fn start(ui: &mut Ui, screens: &mut Screens) {
 fn leave(screens: &mut Screens, how: Leave) {
     screens.first_run.left = true;
     screens.first_run.focus_home = matches!(how, Leave::Skip);
-    let mut preferences = screens.preferences;
+    let mut preferences = screens.preferences.clone();
     preferences.first_run_completed = true;
     screens.set_preferences(preferences);
     let start = match how {

@@ -3,9 +3,11 @@
 //! and takes. `app::front::firestore::columns` remembers it for each resource pattern.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_model::firestore::{FieldPath, Map, Value};
 
+use super::previews::RecordPreview;
 use crate::tokens::data::FIELD_COLUMNS;
 
 /// A column of a table.
@@ -88,6 +90,9 @@ impl LayoutColumn {
 pub struct ColumnLayout {
     /// The columns, in order.
     pub columns: Vec<LayoutColumn>,
+    /// What a collapsed record of the tree shows on its line; none for what the settings say
+    /// (UX-209).
+    pub preview: Option<Arc<RecordPreview>>,
 }
 
 impl ColumnLayout {
@@ -99,6 +104,7 @@ impl ColumnLayout {
                 pinned: true,
                 ..LayoutColumn::new(ColumnKey::Id)
             }],
+            preview: None,
         }
     }
 
@@ -170,7 +176,10 @@ impl ColumnLayout {
         } else {
             of_found.into_iter().chain(kept).collect()
         };
-        Self { columns }
+        Self {
+            columns,
+            preview: self.preview.clone(),
+        }
     }
 
     /// The layout without what a table shows so by itself.

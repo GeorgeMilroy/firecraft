@@ -347,8 +347,8 @@ impl App {
 
     /// The settings as the user chose them.
     #[must_use]
-    pub const fn preferences(&self) -> Preferences {
-        self.screens.preferences
+    pub fn preferences(&self) -> Preferences {
+        self.screens.preferences.clone()
     }
 
     /// Changes the settings, as the Settings screen does, and keeps them in the store. They

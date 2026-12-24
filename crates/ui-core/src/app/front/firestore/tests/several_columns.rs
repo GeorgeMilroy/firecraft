@@ -20,6 +20,7 @@ mod a_result {
     use crate::app::front::Action;
     use crate::app::workspace::model::TabId;
     use crate::data_views::layout::{ColumnKey, ColumnLayout, LayoutColumn};
+    use crate::data_views::previews::RecordPreview;
 
     const SECRET: &str = "nickname";
     const BOTH: [&str; 2] = ["(default)", "other"];
@@ -231,6 +232,24 @@ mod a_result {
     }
 
     #[test]
+    fn replaces_no_view_that_says_what_closed_documents_show() {
+        covers!("UX-213");
+        let (mut rig, tab) = Rig::with_orders_in_two();
+        let whole = Some(std::sync::Arc::new(RecordPreview::Whole));
+        rig.arrange(tab, Arrange::Preview(whole));
+        rig.saves_view(tab, "Mine", false);
+        let result = rig.run_on(tab, &BOTH);
+        rig.does(ViewDeed::Apply(result, "Mine".into()));
+        rig.saves_view(result, "Mine", true);
+        let refused = rig.front.firestore.views.refused.take().unwrap();
+        assert!(refused.message.contains("preview"), "{}", refused.message);
+        rig.saves_view(result, "Columns", false);
+        rig.does(ViewDeed::Apply(tab, "Columns".into()));
+        let laid = rig.front.firestore.laid(tab).unwrap();
+        assert!(laid.preview().is_none(), "a result saves the columns alone");
+    }
+
+    #[test]
     fn opens_with_the_default_view_but_comes_back_as_it_was() {
         covers!("UX-213");
         let (mut rig, tab) = Rig::with_orders_in_two();
@@ -406,6 +425,7 @@ mod a_result {
         };
         let small = ColumnLayout {
             columns: vec![column("a".into())],
+            preview: None,
         };
         let text = kept(&goals, Some(&small)).unwrap();
         let (read, layout) = read_kept(Some(&text));
@@ -413,6 +433,7 @@ mod a_result {
         let columns = (0..200).map(|at| column(format!("a{at}{}", "x".repeat(1_000))));
         let huge = ColumnLayout {
             columns: columns.collect(),
+            preview: None,
         };
         let text = kept(&goals, Some(&huge)).unwrap();
         assert!(text.len() <= 65_536 + 8);

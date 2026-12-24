@@ -24,6 +24,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, Stateful, Subscription, Window, div, px};
 
 use super::AppView;
+use super::firestore::previewing::Of;
 use super::home::guarded;
 use super::parts::{banner, empty, failure, heading, id_of, rows_of, say, titled, words};
 use crate::components::Use;
@@ -94,7 +95,7 @@ impl AppView {
                 .search()
         });
         let mut events = vec![cx.observe(&search, |_, _, cx| cx.notify())];
-        let preferences = *self.front.preferences();
+        let preferences = self.front.preferences().clone();
         let numbers = Setting::ALL
             .into_iter()
             .filter_map(|setting| {
@@ -150,13 +151,13 @@ impl AppView {
     }
 
     /// Changes what is shown, and saves it where settings are kept.
-    fn change_settings(
+    pub(super) fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Preferences),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut preferences = *self.front.preferences();
+        let mut preferences = self.front.preferences().clone();
         change(&mut preferences);
         self.front.set_preferences(preferences);
         self.settle(window, cx);
@@ -561,6 +562,27 @@ impl AppView {
         }
         if setting == Setting::Scale {
             return self.scale_control(&theme, cx).into_any_element();
+        }
+        if setting == Setting::RecordPreview {
+            let button = Button::new("change-preview", tr!("Change…"))
+                .tip(tr!("Change the preview of a document"))
+                .height(Height::Compact)
+                .expanded(self.previewing.is_some())
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_preview(Of::App, window, cx)),
+                );
+            return div()
+                .flex()
+                .items_center()
+                .gap(theme.space.s)
+                .child(say(
+                    &setting.value_text(preferences),
+                    Type::Small,
+                    theme.colors.text_secondary,
+                    &theme,
+                ))
+                .child(button)
+                .into_any_element();
         }
         // What is left is on or off.
         let on = setting.is_on(preferences).unwrap_or_default();

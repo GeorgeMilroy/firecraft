@@ -327,5 +327,8 @@ pub const FIND_FRAMES: usize = 100;
 pub const FILE_NAME_CHARACTERS: usize = 60;
 pub const FILE_REASONS: usize = 3;
 
+/// How much of a wrong path the error of a record preview repeats, in characters.
+pub const PREVIEW_ERROR_CHARACTERS: usize = 40;
+
 /// The most numbers that are tried for the name of a query that is saved in one step (FS-213).
 pub const NAME_NUMBERS: u32 = 200;

@@ -135,7 +135,7 @@ impl Screens {
     /// Changes the settings and keeps them.
     pub fn set_preferences(&mut self, preferences: Preferences) {
         if self.preferences != preferences {
-            self.show_preferences(preferences);
+            self.show_preferences(preferences.clone());
             self.store.save(&preferences);
         }
     }
@@ -236,7 +236,7 @@ impl Screens {
             Action::ZoomReset => appearance.reset_zoom(),
             _ => return,
         }
-        let mut preferences = self.preferences;
+        let mut preferences = self.preferences.clone();
         preferences.scale = appearance.scale;
         self.set_preferences(preferences);
     }

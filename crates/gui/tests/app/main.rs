@@ -34,6 +34,7 @@ mod overview;
 mod palette;
 mod peeking;
 mod pictures;
+mod previewing;
 mod privacy;
 mod querying;
 mod rig;

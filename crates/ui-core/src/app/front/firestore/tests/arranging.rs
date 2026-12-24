@@ -13,11 +13,14 @@ mod the_layout_of_the_columns {
     use firecraft_testkit::covers;
     use serde_json::json;
 
+    use std::sync::Arc;
+
     use super::super::super::Reading;
     use super::super::super::columns::Arrange;
     use super::super::Rig;
     use crate::app::workspace::model::TabId;
     use crate::data_views::layout::ColumnKey;
+    use crate::data_views::previews::RecordPreview;
 
     fn field(name: &str) -> ColumnKey {
         ColumnKey::Field(FieldPath::of(name).unwrap())
@@ -169,6 +172,92 @@ mod the_layout_of_the_columns {
             rig.act(crate::app::front::Action::CloseTab(tab));
             let tab = rig.open("users");
             assert_eq!(rig.drawn(tab), drawn, "{how:?} is there again");
+        }
+    }
+
+    impl Rig {
+        fn preview(&self, tab: TabId) -> Option<RecordPreview> {
+            let laid = self.front.firestore.laid(tab).unwrap();
+            laid.preview().map(|it| RecordPreview::clone(it))
+        }
+    }
+
+    #[test]
+    fn a_preview_is_remembered_beside_the_columns_and_every_tab_of_the_pattern_has_it() {
+        covers!("UX-210");
+        let mut rig = Rig::wide("users/ada/orders/1");
+        rig.put("users/bo/orders/1", json!({"b": {"nullValue": null}}));
+        let ada = rig.open("users/ada/orders");
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/bo/orders")));
+        let bo = rig.front.workspace.focused_tab().unwrap().id();
+        rig.forget();
+        assert_eq!(rig.preview(ada), None, "the settings say it");
+        let template = RecordPreview::Template("{a} ({$id}) \u{202e}{{".to_owned());
+        let shows = |preview: &RecordPreview| Arrange::Preview(Some(Arc::new(preview.clone())));
+        rig.arrange(ada, shows(&template));
+        assert_eq!(rig.preview(bo), Some(template.clone()));
+        assert!(!rig.front.firestore.laid(ada).unwrap().is_arranged());
+        // The columns go their own way.
+        rig.arrange(bo, Arrange::Hide(field("b"), true));
+        rig.arrange(bo, Arrange::Reset);
+        assert_eq!(rig.preview(ada), Some(template.clone()));
+        rig.arrange(ada, Arrange::Hide(field("a"), true));
+        for tab in [ada, bo] {
+            rig.act(crate::app::front::Action::CloseTab(tab));
+        }
+        let tab = rig.open("users/ada/orders");
+        assert_eq!(rig.preview(tab), Some(template));
+        assert_eq!(rig.drawn(tab), "/ b c");
+        for preview in [
+            RecordPreview::None,
+            RecordPreview::Whole,
+            RecordPreview::Fields(vec![
+                FieldPath::of("a.b").unwrap(),
+                FieldPath::of("c").unwrap(),
+            ]),
+        ] {
+            rig.arrange(tab, shows(&preview));
+            let mut again = rig.started_again();
+            let there = again.open("users/ada/orders");
+            assert_eq!(again.preview(there), Some(preview));
+        }
+        rig.arrange(tab, Arrange::Preview(None));
+        assert_eq!(rig.preview(tab), None);
+        assert_eq!(rig.kept("users/{}/orders").unwrap().preview, "");
+        assert_eq!(rig.drawn(tab), "/ b c", "the columns stay");
+    }
+
+    #[test]
+    fn a_kept_preview_that_cannot_be_read_is_none_and_stays_until_another_is_chosen() {
+        covers!("UX-210");
+        let many: Vec<String> = (0..60).map(|at| format!("f{at}")).collect();
+        for record in [
+            json!("later"),
+            json!(7),
+            json!({"fields": []}),
+            json!({"fields": ["a", ".."]}),
+            json!({"fields": ["a", 1]}),
+            json!({"fields": many}),
+            json!({"template": ""}),
+            json!({"template": "x".repeat(2_001)}),
+        ] {
+            let mut rig = Rig::wide("users/ada");
+            let preview = json!({"more": 1, "record": record}).to_string();
+            rig.call::<SaveLayout>(SaveLayoutParams {
+                service: Service::Firestore,
+                pattern: "users".into(),
+                layout: Layout {
+                    columns: KEPT.into(),
+                    preview: preview.clone(),
+                },
+            });
+            let tab = rig.open("users");
+            assert_eq!(rig.preview(tab), None, "{preview:.60}");
+            rig.arrange(tab, Arrange::Hide(field("a"), true));
+            assert_eq!(rig.kept("users").unwrap().preview, preview);
+            rig.arrange(tab, Arrange::Preview(Some(Arc::new(RecordPreview::Whole))));
+            let kept = rig.kept("users").unwrap().preview;
+            assert_eq!(kept, r#"{"more":1,"record":"whole"}"#);
         }
     }
 

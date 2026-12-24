@@ -640,6 +640,55 @@
             }
           ]
         },
+        "appearance.record_preview": {
+          "description": "What a collapsed record shows on its line.",
+          "oneOf": [
+            {
+              "const": "none",
+              "description": "Nothing of its values.",
+              "type": "string"
+            },
+            {
+              "const": "whole",
+              "description": "The whole record, cut.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "These fields, by their paths in the form of UX-200.",
+              "properties": {
+                "fields": {
+                  "items": {
+                    "maxLength": 2000,
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "fields"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A template (UX-210).",
+              "properties": {
+                "template": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "template"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "appearance.scale_percent": {
           "maximum": 200,
           "minimum": 80,

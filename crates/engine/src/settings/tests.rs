@@ -981,3 +981,37 @@ fn the_settings_of_saved_data_weaken_as_their_rows_say() {
     .unwrap();
     assert_eq!(unconfirmed(&back.changes, &[]), 0);
 }
+
+/// UX-209: the preview of a document holds no more than it may, travels with the settings file,
+/// and is printed without the fields it names (SEC-091).
+#[test]
+fn the_preview_of_a_document_is_bounded_exported_and_not_printed() {
+    covers!("LOC-045", "SEC-091");
+    const KEY: &str = "appearance.record_preview";
+    let mut settings = Settings::default();
+    assert_eq!(settings.get(KEY).unwrap(), json!("none"));
+    for refused in [
+        json!("some"),
+        json!({"fields": []}),
+        json!({"fields": ["a", "b..c"]}),
+        json!({"fields": vec!["a"; 51]}),
+        json!({"fields": ["x".repeat(2_001)]}),
+        json!({"template": ""}),
+        json!({"template": "x".repeat(2_001)}),
+        json!({"template": "a", "fields": ["b"]}),
+    ] {
+        assert!(settings.set(KEY, &refused).is_err(), "{refused:.60}");
+        assert_eq!(settings, Settings::default());
+    }
+    for taken in [
+        json!("whole"),
+        json!({"fields": ["salary", "`a b`.c"]}),
+        json!({"template": "{salary} {$id}"}),
+    ] {
+        settings.set(KEY, &taken).unwrap();
+        let file: Value =
+            serde_json::from_str(&super::file_of(Some(&settings), None, None)).unwrap();
+        assert_eq!(file["settings"][KEY], taken);
+        assert!(!format!("{settings:?}").contains("salary"));
+    }
+}

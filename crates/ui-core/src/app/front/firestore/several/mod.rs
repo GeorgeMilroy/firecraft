@@ -31,7 +31,7 @@ use self::goal::{Goal, Way, kept, read_kept, target_in};
 use super::collection::{
     Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, not_all,
 };
-use super::columns::pattern;
+use super::columns::{is_arranged, pattern};
 use super::halted::Halted;
 use super::library::answers_of;
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
@@ -375,6 +375,12 @@ pub(super) fn is_more_than_columns(view: &SavedViewShown) -> bool {
     view.view.filter.is_some() || !outlook_of(&view.view).sort.is_empty()
 }
 
+/// Whether `view` says what a closed document of the tree shows, which a result has not either.
+pub(super) fn has_preview(view: &SavedViewShown) -> bool {
+    let columns = outlook_of(&view.view).columns;
+    columns.is_some_and(|columns| columns.preview.is_some())
+}
+
 impl Arranges for Several {
     fn pattern(&self) -> Option<String> {
         let of = |line: &Line| pattern(line.goal.way.path(), line.goal.way.is_group());
@@ -525,9 +531,13 @@ impl Several {
     /// What a saved view keeps of it: the columns. The documents stand in the order of the targets,
     /// and none is filtered out.
     pub(super) fn as_view(&self) -> ViewState {
+        let columns = self.arranged.layout().map(|layout| ColumnLayout {
+            preview: None,
+            ..layout
+        });
         state_of(&Outlook {
             view: DataView::Table,
-            columns: self.arranged.layout(),
+            columns: columns.filter(is_arranged),
             ..Outlook::default()
         })
     }

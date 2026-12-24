@@ -252,7 +252,7 @@ pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
             ));
         } else {
             // The settings last for this session: reset them here, as the engine would.
-            let mut preferences = screens.preferences;
+            let mut preferences = screens.preferences.clone();
             for setting in scope {
                 // What the engine goes by is the saved value, which stays.
                 if stored::why_fixed(setting, screens.store.state()).is_none() {
@@ -385,7 +385,7 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
 /// One setting: its name and description, its control, its default and a reset.
 fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
     let palette = *Palette::of(ui.visuals().dark_mode);
-    let mut preferences = screens.preferences;
+    let mut preferences = screens.preferences.clone();
     // The row's own id, so that two rows with the same control never share one.
     ui.push_id(setting, |ui| {
         row_contents(ui, screens, setting, &mut preferences, &palette)
@@ -451,6 +451,10 @@ fn row_contents(
             );
         }
         Setting::Scale => scale_control(ui, preferences),
+        // It is chosen where trees are shown.
+        Setting::RecordPreview => {
+            ui.label(Type::Body.wrapped(setting.value_text(preferences)));
+        }
         _ => number_control(ui, screens, setting, preferences, fixed.as_deref()),
     }
     if let Some(error) = screens.store.refusal(setting) {

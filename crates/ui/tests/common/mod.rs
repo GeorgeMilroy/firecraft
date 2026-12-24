@@ -270,7 +270,7 @@ impl Rig {
             time_format: Arc::new(self.time_format.clone()),
         });
         if self.saved.is_none() {
-            app.set_preferences(self.preferences);
+            app.set_preferences(self.preferences.clone());
         }
         if let Some(libraries) = &self.libraries {
             app = app.with_libraries(libraries.clone());

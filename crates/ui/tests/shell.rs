@@ -440,7 +440,7 @@ fn the_shell_keeps_the_window_at_least_360_layout_points_wide_at_any_scale() {
     }
     let mut preferences = harness.state().0.preferences();
     preferences.scale = 1.0;
-    harness.state_mut().0.set_preferences(preferences);
+    harness.state_mut().0.set_preferences(preferences.clone());
     frames_as_host(&mut harness, 4, &mut host);
     expect(&harness, host, 1.0, "a jump back to 100%");
     preferences.scale = 2.0;

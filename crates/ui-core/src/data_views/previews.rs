@@ -21,6 +21,9 @@
 //! Values are written as the views display them (UX-212), through [`super::value`]: there is
 //! no second way of writing a value.
 
+use std::sync::Arc;
+
+use firecraft_engine::settings;
 use firecraft_i18n::tr;
 use firecraft_model::error::{Category, Error};
 use firecraft_model::firestore::{FieldPath, FieldPathRule, Map, Value};
@@ -29,7 +32,7 @@ use firecraft_model::outside::ELLIPSIS;
 use super::rows::MetaValue;
 use super::settings::{DisplaySettings, FractionDigits, TimestampFormat};
 use super::value::{self, ShowContext};
-use crate::tokens::data::{FRACTION_DIGITS_MAX, SHOWN_CHARACTERS};
+use crate::tokens::data::{FRACTION_DIGITS_MAX, PREVIEW_ERROR_CHARACTERS, SHOWN_CHARACTERS};
 
 /// A system field a template may write (UX-210), which the service supplies (FS-203).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +124,177 @@ impl std::fmt::Debug for RecordPreview {
                 .field(&text.len())
                 .finish(),
         }
+    }
+}
+
+impl RecordPreview {
+    /// What is kept as `kept`: in the settings, or for a resource pattern. None when it is not one
+    /// that can be kept, which another build may have written.
+    #[must_use]
+    pub fn from_kept(kept: &settings::RecordPreview) -> Option<Self> {
+        if !kept.fits() {
+            return None;
+        }
+        Some(match kept {
+            settings::RecordPreview::None => Self::None,
+            settings::RecordPreview::Whole => Self::Whole,
+            settings::RecordPreview::Fields(paths) => {
+                let paths = paths.iter().map(|path| FieldPath::parse(path).ok());
+                Self::Fields(paths.collect::<Option<_>>()?)
+            }
+            settings::RecordPreview::Template(text) => Self::Template(text.clone()),
+        })
+    }
+
+    /// It as it is kept.
+    #[must_use]
+    pub fn as_kept(&self) -> settings::RecordPreview {
+        match self {
+            Self::None => settings::RecordPreview::None,
+            Self::Whole => settings::RecordPreview::Whole,
+            Self::Fields(paths) => {
+                settings::RecordPreview::Fields(paths.iter().map(FieldPath::format).collect())
+            }
+            Self::Template(text) => settings::RecordPreview::Template(text.clone()),
+        }
+    }
+
+    /// Which kind it is.
+    #[must_use]
+    pub const fn mode(&self) -> PreviewMode {
+        match self {
+            Self::None => PreviewMode::None,
+            Self::Whole => PreviewMode::Whole,
+            Self::Fields(_) => PreviewMode::Fields,
+            Self::Template(_) => PreviewMode::Template,
+        }
+    }
+}
+
+/// The kinds of preview, in the order the choice offers them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewMode {
+    #[default]
+    None,
+    Whole,
+    Fields,
+    Template,
+}
+
+impl PreviewMode {
+    /// Every kind.
+    pub const ALL: [Self; 4] = [Self::None, Self::Whole, Self::Fields, Self::Template];
+
+    /// Its place among [`Self::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        let mut all = Self::ALL.iter();
+        all.position(|mode| *mode == self).unwrap_or_default()
+    }
+
+    /// Its name, as the choice shows it.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::None => tr!(context: "a preview", "None"),
+            Self::Whole => tr!("Whole record"),
+            Self::Fields => tr!("Chosen fields"),
+            Self::Template => tr!("Template"),
+        }
+    }
+
+    /// The preview of this kind that `text` writes: the paths of its fields with commas between
+    /// them, or a template. The other kinds need none.
+    ///
+    /// # Errors
+    ///
+    /// The sentence to show at the field.
+    pub fn written(self, text: &str) -> Result<RecordPreview, String> {
+        let preview = match self {
+            Self::None => RecordPreview::None,
+            Self::Whole => RecordPreview::Whole,
+            Self::Fields => {
+                let mut paths = Vec::new();
+                for part in super::tree_nodes::split_paths(text) {
+                    let path = FieldPath::parse(&part).map_err(|error| {
+                        tr!(
+                            "{path}: {reason}",
+                            path = value::inert(&part)
+                                .0
+                                .chars()
+                                .take(PREVIEW_ERROR_CHARACTERS)
+                                .collect::<String>(),
+                            reason = super::rows::path_error(error.rule, error.at)
+                        )
+                    })?;
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                if paths.is_empty() {
+                    return Err(tr!("Enter the path of a field."));
+                }
+                if paths.len() > settings::MAX_PREVIEW_FIELDS {
+                    return Err(tr!(
+                        "No more than {number} fields.",
+                        number = settings::MAX_PREVIEW_FIELDS.to_string()
+                    ));
+                }
+                RecordPreview::Fields(paths)
+            }
+            Self::Template => {
+                if text.is_empty() {
+                    return Err(tr!("Enter a template."));
+                }
+                Template::parse(text).map_err(|error| error.message())?;
+                RecordPreview::Template(text.to_owned())
+            }
+        };
+        if preview.as_kept().fits() {
+            Ok(preview)
+        } else {
+            Err(tr!(
+                "No more than {number} characters.",
+                number = settings::MAX_PREVIEW_CHARS.to_string()
+            ))
+        }
+    }
+}
+
+/// A preview that is ready to be written for many records: its template is read once.
+#[derive(Clone, Debug, Default)]
+pub struct Previewing {
+    preview: Arc<RecordPreview>,
+    template: Option<Template>,
+}
+
+impl Previewing {
+    /// `preview`, whose template shows nothing where it does not parse.
+    #[must_use]
+    pub fn new(preview: Arc<RecordPreview>) -> Self {
+        let template = match &*preview {
+            RecordPreview::Template(text) => Template::parse(text).ok(),
+            _ => None,
+        };
+        Self { preview, template }
+    }
+
+    /// The preview it writes.
+    #[must_use]
+    pub fn preview(&self) -> &RecordPreview {
+        &self.preview
+    }
+
+    /// Whether it writes the system field `field`, which may take work to find.
+    #[must_use]
+    pub fn uses(&self, field: SystemField) -> bool {
+        self.template.as_ref().is_some_and(|it| it.uses(field))
+    }
+
+    /// The line of `record`; none when nothing is to be shown of it.
+    #[must_use]
+    pub fn line(&self, record: &PreviewRecord<'_>, cx: &ShowContext<'_>) -> Option<String> {
+        preview_line(&self.preview, self.template.as_ref(), record, cx)
     }
 }
 
@@ -458,6 +632,17 @@ pub struct PreviewRecord<'a> {
 }
 
 impl Template {
+    /// Whether it writes the system field `field`.
+    #[must_use]
+    pub fn uses(&self, field: SystemField) -> bool {
+        self.parts.iter().any(|part| {
+            let Part::Value { source, .. } = part else {
+                return false;
+            };
+            *source == Source::System(field)
+        })
+    }
+
     /// Reads a template.
     ///
     /// # Errors
@@ -726,23 +911,28 @@ pub fn preview_line(
                 settings: &settings,
                 ..*cx
             };
-            let whole = Value::Map(record.fields.clone());
-            Some(value::show(Some(&whole), &cx).text)
+            Some(value::show_fields(record.fields, &cx).text)
         }
         RecordPreview::Fields(paths) => {
-            let parts: Vec<String> = paths
-                .iter()
-                .filter_map(|path| {
-                    super::layout::value_at(record.fields, path).map(|value| {
-                        tr!(
-                            "{name}: {value}",
-                            name = path.format(),
-                            value = value::display_text(Some(value), cx)
-                        )
-                    })
-                })
-                .collect();
-            Some(one_line(&parts.join(", ")))
+            let mut line = String::new();
+            for path in paths {
+                let Some(value) = super::layout::value_at(record.fields, path) else {
+                    continue;
+                };
+                if !line.is_empty() {
+                    line.push_str(", ");
+                }
+                line.push_str(&tr!(
+                    "{name}: {value}",
+                    name = path.format(),
+                    value = value::display_text(Some(value), cx)
+                ));
+                // More than is shown.
+                if line.len() > SHOWN_CHARACTERS.saturating_mul(char::MAX.len_utf8()) {
+                    break;
+                }
+            }
+            Some(one_line(&line))
         }
         RecordPreview::Template(_) => template.map(|template| template.render(record, cx)),
     }

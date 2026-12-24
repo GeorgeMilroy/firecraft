@@ -31,7 +31,7 @@ use super::drafts::{Drafts, Form, Shared};
 use super::edit::{Edit, Meanwhile, Planned, State};
 use super::is_emulator;
 use super::logged::{Found, Logged};
-use super::many::{Doing, Many, Opened, Wish, too_many};
+use super::many::{Among, Doing, Many, Opened, Wish, too_many};
 use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
@@ -65,7 +65,7 @@ pub enum WriteDeed {
     Create(TabId, Spot),
     Duplicate(TabId, Spot),
     /// Asks before the documents are deleted, each in the version that the tab shows.
-    Delete(TabId, Vec<Spot>),
+    Delete(TabId, Vec<Spot>, Among),
     /// Shows what changing a field does to each of several documents, and asks.
     ChangeMany(TabId, Wish),
     Undo(Done),
@@ -889,6 +889,11 @@ fn id_words(rule: IdRule) -> String {
     }
 }
 
+/// That a document went from its tab after something was offered for it.
+pub(super) fn not_shown() -> String {
+    tr!("Not all of these documents are shown any more, so nothing was done.")
+}
+
 /// Why a change cannot be undone, in words (FS-161, JOB-130, JOB-136).
 fn reason_words(reason: &str) -> String {
     if reason == wire!("capture_off") {
@@ -1279,12 +1284,11 @@ impl Writing {
                     self.make(engine, connections, tab, &spot, held, false);
                 }
             }
-            WriteDeed::Duplicate(tab, spot) => {
-                if let Some(held) = held(tab, &spot) {
-                    self.make(engine, connections, tab, &spot, held, true);
-                }
-            }
-            WriteDeed::Delete(tab, spots) => {
+            WriteDeed::Duplicate(tab, spot) => match held(tab, &spot) {
+                Some(held) => self.make(engine, connections, tab, &spot, held, true),
+                None => self.say(Status::Warning, not_shown()),
+            },
+            WriteDeed::Delete(tab, spots, _) => {
                 self.delete(engine, connections, tab, &spots, (all, held));
             }
             WriteDeed::ChangeMany(tab, wish) => {
@@ -1541,10 +1545,9 @@ impl Writing {
         for spot in spots {
             let same = spot.connection == first.connection && spot.database == first.database;
             let of = held(tab, spot).filter(|_| same);
-            let Some((held, path)) = of.zip(path_of(spot)) else {
-                return;
-            };
-            let Some(version) = held.version else {
+            let there = of.and_then(|mut held| Some((held.version.take()?, held)));
+            let Some(((version, held), path)) = there.zip(path_of(spot)) else {
+                self.say(Status::Warning, not_shown());
                 return;
             };
             documents.push((path, version, held.partial));
@@ -1593,10 +1596,9 @@ impl Writing {
         for spot in &wish.spots {
             let same = spot.connection == first.connection && spot.database == first.database;
             let of = held(tab, spot).filter(|_| same);
-            let Some((mut held, path)) = of.zip(path_of(spot)) else {
-                return;
-            };
-            let Some(version) = held.version.take() else {
+            let there = of.and_then(|mut held| Some((held.version.take()?, held)));
+            let Some(((version, held), path)) = there.zip(path_of(spot)) else {
+                self.say(Status::Warning, not_shown());
                 return;
             };
             documents.push((path, version, held.partial));

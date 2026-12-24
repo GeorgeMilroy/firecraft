@@ -344,17 +344,13 @@ impl AppView {
             if let Some(ColumnKey::Field(_)) = documents.key(column) {
                 let selected = self.selected_spots(tab);
                 let several = selected.len() > 1;
+                let among = collection.among(&selected);
                 let (count, loaded) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
                 offers.extend(
                     several
                         .then(|| {
-                            self.field_offer(
-                                tab,
-                                Among::Selected,
-                                (selected.len(), &selected),
-                                Some(column),
-                            )
+                            self.field_offer(tab, among, (selected.len(), &selected), Some(column))
                         })
                         .flatten(),
                 );

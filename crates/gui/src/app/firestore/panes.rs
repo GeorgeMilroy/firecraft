@@ -21,6 +21,7 @@ use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
 };
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
@@ -966,12 +967,12 @@ impl AppView {
     /// Where the document at `row` is.
     pub(super) fn document_at(&self, tab: TabId, way: Way, row: usize) -> Option<Spot> {
         let collection = self.front.firestore.collection(tab)?;
-        let at = match self.pane(tab)?.held(way)? {
-            Held::Documents(documents) => documents.row(row)?.0,
-            Held::Nodes(nodes) => nodes.document(row)?.0,
+        let shown: &DataRow = match self.pane(tab)?.held(way)? {
+            Held::Documents(documents) => documents.row(row)?.1,
+            Held::Nodes(nodes) => nodes.documents().get(nodes.document(row)?.0)?,
             Held::Lines(_) => return None,
         };
-        collection.spot_of(at)
+        Some(collection.spot_of_row(shown))
     }
 
     /// Enter or a double click: opens a document or what a reference refers to, and opens or

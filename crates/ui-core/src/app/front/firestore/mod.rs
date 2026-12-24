@@ -52,7 +52,6 @@ use self::edit::Edit;
 use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::logged::{Logged, Looking};
-use self::many::Among;
 use self::meter::Meter;
 pub use self::running::LargeRead;
 use self::running::{Endings, Reader, Running};
@@ -996,21 +995,26 @@ impl Firestore {
             Reading::ResetMeter(id) => self.meter.reset(engine, &id),
             Reading::SaveTyped(spot) => self.save(engine, spot),
             Reading::Write(deed) => {
-                if matches!(deed, WriteDeed::Answer(..)) {
+                // An offer that was made for everything stays one, whatever is selected by now.
+                let all_of = match &deed {
+                    WriteDeed::Delete(tab, _, among) => Some((*tab, *among)),
+                    WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among)),
+                    _ => None,
+                };
+                let all_of = all_of.filter(|(_, among)| among.is_everything());
+                if all_of.is_some() || matches!(deed, WriteDeed::Answer(..)) {
                     // What has arrived decides, though it was not drawn yet (SEC-061).
                     if self.take_in(engine) {
                         self.meter.note();
                     }
                     self.judge_everything();
                 }
-                let all = match &deed {
-                    WriteDeed::Delete(tab, spots) => self.everything(*tab, spots),
-                    WriteDeed::ChangeMany(tab, wish) => match wish.among {
-                        Among::Loaded => self.loaded(*tab),
-                        Among::Selected => self.everything(*tab, &wish.spots),
-                    },
-                    _ => None,
-                };
+                let all = all_of.and_then(|(tab, _)| self.loaded(tab));
+                if all_of.is_some() && all.is_none() {
+                    // Without its result it cannot be judged.
+                    self.writing.say(Status::Warning, writing::not_shown());
+                    return false;
+                }
                 if self.refuses(all.as_ref().and_then(|all| all.why.clone())) {
                     return false;
                 }
@@ -1022,12 +1026,6 @@ impl Firestore {
             }
         }
         false
-    }
-
-    /// Whether `spots` of `tab` stand for everything that it holds, and what is said of that now.
-    fn everything(&self, tab: TabId, spots: &[Spot]) -> Option<Everything> {
-        let everything = self.collection(tab)?.is_everything(spots);
-        everything.then(|| self.loaded(tab)).flatten()
     }
 
     /// Everything that `tab` holds, and what is said of that now.

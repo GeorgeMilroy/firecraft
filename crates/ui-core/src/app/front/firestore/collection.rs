@@ -28,6 +28,7 @@ use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
 use super::halted::{Halted, Why};
 use super::library::{Mark, Origin};
+use super::many::Among;
 use super::query::check::collection_at;
 use super::query::fields::{Known, KnownFields};
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
@@ -1533,18 +1534,24 @@ impl Collection {
         })
     }
 
-    /// Whether `spots` stand for everything: the rows that were selected all at once, one row alone
-    /// included. In the tree and the JSON view one document is the one that was pointed at.
+    /// How the documents at `spots`, for which something is offered now, were chosen. The rows that
+    /// were selected all at once stand for everything, one row alone included. In the tree and the
+    /// JSON view one document is the one that was pointed at.
     #[must_use]
-    pub fn is_everything(&self, spots: &[Spot]) -> bool {
+    pub fn among(&self, spots: &[Spot]) -> Among {
         let there = |at: &&usize| !self.missing().contains(at);
         let selected = self.selected.iter().filter(there);
-        self.is_all_selected()
+        let all = self.is_all_selected()
             && (spots.len() > 1
                 || self.looks.view == DataView::Table
                     && selected
                         .filter_map(|at| self.spot_of(*at))
-                        .eq(spots.iter().cloned()))
+                        .eq(spots.iter().cloned()));
+        if all {
+            Among::AllSelected
+        } else {
+            Among::Picked
+        }
     }
 
     /// Whether every document of the result is loaded and was read, so that the rows are all of it.
@@ -1570,8 +1577,14 @@ impl Collection {
     /// Where the document of `row` is.
     #[must_use]
     pub fn spot_of(&self, row: usize) -> Option<Spot> {
-        let row = self.shown.rows.get(row)?;
-        Some(self.shown.spot_of(&self.spot, row))
+        Some(self.spot_of_row(self.shown.rows.get(row)?))
+    }
+
+    /// Where the document of `row` is, which a view shows: the row itself says which it is, and its
+    /// place may be that of another by now.
+    #[must_use]
+    pub fn spot_of_row(&self, row: &DataRow) -> Spot {
+        self.shown.spot_of(&self.spot, row)
     }
 
     /// Whether the rows are of every collection with this ID, named by their paths (FS-046).

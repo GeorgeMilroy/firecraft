@@ -488,6 +488,97 @@ fn a_copy_of_everything_that_a_refresh_overtakes_is_refused() {
     assert!(says(&mut stage, REFUSED));
 }
 
+/// Opens the menu of `on` while a refresh is on its way that brings a document that cannot be
+/// read, and chooses `offers` in it once that has come.
+fn chosen_after_a_refresh(
+    rig: &Rig,
+    stage: &mut Stage<AppView>,
+    (role, on): (&str, &str),
+    offers: &[&str],
+) {
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/held-id", json!({"x": {"heldType": 1}}));
+    });
+    rig.network.gate.hold();
+    rig.click(stage, "Button", "Refresh");
+    menu_of(rig, stage, role, on);
+    rig.network.gate.release();
+    rig.settle(stage);
+    assert!(says(stage, NOTICE));
+    for offer in offers {
+        rig.click(stage, "MenuItem", offer);
+    }
+}
+
+#[test]
+fn a_deletion_or_a_change_of_everything_that_a_refresh_overtakes_is_refused() {
+    covers!(UI: "SEC-061", "FS-216", "FS-218");
+    let cell = ("GridCell", "berto");
+    let header = ("ColumnHeader", "active");
+    let offers: [((&str, &str), &[&str]); 4] = [
+        (cell, &["Delete 7 documents…"]),
+        (cell, &[SELECTED, "Remove a field…"]),
+        (header, &[SELECTED, "Remove this field…"]),
+        (header, &[LOADED, "Remove this field…"]),
+    ];
+    for (on, offers) in offers {
+        for all in [true, false] {
+            let rig = stocked();
+            let mut stage = users(&rig, "Table");
+            to_the_rows(&rig, &mut stage);
+            if all {
+                rig.press(&mut stage, "secondary-a");
+            } else {
+                select_to(&rig, &mut stage, "ada", "ghost");
+            }
+            chosen_after_a_refresh(&rig, &mut stage, on, offers);
+            // The same rows picked as a range are what the user meant.
+            let refused = all || offers[0] == LOADED;
+            assert_eq!(says(&mut stage, REFUSED), refused, "{offers:?}, {all}");
+            let tree = stage.tree();
+            let asks = tree
+                .nodes
+                .iter()
+                .any(|node| node.role == "AlertDialog" || node.role == "Dialog");
+            assert_eq!(asks, !refused, "{offers:?}, {all}");
+            assert_eq!(rig.network.commits(), 0);
+        }
+    }
+}
+
+#[test]
+fn the_palette_offers_nothing_for_everything_once_a_page_came_while_it_was_open() {
+    covers!(UI: "SEC-061", "FS-216", "FS-218");
+    for query in [
+        "Delete 50 documents",
+        "50 selected documents remove a field",
+    ] {
+        let rig = stocked();
+        rig.network.firestore(|firestore| {
+            firestore.put(DEFAULT, "orders/0070", json!({"x": {"heldType": 1}}));
+        });
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "orders");
+        to_the_rows(&rig, &mut stage);
+        rig.press(&mut stage, "secondary-a");
+        rig.network.gate.hold();
+        rig.click(&mut stage, "Button", "Load more");
+        let is_offered = |stage: &mut Stage<AppView>| {
+            let tree = stage.tree();
+            let mut offers = tree.all("ListBoxOption");
+            offers.any(|offer| offer.name.contains("50"))
+        };
+        offered(&rig, &mut stage, query);
+        assert!(is_offered(&mut stage), "{query}");
+        rig.network.gate.release();
+        rig.settle(&mut stage);
+        assert!(!is_offered(&mut stage), "{query}");
+        rig.press(&mut stage, "enter");
+        assert!(!says(&mut stage, "Type the project ID"));
+        assert_eq!(rig.network.commits(), 0);
+    }
+}
+
 #[test]
 fn a_search_says_that_they_are_not_in_it() {
     covers!(UI: "SEC-061", "FS-053", "UX-108");

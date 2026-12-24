@@ -472,7 +472,8 @@ mod a_field {
         let WriteDeed::ChangeMany(_, wish) = rig.wish(tab, Doing::Remove, "n") else {
             panic!("another deed");
         };
-        let among = Among::Selected;
+        let among = rig.front.firestore.collection(tab).unwrap();
+        let among = among.among(&wish.spots);
         WriteDeed::ChangeMany(tab, Wish { among, ..wish })
     }
 
@@ -534,6 +535,53 @@ mod a_field {
         rig.read(Reading::MoreInTab(tab));
         rig.presses();
         assert_eq!(rig.commits(), 1);
+    }
+
+    #[test]
+    fn of_everything_is_judged_by_what_a_refresh_brought_since_it_was_offered() {
+        covers!("SEC-061", "JOB-261");
+        let unread = json!({"n": {"laterValue": 1}});
+        for (all, loaded) in [(true, false), (false, true), (false, false)] {
+            let offered = |rig: &mut Rig, tab: TabId| {
+                rig.collection(tab).select_as(0..50, Some(0), all);
+                if loaded {
+                    return rig.wish(tab, Doing::Remove, "n");
+                }
+                let mut deed = of_selected(rig, tab);
+                if let WriteDeed::ChangeMany(_, wish) = &mut deed {
+                    // The one that comes moves the last document to the next page.
+                    wish.spots.truncate(if all { 50 } else { 49 });
+                }
+                deed
+            };
+            // Before the dialog opens.
+            let (mut rig, tab) = with_unread_to_come();
+            let deed = offered(&mut rig, tab);
+            rig.put("users/u0003a", unread.clone());
+            rig.read(Reading::Refresh(tab));
+            assert_eq!(rig.collection(tab).unread(), 1);
+            rig.write(deed);
+            if all || loaded {
+                assert!(rig.sheet().is_none());
+                assert!(rig.news()[0].text.starts_with(REFUSED));
+            } else {
+                rig.presses();
+                assert_eq!(rig.commits(), 1, "picked");
+                continue;
+            }
+
+            // Or after it, when a refresh before it brought none.
+            let (mut rig, tab) = with_unread_to_come();
+            let deed = offered(&mut rig, tab);
+            rig.read(Reading::Refresh(tab));
+            rig.write(deed);
+            rig.put("users/u0003a", unread.clone());
+            rig.read(Reading::Refresh(tab));
+            rig.presses();
+            let problem = rig.many().problem.clone().unwrap();
+            assert!(problem.message.starts_with(REFUSED), "{loaded}");
+            assert_eq!(rig.commits(), 0);
+        }
     }
 
     #[test]

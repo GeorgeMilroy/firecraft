@@ -41,11 +41,24 @@ pub enum Doing {
     Remove,
 }
 
-/// Which documents of a table are meant.
+/// How the documents that something is done with were chosen. It is known when they are, and what
+/// the tab shows later does not tell: a refresh leaves nothing selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Among {
-    Selected,
+    /// The user picked or pointed at each of them.
+    Picked,
+    /// All rows were selected at once.
+    AllSelected,
+    /// All that are loaded.
     Loaded,
+}
+
+impl Among {
+    /// Whether they stand for everything that a result holds (SEC-061).
+    #[must_use]
+    pub const fn is_everything(self) -> bool {
+        matches!(self, Self::AllSelected | Self::Loaded)
+    }
 }
 
 /// What the user asks for: the dialog about it opens.

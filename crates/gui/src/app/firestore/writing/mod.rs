@@ -766,18 +766,23 @@ impl AppView {
         let edited = spot.clone();
         let several = selected.len() > 1;
         let count = selected.len();
+        // Those that were selected all at once stand for everything, and the offer keeps that
+        // (SEC-061).
+        let collection = self.front.firestore.collection(tab);
+        let one = std::slice::from_ref(spot);
+        let among = collection.map_or(Among::Picked, |collection| {
+            collection.among(if several { &selected } else { one })
+        });
         let field = several
-            .then(|| self.field_offer(tab, Among::Selected, (count, &selected), None))
+            .then(|| self.field_offer(tab, among, (count, &selected), None))
             .flatten();
         let doomed = if several {
             selected
         } else {
             vec![spot.clone()]
         };
-        // Those that were selected all at once stand for everything (SEC-061).
-        let collection = self.front.firestore.collection(tab);
         let not_all = collection
-            .filter(|collection| collection.is_everything(&doomed))
+            .filter(|_| among.is_everything())
             .and_then(Collection::why_not_all);
         let delete = if several {
             tr!(
@@ -813,7 +818,7 @@ impl AppView {
             Deed::new(
                 delete,
                 Some(Icon::Trash),
-                vec![read(Reading::Write(WriteDeed::Delete(tab, doomed)))],
+                vec![read(Reading::Write(WriteDeed::Delete(tab, doomed, among)))],
             )
             .danger()
             .unless(locked)

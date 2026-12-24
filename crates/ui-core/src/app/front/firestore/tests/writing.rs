@@ -14,6 +14,7 @@ mod a_change {
 
     use super::super::{Action, Mood, Reading, Rig};
     use crate::app::front::firestore::drafts::Form;
+    use crate::app::front::firestore::many::Among;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::versions::{Decision, Fixed, Pick, Said, Version, said_in};
     use crate::app::front::firestore::way::Way;
@@ -316,7 +317,11 @@ mod a_change {
         rig.write(WriteDeed::Review(edit));
         let first = rig.sheet().unwrap().number();
         rig.answer_sheet(Answer::No);
-        rig.write(WriteDeed::Delete(tab, vec![rig.root().at("users/bob")]));
+        rig.write(WriteDeed::Delete(
+            tab,
+            vec![rig.root().at("users/bob")],
+            Among::Picked,
+        ));
         rig.write(WriteDeed::Review(edit));
         // A second press on the button that is gone.
         rig.write(WriteDeed::Answer(first, Answer::Yes));
@@ -747,7 +752,7 @@ mod a_change {
         covers!("ARC-052");
         for instead in ["<html>no</html>", "{\"name\": \"pro"] {
             let (mut rig, tab, spot) = Rig::with_alice();
-            rig.write(WriteDeed::Delete(tab, vec![spot]));
+            rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
             *rig.network.instead.lock().unwrap() = Some(instead.to_owned());
             rig.answer_sheet(Answer::Yes);
             rig.wait();
@@ -878,7 +883,7 @@ mod a_change {
         assert_eq!(rig.commits(), 0);
         assert!(rig.unsaved(tab));
         rig.write(WriteDeed::Review(edit));
-        rig.write(WriteDeed::Delete(tab, vec![spot.clone()]));
+        rig.write(WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked));
         rig.write(WriteDeed::Create(tab, spot.clone()));
         rig.write(WriteDeed::Duplicate(tab, spot));
         assert!(rig.sheet().is_none());
@@ -900,7 +905,7 @@ mod a_change {
         assert_eq!(rig.commits(), 0);
 
         let (mut rig, tab, spot) = Rig::with_alice();
-        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
         assert_eq!(rig.question().what, What::Delete);
         rig.change_connection(Some("Elsewhere"), None);
         rig.answer_sheet(Answer::Yes);
@@ -1025,7 +1030,11 @@ mod a_change {
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
-        rig.write(WriteDeed::Delete(tab, vec![rig.root().at("users/bob")]));
+        rig.write(WriteDeed::Delete(
+            tab,
+            vec![rig.root().at("users/bob")],
+            Among::Picked,
+        ));
         let front = &rig.front;
         let deed = WriteDeed::Edit(tab, spot);
         let shown = format!(
@@ -1246,7 +1255,7 @@ mod a_change {
         let tab = rig.open("users");
         rig.forget();
         let spot = rig.root().at("users/u0001");
-        rig.write(WriteDeed::Delete(tab, vec![spot.clone()]));
+        rig.write(WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked));
         let question = rig.question();
         assert_eq!(question.what, What::Delete);
         assert_eq!(question.asks, Asks::Item);
@@ -1256,7 +1265,7 @@ mod a_change {
         assert_eq!(rig.commits(), 0);
         rig.answer_sheet(Answer::No);
         assert!(rig.held("users/u0001").is_some());
-        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         assert!(rig.held("users/u0001").is_none());
         assert_eq!(rig.rows(tab), ["u0000", "u0002"]);
@@ -1269,7 +1278,7 @@ mod a_change {
         let tab = rig.open("users");
         let spot = rig.root().at("users/u0000");
         rig.other_writes("users/u0000", json!({"n": {"stringValue": "newer"}}));
-        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         assert!(rig.held("users/u0000").is_some());
         let Some(Sheet::Differs(differs)) = rig.sheet() else {
@@ -1295,7 +1304,7 @@ mod a_change {
         };
         rig.other_writes("users/u0003", json!({}));
         let two = spots(&rig);
-        rig.write(WriteDeed::Delete(tab, two));
+        rig.write(WriteDeed::Delete(tab, two, Among::Picked));
         assert_eq!(rig.question().asks, Asks::Count(2));
         rig.answer_sheet(Answer::Yes);
         let Some(Sheet::Differs(differs)) = rig.sheet() else {
@@ -1307,7 +1316,7 @@ mod a_change {
         assert!(rig.held("users/u0001").is_some());
         // The rows show what is there now, and may be deleted as that.
         let two = spots(&rig);
-        rig.write(WriteDeed::Delete(tab, two));
+        rig.write(WriteDeed::Delete(tab, two, Among::Picked));
         rig.answer_sheet(Answer::Yes);
         assert_eq!(rig.rows(tab), ["u0000", "u0002"]);
         // They come back where they were.
@@ -1322,7 +1331,7 @@ mod a_change {
         let (mut rig, tab, spot) = Rig::with_alice();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
-        rig.write(WriteDeed::Delete(tab, vec![spot]));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
         assert!(rig.sheet().is_none());
         assert_eq!(rig.news()[0].status, Status::Warning);
         assert!(rig.unsaved(tab));
@@ -1334,7 +1343,7 @@ mod a_change {
         let mut rig = Rig::with_users(2);
         let tab = rig.open("users");
         let spot = rig.root().at("users/u0000");
-        rig.write(WriteDeed::Delete(tab, vec![spot.clone()]));
+        rig.write(WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked));
         // The page is asked for, and the document deleted, before it arrives.
         rig.ask(Reading::Refresh(tab));
         rig.spawner.run_until_stalled();
@@ -1367,7 +1376,7 @@ mod a_change {
 
         let bob = rig.root().at("users/bob");
         let there = rig.open("users");
-        rig.write(WriteDeed::Delete(there, vec![bob]));
+        rig.write(WriteDeed::Delete(there, vec![bob], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         assert!(rig.held("users/bob").is_none());
         rig.undo_last();
@@ -1567,7 +1576,11 @@ mod a_change {
         covers!("FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let there = rig.open("users");
-        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+        rig.write(WriteDeed::Delete(
+            there,
+            vec![rig.root().at("users/bob")],
+            Among::Picked,
+        ));
         rig.agree();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1617,7 +1630,7 @@ mod a_change {
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
         let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
-        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked));
         rig.agree();
         let words = rig.front.firestore.writing.last().unwrap().words("Shop");
         assert_eq!(words, "deleting 2 documents in Shop");
@@ -1628,7 +1641,11 @@ mod a_change {
         covers!("FS-302");
         let (mut rig, tab, spot) = Rig::with_alice();
         let there = rig.open("users");
-        rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+        rig.write(WriteDeed::Delete(
+            there,
+            vec![rig.root().at("users/bob")],
+            Among::Picked,
+        ));
         rig.agree();
         let edit = rig.edit(tab, &spot);
         rig.types(edit, "name", text("Alicia"));
@@ -1861,7 +1878,7 @@ mod a_change {
             let spot = Spot::database(&rig.connection, database).at("users/u0000");
             rig.read(Reading::Open(spot.clone()));
             let tab = rig.front.firestore_tab().unwrap().0;
-            let deed = WriteDeed::Delete(tab, vec![spot]);
+            let deed = WriteDeed::Delete(tab, vec![spot], Among::Picked);
             if database == "second" {
                 rig.write(deed);
                 rig.agree();
@@ -2082,7 +2099,7 @@ mod a_change {
     /// Deletes the documents of the collection `users` with these IDs.
     fn deletes(rig: &Rig, tab: TabId, ids: &[&str]) -> WriteDeed {
         let spots = ids.iter().map(|id| rig.root().at(format!("users/{id}")));
-        WriteDeed::Delete(tab, spots.collect())
+        WriteDeed::Delete(tab, spots.collect(), Among::Picked)
     }
 
     #[test]
@@ -2284,7 +2301,7 @@ mod a_change {
         let tab = rig.open("users");
         let of = |at: usize| rig.root().at(format!("users/u{at:04}"));
         let all: Vec<Spot> = (0..30).map(of).collect();
-        rig.write(WriteDeed::Delete(tab, all));
+        rig.write(WriteDeed::Delete(tab, all, Among::Picked));
         rig.agree();
         for at in 0..30 {
             rig.other_writes(
@@ -2484,7 +2501,11 @@ mod a_change {
             let mut rig = Rig::with_users(3);
             let tab = rig.open("users");
             let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
-            lose(&mut rig, applied, WriteDeed::Delete(tab, two.to_vec()));
+            lose(
+                &mut rig,
+                applied,
+                WriteDeed::Delete(tab, two.to_vec(), Among::Picked),
+            );
             let commits = rig.commits();
             let news = rig.news();
             let Some(Next::LookUp(number)) = news.last().unwrap().offer.clone() else {
@@ -2508,7 +2529,11 @@ mod a_change {
         for applied in [true, false] {
             let (mut rig, ..) = Rig::with_alice();
             let there = rig.open("users");
-            rig.write(WriteDeed::Delete(there, vec![rig.root().at("users/bob")]));
+            rig.write(WriteDeed::Delete(
+                there,
+                vec![rig.root().at("users/bob")],
+                Among::Picked,
+            ));
             rig.agree();
             let undo = rig.last_undo();
             lose(&mut rig, applied, undo);
@@ -2540,7 +2565,7 @@ mod a_change {
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
         let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
-        rig.write(WriteDeed::Delete(tab, two.to_vec()));
+        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked));
         rig.agree();
         rig.set("safety.large_read_items", 1);
         rig.settle();
@@ -2583,7 +2608,7 @@ mod a_change {
         let tab = rig.open("users");
         let of = |id: &str| rig.root().at(format!("users/{id}"));
         let two = vec![of("u0000"), of("u0001")];
-        rig.write(WriteDeed::Delete(tab, two));
+        rig.write(WriteDeed::Delete(tab, two, Among::Picked));
         let mut asked = Vec::new();
         while matches!(rig.sheet(), Some(Sheet::Question(_))) {
             asked = rig.question().lines.clone();
@@ -2614,7 +2639,7 @@ mod a_change {
         let of = rig.front.firestore.collection_mut(tab).unwrap();
         of.select([1, 3], Some(3));
         let first = rig.root().at("users/u0000");
-        rig.write(WriteDeed::Delete(tab, vec![first]));
+        rig.write(WriteDeed::Delete(tab, vec![first], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         let of = rig.front.firestore.collection(tab).unwrap();
         assert_eq!(**of.selected(), BTreeSet::from([0, 2]));

@@ -8,7 +8,7 @@ use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
 use crate::changing::{act, select_to};
-use crate::editing::select;
+use crate::editing::{held, select};
 use crate::firestore::{DEFAULT, collection, ids, menu_of, stocked};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
@@ -132,6 +132,101 @@ fn a_menu_of_a_document_that_went_does_nothing_and_says_so() {
         assert_says(&mut stage, said);
         assert_eq!(stage.clipboard().unwrap(), "before", "{offers:?}");
         assert!(!says(&mut stage, "age of"), "{offers:?}");
+    }
+}
+
+/// Shows the users in the view `view`, or as cards, and opens the menu of `on` while a refresh is
+/// on its way that finds `gone` deleted by others.
+fn menu_while_one_goes(
+    rig: &Rig,
+    view: &str,
+    selected: Option<(&str, &str)>,
+    on: &str,
+    gone: &str,
+) -> Stage<AppView> {
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(rig, &mut stage, "users");
+    match view {
+        "Cards" => {
+            rig.adapt(&mut stage, window(400.0, 1_600.0));
+            rig.settle(&mut stage);
+        }
+        "Table" => {}
+        _ => rig.click(&mut stage, "RadioButton", view),
+    }
+    if let Some((first, last)) = selected {
+        select_to(rig, &mut stage, first, last);
+    }
+    rig.network
+        .firestore(|firestore| firestore.remove(DEFAULT, &format!("users/{gone}")));
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    let role = if view == "Cards" {
+        "ListItem"
+    } else {
+        "GridCell"
+    };
+    menu_of(rig, &mut stage, role, on);
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(!says(&mut stage, &format!("users/{gone}")));
+    stage
+}
+
+/// The documents that the open question is about.
+fn asked_about(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let named = tree.all("Label").map(|label| label.name.clone());
+    named.filter(|name| name.starts_with("users/")).collect()
+}
+
+#[test]
+fn an_open_menu_deletes_the_document_it_was_opened_on_in_every_view() {
+    covers!(UI: "FS-091", "SEC-052", "FS-021");
+    for view in ["Table", "Tree", "Cards"] {
+        let rig = stocked();
+        let mut stage = menu_while_one_goes(&rig, view, None, "chidi", "ada");
+        rig.click(&mut stage, "MenuItem", "Delete the document…");
+        assert!(has(&mut stage, "AlertDialog", "Delete chidi?"), "{view}");
+        assert_eq!(asked_about(&mut stage), ["users/chidi"], "{view}");
+        rig.click(&mut stage, "Button", "Delete the document");
+        assert!(held(&rig, "users/chidi").is_none(), "{view}");
+        assert!(held(&rig, "users/dana").is_some(), "{view}");
+    }
+    // The menu is of the documents that were selected, though they stand in other places now.
+    let rig = stocked();
+    let selected = Some(("berto", "dana"));
+    let mut stage = menu_while_one_goes(&rig, "Table", selected, "chidi", "ada");
+    rig.click(&mut stage, "MenuItem", "Delete 3 documents…");
+    let three = ["users/berto", "users/chidi", "users/dana"];
+    assert_eq!(asked_about(&mut stage), three);
+}
+
+#[test]
+fn a_menu_changes_nothing_when_a_document_of_it_went_and_says_so() {
+    covers!(UI: "FS-216", "FS-218", "FS-091");
+    let three = Some(("berto", "dana"));
+    let one = "Delete the document…";
+    let field = "In the 3 selected documents";
+    let cases = [
+        ("Table", None, vec![one]),
+        ("Tree", None, vec![one]),
+        ("Cards", None, vec![one]),
+        ("Table", None, vec!["Duplicate the document…"]),
+        ("Table", three, vec!["Delete 3 documents…"]),
+        ("Table", three, vec![field, "Remove a field…"]),
+    ];
+    for (view, selected, offers) in cases {
+        let rig = stocked();
+        let mut stage = menu_while_one_goes(&rig, view, selected, "chidi", "chidi");
+        for offer in &offers {
+            rig.click(&mut stage, "MenuItem", offer);
+        }
+        assert_says(&mut stage, "so nothing was done");
+        let tree = stage.tree();
+        let asks = tree.nodes.iter().any(|node| node.role.ends_with("Dialog"));
+        assert!(!asks, "{view}, {offers:?}");
+        assert_eq!(rig.network.commits(), 0);
     }
 }
 

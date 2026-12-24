@@ -176,7 +176,7 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
     };
     let count = many.count();
     let about = match many.among {
-        Among::Selected => tr!(
+        Among::Picked | Among::AllSelected => tr!(
             one: "In the {count} selected document. Nothing is sent before you agree below.",
             other: "In the {count} selected documents. Nothing is sent before you agree below.",
             count = count
@@ -571,7 +571,7 @@ impl AppView {
         let collection = self.front.firestore.collection(tab);
         // What stands for everything leaves out no document in silence (SEC-061).
         let not_all = collection
-            .filter(|it| among == Among::Loaded || it.is_everything(spots))
+            .filter(|_| among.is_everything())
             .and_then(Collection::why_not_all);
         let too_many = too_many(count);
         // What cannot be chosen names no documents.
@@ -603,7 +603,7 @@ impl AppView {
         };
         let [add, rename, remove] = inner;
         let menu = match among {
-            Among::Selected => tr!(
+            Among::Picked | Among::AllSelected => tr!(
                 one: "In the {count} selected document",
                 other: "In the {count} selected documents",
                 count = count

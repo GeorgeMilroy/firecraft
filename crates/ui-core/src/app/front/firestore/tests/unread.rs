@@ -11,6 +11,7 @@ mod counted {
     use crate::app::front::firestore::collection::DataView;
     use crate::app::front::firestore::halted::Halted;
     use crate::app::front::firestore::query::form::Form;
+    use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::words::{Sought, refusal};
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::workspace::model::TabId;
@@ -64,6 +65,7 @@ mod counted {
         (rig, tab)
     }
 
+    /// What a menu that is opened now offers for the selected documents.
     fn delete(rig: &Rig, tab: TabId) -> WriteDeed {
         let collection = rig.front.firestore.collection(tab).unwrap();
         let rows = collection
@@ -71,7 +73,9 @@ mod counted {
             .iter()
             .map(|at| &**collection.rows().get(*at).unwrap());
         let spots = rows.map(|row| rig.root().at(format!("users/{}", row.id)));
-        WriteDeed::Delete(tab, spots.collect())
+        let spots: Vec<Spot> = spots.collect();
+        let among = collection.among(&spots);
+        WriteDeed::Delete(tab, spots, among)
     }
 
     #[test]
@@ -330,6 +334,107 @@ mod counted {
         is_refused(&mut rig);
     }
 
+    /// Has the first page read again, after which nothing is selected.
+    fn refresh(rig: &mut Rig, tab: TabId, unread: u64) {
+        rig.read(Reading::Refresh(tab));
+        let collection = rig.collection(tab);
+        assert!(collection.selected().is_empty());
+        assert_eq!(collection.unread(), unread);
+    }
+
+    #[test]
+    fn an_offer_to_delete_everything_is_judged_by_what_a_refresh_brought() {
+        covers!("SEC-061");
+        // The menu was open while the refresh brought one.
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.put("users/u0003a", json!({SECRET: {"laterValue": SECRET}}));
+        refresh(&mut rig, tab, 1);
+        rig.read(Reading::Write(all));
+        is_refused(&mut rig);
+
+        // The first refresh brought none, and what is asked then is about everything all the same.
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        refresh(&mut rig, tab, 0);
+        rig.read(Reading::Write(all));
+        assert!(rig.front.firestore.writing.sheet().is_some());
+        rig.put("users/u0003a", json!({SECRET: {"laterValue": SECRET}}));
+        refresh(&mut rig, tab, 1);
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        is_refused(&mut rig);
+
+        // Rows that were picked are deleted, whatever a refresh brought.
+        let (mut rig, tab) = all_of_the_first_page();
+        rig.collection(tab).select(0..2, Some(0));
+        let picked = delete(&rig, tab);
+        rig.put("users/u0003a", json!({SECRET: {"laterValue": SECRET}}));
+        refresh(&mut rig, tab, 1);
+        rig.read(Reading::Write(picked));
+        let agreed = yes(&rig);
+        rig.read(agreed);
+        assert!(!is_there(&rig, "u0000") && !is_there(&rig, "u0001"));
+        assert!(is_there(&rig, "u0002"));
+    }
+
+    #[test]
+    fn a_refresh_that_arrived_is_taken_in_before_an_offer_is_judged() {
+        covers!("SEC-061");
+        let (mut rig, tab) = all_of_the_first_page();
+        let all = delete(&rig, tab);
+        rig.put("users/u0003a", json!({SECRET: {"laterValue": SECRET}}));
+        rig.ask(Reading::Refresh(tab));
+        rig.spawner.run_until_stalled();
+        assert_eq!(rig.collection(tab).unread(), 0, "nothing looked at it yet");
+        rig.ask(Reading::Write(all));
+        // It is said at once, before anything is asked of the engine.
+        is_refused(&mut rig);
+    }
+
+    #[test]
+    fn an_offer_for_documents_that_are_not_all_shown_any_more_does_nothing_and_says_so() {
+        covers!("SEC-061");
+        for all in [false, true] {
+            let mut rig = with_unread(5, &[]);
+            let tab = rig.open("users");
+            rig.collection(tab).select_as(0..5, Some(0), all);
+            let offer = delete(&rig, tab);
+            rig.network
+                .documents
+                .lock()
+                .unwrap()
+                .remove("(default)", "users/u0003");
+            refresh(&mut rig, tab, 0);
+            rig.read(Reading::Write(offer));
+            assert!(rig.front.firestore.writing.sheet().is_none());
+            let news = rig.front.firestore.writing.take_news();
+            assert!(news[0].text.contains("so nothing was done"), "{all}");
+            assert!(is_there(&rig, "u0000") && is_there(&rig, "u0004"));
+        }
+
+        // The tab shows another collection by now, so that nothing says what everything is.
+        let (mut rig, tab) = all_of_the_first_page();
+        let offer = delete(&rig, tab);
+        let other = rig.root().at("teams");
+        rig.read(Reading::Open(other));
+        rig.front.firestore.writing.take_news();
+        rig.read(Reading::Write(offer));
+        assert!(rig.front.firestore.writing.sheet().is_none());
+        let news = rig.front.firestore.writing.take_news();
+        assert!(news[0].text.contains("so nothing was done"));
+
+        // Or it is closed.
+        let (mut rig, tab) = all_of_the_first_page();
+        let offer = delete(&rig, tab);
+        rig.front.workspace.close(tab, String::from("users"));
+        rig.settle();
+        rig.read(Reading::Write(offer));
+        assert!(rig.front.firestore.writing.sheet().is_none());
+        let news = rig.front.firestore.writing.take_news();
+        assert!(news[0].text.contains("so nothing was done"));
+    }
+
     #[test]
     fn one_document_that_changed_is_not_deleted_as_everything_any_more() {
         covers!("SEC-061");
@@ -380,12 +485,13 @@ mod counted {
         let tab = rig.open("users");
         rig.collection(tab).select_as(0..1, Some(0), true);
         let all = delete(&rig, tab);
-        rig.read(Reading::Write(all.clone()));
+        rig.read(Reading::Write(all));
         assert!(rig.front.firestore.writing.sheet().is_none());
         assert_eq!(rig.front.firestore.writing.take_news().len(), 1);
         // The one document that is pointed at in the tree was picked.
         rig.collection(tab).looks.view = DataView::Tree;
-        rig.read(Reading::Write(all));
+        let one = delete(&rig, tab);
+        rig.read(Reading::Write(one));
         assert!(rig.front.firestore.writing.sheet().is_some());
     }
 

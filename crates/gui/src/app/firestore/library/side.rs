@@ -1,7 +1,7 @@
 //! The saved queries in the navigator (FS-056): those that can run on the connection it shows, in
 //! their folders.
 
-use firecraft_engine::commands::saved_queries::SavedQueryView;
+use firecraft_engine::commands::saved_queries::{SavedQueryView, ScopeView};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
@@ -131,6 +131,8 @@ impl AppView {
         };
         let deed =
             |label, icon, deed| Deed::new(label, Some(icon), vec![read(Reading::Library(deed))]);
+        let several = matches!(&query.scope, ScopeView::Databases(all) if all.len() > 1);
+        let alone = (!several).then(|| tr!("It is not saved for several databases."));
         vec![
             Deed::does(tr!("Open in the builder"), Some(Icon::Pencil), open(false))
                 .unless(gone())
@@ -138,6 +140,14 @@ impl AppView {
             Deed::does(tr!("Run"), None, open(true))
                 .unless(gone())
                 .into(),
+            deed(
+                tr!("Run on its databases…"),
+                Icon::Database,
+                LibraryDeed::RunOnScope(id.to_owned()),
+            )
+            .unless(gone())
+            .unless(alone)
+            .into(),
             Deed::new(
                 tr!("Peek"),
                 Some(Icon::Eye),

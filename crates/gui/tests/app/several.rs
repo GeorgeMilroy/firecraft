@@ -1,6 +1,8 @@
 //! One query on several targets: where it runs is asked, each target says its own, and an action
 //! reaches the document of the row's own target.
 
+use firecraft_engine::commands::connections::{Remove, RemoveParams};
+use firecraft_engine::commands::saved_queries::{DatabaseParams, Save, SaveParams, ScopeParams};
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
@@ -17,6 +19,7 @@ use crate::shell::{is_sound, is_walked, windows};
 
 const LIVE: &str = "Shop, live · Production / (default)";
 const LOCAL: &str = "On this machine · Local / (default)";
+const STAGING: &str = "Shop, staging · Staging · read-only / (default)";
 
 /// The projects, of which the emulator has two of the same people and one of its own.
 fn peopled() -> Rig {
@@ -33,6 +36,38 @@ fn peopled() -> Rig {
         }
     });
     rig
+}
+
+/// A query on the people of three connections, of which one was removed since.
+fn saved_for_three(rig: &Rig) {
+    let database = |name: &str| {
+        let all = rig.connections();
+        let connection = all.iter().find(|it| it.name == name).unwrap();
+        DatabaseParams {
+            connection: connection.id.clone(),
+            database: String::from("(default)"),
+        }
+    };
+    let gone = database("Analytics");
+    let scope = vec![
+        database("Shop, live"),
+        gone.clone(),
+        database("On this machine"),
+    ];
+    rig.call::<Save>(SaveParams {
+        name: Some(String::from("Everywhere")),
+        scope: Some(ScopeParams::Databases(scope)),
+        query: Some(
+            json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "users"}]}}),
+        ),
+        ..SaveParams::default()
+    })
+    .unwrap();
+    let params = RemoveParams {
+        connection: gone.connection,
+    };
+    rig.call_confirming::<Remove>(params, "Analytics").unwrap();
 }
 
 /// Opens the question where the query of the tab in front runs.
@@ -334,4 +369,38 @@ fn the_question_and_the_result_are_spoken_and_walked_at_every_width() {
             .is_some_and(|it| it.name == "Refresh")
     );
     all(&mut stage, "the result");
+}
+
+#[test]
+fn a_saved_query_offers_and_reads_only_the_databases_it_is_saved_for() {
+    covers!(UI: "FS-212", "FS-057");
+    let rig = peopled();
+    saved_for_three(&rig);
+    let mut stage = building(&rig);
+    rig.network.forget_sent();
+    let row = stage.tree().starting("TreeItem", "Everywhere");
+    stage.click_with(
+        row.middle(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Run on its databases…");
+    // Neither another database nor another collection can be added.
+    let tree = stage.tree();
+    let dialog = tree.find("Dialog", "Where should the query run?").unwrap();
+    let offered: Vec<_> = tree
+        .all("CheckBox")
+        .filter(|it| tree.is_inside(it, dialog))
+        .map(|it| (it.name.clone(), it.disabled))
+        .collect();
+    assert_eq!(offered.len(), 4, "{offered:?}");
+    assert_eq!(offered.iter().filter(|it| it.1).count(), 1, "{offered:?}");
+    assert!(!offered.iter().any(|it| it.0 == STAGING), "{offered:?}");
+    assert!(tree.find("TextInput", "Another collection").is_none());
+    assert!(says(&mut stage, "Unknown connection"));
+    pictures(&rig, &mut stage, "targets-scope", true);
+    confirm(&rig, &mut stage);
+    assert_eq!(queries(&rig), 2);
+    assert_eq!(ids(&mut stage).len(), 9);
 }

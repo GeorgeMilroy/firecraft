@@ -6,10 +6,12 @@ mod targets {
     use firecraft_engine::Caller;
     use firecraft_engine::commands::connections::{Remove, RemoveParams};
     use firecraft_engine::commands::query_history;
+    use firecraft_engine::commands::saved_queries::{self, DatabaseParams, ScopeParams};
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::{Action, Found, Reading, Rig, SECRET, Why, tab_name};
+    use crate::app::front::firestore::library::LibraryDeed;
     use crate::app::front::firestore::several::Several;
     use crate::app::front::firestore::several::goal::Way;
     use crate::app::front::firestore::spot::Spot;
@@ -418,6 +420,57 @@ mod targets {
         rig.read(Reading::Load(rig.front()));
         assert!(rig.result().is_lost());
         assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn of_a_saved_query_are_those_it_is_saved_for() {
+        covers!("FS-212");
+        let (mut rig, _) = two(3, 3);
+        let second = rig.add_emulator("second-project", "Second");
+        rig.settle();
+        let database = |connection: &str, database: &str| DatabaseParams {
+            connection: connection.to_owned(),
+            database: database.to_owned(),
+        };
+        let params = saved_queries::SaveParams {
+            name: Some(String::from("Everywhere")),
+            scope: Some(ScopeParams::Databases(vec![
+                database(&rig.connection, DEFAULT),
+                database(&rig.connection, "other"),
+                database(&second, DEFAULT),
+            ])),
+            query: Some(
+                json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+                "structuredQuery": {"from": [{"collectionId": "orders"}]}}),
+            ),
+            ..Default::default()
+        };
+        let id = rig.call::<saved_queries::Save>(params).id;
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams { connection: second };
+        let _removing = engine.call_confirming::<Remove>(params, vec![String::from("Second")]);
+        rig.settle();
+        rig.forget();
+        rig.read(Reading::Library(LibraryDeed::RunOnScope(id)));
+        let choosing = rig.front.firestore.choosing.as_mut().unwrap();
+        assert!(choosing.scoped);
+        // The databases of the scope and no others; the one that is gone says why it is skipped.
+        let (listed, _) = choosing.listed();
+        assert_eq!(listed.len(), 3);
+        assert!(listed[2].1.why_not.as_ref().unwrap().starts_with("Skipped"));
+        choosing.choose(2, true);
+        assert_eq!(choosing.count(), 2);
+        assert!(
+            !choosing.add_path("users", false),
+            "it reads what it is saved for"
+        );
+        assert_eq!(rig.sent(), 0);
+        rig.read(Reading::RunOnTargets(true));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (2, 6));
+        assert!(matches!(
+            rig.result().lines()[0].goal.way,
+            Way::Collection(_)
+        ));
     }
 
     #[test]

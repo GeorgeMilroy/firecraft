@@ -661,6 +661,8 @@ All notable changes to FireCraft are recorded here. The format follows
   collection groups. Its results stand in one read-only tab with a Target column that stays in
   place. Each target is read, paged, counted and refused on its own, and a row opens in a tab of
   its own connection.
+- A query saved for a set of databases runs on all of them from its menu. A database whose
+  connection is not saved any more is shown and skipped, with the reason.
 
 ### Changed
 

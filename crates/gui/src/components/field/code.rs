@@ -73,11 +73,71 @@ pub(super) struct Code {
     line_height: f32,
 }
 
-/// `text` as such a field takes it.
-pub(super) fn taken(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
-        .replace('\t', STEP)
+/// Whether a place in JSON is in a string, read from what stands before it.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    in_string: bool,
+    /// Behind a backslash.
+    escaped: bool,
+}
+
+impl Place {
+    fn pass(&mut self, c: char) {
+        if self.in_string && !self.escaped {
+            self.escaped = c == '\\';
+            self.in_string = c != '"';
+        } else {
+            self.in_string |= c == '"';
+            self.escaped = false;
+        }
+    }
+}
+
+/// `text` as such a field takes it behind `before`: outside of strings a tab is an indent and
+/// whatever ends a line a line break. In a string they are part of a value, which stays what it
+/// was: a tab and a separator that JSON allows there are written as their escapes. A line break
+/// in a string stays one, which is no JSON and is refused as such.
+pub(super) fn taken(before: &str, text: &str) -> String {
+    // No string goes on in the next line. Where one does, the text is no JSON yet, and what may be
+    // in a string counts as in one: an escape too many is seen, and a value changed is not.
+    let (mut whole, mut line) = (Place::default(), Place::default());
+    let mut pass = |c: char| {
+        whole.pass(c);
+        line.pass(c);
+        if c == '\n' {
+            line = Place::default();
+        }
+        [whole, line]
+    };
+    let mut places = [Place::default(); 2];
+    for c in before.chars() {
+        places = pass(c);
+    }
+    let mut taken = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    while let Some(c) = letters.next() {
+        let in_string = places.iter().any(|place| place.in_string);
+        let escaped = places.iter().any(|place| place.escaped);
+        let c = match c {
+            '\r' => {
+                letters.next_if_eq(&'\n');
+                '\n'
+            }
+            '\u{2028}' | '\u{2029}' if !in_string => '\n',
+            _ => c,
+        };
+        match c {
+            // Behind a backslash an escape would be another text.
+            _ if escaped => taken.push(c),
+            '\t' if in_string => taken.push_str("\\t"),
+            '\u{2028}' => taken.push_str("\\u2028"),
+            '\u{2029}' => taken.push_str("\\u2029"),
+            '\t' => taken.push_str(STEP),
+            _ => taken.push(c),
+        }
+        places = pass(c);
+    }
+    taken
 }
 
 impl TextField {
@@ -604,5 +664,40 @@ impl Element for Lines {
             field.bounds = Some(bounds);
             field.scrolled = prepared.scrolled;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::taken;
+
+    #[test]
+    fn what_is_pasted_into_json_keeps_its_strings() {
+        covers!(UI: "UX-112");
+        for (before, text, there) in [
+            ("", "{\"name\": \"a\tb\"}", "{\"name\": \"a\\tb\"}"),
+            ("", "{\r\n\t\"a\":\t1\r}", "{\n  \"a\":  1\n}"),
+            (
+                "",
+                "[\"a\u{2028}\u{2029}\"\u{2028}]",
+                "[\"a\\u2028\\u2029\"\n]",
+            ),
+            // The quotes and backslashes that are escaped end no string.
+            ("", "[\"\\\"\t\\\\\",\t1]", "[\"\\\"\\t\\\\\",  1]"),
+            // A part of a text goes where the caret is.
+            ("{\"name\": \"a", "\tb", "\\tb"),
+            ("{\"name\": \"a\"", "\t}", "  }"),
+            // A second backslash would make another, valid text of what is no JSON.
+            ("[\"", "\\\t", "\\\t"),
+            ("[\"\\", "\u{2028}", "\u{2028}"),
+            // A string that goes on in the next line is no JSON, and hides no tab either.
+            ("", "[\"a\n\tb\"]", "[\"a\n\\tb\"]"),
+            // Nor does a line in which a quote is missing change the values of the next.
+            ("{\"a: 1,\n\"b\": \"", "\t", "\\t"),
+        ] {
+            assert_eq!(taken(before, text), there, "{before:?} {text:?}");
+        }
     }
 }

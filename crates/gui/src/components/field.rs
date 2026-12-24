@@ -819,7 +819,13 @@ impl TextField {
             let text = text.trim_end_matches(['\r', '\n']);
             self.edit(range, text, Edit::Whole, window, cx);
         } else {
-            self.edit(range, &self.taken(text), Edit::Whole, window, cx);
+            self.edit(
+                range.clone(),
+                &self.taken(range.start, text),
+                Edit::Whole,
+                window,
+                cx,
+            );
         }
     }
 
@@ -861,10 +867,10 @@ impl TextField {
         true
     }
 
-    /// `text`, which was not refused, as this field takes it.
-    fn taken(&self, text: &str) -> String {
+    /// `text`, which was not refused, as this field takes it at the place `at`.
+    fn taken(&self, at: usize, text: &str) -> String {
         if self.code.is_some() {
-            code::taken(text)
+            code::taken(self.text.get(..at).unwrap_or_default(), text)
         } else if self.breaks == Breaks::AtEnd {
             text.trim_end_matches(ends_line).to_owned()
         } else {
@@ -1093,8 +1099,9 @@ impl EntityInputHandler for TextField {
         } else {
             Edit::Whole
         };
-        let mut line = if new.contains(ends_line) {
-            self.taken(new)
+        let tab = self.code.is_some() && new.contains('\t');
+        let mut line = if tab || new.contains(ends_line) {
+            self.taken(self.within(&range).start, new)
         } else {
             new.to_owned()
         };
@@ -1122,7 +1129,7 @@ impl EntityInputHandler for TextField {
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selected.clone());
         let range = self.within(&range);
-        let line = self.taken(new);
+        let line = self.taken(range.start, new);
         let start = range.start;
         if !self.edit(range, &line, Edit::Whole, window, cx) {
             return;

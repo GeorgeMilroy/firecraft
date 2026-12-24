@@ -4,7 +4,7 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
 
-use crate::editing::{beside, editing, part};
+use crate::editing::{beside, editing, held, part};
 use crate::fields::from_header;
 use crate::firestore::{collection, stocked};
 use crate::pictures::{ending, everywhere, first, pictures};
@@ -190,4 +190,45 @@ fn a_text_to_search_for_takes_no_second_line() {
     fill(&rig, &mut stage, "Find", "berto");
     assert!(!says(&mut stage, "has several lines"));
     assert!(has(&mut stage, "GridCell", "berto"));
+}
+
+#[test]
+fn json_that_is_pasted_keeps_the_tabs_and_separators_of_its_values() {
+    covers!(UI: "UX-112", "FS-086");
+    for (pasted, shown, value) in [
+        ("a\tb", "a\\tb", "a\tb"),
+        ("a\u{2028}b", "a\\u2028b", "a\u{2028}b"),
+    ] {
+        let rig = stocked();
+        let mut stage = editing(&rig, "ada");
+        let json = last(&mut stage, "RadioButton", "JSON");
+        stage.click(&json);
+        rig.settle(&mut stage);
+        let field =
+            |stage: &mut Stage<AppView>| last(stage, "MultilineTextInput", "Fields as Typed JSON");
+        let json = field(&mut stage);
+        paste(
+            &rig,
+            &mut stage,
+            &json,
+            &format!("{{\n\t\"name\": \"{pasted}\"\n}}"),
+        );
+        let json = field(&mut stage);
+        assert_eq!(json.value, format!("{{\n  \"name\": \"{shown}\"\n}}"));
+        rig.press(&mut stage, "ctrl-s");
+        rig.click(&mut stage, "Button", "Save");
+        assert_eq!(
+            held(&rig, "users/ada"),
+            Some(serde_json::json!({"name": {"stringValue": value}}))
+        );
+    }
+    let rig = stocked();
+    let mut stage = building(&rig);
+    condition(&rig, &mut stage, "name", "==", "Ada");
+    as_json(&rig, &mut stage);
+    let json = stage.node("MultilineTextInput", "Query as JSON");
+    paste(&rig, &mut stage, &json, &json.value.replace("Ada", "A\tda"));
+    let now = stage.node("MultilineTextInput", "Query as JSON");
+    assert_eq!(now.value, json.value.replace("Ada", "A\\tda"));
+    assert!(!stage.node("Button", "Run").disabled);
 }

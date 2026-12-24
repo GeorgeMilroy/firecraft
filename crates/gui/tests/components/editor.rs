@@ -12,7 +12,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::data_views::editors::{BytesForm, Draft};
 use gpui::prelude::*;
-use gpui::{Context, Entity, Subscription, Window, div};
+use gpui::{Context, Entity, EntityInputHandler, Subscription, Window, div};
 
 struct Held<V> {
     view: Entity<V>,
@@ -388,4 +388,18 @@ fn a_field_of_several_lines_answers_the_keys_of_a_mac() {
     stage.press("ctrl-home");
     stage.enter("c");
     assert_eq!(written(&mut stage), "bc");
+}
+
+#[test]
+fn what_the_system_enters_into_json_is_taken_as_a_paste_is() {
+    covers!(UI: "UX-112");
+    let mut stage = writing("");
+    for text in ["{\t\"a\": \"", "b\tc", "\"}"] {
+        stage.change(|held, window, cx| {
+            held.view.update(cx, |field, cx| {
+                field.replace_text_in_range(None, text, window, cx);
+            });
+        });
+    }
+    assert_eq!(written(&mut stage), "{  \"a\": \"b\\tc\"}");
 }

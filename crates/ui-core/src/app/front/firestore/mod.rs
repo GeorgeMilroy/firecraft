@@ -1524,6 +1524,19 @@ impl Firestore {
             }
             LibraryDeed::Delete(what) => self.library.ask_delete(engine, connections, what),
             LibraryDeed::Fold(folder) => self.library.fold(folder),
+            LibraryDeed::SaveNow(tab) => {
+                let edition = self.edition_in(tab);
+                let Some(collection) = self.collection(tab) else {
+                    return;
+                };
+                let checked = collection.builder.checked(edition);
+                let view = connections.get(&collection.spot().connection);
+                if let (Some(query), Some(view)) = (checked.runnable(), view) {
+                    let (query, spot) = (query.clone(), collection.spot().clone());
+                    let of = (tab, collection.mark().clone());
+                    self.library.save_now(engine, of, query, (view, &spot));
+                }
+            }
             LibraryDeed::SaveChanges(tab) => {
                 let edition = self.edition_in(tab);
                 let Some(collection) = self.collection(tab) else {

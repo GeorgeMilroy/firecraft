@@ -62,6 +62,7 @@ impl AppView {
         let controls = self.collection_controls(tab, collection, cx);
         let mut parts = vec![self.tab_bar(tab, collection.spot(), controls, theme, cx)];
         parts.extend(self.query_panel(tab, collection, theme, window, cx));
+        parts.extend(self.chips(tab, collection, theme, cx));
         parts.extend(self.totals(tab, collection, theme, cx));
         if !collection.is_read() {
             let again = Reading::Again(tab);

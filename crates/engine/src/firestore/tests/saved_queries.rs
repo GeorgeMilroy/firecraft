@@ -2431,3 +2431,26 @@ fn a_run_above_two_mebibytes_is_not_recorded() {
     );
     assert!(!logged.contains("xxxx"));
 }
+
+#[test]
+fn a_listed_query_says_which_editions_refuse_it() {
+    covers!("FS-048", "FS-056");
+    let source = new_source();
+    let rig = rig_with(&source);
+    let list = |op: &str, field: &str| {
+        json!({"fieldFilter": {"field": {"fieldPath": field}, "op": op,
+            "value": {"arrayValue": {"values": [{"integerValue": "1"}]}}}})
+    };
+    let query = |filters: Value| {
+        json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+            "structuredQuery": {"from": [{"collectionId": "users"}],
+                "where": {"compositeFilter": {"op": "AND", "filters": filters}}}})
+    };
+    let both = query(json!([list("NOT_IN", "a"), list("IN", "b")]));
+    rig.save("both", "", &json!("all"), &both);
+    rig.save("one", "", &json!("all"), &query(json!([list("IN", "b")])));
+    let listed = rig.ok("firestore.queries.list", &json!({}));
+    let refused = |at: usize| &listed["queries"][at]["query"]["refused_on"];
+    assert_eq!(*refused(0), json!(["standard"]));
+    assert_eq!(*refused(1), json!([]));
+}

@@ -10,8 +10,8 @@ mod kept_queries {
     use firecraft_engine::commands::saved_queries::{
         self, DatabaseParams, SavedQueryView, ScopeParams,
     };
-    use firecraft_model::firestore::Kind;
     use firecraft_model::firestore::query::{FieldOperator, WhenEmpty};
+    use firecraft_model::firestore::{Edition, Kind};
     use firecraft_testkit::covers;
     use serde_json::json;
 
@@ -1112,5 +1112,134 @@ mod kept_queries {
         assert!(!shown.contains(SECRET), "{shown}");
         let total = rig.call::<query_history::List>(query_history::ListParams::default());
         assert_eq!(total.total, 1);
+    }
+
+    #[test]
+    fn are_saved_in_one_step_under_a_name_that_is_free() {
+        covers!("FS-056", "SEC-128");
+        let mut rig = Rig::new();
+        rig.put("orders/one", json!({}));
+        let long = "o".repeat(300);
+        for path in [String::from("orders"), long, String::from("or\u{202e}ders")] {
+            let tab = rig.open(&path);
+            for status in ["open", "shut"] {
+                rig.run_status(tab, status);
+                rig.deed(LibraryDeed::SaveNow(tab));
+                rig.settle();
+                assert!(rig.front.firestore.library.problem.is_none(), "{path}");
+                // It is the one of the tab now, and is offered to be renamed once.
+                let (id, name) = rig.front.firestore.library.just_named().unwrap();
+                let origin = rig.collection(tab).origin().unwrap();
+                assert_eq!((&origin.id, &origin.name), (&id, &name));
+                assert!(rig.front.firestore.library.just_named().is_none());
+                assert!(name.chars().count() <= saved_queries::MAX_NAME_CHARACTERS);
+                assert!(name.contains(" 2025-12-19T00:00:"), "{name}");
+            }
+        }
+        // A name that is taken in the scope gets a number.
+        for second in 0..60 {
+            let of = DatabaseParams {
+                connection: rig.connection.clone(),
+                database: String::from("(default)"),
+            };
+            rig.call::<saved_queries::Save>(saved_queries::SaveParams {
+                name: Some(format!("orders 2025-12-19T00:00:{second:02}")),
+                scope: Some(ScopeParams::Databases(vec![of])),
+                query: Some(
+                    json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+                    "structuredQuery": {"from": [{"collectionId": "orders"}]}}),
+                ),
+                replace: true,
+                ..Default::default()
+            });
+        }
+        let tab = rig.open("orders");
+        rig.run_status(tab, "open");
+        rig.deed(LibraryDeed::SaveNow(tab));
+        rig.settle();
+        let names =
+            |rig: &Rig| -> Vec<String> { rig.saved().into_iter().map(|it| it.name).collect() };
+        assert!(
+            names(&rig).iter().any(|name| name.ends_with(" (2)")),
+            "{:?}",
+            names(&rig)
+        );
+    }
+
+    #[test]
+    fn fit_a_collection_by_their_scope_and_their_target() {
+        covers!("FS-056", "FS-048", "SEC-091");
+        let mut rig = Rig::new();
+        let connection = rig.connection.clone();
+        let on = |database: &str| {
+            ScopeParams::Databases(vec![DatabaseParams {
+                connection: connection.clone(),
+                database: database.to_owned(),
+            }])
+        };
+        let of = |parent: &str, id: &str, group: bool| {
+            json!({"firecraft": "query", "formatVersion": 1, "parent": parent,
+                "structuredQuery": {"from": [{"collectionId": id, "allDescendants": group}]}})
+        };
+        for (name, scope, query) in [
+            ("here", on("(default)"), of("", "orders", false)),
+            ("elsewhere", on("other"), of("", "orders", false)),
+            (
+                "connection",
+                ScopeParams::Connection(connection.clone()),
+                of("", "orders", false),
+            ),
+            ("all", ScopeParams::All, of("", "orders", false)),
+            ("group", ScopeParams::All, of("", "orders", true)),
+            (
+                "below",
+                ScopeParams::All,
+                of("users/{uid}", "orders", false),
+            ),
+            (
+                "below ada",
+                ScopeParams::All,
+                of("users/ada", "orders", false),
+            ),
+            (
+                "twice",
+                ScopeParams::All,
+                of("users/{uid}/orders/{uid}", "lines", false),
+            ),
+        ] {
+            rig.call::<saved_queries::Save>(saved_queries::SaveParams {
+                name: Some(name.to_owned()),
+                scope: Some(scope),
+                query: Some(query),
+                ..Default::default()
+            });
+        }
+        rig.deed(LibraryDeed::ReadAgain);
+        rig.settle();
+        let fits = |rig: &Rig, path: &str, group: bool| -> Vec<String> {
+            let spot = Spot::database(&rig.connection, "(default)").at(path);
+            let view = rig.front.connections.get(&rig.connection).unwrap();
+            let library = &rig.front.firestore.library;
+            let chips = library.chips(&spot, group, view, Edition::Standard);
+            chips.into_iter().map(|chip| chip.name).collect()
+        };
+        assert_eq!(fits(&rig, "orders", false), ["all", "connection", "here"]);
+        assert_eq!(fits(&rig, "orders", true), ["group"]);
+        assert_eq!(
+            fits(&rig, "users/ada/orders", false),
+            ["below", "below ada"]
+        );
+        assert_eq!(fits(&rig, "users/bob/orders", false), ["below"]);
+        // One name stands for one ID.
+        assert_eq!(fits(&rig, "users/a/orders/a/lines", false), ["twice"]);
+        assert!(fits(&rig, "users/a/orders/b/lines", false).is_empty());
+        let view = rig.front.connections.get(&rig.connection).unwrap();
+        let spot = rig.root().at("orders");
+        let chips = rig
+            .front
+            .firestore
+            .library
+            .chips(&spot, false, view, Edition::Standard);
+        assert!(!format!("{chips:?}").contains("here"));
     }
 }

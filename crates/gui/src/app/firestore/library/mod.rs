@@ -2,6 +2,7 @@
 //! its tab; the saved queries, in the navigator; and the dialogs that name one, ask before one is
 //! deleted and ask for the values that a query leaves open. Opening one sends nothing.
 
+mod chips;
 mod choosing;
 mod dialogs;
 mod runs;
@@ -9,16 +10,20 @@ mod side;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::library::LibraryDeed;
+use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, Naming};
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::value::inert;
 use gpui::prelude::*;
-use gpui::{Context, Entity, Window};
+use std::collections::HashMap;
+
+use gpui::{Context, Entity, Subscription, Window};
 
 pub(in crate::app) use self::dialogs::{Fields, Kind};
 use super::super::AppView;
 use super::super::rows::Rows;
 use super::tab::read;
 use crate::components::tag::Tone;
-use crate::components::toast::{Toast, Toasts};
+use crate::components::toast::{Acted, Toast, ToastId, Toasts};
 
 /// What the view keeps itself for the runs and the saved queries.
 pub(in crate::app) struct Held {
@@ -30,12 +35,28 @@ pub(in crate::app) struct Held {
     opens: bool,
     /// A query was sent to several targets, and the focus goes to its result.
     pub(in crate::app) to_result: bool,
+    /// The saved queries that fit what the tabs in view show.
+    chips: HashMap<TabId, chips::Chips>,
+    /// What says that a query was saved in one step, and its ID: it can be renamed there.
+    named: Option<(ToastId, String)>,
+    _acted: Subscription,
 }
 
 impl Held {
-    pub(in crate::app) fn new(cx: &mut Context<AppView>) -> Self {
+    pub(in crate::app) fn new(window: &Window, cx: &mut Context<AppView>) -> Self {
+        let toasts = cx.new(|cx| Toasts::new(tr!("Dismiss"), cx));
+        let acted = cx.subscribe_in(&toasts, window, |this, _, acted: &Acted, window, cx| {
+            let named = this.held.named.take_if(|(toast, _)| *toast == acted.0);
+            if let Some((_, id)) = named {
+                let deed = LibraryDeed::Name(Naming::Rename(id));
+                this.perform(read(Reading::Library(deed)), window, cx);
+            }
+        });
         Self {
-            toasts: cx.new(|cx| Toasts::new(tr!("Dismiss"), cx)),
+            toasts,
+            chips: HashMap::new(),
+            named: None,
+            _acted: acted,
             rows: Rows::default(),
             opens: false,
             to_result: false,
@@ -61,6 +82,19 @@ impl AppView {
 
     /// Says what ended, and moves the focus to the query that was opened.
     pub(in crate::app) fn sync_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_chips();
+        if let Some((id, name)) = self.front.firestore.library.just_named() {
+            let said = tr!("The query was saved as {name}.", name = inert(&name).0);
+            let toast = Toast::new(Tone::Success, said).action(tr!("Rename"));
+            let toasts = &self.held.toasts;
+            let shown = toasts.update(cx, |toasts, cx| toasts.show(toast, window, cx));
+            // One at a time: the older one is in the navigator.
+            if let Some((before, _)) = self.held.named.replace((shown, id)) {
+                self.held
+                    .toasts
+                    .update(cx, |toasts, cx| toasts.dismiss(before, cx));
+            }
+        }
         let library = &mut self.front.firestore.library;
         let done = library.done.take();
         let problem = library.problem.take();

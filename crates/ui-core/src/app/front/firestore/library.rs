@@ -4,6 +4,9 @@
 //!
 //! Names, folders, paths and queries are the user's: no `Debug` form shows them (SEC-091).
 
+pub mod chips;
+mod quick;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -24,6 +27,7 @@ use firecraft_model::firestore::query::{
 use firecraft_model::json::Style;
 use firecraft_model::{Error, FactValue, UtcTime};
 
+use self::quick::Quick;
 use super::spot::Spot;
 use crate::app::connections::Connections;
 use crate::app::data::{Statement, failure, statement_by};
@@ -50,6 +54,8 @@ pub enum LibraryDeed {
     RunOnScope(String),
     /// Asks for the name to save something under, or the new name of something saved.
     Name(Naming),
+    /// Saves the query of the tab in one step, under a name made for it (FS-213).
+    SaveNow(TabId),
     /// Writes the query of the tab over the saved query that it was opened from.
     SaveChanges(TabId),
     /// Asks before something is deleted.
@@ -67,6 +73,7 @@ impl std::fmt::Debug for LibraryDeed {
             Self::OpenSaved { .. } => wire!("open_saved"),
             Self::RunOnScope(_) => wire!("run_on_scope"),
             Self::Name(_) => wire!("name"),
+            Self::SaveNow(_) => wire!("save_now"),
             Self::SaveChanges(_) => wire!("save_changes"),
             Self::Delete(_) => wire!("delete"),
             Self::Fold(_) => wire!("fold"),
@@ -147,6 +154,8 @@ struct Pages<T, O> {
     load: Option<Load<T>>,
     reading: Option<(T, Invocation<O>)>,
     stale: bool,
+    /// Counts what was read whole.
+    revision: u64,
 }
 
 impl<T, O> Default for Pages<T, O> {
@@ -155,6 +164,7 @@ impl<T, O> Default for Pages<T, O> {
             load: None,
             reading: None,
             stale: true,
+            revision: 0,
         }
     }
 }
@@ -188,10 +198,16 @@ impl<T: Default, O> Pages<T, O> {
         match result {
             Ok(page) => match take(&mut held, page) {
                 Some(next) => self.reading = Some((held, next)),
-                None => self.load = Some(Load::Ready(held)),
+                None => {
+                    self.load = Some(Load::Ready(held));
+                    self.revision = self.revision.wrapping_add(1);
+                }
             },
             // The state of the saved data says why while it is not open.
-            Err(error) if error.code() == STORE_UNAVAILABLE => self.load = None,
+            Err(error) if error.code() == STORE_UNAVAILABLE => {
+                self.load = None;
+                self.revision = self.revision.wrapping_add(1);
+            }
             Err(error) => self.load = Some(Load::Failed(report(&error, &what()))),
         }
     }
@@ -385,6 +401,25 @@ impl Saving {
             }
         };
         self.waits = Some(engine.call::<saved_queries::Save>(params));
+    }
+
+    /// What the tab learns once its query is `saved`.
+    fn saved(&self, saved: saved_queries::SaveOutput) -> Option<News> {
+        let (Naming::Written(tab), Some(mark), Some(written), (Some(mut query), _)) =
+            (&self.what, &self.mark, &self.query, self.as_saved())
+        else {
+            return None;
+        };
+        let named = query.database.take();
+        query.database.clone_from(&written.database);
+        let origin = Origin {
+            id: saved.id,
+            name: saved.name,
+            query,
+            named,
+            reads: self.ask_ids.then(|| written.target.clone()),
+        };
+        Some(News::Saved(*tab, mark.clone(), origin))
     }
 
     fn refuse(&mut self, error: &Error) {
@@ -641,6 +676,12 @@ pub struct Library {
     deleting: Vec<(Doomed, Pending)>,
     pub saving: Option<Saving>,
     changing: Vec<Changing>,
+    /// Those that are saved in one step.
+    quick: Vec<Quick>,
+    /// The one of them that was saved last, until the view has said it.
+    named: Option<(String, String)>,
+    /// The time on this device to the second, for a name.
+    pub(in super::super) now: String,
     /// What did not work, until the user has read it.
     pub problem: Option<ErrorReport>,
     /// What was done, for the view to say once.
@@ -753,7 +794,8 @@ impl Library {
             self.read_again();
         }
         self.follow_removals(engine, known);
-        let news = self.follow_saves();
+        let mut news = self.follow_saves();
+        self.follow_quick(engine, &mut news);
         // What was just changed is read again at once: nothing else may wake the interface.
         self.read(engine, state, shown);
         (self.follow_opening(), news)
@@ -792,7 +834,11 @@ impl Library {
             );
         }
         if matches!(state, StoreState::Closed) {
-            self.saved = Pages::default();
+            let had = u64::from(self.saved.load.is_some());
+            self.saved = Pages {
+                revision: self.saved.revision.wrapping_add(had),
+                ..Pages::default()
+            };
         } else {
             let ask = |offset| {
                 engine.call::<saved_queries::List>(saved_queries::ListParams {
@@ -1148,20 +1194,7 @@ impl Library {
         saving.waits = None;
         match result {
             Ok(saved) => {
-                if let (Naming::Written(tab), Some(mark), Some(written), (Some(mut query), _)) =
-                    (&saving.what, &saving.mark, &saving.query, saving.as_saved())
-                {
-                    let named = query.database.take();
-                    query.database.clone_from(&written.database);
-                    let origin = Origin {
-                        id: saved.id,
-                        name: saved.name,
-                        query,
-                        named,
-                        reads: saving.ask_ids.then(|| written.target.clone()),
-                    };
-                    news.push(News::Saved(*tab, mark.clone(), origin));
-                }
+                news.extend(saving.saved(saved));
                 if saving.is_new() {
                     self.done = Some(tr!("The query was saved."));
                 }

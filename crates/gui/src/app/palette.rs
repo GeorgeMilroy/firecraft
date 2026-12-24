@@ -247,6 +247,7 @@ impl AppView {
             return offers;
         }
         offers.extend(self.targets_offer(id));
+        offers.extend(self.save_now_offer(id).map(Offer::from));
         offers.push(
             Deed::does(
                 tr!("Edit the path"),

@@ -45,6 +45,7 @@ use self::adding::Adding;
 use self::capturing::Capturing;
 use self::data::{Data, Reach};
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
+use self::firestore::library::LibraryDeed;
 use self::firestore::logged::why_not_read;
 use self::firestore::spot::Spot;
 use self::firestore::{Firestore, Reading};
@@ -74,7 +75,7 @@ use super::workspace::model::{Area, Direction, PaneId, Place, TabId, Visit, Work
 use crate::appearance::Appearance;
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::value::inert;
-use crate::dates::{Formatting, SystemTime};
+use crate::dates::{self, Formatting, SystemTime};
 
 /// What a host gives the application, fixed for its life.
 #[derive(Clone)]
@@ -1102,6 +1103,9 @@ impl Front {
         let browses = matches!(reading, Reading::Browse(_));
         if reading.opens_kept() && overlays(class) {
             self.close_sides(class);
+        }
+        if matches!(reading, Reading::Library(LibraryDeed::SaveNow(_))) {
+            self.firestore.library.now = dates::second(self.now(), &self.system_time);
         }
         let leads = self.firestore.perform(
             reading,

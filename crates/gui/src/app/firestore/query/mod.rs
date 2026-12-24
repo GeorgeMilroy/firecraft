@@ -490,6 +490,7 @@ impl AppView {
                 .into(),
             );
         }
+        offers.extend(self.save_now_offer(tab).map(Offer::from));
         offers.push(
             Deed::new(
                 tr!("Save as a new query"),

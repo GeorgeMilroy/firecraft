@@ -10,10 +10,10 @@ use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
 use serde_json::json;
 
-use crate::firestore::{ids, menu_of, says, select, stocked, tabs};
+use crate::firestore::{collection, ids, menu_of, says, select, stocked, tabs};
 use crate::library::older;
 use crate::pictures::{first, pictures};
-use crate::querying::{building, last, queries, types};
+use crate::querying::{building, last, queries, run, types};
 use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
@@ -160,7 +160,7 @@ fn where_a_query_runs_is_asked_with_what_it_reads_and_nothing_is_sent_before() {
 
 #[test]
 fn each_row_names_its_target_and_opens_the_document_of_that_target() {
-    covers!(UI: "FS-211", "FS-300", "UX-020", "FS-140");
+    covers!(UI: "FS-211", "FS-300", "UX-020");
     let rig = peopled();
     let mut stage = result(&rig);
     assert_eq!(
@@ -403,4 +403,172 @@ fn a_saved_query_offers_and_reads_only_the_databases_it_is_saved_for() {
     confirm(&rig, &mut stage);
     assert_eq!(queries(&rig), 2);
     assert_eq!(ids(&mut stage).len(), 9);
+}
+
+// ----- the saved queries that fit a collection --------------------------------------------------
+
+/// Saves a query as `name` for the default database of the connection `of`.
+fn kept(rig: &Rig, name: &str, of: &str, query: serde_json::Value) {
+    let all = rig.connections();
+    let connection = all.iter().find(|it| it.name == of).unwrap().id.clone();
+    let database = String::from("(default)");
+    rig.call::<Save>(SaveParams {
+        name: Some(name.to_owned()),
+        scope: Some(ScopeParams::Databases(vec![DatabaseParams {
+            connection,
+            database,
+        }])),
+        query: Some(query),
+        ..SaveParams::default()
+    })
+    .unwrap();
+}
+
+/// The people whose age is `age`.
+fn aged(age: u32) -> serde_json::Value {
+    json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "users"}],
+            "where": {"fieldFilter": {"field": {"fieldPath": "age"}, "op": "EQUAL",
+                "value": {"integerValue": age.to_string()}}}}})
+}
+
+/// The names of the chips, in their order.
+fn chips(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let Some(bar) = tree.find("Toolbar", "Saved queries for this collection") else {
+        return Vec::new();
+    };
+    let inside = tree.all("Button").filter(|it| tree.is_inside(it, bar));
+    let names = inside.filter_map(|it| it.name.strip_prefix("Run "));
+    names.map(str::to_owned).collect()
+}
+
+#[test]
+fn the_saved_queries_that_fit_are_chips_that_run_and_are_edited() {
+    covers!(UI: "FS-213", "UX-046");
+    let rig = peopled();
+    for number in 10..19 {
+        kept(&rig, &format!("Aged {number}"), "Shop, live", aged(number));
+    }
+    kept(&rig, "Aged 36", "Shop, live", aged(36));
+    kept(&rig, "Of the emulator", "On this machine", aged(1));
+    let teams = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "teams"}]}});
+    kept(&rig, "Teams", "Shop, live", teams);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    // Those of this collection on this connection, eight of them.
+    assert_eq!(chips(&mut stage).len(), 8);
+    assert_eq!(chips(&mut stage)[0], "Aged 10");
+    pictures(&rig, &mut stage, "query-chips", false);
+    rig.adapt(&mut stage, first());
+    // The pencil writes it and reads nothing.
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", "Edit Aged 11");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    assert_eq!(last(&mut stage, "TextInput", "Value").value, "11");
+    // The rest are in the menu, and run from there.
+    rig.click(&mut stage, "Button", "More");
+    rig.click(&mut stage, "MenuItem", "Aged 36");
+    rig.click(&mut stage, "MenuItem", "Run");
+    assert_eq!(
+        (queries(&rig), ids(&mut stage)),
+        (1, vec![String::from("ada")])
+    );
+    // One click runs one.
+    rig.click(&mut stage, "Button", "Run Aged 12");
+    assert_eq!(queries(&rig), 2);
+    // Another collection has its own.
+    rig.click(&mut stage, "TreeItem", "teams");
+    assert_eq!(chips(&mut stage), ["Teams"]);
+}
+
+#[test]
+fn a_chip_that_asks_is_answered_first_and_one_that_cannot_run_says_why() {
+    covers!(UI: "FS-213", "FS-057", "UX-083");
+    let rig = peopled();
+    let asks = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "parameters": [{"name": "least", "type": "integerValue"}],
+        "structuredQuery": {"from": [{"collectionId": "users"}],
+            "where": {"fieldFilter": {"field": {"fieldPath": "age"}, "op": "GREATER_THAN",
+                "value": {"$parameter": "least"}}}}});
+    kept(&rig, "Asks", "Shop, live", asks);
+    // Two list operators: beyond Standard edition, which this database is.
+    let both = |op: &str, field: &str| {
+        json!({"fieldFilter": {"field": {"fieldPath": field}, "op": op,
+            "value": {"arrayValue": {"values": [{"integerValue": "1"}]}}}})
+    };
+    let beyond = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": {"from": [{"collectionId": "users"}],
+            "where": {"compositeFilter": {"op": "AND", "filters":
+                [both("NOT_IN", "age"), both("IN", "score")]}}}});
+    kept(&rig, "Beyond", "Shop, live", beyond);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.forget_sent();
+    let beyond = stage.node("Button", "Run Beyond");
+    assert!(
+        beyond.disabled && beyond.description.contains("edition"),
+        "{beyond}"
+    );
+    assert!(!stage.node("Button", "Edit Beyond").disabled);
+    rig.click(&mut stage, "Button", "Run Asks");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    assert!(stage.tree().nodes.iter().any(|it| it.role == "Dialog"));
+    let tree = stage.tree();
+    let dialog = tree.nodes.iter().find(|it| it.role == "Dialog").unwrap();
+    let field = tree.all("TextInput").find(|it| tree.is_inside(it, dialog));
+    let field = field.unwrap().clone();
+    stage.click(&field);
+    types(&rig, &mut stage, "45");
+    confirm(&rig, &mut stage);
+    assert_eq!((queries(&rig), ids(&mut stage).len()), (1, 2));
+}
+
+#[test]
+fn the_current_query_is_saved_in_one_step_and_renamed_at_once() {
+    covers!(UI: "FS-213");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Actions for the query");
+    let offered = last(&mut stage, "MenuItem", "Save current query");
+    assert!(!offered.disabled);
+    rig.press(&mut stage, "escape");
+    // With the builder folded away it stands over the results.
+    rig.click(&mut stage, "Button", "Query");
+    rig.click(&mut stage, "Button", "Save current query");
+    rig.click(&mut stage, "Button", "Query");
+    let [name] = chips(&mut stage).try_into().unwrap();
+    assert!(name.starts_with("users 2025-12-19T00:00:"), "{name}");
+    // It is saved as it is, so there is nothing more to save.
+    assert!(stage.tree().find("Button", "Save current query").is_none());
+    pictures(&rig, &mut stage, "query-saved-now", true);
+    rig.adapt(&mut stage, first());
+    rig.click(&mut stage, "Button", "Rename");
+    assert_eq!(last(&mut stage, "TextInput", "Name").value, name);
+    rig.press(&mut stage, "secondary-a");
+    types(&rig, &mut stage, "Older");
+    rig.press(&mut stage, "enter");
+    assert_eq!(chips(&mut stage), ["Older"]);
+}
+
+#[test]
+fn the_chips_are_spoken_and_walked_at_every_width() {
+    covers!(UI: "FS-213", "UX-044", "UX-121");
+    let rig = peopled();
+    for number in 10..14 {
+        kept(&rig, &format!("Aged {number}"), "Shop, live", aged(number));
+    }
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+        rig.adapt(&mut stage, setup);
+        is_sound("the chips", setup, &mut stage);
+    }
+    for width in [360.0, 1_280.0] {
+        rig.adapt(&mut stage, window(width, 900.0));
+        is_walked("the chips", width, &mut stage);
+    }
 }

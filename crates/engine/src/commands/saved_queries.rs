@@ -28,9 +28,10 @@ use std::fmt;
 use firecraft_i18n::key;
 use firecraft_model::firestore::query::{
     AggregationFunction, Condition, MAX_AGGREGATIONS, MAX_QUERY_BYTES, Operand, ParentSegment,
-    Part, PartRule, Query, QueryTextError, kind_rest_name, read_pasted, read_query, write_query,
+    Part, PartRule, Query, QueryTextError, check_query, kind_rest_name, read_pasted, read_query,
+    write_query,
 };
-use firecraft_model::firestore::{DatabaseName, check_database_id, rest};
+use firecraft_model::firestore::{DatabaseName, Edition, check_database_id, rest};
 use firecraft_model::json::{self, ReadError, Style};
 use firecraft_model::literal::must_escape;
 use firecraft_model::typed_json::Step;
@@ -242,6 +243,9 @@ pub struct QueryView {
     pub wildcards: Vec<String>,
     /// It cannot run without answers.
     pub needs_answers: bool,
+    /// The editions, `standard` and `enterprise`, whose limits it breaks as it is kept (FS-048):
+    /// it is not sent to a database of theirs.
+    pub refused_on: Vec<&'static str>,
     /// The code of the refusal of its text, when this build cannot read it.
     pub problem: Option<&'static str>,
 }
@@ -255,6 +259,15 @@ impl fmt::Debug for QueryView {
             .field("wildcards", &self.wildcards.len())
             .field("problem", &self.problem)
             .finish_non_exhaustive()
+    }
+}
+
+/// The name of `edition` in [`QueryView::refused_on`].
+#[must_use]
+pub const fn edition_name(edition: Edition) -> &'static str {
+    match edition {
+        Edition::Standard => "standard",
+        Edition::Enterprise => "enterprise",
     }
 }
 
@@ -311,6 +324,11 @@ pub(crate) fn query_view(read: &Result<Query, Error>) -> QueryView {
             .map(str::to_owned)
             .collect(),
         needs_answers: query.needs_answers(),
+        refused_on: [Edition::Standard, Edition::Enterprise]
+            .into_iter()
+            .filter(|edition| check_query(query, *edition).is_err())
+            .map(edition_name)
+            .collect(),
         problem: None,
     }
 }

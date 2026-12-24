@@ -204,6 +204,21 @@ pub fn date_time(at: UtcTime, formatting: Formatting<'_>) -> String {
     )
 }
 
+/// `at` on the clock of this device to the second, as ISO 8601 writes a local time
+/// (`2026-12-21T14:05:09`); in UTC where the system does not say its zone.
+#[must_use]
+pub fn second(at: UtcTime, system: &SystemTime) -> String {
+    let minutes = i64::from(system.offset_minutes(at).unwrap_or(0));
+    let millis = minutes.saturating_mul(time::MINUTE_MILLIS);
+    let local = at.millis_since_epoch().saturating_add(millis);
+    let civil = UtcTime::from_millis_since_epoch(local).to_civil();
+    let date = civil.date();
+    format!(
+        "{date}T{:02}:{:02}:{:02}",
+        civil.hour, civil.minute, civil.second
+    )
+}
+
 /// How long before `now` the instant `at` was, in whole units rounded down: "just now" under a
 /// minute, then minutes, hours and days. An instant after `now` (a clock that was set back) is
 /// "just now".

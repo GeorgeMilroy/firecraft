@@ -111,7 +111,7 @@ mod targets {
 
     #[test]
     fn are_chosen_among_what_is_known_and_nothing_is_read_before() {
-        covers!("FS-211", "PRD-015");
+        covers!("PRD-015");
         let (mut rig, tab) = two(12, 3);
         rig.read(Reading::ChooseTargets(tab));
         let choosing = rig.front.firestore.choosing.as_mut().unwrap();
@@ -163,7 +163,7 @@ mod targets {
 
     #[test]
     fn are_read_together_and_read_on_each_on_its_own() {
-        covers!("FS-211", "FS-300", "UX-020");
+        covers!("UX-020");
         let (mut rig, tab) = two(12, 3);
         let result = rig.run_on(tab, &[DEFAULT, "other"]);
         assert_ne!(result, tab);
@@ -210,7 +210,7 @@ mod targets {
 
     #[test]
     fn are_refused_each_on_its_own_and_tried_again() {
-        covers!("FS-211", "SEC-091");
+        covers!("SEC-091");
         let (mut rig, tab) = two(12, 3);
         rig.act(Action::ShowTab(tab));
         rig.read(Reading::ChooseTargets(tab));
@@ -238,7 +238,7 @@ mod targets {
 
     #[test]
     fn are_all_stopped_and_say_so() {
-        covers!("FS-211", "ARC-037");
+        covers!("ARC-037");
         let (mut rig, tab) = two(12, 3);
         rig.act(Action::ShowTab(tab));
         rig.read(Reading::ChooseTargets(tab));
@@ -260,7 +260,7 @@ mod targets {
 
     #[test]
     fn keep_what_they_show_until_a_refresh_is_whole() {
-        covers!("FS-012", "FS-211");
+        covers!("FS-012");
         let (mut rig, tab) = two(3, 3);
         let result = rig.run_on(tab, &[DEFAULT, "other"]);
         rig.put("orders/a9", json!({}));
@@ -278,7 +278,7 @@ mod targets {
 
     #[test]
     fn ask_once_before_a_large_read_of_all_of_them() {
-        covers!("PRD-015", "FS-211");
+        covers!("PRD-015");
         let (mut rig, tab) = two(12, 12);
         rig.set("safety.large_read_items", 15);
         rig.settle();
@@ -305,7 +305,7 @@ mod targets {
 
     #[test]
     fn count_what_cannot_be_read_in_each() {
-        covers!("SEC-061", "FS-211");
+        covers!("SEC-061");
         let (mut rig, tab) = two(3, 3);
         rig.put("orders/a0001", json!({SECRET: {"laterValue": SECRET}}));
         let result = rig.run_on(tab, &[DEFAULT, "other"]);
@@ -321,7 +321,7 @@ mod targets {
 
     #[test]
     fn of_different_connections_are_read_and_counted_for_their_own() {
-        covers!("FS-211", "FS-140", "CON-136");
+        covers!("FS-140", "CON-136");
         let (mut rig, tab) = two(3, 3);
         let second = rig.add_emulator("second-project", "Second");
         rig.settle();

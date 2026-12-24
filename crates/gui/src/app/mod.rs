@@ -191,7 +191,7 @@ impl AppView {
             let may = view.update(cx, |this, cx| this.may_close(window, cx));
             may.unwrap_or(true)
         });
-        let held = firestore::library::Held::new(cx);
+        let held = firestore::library::Held::new(window, cx);
         let editors = firestore::writing::Editors::new(&held.toasts, window, cx);
         let notify = wake.notify();
         let woken = cx.spawn_in(window, async move |this, cx| {

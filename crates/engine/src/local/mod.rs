@@ -19,7 +19,7 @@ pub(crate) mod vault;
 pub(crate) mod views;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
@@ -313,8 +313,8 @@ pub(crate) struct Local {
     /// This, for the task that waits for the loss of the instance lock. Weak: the task never
     /// keeps the engine.
     me: OnceLock<Weak<Self>>,
-    /// Whether work on the store goes on whose caller was dropped ([`lasting`]).
-    alone: Arc<AtomicBool>,
+    /// How many works on the store go on whose caller was dropped ([`lasting`]).
+    alone: Arc<AtomicUsize>,
     /// The running invocations that change remote data, which a loss of the store stops.
     changing: Mutex<Vec<Weak<dyn Stop>>>,
     /// Runs retention on tasks of its own (LOC-032).
@@ -611,7 +611,7 @@ impl Local {
     /// Whether work on the store goes on that nobody waits for: a program that ends does not
     /// wait for it either.
     pub(crate) fn works_alone(&self) -> bool {
-        self.alone.load(Ordering::SeqCst)
+        self.alone.load(Ordering::SeqCst) > 0
     }
 
     /// Takes the instance lock and makes the adapters, for a command that needs no more.

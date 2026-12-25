@@ -75,6 +75,8 @@ pub(in crate::app) enum Fields {
     Save {
         name: Entity<TextField>,
         folder: Entity<TextField>,
+        /// Only where there are many databases.
+        filter: Option<Entity<TextField>>,
     },
     Ask(Vec<Control>),
     Choose {
@@ -255,7 +257,7 @@ impl AppView {
                             |saving| match part {
                                 Part::Name => saving.name = text,
                                 Part::Folder => saving.folder = text,
-                                Part::Whole => {}
+                                Part::Databases | Part::Whole => {}
                             },
                             window,
                             cx,
@@ -266,7 +268,19 @@ impl AppView {
                 },
             ));
         }
-        (Fields::Save { name, folder }, Some(first), events)
+        let filter = saving.databases.is_long().then(|| {
+            let (filter, typed) = Self::database_filter(window, cx, |this, text, window, cx| {
+                this.change_saving(|saving| saving.databases.look_for(text), window, cx);
+            });
+            events.push(typed);
+            filter
+        });
+        let fields = Fields::Save {
+            name,
+            folder,
+            filter,
+        };
+        (fields, Some(first), events)
     }
 
     fn change_saving(
@@ -376,7 +390,7 @@ impl AppView {
         if let Fields::Choose { path, .. } = fields {
             self.sync_choosing(path, cx);
         }
-        let (Fields::Save { name, folder }, Some(saving)) = (fields, &firestore.library.saving)
+        let (Fields::Save { name, folder, .. }, Some(saving)) = (fields, &firestore.library.saving)
         else {
             return;
         };
@@ -472,7 +486,14 @@ impl AppView {
                 });
                 (self.asking_body(asking, controls, body, theme, cx), confirm)
             }
-            (Kind::Save(_), Fields::Save { name, folder }) => {
+            (
+                Kind::Save(_),
+                Fields::Save {
+                    name,
+                    folder,
+                    filter,
+                },
+            ) => {
                 let Some(saving) = &firestore.library.saving else {
                     return (body, main(String::new()));
                 };
@@ -485,7 +506,8 @@ impl AppView {
                 } else {
                     Use::Ready
                 });
-                let body = self.saving_body(saving, (name, folder), body, theme, cx);
+                let body =
+                    self.saving_body(saving, (name, folder, filter.as_ref()), body, theme, cx);
                 (body, confirm)
             }
             (Kind::Choose(_), Fields::Choose { filter, path }) => match &firestore.choosing {
@@ -578,7 +600,11 @@ impl AppView {
     fn saving_body(
         &self,
         saving: &Saving,
-        (name, folder): (&Entity<TextField>, &Entity<TextField>),
+        (name, folder, filter): (
+            &Entity<TextField>,
+            &Entity<TextField>,
+            Option<&Entity<TextField>>,
+        ),
         body: Div,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -600,7 +626,7 @@ impl AppView {
         let named = !matches!(saving.what, Naming::Folder(_));
         let filed = !matches!(saving.what, Naming::Copy(_));
         let reach = saving.is_new().then(|| {
-            let items = ["database", "connection", "all"].into_iter();
+            let items = ["database", "databases", "connection", "all"].into_iter();
             let items = items
                 .zip(Reach::ALL)
                 .map(|(id, reach)| Item::new(id, reach.label()))
@@ -614,6 +640,28 @@ impl AppView {
                 }),
             );
             labelled(&tr!("Runs on"), choice, stacked, theme)
+        });
+        let databases = (saving.is_new() && saving.reach == Reach::Databases).then(|| {
+            let refused = saving.problem.as_ref();
+            let refused = refused.filter(|(part, _)| *part == Part::Databases);
+            let refused = refused
+                .map(|(_, said)| banner("no-databases", Status::Danger, said, Vec::new(), theme));
+            let picks = self.databases_of(
+                &saving.databases,
+                filter,
+                theme,
+                cx,
+                |this, at, on, window, cx| {
+                    this.change_saving(|saving| saving.databases.choose(at, on), window, cx);
+                },
+            );
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.s)
+                .children(refused)
+                .child(picks)
         });
         let ids = saving.path_with_ids().map(|path| {
             let path = inert(&path).0;
@@ -658,6 +706,7 @@ impl AppView {
             .children(taken)
             .children(filed.then(|| folder.clone()))
             .children(reach)
+            .children(databases)
             .children(ids)
     }
 

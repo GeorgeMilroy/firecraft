@@ -811,3 +811,58 @@ fn the_chips_are_spoken_and_walked_at_every_width() {
         is_walked("the chips", width, &mut stage);
     }
 }
+
+/// Opens the form that saves the query of the tab for databases that are chosen.
+fn saves_for_some(rig: &Rig, stage: &mut Stage<AppView>) {
+    rig.click(stage, "Button", "Save");
+    types(rig, stage, "People");
+    rig.click(stage, "RadioButton", "Chosen databases");
+}
+
+#[test]
+fn a_query_is_saved_for_databases_of_several_connections() {
+    covers!(UI: "FS-056", "FS-212");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    rig.network.forget_sent();
+    saves_for_some(&rig, &mut stage);
+    let here = |stage: &mut Stage<AppView>, name: &str| {
+        let node = stage.node("CheckBox", name);
+        node.toggled.as_deref() == Some("True")
+    };
+    // The one of the tab is chosen at first; none cannot be saved, and the form says so.
+    assert!(here(&mut stage, LIVE) && !here(&mut stage, LOCAL));
+    rig.click(&mut stage, "CheckBox", LIVE);
+    rig.confirm(&mut stage);
+    assert!(says(&mut stage, "Choose at least one database."));
+    rig.click(&mut stage, "CheckBox", LIVE);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    assert!(!says(&mut stage, "Choose at least one database."));
+    rig.confirm(&mut stage);
+    assert!(says(&mut stage, "The query was saved."));
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    // It asks to run on both, and on nothing else.
+    menu_of(&rig, &mut stage, "TreeItem", "People");
+    rig.click(&mut stage, "MenuItem", "Run on its databases…");
+    assert!(here(&mut stage, LIVE) && here(&mut stage, LOCAL));
+    let tree = stage.tree();
+    let offered = tree.all("CheckBox").map(|it| it.name.clone());
+    let offered: Vec<_> = offered.filter(|it| it.ends_with("(default)")).collect();
+    assert_eq!(offered, [LIVE, LOCAL]);
+    rig.press(&mut stage, "escape");
+}
+
+#[test]
+fn pictures_of_saving_for_several_databases() {
+    covers!(UI: "UX-046", "UX-044", "UX-140");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    saves_for_some(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    pictures(&rig, &mut stage, "saved-for-several", false);
+    for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+        rig.adapt(&mut stage, setup);
+        is_sound("saved-for-several", setup, &mut stage);
+    }
+    is_walked("saved-for-several", 1_920.0, &mut stage);
+}

@@ -9,28 +9,12 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{Answers, ParentSegment, Query, names_documents};
 use firecraft_model::firestore::{CollectionPath, check_id};
 
-use super::super::is_offered;
 use super::super::spot::Spot;
 use super::goal::{Goal, Way};
-use crate::app::connections::{Connections, said, usable};
+use super::picks::Picks;
+use crate::app::connections::Connections;
 use crate::data_views::value::inert;
-use crate::tokens::data::LISTED_TARGETS;
 use crate::wire;
-
-/// A database that can be read, or that a saved query names.
-#[derive(Clone)]
-pub struct Pick {
-    /// The connection's ID.
-    pub connection: String,
-    pub database: String,
-    /// Its project, for one whose connection is not there.
-    pub project: Option<String>,
-    pub chosen: bool,
-    /// Why nothing can be read there (UX-083).
-    pub why_not: Option<String>,
-    /// What the filter looks in.
-    text: String,
-}
 
 /// Collections that can be read.
 #[derive(Clone)]
@@ -43,12 +27,10 @@ pub struct Path {
 pub struct Choosing {
     query: Query,
     answers: Answers,
-    picks: Vec<Pick>,
+    pub databases: Picks,
     paths: Vec<Path>,
     /// The databases are those of a saved query's scope, and there are no others (FS-212).
     pub scoped: bool,
-    /// What the user looks for among the databases.
-    filter: String,
     /// Why the collection that was typed cannot be read.
     pub problem: Option<String>,
     /// What is typed is an ID, and every collection with it is meant.
@@ -63,48 +45,16 @@ pub struct Choosing {
 impl std::fmt::Debug for Choosing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(wire!("choosing"))
-            .field(wire!("databases"), &self.picks.len())
+            .field(wire!("databases"), &self.databases)
             .field(wire!("paths"), &self.paths.len())
             .finish_non_exhaustive()
-    }
-}
-
-/// Why a database of a saved query's scope is skipped when it runs.
-fn unresolved(reason: &str) -> String {
-    if reason == wire!("project_changed") {
-        tr!("Skipped: its connection is of another project now.")
-    } else {
-        tr!("Skipped: its connection is not saved any more.")
-    }
-}
-
-/// Why no database of `view` can be read now.
-fn shut(view: &ConnectionView) -> Option<String> {
-    if !is_offered(view) {
-        return Some(tr!("It has no address of a Firestore emulator."));
-    }
-    (!usable(view))
-        .then(|| said(view).map_or_else(|| tr!("This connection is not ready."), |said| said.state))
-}
-
-impl Pick {
-    fn of(view: &ConnectionView, database: String, chosen: bool) -> Self {
-        let why_not = shut(view);
-        Self {
-            text: format!("{} {} {database}", view.name, view.project_id).to_lowercase(),
-            connection: view.id.clone(),
-            chosen: chosen && why_not.is_none(),
-            why_not,
-            database,
-            project: None,
-        }
     }
 }
 
 impl Choosing {
     /// Whether a database of the connection `id` is offered or chosen.
     pub(in super::super) fn names(&self, id: &str) -> bool {
-        self.picks.iter().any(|pick| pick.connection == id)
+        self.databases.names(id)
     }
 
     /// Asks where `query`, which reads `at` now, runs. `known` gives the databases of a connection.
@@ -129,45 +79,10 @@ impl Choosing {
             Way::Collection(at.path()?.to_owned())
         };
         way.target()?;
-        let picks = scope.map_or_else(
-            || {
-                let mut picks: Vec<Pick> = Vec::new();
-                for view in connections.listed() {
-                    let here = view.id == at.connection;
-                    let mut databases = known(view);
-                    if here && !databases.contains(&at.database) {
-                        databases.insert(0, at.database.clone());
-                    }
-                    picks.extend(databases.into_iter().map(|database| {
-                        let chosen = here && database == at.database;
-                        Pick::of(view, database, chosen)
-                    }));
-                }
-                // The tab's own database is first, and then those beside it.
-                picks.sort_by_key(|pick| (!pick.chosen, pick.connection != at.connection));
-                picks
-            },
-            |scope| {
-                let picks = scope.iter().map(|on| {
-                    let view = connections.get(&on.connection);
-                    let why_not = on
-                        .unresolved
-                        .or_else(|| view.is_none().then_some(wire!("connection_unknown")));
-                    match (why_not, view) {
-                        (None, Some(view)) => Pick::of(view, on.database.clone(), true),
-                        (why_not, _) => Pick {
-                            connection: on.connection.clone(),
-                            database: on.database.clone(),
-                            project: on.project.clone(),
-                            chosen: false,
-                            why_not: why_not.map(unresolved),
-                            text: on.database.to_lowercase(),
-                        },
-                    }
-                });
-                picks.collect()
-            },
-        );
+        let databases = match scope {
+            Some(scope) => Picks::scoped(scope, connections),
+            None => Picks::known((&at.connection, &at.database), connections, known),
+        };
         Some(Self {
             query,
             // The targets name their documents themselves.
@@ -175,10 +90,9 @@ impl Choosing {
                 wildcards: Default::default(),
                 ..answers
             },
-            picks,
+            databases,
             paths: vec![Path { way, chosen: true }],
             scoped: scope.is_some(),
-            filter: String::new(),
             problem: None,
             group: false,
             pending: false,
@@ -191,39 +105,9 @@ impl Choosing {
         &self.query
     }
 
-    /// The databases that the filter lets through, each with its number, as many as are listed at
-    /// once, and how many more there are. What is chosen is always listed.
-    #[must_use]
-    pub fn listed(&self) -> (Vec<(usize, &Pick)>, usize) {
-        let words = self.filter.to_lowercase();
-        let lets =
-            |pick: &Pick| pick.chosen || words.split_whitespace().all(|it| pick.text.contains(it));
-        let mut all = self.picks.iter().enumerate().filter(|(_, pick)| lets(pick));
-        let listed: Vec<_> = all.by_ref().take(LISTED_TARGETS).collect();
-        (listed, all.count())
-    }
-
     #[must_use]
     pub fn paths(&self) -> &[Path] {
         &self.paths
-    }
-
-    /// Whether there are so many databases that they are looked for by name.
-    #[must_use]
-    pub const fn is_long(&self) -> bool {
-        self.picks.len() > MAX_TARGETS
-    }
-
-    /// Takes over what the user looks for.
-    pub fn look_for(&mut self, text: &str) {
-        text.clone_into(&mut self.filter);
-    }
-
-    /// Chooses the database with the number `at`, or not.
-    pub fn choose(&mut self, at: usize, chosen: bool) {
-        if let Some(pick) = self.picks.get_mut(at) {
-            pick.chosen = chosen && pick.why_not.is_none();
-        }
     }
 
     /// Reads the collections with the number `at`, or not.
@@ -280,7 +164,7 @@ impl Choosing {
     /// How many targets are chosen.
     #[must_use]
     pub fn count(&self) -> usize {
-        let databases = self.picks.iter().filter(|pick| pick.chosen).count();
+        let databases = self.databases.chosen().count();
         let paths = self.paths.iter().filter(|path| path.chosen).count();
         databases.saturating_mul(paths)
     }
@@ -330,7 +214,7 @@ impl Choosing {
             return None;
         }
         let mut goals = Vec::new();
-        for pick in self.picks.iter().filter(|pick| pick.chosen) {
+        for pick in self.databases.chosen() {
             goals.extend(
                 self.paths
                     .iter()

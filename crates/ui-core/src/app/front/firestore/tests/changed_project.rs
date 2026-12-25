@@ -11,6 +11,7 @@ mod a_connection_that_leads_elsewhere {
     use serde_json::{Value as Json, json};
 
     use super::super::{Action, Found, Mood, Reading, Rig, TabId};
+    use crate::app::front::firestore::library::{LibraryDeed, Naming, Part, Reach};
     use crate::app::front::firestore::many::{Among, Doing};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::writing::{Answer, Landed, Now, Sheet, WriteDeed};
@@ -98,6 +99,30 @@ mod a_connection_that_leads_elsewhere {
         assert!(rig.front.firestore.count_of(&orders).is_some());
         rig.becomes(NEW);
         assert!(rig.front.firestore.count_of(&orders).is_none());
+    }
+
+    #[test]
+    fn is_no_database_that_a_query_is_saved_for() {
+        covers!("ARC-052", "FS-056");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        rig.read(Reading::Library(LibraryDeed::Name(Naming::Written(tab))));
+        let saving = rig.front.firestore.library.saving.as_mut().unwrap();
+        saving.change(|form| {
+            form.name = String::from("Mine");
+            form.reach = Reach::Databases;
+        });
+        assert_eq!(saving.databases.chosen().count(), 1);
+        rig.becomes(NEW);
+        let saving = rig.front.firestore.library.saving.as_ref().unwrap();
+        assert_eq!(saving.databases.chosen().count(), 0);
+        assert_eq!(saving.name, "Mine");
+        let (part, said) = saving.problem.as_ref().unwrap();
+        assert_eq!(*part, Part::Databases);
+        assert!(said.contains("leads elsewhere"), "{said}");
+        rig.read(Reading::Save { replace: false });
+        let library = &rig.front.firestore.library;
+        assert!(library.saving.is_some(), "nothing is saved for no database");
     }
 
     #[test]

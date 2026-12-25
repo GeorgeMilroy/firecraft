@@ -71,6 +71,7 @@ use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
 use self::several::choosing::Choosing;
+use self::several::picks::Picks;
 use self::several::{Several, has_preview, is_more_than_columns};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
@@ -1983,7 +1984,16 @@ impl Firestore {
                 let spot = of_tab.map(|it| it.spot().clone());
                 let view = spot.as_ref().and_then(|it| connections.get(&it.connection));
                 let database = spot.as_ref().map(|it| it.database.clone());
-                self.library.name(what, written, view, database);
+                let databases = match &spot {
+                    Some(spot) if matches!(what, Naming::Written(_) | Naming::Run(_)) => {
+                        // The one that the query reads, which it may name itself.
+                        let named = written.as_ref().and_then(|(it, _)| it.database.as_deref());
+                        let here = (&*spot.connection, named.unwrap_or(&spot.database));
+                        Picks::known(here, connections, |view| self.known_databases(view))
+                    }
+                    _ => Picks::none(),
+                };
+                self.library.name(what, written, view, database, databases);
             }
         }
     }

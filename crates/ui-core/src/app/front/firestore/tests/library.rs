@@ -290,7 +290,7 @@ mod kept_queries {
         rig.read(Reading::Open(there.at("orders")));
         let tab = rig.front_tab();
         rig.change(tab, |form| form.limit = String::from("5"));
-        for reach in Reach::ALL {
+        for reach in [Reach::Database, Reach::Connection, Reach::All] {
             rig.deed(LibraryDeed::Name(Naming::Written(tab)));
             rig.saving().change(|form| {
                 form.name = String::from("Five");
@@ -317,6 +317,81 @@ mod kept_queries {
             assert_eq!(rig.sent(), 0);
             let _ = rig.open("orders");
         }
+    }
+
+    #[test]
+    fn a_query_is_saved_for_the_databases_that_are_chosen() {
+        covers!("FS-056", "FS-212");
+        let (mut rig, tab) = Rig::with_two_databases(3, 3);
+        let connection = rig.connection.clone();
+        rig.knows_other(&connection);
+        let second = rig.add_emulator("second-project", "Second");
+        rig.settle();
+        rig.forget();
+        let choose = |rig: &mut Rig, wanted: &[(&str, &str)]| {
+            rig.saving().change(|form| {
+                form.reach = Reach::Databases;
+                let (listed, _) = form.databases.listed();
+                let all: Vec<_> = listed
+                    .iter()
+                    .map(|(at, it)| (*at, wanted.contains(&(&it.connection, &it.database))))
+                    .collect();
+                for (at, chosen) in all {
+                    form.databases.choose(at, chosen);
+                }
+            });
+        };
+        rig.deed(LibraryDeed::Name(Naming::Written(tab)));
+        rig.saving().change(|form| form.name = String::from("Both"));
+        // The database of the tab is chosen at first, and stands before the others.
+        let (listed, more) = rig.saving().databases.listed();
+        let first = &listed[0].1;
+        assert_eq!(
+            (&*first.connection, &*first.database),
+            (&*connection, "(default)")
+        );
+        assert_eq!(
+            (listed.iter().filter(|it| it.1.chosen).count(), more),
+            (1, 0)
+        );
+        // None is no scope, and it is said at them.
+        choose(&mut rig, &[]);
+        rig.read(Reading::Save { replace: false });
+        let problem = rig.saving().problem.as_ref().map(|it| it.0);
+        assert_eq!(problem, Some(Part::Databases));
+        assert!(rig.saved().is_empty());
+        let wanted = [(&*connection, "other"), (&*second, "(default)")];
+        choose(&mut rig, &wanted);
+        assert!(rig.saving().problem.is_none(), "it is mended");
+        rig.read(Reading::Save { replace: false });
+        assert!(rig.front.firestore.library.saving.is_none());
+        let scope_of = |rig: &Rig, name: &str| {
+            let saved = rig.saved().into_iter().find(|it| it.name == name).unwrap();
+            let saved_queries::ScopeView::Databases(scope) = saved.scope else {
+                panic!("it is saved for databases");
+            };
+            let of = scope.into_iter().map(|it| (it.connection, it.database));
+            of.collect::<Vec<_>>()
+        };
+        let named =
+            |(connection, database): (&str, &str)| (connection.to_owned(), database.to_owned());
+        let mut scope = scope_of(&rig, "Both");
+        scope.sort();
+        let mut expected = wanted.map(named).to_vec();
+        expected.sort();
+        assert_eq!(scope, expected);
+        // A run names the database it was in, and may be saved for another one alone.
+        rig.run_status(tab, "paid");
+        rig.read(Reading::ShowRuns(tab, true));
+        let entry = rig.runs().runs[0].entry;
+        rig.forget();
+        rig.deed(LibraryDeed::Name(Naming::Run(entry)));
+        rig.saving()
+            .change(|form| form.name = String::from("There"));
+        choose(&mut rig, &[(&connection, "other")]);
+        rig.read(Reading::Save { replace: false });
+        assert_eq!(scope_of(&rig, "There"), [named((&connection, "other"))]);
+        assert_eq!(rig.sent(), 0);
     }
 
     #[test]

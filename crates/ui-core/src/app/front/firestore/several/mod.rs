@@ -9,6 +9,7 @@
 pub mod choosing;
 pub mod goal;
 mod landing;
+pub mod picks;
 mod tab;
 
 use std::collections::HashMap;

@@ -53,13 +53,14 @@ mod targets {
         pub(in super::super) fn choose_databases(&mut self, names: &[&str]) {
             let choosing = self.front.firestore.choosing.as_mut().unwrap();
             let all: Vec<(usize, bool)> = choosing
+                .databases
                 .listed()
                 .0
                 .iter()
                 .map(|(at, pick)| (*at, names.contains(&&*pick.database)))
                 .collect();
             for (at, chosen) in all {
-                choosing.choose(at, chosen);
+                choosing.databases.choose(at, chosen);
             }
         }
 
@@ -116,7 +117,7 @@ mod targets {
         rig.read(Reading::ChooseTargets(tab));
         let choosing = rig.front.firestore.choosing.as_mut().unwrap();
         // The database of the tab is chosen, and stands first.
-        let (listed, more) = choosing.listed();
+        let (listed, more) = choosing.databases.listed();
         assert_eq!(
             (listed[0].1.chosen, &*listed[0].1.database),
             (true, DEFAULT)
@@ -126,9 +127,9 @@ mod targets {
             choosing.cost(10),
             "1 target. At most 10 documents are read at first."
         );
-        choosing.choose(0, false);
+        choosing.databases.choose(0, false);
         assert!(choosing.refusal().is_some());
-        choosing.choose(0, true);
+        choosing.databases.choose(0, true);
         // What cannot be a collection is refused, and what is there twice is there once.
         for typed in ["", "users/ada", "a//b"] {
             assert!(!choosing.add_path(typed, false), "{typed}");
@@ -460,10 +461,10 @@ mod targets {
         let choosing = rig.front.firestore.choosing.as_mut().unwrap();
         assert!(choosing.scoped);
         // The databases of the scope and no others; the one that is gone says why it is skipped.
-        let (listed, _) = choosing.listed();
+        let (listed, _) = choosing.databases.listed();
         assert_eq!(listed.len(), 3);
         assert!(listed[2].1.why_not.as_ref().unwrap().starts_with("Skipped"));
-        choosing.choose(2, true);
+        choosing.databases.choose(2, true);
         assert_eq!(choosing.count(), 2);
         assert!(
             !choosing.add_path("users", false),

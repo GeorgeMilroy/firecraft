@@ -12,10 +12,11 @@ use std::sync::Arc;
 
 use firecraft_engine::commands::query_history::{self, EntryView};
 use firecraft_engine::commands::saved_queries::{
-    self, DatabaseParams, DatabaseUse, DatabaseView, FolderView, SavedQueryView, ScopeParams,
-    ScopeView,
+    self, DatabaseParams, DatabaseUse, DatabaseView, FolderView, KeepDatabase, SavedQueryView,
+    ScopeParams, ScopeView,
 };
 use firecraft_engine::connections::view::ConnectionView;
+use firecraft_engine::firestore::queries::MAX_TARGETS;
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState,
 };
@@ -28,6 +29,7 @@ use firecraft_model::json::Style;
 use firecraft_model::{Error, FactValue, UtcTime};
 
 use self::quick::Quick;
+use super::several::picks::Picks;
 use super::spot::Spot;
 use crate::app::connections::Connections;
 use crate::app::data::{Statement, failure, statement_by};
@@ -262,17 +264,20 @@ pub struct Removing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     Database,
+    /// The databases that are chosen.
+    Databases,
     Connection,
     All,
 }
 
 impl Reach {
-    pub const ALL: [Self; 3] = [Self::Database, Self::Connection, Self::All];
+    pub const ALL: [Self; 4] = [Self::Database, Self::Databases, Self::Connection, Self::All];
 
     #[must_use]
     pub fn label(self) -> String {
         match self {
             Self::Database => tr!("This database"),
+            Self::Databases => tr!("Chosen databases"),
             Self::Connection => tr!("Every database of this connection's project"),
             Self::All => tr!("Every connection"),
         }
@@ -284,6 +289,8 @@ impl Reach {
 pub enum Part {
     Name,
     Folder,
+    /// Those that are chosen.
+    Databases,
     Whole,
 }
 
@@ -293,6 +300,8 @@ pub struct Saving {
     pub name: String,
     pub folder: String,
     pub reach: Reach,
+    /// What [`Reach::Databases`] chooses from.
+    pub databases: Picks,
     /// The IDs in the path of the collection are asked for when it runs.
     pub ask_ids: bool,
     /// Another saved query has the name, and may be replaced.
@@ -336,9 +345,15 @@ impl Saving {
 
     /// Takes over what was typed.
     pub fn change(&mut self, how: impl FnOnce(&mut Self)) {
-        let before = (self.name.clone(), self.folder.clone(), self.reach);
+        let stands = |it: &Self| {
+            let chosen = it.databases.chosen();
+            let chosen = chosen.map(|it| (it.connection.clone(), it.database.clone()));
+            let chosen: Vec<_> = chosen.collect();
+            (it.name.clone(), it.folder.clone(), it.reach, chosen)
+        };
+        let before = stands(self);
         how(self);
-        if before != (self.name.clone(), self.folder.clone(), self.reach) {
+        if before != stands(self) {
             self.problem = None;
             self.taken = false;
         }
@@ -349,8 +364,9 @@ impl Saving {
         let mut query = self.query.clone();
         let mut database = self.database.clone();
         if let Some(query) = &mut query {
-            // The scope names the one database, which is the one that the query reads.
-            if self.reach == Reach::Database
+            // The scope names the one database, which is the one that the query reads, or those
+            // that are chosen instead of it.
+            if matches!(self.reach, Reach::Database | Reach::Databases)
                 && let Some(named) = query.database.take()
             {
                 database = named;
@@ -364,15 +380,50 @@ impl Saving {
                 connection: self.connection.clone(),
                 database,
             }]),
+            Reach::Databases => {
+                let chosen = self.databases.chosen().map(|it| DatabaseParams {
+                    connection: it.connection.clone(),
+                    database: it.database.clone(),
+                });
+                ScopeParams::Databases(chosen.collect())
+            }
             Reach::Connection => ScopeParams::Connection(self.connection.clone()),
             Reach::All => ScopeParams::All,
         };
         (query, scope)
     }
 
+    /// Why the databases that are chosen cannot be a scope.
+    fn refuses_databases(&self) -> Option<String> {
+        if self.reach != Reach::Databases || !self.is_new() {
+            return None;
+        }
+        match self.databases.chosen().count() {
+            0 => Some(tr!("Choose at least one database.")),
+            count if count > MAX_TARGETS => Some(tr!(
+                "A query runs on at most {limit} databases at once.",
+                limit = MAX_TARGETS.to_string()
+            )),
+            _ => None,
+        }
+    }
+
+    /// Lets go of the databases of the connection `id`, which leads elsewhere now.
+    fn leads_elsewhere(&mut self, id: &str) {
+        if self.databases.let_go(id) && self.reach == Reach::Databases {
+            self.problem = Some((
+                Part::Databases,
+                tr!("A chosen connection leads elsewhere now, and its databases are left out."),
+            ));
+        }
+    }
+
     fn send(&mut self, engine: &Invoker, replace: bool) {
-        self.problem = None;
         self.taken = false;
+        self.problem = self.refuses_databases().map(|it| (Part::Databases, it));
+        if self.problem.is_some() {
+            return;
+        }
         let name = Some(self.name.clone());
         // One that is replaced stays in its folder, unless another is written.
         let stays = replace && self.folder.trim().is_empty();
@@ -390,6 +441,8 @@ impl Saving {
                         _ => None,
                     },
                     replace,
+                    // A run names the database it was in, instead of which one is chosen.
+                    keep_database: (self.reach == Reach::Databases).then_some(KeepDatabase::Scope),
                     ..Default::default()
                 }
             }
@@ -1082,6 +1135,7 @@ impl Library {
         written: Option<(Query, Mark)>,
         view: Option<&ConnectionView>,
         database: Option<String>,
+        databases: Picks,
     ) {
         let (mut name, mut folder) = (String::new(), String::new());
         match &what {
@@ -1113,6 +1167,7 @@ impl Library {
             name,
             folder,
             reach: Reach::Database,
+            databases,
             ask_ids: false,
             taken: false,
             problem: None,
@@ -1122,6 +1177,13 @@ impl Library {
             waits: None,
             moves: None,
         });
+    }
+
+    /// The connection `id` leads elsewhere: a form chooses no database of the one before.
+    pub(super) fn leads_elsewhere(&mut self, id: &str) {
+        if let Some(saving) = &mut self.saving {
+            saving.leads_elsewhere(id);
+        }
     }
 
     /// The user confirmed the form; with `replace`, over the saved query that has the name.

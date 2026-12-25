@@ -6,6 +6,7 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::Query;
 
+use super::super::several::picks::Picks;
 use super::super::spot::Spot;
 use super::{Library, Mark, Naming, News, Reach, Saving, ended, report};
 use crate::app::workspace::model::TabId;
@@ -54,6 +55,7 @@ impl Library {
             name: base.clone(),
             folder: String::new(),
             reach: Reach::Database,
+            databases: Picks::none(),
             ask_ids: false,
             taken: false,
             problem: None,

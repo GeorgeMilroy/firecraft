@@ -716,6 +716,7 @@ All notable changes to FireCraft are recorded here. The format follows
 - Keys for what has the focus: run the query (`Mod+Enter`), create (`Mod+N`, `Alt+N` in a browser),
   delete after the question (`Delete`), and copy and paste the query of the builder. Menus show the
   keys, and Settings lists all of them.
+- A query is saved for databases that are chosen, of one connection or of several.
 - One saved query is exported from its menu, beside a folder and all of them.
 - The tab of a query says whether it shows a collection, a collection group or the result of a
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of

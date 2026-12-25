@@ -93,6 +93,7 @@ impl Firestore {
             *listed.1 = listed.1.led_elsewhere(halted());
         }
         self.closes_questions(id);
+        self.library.leads_elsewhere(id);
         self.writing.leads_elsewhere(id, now);
     }
 

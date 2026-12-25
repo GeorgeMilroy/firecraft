@@ -3,6 +3,7 @@
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::several::choosing::{Choosing, path_words};
+use firecraft_ui_core::app::front::firestore::several::picks::Picks;
 use firecraft_ui_core::app::{connections, layout::LayoutClass};
 use firecraft_ui_core::data_views::value::inert;
 use gpui::prelude::*;
@@ -20,7 +21,108 @@ use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
 
+fn group(id: &'static str, name: String, theme: &Theme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .semantics(Role::Group, name, States::default())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme.space.xs)
+}
+
 impl AppView {
+    /// The field that looks for a database by its name, and what listens to it.
+    pub(super) fn database_filter(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        look_for: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + 'static,
+    ) -> (Entity<TextField>, Subscription) {
+        let filter = cx.new(|cx| {
+            TextField::new(tr!("Find a database"), Breaks::AtEnd, window, cx)
+                .label_hidden()
+                .compact()
+                .placeholder(tr!("Find a connection or a database"))
+                .search()
+        });
+        let typed = cx.subscribe_in(
+            &filter,
+            window,
+            move |this, field, event: &field::Event, window, cx| {
+                if matches!(event, field::Event::Changed) {
+                    let text = field.read(cx).value().to_owned();
+                    look_for(this, &text, window, cx);
+                }
+            },
+        );
+        (filter, typed)
+    }
+
+    /// The databases of `picks`, each with whether it is chosen.
+    pub(super) fn databases_of(
+        &self,
+        picks: &Picks,
+        filter: Option<&Entity<TextField>>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        choose: impl Fn(&mut Self, usize, bool, &mut Window, &mut Context<Self>) + Copy + 'static,
+    ) -> AnyElement {
+        let quiet = |text: &str| say(text, Type::Caption, theme.colors.text_secondary, theme);
+        let (listed, more) = picks.listed();
+        let databases: Vec<AnyElement> = listed
+            .into_iter()
+            .map(|(at, pick)| {
+                let view = self.front.connections.get(&pick.connection);
+                let name = view.map_or_else(
+                    || {
+                        pick.project.as_ref().map_or_else(
+                            || tr!("Unknown connection"),
+                            |project| tr!("Unknown connection of {project}", project = project),
+                        )
+                    },
+                    connections::short_name,
+                );
+                let label = tr!(
+                    "{connection} / {database}",
+                    connection = name,
+                    database = inert(&pick.database).0
+                );
+                let toggle = Toggle::checkbox(("target-database", at), label, pick.chosen);
+                let toggle = match &pick.why_not {
+                    Some(reason) => toggle.disabled(reason.clone()),
+                    None => toggle.on_change(cx.processor(
+                        move |this: &mut Self, on: bool, window, cx| {
+                            choose(this, at, on, window, cx);
+                        },
+                    )),
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(toggle)
+                    .children(
+                        pick.why_not
+                            .as_ref()
+                            .map(|reason| quiet(reason).pl(theme.space.xl)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let more = (more > 0).then(|| {
+            quiet(&tr!(
+                one: "{count} more is not listed. Find it by its name.",
+                other: "{count} more are not listed. Find them by their names.",
+                count = more
+            ))
+        });
+        group("target-databases", tr!("Databases"), theme)
+            .children(filter.cloned())
+            .children(databases)
+            .children(more)
+            .into_any_element()
+    }
+
     pub(super) fn choosing_fields(
         &self,
         window: &mut Window,
@@ -30,27 +132,13 @@ impl AppView {
             return (Fields::None, None, Vec::new());
         };
         let mut events = Vec::new();
-        let filter = choosing.is_long().then(|| {
-            cx.new(|cx| {
-                TextField::new(tr!("Find a database"), Breaks::AtEnd, window, cx)
-                    .label_hidden()
-                    .compact()
-                    .placeholder(tr!("Find a connection or a database"))
-                    .search()
-            })
+        let filter = choosing.databases.is_long().then(|| {
+            let (filter, typed) = Self::database_filter(window, cx, |this, text, window, cx| {
+                this.change_choosing(|it| it.databases.look_for(text), window, cx);
+            });
+            events.push(typed);
+            filter
         });
-        if let Some(filter) = &filter {
-            events.push(cx.subscribe_in(
-                filter,
-                window,
-                |this, field, event: &field::Event, window, cx| {
-                    if matches!(event, field::Event::Changed) {
-                        let text = field.read(cx).value().to_owned();
-                        this.change_choosing(|choosing| choosing.look_for(&text), window, cx);
-                    }
-                },
-            ));
-        }
         let path = cx.new(|cx| {
             TextField::new(tr!("Another collection"), Breaks::of_path(), window, cx)
                 .label_hidden()
@@ -116,68 +204,15 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> (Div, Button) {
         let c = theme.colors;
-        let quiet = |text: &str| say(text, Type::Caption, c.text_secondary, theme);
-        let (listed, more) = choosing.listed();
-        let databases: Vec<AnyElement> = listed
-            .into_iter()
-            .map(|(at, pick)| {
-                let view = self.front.connections.get(&pick.connection);
-                let name = view.map_or_else(
-                    || {
-                        pick.project.as_ref().map_or_else(
-                            || tr!("Unknown connection"),
-                            |project| tr!("Unknown connection of {project}", project = project),
-                        )
-                    },
-                    connections::short_name,
-                );
-                let label = tr!(
-                    "{connection} / {database}",
-                    connection = name,
-                    database = inert(&pick.database).0
-                );
-                let toggle = Toggle::checkbox(("target-database", at), label, pick.chosen);
-                let toggle = match &pick.why_not {
-                    Some(reason) => toggle.disabled(reason.clone()),
-                    None => toggle.on_change(cx.processor(
-                        move |this: &mut Self, on: bool, window, cx| {
-                            this.change_choosing(|it| it.choose(at, on), window, cx);
-                        },
-                    )),
-                };
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(toggle)
-                    .children(
-                        pick.why_not
-                            .as_ref()
-                            .map(|reason| quiet(reason).pl(theme.space.xl)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let more = (more > 0).then(|| {
-            quiet(&tr!(
-                one: "{count} more is not listed. Find it by its name.",
-                other: "{count} more are not listed. Find them by their names.",
-                count = more
-            ))
-        });
-        let group = |id: &'static str, name: String| {
-            div()
-                .id(id)
-                .semantics(Role::Group, name, States::default())
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme.space.xs)
-        };
-        let databases = group("target-databases", tr!("Databases"))
-            .children(filter.cloned())
-            .children(databases)
-            .children(more);
+        let databases = self.databases_of(
+            &choosing.databases,
+            filter,
+            theme,
+            cx,
+            |this, at, on, window, cx| {
+                this.change_choosing(|it| it.databases.choose(at, on), window, cx);
+            },
+        );
         let paths: Vec<AnyElement> = choosing
             .paths()
             .iter()
@@ -228,7 +263,7 @@ impl AppView {
                 )
                 .child(every)
         });
-        let collections = group("target-paths", tr!("Collections"))
+        let collections = group("target-paths", tr!("Collections"), theme)
             .children(paths)
             .children(adds);
         let refusal = choosing.refusal();

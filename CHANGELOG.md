@@ -1011,6 +1011,8 @@ All notable changes to FireCraft are recorded here. The format follows
   last change, instead of undoing the earlier one on what was said before.
 - Clearing the usage history also clears what was counted and not written yet, which came back
   before.
+- A change whose answer did not arrive is headed "Outcome not known", and no longer as whatever kept
+  the answer away.
 
 ### Security
 

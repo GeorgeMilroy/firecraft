@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use firecraft_engine::firestore::writes::OUTCOME_UNKNOWN;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, ErrorCode};
 
@@ -80,10 +81,17 @@ impl<T> Load<T> {
 #[must_use]
 pub fn report(error: &Error, what: &str) -> ErrorReport {
     note((error.category(), error.code()));
+    // Its category is that of what kept the answer away, and says nothing of the change (JOB-260).
+    let (category, next_step) = if error.code() == OUTCOME_UNKNOWN {
+        let look = tr!("Look at what is there now before you try again.");
+        (tr!("Outcome not known"), look)
+    } else {
+        (category_name(error.category()), next_step(error.category()))
+    };
     ErrorReport {
-        category: category_name(error.category()),
+        category,
         message: what.to_owned(),
-        next_step: next_step(error.category()),
+        next_step,
         detail: error.code().as_str().to_owned(),
         source: Some((error.category(), error.code())),
     }
@@ -204,7 +212,20 @@ pub fn file_name(raw: &str) -> String {
 mod tests {
     use firecraft_model::{Category, Error, error_code};
 
-    use super::{cancelled, proxy_hint, report};
+    use super::{OUTCOME_UNKNOWN, cancelled, proxy_hint, report};
+
+    /// Whatever kept the answer away, a change that may have been made is not headed as a refusal,
+    /// and nobody is told to send it again.
+    #[test]
+    fn an_outcome_that_is_not_known_has_a_heading_of_its_own() {
+        firecraft_testkit::covers!("ARC-050");
+        for category in Category::ALL {
+            let shown = report(&Error::new(category, OUTCOME_UNKNOWN), "It is not known.");
+            assert_eq!(shown.category, "Outcome not known", "{category:?}");
+            assert!(shown.next_step.starts_with("Look at what is there"));
+            assert_eq!(shown.source, Some((category, OUTCOME_UNKNOWN)));
+        }
+    }
 
     #[test]
     fn a_failure_before_tls_names_a_proxy_among_the_causes_and_no_other_does() {

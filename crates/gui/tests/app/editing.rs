@@ -945,5 +945,7 @@ fn pictures_of_a_save_that_did_not_go_through() {
     rig.press(&mut stage, "ctrl-s");
     rig.click(&mut stage, "Button", "Save");
     wait(&rig, &mut stage);
+    assert!(says(&mut stage, "Outcome not known"));
+    assert!(!says(&mut stage, "Permission problem"));
     pictures(&rig, &mut stage, "edit-unknown", true);
 }

@@ -292,6 +292,12 @@ pub fn unread_json(unread: u64) -> Value {
     }})
 }
 
+/// The JSON that says after an interrupt that the command goes on, since what it has begun cannot be
+/// stopped (ARC-037, SEC-092).
+pub fn goes_on_json() -> Value {
+    json!({"warning": {"code": "cli.interrupt.command_goes_on", "facts": []}})
+}
+
 /// `value` as indented JSON.
 pub fn pretty(value: &Value) -> String {
     // Serializing a `Value` to a string cannot fail: its keys are strings and the writer is

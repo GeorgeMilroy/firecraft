@@ -2,6 +2,10 @@
 //! once; before a command runs, the first ends the process at once. Either way the exit code is
 //! the cancelled one, 130, on every platform.
 //!
+//! A command that has begun work a cancel does not drop, such as an erasure of all data, goes on
+//! after the first Ctrl+C and ends with its own outcome and exit code. A line on standard error
+//! then says so at once, since the work can take a while.
+//!
 //! The command runs on a current-thread runtime, which a command that never yields would keep
 //! to itself. So Ctrl+C is watched on a thread of its own, with a small runtime of its own for
 //! the signal: whatever the command does, the interrupt is seen.
@@ -243,15 +247,21 @@ impl Watcher {
             .unwrap_or_else(PoisonError::into_inner) = Some(canceller);
     }
 
-    /// What one interrupt does: cancel the command if one runs, else end the process.
-    pub fn act(&self, action: Action, exit: impl FnOnce()) {
+    /// What one interrupt does: cancel the command if one runs, else end the process. `goes_on` is
+    /// called when the command has begun what a cancel does not drop.
+    pub fn act(&self, action: Action, exit: impl FnOnce(), goes_on: impl FnOnce()) {
         let canceller = self
             .canceller
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match (action, canceller) {
-            (Action::Cancel, Some(canceller)) => canceller.cancel(),
+            (Action::Cancel, Some(canceller)) => {
+                canceller.cancel();
+                if canceller.goes_on() {
+                    goes_on();
+                }
+            }
             (Action::Cancel, None) | (Action::Exit, _) => exit(),
         }
     }
@@ -261,6 +271,11 @@ impl Watcher {
 fn exit_interrupted() {
     output::err_error(&Error::new(Category::Cancelled, CANCELLED));
     std::process::exit(i32::from(exit::CANCELLED));
+}
+
+/// Says that the command goes on after an interrupt.
+fn say_it_goes_on() {
+    output::err(&output::pretty(&output::goes_on_json()));
 }
 
 /// Starts the watcher thread and returns once its handler is installed. If the thread, its
@@ -285,7 +300,7 @@ pub fn start() -> Watcher {
                 let _ = ready.send(());
                 if let Ok(mut interrupts) = listening {
                     on_interrupts(&mut interrupts, |action| {
-                        shared.act(action, exit_interrupted);
+                        shared.act(action, exit_interrupted, say_it_goes_on);
                     })
                     .await;
                 }
@@ -302,10 +317,24 @@ pub fn start() -> Watcher {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
+    use firecraft_engine::{
+        About, BuildInfo, Caller, CredentialHome, Engine, Fencing, Ports, StorePorts, StoreSource,
+        commands,
+    };
+    use firecraft_model::Error;
+    use firecraft_platform_native::vault::{Fault, Keychain, Zeroizing};
+    use firecraft_platform_native::{
+        DesktopKeyProtector, FileInstanceLock, OsRandom, PLATFORM, RedbStore, SystemClock,
+        TokioSpawner, capabilities,
+    };
+    use firecraft_ports::{
+        BoxFuture, InstanceGuard, InstanceLock as _, KeyProtector, KvStore, Logger, RingBufferSink,
+    };
     use firecraft_testkit::covers;
 
     use super::{Action, Interrupts, SystemInterrupts, on_interrupts};
@@ -374,7 +403,8 @@ mod tests {
             exits.fetch_add(1, Ordering::SeqCst);
         };
         // While the parameters are read there is nothing to cancel: the process ends.
-        watcher.act(Action::Cancel, exit);
+        let stops = || panic!("no command goes on");
+        watcher.act(Action::Cancel, exit, stops);
         assert_eq!(exits.load(Ordering::SeqCst), 1);
         // Once a command runs, the first interrupt only cancels it.
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -389,7 +419,7 @@ mod tests {
                 .invoke("app.info", &serde_json::json!({}))
         };
         watcher.watch(invocation.canceller());
-        watcher.act(Action::Cancel, exit);
+        watcher.act(Action::Cancel, exit, stops);
         assert_eq!(exits.load(Ordering::SeqCst), 1, "no exit for the first");
         let outcome = runtime.block_on(invocation.outcome());
         assert_eq!(
@@ -397,8 +427,121 @@ mod tests {
             firecraft_engine::CANCELLED,
             "the command was asked to stop"
         );
-        watcher.act(Action::Exit, exit);
+        watcher.act(Action::Exit, exit, stops);
         assert_eq!(exits.load(Ordering::SeqCst), 2);
+    }
+
+    /// A keychain in memory that keeps the removal of its item waiting until it is let go.
+    #[derive(Clone, Default)]
+    struct Slow {
+        item: Arc<Mutex<Option<Vec<u8>>>>,
+        turn: Arc<Mutex<()>>,
+        removing: Arc<AtomicBool>,
+        let_go: Arc<AtomicBool>,
+    }
+
+    impl Keychain for Slow {
+        fn read(&self) -> Result<Zeroizing<Vec<u8>>, Fault> {
+            let item = self.item.lock().unwrap().clone();
+            item.map(Zeroizing::new).ok_or(Fault::Absent)
+        }
+
+        fn write(&self, secret: &[u8]) -> Result<(), Fault> {
+            *self.item.lock().unwrap() = Some(secret.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), Fault> {
+            self.removing.store(true, Ordering::SeqCst);
+            while !self.let_go.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.item.lock().unwrap().take();
+            Ok(())
+        }
+
+        fn turn(&self) -> &Mutex<()> {
+            &self.turn
+        }
+    }
+
+    /// The store in a folder of the test, over that keychain.
+    struct Folder(Slow, PathBuf, Logger);
+
+    impl StoreSource for Folder {
+        fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+            let lock = FileInstanceLock::new(self.1.clone(), self.2.clone());
+            Box::pin(async move { lock.try_acquire().await })
+        }
+
+        fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+            let open = RedbStore::open(self.1.clone(), self.2.clone());
+            Box::pin(async move { Ok(Arc::new(open.await?) as Arc<dyn KvStore>) })
+        }
+
+        fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+            let random = Arc::new(OsRandom);
+            Ok(Arc::new(DesktopKeyProtector::new(self.0.clone(), random)))
+        }
+    }
+
+    /// An interrupt of an erasure that has begun says that it goes on, and the command ends with
+    /// what it did: exit code 0 and not 130 (SEC-092).
+    #[test]
+    fn an_interrupt_of_an_erasure_that_has_begun_says_that_it_goes_on() {
+        covers!("ARC-035", "SEC-092");
+        let keychain = Slow::default();
+        let folder = firecraft_testkit::TempDir::new("cli-interrupt").unwrap();
+        let runtime = crate::task_runtime().unwrap();
+        runtime.block_on(async {
+            let clock = Arc::new(SystemClock::new());
+            let about = About {
+                build: BuildInfo::this_build(),
+                platform: PLATFORM,
+                capabilities: capabilities(),
+            };
+            let logger = Logger::new(Arc::new(RingBufferSink::default()), clock.clone());
+            let source = Folder(
+                keychain.clone(),
+                folder.path().join("store"),
+                logger.clone(),
+            );
+            let engine = Engine::with_store(
+                commands::registry(about).unwrap(),
+                Ports {
+                    spawner: Arc::new(TokioSpawner::current().unwrap()),
+                    clock: clock.clone(),
+                    logger,
+                },
+                Some(StorePorts {
+                    source: Arc::new(source),
+                    random: Arc::new(OsRandom),
+                    clock,
+                    fencing: Fencing::Exclusive,
+                    credentials: CredentialHome::Vault,
+                }),
+                None,
+            );
+            assert!(engine.open_store().await.is_open());
+            let mut erasure = engine.by(Caller::Cli).invoke_confirming(
+                "data.erase_all",
+                &serde_json::json!({}),
+                vec!["erase".to_owned()],
+            );
+            while !keychain.removing.load(Ordering::SeqCst) {
+                assert!(!erasure.is_ended());
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let watcher = super::Watcher::default();
+            watcher.watch(erasure.canceller());
+            let mut said = false;
+            let exit = || panic!("the first interrupt does not end the process");
+            watcher.act(Action::Cancel, exit, || said = true);
+            assert!(said);
+            keychain.let_go.store(true, Ordering::SeqCst);
+            erasure.outcome().await.unwrap();
+        });
+        assert!(keychain.item.lock().unwrap().is_none());
     }
 
     #[test]

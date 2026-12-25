@@ -41,9 +41,14 @@
 //! - work that fails on its own at the same moment, with an error of any other category, ends as
 //!   `Failed` with that error, which says more than "cancelled" would.
 //!
-//! A change of remote data that has left is the one work a cancel does not drop: from just before
-//! its activity entry is written until the entry holds its outcome, the command keeps itself
-//! running ([`Kept`]), and the invocation then ends with what the change came to (ARC-037).
+//! Some work is not dropped by a cancel once it has begun, because it would be left half done or
+//! its outcome unknown. The command keeps itself running ([`Kept`]), and the invocation then ends
+//! with what the work came to; [`Canceller::goes_on`] tells it. It is:
+//!
+//! - a change of remote data, from just before its activity entry is written until the entry holds
+//!   its outcome (ARC-037);
+//! - the erasure of all data, from the removal of the device's key to its end (SEC-092);
+//! - the saving of a service account key under the web's passphrase, once its write begins.
 //!
 //! The loss of the store to another tab is stronger than a cancel (ARC-045): it cancels every
 //! running invocation that changes remote data, and a change that has left is waited for no
@@ -686,7 +691,7 @@ impl<T> Invocation<T> {
 
     /// Asks the invocation to stop. What waits unread is discarded at once (an unread `Started`
     /// apart), its work is dropped at its next `await`, and it ends with [`Event::Cancelled`],
-    /// unless it has already ended. See the [module documentation](self) for a command that
+    /// unless it has already ended or has begun what a cancel does not drop. See the [module documentation](self) for a command that
     /// finishes or fails on its own at the same moment. Calling it again does nothing.
     pub fn cancel(&self) {
         self.channel.cancel();
@@ -779,6 +784,13 @@ impl Canceller {
     pub fn cancel(&self) {
         self.channel.cancel();
     }
+
+    /// Whether the invocation has begun work that a cancel does not drop, and is still at it: it
+    /// ends with what that work comes to, as the [module documentation](self) says.
+    #[must_use]
+    pub fn goes_on(&self) -> bool {
+        self.channel.goes_on()
+    }
 }
 
 impl std::fmt::Debug for Canceller {
@@ -790,6 +802,7 @@ impl std::fmt::Debug for Canceller {
 /// Cancellation without the type of the result.
 trait Cancel: MaybeSend + MaybeSync {
     fn cancel(&self);
+    fn goes_on(&self) -> bool;
 }
 
 /// A running invocation that changes remote data, stopped when this instance loses the store.
@@ -807,6 +820,11 @@ impl<T: MaybeSend> Stop for Channel<T> {
 impl<T: MaybeSend> Cancel for Channel<T> {
     fn cancel(&self) {
         Self::cancel(self);
+    }
+
+    fn goes_on(&self) -> bool {
+        let state = self.lock();
+        state.kept && !state.closed
     }
 }
 

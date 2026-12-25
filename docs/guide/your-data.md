@@ -104,7 +104,10 @@ it, as if FireCraft had never run here:
 - the copy of the saved data kept while it is updated to a new version;
 - the log files, with the notes of earlier crashes.
 
-To confirm, type `erase`. FireCraft then starts as it did the first time. This cannot be undone.
+To confirm, type `erase`. FireCraft then starts as it did the first time. This cannot be undone, and
+an erasure that has begun cannot be cancelled either: it goes on to its end and says what it did, on
+the command line also after Ctrl+C. One that was cut short, as when the computer lost its power,
+can leave data that nothing can read. Choose **Erase all data** again to finish it.
 
 If the keychain does not answer in time, nothing but the key can be gone yet, and FireCraft cannot
 tell whether it is. Your saved data then stays closed until the keychain has answered, so that

@@ -185,7 +185,21 @@ system may ask you to allow it.
 | 2 | Usage error: the command line is not valid; the `--params` text is not JSON; the parameters file or standard input cannot be read, is longer than 16 MiB or is not UTF-8; a secret was given in `--params`; or `--answer` was misused |
 | 70 | Internal error: the program crashed. One JSON error with the code `app.crashed` is printed, never the crash's own message |
 | 74 | Output error: standard output or standard error could not be written. A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error |
-| 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the command line ends once it has stopped; a second Ctrl+C ends it at once. Refusing on Google's sign-in page ends with this status too |
+| 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the command line ends once it has stopped; a second Ctrl+C ends it at once. Refusing on Google's sign-in page ends with this status too. Some work cannot be stopped once it has begun: see below |
+
+### Ctrl+C when the work cannot be stopped
+
+Two kinds of work go on after the first Ctrl+C once they have begun: a change to your project's data
+that was sent, and `data.erase_all`. Standard error says so at once:
+
+```json
+{"warning": {"code": "cli.interrupt.command_goes_on", "facts": []}}
+```
+
+The command then ends with its result or its error, and with the status of that outcome, 0 or 1, not
+130. A second Ctrl+C still ends the command line at once, with 130, and leaves the work where it is:
+what became of the change is then not known, and an erasure can be half done. Run `data.erase_all`
+again to finish it.
 
 ## Errors
 

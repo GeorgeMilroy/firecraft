@@ -324,8 +324,9 @@ impl Context {
         self.events.history()
     }
 
-    /// Keeps this work running through a cancel while the value returned lives: around a change
-    /// of remote data, which is not dropped once it has left (ARC-037).
+    /// Keeps this work running through a cancel while the value returned lives: around work that
+    /// must not be dropped once it has begun, such as a change of remote data (ARC-037) or the
+    /// erasure of all data (SEC-092). The documentation of [`crate::invocation`] lists it.
     ///
     /// # Errors
     ///

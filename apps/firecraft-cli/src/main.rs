@@ -15,7 +15,7 @@
 //! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8, or the `--params` text holds a parameter marked as secret (ARC-095), which is given with `--params-file` instead. Also `--answer` given with a command that leaves no sign-in decision, or an answer the decision does not offer. A JSON error is printed for all but the first; a sentence for the first. |
 //! | 70 | Internal error: the program crashed. One JSON error with code `app.crashed` and the facts `version`, `platform` and `location` is printed; never the crash's own message. |
 //! | 74 | Output error: standard output or standard error could not be written: a full disk, a handle that refuses writes, or a stream the CLI was started without (see `output`). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
-//! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. |
+//! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. A command that has begun what cannot be stopped goes on after the first Ctrl+C and ends with the code of its outcome (see below). |
 //!
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
 //! (see `output::error_json`).
@@ -53,6 +53,13 @@
 //! A command that changes documents prints its result as one such line, and, when it is refused
 //! because a document changed or breaks a rule, one line before that error with both versions of
 //! each document or with the rules: they are the project's data, which no error holds.
+//!
+//! ## An interrupt of work that cannot be stopped
+//!
+//! A change of a project's data that was sent, and an erasure of all data, are not dropped by the
+//! first Ctrl+C once they have begun (ARC-037, SEC-092). Standard error then says at once
+//! `{"warning": {"code": "cli.interrupt.command_goes_on", "facts": []}}`, and the command ends with
+//! its result or its own error.
 //!
 //! ## The store
 //!

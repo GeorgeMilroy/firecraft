@@ -1615,6 +1615,7 @@ fn a_cancelled_command_leaves_its_opening_to_the_next() {
         rig.spawner.run_until_stalled();
         assert_eq!(rig.engine.store_state(), StoreState::Opening);
         setting.cancel();
+        assert!(!setting.canceller().goes_on(), "nothing is saved yet");
         rig.spawner.run_until_stalled();
         let ended = block_on(setting.outcome()).unwrap().unwrap_err();
         assert_eq!(ended.code(), crate::CANCELLED);
@@ -1654,11 +1655,14 @@ fn an_erasure_that_has_begun_is_not_dropped_by_a_cancel() {
         tab.answers_once();
     }
     rig.spawner.run_until_stalled();
-    erasure.cancel();
+    let canceller = erasure.canceller();
+    canceller.cancel();
     rig.spawner.run_until_stalled();
     assert!(!erasure.is_ended());
+    assert!(canceller.goes_on(), "whoever cancelled can say so");
     tab.answers();
     rig.spawner.run_until_stalled();
+    assert!(!canceller.goes_on());
     block_on(erasure.outcome()).unwrap().unwrap();
     assert_eq!(source.kv.len(RECORDS), 0);
     assert_eq!(rig.engine.store_state(), StoreState::Closed);

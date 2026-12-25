@@ -262,7 +262,10 @@ mod a_paste {
         below.documents[1].1 = false;
         assert!(Pasted::over(&below, "a").is_ok());
         let said = Pasted::over(&below, "a\nb").unwrap_err();
-        assert!(said.contains("no document any more"), "{said}");
+        assert!(
+            said.ends_with("holds no document. Nothing was pasted."),
+            "{said}"
+        );
     }
 
     #[test]

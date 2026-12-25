@@ -90,10 +90,8 @@ impl Pasted {
         }
         if gone > 0 {
             return Err(tr!(
-                one: "{count} of the rows it falls on holds no document any more. Nothing was \
-                      pasted.",
-                other: "{count} of the rows it falls on hold no document any more. Nothing was \
-                        pasted.",
+                one: "{count} of the rows it falls on holds no document. Nothing was pasted.",
+                other: "{count} of the rows it falls on hold no document. Nothing was pasted.",
                 count = gone
             ));
         }

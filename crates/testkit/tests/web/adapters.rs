@@ -82,15 +82,24 @@ fn session() -> Result<Session, String> {
     Ok(session)
 }
 
-/// The line the probe's page wrote, once it wrote one.
+/// The line the probe's page wrote, once it wrote one. One attempt to read it may fail, as it can
+/// while the page loads itself again (`host_shown_again`); the second in a row is an error.
 pub(super) fn wait_for_line(browser: &Browser, timeout: Duration) -> Result<String, String> {
     let started = Instant::now();
+    let mut failed = false;
     loop {
-        let value = browser.execute(&format!(
+        let read = browser.execute(&format!(
             "return document.documentElement.getAttribute('{LINE_MARK}');"
-        ))?;
-        if let Some(line) = value.as_str() {
-            return Ok(line.to_owned());
+        ));
+        match read {
+            Ok(value) => {
+                if let Some(line) = value.as_str() {
+                    return Ok(line.to_owned());
+                }
+                failed = false;
+            }
+            Err(problem) if failed => return Err(problem),
+            Err(_) => failed = true,
         }
         if started.elapsed() >= timeout {
             return Err(format!(

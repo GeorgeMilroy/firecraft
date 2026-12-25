@@ -315,6 +315,18 @@ impl Keeper {
         }
     }
 
+    /// The credential `id` out of the session of `earlier`, which this keeper then holds instead:
+    /// for a store that the same session closed and opened anew. `None` when neither holds it. What
+    /// is left with `earlier` goes with it.
+    pub fn take_from(&self, earlier: &Self, id: &RecordId) -> Option<CredentialRecord> {
+        let taken = earlier.session().remove(id);
+        let mut session = self.session();
+        if let Some(record) = taken {
+            session.insert(id.clone(), record);
+        }
+        session.get(id).map(CredentialRecord::duplicate)
+    }
+
     /// Tells the signer to let go of the key `record` holds, if it is a service account key.
     fn release(&self, record: &CredentialRecord) {
         if let (Some(signer), CredentialRecord::ServiceAccountKey(key)) = (&self.signer, record) {

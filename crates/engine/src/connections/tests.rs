@@ -37,7 +37,9 @@ use super::NetworkPorts;
 use crate::commands;
 use crate::given::LeadsTo;
 use crate::store_tests::{Source, about, new_source, plaintexts};
-use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Given, Options, Ports, StorePorts};
+use crate::{
+    CONFIRMATION_REQUIRED, Caller, Engine, Given, Options, Ports, StorePorts, StoreSource,
+};
 
 // ----- a synthetic key -------------------------------------------------------------------------
 
@@ -389,6 +391,16 @@ const WITH_VAULT: Made = Made {
 };
 
 fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
+    rig_through(source, Arc::new(source.clone()), google, made)
+}
+
+/// As [`rig_with`], with `source` reached through `adapters`.
+fn rig_through(
+    source: &Source,
+    adapters: Arc<dyn StoreSource>,
+    google: &Google,
+    made: &Made,
+) -> Rig {
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
     let logs = FakeLogSink::new();
@@ -398,10 +410,14 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
         logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock.clone())),
     };
     let store = StorePorts {
-        source: Arc::new(source.clone()),
+        source: adapters,
         random: Arc::new(FakeRandom::with_seed(7)),
         clock: Arc::new(FakeClock::default()),
-        fencing: Fencing::Exclusive,
+        // Only the web keeps credentials for the session, and only there an epoch fences.
+        fencing: match made.home {
+            CredentialHome::Vault => Fencing::Exclusive,
+            CredentialHome::Session | CredentialHome::Passphrase => Fencing::Epoch,
+        },
         credentials: made.home,
     };
     let signer = FakeSigner::new();
@@ -2349,6 +2365,7 @@ fn erasing_all_data_forgets_every_connection_and_its_token() {
     }
 }
 
+mod carry;
 mod confirming;
 mod followups;
 

@@ -34,6 +34,7 @@ use firecraft_store::keeping::{CredentialHome, Keeper, families_for};
 use firecraft_store::layout::RECORDS;
 use firecraft_store::{Fencing, Store, migrations};
 
+use crate::connections::carry::Carried;
 use crate::connections::{self, Book, ConnectionChanges, Net};
 use crate::invocation::{Notify, Stop};
 use crate::spec::StoreNeed;
@@ -243,6 +244,9 @@ pub(crate) struct Slot {
     pub(crate) keeper: Option<Keeper>,
     /// The saved connections, once read.
     pub(crate) book: Option<Book>,
+    /// What the session held as the store was closed to be opened anew, until the connections are
+    /// read again or the lock is not granted ([`connections::carry`]).
+    carried: Option<Carried>,
 }
 
 impl Slot {
@@ -466,7 +470,7 @@ impl Local {
         let (Some(store), Some(keeper)) = (&slot.store, &slot.keeper) else {
             return Err(unavailable);
         };
-        let book = connections::load(store, keeper, &self.net).await?;
+        let book = connections::load(store, keeper, &self.net, &mut slot.carried).await?;
         slot.book = Some(book);
         // From here the safety policy knows every saved connection (SEC-050).
         self.net.marks.set_saved_read(true);
@@ -477,6 +481,7 @@ impl Local {
     /// Forgets the saved connections: their tokens are discarded, and the safety policy no
     /// longer knows them, until they are read again from the store.
     pub(crate) fn forget_connections(&self, slot: &mut Slot) {
+        slot.carried = None;
         // The accounts' own entries and a decision that waits go with the store (CON-132).
         self.net.forget_google();
         self.net.forget_gcloud();
@@ -527,7 +532,7 @@ impl Local {
     pub(crate) async fn open(&self) -> StoreState {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
-        self.follow_fence(&mut slot);
+        self.follow_fence(&mut slot).await;
         if slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
@@ -547,7 +552,7 @@ impl Local {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
         if need != StoreNeed::None {
-            self.follow_fence(&mut slot);
+            self.follow_fence(&mut slot).await;
         }
         match need {
             StoreNeed::None => {}
@@ -609,7 +614,10 @@ impl Local {
                     self.watch(&*guard, Arc::clone(&slot.loss_followed));
                     slot.guard = Some(guard);
                 }
-                None => return Ok(false),
+                None => {
+                    slot.carried = None;
+                    return Ok(false);
+                }
             }
         }
         if slot.kv.is_none() {
@@ -676,9 +684,18 @@ impl Local {
     /// The lock is let go and asked for again rather than trusted: of two tabs that both believe
     /// they hold it, only the one that does gets it, so they cannot take the epoch from each
     /// other in turns.
-    pub(crate) fn follow_fence(&self, slot: &mut Slot) {
+    ///
+    /// The session goes on where the lock is granted: what it holds and the store does not is set
+    /// aside for the connections that are read again ([`connections::carry`]).
+    pub(crate) async fn follow_fence(&self, slot: &mut Slot) {
         if slot.store.as_ref().is_some_and(Store::is_lost) {
+            let carried = match slot.carried.take() {
+                // The connections were not read since the last time.
+                Some(carried) => Some(carried),
+                None => Carried::take(&self.net, slot).await,
+            };
             self.close(slot);
+            slot.carried = carried;
             Self::let_go_of_lock(slot);
         }
     }
@@ -707,6 +724,9 @@ impl Local {
                 classify(error)
             }
         };
+        if slot.guard.is_none() {
+            slot.carried = None;
+        }
         self.set_state(slot, state.clone());
         // Retention runs once the store is open for writing: now, then daily (LOC-032).
         // The usage history is written from then on, at most once a minute (PRD-051).

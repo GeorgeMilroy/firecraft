@@ -24,6 +24,7 @@ use firecraft_ports::{
 use firecraft_store::Fencing;
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::layout::RECORDS;
+use firecraft_store::records::CredentialRecord;
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
@@ -482,11 +483,13 @@ struct Rig {
 /// How an engine is made for a test.
 struct Made {
     home: CredentialHome,
+    fencing: Fencing,
     sign_in_ports: bool,
 }
 
 const DESKTOP: Made = Made {
     home: CredentialHome::Vault,
+    fencing: Fencing::Exclusive,
     sign_in_ports: true,
 };
 
@@ -502,7 +505,7 @@ fn rig_with(source: &Source, google: &Google, browser: &Browser, made: &Made) ->
         source: Arc::new(source.clone()),
         random: Arc::new(FakeRandom::with_seed(9)),
         clock: Arc::new(clock.clone()),
-        fencing: Fencing::Exclusive,
+        fencing: made.fencing,
         credentials: made.home,
     };
     let network = NetworkPorts {
@@ -1077,6 +1080,7 @@ fn a_program_without_sign_in_ports_refuses_and_lists_nothing() {
         &Browser::new(),
         &Made {
             home: CredentialHome::Session,
+            fencing: Fencing::Exclusive,
             sign_in_ports: false,
         },
     );
@@ -1389,6 +1393,109 @@ fn a_narrower_grant_asks_whether_to_replace_the_one_held() {
             .unwrap()
             .iter()
             .any(|service| { service["service"] == "firestore" && service["granted"] == false })
+    );
+}
+
+/// The decision of a sign-in is held in memory alone. It waits on when the epoch refuses a change of
+/// the tab that holds the lock and the store is opened anew, unless another tab changed what it asks
+/// about (ARC-045, CON-132, CON-135).
+#[test]
+fn a_decision_waits_on_while_the_store_is_opened_anew() {
+    covers!("ARC-045", "CON-132", "CON-135");
+    let fenced = Made {
+        fencing: Fencing::Epoch,
+        ..DESKTOP
+    };
+    // Another tab raises the epoch and changes the credentials, and this one finds out.
+    let robbed = |rig: &Rig, change: &dyn Fn(&mut firecraft_store::Store, CredentialRecord)| {
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(rig.source.kv.clone()),
+            keys: Arc::new(rig.source.keys.clone()),
+            random: Arc::new(FakeRandom::with_seed(41)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        let families = &firecraft_store::M1_FAMILIES;
+        let mut store = block_on(firecraft_store::Store::open(
+            ports,
+            families,
+            Fencing::Epoch,
+        ))
+        .unwrap()
+        .unwrap();
+        let kept = block_on(store.list::<firecraft_store::records::Credentials>())
+            .unwrap()
+            .unwrap();
+        for listed in kept.records {
+            change(&mut store, listed.record);
+        }
+        let dark = json!({"key": "appearance.theme", "value": "dark"});
+        assert_eq!(code(rig.run("settings.set", &dark)), "store.epoch.lost");
+    };
+    let write = |store: &mut firecraft_store::Store, record: CredentialRecord| {
+        let keeper = firecraft_store::keeping::Keeper::new(store, CredentialHome::Vault).unwrap();
+        let _ = block_on(keeper.keep_credential(store, record))
+            .unwrap()
+            .unwrap();
+    };
+    let answered = |rig: &Rig, decision: &Value, answer: &str| {
+        rig.run(
+            "connections.answer_sign_in",
+            &json!({ "decision": decision["decision"]["id"], "answer": answer }),
+        )
+    };
+    let begun = || {
+        let source = new_source();
+        let rig = rig_with(&source, &Google::new(&source), &Browser::new(), &fenced);
+        rig.set_client();
+        rig.google.set(|google| {
+            google.granted = scopes_of(&[SignInService::Projects, SignInService::Firestore]);
+        });
+        rig
+    };
+    let sign_in = |rig: &Rig| rig.run("connections.add_google", &json!({})).unwrap();
+
+    let rig = begun();
+    let new = sign_in(&rig);
+    robbed(&rig, &|_, _| {});
+    assert_eq!(answered(&rig, &new, "keep").unwrap()["outcome"], "kept");
+    let project = rig.add_project(rig.accounts()[0]["id"].as_str().unwrap(), "demo-project");
+    robbed(&rig, &|_, _| {});
+    let listed = rig.run("connections.list", &json!({})).unwrap();
+    assert_eq!(listed["connections"][0]["id"], project["connection"]["id"]);
+    assert_eq!(listed["connections"][0]["state"], json!({"state": "ready"}));
+
+    // A narrower grant asks about the account held: that account, and no other in its place.
+    for other in [false, true] {
+        rig.google
+            .set(|google| google.granted = scopes_of(&[SignInService::Projects]));
+        let narrower = sign_in(&rig);
+        assert_eq!(narrower["decision"]["asks"], "replace_or_keep");
+        robbed(&rig, &|store, record| {
+            if let (true, CredentialRecord::GoogleSignIn(mut sign_in)) = (other, record) {
+                sign_in.sub.push('9');
+                write(store, CredentialRecord::GoogleSignIn(sign_in));
+            }
+        });
+        let answer = answered(&rig, &narrower, "keep_held");
+        if other {
+            assert_eq!(code(answer), super::NO_DECISION.as_str());
+        } else {
+            assert_eq!(answer.unwrap()["outcome"], "kept_held");
+        }
+    }
+
+    // Another tab replaced the client of the sign-in.
+    let rig = begun();
+    let new = sign_in(&rig);
+    robbed(&rig, &|store, record| {
+        if let CredentialRecord::OAuthClient(mut client) = record {
+            client.client_id.push('9');
+            write(store, CredentialRecord::OAuthClient(client));
+        }
+    });
+    assert_eq!(
+        code(answered(&rig, &new, "keep")),
+        super::NO_DECISION.as_str()
     );
 }
 
@@ -2002,6 +2109,7 @@ fn a_session_refuses_a_sign_in() {
         &Browser::new(),
         &Made {
             home: CredentialHome::Session,
+            fencing: Fencing::Exclusive,
             sign_in_ports: true,
         },
     );

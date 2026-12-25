@@ -1254,6 +1254,9 @@ impl Command for AnswerSignIn {
         Box::pin(async move {
             let id = parse_id(&params.decision)?;
             let net = context.local().net();
+            // A store to be opened anew is opened first: a decision that another tab made void goes
+            // with it (ARC-045).
+            drop(context.hold(StoreNeed::Open).await?);
             let now = context.ports().clock.monotonic();
             let pending = net.google.take(&id, now)?;
             match (&pending.asks, params.answer) {

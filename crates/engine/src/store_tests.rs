@@ -1157,7 +1157,7 @@ type Happening = Box<dyn FnOnce() + Send>;
 /// A browser tab over a [`Source`]: it can take the lock from another tab, and another tab can
 /// take it while this one lists the whole store.
 #[derive(Clone)]
-struct Tab {
+pub(crate) struct Tab {
     source: Source,
     /// Whether this tab takes the lock over instead of asking for it.
     taking: Arc<AtomicBool>,
@@ -1166,7 +1166,7 @@ struct Tab {
     /// Whether another tab takes the lock as this one next reads its connections.
     taken_at_connections: Arc<AtomicBool>,
     /// Whether the next guard of this tab never learns that its lock was taken.
-    unaware: Arc<AtomicBool>,
+    pub(crate) unaware: Arc<AtomicBool>,
     /// What happens at that listing instead, when it is set.
     meanwhile: Arc<Mutex<Option<Happening>>>,
     /// The guard of the tab that took it.
@@ -1179,7 +1179,7 @@ struct Unaware;
 impl InstanceGuard for Unaware {}
 
 impl Tab {
-    fn new(source: &Source) -> Self {
+    pub(crate) fn new(source: &Source) -> Self {
         Self {
             source: source.clone(),
             taking: Arc::new(AtomicBool::new(false)),
@@ -1201,12 +1201,12 @@ impl Tab {
     }
 
     /// Another tab takes the lock.
-    fn is_taken(&self) {
+    pub(crate) fn is_taken(&self) {
         *self.other.lock().unwrap() = Some(self.source.lock.take_over());
     }
 
     /// The other tab is closed.
-    fn is_free(&self) {
+    pub(crate) fn is_free(&self) {
         *self.other.lock().unwrap() = None;
     }
 }

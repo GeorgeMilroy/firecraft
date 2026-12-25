@@ -202,7 +202,7 @@ impl Local {
         let ports = self.vault_ports()?;
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
-        self.follow_fence(&mut slot);
+        self.follow_fence(&mut slot).await;
         if self.ports().is_none() {
             return Err(StoreState::Absent.unavailable());
         }

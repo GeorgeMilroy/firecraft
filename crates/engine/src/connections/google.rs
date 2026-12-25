@@ -391,6 +391,26 @@ impl std::fmt::Debug for Pending {
     }
 }
 
+impl Pending {
+    /// Whether the question still fits `credentials`, those kept now: the client is there, and the
+    /// account is held as it was when the sign-in ended, or still not held.
+    pub(crate) fn still_asks(&self, credentials: &[CredentialRecord]) -> bool {
+        let held = |sign_in: &GoogleSignInRecord| {
+            sign_in.client == self.client && sign_in.sub == self.account.sub().stored_form()
+        };
+        client_record_of(credentials, &self.client)
+            .is_some_and(|client| client.client_id == self.client_id)
+            && match &self.asks {
+                Asks::KeepNew => !credentials.iter().any(
+                    |kept| matches!(kept, CredentialRecord::GoogleSignIn(sign_in) if held(sign_in)),
+                ),
+                Asks::ReplaceOrKeep { credential, .. } => {
+                    sign_in_of(credentials, credential).is_some_and(held)
+                }
+            }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The accounts that have an entry of their own in the driver.
@@ -486,8 +506,12 @@ impl Google {
 
     /// Drops the decision that waits, if any.
     pub(crate) fn end_decision(&self) {
-        let earlier = self.lock().pending.take();
-        drop(earlier);
+        drop(self.withdraw());
+    }
+
+    /// Takes the decision that waits, if any, without an answer.
+    pub(crate) fn withdraw(&self) -> Option<Pending> {
+        self.lock().pending.take()
     }
 
     /// Takes the decision `id` for its answer.

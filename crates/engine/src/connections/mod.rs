@@ -20,6 +20,7 @@
 //! that attaches no source, with its own requests made through its own adapter rather than
 //! [`join::Joined`].
 
+pub(crate) mod carry;
 pub mod emulators;
 pub mod gcloud;
 pub mod google;
@@ -44,6 +45,7 @@ use firecraft_store::Store;
 use firecraft_store::keeping::Keeper;
 use firecraft_store::records::{ConnectionRecord, Connections, CredentialRecord, Method, RecordId};
 
+use self::carry::Carried;
 use crate::local::{AsyncLock, Slot};
 use crate::safety::{ConnectionMarks, Marks};
 
@@ -439,23 +441,61 @@ pub(crate) const fn access(record: &ConnectionRecord) -> Access {
     }
 }
 
-/// Reads every saved connection and its credential, and attaches each to `net`.
+/// Reads every saved connection and its credential, and attaches each to `net`. What `carried`
+/// brings over a reopening of the store goes back to the connections it still fits, and the rest of
+/// it is dropped ([`carry`]).
 ///
 /// # Errors
 ///
-/// The store's error.
-pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Book, Error> {
+/// The store's error; `carried` is then as it was.
+pub(crate) async fn load(
+    store: &Store,
+    keeper: &Keeper,
+    net: &Net,
+    carried: &mut Option<Carried>,
+) -> Result<Book, Error> {
     let listing = store.list::<Connections>().await?;
-    let mut entries = BTreeMap::new();
+    let mut read = Vec::with_capacity(listing.records.len());
     for listed in listing.records {
         let record = listed.record;
         let credential = match &record.credential {
             Some(id) => keeper.credential(store, id).await?,
             None => None,
         };
+        read.push((record, credential));
+    }
+    let decides = match carried
+        .as_ref()
+        .and_then(|carried| carried.decision.as_ref())
+    {
+        Some(pending) => pending.still_asks(&keeper.credentials(store).await?),
+        None => false,
+    };
+    // Nothing fails from here on.
+    let mut carried = carried.take();
+    if let Some(decision) = carried
+        .as_mut()
+        .and_then(|carried| carried.decision.take())
+        .filter(|_| decides)
+    {
+        net.google.put_back(decision);
+    }
+    let mut entries = BTreeMap::new();
+    for (record, saved) in read {
+        let before = carried.as_mut().and_then(|carried| carried.of(&record));
+        // What the store holds goes before what the session held.
+        let credential = match (saved, &before, &carried, &record.credential) {
+            (None, Some(_), Some(carried), Some(id)) => keeper.take_from(&carried.keeper, id),
+            (saved, ..) => saved,
+        };
         // A credential the session held is gone with it (SEC-076): the connection is then
         // `Missing`, as one whose credential record cannot be read.
-        let holding = net.attach(&record, credential.as_ref());
+        let mut holding = net.attach(&record, credential.as_ref());
+        if let Some((token, text)) = before.and_then(|before| before.pasted)
+            && net.driver.supply_pasted(&record.id, text).is_ok()
+        {
+            holding = Holding::Pasted { token: Some(token) };
+        }
         // The last use the record keeps (SEC-009); the hour before the next write counts from it.
         let last_used = record
             .last_used

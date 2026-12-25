@@ -177,6 +177,21 @@ pub(super) fn undo(connection: &str, database: &str, entry: u64, shown: &[Both])
 }
 
 impl Call {
+    /// When the version of the document at `path` that this deletes was written; none when it does
+    /// not say.
+    pub(super) fn deleted(&self, path: &str) -> Option<Timestamp> {
+        let time = match self {
+            Self::Delete(params) => (params.path == path).then_some(&params.update_time),
+            Self::DeleteSelected(params) => {
+                let mut documents = params.documents.iter();
+                let named = documents.find(|it| it.path == path);
+                named.map(|it| &it.update_time)
+            }
+            _ => None,
+        };
+        Timestamp::parse_rfc3339(time?).ok()
+    }
+
     /// Sends it to where it was prepared for, and nowhere else.
     pub(super) fn send(&self, engine: &Reader, given: Given, place: &LeadsTo) -> Flight {
         match self.clone() {

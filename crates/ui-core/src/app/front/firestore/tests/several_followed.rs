@@ -146,7 +146,7 @@ mod a_result {
         rig.spawner.run_until_stalled();
         let spot = rig.root().at("orders/a0001");
         let several = rig.front.firestore.results.get_mut(&result).unwrap();
-        several.landed(&spot, &path("a0001"), None);
+        several.landed(&spot, &path("a0001"), None, None);
         several.settle_landed();
         assert_eq!(rig.rows_of(), ["a0002", "b0000", "b0001", "b0002"]);
         rig.settle();
@@ -539,5 +539,54 @@ mod a_result {
             rig.read(Reading::Refresh(result));
             assert_eq!(rig.rows_of().len(), 20, "{round}");
         }
+    }
+
+    /// The last document of many changes elsewhere, which only another tab has read, and is
+    /// deleted there while `tab` is read again: its answer holds the newer version, and is so long
+    /// that the deletion comes in between. Gives the path.
+    fn deleted_meanwhile(rig: &mut Rig, tab: TabId) -> &'static str {
+        let path = "orders/a0249";
+        rig.other_writes(path, json!({"n": {"stringValue": "newer"}}));
+        let orders = rig.root().at("orders");
+        rig.read(Reading::OpenInNewTab(orders));
+        let there = rig.front();
+        assert_ne!(there, tab);
+        let gone = vec![rig.root().at(path)];
+        rig.write(WriteDeed::Delete(there, gone, Among::Picked));
+        let asked = rig.question().number;
+        rig.ask(Reading::Refresh(tab));
+        rig.spawner.run_until_stalled();
+        rig.ask(Reading::Write(WriteDeed::Answer(asked, Answer::Yes)));
+        rig.settle();
+        rig.agree();
+        assert!(rig.held(path).is_none());
+        path
+    }
+
+    #[test]
+    fn has_no_document_come_back_that_was_deleted_in_a_newer_version() {
+        covers!("FS-012", "ARC-047");
+        let (mut rig, tab) = two(250, 1);
+        rig.set("behavior.firestore_page_size", 250);
+        rig.settle();
+        let result = rig.run_on(tab, &[DEFAULT, "other"]);
+        let path = deleted_meanwhile(&mut rig, result);
+        rig.act(Action::ShowTab(result));
+        assert_eq!(rig.rows_of().len(), 250);
+        let spot = rig.root().at(path);
+        assert!(rig.front.firestore.known_in(result, None, &spot).is_none());
+        // One that is created there afterwards is another document, and stays.
+        rig.put(path, json!({}));
+        rig.read(Reading::Refresh(result));
+        assert_eq!(rig.rows_of().len(), 251);
+
+        // A collection takes it no other way.
+        let (mut rig, tab) = two(250, 1);
+        rig.set("behavior.firestore_page_size", 250);
+        rig.settle();
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.ids(tab).len(), 250);
+        let _ = deleted_meanwhile(&mut rig, tab);
+        assert_eq!(rig.ids(tab).len(), 249);
     }
 }

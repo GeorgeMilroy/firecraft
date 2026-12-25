@@ -408,7 +408,7 @@ mod a_connection_that_leads_elsewhere {
             to,
             this: old.clone(),
             path: DocumentPath::from_text(ONE).unwrap(),
-            now: Now::Gone,
+            now: Now::Gone(None),
         };
         rig.front.firestore.land(deleted(before));
         assert_eq!(

@@ -168,13 +168,15 @@ impl Several {
         bodies.any(|body| (0..body.lines.len()).any(|at| body.place_in(at, spot).is_some()))
     }
 
-    /// The document at `spot` is `now`, or is not there any more. What that does to the columns is
-    /// taken in by [`Several::settle_landed`], once for all that came together.
+    /// The document at `spot` is `now`, or is not there any more: the version that was written at
+    /// `was`, when that is known, was deleted. What that does to the columns is taken in by
+    /// [`Several::settle_landed`], once for all that came together.
     pub(in crate::app::front::firestore) fn landed(
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
         now: Option<&Version>,
+        was: Option<Timestamp>,
     ) {
         let plan = self.plan.as_ref();
         let fields = plan.and_then(|plan| plan.query.projected_fields());
@@ -183,7 +185,7 @@ impl Several {
             let landing = Landing {
                 path: path.clone(),
                 now: now.cloned(),
-                was: self.found(spot).and_then(changed_at),
+                was: was.max(self.found(spot).and_then(changed_at)),
             };
             self.landed.all.insert(spot.clone(), landing);
             self.landed.fields.clone_from(&fields);

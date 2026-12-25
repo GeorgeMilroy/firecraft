@@ -640,9 +640,9 @@ impl Firestore {
         if self.leads.get(&spot.connection) != Some(&to) {
             return;
         }
-        let now = match now {
-            Now::Is(version) => Some(version),
-            Now::Gone => None,
+        let (now, was) = match now {
+            Now::Is(version) => (Some(version), None),
+            Now::Gone(was) => (None, was),
             Now::Read => {
                 let shown = self.tabs.values().any(|content| match content {
                     Content::Collection(collection) => collection.knows(&spot, &path),
@@ -663,7 +663,9 @@ impl Firestore {
         };
         for content in self.tabs.values_mut() {
             match content {
-                Content::Collection(collection) => collection.landed(&spot, &path, now.as_ref()),
+                Content::Collection(collection) => {
+                    collection.landed(&spot, &path, now.as_ref(), was);
+                }
                 Content::Document(document) if *document.spot() == spot => {
                     document.landed(&path, now.as_ref());
                 }
@@ -671,7 +673,7 @@ impl Firestore {
             }
         }
         for result in self.results.values_mut() {
-            result.landed(&spot, &path, now.as_ref());
+            result.landed(&spot, &path, now.as_ref(), was);
         }
         let peeked = self.peek.as_mut().and_then(Peek::document_mut);
         // One that waits for the user to have it read goes on waiting.

@@ -56,12 +56,14 @@ impl Collection {
         self.row_with(spot).is_some() || (self.read && self.place_for(spot, path).is_some())
     }
 
-    /// The document at `spot` is `now`, or is not there any more.
+    /// The document at `spot` is `now`, or is not there any more: the version that was written at
+    /// `was`, when that is known, was deleted. It can be a later one than the row held.
     pub(in crate::app::front::firestore) fn landed(
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
         now: Option<&Version>,
+        was: Option<Timestamp>,
     ) {
         let at = self.row_with(spot);
         // A read that began before the last change brings what the document was.
@@ -76,7 +78,7 @@ impl Collection {
                 spot: spot.clone(),
                 path: path.clone(),
                 now: now.cloned(),
-                was: row.and_then(|row| written(row)),
+                was: was.max(row.and_then(|row| written(row))),
             });
         }
         if self.read && self.put_in_place(at, spot, path, now) {

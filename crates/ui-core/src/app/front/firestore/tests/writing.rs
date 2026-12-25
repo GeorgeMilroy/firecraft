@@ -1198,7 +1198,7 @@ mod a_change {
         let name = |fields: &firecraft_model::firestore::Map| fields.get("name").cloned();
         let new = Some(Value::String("Alicia".into()));
         let of = rig.front.firestore.collection_mut(there).unwrap();
-        of.landed(&spot, &path, Some(&old));
+        of.landed(&spot, &path, Some(&old), None);
         assert_eq!(name(&of.rows().get(0).unwrap().fields), new);
         let of = rig.front.firestore.document_mut(tab).unwrap();
         of.landed(&path, Some(&old));
@@ -1349,7 +1349,7 @@ mod a_change {
         rig.spawner.run_until_stalled();
         let path = firecraft_model::firestore::DocumentPath::from_text("users/u0000").unwrap();
         let of = rig.front.firestore.collection_mut(tab).unwrap();
-        of.landed(&spot, &path, None);
+        of.landed(&spot, &path, None, None);
         assert_eq!(rig.rows(tab), ["u0001"]);
         rig.settle();
         assert_eq!(rig.rows(tab), ["u0001"]);

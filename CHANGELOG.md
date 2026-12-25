@@ -870,6 +870,8 @@ All notable changes to FireCraft are recorded here. The format follows
   broke off; it no longer grows by a page each time.
 - The lists **All tabs** and **Recently closed** name a result of several connections with all of
   them and their most careful environment, and its bar shows that environment beside other panes.
+- A document that you delete while a table is read again no longer comes back in it when somebody
+  had changed the document shortly before.
 
 ### Security
 

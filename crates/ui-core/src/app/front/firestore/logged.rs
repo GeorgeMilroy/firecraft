@@ -327,7 +327,7 @@ impl Looking {
                     to: today.to().clone(),
                     this: self.this.clone(),
                     path,
-                    now: now.map_or(Now::Gone, Now::Is),
+                    now: now.map_or(Now::Gone(None), Now::Is),
                 });
             }
         }

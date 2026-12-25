@@ -23,7 +23,7 @@ use firecraft_platform_native::store_setup::{FileKeychain, TEST_DATA_VARIABLE, T
 use firecraft_platform_native::{
     DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock,
 };
-use firecraft_ports::{InstanceLock, KeyRange, KvStore, Logger, RingBufferSink};
+use firecraft_ports::{Clock, InstanceLock, KeyRange, KvStore, Logger, RingBufferSink};
 use firecraft_store::activity::{self, SnapshotsRemoved, UndoSnapshots};
 use firecraft_store::{
     CONNECTIONS, FAMILIES, Family, FamilySpec, Fencing, M1_FAMILIES, RecordKey, Store,
@@ -380,7 +380,8 @@ fn clearing_the_undo_snapshots_marks_their_entries_after_the_confirmation() {
     let home = folder();
     set(home.path(), "appearance.theme", json!("dark"));
     let entry = json!({
-        "time": 1_797_811_200_000_i64,
+        // The program goes by the clock of the system, and deletes an entry that is too old.
+        "time": SystemClock::new().now_utc().millis_since_epoch(),
         "connectionId": "00000000-0000-4000-8000-000000000001",
         "connectionName": "Demo",
         "environment": "development",

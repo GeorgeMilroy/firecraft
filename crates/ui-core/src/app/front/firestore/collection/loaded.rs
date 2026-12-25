@@ -885,7 +885,7 @@ mod tests {
                 let mut rows = rows().into_iter();
                 for size in [1, 49, 3, 47, 25, 25] {
                     parts.append(rows.by_ref().take(size).collect(), lens);
-                    if parts.rows.len() % 50 == 0 {
+                    if parts.rows.len().is_multiple_of(50) {
                         parts.end_page();
                     }
                 }

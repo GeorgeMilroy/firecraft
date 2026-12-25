@@ -30,7 +30,7 @@ pub fn recent_errors() -> Vec<(Category, ErrorCode)> {
 
 /// What an error panel says (ARC-050): the kind of error, what happened, what to do next, and
 /// the technical detail, folded away.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorReport {
     pub category: String,
     pub message: String,

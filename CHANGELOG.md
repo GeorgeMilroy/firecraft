@@ -839,6 +839,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - **Erase all data** whose keychain does not answer in time no longer lets you go on saving under a
   key that may still be removed, which made everything saved unreadable at the next start. The saved
   data stays closed until the keychain has answered, and FireCraft says what to do then.
+- A first start whose keychain does not answer in time no longer says that nothing was changed, since
+  the key may still be saved. It says what to do instead.
 - On the command line, Ctrl+C during a change that was sent or during `data.erase_all` says at once
   that the command goes on, and the guide says which work cannot be stopped.
 - In the web app, an unlock that fails or is cancelled midway leaves none of the saved service

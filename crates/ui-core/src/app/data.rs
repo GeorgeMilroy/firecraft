@@ -10,7 +10,7 @@ use firecraft_engine::commands::settings::{
     ExportOutput, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, ImportOutput,
 };
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Given, Invocation, RetentionReport, StatedChange, settings,
+    CONFIRMATION_REQUIRED, Given, Invocation, RetentionReport, StatedChange, StoreState, settings,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
@@ -21,6 +21,7 @@ use super::capability::{NotCanonical, session_only_notice};
 use super::front::firestore::filing::bringing::{QueryPicks, brought, queries_refusal};
 use super::importing::{self, Picks};
 use super::kept::setting_of;
+use super::stored;
 use super::view::{self, ErrorReport, Load};
 use crate::wire;
 
@@ -313,19 +314,16 @@ pub fn failure(error: &Error) -> ErrorReport {
     )
 }
 
-/// What a failed erasure says. Where the keychain did not answer in time, the removal of the key
-/// may still come to pass: the sentence says what is known, and what to do in either case.
+/// What a failed erasure says while the store is in `state`, and whether that holds only until the
+/// store opens. Where the keychain did not answer in time, the removal of the key may still come to
+/// pass: the sentence says what is known, and what to do in either case. A store that is open again
+/// shows that the key stayed, so nothing of it is said then.
 #[must_use]
-pub fn erase_failure(error: &Error) -> ErrorReport {
-    let late = error.code().as_str() == wire!("keys.keychain_unavailable")
-        && error
-            .fact(wire!("cause"))
-            .and_then(|value| value.as_text())
-            .is_some_and(|cause| cause == wire!("timed_out"));
-    if !late {
-        return failure(error);
+pub fn erase_failure(error: &Error, state: &StoreState) -> (ErrorReport, bool) {
+    if state.is_open() || !stored::unanswered(error) {
+        return (failure(error), false);
     }
-    view::stated(
+    let report = view::stated(
         error,
         tr!(
             "The keychain did not answer in time, so it is not known whether the key that protects \
@@ -333,7 +331,8 @@ pub fn erase_failure(error: &Error) -> ErrorReport {
              answered. Then choose Try again if you want to keep it, which works if the key is \
              still there, or Erase all data to finish."
         ),
-    )
+    );
+    (report, true)
 }
 
 /// Why a settings file was not imported, said of the file `name`, with where the problem is

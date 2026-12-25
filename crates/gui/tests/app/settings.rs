@@ -931,10 +931,35 @@ fn an_erasure_the_keychain_did_not_answer_says_what_to_do() {
     assert_says(&mut stage, "Nothing can be saved until it does");
     assert!(!says(&mut stage, "Nothing was changed"));
     assert!(enabled(&mut stage, "Erase all data"));
-    // The key was not removed after all.
+    // As long as the store stays closed, trying again takes nothing back.
+    rig.click(&mut stage, "Button", "Try again");
+    assert_says(&mut stage, "it is not known whether the key");
+    // The key was not removed after all: nothing says any more that it may have been.
     saved.keys.set_unavailable(None);
     rig.click(&mut stage, "Button", "Try again");
     assert_eq!(rig.setting("appearance.density"), "compact");
+    assert!(!says(&mut stage, "it is not known whether the key"));
+    assert!(!says(&mut stage, "Erase all data to finish"));
+}
+
+/// A first start whose new key the keychain does not confirm in time: the key may still be written,
+/// so nothing says that nothing was changed, and trying again goes on (LOC-062).
+#[test]
+fn a_first_start_the_keychain_did_not_answer_says_what_to_do() {
+    covers!(UI: "LOC-016");
+    let saved = Saved::new();
+    saved.keys.faults().fail_next(
+        FakeKeyProtector::CREATE,
+        firecraft_ports::keys::keychain_unavailable(KeyUnavailable::TimedOut),
+    );
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(first());
+    assert_says(&mut stage, "the keychain did not answer in time");
+    assert_says(&mut stage, "Nothing can be saved until it does");
+    assert!(!says(&mut stage, "Nothing was changed"));
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(!says(&mut stage, "did not answer in time"));
+    assert!(!has(&mut stage, "Button", "Try again"));
 }
 
 #[test]

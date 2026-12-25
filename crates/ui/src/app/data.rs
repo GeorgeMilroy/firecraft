@@ -133,6 +133,9 @@ pub(crate) struct Data {
     import: ImportFlow,
     export: ExportFlow,
     outcome: Option<Outcome>,
+    /// That outcome, when it holds only until the store opens: an erasure of which nobody knows
+    /// yet whether it took the key.
+    unsettled: Option<ErrorReport>,
     /// After an erasure that deleted Google sign-ins: where to revoke them, until dismissed.
     pub revoke: Option<String>,
 }
@@ -146,6 +149,12 @@ impl Data {
         changes: &Changes,
         previous: &StoreState,
     ) -> bool {
+        if state.is_open()
+            && let Some(said) = self.unsettled.take()
+            && matches!(&self.outcome, Some(Outcome::Failed(report)) if *report == said)
+        {
+            self.outcome = None;
+        }
         // A connection saved or removed, by an import among others, changes what is saved.
         let connections = &changes.connections;
         if state != previous
@@ -171,7 +180,7 @@ impl Data {
                 // The state, not an error panel, says why while the store is not open.
                 Err(error) if error.code() == firecraft_engine::STORE_UNAVAILABLE => {
                     self.stale = true;
-                    return self.follow_actions();
+                    return self.follow_actions(state);
                 }
                 Err(error) => Load::Failed(view::report(
                     &error,
@@ -179,10 +188,10 @@ impl Data {
                 )),
             });
         }
-        self.follow_actions()
+        self.follow_actions(state)
     }
 
-    fn follow_actions(&mut self) -> bool {
+    fn follow_actions(&mut self, state: &StoreState) -> bool {
         let mut erased = false;
         if let Some(asking) = &mut self.clear.asking
             && let Some(result) = ended(asking)
@@ -228,7 +237,11 @@ impl Data {
                     self.outcome = None;
                     self.revoke = said.sign_ins_sentence().and(said.revoke_at.clone());
                 }
-                Err(error) => self.outcome = Some(Outcome::Failed(failure(&error))),
+                Err(error) => {
+                    let (report, unsettled) = erase_failure(&error, state);
+                    self.unsettled = unsettled.then(|| report.clone());
+                    self.outcome = Some(Outcome::Failed(report));
+                }
             }
         }
         if let Some(previewing) = &mut self.import.previewing

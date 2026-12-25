@@ -28,7 +28,7 @@ use crate::app::data::{
 use crate::app::exporting_log::{Exported, write_log};
 use crate::app::following::{all_ended, ended};
 use crate::app::importing::Picks;
-use crate::app::view::{self, Load};
+use crate::app::view::{self, ErrorReport, Load};
 
 /// What clearing or erasing would remove, asked before it is confirmed.
 pub struct Asking<T> {
@@ -268,6 +268,9 @@ pub struct Data {
     pub log: Option<ActivityExport>,
     exporting_log: Option<Mailbox<Result<Option<Exported>, Error>>>,
     pub outcomes: Vec<Outcome>,
+    /// The one of them that holds only until the store opens: an erasure of which nobody knows yet
+    /// whether it took the key.
+    unsettled: Option<ErrorReport>,
     /// The last import touched connections, which Home lists with what each needs (LOC-041).
     pub imported_connections: bool,
     /// Where to revoke the Google sign-ins that an erasure deleted without revoking them.
@@ -397,6 +400,12 @@ impl Data {
         previous: &StoreState,
         shown: bool,
     ) -> bool {
+        if state.is_open()
+            && let Some(said) = self.unsettled.take()
+        {
+            self.outcomes
+                .retain(|outcome| !matches!(outcome, Outcome::Failed(report) if *report == said));
+        }
         let connections = &changes.connections;
         if state != previous
             || changes.settings
@@ -438,10 +447,10 @@ impl Data {
             self.reading = Some(engine.call::<Summary>(SummaryParams {}));
         }
         self.follow_files(engine);
-        self.follow_removals()
+        self.follow_removals(state)
     }
 
-    fn follow_removals(&mut self) -> bool {
+    fn follow_removals(&mut self, state: &StoreState) -> bool {
         if let Some((_, asking)) = &mut self.clear {
             asking.follow();
         }
@@ -472,7 +481,11 @@ impl Data {
                     self.outcomes.clear();
                     self.revoke = said.sign_ins_sentence().and(said.revoke_at);
                 }
-                Err(error) => self.outcomes.push(Outcome::Failed(erase_failure(&error))),
+                Err(error) => {
+                    let (report, unsettled) = erase_failure(&error, state);
+                    self.unsettled = unsettled.then(|| report.clone());
+                    self.outcomes.push(Outcome::Failed(report));
+                }
             }
         }
         erased

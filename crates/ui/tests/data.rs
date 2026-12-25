@@ -919,6 +919,41 @@ fn erasing_needs_the_word_erase_and_ends_where_a_first_run_starts() {
     );
 }
 
+/// An erasure whose keychain did not answer in time says what is known and what to do, until the
+/// saved data opens again (LOC-062).
+#[test]
+fn an_erasure_the_keychain_did_not_answer_says_what_to_do_until_the_data_opens() {
+    covers!(UI: "LOC-016");
+    covers!("SEC-092");
+    let saved = device_with_settings();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    saved.keys.faults().fail_next(
+        FakeKeyProtector::ERASE,
+        firecraft_ports::keys::keychain_unavailable(KeyUnavailable::TimedOut),
+    );
+    click(&mut harness, "Erase all data");
+    settle(&rig, &mut harness);
+    saved.keys.set_unavailable(Some(KeyUnavailable::TimedOut));
+    type_into(&mut harness, "Type erase to confirm", "erase");
+    harness.run_ok();
+    click_last(&mut harness, "Erase all data");
+    settle(&rig, &mut harness);
+    let said = |harness: &Shell| {
+        harness
+            .query_all_by_label_contains("it is not known whether the key")
+            .next()
+            .is_some()
+    };
+    assert!(said(&harness), "{:#?}", labels(&harness));
+    saved.keys.set_unavailable(None);
+    activate(&mut harness, Role::Button, "Try again");
+    settle(&rig, &mut harness);
+    assert!(matches!(state(&harness), StoreState::Ready { .. }));
+    assert!(!said(&harness));
+}
+
 #[test]
 fn erasing_a_store_that_cannot_be_read_says_where_to_revoke_google_sign_ins() {
     covers!(UI: "LOC-016");

@@ -35,15 +35,18 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
         | StoreState::Ready { .. } => return None,
         // It may be read in a moment, and a removal of the key may be under way: neither that it
         // is lost nor that nothing changes can be said (LOC-062).
-        StoreState::KeyUnreadable { error } if cause_of(error) == wire!("timed_out") => Notice {
-            status: Status::Danger,
-            message: tr!(
-                "Your saved data cannot be read now: the keychain did not answer in time. Nothing \
-                 can be saved until it does. Answer the keychain if it asks something, then try \
-                 again. If that does not help, close FireCraft and start it again."
-            ),
-            retry: true,
-        },
+        // The same for a first start whose new key the keychain may still be writing.
+        StoreState::KeyUnreadable { error } | StoreState::Failed { error } if unanswered(error) => {
+            Notice {
+                status: Status::Danger,
+                message: tr!(
+                    "Your saved data cannot be read now: the keychain did not answer in time. \
+                     Nothing can be saved until it does. Answer the keychain if it asks something, \
+                     then try again. If that does not help, close FireCraft and start it again."
+                ),
+                retry: true,
+            }
+        }
         StoreState::KeyUnreadable { error } => Notice {
             status: Status::Danger,
             message: tr!(
@@ -98,6 +101,15 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
         },
     };
     Some(notice)
+}
+
+/// Whether `error` is that of a keychain that did not answer in time, as the store or the keychain
+/// itself says it: what was asked of it may still come to pass (LOC-062).
+pub(super) fn unanswered(error: &Error) -> bool {
+    let code = error.code().as_str();
+    let of_the_key =
+        code == wire!("store.key.unavailable") || code == wire!("keys.keychain_unavailable");
+    of_the_key && cause_of(error) == wire!("timed_out")
 }
 
 /// The cause the keychain or the store names, empty where there is none.

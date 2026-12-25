@@ -348,6 +348,24 @@ fn a_period_gives_each_of_its_days_and_breaks_one_of_them_down() {
     }
 }
 
+/// Clearing the family in Settings takes the counts that are not written yet as well, as
+/// `usage.history.clear` does (PRD-051).
+#[test]
+fn clearing_the_family_leaves_no_count_that_was_not_written_yet() {
+    covers!("PRD-051", "LOC-042");
+    let rig = rig();
+    let id = rig.token();
+    rig.read(&id, false, "users", 3);
+    rig.wait(MINUTE);
+    rig.read(&id, false, "users", 5);
+    let family = json!({ "family": "usage_history" });
+    rig.confirmed("data.clear", &family, "usage_history")
+        .unwrap();
+    assert_eq!(rig.history("today")["billed"]["reads"], 0);
+    rig.wait(MINUTE);
+    assert_eq!(rig.history("today")["billed"]["reads"], 0);
+}
+
 /// What is an estimate, what is at least what it shows, and the writes that are counted apart
 /// are kept as the meter had them, before and after they are saved (FS-140 to FS-142).
 #[test]

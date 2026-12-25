@@ -627,6 +627,10 @@ impl Command for Clear {
             if params.family == DataFamily::SavedQueries {
                 context.local().queries.clear_saved();
             }
+            // The counts that are not written yet would bring the history back (PRD-051).
+            if params.family == DataFamily::UsageHistory {
+                context.local().background.clear_usage();
+            }
             if params.family == DataFamily::QueryHistory {
                 _ = context.local().queries.clear_history();
             }

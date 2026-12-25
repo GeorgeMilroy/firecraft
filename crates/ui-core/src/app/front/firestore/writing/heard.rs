@@ -6,10 +6,13 @@
 use firecraft_engine::commands::activity::{
     EntryView, List, ListOutput, ListParams, LookUpOutput, OutcomeName,
 };
+use firecraft_i18n::tr;
+use firecraft_model::Error;
 
 use super::super::running::{Reader, Running};
-use super::{Done, Sheet, Stands, Writing, why_lasts};
+use super::{Done, Passing, Sheet, Stands, Writing, why_lasts};
 use crate::app::connections::Connections;
+use crate::app::view::report;
 
 /// The question to the log about one change.
 struct Asked {
@@ -28,6 +31,8 @@ pub(super) struct Heard {
     /// The number of the question whose earlier change is to be undone, if the log says that it is
     /// still as it was named.
     pressed: Option<u64>,
+    /// Why the log could not be read when it was asked last.
+    unread: Option<Error>,
 }
 
 /// What the log alone says, in the form of what a look-up finds.
@@ -54,10 +59,21 @@ impl Writing {
         self.heard.pressed == Some(number)
     }
 
+    /// The question `number`, while it is open.
+    fn passing_mut(&mut self, number: u64) -> Option<&mut Passing> {
+        self.sheets.iter_mut().find_map(|sheet| match sheet {
+            Sheet::Passing(passing) if passing.number == number => Some(passing),
+            _ => None,
+        })
+    }
+
     /// Undoes what the question `number` names, once the log says that it is as it was named.
     pub(super) fn undo_as_named(&mut self, engine: &Reader, number: u64) {
         if !self.asks_log(number) {
             self.heard.pressed = Some(number);
+            if let Some(passing) = self.passing_mut(number) {
+                passing.problem = None;
+            }
             self.ask_log(engine);
         }
     }
@@ -66,6 +82,7 @@ impl Writing {
     /// that nothing here looks up, and the earlier one that an open question offers to undo.
     fn ask_log(&mut self, engine: &Reader) {
         self.heard.stale = false;
+        self.heard.unread = None;
         let offered = self.sheets.iter().find_map(|sheet| match sheet {
             Sheet::Passing(passing) => passing.next.as_ref().map(|next| next.done.number),
             _ => None,
@@ -100,8 +117,8 @@ impl Writing {
                     let mut entries = output.entries.into_iter();
                     self.hear(asked.number, entries.find(|it| it.entry == asked.entry));
                 }
-                // An undo needs the log too, and says why it cannot be read.
-                Some(Err(_)) => {}
+                // Nothing is undone on the strength of what was not read.
+                Some(Err(error)) => self.heard.unread = Some(error),
             }
         }
         // What is on its way was asked for before the change: it ends first.
@@ -133,7 +150,9 @@ impl Writing {
     }
 
     /// Undoes the earlier change that was asked for, when the log has answered and the question
-    /// still says what it said. One that says something else has another number.
+    /// still says what it said. One that says something else has another number. When the log could
+    /// not be read, nothing is undone, and the question says why: another process may have undone
+    /// the change since.
     pub(super) fn undo_when_heard(&mut self, engine: &Reader, connections: &Connections) {
         if self.heard.stale || !self.heard.asked.is_empty() {
             return;
@@ -141,6 +160,16 @@ impl Writing {
         let Some(number) = self.heard.pressed.take() else {
             return;
         };
+        if let Some(error) = self.heard.unread.take() {
+            if let Some(passing) = self.passing_mut(number) {
+                let what = tr!(
+                    "Nothing was undone: the activity log could not be read, so it is not known \
+                     whether the change is still as it is named here."
+                );
+                passing.problem = Some(report(&error, &what));
+            }
+            return;
+        }
         let next = match self.sheets.last() {
             Some(Sheet::Passing(passing)) if passing.number == number && !passing.waits() => {
                 passing.next.as_ref().map(|next| next.done.clone())

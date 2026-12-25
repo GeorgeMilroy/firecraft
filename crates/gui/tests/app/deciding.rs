@@ -8,6 +8,8 @@ use firecraft_engine::commands::activity::{
     EntryView, List, ListParams, LookUp, LookUpParams, Undo,
 };
 use firecraft_gui::app::AppView;
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::fakes::FakeKvStore;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Setup, Stage};
@@ -603,6 +605,33 @@ fn found_out_elsewhere(rig: &Rig) {
     };
     let found = rig.call::<LookUp>(params).unwrap();
     assert_eq!(found.made, Some(true));
+}
+
+#[test]
+fn nothing_is_undone_while_the_log_cannot_say_that_the_change_is_as_it_is_named() {
+    covers!(UI: "FS-302", "SEC-052");
+    let rig = stocked();
+    let mut stage = one_lost(&rig);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    undo_last(&rig, &mut stage);
+    let commits = rig.network.commits();
+    let broken = || Error::new(Category::Internal, error_code!("store.read_failed"));
+    for _ in 0..2 {
+        rig.read(&mut stage);
+        let faults = rig.saved.kv.faults();
+        faults.fail_next(FakeKvStore::SCAN, broken());
+        let earlier = last(&mut stage, "Button", "Undo the earlier change");
+        stage.click(&earlier);
+        rig.settle(&mut stage);
+        assert_eq!(rig.network.commits(), commits, "it was undone unasked");
+        assert!(held(&rig, "users/berto").is_none());
+        assert!(says(&mut stage, "Nothing was undone: the activity log"));
+        assert!(says(&mut stage, "store.read_failed"));
+    }
+    // The question is still there, and the next press asks the log again.
+    rig.click(&mut stage, "Button", "Undo the earlier change");
+    assert!(held(&rig, "users/berto").is_some());
+    assert!(held(&rig, "users/chidi").is_none());
 }
 
 #[test]

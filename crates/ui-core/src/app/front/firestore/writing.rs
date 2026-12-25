@@ -653,6 +653,8 @@ pub struct Passing {
     pub looks_up: bool,
     /// It was open before and said something else.
     pub again: bool,
+    /// Why nothing was undone at the last press.
+    pub problem: Option<ErrorReport>,
     /// A change that was found not to be undoable as things are, with the reason.
     fixed: Option<(u64, String)>,
 }
@@ -1972,6 +1974,7 @@ impl Writing {
             skipped,
             next,
             again: false,
+            problem: None,
             fixed,
         }
     }

@@ -900,7 +900,9 @@ impl AppView {
             );
             body = body.child(heading(none));
         }
-        (body, actions)
+        let problem = passing.problem.as_ref();
+        let problem = problem.map(|it| failure("not-undone", it, Vec::new(), theme));
+        (body.children(problem), actions)
     }
 
     /// The documents that are other ones now, each with what the user decides about it.

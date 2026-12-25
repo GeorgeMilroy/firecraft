@@ -17,6 +17,7 @@ pub mod editing;
 pub mod firestore;
 pub mod going;
 pub mod home;
+pub mod ids;
 pub mod leaving;
 pub mod overview;
 pub mod palette;
@@ -243,6 +244,8 @@ pub struct Front {
     /// The setting it was opened for, likewise.
     pub setting: Option<Setting>,
     pub palette: Palette,
+    /// The ID that is generated, while its dialog is open.
+    ids: Option<ids::Generating>,
     /// Go to path, while it is open.
     going: Option<Going>,
     /// The first start was left in this session; the setting says so where it can be saved.
@@ -316,6 +319,7 @@ impl Front {
             section: None,
             setting: None,
             palette: Palette::default(),
+            ids: None,
             going: None,
             left_first_start: false,
             suggestions: Suggestions::default(),
@@ -410,6 +414,9 @@ impl Front {
         self.accounts
             .follow(&self.engine, &state, &changes, &previous);
         self.home.follow();
+        if let Some(ids) = &mut self.ids {
+            ids.follow();
+        }
         self.editing.follow(self.connections.listed());
         self.emulators.follow();
         self.overview.follow(&self.connections);
@@ -490,6 +497,38 @@ impl Front {
     /// The palette opens: the names it goes to are read on this device.
     pub fn open_palette(&mut self) {
         self.palette.open(&self.engine, self.connections.listed());
+    }
+
+    /// The ID that is generated for the user (UX-317).
+    #[must_use]
+    pub const fn ids(&self) -> Option<&ids::Generating> {
+        self.ids.as_ref()
+    }
+
+    /// Generates one of `kind`, in the dialog that is open or in a new one.
+    pub fn generate_id(&mut self, kind: firecraft_engine::commands::utilities::Kind) {
+        match &mut self.ids {
+            Some(ids) => ids.choose(&self.engine, kind),
+            None => self.ids = Some(ids::Generating::new(&self.engine, kind)),
+        }
+    }
+
+    /// Generates another one, or one of the range that was typed.
+    pub fn generate_another_id(&mut self) {
+        if let Some(ids) = &mut self.ids {
+            ids.generate(&self.engine);
+        }
+    }
+
+    /// The lowest integer to draw was typed, or with `at` 1 the highest.
+    pub fn set_id_range(&mut self, at: usize, text: String) {
+        if let Some(ids) = &mut self.ids {
+            ids.set_range(at, text);
+        }
+    }
+
+    pub fn close_ids(&mut self) {
+        self.ids = None;
     }
 
     /// `query` was typed in the palette.

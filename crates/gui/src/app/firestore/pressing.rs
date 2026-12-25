@@ -17,7 +17,7 @@ use super::tab::read;
 use crate::keys;
 
 /// Whether a text field has the focus, where these keys change the text.
-fn is_typing(window: &Window) -> bool {
+pub(in crate::app) fn is_typing(window: &Window) -> bool {
     let focused = window.context_stack();
     focused.iter().any(|context| context.contains("TextField"))
 }

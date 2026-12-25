@@ -12,6 +12,7 @@ mod dialogs;
 mod firestore;
 mod first;
 mod home;
+mod ids;
 mod locked;
 mod offers;
 mod overview;
@@ -91,6 +92,8 @@ pub struct AppView {
     saved_views: Option<firestore::views::Open>,
     /// A value that is shown whole.
     expanded: Option<firestore::expanded::Open>,
+    /// The dialog that generates an ID.
+    ids: Option<ids::Open>,
     /// A document or a saved query over the tab, to be read only.
     peek: Option<firestore::peek::Open>,
     /// The find bar.
@@ -230,6 +233,7 @@ impl AppView {
             previewing: None,
             saved_views: None,
             expanded: None,
+            ids: None,
             peek: None,
             finding: None,
             side: side::Side::default(),
@@ -397,6 +401,7 @@ impl AppView {
             || self.previewing.is_some()
             || self.saved_views.is_some()
             || self.expanded.is_some()
+            || self.ids.is_some()
             || self.peek.is_some()
     }
 
@@ -615,6 +620,7 @@ impl Render for AppView {
         self.held.clear_rows();
         keys::root(
             self.shell(&theme, window, cx)
+                .children(self.ids_layer(&theme, cx))
                 .capture_key_down(cx.listener(Self::keys)),
         )
     }

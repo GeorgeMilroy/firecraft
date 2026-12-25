@@ -2231,6 +2231,7 @@ mod tests {
     mod changed_project;
     mod filing;
     mod going;
+    mod ids;
     mod kept;
     mod library;
     mod logged;

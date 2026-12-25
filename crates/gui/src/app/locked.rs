@@ -58,6 +58,8 @@ impl AppView {
             self.previewing = None;
             self.saved_views = None;
             self.expanded = None;
+            self.front.close_ids();
+            self.ids = None;
             self.front.firestore.close_peek();
             self.sync_peek(window, cx);
             self.finding = None;

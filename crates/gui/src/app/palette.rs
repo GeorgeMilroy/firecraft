@@ -484,6 +484,7 @@ impl AppView {
         let data = || Action::OpenSettings(Some(Section::Data));
         let [export, import] = self.files_blocked();
         let mut offers = self.utility_offers();
+        offers.extend(Self::id_offers());
         offers.extend([
             Deed::new(
                 if front.is_verbose() {

@@ -73,6 +73,11 @@ actions!(
     ]
 );
 
+/// Puts a text where the cursor is, in place of what is selected.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = firecraft, no_json)]
+pub(crate) struct Insert(pub(crate) String);
+
 /// The dot a masked character is drawn as.
 const DOT: char = '•';
 /// The most dots of a hidden text that are drawn.
@@ -1513,6 +1518,9 @@ impl TextField {
             if this.usable.is_ready() && this.copy(cx) {
                 this.edit(this.selected.clone(), "", Edit::Whole, window, cx);
             }
+        }))
+        .on_action(cx.listener(|this, Insert(text): &Insert, window, cx| {
+            this.paste_text(text, window, cx);
         }))
         .on_action(cx.listener(|this, _: &Paste, window, cx| {
             if let Some(mut text) = clipboard::read(cx) {

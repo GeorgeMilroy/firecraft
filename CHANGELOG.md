@@ -718,6 +718,8 @@ All notable changes to FireCraft are recorded here. The format follows
   keys, and Settings lists all of them.
 - A query is saved for databases that are chosen, of one connection or of several.
 - One saved query is exported from its menu, beside a folder and all of them.
+- **Generate a UUID**, a short ID, a document ID or an integer in a range, from the command palette:
+  to the clipboard, or into the text field that had the focus. Nothing is sent or kept.
 - The tab of a query says whether it shows a collection, a collection group or the result of a
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of
   keys in descending order says what to do instead, and the question before a deletion says that an

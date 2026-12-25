@@ -25,6 +25,7 @@ mod frame_time;
 mod going;
 mod growing;
 mod home;
+mod ids;
 mod keeping;
 mod library;
 mod lines;

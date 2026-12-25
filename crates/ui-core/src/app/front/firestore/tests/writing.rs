@@ -881,15 +881,57 @@ mod a_change {
         rig.types(edit, "name", text("Alicia"));
         rig.write(WriteDeed::Review(edit));
         rig.mark_read_only(true);
+        rig.news();
+        // Whatever is asked for is refused with the reason, never without a word.
+        let refuses = |rig: &mut Rig, saves: bool, at: &str| {
+            let news = rig.news();
+            let [said] = news.as_slice() else {
+                panic!("{at}: {} notices", news.len());
+            };
+            let said = &said.text;
+            assert!(said.contains("The connection is read-only"), "{said}");
+            assert_eq!(said.contains("Nothing was saved."), saves, "{said}");
+        };
         rig.answer_sheet(Answer::Yes);
+        refuses(&mut rig, true, "answer");
         assert_eq!(rig.commits(), 0);
         assert!(rig.unsaved(tab));
         rig.write(WriteDeed::Review(edit));
-        rig.write(WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked));
-        rig.write(WriteDeed::Create(tab, spot.clone()));
-        rig.write(WriteDeed::Duplicate(tab, spot));
+        refuses(&mut rig, true, "review");
+        for deed in [
+            WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked),
+            WriteDeed::Create(tab, spot.clone()),
+            WriteDeed::Duplicate(tab, spot.clone()),
+        ] {
+            rig.write(deed);
+            refuses(&mut rig, false, "deed");
+        }
         assert!(rig.sheet().is_none());
+        // Leaving with **Save** leaves it where it is, and says why.
+        rig.act(Action::CloseTab(tab));
+        let number = rig.front.leaving().unwrap().number;
+        rig.front.answer_leaving(number, Leave::Save);
+        rig.settle();
+        refuses(&mut rig, true, "leaving");
+        assert!(rig.unsaved(tab));
         assert_eq!(rig.commits(), 0);
+    }
+
+    #[test]
+    fn of_other_changes_than_were_shown_is_refused_and_said() {
+        covers!("SEC-052");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        rig.types(edit, "name", text("Alicia"));
+        rig.write(WriteDeed::Review(edit));
+        rig.types(edit, "name", text("Alice B."));
+        rig.news();
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), 0);
+        let said = &rig.news()[0].text;
+        assert!(said.contains("not the ones that were shown"), "{said}");
+        assert!(!said.contains("Alice"), "{said}");
+        assert!(rig.unsaved(tab));
     }
 
     #[test]

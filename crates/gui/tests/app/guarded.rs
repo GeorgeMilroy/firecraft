@@ -131,8 +131,13 @@ fn nothing_is_sent_to_a_database_that_is_marked_while_the_question_is_open() {
         }
         assert_eq!(rig.network.commits(), 0, "{what} was sent");
         assert_eq!(held(&rig, "users/berto"), before, "{what}");
-        let why = "The connection or the database is read-only.";
-        assert!(says(&mut stage, why), "{what} says no reason");
+        // The engine says the first, and what looks at the mark before it is sent the second.
+        let why = [
+            "The connection or the database is read-only.",
+            "The database is marked read-only for this connection.",
+        ];
+        let said = why.iter().any(|why| says(&mut stage, why));
+        assert!(said, "{what} says no reason");
         // What was typed is not lost by it.
         if let Some(typed) = typed.first() {
             let tree = stage.tree();

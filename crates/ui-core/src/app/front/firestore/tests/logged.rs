@@ -85,7 +85,7 @@ mod the_log {
             self.send(edit);
         }
 
-        fn removes_connection(&mut self) {
+        pub(in super::super) fn removes_connection(&mut self) {
             let engine = self.engine.by(Caller::Interface);
             let connection = self.connection.clone();
             let _running = engine

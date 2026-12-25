@@ -1449,22 +1449,72 @@ impl Writing {
             .retain(|sheet| !matches!(sheet, Sheet::Making(making) if !making.is_sending()));
     }
 
-    /// Where a change of `spot` goes; none when nothing may be written there.
-    fn target(connections: &Connections, connection: &str, database: &str) -> Option<Target> {
-        let view = connections.get(connection)?;
-        why_not(view, database)
-            .is_none()
-            .then(|| Target::of(view, database))
+    /// Where a change of `database` goes.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing may be written there.
+    fn target(
+        connections: &Connections,
+        connection: &str,
+        database: &str,
+    ) -> Result<Target, String> {
+        let Some(view) = connections.get(connection) else {
+            return Err(tr!("The connection is not saved any more."));
+        };
+        why_not(view, database).map_or_else(|| Ok(Target::of(view, database)), Err)
     }
 
-    /// Where the edit `number` is saved; none when nothing can be written there, or when its
-    /// connection leads elsewhere than when it was opened, which it then says.
-    fn edit_target(&mut self, connections: &Connections, number: u64) -> Option<Target> {
+    /// Where a change of `spot` goes. When nothing may be written there, that is said: what offers
+    /// the change was drawn before.
+    fn target_or_say(&mut self, connections: &Connections, spot: &Spot) -> Option<Target> {
+        match Self::target(connections, &spot.connection, &spot.database) {
+            Ok(target) => Some(target),
+            Err(why) => {
+                self.say(Status::Warning, why);
+                None
+            }
+        }
+    }
+
+    /// Where the edit `number` is saved; none when there is no such edit.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be saved: nothing can be written there, or its connection leads elsewhere
+    /// than when it was opened.
+    fn edit_target(
+        &mut self,
+        connections: &Connections,
+        number: u64,
+    ) -> Option<Result<Target, String>> {
         let edit = self.edit_mut(number)?;
         let spot = edit.spot();
-        let target = Self::target(connections, &spot.connection, &spot.database)?;
+        let target = match Self::target(connections, &spot.connection, &spot.database) {
+            Ok(target) => target,
+            Err(why) => return Some(Err(why)),
+        };
         edit.compare(target.to());
-        (!edit.is_elsewhere()).then_some(target)
+        Some(match edit.problem().filter(|_| edit.is_elsewhere()) {
+            Some(elsewhere) => Err(elsewhere.message.clone()),
+            None => Ok(target),
+        })
+    }
+
+    /// The same, saying why the edit cannot be saved.
+    fn edit_target_or_say(&mut self, connections: &Connections, number: u64) -> Option<Target> {
+        match self.edit_target(connections, number)? {
+            Ok(target) => Some(target),
+            Err(why) => {
+                self.say_not_saved(&why);
+                None
+            }
+        }
+    }
+
+    fn say_not_saved(&mut self, why: &str) {
+        let text = tr!("Nothing was saved. {reason}", reason = why);
+        self.say(Status::Danger, text);
     }
 
     fn begin(
@@ -1478,7 +1528,7 @@ impl Writing {
         if self.edit_at(&spot).is_some() || self.is_opening(&spot) || self.is_changing(&spot) {
             return;
         }
-        let Some(target) = Self::target(connections, &spot.connection, &spot.database) else {
+        let Some(target) = self.target_or_say(connections, &spot) else {
             return;
         };
         let Some(path) = path_of(&spot) else {
@@ -1531,7 +1581,7 @@ impl Writing {
     }
 
     fn review(&mut self, connections: &Connections, number: u64) {
-        let Some(target) = self.edit_target(connections, number) else {
+        let Some(target) = self.edit_target_or_say(connections, number) else {
             return;
         };
         let Some(edit) = self.edit(number) else {
@@ -1566,7 +1616,7 @@ impl Writing {
         if self.edit(number).and_then(Edit::meanwhile).is_none() {
             return;
         }
-        if let Some(target) = self.edit_target(connections, number) {
+        if let Some(target) = self.edit_target_or_say(connections, number) {
             let sheet = Sheet::Meanwhile {
                 number: self.number(),
                 edit: number,
@@ -1585,7 +1635,7 @@ impl Writing {
         held: Held,
         copy: bool,
     ) {
-        let Some(target) = Self::target(connections, &spot.connection, &spot.database) else {
+        let Some(target) = self.target_or_say(connections, spot) else {
             return;
         };
         // At the path of a document that is not there, its own ID is meant.
@@ -1640,7 +1690,7 @@ impl Writing {
         edition: Edition,
     ) {
         let at = new.spot();
-        let Some(target) = Self::target(connections, &at.connection, &at.database) else {
+        let Some(target) = self.target_or_say(connections, at) else {
             return;
         };
         let Some(this) = DatabaseName::new(&target.project, &at.database) else {
@@ -1698,7 +1748,7 @@ impl Writing {
         let Some(first) = spots.first() else {
             return;
         };
-        let Some(target) = Self::target(connections, &first.connection, &first.database) else {
+        let Some(target) = self.target_or_say(connections, first) else {
             return;
         };
         if spots.iter().any(|spot| self.is_changing(spot)) {
@@ -1762,7 +1812,7 @@ impl Writing {
         let Some(first) = wish.spots.first() else {
             return;
         };
-        let Some(target) = Self::target(connections, &first.connection, &first.database) else {
+        let Some(target) = self.target_or_say(connections, first) else {
             return;
         };
         let refused = too_many(wish.spots.len()).or_else(|| self.why_not_many(&wish.spots));
@@ -1852,6 +1902,12 @@ impl Writing {
             Answer::Change(revision) => revision,
             _ => return,
         };
+        // The dialog stays with the reason, and nothing is left of what was to be written.
+        let target = &many.target;
+        if let Err(why) = Self::target(connections, &target.connection, &target.database) {
+            many.problem = Some(said(tr!("Nothing was changed. {reason}", reason = why)));
+            return;
+        }
         if !many.target.holds(connections) {
             many.problem = Some(said(tr!(
                 "Nothing was changed: the connection is not what it was when this was opened. \
@@ -2144,7 +2200,7 @@ impl Writing {
             (Answer::Check, _, Some(last)) => {
                 self.sheets.pop();
                 // The question named the connection as it is now.
-                let now = Self::target(connections, &last.connection, &last.database);
+                let now = Self::target(connections, &last.connection, &last.database).ok();
                 let mut lost = self.lost.iter_mut();
                 let lost = lost.find(|lost| lost.change.step == last.number);
                 if let Some(lost) = lost {
@@ -2184,7 +2240,7 @@ impl Writing {
     fn leads_there(connections: &Connections, target: Option<&Target>) -> bool {
         target.is_some_and(|target| {
             Self::target(connections, &target.connection, &target.database)
-                .is_some_and(|now| now.leads_to(target))
+                .is_ok_and(|now| now.leads_to(target))
         })
     }
 
@@ -2273,7 +2329,7 @@ impl Writing {
         planned: &Planned,
         seen: Seen,
     ) {
-        let Some(target) = self.edit_target(connections, number) else {
+        let Some(target) = self.edit_target_or_say(connections, number) else {
             return;
         };
         let Some(edit) = self.edit(number) else {
@@ -2325,7 +2381,7 @@ impl Writing {
         let still = |number: &&u64| !self.edit(**number).is_some_and(Edit::is_saving);
         let edits: Vec<u64> = edits.iter().filter(still).copied().collect();
         let sound = edits.iter().all(|number| {
-            self.edit_target(connections, *number).is_some()
+            self.edit_target_or_say(connections, *number).is_some()
                 && self.edit(*number).is_some_and(Edit::can_be_saved)
         });
         if sound {
@@ -2461,6 +2517,10 @@ impl Writing {
                         lasts: review.lasts.is_some(),
                     };
                     self.save_as(engine, connections, review.edit, &planned, seen);
+                } else {
+                    self.say_not_saved(&tr!(
+                        "The changes are not the ones that were shown. Look at them again."
+                    ));
                 }
             }
             Sheet::Question(question) => {
@@ -3177,7 +3237,7 @@ impl Writing {
         let mut lost = self.lost.remove(at);
         let target = &lost.change.target;
         if !target.holds(connections) {
-            let now = Self::target(connections, &target.connection, &target.database);
+            let now = Self::target(connections, &target.connection, &target.database).ok();
             let still = tr!("It is still not known what became of the change.");
             let text = match now.filter(|now| now.leads_to(target)) {
                 Some(now) => {

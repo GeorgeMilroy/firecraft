@@ -3,15 +3,18 @@
 
 #[cfg(test)]
 mod a_paste {
+    use firecraft_engine::LeadsTo;
     use firecraft_engine::commands::activity::{EntryView, List, ListParams};
     use firecraft_model::firestore::{FieldPath, Kind};
     use firecraft_testkit::covers;
     use serde_json::{Value, json};
 
     use super::super::{Mood, Reading, Rig, SECRET};
+    use crate::app::front::Action;
     use crate::app::front::firestore::many::{Block, Skip};
     use crate::app::front::firestore::pasting::{Below, Pasted};
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
+    use crate::app::front::marking::{MarkDeed, OnDatabase};
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
     use crate::data_views::paste::Refusal;
@@ -50,6 +53,25 @@ mod a_paste {
         fn logged(&self) -> EntryView {
             let list = self.call::<List>(ListParams::default());
             list.entries.into_iter().next().unwrap()
+        }
+    }
+
+    /// The database that the paste goes to is closed to changes after it was shown.
+    fn closed(rig: &mut Rig, how: usize) {
+        match how {
+            0 => {
+                let view = rig.front.connections.get(&rig.connection).unwrap();
+                let on = OnDatabase {
+                    connection: rig.connection.clone(),
+                    database: String::from("(default)"),
+                    leads: LeadsTo::of(view),
+                    deed: MarkDeed::Mark,
+                };
+                rig.act(Action::OnDatabase(on));
+                rig.settle();
+            }
+            1 => rig.change_connection(None, Some(true)),
+            _ => rig.removes_connection(),
         }
     }
 
@@ -219,6 +241,34 @@ mod a_paste {
         let problem = rig.many().problem.clone().unwrap();
         assert!(problem.message.contains("Nothing was changed"));
         assert_eq!(rig.commits(), 0);
+    }
+
+    #[test]
+    fn where_nothing_may_be_written_since_it_was_shown_says_why_and_leaves_no_edit() {
+        covers!("UX-206", "SEC-050", "UX-365");
+        for text in ["37", "37\n\n42"] {
+            for (how, why) in ["marked read-only", "is read-only", "not saved any more"]
+                .into_iter()
+                .enumerate()
+            {
+                let (mut rig, tab) = Rig::with_people();
+                rig.pastes(tab, 0, &[Some("age")], text);
+                closed(&mut rig, how);
+                rig.forget();
+                rig.news();
+                rig.presses();
+                // The dialog is still open, and says it.
+                assert!(rig.sheet().is_some(), "{why}: the dialog is gone");
+                let said = rig.many().problem.clone().expect(why).message;
+                assert!(said.starts_with("Nothing was changed."), "{said}");
+                assert!(said.contains(why), "{said}");
+                assert_eq!(rig.sent(), 0);
+                assert!(rig.front.firestore.writing.edits().is_empty(), "{why}");
+                rig.answer_sheet(Answer::No);
+                assert!(rig.sheet().is_none());
+                assert!(rig.front.may_quit(), "something is left unsaved");
+            }
+        }
     }
 
     #[test]

@@ -455,10 +455,10 @@ mod the_log {
         covers!("JOB-140", "SEC-091");
         let (mut rig, logged) = lost(true);
         let mut view = rig.front.connections.get(&rig.connection).unwrap().clone();
-        assert_eq!(why_not_read(Some(&view), &logged), None);
+        assert_eq!(why_not_read(Ok(&view), &logged), None);
         view.project_id = String::from("demo-other");
-        assert!(why_not_read(Some(&view), &logged).is_some());
-        assert!(why_not_read(None, &logged).is_some());
+        assert!(why_not_read(Ok(&view), &logged).is_some());
+        assert!(why_not_read(Err(String::from("gone")), &logged).is_some());
 
         rig.creates("bob");
         rig.newest();
@@ -554,7 +554,7 @@ mod the_log {
         rig.ask_log(ActivityDeed::LookUp(before));
         let logged = rig.newest().logged(&rig.front.connections).unwrap();
         let view = rig.front.connections.get(&rig.connection).unwrap();
-        let why = why_not_read(Some(view), &logged).unwrap();
+        let why = why_not_read(Ok(view), &logged).unwrap();
         assert!(why.contains("emulator"), "{why}");
         rig.ask_log(ActivityDeed::LookUp(logged));
         assert_eq!(rig.sent(), 0);

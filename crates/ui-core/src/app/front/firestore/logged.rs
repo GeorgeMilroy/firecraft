@@ -265,11 +265,14 @@ pub struct Looking {
 }
 
 /// Why the documents of `logged` cannot be read through `view`: those at the same paths elsewhere
-/// say nothing of it (JOB-140).
+/// say nothing of it (JOB-140). Without a view it is what [`Connections::view`] gave.
+///
+/// [`Connections::view`]: crate::app::connections::Connections::view
 #[must_use]
-pub fn why_not_read(view: Option<&ConnectionView>, logged: &Logged) -> Option<String> {
-    let Some(view) = view else {
-        return Some(tr!("Its connection is not saved any more."));
+pub fn why_not_read(view: Result<&ConnectionView, String>, logged: &Logged) -> Option<String> {
+    let view = match view {
+        Ok(view) => view,
+        Err(why) => return Some(why),
     };
     if view.project_id != logged.project {
         return Some(tr!(

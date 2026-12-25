@@ -410,7 +410,7 @@ impl AppView {
         } else {
             button
         };
-        let why = why_not_read(view, &logged);
+        let why = why_not_read(self.front.connections.view(&logged.connection), &logged);
         let press = self.on(deed(ActivityDeed::LookUp(logged)), cx);
         parts.push(guarded(button.on_click(press), why.as_deref()).into_any_element());
         parts
@@ -515,7 +515,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Button> {
         let view = self.front.connections.get(&logged.connection)?;
-        if why_not_read(Some(view), logged).is_some() {
+        if why_not_read(Ok(view), logged).is_some() {
             return None;
         }
         let spot = Spot::database(&logged.connection, &logged.database).at(path);

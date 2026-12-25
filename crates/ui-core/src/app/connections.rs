@@ -129,6 +129,43 @@ impl Connections {
     pub fn get(&self, id: &str) -> Option<&ConnectionView> {
         self.listed().iter().find(|view| view.id == id)
     }
+
+    /// The saved connection `id`.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not there, as far as that is known: a list that could not be read does not tell
+    /// that it was removed, nor does one of which a part cannot be read (LOC-015).
+    pub fn view(&self, id: &str) -> Result<&ConnectionView, String> {
+        self.get(id).ok_or_else(|| match &self.load {
+            Some(Load::Ready(listed)) if listed.unreadable == 0 => {
+                tr!("The connection is not saved any more.")
+            }
+            Some(Load::Ready(_)) => tr!(
+                "The connection cannot be read, or it is not saved any more: some of the saved \
+                 connections cannot be read."
+            ),
+            Some(Load::Failed(_)) => tr!("Your saved connections could not be read."),
+            Some(Load::Loading) => tr!("Your saved connections are still being read."),
+            None => tr!("The saved data is not open."),
+        })
+    }
+
+    /// From now on the list cannot be read, or with `whole` false each connection of it.
+    #[cfg(test)]
+    pub(in crate::app) fn lose(&mut self, whole: bool) {
+        use firecraft_model::{Category, Error, error_code};
+        let count = self.listed().len().try_into().unwrap();
+        self.load = Some(if whole {
+            let error = Error::new(Category::Internal, error_code!("test.broken"));
+            Load::Failed(view::report(&error, ""))
+        } else {
+            Load::Ready(Listed {
+                unreadable: count,
+                ..Listed::default()
+            })
+        });
+    }
 }
 
 /// The connections of `listed` in the user's groups and order (CON-061): each group where its

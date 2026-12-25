@@ -175,9 +175,9 @@ impl AppView {
 
     /// Why nothing can be written where `spot` is.
     pub(super) fn why_not_written(&self, spot: &Spot) -> Option<String> {
-        match self.front.connections.get(&spot.connection) {
-            Some(view) => why_not(view, &spot.database),
-            None => Some(tr!("Its connection is not saved any more.")),
+        match self.front.connections.view(&spot.connection) {
+            Ok(view) => why_not(view, &spot.database),
+            Err(why) => Some(why),
         }
     }
 

@@ -449,7 +449,11 @@ impl Front {
 
         self.follow_withheld();
         let mut gone = changes.connections.went.clone();
-        if matches!(self.connections.load(), Some(Load::Ready(_))) {
+        // One that is only not to be read now may come back: its tabs, and what was typed there,
+        // stay (LOC-015).
+        if matches!(self.connections.load(), Some(Load::Ready(_)))
+            && !self.connections.has_unreadable()
+        {
             let held = self.workspace.connections().into_iter();
             let held = held.chain(self.active.as_deref());
             let missing =
@@ -1156,7 +1160,7 @@ impl Front {
                 }
             }
             ActivityDeed::LookUp(logged) => {
-                let view = self.connections.get(&logged.connection);
+                let view = self.connections.view(&logged.connection);
                 if self.activity.holds(&self.connections, &logged)
                     && why_not_read(view, &logged).is_none()
                 {

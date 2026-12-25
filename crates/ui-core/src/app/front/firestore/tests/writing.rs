@@ -918,6 +918,63 @@ mod a_change {
     }
 
     #[test]
+    fn whose_connection_cannot_be_read_does_not_say_that_it_was_removed() {
+        covers!("LOC-015", "UX-365");
+        for (whole, why) in [
+            (true, "Your saved connections could not be read."),
+            (false, "The connection cannot be read, or it is not saved"),
+        ] {
+            let (mut rig, tab, spot) = Rig::with_alice();
+            // A change that can be undone, and an edit beside it.
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", text("Alicia"));
+            rig.send(edit);
+            let done = rig.undo_of();
+            let edit = rig.edit(tab, &spot);
+            rig.types(edit, "name", text("Alice B."));
+            rig.front.connections.lose(whole);
+            let commits = rig.commits();
+            rig.news();
+            rig.write(WriteDeed::Review(edit));
+            rig.write(WriteDeed::Undo(done));
+            let news = rig.news();
+            assert_eq!(news.len(), 2);
+            for said in &news {
+                assert!(said.text.contains(why), "{}", said.text);
+                assert!(!said.text.contains("The connection is not saved any more"));
+            }
+            assert!(rig.sheet().is_none());
+            assert_eq!(rig.commits(), commits);
+            let kept = rig.front.firestore.writing.edit(edit).unwrap();
+            assert!(kept.is_unsaved());
+            assert!(rig.unsaved(tab), "its tab was closed");
+        }
+    }
+
+    #[test]
+    fn is_not_chosen_after_a_conflict_where_nothing_may_be_written_since() {
+        covers!("SEC-050", "UX-365");
+        let (mut rig, tab, edit, theirs) = in_conflict();
+        rig.answer_sheet(Answer::No);
+        rig.mark_read_only(true);
+        rig.news();
+        let commits = rig.commits();
+        rig.write(WriteDeed::Resolve(edit));
+        assert!(rig.sheet().is_none());
+        let news = rig.news();
+        let [said] = news.as_slice() else {
+            panic!("{} notices", news.len());
+        };
+        let why = "Nothing was saved. The connection is read-only";
+        assert!(said.text.starts_with(why), "{}", said.text);
+        assert_eq!(rig.commits(), commits);
+        assert_eq!(rig.held(ALICE), Some(theirs));
+        assert!(rig.unsaved(tab));
+        let kept = rig.front.firestore.writing.edit(edit).unwrap();
+        assert!(kept.meanwhile().is_some(), "the conflict is forgotten");
+    }
+
+    #[test]
     fn of_other_changes_than_were_shown_is_refused_and_said() {
         covers!("SEC-052");
         let (mut rig, tab, spot) = Rig::with_alice();

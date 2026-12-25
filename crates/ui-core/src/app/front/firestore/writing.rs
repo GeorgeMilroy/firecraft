@@ -1274,8 +1274,9 @@ impl Writing {
 
     /// Why `done` cannot be undone where its connection leads now; none when it can.
     fn why_not_undone(connections: &Connections, done: &Done) -> Option<String> {
-        let Some(view) = connections.get(&done.connection) else {
-            return Some(tr!("Its connection is not saved any more."));
+        let view = match connections.view(&done.connection) {
+            Ok(view) => view,
+            Err(why) => return Some(why),
         };
         if done.to.as_ref().is_some_and(|to| **to != LeadsTo::of(view)) {
             return Some(tr!(
@@ -1459,9 +1460,7 @@ impl Writing {
         connection: &str,
         database: &str,
     ) -> Result<Target, String> {
-        let Some(view) = connections.get(connection) else {
-            return Err(tr!("The connection is not saved any more."));
-        };
+        let view = connections.view(connection)?;
         why_not(view, database).map_or_else(|| Ok(Target::of(view, database)), Err)
     }
 

@@ -423,7 +423,7 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
             changed.clock = firecraft_engine::settings::ClockFormat::TwentyFourHour;
         }
         Setting::RecordPreview => changed.record_preview = RecordPreview::Whole.into(),
-        Setting::FindEmulators | Setting::Capture | Setting::SuccessToasts => {
+        Setting::FindEmulators | Setting::Capture | Setting::SuccessToasts | Setting::CostMeter => {
             setting.turn(&mut changed, !setting.is_on(&base).unwrap_or_default());
         }
         Setting::HubPort => changed.emulator_hub_port = base.emulator_hub_port.saturating_sub(1),

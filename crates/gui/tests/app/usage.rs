@@ -154,6 +154,38 @@ fn it_is_reached_from_the_menu_and_the_palette_in_every_window() {
 }
 
 #[test]
+fn the_meter_leads_to_the_history_and_is_hidden_until_settings_show_it_again() {
+    covers!(UI: "PRD-055");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let meter = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let shown = tree
+            .all("Button")
+            .find(|it| it.name.contains("from the database"));
+        shown.cloned()
+    };
+    let shown = meter(&mut stage).unwrap();
+    stage.click(&shown);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Hide this count");
+    assert!(meter(&mut stage).is_none());
+    assert_eq!(rig.setting("interface.cost_meter"), false);
+    // It is counted all the same.
+    open(&rig, &mut stage);
+    assert!(says(&mut stage, "8 reads."));
+    rig.set("interface.cost_meter", true);
+    rig.click(&mut stage, "Button", "Home");
+    rig.open_project(&mut stage, "Shop, live");
+    let shown = meter(&mut stage).unwrap();
+    stage.click(&shown);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Usage history");
+    assert!(has(&mut stage, "Grid", "Usage history"));
+}
+
+#[test]
 fn the_usage_history_speaks_and_is_walked_in_every_window() {
     covers!(UI: "UX-044", "UX-121");
     let (rig, mut stage) = counted();

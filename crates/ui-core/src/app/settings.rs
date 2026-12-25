@@ -97,6 +97,7 @@ impl Section {
                 Setting::ToastPosition,
                 Setting::ToastSeconds,
                 Setting::SuccessToasts,
+                Setting::CostMeter,
             ],
             Self::Safety => &[Setting::LargeRead, Setting::ProductionConfirm],
             Self::Data => &[
@@ -149,6 +150,8 @@ pub enum Setting {
     ToastPosition,
     ToastSeconds,
     SuccessToasts,
+    /// Whether the status bar shows what the session cost (PRD-055).
+    CostMeter,
     LargeRead,
     ProductionConfirm,
     QueryHistoryDays,
@@ -169,7 +172,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
@@ -186,6 +189,7 @@ impl Setting {
         Self::ToastPosition,
         Self::ToastSeconds,
         Self::SuccessToasts,
+        Self::CostMeter,
         Self::LargeRead,
         Self::ProductionConfirm,
         Self::QueryHistoryDays,
@@ -219,6 +223,7 @@ impl Setting {
             Self::ToastPosition => tr!("Place of short messages"),
             Self::ToastSeconds => tr!("Seconds a short message stays"),
             Self::SuccessToasts => tr!("Say when an action succeeded"),
+            Self::CostMeter => tr!("Count reads and writes in the status bar"),
             Self::LargeRead => tr!("Documents a read may reach before FireCraft asks"),
             Self::QueryHistoryDays => tr!("Days the query history is kept"),
             Self::QueryHistoryItems => tr!("Queries kept in the history"),
@@ -258,7 +263,8 @@ impl Setting {
             | Self::SwitcherGrouping
             | Self::ToastPosition
             | Self::ToastSeconds
-            | Self::SuccessToasts => false,
+            | Self::SuccessToasts
+            | Self::CostMeter => false,
             Self::FindEmulators
             | Self::HubPort
             | Self::UiPort
@@ -350,6 +356,10 @@ impl Setting {
                 "Errors, warnings and messages that offer an action are shown whatever you choose \
                  here."
             ),
+            Self::CostMeter => tr!(
+                "What the session asked of Firestore is counted either way: the usage history in \
+                 the menu shows it."
+            ),
             Self::LargeRead => tr!(
                 "Once a view would bring its total above this many documents, FireCraft asks \
                  before it reads on."
@@ -418,6 +428,7 @@ impl Setting {
             Self::ToastPosition => tr!("Reset place of short messages"),
             Self::ToastSeconds => tr!("Reset seconds a short message stays"),
             Self::SuccessToasts => tr!("Reset saying when an action succeeded"),
+            Self::CostMeter => tr!("Reset counting in the status bar"),
             Self::LargeRead => tr!("Reset when FireCraft asks before a read"),
             Self::ProductionConfirm => tr!("Reset when a change on Production asks"),
             Self::Capture => tr!("Reset keeping what a change replaces"),
@@ -555,6 +566,7 @@ impl Setting {
             Self::FindEmulators => Some(preferences.find_emulators_at_start),
             Self::Capture => Some(preferences.capture),
             Self::SuccessToasts => Some(preferences.success_toasts),
+            Self::CostMeter => Some(preferences.cost_meter),
             _ => None,
         }
     }
@@ -565,6 +577,7 @@ impl Setting {
             Self::FindEmulators => preferences.find_emulators_at_start = on,
             Self::Capture => preferences.capture = on,
             Self::SuccessToasts => preferences.success_toasts = on,
+            Self::CostMeter => preferences.cost_meter = on,
             _ => {}
         }
     }
@@ -616,7 +629,7 @@ impl Setting {
             Self::TimeZone => time_zone_name(preferences.time_zone),
             Self::Clock => clock_name(preferences.clock),
             Self::RecordPreview => preferences.record_preview.mode().name(),
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
                 self.is_on(preferences).map(on_off).unwrap_or_default()
             }
             Self::ToastPosition => corner_name(preferences.toast_position),
@@ -642,7 +655,7 @@ impl Setting {
             Self::TimeZone => preferences.time_zone == default.time_zone,
             Self::Clock => preferences.clock == default.clock,
             Self::RecordPreview => preferences.record_preview == default.record_preview,
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
                 self.is_on(preferences) == self.is_on(&default)
             }
             Self::ToastPosition => preferences.toast_position == default.toast_position,
@@ -662,7 +675,7 @@ impl Setting {
             Self::Clock => preferences.clock = default.clock,
             Self::RecordPreview => preferences.record_preview = default.record_preview,
             Self::ToastPosition => preferences.toast_position = default.toast_position,
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
                 if let Some(on) = self.is_on(&default) {
                     self.turn(preferences, on);
                 }
@@ -688,7 +701,7 @@ impl Setting {
             Self::RecordPreview => PreviewMode::ALL.map(PreviewMode::name).to_vec(),
             Self::SwitcherGrouping => GROUPINGS.map(grouping_name).to_vec(),
             Self::ToastPosition => CORNERS.map(corner_name).to_vec(),
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
                 vec![on_off(true), on_off(false)]
             }
             Self::Scale => vec![

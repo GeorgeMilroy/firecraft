@@ -227,6 +227,8 @@ pub enum Action {
     /// Shows the usage history (PRD-051).
     OpenUsage,
     Usage(UsageDeed),
+    /// Takes the meter out of the status bar (PRD-055); Settings brings it back.
+    HideMeter,
 }
 
 /// See the module documentation.
@@ -1016,6 +1018,11 @@ impl Front {
             Action::ZoomIn => self.zoom(Appearance::zoom_in),
             Action::ZoomOut => self.zoom(Appearance::zoom_out),
             Action::ZoomReset => self.zoom(Appearance::reset_zoom),
+            Action::HideMeter => {
+                let mut preferences = self.preferences().clone();
+                preferences.cost_meter = false;
+                self.set_preferences(preferences);
+            }
             Action::GroupSwitcher(grouping) => {
                 let mut preferences = self.preferences().clone();
                 preferences.switcher_grouping = grouping;

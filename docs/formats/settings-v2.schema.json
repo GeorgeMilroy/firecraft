@@ -747,6 +747,9 @@
           "minimum": 10,
           "type": "integer"
         },
+        "interface.cost_meter": {
+          "type": "boolean"
+        },
         "interface.success_toasts": {
           "type": "boolean"
         },

@@ -183,7 +183,7 @@ The web build is a static site with no server-side code. Anyone may host their o
 | PRD-052 | The usage history MUST break each day's counts down by source (an interactive action in the interface or the CLI; a job, from M3; a script or the automation interface, from M9) and by the path a request named: for Firestore, the collection path with its document IDs, or the collection ID of a collection-group query. At most 1,000 distinct paths are kept per connection, database, service and day; further paths are counted together under "other paths", which the view names. A collection group is kept apart from the root collection of the same ID. | M2 | U, UI |
 | PRD-053 | Each counter MUST have a short explanation of what it counts and what it cannot see, such as use of the same project by the Firebase console or other clients. | M2 | UI |
 | PRD-054 | On an Enterprise database the meter SHOULD show read units where the API reports them (KC-134), and otherwise an estimate marked `~`. | M8 | C, UI |
-| PRD-055 | The user MUST be able to hide the meter from the status bar; the usage history stays reachable from the menu and the command palette. | M2 | UI |
+| PRD-055 | The user MUST be able to hide the meter from the status bar (`interface.cost_meter`, on by default), in Settings and from the meter itself; FireCraft counts all the same, and the usage history stays reachable from the menu and the command palette. | M2 | UI |
 | PRD-056 | For Realtime Database the meter MUST count bytes uploaded as well as bytes downloaded. | M6 | U |
 
 ## 9. How success is judged

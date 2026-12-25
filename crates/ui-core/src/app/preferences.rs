@@ -81,6 +81,8 @@ pub struct Preferences {
     pub toast_position: ToastPosition,
     pub toast_seconds: u32,
     pub success_toasts: bool,
+    /// Whether the status bar shows what the session cost (PRD-055).
+    pub cost_meter: bool,
     /// How many documents a page asks for (FS-009).
     pub page_size: u32,
     /// How many attempts a request gets in all (ARC-052).
@@ -193,6 +195,7 @@ impl Preferences {
         engine.toast_position = self.toast_position;
         engine.toast_seconds = u8::try_from(self.toast_seconds).unwrap_or(engine.toast_seconds);
         engine.success_toasts = self.success_toasts;
+        engine.cost_meter = self.cost_meter;
         engine.firestore_page_size = self.page_size;
         engine.large_read_items = self.large_read;
         let mut own = self.clone();
@@ -243,6 +246,7 @@ impl Preferences {
             toast_position: engine.toast_position,
             toast_seconds: engine.toast_seconds.into(),
             success_toasts: engine.success_toasts,
+            cost_meter: engine.cost_meter,
             page_size: engine.firestore_page_size,
             large_read: engine.large_read_items,
             capture: engine

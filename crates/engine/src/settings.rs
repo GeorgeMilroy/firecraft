@@ -204,6 +204,8 @@ pub struct Settings {
     /// `interface.success_toasts` (UX-353): whether a toast says that an action succeeded when it
     /// offers nothing to do about it.
     pub success_toasts: bool,
+    /// `interface.cost_meter` (PRD-055): whether the status bar shows what the session cost.
+    pub cost_meter: bool,
     /// `network.retry_attempts` (ARC-052): how many attempts a request gets in all, from 1 (no
     /// retry) to 10.
     pub retry_attempts: RetryAttempts,
@@ -249,6 +251,7 @@ impl Default for Settings {
             toast_position: ToastPosition::default(),
             toast_seconds: DEFAULT_TOAST_SECONDS,
             success_toasts: true,
+            cost_meter: true,
             retry_attempts: RetryAttempts::DEFAULT,
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
             data: DataSettings::default(),
@@ -299,6 +302,7 @@ pub const TABLE: &[Setting] = &[
     setting("interface.toast_position", Section::Interface),
     setting("interface.toast_seconds", Section::Interface),
     setting("interface.success_toasts", Section::Interface),
+    setting("interface.cost_meter", Section::Interface),
     // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
     setting("network.retry_attempts", Section::Behavior),
     setting("behavior.firestore_page_size", Section::Behavior),
@@ -401,6 +405,7 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "interface.toast_position" => text!("interface.toast_position"),
         "interface.toast_seconds" => text!("interface.toast_seconds"),
         "interface.success_toasts" => text!("interface.success_toasts"),
+        "interface.cost_meter" => text!("interface.cost_meter"),
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
         "safety.large_read_items" => text!("safety.large_read_items"),
@@ -486,6 +491,7 @@ impl Settings {
             "interface.toast_position" => to_value(&self.toast_position),
             "interface.toast_seconds" => Value::from(self.toast_seconds),
             "interface.success_toasts" => Value::from(self.success_toasts),
+            "interface.cost_meter" => Value::from(self.cost_meter),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
             "safety.large_read_items" => Value::from(self.large_read_items),
@@ -567,6 +573,7 @@ impl Settings {
             "interface.success_toasts" => {
                 self.success_toasts = read("interface.success_toasts", value)?;
             }
+            "interface.cost_meter" => self.cost_meter = read("interface.cost_meter", value)?,
             "network.retry_attempts" => {
                 let attempts: u8 = read("network.retry_attempts", value)?;
                 self.retry_attempts = RetryAttempts::new(attempts)

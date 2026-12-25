@@ -6,6 +6,7 @@ use firecraft_engine::meter::Figures;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Edition;
 use firecraft_ui_core::app::connections::Mixed;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::meter::{Meter, notes, words};
 use firecraft_ui_core::app::front::firestore::several::Several;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
@@ -50,7 +51,8 @@ fn counted(view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> Vec<(String, Opt
     }
 }
 
-fn resets(counted: &[(String, Option<String>)]) -> Vec<Deed> {
+/// What can be done about the count: from zero again, all of it by day, and not to show it.
+fn deeds(counted: &[(String, Option<String>)]) -> Vec<Deed> {
     let deed = |(id, name): &(String, Option<String>)| {
         let label = name.as_ref().map_or_else(
             || tr!("Count from zero again"),
@@ -59,7 +61,18 @@ fn resets(counted: &[(String, Option<String>)]) -> Vec<Deed> {
         let reset = read(Reading::ResetMeter(id.clone()));
         Deed::new(label, Some(Icon::Eraser), vec![reset])
     };
-    counted.iter().map(deed).collect()
+    let history = Deed::new(
+        tr!("Usage history"),
+        Some(Icon::Hash),
+        vec![Action::OpenUsage],
+    );
+    let hide = Deed::new(
+        tr!("Hide this count"),
+        Some(Icon::EyeOff),
+        vec![Action::HideMeter],
+    );
+    let resets = counted.iter().map(deed);
+    resets.chain([history, hide]).collect()
 }
 
 impl AppView {
@@ -143,6 +156,9 @@ impl AppView {
     }
 
     fn meter_words(&self, view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> Option<Said> {
+        if !self.front.preferences().cost_meter {
+            return None;
+        }
         match mixed {
             Some(_) => self.result_words(),
             None => self.database_words(view),
@@ -166,7 +182,7 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.opens_menu(
                     tr!("Session count").into(),
-                    move |_| resets(&named).into_iter().map(Into::into).collect(),
+                    move |_| deeds(&named).into_iter().map(Into::into).collect(),
                     cx,
                 )),
         )
@@ -182,8 +198,8 @@ impl AppView {
             return Vec::new();
         };
         let mut note = Some(said.name);
-        let resets = resets(&counted(view, mixed)).into_iter();
-        resets
+        let deeds = deeds(&counted(view, mixed)).into_iter();
+        deeds
             .map(|deed| match note.take() {
                 Some(note) => deed.note(note).into(),
                 None => deed.into(),

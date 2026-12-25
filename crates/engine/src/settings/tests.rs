@@ -636,6 +636,7 @@ fn the_settings_of_toasts_are_exported_and_imported_within_their_ranges() {
             json!(false),
             json!("no"),
         ),
+        ("interface.cost_meter", json!(true), json!(false), json!(0)),
     ] {
         assert_eq!(settings.get(key).unwrap(), default);
         settings.set(key, &chosen).unwrap();

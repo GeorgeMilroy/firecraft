@@ -642,7 +642,8 @@ fn a_reset_of_which_a_part_failed_says_which_settings_are_as_they_were() {
     assert_says(
         &mut stage,
         "Only some of the settings were reset. These were not: Projects in the switcher, \
-         Place of short messages, Seconds a short message stays, Say when an action succeeded.",
+         Place of short messages, Seconds a short message stays, Say when an action succeeded, \
+         Count reads and writes in the status bar.",
     );
     assert!(!says(&mut stage, "The settings were not reset."));
     assert!(!says(&mut stage, DONE));

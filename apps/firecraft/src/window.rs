@@ -140,6 +140,10 @@ async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<
     let (engine, closing) = parts.engine(wake.notify()).map_err(|_| NO_APP)?;
     last.replace(Some(closing));
     let mode = parts.mode;
+    // Rung when the app is started again: that start asks for this window (ARC-045).
+    let again = Wake::new();
+    let bell = again.notify();
+    parts.show_when_started_again(Arc::new(move || bell.notify()));
     let decision = parts.decision.take();
     let marked = decision.as_ref().map(|_| Rc::new(Cell::new(0)));
     let painted = marked.clone();
@@ -197,6 +201,20 @@ async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<
     if mode == Mode::Window {
         cx.update(|cx| cx.activate(true));
     }
+    let handle = gpui::AnyWindowHandle::from(window);
+    cx.spawn(async move |cx| {
+        loop {
+            again.rung().await;
+            let shown = cx.update(|cx| {
+                cx.activate(true);
+                handle.update(cx, |_, window, _| window.activate_window())
+            });
+            if shown.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
     if let (Some(decision), Some(painted)) = (decision, painted) {
         reading::run(window.into(), decision, painted, cx).await;
     }

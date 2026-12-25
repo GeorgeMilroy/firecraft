@@ -86,6 +86,12 @@ fn show(mut parts: Parts) -> Result<(), Failure> {
             let motion = FollowedMotion::new(first, clock.monotonic());
             let ctx = cc.egui_ctx.clone();
             let notify: Arc<dyn Notify> = Arc::new(move || ctx.request_repaint());
+            let ctx = cc.egui_ctx.clone();
+            parts.show_when_started_again(Arc::new(move || {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint();
+            }));
             let (engine, closing) = parts.engine(notify)?;
             if mode == Mode::Window {
                 // One discovery at start, on loopback only, when **Find emulators at start** is on

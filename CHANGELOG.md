@@ -784,6 +784,7 @@ All notable changes to FireCraft are recorded here. The format follows
 - Automatic counts, off until they are turned on in a connection's settings: of the collections in
   the navigator when they are listed, and of a query once it stays unchanged for a second. In
   Production their cost is confirmed first.
+- Starting the desktop app a second time shows the window that is open and opens no other.
 
 ### Changed
 

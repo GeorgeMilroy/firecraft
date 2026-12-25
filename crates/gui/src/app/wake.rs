@@ -43,12 +43,13 @@ impl Wake {
     }
 
     /// Ends when the engine has asked since the last time this ended.
-    pub(super) const fn rung(&self) -> Rung<'_> {
+    pub const fn rung(&self) -> Rung<'_> {
         Rung(self)
     }
 }
 
-pub(super) struct Rung<'a>(&'a Wake);
+/// See [`Wake::rung`].
+pub struct Rung<'a>(&'a Wake);
 
 impl Future for Rung<'_> {
     type Output = ();

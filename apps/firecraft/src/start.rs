@@ -1,5 +1,6 @@
 //! From the process's first line to its window, and from the window's end to the exit code.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -8,8 +9,8 @@ use firecraft_engine::{
 };
 use firecraft_model::{Error, Level, Record, StaticText, text};
 use firecraft_platform_native::{
-    PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, SystemTimeFormat, TokioSpawner,
-    capabilities, log_directory,
+    FirstStart, PLATFORM, RotatingFileSink, RotationPolicy, Show, Start, StoreSetup, SystemClock,
+    SystemTimeFormat, TokioSpawner, begin, capabilities, log_directory,
 };
 use firecraft_ports::{LogSink, Logger, RingBufferSink, Spawner, install_crash_hook};
 
@@ -51,6 +52,9 @@ pub struct Parts {
     pub ending: Ending,
     /// The store's ports and the network, for [`Parts::engine`]; `None` in the self-test.
     saved: Saved,
+    /// Where a later start asks for this one's window; `None` in the self-test, and where the
+    /// store's folder could not be used.
+    first: Option<FirstStart>,
 }
 
 /// The store's ports with the network's, or why there is none.
@@ -63,6 +67,14 @@ impl std::fmt::Debug for Saved {
 }
 
 impl Parts {
+    /// Calls `show`, on a thread that is not the interface's, whenever the app is started again:
+    /// that start asks for this window and ends (ARC-045).
+    pub fn show_when_started_again(&mut self, show: Show) {
+        if let Some(first) = self.first.take() {
+            let _ = self.spawner.spawn(Box::pin(first.answer(show)));
+        }
+    }
+
     /// The engine over the desktop adapters, which calls `notify` when the window should look
     /// again, and what is to be done as the window closes. The engine opens the store on one of
     /// its tasks, never on the interface thread (ARC-040); the interface reads the state that
@@ -232,6 +244,11 @@ fn run(
         return exit::FAILED;
     };
     let spawner = TokioSpawner::new(runtime.handle().clone());
+    let first = match place_among_starts(mode, store_directory(), &runtime, &logger) {
+        Some(Among::Later) => return 0,
+        Some(Among::First(first)) => Some(first),
+        None => None,
+    };
     let decision =
         (mode == Mode::SelfTest).then(|| Decision::new(logger.clone(), program.renderer));
     if let Some(decision) = &decision {
@@ -261,11 +278,52 @@ fn run(
         decision,
         ending: ending.clone(),
         saved: Saved(saved),
+        first,
     });
     // What must be written was written, or given up on, as the window closed ([`Closing`]); the
     // engine's other tasks are abandoned with it.
     runtime.shutdown_background();
     ending.code(result)
+}
+
+/// The folder of this build's store, by which the starts of the app find each other.
+fn store_directory() -> Option<PathBuf> {
+    StoreSetup::for_this_build().directory().ok()
+}
+
+/// Which start of the app this is.
+#[derive(Debug)]
+enum Among {
+    /// The app runs already and was asked to show its window: this start has nothing to do.
+    Later,
+    /// None ran before. Later ones are answered through this.
+    First(FirstStart),
+}
+
+/// Before there is a window or a store: whether the app runs already over the store in
+/// `directory` (ARC-045). `None` when that is not known; the window opens then, and the store's own lock keeps two
+/// apps from writing. The self-test is no start of the app, and asks nothing.
+fn place_among_starts(
+    mode: Mode,
+    directory: Option<PathBuf>,
+    runtime: &tokio::runtime::Runtime,
+    logger: &Logger,
+) -> Option<Among> {
+    let directory = directory.filter(|_| mode == Mode::Window)?;
+    let said = match runtime.block_on(begin(&directory)) {
+        Ok(Start::Second) => {
+            logger.log(Record::new(
+                Level::Info,
+                text!("the app runs already and was asked to show its window"),
+            ));
+            return Some(Among::Later);
+        }
+        Ok(Start::First(first)) => return Some(Among::First(first)),
+        Ok(Start::Unanswered) => text!("the app runs already and did not answer"),
+        Err(_) => text!("a later start of the app will not find this window"),
+    };
+    logger.log(Record::new(Level::Warn, said));
+    None
 }
 
 /// The runtime the engine's tasks run on: two threads, with the drivers the desktop adapters
@@ -308,7 +366,7 @@ fn log_sink() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::{Ending, Failure, store_ports, task_runtime};
+    use super::{Among, Ending, Failure, place_among_starts, store_ports, task_runtime};
     use crate::command_line::{Mode, exit};
     use crate::self_test::{Decision, Seen, Verdict};
     use firecraft_model::text;
@@ -330,6 +388,37 @@ mod tests {
         );
         assert!(store_ports(Mode::SelfTest, &logger).is_none());
         assert!(store_ports(Mode::Window, &logger).is_some());
+    }
+
+    /// Whoever starts the app while it runs gets the window there is and no second one; the
+    /// self-test, which may run beside the app, asks nothing and is never asked.
+    #[test]
+    fn a_second_start_asks_for_the_first_window_and_opens_none() {
+        covers!("ARC-045");
+        let folder = firecraft_testkit::TempDir::new("starts").unwrap();
+        let sink = Arc::new(RingBufferSink::default());
+        let logger = Logger::new(sink.clone(), Arc::new(SystemClock::new()));
+        let runtime = task_runtime().unwrap();
+        let start = |mode| {
+            let directory = Some(folder.path().to_path_buf());
+            place_among_starts(mode, directory, &runtime, &logger)
+        };
+        assert!(start(Mode::SelfTest).is_none());
+        let Some(Among::First(first)) = start(Mode::Window) else {
+            panic!("no app ran before");
+        };
+        let (shows, shown) = std::sync::mpsc::channel();
+        let answers = runtime.spawn(first.answer(Arc::new(move || {
+            let _ = shows.send(());
+        })));
+        assert!(matches!(start(Mode::Window), Some(Among::Later)));
+        assert!(shown.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(start(Mode::SelfTest).is_none());
+        assert!(shown.try_recv().is_err());
+        let logged: Vec<String> = sink.entries().iter().map(ToString::to_string).collect();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].contains("the app runs already"));
+        answers.abort();
     }
 
     /// A wait on the clock works on the engine's runtime. `tokio` panics when one is polled on

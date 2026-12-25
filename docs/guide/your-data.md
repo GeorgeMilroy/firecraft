@@ -225,7 +225,8 @@ says which applies, and no connection can be added.
 
 Only one tab, or one copy of FireCraft, changes your saved data at a time. Another one says
 "Another FireCraft is using your saved data": what you change there lasts until it closes. Close
-the other one, then try again.
+the other one, then try again. Starting the desktop app a second time shows the window that is
+open and opens no other.
 
 ## When saved data cannot be opened
 

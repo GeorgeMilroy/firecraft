@@ -625,13 +625,12 @@ pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine 
     use firecraft_engine::connections::emulators::EmulatorReach;
     use firecraft_engine::{About, BuildInfo, CredentialHome, Fencing, NetworkPorts, Ports};
     use firecraft_ports::fakes::{
-        FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+        FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
     };
     use firecraft_ports::{CapabilityReport, ConditionalHosts, Logger, PlatformKind};
 
-    let clock = Arc::new(FakeClock::new(
-        firecraft_model::UtcTime::from_millis_since_epoch(1_798_200_000_000),
-    ));
+    // The clock of the system, as in the app: the emulators give the times of their answers by it.
+    let clock = Arc::new(firecraft_platform_native::SystemClock::new());
     let ports = Ports {
         spawner: Arc::new(firecraft_platform_native::TokioSpawner::current().unwrap()),
         clock: clock.clone(),

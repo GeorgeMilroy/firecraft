@@ -164,13 +164,10 @@ async fn the_engine_runs_queries_on_the_emulator_and_counts_what_they_read() {
         let (partials, page) = stream(&engine, "firestore.documents.query", &params).await;
         seen.extend(numbers(&partials));
         received.push(page["received"].as_u64().unwrap());
-        // The engine's clock here is fixed days after the emulator's time, so each later page is
-        // read at the current time and says so (FS-011); the engine's own tests show the window.
-        assert_eq!(
-            page["spans_two_times"],
-            params.get("after").is_some(),
-            "{page}"
-        );
+        // Each later page is read at the time of the first one, which is moments ago (FS-011);
+        // the engine's own tests show what follows once that time is too old.
+        assert_eq!(page["spans_two_times"], false, "{page}");
+        assert_eq!(page["read_time"], page["first_read_time"], "{page}");
         if page["more_may_follow"] == false {
             break;
         }

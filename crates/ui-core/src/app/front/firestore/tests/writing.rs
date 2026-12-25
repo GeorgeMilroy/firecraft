@@ -15,6 +15,7 @@ mod a_change {
     use super::super::{Action, Mood, Reading, Rig};
     use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::many::Among;
+    use crate::app::front::firestore::rows::meta_of;
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::versions::{Decision, Fixed, Pick, Said, Version, said_in};
     use crate::app::front::firestore::way::Way;
@@ -26,6 +27,7 @@ mod a_change {
     use crate::data_views::diff::ChangeKind;
     use crate::data_views::editor_ops::Op;
     use crate::data_views::editors::Draft;
+    use crate::data_views::rows::CellValue;
     use crate::status::Status;
 
     const ALICE: &str = "users/alice";
@@ -1077,6 +1079,24 @@ mod a_change {
         assert_eq!(rig.held("users/u0000a"), Some(json!({})));
         assert_eq!(rig.rows(tab), ["u0000", "u0000a", "u0001"]);
         assert!(rig.news().iter().any(|news| undo_in(news).is_some()));
+    }
+
+    #[test]
+    fn has_no_create_time_after_it_was_created_until_it_is_read() {
+        covers!("FS-205", "FS-203");
+        let mut rig = Rig::with_users(1);
+        let tab = rig.open("users");
+        rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+        rig.making().unwrap().set_id(String::from("v"));
+        rig.answer_sheet(Answer::Yes);
+        let is_known = |rig: &Rig, key: &str| {
+            let rows = rig.front.firestore.collection(tab).unwrap().rows();
+            let row = rows.iter().find(|row| row.id == "v").unwrap();
+            !matches!(meta_of(row, key), CellValue::NotKnown)
+        };
+        assert!(is_known(&rig, "update_time") && !is_known(&rig, "create_time"));
+        rig.read(Reading::Refresh(tab));
+        assert!(is_known(&rig, "create_time"));
     }
 
     #[test]

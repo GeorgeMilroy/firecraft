@@ -3342,7 +3342,8 @@ impl Writing {
                 (None, _) => Now::Gone(call.deleted(&written.path)),
                 (Some(Ok(updated)), Call::Create(_, fields)) => Now::Is(Version {
                     fields: fields.clone(),
-                    created: Some(updated),
+                    // The result of a write does not say it (FS-205).
+                    created: None,
                     updated,
                 }),
                 (Some(Ok(updated)), Call::Update(_, fields, created)) => Now::Is(Version {

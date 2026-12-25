@@ -24,7 +24,10 @@ pub(super) fn document(text: &str, this: &DatabaseName) -> Option<Document> {
 /// (FS-046), its fields and its metadata: when it was created and last changed, where it is, when
 /// it was read, which nobody says of one without a page, and its size.
 pub(super) fn row(document: Document, whole_path: bool, read: Option<&ReadAt>) -> DataRow {
-    let time = |at: Option<_>| at.map(|at| MetaValue::Value(Value::Timestamp(at)));
+    let time = |at: Option<_>| {
+        let known = at.map(|at| MetaValue::Value(Value::Timestamp(at)));
+        Some(known.unwrap_or(MetaValue::NotKnown))
+    };
     let size = i64::try_from(document_size(&document.path, &document.fields)).ok();
     let metadata = vec![
         time(document.create_time),

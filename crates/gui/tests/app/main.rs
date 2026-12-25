@@ -13,6 +13,7 @@ mod blocks;
 mod cells;
 mod changing;
 mod columns;
+mod copying;
 mod deciding;
 mod editing;
 mod elsewhere;

@@ -40,6 +40,7 @@ use gpui::{
 use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{empty, environment_tag, say, short};
+use super::columns_copied::Wanted;
 use super::copy::{copy_made, copy_text};
 use super::copying::{Cells, Form, cells_words};
 use super::meant::Meant;
@@ -551,7 +552,7 @@ impl AppView {
                 column,
                 at,
             } => {
-                let offers = self.result_header_offers(tab, column);
+                let offers = self.result_header_offers(tab, column, cx);
                 let name = tr!("Actions for the column");
                 self.open_menu(name, offers, menu::Place::At(*at), window, cx);
             }
@@ -599,9 +600,11 @@ impl AppView {
 
     /// What the menu of a header offers. The documents of a target stay together, so there is no
     /// order here.
-    fn result_header_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
+    fn result_header_offers(&self, tab: TabId, column: &str, cx: &gpui::App) -> Vec<Offer> {
         let Some(key) = self.column_key(tab, column) else {
-            return vec![Self::chooser_offer(false)];
+            let mut offers = vec![Self::chooser_offer(false)];
+            offers.extend(self.copy_result_column_offer(tab, column, cx));
+            return offers;
         };
         let mut offers = self.layout_offers(tab, column);
         offers.push(Offer::Line);
@@ -610,7 +613,55 @@ impl AppView {
             tr!("Copy the field path"),
             path.unwrap_or_else(|| DOCUMENT_NAME.to_owned()),
         ));
+        offers.extend(self.copy_result_column_offer(tab, column, cx));
         offers
+    }
+
+    /// The sheet that copies columns of `rows` of `documents`, as they are now.
+    fn wanted_of_result(
+        &self,
+        tab: TabId,
+        documents: &Rc<Documents>,
+        rows: BTreeSet<usize>,
+        chosen: Vec<String>,
+        everything: bool,
+    ) -> Wanted {
+        let mut all = vec![(TARGET.to_owned(), tr!("Target"))];
+        all.extend(self.named_columns(tab));
+        let documents = documents.clone();
+        Wanted {
+            tab,
+            rows: rows.len(),
+            everything,
+            all,
+            chosen,
+            untyped: (!of_one_database(&documents, &rows)).then(of_several_databases),
+            source: Rc::new(move |_, columns| {
+                // References to other databases than the first are written with their names.
+                let this = rows.first().and_then(|row| documents.this(*row));
+                let this = this.ok_or_else(|| tr!("No row is selected."))?;
+                Ok((cells(&documents, &rows, columns), this.clone()))
+            }),
+        }
+    }
+
+    /// As the header of the table of one collection has it.
+    fn copy_result_column_offer(&self, tab: TabId, column: &str, cx: &gpui::App) -> Option<Offer> {
+        let (table, documents) = self.shown_result(tab)?;
+        let (rows, everything) = match self.block_in(tab, cx) {
+            Some((_, cells)) => (cells.rows, false),
+            None => {
+                let table = table.read(cx);
+                (table.selected_places(), table.is_all_selected())
+            }
+        };
+        let none = rows.is_empty().then(|| tr!("No row is selected."));
+        let not_all = self.front.firestore.several(tab)?.why_not_all();
+        let not_all = not_all.filter(|_| everything);
+        let chosen = vec![column.to_owned()];
+        let wanted = self.wanted_of_result(tab, documents, rows, chosen, everything);
+        let deed = self.copy_columns_offer(tr!("Copy values of the column…"), wanted);
+        Some(deed.unless(none).unless(not_all).into())
     }
 
     /// Shows the whole value at `row` and `column` over its cell (UX-107).
@@ -813,12 +864,7 @@ impl AppView {
         let not_all = not_all
             .and_then(Several::why_not_all)
             .filter(|_| everything);
-        let mixed = (!of_one_database(documents, &rows)).then(|| {
-            tr!(
-                "The rows are of several databases, and Typed JSON does not say which. Select rows \
-                 of one database."
-            )
-        });
+        let mixed = (!of_one_database(documents, &rows)).then(of_several_databases);
         for (label, form, reason) in [
             (tr!("Copy the rows with their target"), Form::Tabs, None),
             (tr!("Copy the rows as CSV with a header"), Form::Csv, None),
@@ -830,6 +876,22 @@ impl AppView {
             }
             offers.push(copy.unless(not_all.clone()).unless(reason).into());
         }
+        let (rows, chosen, everything) = match self.block_around(tab, row, cx) {
+            Some((_, cells)) => (cells.rows, cells.columns, false),
+            None => (rows, vec![column.to_owned()], everything),
+        };
+        let label = tr!(
+            one: "Copy columns of {count} row…",
+            other: "Copy columns of {count} rows…",
+            count = rows.len()
+        );
+        let not_all = not_all.filter(|_| everything);
+        let wanted = self.wanted_of_result(tab, documents, rows, chosen, everything);
+        offers.push(
+            self.copy_columns_offer(label, wanted)
+                .unless(not_all)
+                .into(),
+        );
         offers
     }
 
@@ -917,7 +979,7 @@ impl AppView {
             let peek = peek.away(tr!("Peek at the document {document}", document = document));
             offers.push(peek.shortcut(Self::peek_keys()).into());
         }
-        let header = self.result_header_offers(tab, &column);
+        let header = self.result_header_offers(tab, &column, cx);
         offers.extend(self.column_offer(tab, &column, header));
         offers
     }
@@ -1546,6 +1608,32 @@ fn of_one_database(documents: &Documents, rows: &BTreeSet<usize>) -> bool {
     first.is_none_or(|first| all.all(|this| this == first))
 }
 
+fn of_several_databases() -> String {
+    tr!(
+        "The rows are of several databases, and Typed JSON does not say which. Select rows of one \
+         database."
+    )
+}
+
+/// The cells at `rows` in the columns named `names`.
+fn cells(documents: &Documents, rows: &BTreeSet<usize>, names: &[String]) -> Copied {
+    let header = |name: &String| match (name == TARGET, documents.columns.get(name)) {
+        (true, _) => reserved_name(wire!("target")),
+        (_, Some((ColumnKey::Id, _))) => id_name(),
+        _ => name.clone(),
+    };
+    let row = |at: &usize| {
+        names
+            .iter()
+            .map(|name| documents.value(*at, name))
+            .collect()
+    };
+    Copied {
+        headers: names.iter().map(header).collect(),
+        rows: rows.iter().map(row).collect(),
+    }
+}
+
 /// The cells at `rows` in the columns as they are shown, or in `columns` alone, as text. Whole
 /// rows begin with their target. Each row is written as a value of its own database.
 fn written(
@@ -1561,25 +1649,10 @@ fn written(
             std::iter::once(TARGET.to_owned()).chain(names).collect()
         }
     };
-    let header = |name: &String| match (name == TARGET, documents.columns.get(name)) {
-        (true, _) => reserved_name(wire!("target")),
-        (_, Some((ColumnKey::Id, _))) => id_name(),
-        _ => name.clone(),
-    };
-    let headers: Vec<String> = names.iter().map(header).collect();
-    let row = |at: usize| Copied {
-        headers: headers.clone(),
-        rows: vec![names.iter().map(|name| documents.value(at, name)).collect()],
-    };
+    let row = |at: usize| cells(documents, &BTreeSet::from([at]), &names);
     let first = documents.this(*rows.first()?)?;
     Some(match form {
-        Form::Typed | Form::Plain => form.write(
-            &Copied {
-                headers: headers.clone(),
-                rows: rows.iter().flat_map(|at| row(*at).rows).collect(),
-            },
-            first,
-        ),
+        Form::Typed | Form::Plain => form.write(&cells(documents, rows, &names), first),
         Form::Tabs => {
             let lines = rows
                 .iter()
@@ -1587,11 +1660,7 @@ fn written(
             lines.collect::<Vec<_>>().join("\n")
         }
         Form::Csv => {
-            let none = Copied {
-                headers: headers.clone(),
-                rows: Vec::new(),
-            };
-            let mut text = columns_csv(&none, first);
+            let mut text = columns_csv(&cells(documents, &BTreeSet::new(), &names), first);
             let head = text.len();
             for at in rows {
                 let one = columns_csv(&row(*at), documents.this(*at)?);

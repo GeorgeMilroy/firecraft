@@ -22,6 +22,7 @@ use gpui::{App, Context, Focusable as _, Pixels, Point, Window};
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, about, with_keys};
 use super::super::parts::{short, short_name};
+use super::columns_copied::Wanted;
 use super::copying::{Cells, Form};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
@@ -394,6 +395,57 @@ impl AppView {
         (!offers.is_empty()).then(|| menu.inner(offers).into())
     }
 
+    /// The sheet that copies columns of the documents that `pointed` was among at `rows`, `chosen`
+    /// checked at first.
+    fn wanted_columns(
+        &self,
+        pointed: Pointed,
+        rows: BTreeSet<usize>,
+        chosen: Vec<String>,
+        everything: bool,
+    ) -> Wanted {
+        Wanted {
+            tab: pointed.tab,
+            rows: rows.len(),
+            everything,
+            all: self.named_columns(pointed.tab),
+            chosen,
+            untyped: None,
+            source: Rc::new(move |this, columns| {
+                let (tab, way) = (pointed.tab, pointed.way);
+                let found = this.places_now(&pointed, &rows).and_then(|rows| {
+                    let cells = this.cells(tab, way, &rows, Some(columns))?;
+                    Some((cells, this.this_of(tab)?))
+                });
+                found.ok_or_else(|| {
+                    tr!("Not all of these rows are shown any more, so nothing was copied.")
+                })
+            }),
+        }
+    }
+
+    /// Copies the values of `column` in the rows that are selected or that the block is of, or
+    /// those of other columns with them (UX-217).
+    fn copy_column_offer(&self, tab: TabId, column: &str, cx: &App) -> Option<Offer> {
+        let label = tr!("Copy values of the column…");
+        let state = self.front.firestore.collection(tab)?;
+        let (rows, everything) = match (self.block_in(tab, cx), self.pane(tab)?.surface(Way::Table))
+        {
+            (Some((_, cells)), _) => (cells.rows, false),
+            (None, Some(Surface::Grid(table))) => {
+                (table.read(cx).selected_places(), state.is_all_selected())
+            }
+            _ => return None,
+        };
+        let none = rows.is_empty().then(|| tr!("No row is selected."));
+        let pointed = self.pointed(tab, Way::Table, rows.first().copied().unwrap_or(0))?;
+        let chosen = vec![column.to_owned()];
+        let wanted = self.wanted_columns(pointed, rows, chosen, everything);
+        let not_all = state.why_not_all().filter(|_| everything);
+        let deed = self.copy_columns_offer(label, wanted);
+        Some(deed.unless(none).unless(not_all).into())
+    }
+
     fn header_offers(&self, tab: TabId, column: &str, cx: &App) -> Vec<Offer> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
@@ -442,6 +494,7 @@ impl AppView {
                 tr!("Copy the field path"),
                 copied_name(column, documents),
             ));
+            offers.extend(self.copy_column_offer(tab, column, cx));
             // The ID and the times are no fields.
             if let Some(ColumnKey::Field(_)) = documents.key(column) {
                 let selected = self.meant(tab, None, cx);
@@ -825,7 +878,26 @@ impl AppView {
         if let Some(note) = self.hidden_from_copy(tab) {
             copy = copy.note(note);
         }
-        offers.push(copy.inner(copies.into()).unless(not_all).into());
+        offers.push(copy.inner(copies.into()).unless(not_all.clone()).into());
+        let block = self.block_around(tab, row, cx);
+        let block = block.filter(|_| way == Way::Table);
+        let (rows, chosen, everything) = match block {
+            Some((_, cells)) => (cells.rows, cells.columns, false),
+            None if column.is_empty() => (rows, Vec::new(), everything),
+            None => (rows, vec![column.to_owned()], everything),
+        };
+        let label = tr!(
+            one: "Copy columns of {count} row…",
+            other: "Copy columns of {count} rows…",
+            count = rows.len()
+        );
+        let not_all = not_all.filter(|_| everything);
+        let wanted = self.wanted_columns(pointed, rows, chosen, everything);
+        offers.push(
+            self.copy_columns_offer(label, wanted)
+                .unless(not_all)
+                .into(),
+        );
         offers
     }
 

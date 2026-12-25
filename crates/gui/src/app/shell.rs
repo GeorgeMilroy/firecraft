@@ -140,6 +140,7 @@ impl AppView {
             .children(self.picker_panel(theme, window, cx))
             .children(self.going_panel(theme, window, cx))
             .children(self.chooser_panel(theme, window, cx))
+            .children(self.copying_panel(theme, window, cx))
             .children(self.preview_panel(theme, window, cx))
             .children(self.views_panel(theme, window, cx))
             .children(self.expanded_panel(theme, window, cx))

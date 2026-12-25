@@ -8,6 +8,7 @@
 
 mod collection;
 pub(super) mod columns;
+pub(super) mod columns_copied;
 mod copy;
 mod copying;
 mod database;

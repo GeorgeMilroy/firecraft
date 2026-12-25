@@ -84,6 +84,23 @@ impl AppView {
         Some((block, cells))
     }
 
+    /// The same, where `row` is one of its rows.
+    pub(super) fn block_around(&self, tab: TabId, row: usize, cx: &App) -> Option<(Block, Cells)> {
+        let block = self.block_in(tab, cx);
+        block.filter(|(_, cells)| cells.rows.contains(&row))
+    }
+
+    /// The names of the columns that are shown in `tab`, with what each is called.
+    pub(super) fn named_columns(&self, tab: TabId) -> Vec<(String, String)> {
+        let Some(laid) = self.front.firestore.laid(tab) else {
+            return Vec::new();
+        };
+        let columns = laid.shown_columns().iter();
+        columns
+            .map(|column| (column.name(), laid.label(column)))
+            .collect()
+    }
+
     /// What the menus offer for the block of cells in `tab` where `row` is one of its rows. `copy`
     /// makes what copies it.
     pub(super) fn block_offers<A>(
@@ -96,12 +113,9 @@ impl AppView {
     where
         A: Fn(&mut Self, &mut gpui::Window, &mut gpui::Context<Self>) + 'static,
     {
-        let Some((block, cells)) = self.block_in(tab, cx) else {
+        let Some((block, cells)) = self.block_around(tab, row, cx) else {
             return Vec::new();
         };
-        if !cells.rows.contains(&row) {
-            return Vec::new();
-        }
         let size = cells_words(block);
         let tabs = Deed::does(
             tr!("Copy {cells}", cells = size.as_str()),

@@ -55,6 +55,7 @@ impl AppView {
             self.front.close_going();
             self.going = None;
             self.chooser = None;
+            self.copying = None;
             self.previewing = None;
             self.saved_views = None;
             self.expanded = None;

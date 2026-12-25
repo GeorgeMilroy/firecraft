@@ -629,6 +629,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - A block of cells is taken by dragging over them or with Shift and the arrow keys, and copied as
   text for a spreadsheet or as Typed JSON, from its menu and from the command palette too. Dragging
   over the row numbers selects rows. A block selects no document: Delete does nothing with one.
+- **Copy columns** copies the values of the columns that are chosen, of the selected rows, as CSV,
+  JSON or JSON Lines, with or without their types, and each value once when that is wanted. It is
+  offered by the menus of rows, of blocks of cells and of headers, in results of several targets
+  too. The CSV keeps a spreadsheet from running a value as a formula, and says that it changes it.
 - Tabs can be dragged to another place, duplicated, pinned, renamed and closed together, from
   their menu and from the command palette; **All tabs** lists them where they do not fit. **New
   tab** opens a tab of the database in use with **Go to path** open in it, and reads nothing.

@@ -30,6 +30,7 @@ use firecraft_model::typed_json::{
 
 use super::diff::{self, DiffPath, StepRef};
 use super::value::{self, ShowContext};
+use crate::dates::number;
 use crate::tokens::data::{JSON_TEXT_PER_DOCUMENT_BYTE, UNICODE_ESCAPE_DIGITS};
 
 /// What a piece of a line of JSON is, which decides its color.
@@ -715,7 +716,7 @@ fn read_problem(error: ReadError, max_bytes: usize, text: &str, outline: &Outlin
         ReadError::TooLarge => (
             tr!(
                 "The text is larger than {limit} bytes, more than a document of this database can hold.",
-                limit = max_bytes.to_string()
+                limit = number(max_bytes)
             ),
             None,
         ),
@@ -777,8 +778,8 @@ pub fn rule_text(rule: WriteRule) -> String {
     match rule {
         WriteRule::DocumentTooLarge { size, limit } => tr!(
             "The document is {size} bytes, above its limit of {limit} bytes.",
-            size = size.to_string(),
-            limit = limit.to_string()
+            size = number(size),
+            limit = number(limit)
         ),
         WriteRule::OutOfRange(range) => range_text(range),
         WriteRule::TooDeep { level } => tr!(
@@ -797,7 +798,7 @@ pub fn rule_text(rule: WriteRule) -> String {
         }
         WriteRule::FieldPathTooLong { bytes } => tr!(
             "The field's path is {bytes} bytes; at most 1,500 are allowed.",
-            bytes = bytes.to_string()
+            bytes = number(bytes)
         ),
         WriteRule::Path { rule, .. } => match rule {
             PathRule::NameTooLong => tr!("The document's name is longer than 6 KiB."),
@@ -825,11 +826,11 @@ pub fn range_text(range: RangeRule) -> String {
         RangeRule::Longitude => tr!("A longitude must be within -180 to 180."),
         RangeRule::StringSize { limit } => tr!(
             "A string can be at most {limit} bytes on this database.",
-            limit = limit.to_string()
+            limit = number(limit)
         ),
         RangeRule::BytesSize { limit } => tr!(
             "Bytes can be at most {limit} bytes on this database.",
-            limit = limit.to_string()
+            limit = number(limit)
         ),
     }
 }

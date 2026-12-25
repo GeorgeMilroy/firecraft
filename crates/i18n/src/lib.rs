@@ -169,6 +169,7 @@ mod catalog;
 pub mod checker;
 pub mod key;
 mod language;
+mod number;
 mod placeholder;
 mod plural;
 #[cfg(feature = "pseudo")]
@@ -177,6 +178,7 @@ mod pseudo;
 pub use key::{Key, KeyText, translate};
 pub use language::with_language;
 pub use language::{Language, current_language, language, languages, resolve, set_language};
+pub use number::{digits_are_grouped, group_digits, number};
 pub use plural::{Category, Count};
 
 /// The tables the build script writes from `catalogs/`.
@@ -314,13 +316,14 @@ macro_rules! __tr {
             ::core::assert!(diagnosis.is_ok(), "{}", diagnosis.message().as_str());
         };
         let count = $count;
+        let shown = $crate::number(count);
         $crate::__private::plural(
             $context,
             $one,
             $other,
             $crate::Count::operands(count),
             &[
-                ("count", &count as &dyn ::core::fmt::Display)
+                ("count", &shown as &dyn ::core::fmt::Display)
                 $(, (::core::stringify!($name), &$value as &dyn ::core::fmt::Display))*
             ],
         )

@@ -21,6 +21,7 @@ use crate::app::front::firestore::running::{Reader, Running, Step};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::words::Sought;
 use crate::data_views::value::inert;
+use crate::dates::number;
 use crate::wire;
 
 /// The query whose totals were asked for, and its answers.
@@ -247,7 +248,7 @@ fn label(view: &AggregateView, up_to: Option<i64>) -> String {
     let field = inert(view.field.as_deref().unwrap_or_default()).0;
     match view.function {
         FunctionName::Count => match up_to {
-            Some(most) => tr!("Count, up to {most}", most = most.to_string()),
+            Some(most) => tr!("Count, up to {most}", most = number(most)),
             None => tr!("Count"),
         },
         FunctionName::Sum => tr!("Sum of {field}", field = field),

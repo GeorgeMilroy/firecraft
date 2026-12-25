@@ -96,6 +96,14 @@ pub const FRACTION_DIGITS_MAX: u8 = 6;
 
 /// Digits in one group when the digits of a data value are grouped (UX-212).
 pub const DIGIT_GROUP: usize = 3;
+/// One of a binary unit of size in the next smaller one (ARC-094).
+pub const BINARY_STEP: u64 = 1_024;
+/// The binary units of size that are written.
+pub const KIB: u64 = BINARY_STEP;
+pub const MIB: u64 = KIB * BINARY_STEP;
+pub const GIB: u64 = MIB * BINARY_STEP;
+/// What the digit after the separator of a size counts.
+pub const TENTHS: u64 = 10;
 /// Nanoseconds in a microsecond, and microseconds in a millisecond.
 pub const NANOS_PER_MICRO: u32 = 1_000;
 pub const MICROS_PER_MILLI: u32 = 1_000;

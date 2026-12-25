@@ -38,6 +38,7 @@ use super::glyphs::type_name;
 use super::layout::{ColumnKey, value_at};
 use super::rows::{CellPlace, DataRow, cell_place};
 use super::value::inert;
+use crate::dates::number;
 use crate::tokens::data::{PASTE_BYTES, PASTE_CELLS, PASTE_JSON_DEPTH, SHOWN_CHARACTERS};
 
 /// How deep one pasted cell's JSON may be. Its size is the clipboard's, already in memory: a
@@ -333,14 +334,14 @@ impl PasteError {
             ),
             Self::TooLarge(_) => tr!(
                 "The paste holds more than the {limit} cells a paste may fill. Nothing was pasted.",
-                limit = PASTE_CELLS.to_string()
+                limit = number(PASTE_CELLS)
             ),
             Self::DoesNotFit { block, room } => tr!(
                 "The pasted block is {rows} rows by {columns} columns, but from the focused cell there are {room_rows} rows and {room_columns} columns. Nothing was pasted.",
-                rows = block.rows.to_string(),
-                columns = block.columns.to_string(),
-                room_rows = room.rows.to_string(),
-                room_columns = room.columns.to_string()
+                rows = number(block.rows),
+                columns = number(block.columns),
+                room_rows = number(room.rows),
+                room_columns = number(room.columns)
             ),
             Self::Unparsed(refused) => {
                 if refused.iter().all(|cell| cell.reason == Refusal::NotOfType) {

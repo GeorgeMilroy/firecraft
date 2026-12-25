@@ -33,6 +33,7 @@ use crate::app::front::firestore::spot::Spot;
 use crate::data_views::json::inert_json;
 use crate::data_views::layout::ColumnKey;
 use crate::data_views::value::inert;
+use crate::dates::number;
 use crate::wire;
 
 /// How the query is written.
@@ -436,7 +437,7 @@ pub fn in_short(query: &Query) -> Option<String> {
         ));
     }
     if let Some(limit) = query.limit {
-        parts.push(tr!("at most {limit}", limit = limit.to_string()));
+        parts.push(tr!("at most {limit}", limit = number(limit)));
     }
     if let Some(offset) = query.offset.filter(|offset| *offset > 0) {
         parts.push(tr!("after skipping {offset}", offset = offset.to_string()));

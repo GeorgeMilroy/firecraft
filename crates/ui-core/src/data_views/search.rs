@@ -11,6 +11,7 @@ use std::ops::Range;
 use firecraft_i18n::tr;
 
 use super::find::{Needle, Reached};
+use crate::dates::number;
 use crate::tokens::data::{FIND_MATCHES, FIND_PART_BYTES, FIND_SLICE_BYTES, FIND_TEXT};
 use crate::wire;
 
@@ -459,8 +460,8 @@ impl Search {
         let Some(at) = self.current else {
             return tr!("Searching…");
         };
-        let at = at.saturating_add(1).to_string();
-        let total = total.to_string();
+        let at = number(at.saturating_add(1));
+        let total = number(total);
         if self.cut {
             tr!(
                 "{current} of more than {total}",

@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use firecraft_i18n::tr;
 
+use crate::dates::number;
+
 /// What the find bar holds.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct FindState {
@@ -203,8 +205,8 @@ pub fn position_text(state: &FindState, total: usize) -> String {
     } else {
         tr!(
             "{current} of {total}",
-            current = state.current.saturating_add(1).to_string(),
-            total = total.to_string()
+            current = number(state.current.saturating_add(1)),
+            total = number(total)
         )
     }
 }

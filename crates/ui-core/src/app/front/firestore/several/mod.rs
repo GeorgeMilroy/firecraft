@@ -59,6 +59,7 @@ use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, Marks, More, ReadAt};
 use crate::data_views::settings::DisplaySettings;
 use crate::dates::SystemTime;
+use crate::dates::number;
 use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
@@ -1708,8 +1709,8 @@ impl Several {
         let total = self.shown.rows.len();
         Some(tr!(
             "{shown} of {total} loaded rows",
-            shown = shown.to_string(),
-            total = total.saturating_sub(self.marks().deleted).to_string()
+            shown = number(shown),
+            total = number(total.saturating_sub(self.marks().deleted))
         ))
     }
 

@@ -10,6 +10,9 @@
 //! time is shown in UTC and says so. "As your system shows it" is the clock the system reports,
 //! and the 24-hour clock where it reports none. How long ago an instant was is said in whole
 //! units, rounded down, as "5 minutes ago".
+//!
+//! The numbers of the interface itself go through here as well (ARC-094): counts and sizes, whose
+//! digits are grouped as `appearance.digit_grouping` says. The value of a document never does.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -19,6 +22,7 @@ use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_ports::{ClockHours, LocalTimeFormat};
 
+use crate::tokens::data::{GIB, KIB, MIB, TENTHS};
 use crate::tokens::time;
 
 /// The system's time zone and clock, as the host's port reports them (ARC-072). A reading is
@@ -263,11 +267,48 @@ pub fn when(at: UtcTime, now: UtcTime, formatting: Formatting<'_>) -> String {
     )
 }
 
+/// A number of the interface itself, such as a count, with its digits grouped as Settings says.
+/// The count of a message with a plural form needs no call: `tr!` groups it the same way.
+#[must_use]
+pub fn number(value: impl std::fmt::Display) -> String {
+    firecraft_i18n::number(value)
+}
+
+/// A size in binary units with at most one digit after the separator: `512 bytes`, `3.4 KiB`,
+/// `1 MiB`. It is rounded down, so that nothing below a limit is shown as having reached it.
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    /// Writes a number of units with the name of the unit.
+    type Said = fn(String) -> String;
+    if bytes < KIB {
+        return tr!(one: "{count} byte", other: "{count} bytes", count = bytes);
+    }
+    let units: &[(u64, Said)] = &[
+        (GIB, |size| tr!("{size} GiB", size = size)),
+        (MIB, |size| tr!("{size} MiB", size = size)),
+        (KIB, |size| tr!("{size} KiB", size = size)),
+    ];
+    let (unit, said) = units
+        .iter()
+        .copied()
+        .find(|(unit, _)| bytes >= *unit)
+        .unwrap_or((KIB, |size| tr!("{size} KiB", size = size)));
+    let whole = number(bytes.div_euclid(unit));
+    let tenths = (bytes.rem_euclid(unit))
+        .saturating_mul(TENTHS)
+        .div_euclid(unit);
+    said(if tenths == 0 {
+        whole
+    } else {
+        format!("{whole}.{tenths}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Formatting, SystemTime, ago, date_time, when, zone};
+    use super::{Formatting, SystemTime, ago, date_time, size, when, zone};
     use firecraft_engine::settings::{ClockFormat, TimeZone};
     use firecraft_model::UtcTime;
     use firecraft_ports::fakes::FakeTimeFormat;
@@ -311,6 +352,25 @@ mod tests {
 
         fn clock_hours(&self) -> Option<ClockHours> {
             None
+        }
+    }
+
+    #[test]
+    fn a_size_has_binary_units_and_at_most_one_digit_after_the_separator() {
+        firecraft_testkit::covers!("ARC-094");
+        for (bytes, shown) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (1_023, "1023 bytes"),
+            (1_024, "1 KiB"),
+            (3_500, "3.4 KiB"),
+            (1_048_575, "1023.9 KiB"),
+            (1_048_576, "1 MiB"),
+            (16 * 1_048_576, "16 MiB"),
+            (1_610_612_736, "1.5 GiB"),
+            (u64::MAX, "17179869183.9 GiB"),
+        ] {
+            assert_eq!(size(bytes), shown);
         }
     }
 

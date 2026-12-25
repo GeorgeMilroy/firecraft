@@ -365,24 +365,88 @@ fn is_in_view(node: &Node, foot: f32) -> bool {
     top >= 0.0 && bottom <= foot
 }
 
+/// Windows with too little room for four notices.
+const LOW: [(f32, f32); 3] = [(360.0, 320.0), (360.0, 400.0), (1280.0, 320.0)];
+
+/// Four notices that offer to undo a change, in a window of this size.
+fn four_notices(rig: &Rig, (width, height): (f32, f32)) -> Stage<AppView> {
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "users");
+    for (before, after) in [("36", "37"), ("41", "42"), ("28", "29"), ("52", "53")] {
+        paste(rig, &mut stage, before, after);
+        rig.click(&mut stage, "Button", "Paste into 1 document");
+    }
+    stage.resize(width, height);
+    rig.settle(&mut stage);
+    assert_eq!(notices(&mut stage).0.len(), 4);
+    stage
+}
+
+/// Where everything is that is drawn beneath the notices.
+fn beneath(stage: &mut Stage<AppView>) -> Vec<(String, Option<[f32; 4]>)> {
+    let tree = stage.tree();
+    let over = |node: &Node| {
+        let mut notices = tree.all("Status").chain(tree.all("ScrollBar"));
+        notices.any(|it| it.id == node.id || tree.is_inside(node, it))
+    };
+    let beneath = tree.nodes.iter().filter(|node| !over(node));
+    beneath.map(|it| (it.id.clone(), it.bounds)).collect()
+}
+
+/// The bar beside notices that scroll lies on none of what takes them away.
+#[test]
+fn a_notice_that_scrolls_is_dismissed_at_either_edge_of_its_button() {
+    covers!(UI: "UX-353");
+    for size in LOW {
+        for at_right in [false, true] {
+            let rig = stocked();
+            let mut stage = four_notices(&rig, size);
+            let (all, _) = notices(&mut stage);
+            let tree = stage.tree();
+            let mut dismiss = tree.all("Button").filter(|it| it.name == "Dismiss");
+            let dismiss = dismiss.find(|it| tree.is_inside(it, &all[3])).unwrap();
+            let [left, _, right, _] = dismiss.bounds.unwrap();
+            let x = if at_right { right - 2.0 } else { left + 2.0 };
+            let at = (x, dismiss.middle().1);
+            stage.click_at(at);
+            rig.settle(&mut stage);
+            let (left, _) = notices(&mut stage);
+            assert_eq!(left.len(), 3, "{size:?}: a press at {at:?} does nothing");
+        }
+    }
+}
+
+/// The wheel over a notice, or between two, scrolls the notices alone, also at their end.
+#[test]
+fn the_wheel_over_the_notices_leaves_the_table_in_place() {
+    covers!(UI: "UX-353");
+    for size in LOW {
+        let rig = stocked();
+        let mut stage = four_notices(&rig, size);
+        let before = beneath(&mut stage);
+        let (all, _) = notices(&mut stage);
+        let [over, last] = [&all[2], &all[3]].map(|it| it.bounds.unwrap());
+        let between = (all[3].middle().0, f32::midpoint(over[3], last[1]));
+        assert!(over[3] < between.1 && between.1 < last[1], "{size:?}");
+        for at in [all[3].middle(), between] {
+            for _ in 0..2 {
+                stage.scroll(at, (0.0, -60.0));
+                assert_eq!(beneath(&mut stage), before, "{size:?}: {at:?}");
+            }
+        }
+    }
+}
+
 /// In a low window there is no room for every notice that offers to undo a change: the newest is
 /// in view first, and the wheel and the keys bring each of them there.
 #[test]
 fn every_notice_can_be_reached_in_a_low_window() {
     covers!(UI: "UX-353", "UX-121", "UX-130");
-    for (width, height) in [(360.0, 320.0), (360.0, 400.0), (1280.0, 320.0)] {
-        let size = format!("{width} by {height}");
+    for size in LOW {
         let rig = stocked();
-        let mut stage = rig.mount(first());
-        collection(&rig, &mut stage, "users");
-        for (before, after) in [("36", "37"), ("41", "42"), ("28", "29"), ("52", "53")] {
-            paste(&rig, &mut stage, before, after);
-            rig.click(&mut stage, "Button", "Paste into 1 document");
-        }
-        stage.resize(width, height);
-        rig.settle(&mut stage);
+        let mut stage = four_notices(&rig, size);
+        let size = format!("{size:?}");
         let (all, foot) = notices(&mut stage);
-        assert_eq!(all.len(), 4);
         assert!(is_in_view(&all[3], foot), "{size}: {}", all[3]);
         assert!(!is_in_view(&all[0], foot), "{size}: there is room for all");
 

@@ -488,7 +488,7 @@ impl Render for Toasts {
         if cards.is_empty() {
             return Self::stand_clear(cx).into_any_element();
         }
-        let stack = div()
+        let mut stack = div()
             .id("toasts")
             .track_focus(&self.focus)
             .relative()
@@ -530,6 +530,10 @@ impl Render for Toasts {
         } else {
             &self.scroll
         };
+        // The bar lies beside the cards, and not on what takes them away.
+        if self.tall > highest {
+            stack = stack.pr(px(theme.widths.scroll_bar[0]));
+        }
         if !over_dialog && self.is_at_end() {
             scroll.scroll_to_bottom();
         }

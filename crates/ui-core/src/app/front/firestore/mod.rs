@@ -34,6 +34,7 @@ pub mod several;
 pub mod spot;
 pub mod versions;
 pub mod views;
+pub mod waiting;
 pub mod way;
 pub mod words;
 pub mod writing;
@@ -47,7 +48,7 @@ use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
 };
-use firecraft_engine::{Changes, Invoker, LeadsTo, StoreState};
+use firecraft_engine::{Changes, Invoker, LeadsTo, StoreState, Waiting};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::query::{Answers, Query, Target};
@@ -77,6 +78,7 @@ use self::several::{Several, has_preview, is_more_than_columns};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::views::{Of, SavedViews, ViewDeed, Views};
+use self::waiting::Waits;
 use self::writing::{Everything, Held, Landed, Now, Touched, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::front::activity::Timing;
@@ -294,6 +296,8 @@ pub struct Firestore {
     unsaved: HashMap<Spot, ErrorReport>,
     /// The requests that were cancelled, until they have ended.
     endings: Endings,
+    /// The requests that wait before they are sent again.
+    waits: Waits,
     pub meter: Meter,
     /// The runs and the saved queries.
     pub library: Library,
@@ -485,6 +489,20 @@ impl Firestore {
         self.tabs
             .get(&tab)
             .map_or(Edition::Standard, |content| self.edition(content.spot()))
+    }
+
+    /// The longest wait before a request of `tab` is sent again (ARC-052); without a tab, before one
+    /// of the navigator's.
+    #[must_use]
+    pub fn waiting(&self, tab: Option<TabId>) -> Option<Waiting> {
+        self.waits.of(tab)
+    }
+
+    /// The same for whoever asked for what is listed below `spot`.
+    #[must_use]
+    pub fn listing_waits(&self, spot: &Spot) -> Option<Waiting> {
+        let listed = self.listed(spot).filter(|listed| listed.is_loading())?;
+        self.waits.of(listed.asked_by)
     }
 
     /// The question before a large read that waits for an answer: of the tab `focused` first.
@@ -768,7 +786,7 @@ impl Firestore {
         self.let_go(workspace);
         self.follow_leads(workspace, connections);
         self.follow_restored(engine, connections, timing);
-        let reader = Reader::new(engine, &self.endings, &self.sizes);
+        let reader = Reader::new(engine, &self.endings, &self.sizes, &self.waits);
         // What was cancelled may have read something until then (FS-140).
         let mut ended = self.endings.ended();
         for databases in self.databases.values_mut() {
@@ -828,6 +846,7 @@ impl Firestore {
             self.meter.note();
         }
         self.meter.follow(&reader);
+        self.waits.follow(timing);
     }
 
     /// Whether a tab has more to take in, or to let go of, than was done at once.
@@ -992,7 +1011,7 @@ impl Firestore {
         }
         self.views.said.extend(failed.map(Err));
         if settled {
-            let reader = Reader::new(engine, &self.endings, &self.sizes);
+            let reader = Reader::new(engine, &self.endings, &self.sizes, &self.waits);
             self.lay_out(&reader);
         }
     }
@@ -1111,13 +1130,13 @@ impl Firestore {
         connections: &Connections,
         logged: &Logged,
     ) {
-        let engine = Reader::new(invoker, &self.endings, &self.sizes);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes, &self.waits);
         self.writing.undo_logged(&engine, connections, logged);
     }
 
     /// Asks the log what became of one of its changes.
     pub(super) fn look_up_logged(&mut self, invoker: &Invoker, logged: Logged) {
-        let engine = Reader::new(invoker, &self.endings, &self.sizes);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes, &self.waits);
         self.looking = Looking::begin(&engine, logged);
     }
 
@@ -1301,7 +1320,7 @@ impl Firestore {
     ) -> bool {
         self.follow_leads(workspace, connections);
         // What the navigator asks for is no tab's: only a tab's own requests name one (PRD-050).
-        let engine = &Reader::new(invoker, &self.endings, &self.sizes);
+        let engine = &Reader::new(invoker, &self.endings, &self.sizes, &self.waits);
         let project = |id: &str| connections.get(id).map(|view| view.project_id.clone());
         let project_of = |workspace: &Workspace, tab: TabId| {
             let tab = workspace.tab(tab)?;
@@ -1762,7 +1781,7 @@ impl Firestore {
         connections: &Connections,
         edits: &[u64],
     ) -> bool {
-        let engine = Reader::new(invoker, &self.endings, &self.sizes);
+        let engine = Reader::new(invoker, &self.endings, &self.sizes, &self.waits);
         self.writing.save_all(&engine, connections, edits)
     }
 
@@ -2073,7 +2092,7 @@ impl Firestore {
             self.read_library(engine, state);
         }
         let filed = self.follow_files(connections);
-        let reader = Reader::new(engine, &self.endings, &self.sizes);
+        let reader = Reader::new(engine, &self.endings, &self.sizes, &self.waits);
         let mut leads = false;
         if let Some(found) = found {
             leads |= self.open_found(&reader, workspace, connections, found);
@@ -2272,6 +2291,7 @@ mod tests {
     mod tabs;
     mod unread;
     mod viewed;
+    mod waits;
     mod writing;
 
     const SECRET: &str = "held-secret";

@@ -63,7 +63,7 @@ use crate::connections::join::{Joined, Quota};
 use crate::connections::resources::scope_of;
 use crate::connections::uses::UseNote;
 use crate::connections::view::{NOT_READY, parse_id, record_access};
-use crate::invocation::Progress;
+use crate::invocation::{Progress, Waiting};
 use crate::meter::{Caused, Figures, PathKey, Service, Source};
 use crate::recorded::RunRecord;
 use crate::settings::{INVALID_VALUE, Settings};
@@ -412,6 +412,14 @@ impl RetryProgress for Waits {
         self.context.progress(Progress {
             done: u64::from(wait.retry),
             total: Some(self.retries),
+            waiting: Some(Waiting {
+                cause: wait.cause.category(),
+                attempt: wait.retry.saturating_add(1),
+                attempts: u32::try_from(self.retries)
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(1),
+                left: wait.left,
+            }),
         });
     }
 }

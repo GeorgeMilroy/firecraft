@@ -113,6 +113,7 @@ impl Command for Count {
                 context.progress(Progress {
                     done: u64::from(step),
                     total: Some(u64::from(params.to)),
+                    waiting: None,
                 });
                 context.partial_result(&step).await?;
             }
@@ -675,7 +676,8 @@ fn a_command_delivers_started_progress_partial_results_and_finished_in_order() {
             Event::PartialResult(json!(0)),
             Event::Progress(Progress {
                 done: 1,
-                total: Some(2)
+                total: Some(2),
+                waiting: None,
             }),
             Event::PartialResult(json!(1)),
             Event::Finished(json!(2)),
@@ -1153,6 +1155,7 @@ impl Command for Flood {
                 context.progress(Progress {
                     done,
                     total: Some(n),
+                    waiting: None,
                 });
             }
             Ok(n)
@@ -1264,6 +1267,7 @@ fn nothing_follows_the_end_even_from_a_context_kept_after_it() {
     context.progress(Progress {
         done: 1,
         total: None,
+        waiting: None,
     });
     assert_eq!(block_on(context.partial_result(&1)), Some(Ok(())));
     let events = drain(&mut invocation);
@@ -1288,6 +1292,7 @@ fn a_cancelled_invocation_takes_no_more_progress_or_partial_results() {
     context.progress(Progress {
         done: 1,
         total: None,
+        waiting: None,
     });
     let refused = block_on(context.partial_result(&1)).unwrap().unwrap_err();
     assert_eq!(refused.code(), CANCELLED);
@@ -1334,6 +1339,7 @@ fn two_million_progress_values_with_nobody_reading_hold_one_event_and_notify_onc
         context.progress(Progress {
             done,
             total: Some(2_000_000),
+            waiting: None,
         });
     }
     assert_eq!(invocation.channel().queued(), 1, "the queue did not grow");
@@ -1354,7 +1360,8 @@ fn two_million_progress_values_with_nobody_reading_hold_one_event_and_notify_onc
         [
             Event::Progress(Progress {
                 done: 1_999_999,
-                total: Some(2_000_000)
+                total: Some(2_000_000),
+                waiting: None,
             }),
             Event::Finished(json!(7)),
         ]
@@ -1380,7 +1387,8 @@ fn a_flood_of_progress_from_one_poll_holds_started_the_latest_value_and_the_end(
             Event::Started,
             Event::Progress(Progress {
                 done: 1_999_999,
-                total: Some(2_000_000)
+                total: Some(2_000_000),
+                waiting: None,
             }),
             Event::Finished(json!(2_000_000)),
         ]
@@ -1744,12 +1752,14 @@ fn after_a_cancel_only_the_end_follows_what_was_already_read() {
     context.progress(Progress {
         done: 1,
         total: None,
+        waiting: None,
     });
     invocation.cancel();
     // Nothing reported after the cancel is accepted.
     context.progress(Progress {
         done: 2,
         total: None,
+        waiting: None,
     });
     assert_eq!(
         block_on(context.partial_result(&9))
@@ -1830,6 +1840,7 @@ fn nobody_is_notified_once_the_handle_is_dropped() {
     context.progress(Progress {
         done: 1,
         total: None,
+        waiting: None,
     });
     assert_eq!(block_on(context.partial_result(&1)), Some(Ok(())));
     gate.open();
@@ -2006,6 +2017,7 @@ impl Command for Stream {
                 context.progress(Progress {
                     done: page,
                     total: Some(n),
+                    waiting: None,
                 });
                 context.partial_result(&page).await?;
                 if page % 5 == 0 {

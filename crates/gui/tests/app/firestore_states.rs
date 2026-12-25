@@ -842,3 +842,26 @@ fn one_jump_leads_to_the_end_of_the_details() {
     let (last, _, _) = fields_in_view(&mut stage).pop().unwrap();
     assert_ne!(last, "f0599");
 }
+
+/// While a request waits before it is sent again, the tab says why and how long.
+#[test]
+fn a_tab_says_that_a_request_waits_and_the_navigator_does_too() {
+    covers!(UI: "ARC-052");
+    const WHY: &str = "Google refused the request because of a limit or a quota.";
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Busy);
+    rig.click(&mut stage, "Button", "Refresh");
+    let line = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let line = tree.all("Status").find(|it| it.name.starts_with(WHY));
+        line.cloned()
+    };
+    let shown = line(&mut stage).unwrap();
+    assert!(shown.name.contains("Attempt 2 of 5 follows within"));
+    pictures(&rig, &mut stage, "firestore-waiting", true);
+    rig.click(&mut stage, "Button", "Stop");
+    assert!(line(&mut stage).is_none());
+}

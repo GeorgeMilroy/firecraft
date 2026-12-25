@@ -38,6 +38,8 @@ pub enum Mood {
     Refuses,
     /// 403 for an API that is not enabled (KC-182).
     Disabled,
+    /// 429, as for a quota that is used up (FS-051).
+    Busy,
     /// 404, as for a database that does not exist.
     NoDatabase,
     /// 400 for a request the service cannot serve, whose message is shown (FS-051).
@@ -214,6 +216,7 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
                 "reason": "SERVICE_DISABLED", "domain": "googleapis.com",
                 "metadata": {"service": "firestore.googleapis.com"}}]),
         ),
+        Mood::Busy => (429, "RESOURCE_EXHAUSTED", json!([])),
         Mood::NoDatabase => (404, "NOT_FOUND", json!([])),
         Mood::Invalid => (400, "INVALID_ARGUMENT", json!([])),
         Mood::NoKeyScans => (400, "FAILED_PRECONDITION", json!([])),

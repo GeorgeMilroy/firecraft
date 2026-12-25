@@ -101,7 +101,7 @@ pub use firecraft_store::keeping::CredentialHome;
 pub use given::{Given, LeadsTo, StatedChange};
 pub use invocation::{
     CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
-    PartialResult, Progress,
+    PartialResult, Progress, Waiting,
 };
 pub use local::{Changes, STORE_UNAVAILABLE, StorePorts, StoreSource, StoreState};
 // Retention as the engine runs it, and where the app runs for its limits (LOC-032, SEC-079).

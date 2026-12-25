@@ -39,6 +39,7 @@ pub(crate) async fn deriving(context: &Context) {
     context.progress(Progress {
         done: 0,
         total: None,
+        waiting: None,
     });
     context.ports().clock.sleep(DRAWN).await;
 }

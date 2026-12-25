@@ -16,7 +16,9 @@ use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::library::LibraryDeed;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
-use firecraft_ui_core::app::front::firestore::{self, Reading, halted::Why, listed::Listed, words};
+use firecraft_ui_core::app::front::firestore::{
+    self, Reading, halted::Why, is_emulator, listed::Listed, waiting, words,
+};
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::shell::Destination;
 use firecraft_ui_core::app::workspace::model;
@@ -495,12 +497,20 @@ impl AppView {
                 let detail = entry.missing.then(|| tr!("No document"));
                 self.spot_node(&entry.spot, inner, detail, items);
             }
-            Self::rest(spot, &id, inner, listed, items);
+            let emulator = (self.front.connections.get(&spot.connection)).is_some_and(is_emulator);
+            let waits = (state.listing_waits(spot)).map(|it| waiting::said(&it, emulator));
+            Self::rest((spot, waits), &id, inner, listed, items);
         }
     }
 
     /// What is below the last item that `spot` holds.
-    fn rest(spot: &Spot, id: &str, level: usize, listed: &Listed, items: &mut Items) {
+    fn rest(
+        (spot, waits): (&Spot, Option<String>),
+        id: &str,
+        level: usize,
+        listed: &Listed,
+        items: &mut Items,
+    ) {
         if listed.unread() > 0 {
             let text = tr!(
                 one: "{count} document could not be read here",
@@ -511,7 +521,7 @@ impl AppView {
             items.say(Say::Unread, id, level, &text, icon, Tone::Warning);
         }
         if listed.is_loading() {
-            items.busy(id, level, tr!("Loading"));
+            items.busy(id, level, waits.unwrap_or_else(|| tr!("Loading")));
         }
         if let Some(stale) = listed.not_refreshed() {
             let said = [stale.report.message.as_str(), &stale.report.next_step];

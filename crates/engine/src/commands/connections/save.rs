@@ -111,6 +111,7 @@ impl Command for SaveCredential {
             context.progress(Progress {
                 done: 1,
                 total: Some(1),
+                waiting: None,
             });
             // A record of its own, for this connection alone: another that shares the session's
             // credential keeps it for the session.

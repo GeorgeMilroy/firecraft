@@ -12,7 +12,8 @@ use firecraft_engine::{
 use firecraft_model::{Category, Error, FactValue};
 
 use super::tab_name;
-use crate::app::following::ended;
+use super::waiting::{Ticket, Waits};
+use crate::app::following::ended_after;
 use crate::app::workspace::model::TabId;
 use crate::tokens::data::AGREED_GROWTH;
 use crate::wire;
@@ -44,6 +45,7 @@ pub(super) struct Reader {
     engine: Invoker,
     endings: Endings,
     sizes: PageSizes,
+    waits: Waits,
     /// The tab whose requests these are; none for the navigator.
     tab: Option<TabId>,
 }
@@ -52,11 +54,17 @@ pub(super) struct Reader {
 pub(super) type PageSizes = Rc<HashMap<TabId, u32>>;
 
 impl Reader {
-    pub(super) fn new(engine: &Invoker, endings: &Endings, sizes: &PageSizes) -> Self {
+    pub(super) fn new(
+        engine: &Invoker,
+        endings: &Endings,
+        sizes: &PageSizes,
+        waits: &Waits,
+    ) -> Self {
         Self {
             engine: engine.clone(),
             endings: endings.clone(),
             sizes: Rc::clone(sizes),
+            waits: waits.clone(),
             tab: None,
         }
     }
@@ -118,6 +126,7 @@ impl Reader {
         Running {
             invocation: Some(invocation),
             endings: self.endings.clone(),
+            waits: self.waits.ticket(self.tab),
         }
     }
 }
@@ -126,13 +135,15 @@ pub(super) struct Running<T: 'static> {
     /// None once it has ended.
     invocation: Option<Invocation<T>>,
     endings: Endings,
+    /// Where it says that it waits before a retry; it says so no more once this is dropped.
+    waits: Ticket,
 }
 
 impl<T: 'static> Drop for Running<T> {
     fn drop(&mut self) {
         if let Some(mut invocation) = self.invocation.take() {
             invocation.cancel();
-            let ending = Box::new(move || ended(&mut invocation).is_some());
+            let ending = Box::new(move || ended_after(&mut invocation, |_| {}).is_some());
             self.endings.0.borrow_mut().push(ending);
         }
     }
@@ -145,7 +156,9 @@ impl<T: 'static> Running<T> {
     }
 
     pub(super) fn ended(&mut self) -> Option<Result<T, Error>> {
-        let result = ended(self.invocation.as_mut()?)?;
+        let waits = &self.waits;
+        let result = ended_after(self.invocation.as_mut()?, |progress| waits.say(&progress))?;
+        self.waits.over();
         self.invocation = None;
         Some(result)
     }
@@ -154,12 +167,20 @@ impl<T: 'static> Running<T> {
     pub(super) fn step(&mut self) -> Option<Step<T>> {
         loop {
             let result = match self.invocation.as_mut()?.try_next()? {
-                Event::Started | Event::Progress(_) => continue,
-                Event::PartialResult(part) => return Some(Step::Part(part.to_string())),
+                Event::Started => continue,
+                Event::Progress(progress) => {
+                    self.waits.say(&progress);
+                    continue;
+                }
+                Event::PartialResult(part) => {
+                    self.waits.over();
+                    return Some(Step::Part(part.to_string()));
+                }
                 Event::Finished(value) => Ok(value),
                 Event::Failed(error) => Err(error),
                 Event::Cancelled => Err(Error::new(Category::Cancelled, CANCELLED)),
             };
+            self.waits.over();
             self.invocation = None;
             return Some(Step::Ended(result));
         }

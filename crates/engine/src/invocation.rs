@@ -141,6 +141,21 @@ pub struct Progress {
     pub done: u64,
     /// The total, when it is known.
     pub total: Option<u64>,
+    /// The command waits before it sends a request again (ARC-052).
+    pub waiting: Option<Waiting>,
+}
+
+/// A wait before a request is sent again, as it was when the wait began (ARC-052).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Waiting {
+    /// Why the last attempt failed: Google was busy, or the network failed.
+    pub cause: Category,
+    /// The attempt that follows, counted from 1, out of `attempts`.
+    pub attempt: u32,
+    /// The attempts that the setting allows in all.
+    pub attempts: u32,
+    /// The time left.
+    pub left: std::time::Duration,
 }
 
 /// One event of an invocation. See the [module documentation](self) for their order.

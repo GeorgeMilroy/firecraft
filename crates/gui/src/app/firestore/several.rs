@@ -1176,6 +1176,11 @@ impl AppView {
         } else {
             parts.push(self.result_not_loaded(tab, several, theme, cx));
         }
+        let emulated = several.lines().iter().all(|line| {
+            let connection = self.front.connections.get(&line.goal.connection);
+            connection.is_some_and(is_emulator)
+        });
+        parts.extend(self.waiting_line(tab, emulated, theme));
         let view = div()
             .id("query-result")
             .flex_1()

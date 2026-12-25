@@ -7,7 +7,7 @@ use firecraft_ui_core::app::front::firestore::halted::{Halted, Why};
 use firecraft_ui_core::app::front::firestore::query::index::Index;
 use firecraft_ui_core::app::front::firestore::remember::Returned;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
-use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
+use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, waiting};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::{ErrorReport, proxy_hint};
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -127,6 +127,7 @@ impl AppView {
             let trouble = div().flex_none().w_full().p(theme.space.s).child(trouble);
             body.insert(body.len().min(1), trouble.into_any_element());
         }
+        body.extend(self.waiting_line(tab, view.is_some_and(is_emulator), theme));
         div()
             .id("firestore-tab")
             .flex_1()
@@ -151,6 +152,21 @@ impl AppView {
             }))
             .children(body)
             .into_any_element()
+    }
+
+    /// Why a request of `tab` waits before it is sent again, and for how long (ARC-052).
+    pub(super) fn waiting_line(
+        &self,
+        tab: TabId,
+        emulator: bool,
+        theme: &Theme,
+    ) -> Option<AnyElement> {
+        let waiting = self.front.firestore.waiting(Some(tab))?;
+        let said = waiting::said(&waiting, emulator);
+        let line = strip("waiting", theme)
+            .border_t(theme.hairline)
+            .child(loading("waits", &said, theme).w_full());
+        Some(line.into_any_element())
     }
 
     /// A tab that was restored, reopened or gone back to reads nothing before the user asks, and

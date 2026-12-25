@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use firecraft_model::firestore::Edition;
 use firecraft_model::{Category, Error, UtcTime, error_code};
@@ -1131,6 +1132,39 @@ fn a_cancelled_read_stops_and_counts_nothing() {
     assert_eq!(ended.category(), Category::Cancelled);
     assert_eq!(rig.firestore.data_sent().len(), 1, "nothing more is sent");
     assert_eq!(rig.meter()["connections"], json!([]));
+}
+
+/// A request that Google's quota refuses waits, and says why, how long and which attempt follows.
+#[test]
+fn a_wait_before_a_retry_names_its_cause_the_attempt_and_the_time_left() {
+    covers!("ARC-052", "ARC-036");
+    let rig = rig();
+    let id = rig.real();
+    let at = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    rig.firestore.recorded(
+        &at,
+        &recorded::answer(FirestoreRequest::BatchGet, FirestoreAnswer::Quota),
+    );
+    let mut invocation = rig.invoker().invoke(
+        "firestore.documents.get",
+        &json!({"connection": id, "path": "users/alice"}),
+    );
+    rig.spawner.run_until_stalled();
+    let mut waits = Vec::new();
+    while let Some(event) = invocation.try_next() {
+        if let crate::Event::Progress(progress) = event {
+            waits.extend(progress.waiting);
+        }
+    }
+    let [wait] = waits[..] else {
+        panic!("one wait: {waits:?}");
+    };
+    assert_eq!(wait.cause, Category::Quota);
+    assert_eq!((wait.attempt, wait.attempts), (2, 5));
+    // The first delay is at most half a second.
+    assert!(wait.left <= Duration::from_millis(500), "{wait:?}");
+    assert_eq!(rig.clock.nearest_sleeper(), Some(wait.left));
+    invocation.cancel();
 }
 
 // ----- the meter through its commands -----------------------------------------------------------

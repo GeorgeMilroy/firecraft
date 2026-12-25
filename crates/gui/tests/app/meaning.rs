@@ -23,7 +23,7 @@ use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
 
 /// What the palette offers for `words`.
-fn offers(rig: &Rig, stage: &mut Stage<AppView>, words: &str) -> Vec<String> {
+pub fn offers(rig: &Rig, stage: &mut Stage<AppView>, words: &str) -> Vec<String> {
     rig.press(stage, "secondary-k");
     stage.enter(words);
     rig.settle(stage);

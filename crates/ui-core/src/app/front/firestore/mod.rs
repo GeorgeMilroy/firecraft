@@ -477,6 +477,10 @@ impl Firestore {
     /// The edition of the database that `tab` shows.
     #[must_use]
     pub fn edition_in(&self, tab: TabId) -> Edition {
+        // Of a result, that of the database whose documents its filter names.
+        if let Some(filter) = self.several(tab).and_then(Several::filter) {
+            return self.edition(filter.conditions().spot());
+        }
         self.tabs
             .get(&tab)
             .map_or(Edition::Standard, |content| self.edition(content.spot()))
@@ -1010,7 +1014,7 @@ impl Firestore {
             if !several.show_view(&view) {
                 self.views.said.push(Ok(tr!(
                     "The view is shown without its order and local filter: a result of several \
-                     targets has its columns only."
+                     targets takes its columns only."
                 )));
             }
             return;
@@ -2260,6 +2264,7 @@ mod tests {
     mod session;
     mod several;
     mod several_columns;
+    mod several_filtered;
     mod several_followed;
     mod sorting;
     mod tabs;

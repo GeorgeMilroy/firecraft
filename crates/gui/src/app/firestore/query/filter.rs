@@ -3,8 +3,8 @@
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::At;
+use firecraft_ui_core::app::front::firestore::query::local::LocalFilter;
 use firecraft_ui_core::app::workspace::model::TabId;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Focusable as _, Role, Window, div, px, relative};
@@ -13,7 +13,7 @@ use super::super::super::AppView;
 use super::super::super::parts::say;
 use super::super::tab::{read, strip};
 use super::Drawn;
-use super::inputs::{Text, Which};
+use super::inputs::{Over, Text, Which};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
 use crate::semantics::{Describe as _, States};
@@ -24,10 +24,10 @@ impl AppView {
     /// The button that unfolds the filter.
     pub(in crate::app::firestore) fn filter_button(
         tab: TabId,
-        collection: &Collection,
+        filter: &LocalFilter,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = collection.filter().open;
+        let open = filter.open;
         Button::new("filter", tr!("Filter loaded rows"))
             .shown(tr!("Filter loaded"))
             .tip(tr!("Shows some of the loaded rows only. Nothing is sent."))
@@ -49,8 +49,8 @@ impl AppView {
     ) {
         self.change_filter(tab, |filter| filter.open = open, window, cx);
         if open
-            && let Some(pane) = self.pane(tab)
-            && let Some(search) = pane.filter.as_ref().and_then(|it| it.text(Text::Search))
+            && let Some((Some(inputs), _)) = self.filter_inputs(tab)
+            && let Some(search) = inputs.text(Text::Search)
         {
             let focus = search.focus_handle(cx);
             window.focus(&focus, cx);
@@ -65,21 +65,21 @@ impl AppView {
     ) {
         self.change_filter(tab, |filter| filter.clear(), window, cx);
         // What had the focus may be gone.
-        if let Some(bar) = self.pane(tab).map(|pane| pane.filtered.clone()) {
+        if let Some(bar) = self.filter_inputs(tab).map(|(_, bar)| bar.clone()) {
             window.focus(&bar, cx);
         }
     }
 
     pub(in crate::app::firestore) fn clear_filter_button(
         tab: TabId,
-        collection: &Collection,
+        filter: &LocalFilter,
         cx: &mut Context<Self>,
     ) -> Button {
         let clear = Button::new("clear-filter", tr!("Clear the filter"))
             .shown(tr!("Clear"))
             .kind(Kind::Quiet)
             .height(Height::Compact);
-        if collection.filter().is_empty() {
+        if filter.is_empty() {
             clear.disabled(tr!("Nothing is filtered."))
         } else {
             clear.on_click(cx.listener(move |this, _, window, cx| {
@@ -92,17 +92,17 @@ impl AppView {
     pub(in crate::app::firestore) fn filter_panel(
         &self,
         tab: TabId,
-        collection: &Collection,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let c = theme.colors;
-        let filter = collection.filter();
-        let count = collection.filtered();
-        let clear = Self::clear_filter_button(tab, collection, cx);
+        let over = self.over(tab)?;
+        let filter = over.filter();
+        let count = over.filtered();
+        let clear = Self::clear_filter_button(tab, filter, cx);
         if !filter.open {
             let mut said = tr!("Loaded rows only: {shown}", shown = count?);
-            if let Some(unread) = collection.unread_beside() {
+            if let Some(unread) = over.unread_beside() {
                 said = format!("{said} · {unread}");
             }
             return Some(
@@ -123,8 +123,8 @@ impl AppView {
             );
         }
         let edition = self.front.firestore.edition_in(tab);
-        let pane = self.pane(tab)?;
-        let inputs = pane.filter.as_ref()?;
+        let (inputs, bar) = self.filter_inputs(tab)?;
+        let inputs = inputs?;
         let checked = filter.conditions().checked(edition);
         let drawn = Drawn {
             tab,
@@ -134,16 +134,23 @@ impl AppView {
             inputs,
             theme,
         };
-        let on_server = Button::new("run-filter", tr!("Run on server"))
-            .tip(tr!("Adds the conditions to the query and runs it"))
-            .height(Height::Compact);
-        let on_server = match collection.with_filter(edition) {
-            Ok(_) => on_server.on_click(self.on(read(Reading::RunFilter(tab)), cx)),
-            Err(reason) => on_server.disabled(reason),
+        // A result is of a query that ran, and has none to add conditions to.
+        let collection = match over {
+            Over::Collection(collection) => Some(collection),
+            Over::Several(..) => None,
         };
+        let on_server = collection.map(|collection| {
+            let on_server = Button::new("run-filter", tr!("Run on server"))
+                .tip(tr!("Adds the conditions to the query and runs it"))
+                .height(Height::Compact);
+            match collection.with_filter(edition) {
+                Ok(_) => on_server.on_click(self.on(read(Reading::RunFilter(tab)), cx)),
+                Err(reason) => on_server.disabled(reason),
+            }
+        });
         let count = count.unwrap_or_else(|| tr!("All loaded rows"));
         // Under a query that is unfolded too, some rows stay in view.
-        let share = if collection.builder.open {
+        let share = if collection.is_none_or(|collection| collection.builder.open) {
             theme.widths.query.refusal
         } else {
             theme.widths.query.share
@@ -154,9 +161,9 @@ impl AppView {
             tr!("Loaded rows only. Nothing is sent, and the server's result may differ.")
         };
         // Neither the conditions nor the search can say anything of them.
-        let unread = collection.unread_beside();
+        let unread = over.unread_beside();
         let unread = unread.map(|words| say(&words, Type::Caption, c.warning, theme));
-        let missed = collection.filter_misses();
+        let missed = over.filter_misses();
         let missed = (!missed.is_empty()).then(|| {
             let words = tr!(
                 "The query did not ask for {fields}: no loaded row meets a condition on it.",
@@ -172,12 +179,12 @@ impl AppView {
                 .child(field)
         });
         let bar = strip("filter-bar", theme)
-            .track_focus(&pane.filtered)
+            .track_focus(bar)
             .children(search)
             .child(say(&count, Type::Caption, c.text, theme))
             .child(div().flex_1())
             .child(clear)
-            .child(on_server);
+            .children(on_server);
         let body = div()
             .w_full()
             .flex()

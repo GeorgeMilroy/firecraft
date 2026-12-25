@@ -138,7 +138,7 @@ impl AppView {
                 .child(notice)
                 .into_any_element()
         }));
-        parts.extend(self.filter_panel(tab, collection, theme, cx));
+        parts.extend(self.filter_panel(tab, theme, cx));
         parts.extend(self.find_bar(tab, theme, cx));
         if collection.rows().is_empty() {
             parts.push(self.no_documents(tab, collection, theme, cx));
@@ -539,7 +539,7 @@ impl AppView {
                     .kind(Kind::Quiet)
             }))
             // It is about what is loaded, unlike the query over the documents.
-            .child(Self::filter_button(tab, collection, cx))
+            .child(Self::filter_button(tab, collection.filter(), cx))
             .children(stop)
             .children(more)
             .into_any_element()

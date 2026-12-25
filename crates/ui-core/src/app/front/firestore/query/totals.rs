@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use firecraft_engine::RunRecord;
 use firecraft_engine::commands::firestore_queries::{
-    Aggregate, AggregateOutput, AggregateParams, AggregateView, FunctionName,
+    Aggregate, AggregateOutput, AggregateParams, AggregateView, FunctionName, PlaceParams,
 };
 use firecraft_i18n::tr;
 use firecraft_model::Error;
@@ -42,6 +42,8 @@ pub struct Calculated {
 #[derive(Default)]
 pub struct Totals {
     asked: Option<Asked>,
+    /// The collections that they are of, when the query does not say it itself.
+    place: PlaceParams,
     running: Option<Running<AggregateOutput>>,
     refusal: Refusal,
     shown: Option<Calculated>,
@@ -115,6 +117,21 @@ impl Totals {
         self.again(engine, spot, read_time);
     }
 
+    /// Has what `query` asks for calculated over the collections at `place`, one target of several:
+    /// at the `read_time` of the pages it stands beside, and as no run of the query.
+    pub(in crate::app::front::firestore) fn of_target(
+        &mut self,
+        engine: &Reader,
+        spot: &Spot,
+        place: PlaceParams,
+        (query, answers): (Query, Answers),
+        read_time: Option<String>,
+    ) {
+        self.place = place;
+        self.asks(query, answers, false);
+        self.again(engine, spot, read_time);
+    }
+
     fn asks(&mut self, query: Query, answers: Answers, is_run: bool) {
         self.is_run = is_run;
         self.asked = Some(Arc::new((query, answers)));
@@ -142,7 +159,7 @@ impl Totals {
             database: Some(spot.database.clone()),
             query: write_query(&asked.0, Style::Compact).into(),
             answers: given(&asked.1),
-            place: Default::default(),
+            place: self.place.clone(),
             read_time,
             record_history: self.is_run,
         }));

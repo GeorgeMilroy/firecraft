@@ -27,6 +27,7 @@ use gpui::{AnyElement, Context, Role, Window, div, px, relative};
 
 pub(super) use self::inputs::Inputs;
 use self::inputs::{Text, Which};
+pub(super) use self::totals::with_unread;
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, with_keys};
 use super::super::parts::{banner, say};

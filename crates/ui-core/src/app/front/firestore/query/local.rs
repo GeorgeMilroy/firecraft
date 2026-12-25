@@ -9,16 +9,19 @@ use firecraft_model::firestore::query::{
     Condition, Filter, GroupOperator, Operand, Parameter, Query, Target, WhenEmpty, filter_matches,
     is_document_name, read_query, write_query,
 };
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind, Value};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind, Value,
+};
 use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
 use super::Builder;
 use super::check::collection_at;
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::find::matches;
+use crate::data_views::layout::ColumnKey;
 use crate::data_views::rows::DataRow;
 use crate::data_views::settings::DisplaySettings;
-use crate::data_views::value::{ShowContext, display_text};
+use crate::data_views::value::{ShowContext, display_text, inert};
 use crate::dates::SystemTime;
 use crate::tokens::data::LAYOUT_JSON_DEPTH;
 use crate::wire;
@@ -55,6 +58,8 @@ impl std::fmt::Debug for LocalFilter {
 pub(in crate::app::front::firestore) struct Passing<'a> {
     text: &'a str,
     filter: Option<Filter>,
+    /// The database whose documents the conditions name.
+    named: &'a DatabaseName,
     context: ShowContext<'a>,
 }
 
@@ -90,7 +95,7 @@ impl Passing<'_> {
             create_time: None,
             update_time: None,
         };
-        filter_matches(filter, &document, self.context.this)
+        filter_matches(filter, &document, self.named)
     }
 }
 
@@ -149,6 +154,42 @@ impl LocalFilter {
         }));
     }
 
+    /// The fields that conditions are on and that are not among `asked`, so that no row can meet
+    /// those conditions.
+    pub(in crate::app::front::firestore) fn misses(
+        &self,
+        asked: Option<&[FieldPath]>,
+    ) -> Vec<String> {
+        let Some(asked) = asked else {
+            return Vec::new();
+        };
+        let mut missed = Vec::new();
+        for condition in self.builder.form().conditions() {
+            let Ok(path) = FieldPath::parse(condition.field.trim()) else {
+                continue;
+            };
+            // A part of a map that was asked for makes the map itself be there too, but not whole:
+            // it cannot be compared.
+            let compared = condition.operator.takes_value();
+            let there = asked.iter().any(|it| {
+                let (asked, wanted) = (it.segments(), path.segments());
+                wanted.starts_with(asked) || (!compared && asked.starts_with(wanted))
+            });
+            let name = inert(&path.format()).0;
+            if !there && !condition.is_on_id() && !missed.contains(&name) {
+                missed.push(name);
+            }
+        }
+        missed
+    }
+
+    /// Adds a condition on the column `key`, whose values are of `kind`, for the user to fill in
+    /// (UX-205).
+    pub fn add_condition(&mut self, key: &ColumnKey, kind: Option<Kind>) {
+        self.builder.add_condition(key, kind);
+        self.open = true;
+    }
+
     fn filter(&self) -> Option<Filter> {
         let edition = self.shown.as_ref()?.edition;
         self.builder.checked(edition).query.as_ref()?.filter.clone()
@@ -161,7 +202,7 @@ impl LocalFilter {
         shown.is_some_and(|it| self.builder.checked(it.edition).query.is_none())
     }
 
-    /// What tells which rows pass; none when nothing is filtered.
+    /// What tells which rows, of documents of `this`, pass; none when nothing is filtered.
     pub(in crate::app::front::firestore) fn passing<'a>(
         &'a self,
         this: &'a DatabaseName,
@@ -174,6 +215,7 @@ impl LocalFilter {
         Some(Passing {
             text: &self.text,
             filter,
+            named: self.builder.this(),
             context: ShowContext {
                 settings: &shown.settings,
                 this,

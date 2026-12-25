@@ -76,6 +76,18 @@ pub(super) fn of_row(row: &DataRow, cell: Cell) -> Cell {
     }
 }
 
+/// The text of `row` in the column `key`, uncut; none where the document lacks the field.
+pub(super) fn text_in(row: &DataRow, key: &ColumnKey, show: &Showing) -> Option<String> {
+    match key {
+        ColumnKey::Id => Some(show_id(&row.id, &show.settings).text),
+        ColumnKey::Field(path) => {
+            let value = value_at(&row.fields, path)?;
+            Some(value::display_text(Some(value), &show.context()))
+        }
+        ColumnKey::Metadata(key) => Some(searched_text(&meta_of(row, key), &show.context())),
+    }
+}
+
 /// The cell of a metadata column (FS-203).
 pub(super) fn meta_shown(row: &DataRow, key: &str, show: &Showing) -> Cell {
     cell_of(&shown_of(&meta_of(row, key), &show.context()), false)
@@ -295,16 +307,7 @@ impl Documents {
     /// The text of the cell at `place` in the column `name`, uncut.
     pub(super) fn text(&self, place: usize, name: &str) -> Option<String> {
         let (_, row) = self.row(place)?;
-        match &self.columns.get(name)?.key {
-            ColumnKey::Id => Some(show_id(&row.id, &self.show.settings).text),
-            ColumnKey::Field(path) => {
-                let value = value_at(&row.fields, path)?;
-                Some(value::display_text(Some(value), &self.show.context()))
-            }
-            ColumnKey::Metadata(key) => {
-                Some(searched_text(&meta_of(row, key), &self.show.context()))
-            }
-        }
+        text_in(row, &self.columns.get(name)?.key, &self.show)
     }
 
     /// The value of the document at `place` in the column `name`; its ID as text.

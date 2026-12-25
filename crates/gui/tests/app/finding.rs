@@ -15,7 +15,7 @@ use crate::say::{assert_says, fill, has, says};
 use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 
 /// Opens Find with the keyboard and types `text`.
-fn find(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+pub fn find(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
     rig.press(stage, "secondary-f");
     assert!(stage.tree().focused().unwrap().role.ends_with("Input"));
     stage.enter(text);
@@ -31,7 +31,7 @@ pub fn position(stage: &mut Stage<AppView>) -> String {
 }
 
 /// The cells that say that they are the current match.
-fn current(stage: &mut Stage<AppView>, role: &str) -> Vec<String> {
+pub fn current(stage: &mut Stage<AppView>, role: &str) -> Vec<String> {
     let tree = stage.tree();
     let cells = tree.all(role);
     cells

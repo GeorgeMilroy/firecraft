@@ -339,6 +339,6 @@ impl AppView {
     }
 }
 
-fn count_costs() -> String {
+pub(super) fn count_costs() -> String {
     tr!("The server counts them: one read for up to 1,000 documents, and none is loaded.")
 }

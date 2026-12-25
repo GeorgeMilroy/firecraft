@@ -18,8 +18,10 @@ use std::rc::Rc;
 
 use firecraft_engine::commands::firestore_queries::AnswersParams;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::query::{Answers, Query, query_violations, write_query};
-use firecraft_model::firestore::{DatabaseName, Edition, rest};
+use firecraft_model::firestore::query::{
+    Answers, DOCUMENT_NAME, Query, query_violations, write_query,
+};
+use firecraft_model::firestore::{DatabaseName, Edition, Kind, rest};
 use firecraft_model::json::{self, Style};
 
 use self::check::{
@@ -29,6 +31,7 @@ use self::form::Form;
 use self::text::{Unread, read_text};
 use crate::app::front::firestore::spot::Spot;
 use crate::data_views::json::inert_json;
+use crate::data_views::layout::ColumnKey;
 use crate::data_views::value::inert;
 use crate::wire;
 
@@ -100,8 +103,28 @@ impl Builder {
         }
     }
 
-    pub(super) const fn spot(&self) -> &Spot {
+    pub(in crate::app::front::firestore) const fn spot(&self) -> &Spot {
         &self.spot
+    }
+
+    /// Adds a condition on the column `key`, whose values are of `kind`, to be filled in.
+    pub(super) fn add_condition(&mut self, key: &ColumnKey, kind: Option<Kind>) {
+        let field = match key {
+            ColumnKey::Id => DOCUMENT_NAME.to_owned(),
+            ColumnKey::Field(path) => path.format(),
+            // No condition is on what is known besides the fields.
+            ColumnKey::Metadata(_) => return,
+        };
+        let kind = kind.filter(|_| *key != ColumnKey::Id);
+        let this = self.this.clone();
+        self.change(|form| {
+            if let Some(id) = form.add_condition(form.root().id) {
+                form.set_field(id, &field);
+                if let Some(kind) = kind {
+                    form.suggest_kind(id, kind, &this);
+                }
+            }
+        });
     }
 
     /// One for the same collection, with nothing written.

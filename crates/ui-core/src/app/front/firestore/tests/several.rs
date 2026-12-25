@@ -364,6 +364,10 @@ mod targets {
         assert_eq!(rig.sent(), 0);
         rig.read(Reading::Refresh(result));
         assert_eq!((rig.sent(), rig.rows_of().len()), (1, 3));
+        // And it is not counted either.
+        rig.forget();
+        rig.read(Reading::CountShown(result));
+        assert_eq!(rig.sent(), 1);
     }
 
     #[test]

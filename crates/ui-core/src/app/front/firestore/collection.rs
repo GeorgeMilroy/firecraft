@@ -55,7 +55,6 @@ use crate::data_views::listed_json::ListedJson;
 use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
-use crate::data_views::value::inert;
 use crate::dates::SystemTime;
 use crate::tokens::data::{LET_GO_AT_ONCE, TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
@@ -1739,27 +1738,7 @@ impl Collection {
     #[must_use]
     pub fn filter_misses(&self) -> Vec<String> {
         let asked = self.shown.query().and_then(Query::projected_fields);
-        let Some(asked) = asked else {
-            return Vec::new();
-        };
-        let mut missed = Vec::new();
-        for condition in self.filter.conditions().form().conditions() {
-            let Ok(path) = FieldPath::parse(condition.field.trim()) else {
-                continue;
-            };
-            // A part of a map that was asked for makes the map itself be there too, but not whole:
-            // it cannot be compared.
-            let compared = condition.operator.takes_value();
-            let there = asked.iter().any(|it| {
-                let (asked, wanted) = (it.segments(), path.segments());
-                wanted.starts_with(asked) || (!compared && asked.starts_with(wanted))
-            });
-            let name = inert(&path.format()).0;
-            if !there && !condition.is_on_id() && !missed.contains(&name) {
-                missed.push(name);
-            }
-        }
-        missed
+        self.filter.misses(asked)
     }
 
     /// How many of the loaded rows are shown, while they are filtered.
@@ -1801,24 +1780,10 @@ impl Collection {
         if let Some(why) = self.why_not_filtered(key, edition) {
             return Err(why);
         }
-        let (field, kind) = match key {
-            ColumnKey::Id => (DOCUMENT_NAME.to_owned(), None),
-            ColumnKey::Field(path) => {
-                let column = self.columns.iter().find(|column| column.key == *key);
-                (path.format(), column.and_then(|column| column.kind))
-            }
-            ColumnKey::Metadata(_) => return Ok(()),
-        };
+        let column = self.columns.iter().find(|column| column.key == *key);
+        let kind = column.and_then(|column| column.kind);
         self.builder.set_mode(Mode::Parts, edition);
-        let this = self.this.clone();
-        self.builder.change(|form| {
-            if let Some(id) = form.add_condition(form.root().id) {
-                form.set_field(id, &field);
-                if let Some(kind) = kind {
-                    form.suggest_kind(id, kind, &this);
-                }
-            }
-        });
+        self.builder.add_condition(key, kind);
         self.builder.open = true;
         self.looks.runs = false;
         Ok(())
@@ -2375,14 +2340,7 @@ impl Collection {
     /// rows; none while each was read.
     #[must_use]
     pub fn unread_beside(&self) -> Option<String> {
-        let unread = self.unread();
-        (unread > 0).then(|| {
-            tr!(
-                one: "Not in it: {count} document that cannot be read here",
-                other: "Not in it: {count} documents that cannot be read here",
-                count = unread
-            )
-        })
+        beside_unread(self.unread())
     }
 
     /// The time the rows are of, as the server wrote it, and the first page's when the rows span
@@ -2505,4 +2463,16 @@ impl Collection {
             ),
         }
     }
+}
+
+/// That `unread` documents are not in what is found or filtered (SEC-061); none when there are
+/// none.
+pub(super) fn beside_unread(unread: u64) -> Option<String> {
+    (unread > 0).then(|| {
+        tr!(
+            one: "Not in it: {count} document that cannot be read here",
+            other: "Not in it: {count} documents that cannot be read here",
+            count = unread
+        )
+    })
 }

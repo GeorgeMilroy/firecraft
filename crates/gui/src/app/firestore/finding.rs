@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::firestore::collection::Laid;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::search::{Found, Ground, Hit, Search, mark_of};
@@ -26,6 +27,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::say;
 use super::panes::{Held, Seen, Surface, Way, wide};
+use super::several;
 use super::show::{Documents, Lines, NAME, Nodes, VALUE};
 use super::tab::strip;
 use crate::components::button::{Button, Height, Kind};
@@ -45,6 +47,8 @@ use crate::theme::Theme;
 enum Searched {
     /// The cells of the rows, in these columns.
     Cells(Rc<Documents>, Rc<Vec<String>>),
+    /// Those of a result of several targets.
+    Several(Rc<several::Documents>, Rc<Vec<String>>),
     Nodes(Rc<Nodes>),
     Lines(Rc<Lines>),
     /// The names and the values of the fields in the details.
@@ -55,6 +59,7 @@ impl Ground for Searched {
     fn count(&self) -> usize {
         match self {
             Self::Cells(documents, _) => documents.count(),
+            Self::Several(documents, _) => documents.count(),
             Self::Nodes(nodes) => nodes.documents().len(),
             Self::Lines(lines) => lines.lines(),
             Self::Fields(fields) => fields.len(),
@@ -64,6 +69,7 @@ impl Ground for Searched {
     fn identity(&self, unit: usize) -> u64 {
         match self {
             Self::Cells(documents, _) => mark_of(&documents.row(unit).map(|(_, row)| &row.id)),
+            Self::Several(documents, _) => mark_of(&documents.identity(unit)),
             Self::Nodes(nodes) => mark_of(&nodes.documents().get(unit).map(|row| &row.id)),
             Self::Lines(lines) => lines.mark(unit),
             Self::Fields(fields) => mark_of(&fields.get(unit).map(|[name, _]| name.as_ref())),
@@ -73,6 +79,13 @@ impl Ground for Searched {
     fn visit(&self, unit: usize, visit: &mut dyn FnMut(u64, &str)) {
         match self {
             Self::Cells(documents, columns) => {
+                for column in columns.iter() {
+                    if let Some(text) = documents.text(unit, column) {
+                        visit(mark_of(column.as_str()), &text);
+                    }
+                }
+            }
+            Self::Several(documents, columns) => {
                 for column in columns.iter() {
                     if let Some(text) = documents.text(unit, column) {
                         visit(mark_of(column.as_str()), &text);
@@ -124,11 +137,20 @@ fn node_mark(steps: &[Step], column: &str) -> u64 {
     mark_of(&(steps, column))
 }
 
+/// The rows of the view that shows what is searched.
+enum Drawn {
+    Pane(Held),
+    /// Of a result of several targets.
+    Several,
+    /// The details have none.
+    No,
+}
+
 /// What Find found, for the view that shows what is searched.
 struct Findings {
     search: Rc<RefCell<Search>>,
     /// The rows as they are drawn, folds and all.
-    held: Option<Held>,
+    held: Drawn,
     /// The columns whose cells are searched.
     columns: Rc<Vec<String>>,
 }
@@ -137,7 +159,7 @@ impl Finds for Findings {
     fn cell(&self, row: usize, column: &str) -> Found {
         let search = self.search.borrow();
         match &self.held {
-            Some(Held::Nodes(nodes)) => {
+            Drawn::Pane(Held::Nodes(nodes)) => {
                 let Some(path) = nodes.path(row) else {
                     return Found::No;
                 };
@@ -146,9 +168,8 @@ impl Finds for Findings {
                 };
                 search.found(*at, node_mark(below, column))
             }
-            Some(Held::Lines(_)) => Found::No,
-            Some(Held::Documents(_)) => search.found(row, mark_of(column)),
-            None => Found::No,
+            Drawn::Pane(Held::Lines(_)) | Drawn::No => Found::No,
+            Drawn::Pane(Held::Documents(_)) | Drawn::Several => search.found(row, mark_of(column)),
         }
     }
 
@@ -161,7 +182,7 @@ impl Finds for Findings {
     }
 
     fn ranges(&self, row: usize) -> Vec<(Range<usize>, Found)> {
-        let Some(Held::Lines(lines)) = &self.held else {
+        let Drawn::Pane(Held::Lines(lines)) = &self.held else {
             return Vec::new();
         };
         let Some(line) = lines.line(row) else {
@@ -189,12 +210,31 @@ enum Shown {
     Details(Entity<Details>),
 }
 
+/// The state of what is searched.
+#[derive(Clone, PartialEq)]
+enum State {
+    Pane(Seen),
+    Several(several::Seen),
+}
+
+impl State {
+    /// Whether what is there was written as in `before`: only which rows and which columns there
+    /// are may differ.
+    fn is_written_as(&self, before: &Self) -> bool {
+        match (self, before) {
+            (Self::Pane(now), Self::Pane(before)) => now.is_written_as(before),
+            // What came of a target stands before that of the next, so it is searched anew.
+            _ => false,
+        }
+    }
+}
+
 /// What is searched, and in which state.
 #[derive(Clone, PartialEq)]
 struct Of {
     /// The tab, what it shows, how, and whether it is its details.
-    place: (TabId, Spot, Way, bool),
-    seen: Seen,
+    place: (TabId, Option<Spot>, Way, bool),
+    seen: State,
     /// Of the details.
     version: u64,
     columns: Rc<Vec<String>>,
@@ -232,6 +272,11 @@ impl AppView {
 
     /// The tab in front, the way it shows its data, and the view that does.
     fn found_in(&self, in_details: bool) -> Option<(TabId, Way, Shown)> {
+        if let Some(tab) = self.tab_in_front()
+            && let Some((table, ..)) = self.searched_result(tab)
+        {
+            return Some((tab, Way::Table, Shown::Table(table.clone())));
+        }
         let (tab, _) = self.front.firestore_tab()?;
         let way = self.current_way(tab)?;
         // The editor of a document is in the place of its data.
@@ -427,33 +472,54 @@ impl AppView {
             return;
         };
         let found = self.found_in(open.in_details);
-        let of = found.as_ref().and_then(|(tab, way, shown)| {
+        let in_result = found
+            .as_ref()
+            .and_then(|(tab, ..)| self.searched_result(*tab));
+        let several = in_result
+            .as_ref()
+            .map(|(_, documents, ..)| (*documents).clone());
+        let of_result = in_result
+            .zip(found.as_ref())
+            .map(|(result, (tab, way, _))| {
+                let (_, _, seen, columns) = result;
+                Of {
+                    place: (*tab, None, *way, false),
+                    seen: State::Several(seen),
+                    version: 0,
+                    columns: Rc::new(columns),
+                }
+            });
+        let of_pane = found.as_ref().and_then(|(tab, way, shown)| {
             let (_, spot) = self.front.firestore_tab()?;
             let details = match shown {
                 Shown::Details(details) => Some(details.read(cx).version()),
                 _ => None,
             };
             Some(Of {
-                place: (*tab, spot, *way, details.is_some()),
-                seen: self.pane(*tab)?.seen(*way)?.of_text(),
+                place: (*tab, Some(spot), *way, details.is_some()),
+                seen: State::Pane(self.pane(*tab)?.seen(*way)?.of_text()),
                 version: details.unwrap_or_default(),
                 columns: Rc::new(self.searched_columns(*tab, *way)),
             })
         });
+        let of = of_result.or(of_pane);
         let shown = found.as_ref().map(|(_, _, shown)| shown.clone());
         let held = found
             .as_ref()
             .and_then(|(tab, way, _)| self.pane(*tab)?.held(*way).cloned());
         let hidden = found.as_ref().map_or(0, |(tab, way, shown)| {
-            let collection = self.front.firestore.collection(*tab);
+            let laid = self.front.firestore.laid(*tab);
             let in_rows = matches!(way, Way::Table | Way::Cards);
-            collection
-                .filter(|_| in_rows && !matches!(shown, Shown::Details(_)))
-                .map_or(0, |collection| collection.laid().hidden_columns())
+            laid.filter(|_| in_rows && !matches!(shown, Shown::Details(_)))
+                .map_or(0, Laid::hidden_columns)
         });
-        let unread = found
-            .as_ref()
-            .and_then(|(tab, _, _)| self.front.firestore.collection(*tab)?.unread_beside());
+        let unread = found.as_ref().and_then(|(tab, _, _)| {
+            let state = &self.front.firestore;
+            match state.several(*tab) {
+                Some(several) => several.unread_beside(),
+                None => state.collection(*tab)?.unread_beside(),
+            }
+        });
         let Some(open) = &mut self.finding else {
             return;
         };
@@ -461,7 +527,10 @@ impl AppView {
         open.unread = unread;
         let changed = open.of != of;
         if changed {
+            let cells = several.clone().zip(of.as_ref());
+            let cells = cells.map(|(it, of)| Searched::Several(it, of.columns.clone()));
             let searched = match (&shown, &held, &of) {
+                _ if cells.is_some() => cells,
                 (Some(Shown::Details(details)), _, _) => {
                     Some(Searched::Fields(Rc::new(details.read(cx).texts())))
                 }
@@ -513,7 +582,11 @@ impl AppView {
         if let (Some(shown), Some(of)) = (&shown, &of) {
             let findings = Findings {
                 search: open.search.clone(),
-                held,
+                held: match held {
+                    _ if several.is_some() => Drawn::Several,
+                    Some(held) => Drawn::Pane(held),
+                    None => Drawn::No,
+                },
                 columns: of.columns.clone(),
             };
             set_found(shown, Some(findings), cx);
@@ -616,7 +689,7 @@ impl AppView {
         };
         let tab = of.place.0;
         match (&shown, &searched) {
-            (Shown::Table(table), Searched::Cells(_, columns)) => {
+            (Shown::Table(table), Searched::Cells(_, columns) | Searched::Several(_, columns)) => {
                 let column = columns
                     .iter()
                     .position(|it| mark_of(it.as_str()) == hit.part);

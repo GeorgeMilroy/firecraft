@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{Edition, Kind};
+use firecraft_model::firestore::{DatabaseName, Edition, Kind};
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::{At, KINDS, Severity};
 use firecraft_ui_core::app::front::firestore::query::fields::{Known, completions};
@@ -15,6 +15,7 @@ use firecraft_ui_core::app::front::firestore::query::form::{
 };
 use firecraft_ui_core::app::front::firestore::query::local::LocalFilter;
 use firecraft_ui_core::app::front::firestore::query::{Builder, Mode};
+use firecraft_ui_core::app::front::firestore::several::Several;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::editors::Draft;
 use firecraft_ui_core::data_views::glyphs::type_name;
@@ -162,7 +163,7 @@ pub(in crate::app::firestore) fn in_the_query() -> Breaks {
 }
 
 /// What the value of `condition` may be.
-fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition) -> Allowed {
+fn allowed(condition: &ConditionForm, this: &DatabaseName, edition: Edition) -> Allowed {
     let on_id = condition.is_on_id();
     let kinds = if condition.operator.takes_list() {
         vec![Kind::Array]
@@ -172,7 +173,7 @@ fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition)
         KINDS.to_vec()
     };
     Allowed {
-        this: collection.this().clone(),
+        this: this.clone(),
         edition,
         kinds,
         items: on_id.then(|| vec![Kind::String]),
@@ -186,10 +187,10 @@ fn allowed(condition: &ConditionForm, collection: &Collection, edition: Edition)
 }
 
 /// What the value of an order may be that a cursor holds.
-fn allowed_at(order: Option<&OrderForm>, collection: &Collection, edition: Edition) -> Allowed {
+fn allowed_at(order: Option<&OrderForm>, this: &DatabaseName, edition: Edition) -> Allowed {
     let on_id = order.is_some_and(|order| is_name(&order.field.text));
     Allowed {
-        this: collection.this().clone(),
+        this: this.clone(),
         edition,
         kinds: if on_id {
             vec![Kind::String]
@@ -244,9 +245,83 @@ fn show_value(
     }
 }
 
+/// What is written over: the rows of a collection, or those of a result of several targets.
+#[derive(Clone, Copy)]
+pub(super) enum Over<'a> {
+    Collection(&'a Collection),
+    Several(&'a Several, &'a LocalFilter),
+}
+
+impl Over<'_> {
+    pub(super) const fn filter(&self) -> &LocalFilter {
+        match self {
+            Self::Collection(collection) => collection.filter(),
+            Self::Several(_, filter) => filter,
+        }
+    }
+
+    const fn revision(&self) -> u64 {
+        match self {
+            Self::Collection(collection) => collection.revision(),
+            Self::Several(several, _) => several.revision(),
+        }
+    }
+
+    fn known_fields(&self) -> Rc<Vec<Known>> {
+        match self {
+            Self::Collection(collection) => collection.known_fields(),
+            Self::Several(several, _) => Rc::new(several.known_fields()),
+        }
+    }
+
+    pub(super) fn filtered(&self) -> Option<String> {
+        match self {
+            Self::Collection(collection) => collection.filtered(),
+            Self::Several(several, _) => several.filtered(),
+        }
+    }
+
+    pub(super) fn unread_beside(&self) -> Option<String> {
+        match self {
+            Self::Collection(collection) => collection.unread_beside(),
+            Self::Several(several, _) => several.unread_beside(),
+        }
+    }
+
+    pub(super) fn filter_misses(&self) -> Vec<String> {
+        match self {
+            Self::Collection(collection) => collection.filter_misses(),
+            Self::Several(several, _) => several.filter_misses(),
+        }
+    }
+}
+
 impl AppView {
+    /// What the rows of `tab` are of; none for a result before it was asked for.
+    pub(super) fn over(&self, tab: TabId) -> Option<Over<'_>> {
+        let state = &self.front.firestore;
+        if let Some(several) = state.several(tab) {
+            return Some(Over::Several(several, several.filter()?));
+        }
+        state.collection(tab).map(Over::Collection)
+    }
+
+    /// The controls of the filter in `tab`, and where the focus goes when one of them is gone.
+    pub(super) fn filter_inputs(&self, tab: TabId) -> Option<(Option<&Inputs>, &FocusHandle)> {
+        if let Some(kept) = self.result_filter(tab) {
+            return Some(kept);
+        }
+        let pane = self.pane(tab)?;
+        Some((pane.filter.as_ref(), &pane.filtered))
+    }
+
     /// What is written at `which`.
     pub(super) fn written(&self, which: Which) -> Option<&Builder> {
+        if let (Which::Filter(_), Some(several)) =
+            (which, self.front.firestore.several(which.tab()))
+        {
+            return several.filter().map(LocalFilter::conditions);
+        }
         let collection = self.front.firestore.collection(which.tab())?;
         Some(match which {
             Which::Query(_) => &collection.builder,
@@ -279,7 +354,7 @@ impl AppView {
         }
     }
 
-    pub(super) fn change_filter<T>(
+    pub(in crate::app::firestore) fn change_filter<T>(
         &mut self,
         tab: TabId,
         how: impl FnOnce(&mut LocalFilter) -> T,
@@ -289,8 +364,13 @@ impl AppView {
         let (settings, system) = self.front.display();
         let display = (settings, SystemTime::new(system.port()));
         let edition = self.front.firestore.edition_in(tab);
-        let collection = self.front.firestore.collection_mut(tab);
-        let changed = collection.map(|it| it.change_filter(how, display, edition));
+        let state = &mut self.front.firestore;
+        let changed = if let Some(several) = state.several_mut(tab) {
+            several.change_filter(how, display, edition)
+        } else {
+            let collection = state.collection_mut(tab);
+            collection.map(|it| it.change_filter(how, display, edition))
+        };
         self.settle(window, cx);
         changed
     }
@@ -306,14 +386,14 @@ impl AppView {
     ) {
         let which = which.into();
         let next = self.change_query(which, how, window, cx).flatten();
-        let Some(pane) = self.pane(which.tab()) else {
+        let kept = match which {
+            Which::Query(tab) => self.pane(tab).map(|it| (it.query.as_ref(), &it.written)),
+            Which::Filter(tab) => self.filter_inputs(tab),
+        };
+        let Some((inputs, bar)) = kept else {
             return;
         };
-        let (inputs, bar) = match which {
-            Which::Query(_) => (&pane.query, &pane.written),
-            Which::Filter(_) => (&pane.filter, &pane.filtered),
-        };
-        let part = next.and_then(|id| inputs.as_ref()?.focus(id, cx));
+        let part = next.and_then(|id| inputs?.focus(id, cx));
         window.focus(&part.unwrap_or_else(|| bar.clone()), cx);
     }
 
@@ -344,18 +424,38 @@ impl AppView {
         ] {
             if open {
                 let inputs = inputs.get_or_insert_default();
-                self.sync_written(which, builder, collection, inputs, window, cx);
+                let over = Over::Collection(collection);
+                self.sync_written(which, builder, over, inputs, window, cx);
             } else {
                 *inputs = None;
             }
         }
     }
 
+    /// Brings the controls of the filter over the result in `tab` in line with it, while it is
+    /// unfolded.
+    pub(in crate::app::firestore) fn sync_result_filter(
+        &self,
+        tab: TabId,
+        inputs: &mut Option<Inputs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let over = self.over(tab).filter(|over| over.filter().open);
+        let Some(over) = over else {
+            *inputs = None;
+            return;
+        };
+        let inputs = inputs.get_or_insert_default();
+        let builder = over.filter().conditions();
+        self.sync_written(Which::Filter(tab), builder, over, inputs, window, cx);
+    }
+
     fn sync_written(
         &self,
         which: Which,
         builder: &Builder,
-        collection: &Collection,
+        over: Over<'_>,
         inputs: &mut Inputs,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -364,7 +464,7 @@ impl AppView {
         let edition = self.front.firestore.edition_in(tab);
         let seen = Seen {
             written: builder.revision(),
-            rows: collection.revision(),
+            rows: over.revision(),
             edition,
         };
         if inputs.seen == Some(seen) {
@@ -377,7 +477,7 @@ impl AppView {
         }
         inputs.json = None;
         let form = builder.form();
-        let source = source(collection.known_fields());
+        let source = source(over.known_fields());
         let checked = builder.checked(edition);
         // What is missing is said beside the part, not as a mistake.
         let wrong = |at: At| {
@@ -422,7 +522,7 @@ impl AppView {
             let example = condition.is_on_id().then(|| example_of_id(form));
             let is_range = condition.operator == Operator::Between;
             controls.until = is_range.then(|| {
-                let allowed = allowed(condition, collection, edition);
+                let allowed = allowed(condition, builder.this(), edition);
                 let takes = move |this: &mut Self,
                                   draft: Draft,
                                   window: &mut Window,
@@ -440,7 +540,7 @@ impl AppView {
             let Some(draft) = condition.compared.draft() else {
                 continue;
             };
-            let allowed = allowed(condition, collection, edition);
+            let allowed = allowed(condition, builder.this(), edition);
             let value = if let Some(value) = &controls.value {
                 value.update(cx, |value, cx| value.set(draft, allowed, window, cx));
                 value.clone()
@@ -503,7 +603,7 @@ impl AppView {
                 inputs.cursors.remove(&id);
                 continue;
             };
-            let allowed = allowed_at(order, collection, edition);
+            let allowed = allowed_at(order, builder.this(), edition);
             let takes = move |this: &mut Self,
                               draft: Draft,
                               window: &mut Window,
@@ -567,7 +667,7 @@ impl AppView {
                 (Text::Offset, &form.offset, At::Offset),
             ],
             // Nothing can be wrong with it.
-            Which::Filter(_) => vec![(Text::Search, collection.filter().text(), At::Whole)],
+            Which::Filter(_) => vec![(Text::Search, over.filter().text(), At::Whole)],
         };
         for (text, value, at) in texts {
             let typed = inputs
@@ -754,15 +854,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let found = self
-            .front
-            .firestore
-            .collection(which.tab())
-            .and_then(|collection| {
-                let known = collection.known_fields();
-                let kind = known.iter().find(|field| field.path == path)?.kind?;
-                Some((kind, collection.this().clone()))
-            });
+        let found = self.over(which.tab()).and_then(|over| {
+            let known = over.known_fields();
+            let kind = known.iter().find(|field| field.path == path)?.kind?;
+            Some((kind, self.written(which)?.this().clone()))
+        });
         if let Some((kind, this)) = found {
             self.change_query(which, |form| form.suggest_kind(id, kind, &this), window, cx);
         }

@@ -25,6 +25,10 @@ impl Firestore {
         self.results.get(&tab)
     }
 
+    pub fn several_mut(&mut self, tab: TabId) -> Option<&mut Several> {
+        self.results.get_mut(&tab)
+    }
+
     /// Notes where the result in `tab` was scrolled to when it let go of what it had read.
     pub fn result_left_scrolled(&mut self, tab: TabId, at: Scrolled) {
         if let Some(result) = self.results.get_mut(&tab) {
@@ -142,7 +146,12 @@ impl Firestore {
                 return Some(self.start_after(*tab, *line, document, workspace, connections));
             }
             Reading::Load(tab) => (*tab, true),
-            Reading::Clear(tab)
+            Reading::CountShown(tab)
+            | Reading::Calculate(tab)
+            | Reading::CalculateAgain(tab)
+            | Reading::StopCalculating(tab)
+            | Reading::HideTotals(tab)
+            | Reading::Clear(tab)
             | Reading::Refresh(tab)
             | Reading::Stop(tab)
             | Reading::Again(tab)
@@ -152,6 +161,11 @@ impl Firestore {
         let result = self.results.get_mut(&tab)?;
         let reader = engine.in_tab(tab);
         match reading {
+            Reading::CountShown(_) => result.calculate(&reader, false),
+            Reading::Calculate(_) => result.calculate(&reader, true),
+            Reading::CalculateAgain(_) => result.calculate_again(&reader),
+            Reading::StopCalculating(_) => result.stop_totals(),
+            Reading::HideTotals(_) => result.hide_totals(),
             Reading::Clear(_) => workspace.set_loaded(tab, false),
             Reading::Stop(_) => {
                 result.stop();

@@ -625,7 +625,8 @@ All notable changes to FireCraft are recorded here. The format follows
   view or the details panel, without a read: it frames the matches, says which of how many is the
   current one, and steps through them with `F3` and `Shift+F3`. The current match stays on its cell
   when more rows come or the order changes. A cell that is being edited stays that cell: when it is
-  out of view, a line says which one it is and leads back to it.
+  out of view, a line says which one it is and leads back to it. In a result of several targets it
+  searches the documents of all of them.
 - A block of cells is taken by dragging over them or with Shift and the arrow keys, and copied as
   text for a spreadsheet or as Typed JSON, from its menu and from the command palette too. Dragging
   over the row numbers selects rows. A block selects no document: Delete does nothing with one.
@@ -636,6 +637,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - Loaded rows are sorted by several columns: Shift with a click on a header, or its menu, adds a
   column to the order. Each header shows its direction and its place, and the menu puts the whole
   order into the query too.
+- The rows of a result of several targets are filtered as those of a collection are, with
+  **Filter loaded** or **Filter by this column**, and the documents of each target are counted, or
+  the totals of the query calculated for each, from the menu of the result.
 - **Columns** also lists what is known about a document besides its fields: when it was created,
   last changed and read, its full path and its estimated size. They are hidden until they are
   chosen, and are sorted, searched and copied as the other columns are, in results of several

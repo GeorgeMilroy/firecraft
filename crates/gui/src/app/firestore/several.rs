@@ -26,6 +26,7 @@ use firecraft_ui_core::data_views::copy::{Copied, columns_csv, reserved_name};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
+use firecraft_ui_core::data_views::list::List;
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::value::{inert, show};
@@ -39,7 +40,7 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
-use super::super::parts::{empty, environment_tag, say, short};
+use super::super::parts::{empty, environment_tag, loading, say, short};
 use super::columns_copied::Wanted;
 use super::copy::{copy_made, copy_text};
 use super::copying::{Cells, Form, cells_words};
@@ -48,7 +49,9 @@ use super::meter::of_each_kind;
 use super::panes::{column_name, referred, wide};
 use super::path::is_roomy;
 use super::peek::elsewhere;
-use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value, of_row, went};
+use super::placed::count_costs;
+use super::query::{Inputs, with_unread};
+use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value, of_row, text_in, went};
 use super::tab::{middle, read, strip};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
@@ -76,16 +79,26 @@ const NEAR: usize = 64;
 /// One target, as the rows name it.
 struct Named {
     goal: Goal,
-    /// How many rows it has.
+    /// How many documents it brought.
     count: usize,
+    /// The places among them of those that the local filter lets through; none while nothing is
+    /// filtered.
+    passes: Option<List<usize>>,
     cell: Cell,
     /// What a copy names it by: the connection, the database and the path.
     text: String,
     show: Option<Showing>,
 }
 
+impl Named {
+    /// How many rows it has.
+    fn shown(&self) -> usize {
+        self.passes.as_ref().map_or(self.count, List::len)
+    }
+}
+
 /// The documents of all targets, those of a target together.
-struct Documents {
+pub(super) struct Documents {
     rows: Loaded,
     targets: Vec<Named>,
     /// The names of the columns that are shown, in their order.
@@ -95,20 +108,27 @@ struct Documents {
 }
 
 impl Documents {
-    /// The target of the row at `at`, its number, and the place of the row among its own.
+    /// The target of the row at `at`, its number, and the place of the document among its own.
     fn target(&self, at: usize) -> Option<(usize, usize, &Named)> {
         let mut left = at;
         for (number, target) in self.targets.iter().enumerate() {
-            if left < target.count {
-                return Some((number, left, target));
+            if left < target.shown() {
+                let place = match &target.passes {
+                    Some(passes) => *passes.get(left)?,
+                    None => left,
+                };
+                return Some((number, place, target));
             }
-            left = left.saturating_sub(target.count);
+            left = left.saturating_sub(target.shown());
         }
         None
     }
 
     fn row(&self, at: usize) -> Option<(&Named, &DataRow)> {
-        Some((self.target(at)?.2, self.rows.get(at)?))
+        let (number, place, target) = self.target(at)?;
+        let before = self.targets.iter().take(number);
+        let before = before.fold(place, |sum, it| sum.saturating_add(it.count));
+        Some((target, self.rows.get(before)?))
     }
 
     /// The fields of the document of the row at `at`.
@@ -140,6 +160,21 @@ impl Documents {
         }
     }
 
+    /// The text of the cell at `at` in the column `name`, uncut, as Find searches it (UX-108).
+    pub(super) fn text(&self, at: usize, name: &str) -> Option<String> {
+        let (target, row) = self.row(at)?;
+        if name == TARGET {
+            return Some(target.text.clone());
+        }
+        text_in(row, &self.columns.get(name)?.0, target.show.as_ref()?)
+    }
+
+    /// What tells the document at `at` from all others here.
+    pub(super) fn identity(&self, at: usize) -> Option<(usize, &str)> {
+        let (number, ..) = self.target(at)?;
+        Some((number, &self.row(at)?.1.id))
+    }
+
     fn this(&self, at: usize) -> Option<&DatabaseName> {
         Some(&self.row(at)?.0.show.as_ref()?.this)
     }
@@ -162,7 +197,8 @@ impl Documents {
 
 impl Rows for Documents {
     fn count(&self) -> usize {
-        self.rows.len()
+        let shown = self.targets.iter().map(Named::shown);
+        shown.fold(0, usize::saturating_add)
     }
 
     fn cell(&self, at: usize, column: &str) -> Cell {
@@ -208,14 +244,21 @@ impl Rows for Documents {
         let place = key ^ number.checked_shl(PLACE_BITS)?;
         let target = self.targets.get(number)?;
         let before = self.targets.iter().take(number);
-        let before = before.fold(0_usize, |sum, it| sum.saturating_add(it.count));
-        (place < target.count).then(|| before.saturating_add(place))
+        let before = before.fold(0_usize, |sum, it| sum.saturating_add(it.shown()));
+        let row = match &target.passes {
+            Some(passes) => {
+                let row = passes.partition_point(|other| *other < place);
+                (passes.get(row) == Some(&place)).then_some(row)
+            }
+            None => (place < target.count).then_some(place),
+        };
+        row.map(|row| before.saturating_add(row))
     }
 }
 
 /// What the table was last brought in line with.
 #[derive(Clone, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     revision: u64,
     loads: u64,
     arrangement: u64,
@@ -226,6 +269,17 @@ struct Seen {
     names: Vec<String>,
 }
 
+impl Seen {
+    /// It without what changes no text: how large it is drawn.
+    fn of_text(&self) -> Self {
+        Self {
+            scale: 1.0,
+            compact: false,
+            ..self.clone()
+        }
+    }
+}
+
 /// What the view keeps of such a tab.
 pub(in crate::app) struct Pane {
     table: Option<(Entity<Table>, Rc<Documents>, Seen, Subscription)>,
@@ -234,9 +288,14 @@ pub(in crate::app) struct Pane {
     width: Option<f32>,
     /// The lines of the targets are folded away.
     folded: bool,
+    /// The controls of the local filter, and where the focus goes when one of them is gone.
+    filter: Option<Inputs>,
+    filtered: FocusHandle,
     /// The first control of the tab, where the focus goes when it is opened.
     first: FocusHandle,
 }
+
+type SearchedResult<'a> = (&'a Entity<Table>, &'a Rc<Documents>, Seen, Vec<String>);
 
 /// The connection and the database of a target, as they stand beside each other.
 fn beside(connection: &str, database: &str) -> String {
@@ -293,6 +352,9 @@ impl AppView {
                 self.sync_result(tab, window, cx);
             }
         }
+        if self.tab_in_front().is_some_and(|tab| self.is_result(tab)) {
+            self.sync_finding(window, cx);
+        }
         // A run was just asked for: the keyboard goes on in its tab.
         if self.held.to_result
             && self.dialog.is_none()
@@ -311,6 +373,8 @@ impl AppView {
             table: None,
             width: None,
             folded: false,
+            filter: None,
+            filtered: cx.focus_handle(),
             first: cx.focus_handle().tab_stop(true),
         });
         if let Some(several) = self.front.firestore.several(tab)
@@ -375,7 +439,15 @@ impl AppView {
                 }
             }
         }
+        self.sync_result_filter(tab, &mut pane.filter, window, cx);
         self.results.insert(tab, pane);
+    }
+
+    /// The controls of the filter over the result in `tab`, and where the focus goes when one of
+    /// them is gone.
+    pub(super) fn result_filter(&self, tab: TabId) -> Option<(Option<&Inputs>, &FocusHandle)> {
+        let pane = self.results.get(&tab)?;
+        Some((pane.filter.as_ref(), &pane.filtered))
     }
 
     fn documents_of(&self, several: &Several, names: &[String]) -> Documents {
@@ -402,6 +474,7 @@ impl AppView {
             Named {
                 cell: Cell::new(text.clone()).icon(icon).tip(tip),
                 count: line.rows(),
+                passes: line.passes().cloned(),
                 show: line.this().map(|this| self.showing(this)),
                 text,
                 goal,
@@ -422,6 +495,14 @@ impl AppView {
 
     pub(super) fn result_table(&self, tab: TabId) -> Option<&Entity<Table>> {
         self.shown_result(tab).map(|(table, _)| table)
+    }
+
+    /// What Find searches in the result in `tab`: its table, the documents, the state they are of
+    /// and the names of the columns that are shown.
+    pub(super) fn searched_result(&self, tab: TabId) -> Option<SearchedResult<'_>> {
+        let (table, documents, seen, _) = self.results.get(&tab)?.table.as_ref()?;
+        let names = std::iter::once(TARGET.to_owned()).chain(documents.names.iter().cloned());
+        Some((table, documents, seen.of_text(), names.collect()))
     }
 
     fn shown_result(&self, tab: TabId) -> Option<(&Entity<Table>, &Rc<Documents>)> {
@@ -620,6 +701,8 @@ impl AppView {
         };
         let mut offers = self.layout_offers(tab, column);
         offers.push(Offer::Line);
+        offers.push(self.filter_result_offer(tab, &key));
+        offers.push(Offer::Line);
         // What is known besides the fields has no path.
         let path = match key {
             ColumnKey::Id => Some(DOCUMENT_NAME.to_owned()),
@@ -629,6 +712,27 @@ impl AppView {
         offers.extend(path.map(|path| copy_text(tr!("Copy the field path"), path)));
         offers.extend(self.copy_result_column_offer(tab, column, cx));
         offers
+    }
+
+    /// Adds a condition on the column `key` to the local filter: a result cannot be queried again
+    /// (UX-205).
+    fn filter_result_offer(&self, tab: TabId, key: &ColumnKey) -> Offer {
+        let no_field = matches!(key, ColumnKey::Metadata(_));
+        let laid = self.front.firestore.laid(tab);
+        let kind = laid.and_then(|laid| laid.columns().iter().find(|it| it.key == *key)?.kind);
+        let key = key.clone();
+        Deed::does(
+            tr!("Filter by this column"),
+            Some(Icon::Search),
+            move |this, window, cx| {
+                this.change_filter(tab, |filter| filter.add_condition(&key, kind), window, cx);
+            },
+        )
+        .note(tr!(
+            "Adds a condition to the filter of the loaded rows. Nothing is sent."
+        ))
+        .unless(no_field.then(|| tr!("The filter has no condition on this column.")))
+        .into()
     }
 
     /// The sheet that copies columns of `rows` of `documents`, as they are now.
@@ -1000,16 +1104,61 @@ impl AppView {
         offers
     }
 
+    /// Counting the documents of every target, or having the totals of the query calculated.
+    fn result_totals_offers(&self, tab: TabId) -> Vec<Offer> {
+        let Some(several) = self.front.firestore.several(tab) else {
+            return Vec::new();
+        };
+        let (running, shown) = several.totals();
+        let why_not = if several.is_read() {
+            running.then(|| tr!("The totals are being calculated."))
+        } else {
+            Some(tr!("It is not loaded yet."))
+        };
+        let asks = |label: String, reading: Reading| {
+            // What is shown of it stands with the targets.
+            Deed::does(label, Some(Icon::Info), move |this, window, cx| {
+                if let Some(pane) = this.results.get_mut(&tab) {
+                    pane.folded = false;
+                }
+                this.perform(read(reading.clone()), window, cx);
+            })
+            .note(count_costs())
+            .unless(why_not.clone())
+            .into()
+        };
+        let mut offers = vec![asks(
+            tr!("Count the documents of each target"),
+            Reading::CountShown(tab),
+        )];
+        if several.has_totals() {
+            let label = tr!("Calculate the totals of each target");
+            offers.push(asks(label, Reading::Calculate(tab)));
+        }
+        if shown && !running {
+            let hide = vec![read(Reading::HideTotals(tab))];
+            offers.push(Deed::new(tr!("Hide the totals"), Some(Icon::X), hide).into());
+        }
+        offers.push(Offer::Line);
+        offers
+    }
+
     /// What can be done with the tab itself.
     pub(super) fn result_here(&self, tab: TabId) -> Vec<Offer> {
         let laid = self.front.firestore.laid(tab);
-        vec![
+        let find = self
+            .find_offer()
+            .filter(|_| self.tab_in_front() == Some(tab));
+        let mut offers: Vec<Offer> = find.into_iter().collect();
+        offers.extend(self.result_totals_offers(tab));
+        offers.extend([
             Self::chooser_offer(laid.is_none_or(|laid| laid.columns().is_empty())),
             self.views_offer(tab),
             Offer::Line,
             Self::page_size_offer(tab).into(),
             self.clear_offer(tab).into(),
-        ]
+        ]);
+        offers
     }
 
     // ----- what is drawn ------------------------------------------------------------------------
@@ -1042,6 +1191,9 @@ impl AppView {
                 if keys::is(this.copy_json_shortcut(), event) {
                     cx.stop_propagation();
                     this.copy_result(tab, true, window, cx);
+                }
+                if event.keystroke.key == "escape" && this.close_finding(window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .children(parts);
@@ -1249,6 +1401,18 @@ impl AppView {
         if !folded {
             parts.push(self.targets(tab, several, theme, cx));
         }
+        parts.extend(self.filter_panel(tab, theme, cx));
+        parts.extend(self.find_bar(tab, theme, cx));
+        if several.passed() == Some(0) && !several.rows().is_empty() {
+            let text = tr!("None of the loaded rows passes the filter.");
+            parts.push(middle(
+                "none-passes",
+                empty(Icon::Inbox, &tr!("No rows"), &text, None, theme),
+                theme,
+            ));
+            parts.push(self.result_foot(tab, several, theme, cx));
+            return parts;
+        }
         let table = self.shown_result(tab).map(|(table, _)| table.clone());
         let text = match table {
             Some(table) if !several.rows().is_empty() => {
@@ -1397,6 +1561,7 @@ impl AppView {
                 cx,
             ))
         });
+        let totals = self.target_totals(tab, at, line, theme, cx);
         div()
             .id(("target", at))
             .semantics(Role::ListItem, spoken.join(", "), States::default())
@@ -1427,8 +1592,42 @@ impl AppView {
                     .children(more)
                     .children(not_read),
             )
+            .children(totals)
             .children(halted)
             .into_any_element()
+    }
+
+    /// What was calculated of the target `line`, or why it was not.
+    fn target_totals(
+        &self,
+        tab: TabId,
+        at: usize,
+        line: &Line,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let totals = line.totals();
+        let shown = if totals.is_running() {
+            let text = tr!("Calculating the totals");
+            loading(("calculating", at), &text, theme).into_any_element()
+        } else if let Some(halted) = totals.halted() {
+            let again = Reading::CalculateAgain(tab);
+            self.halted(halted, &line.goal.spot(), again, theme, cx)
+                .into_any_element()
+        } else {
+            let more = (line.unread() > 0).then(with_unread);
+            self.calculated(totals.shown()?, more.into_iter().collect(), theme)
+        };
+        let name = tr!("Totals of {target}", target = self.target_words(line));
+        Some(
+            div()
+                .id(("target-totals", at))
+                .semantics(Role::Group, name, States::default())
+                .w_full()
+                .flex()
+                .child(shown)
+                .into_any_element(),
+        )
     }
 
     fn result_foot(
@@ -1503,6 +1702,13 @@ impl AppView {
             .tone(Tone::Info)
             .icon(Icon::Info)
         });
+        let calculating = several.totals().0.then(|| {
+            Button::new("stop-totals", tr!("Stop calculating"))
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::StopCalculating(tab)), cx))
+        });
+        let filter = several.filter().filter(|_| !several.rows().is_empty());
+        let filter = filter.map(|filter| Self::filter_button(tab, filter, cx));
         let stop = several.is_loading().then(|| {
             Button::new("stop", tr!("Stop"))
                 .height(Height::Compact)
@@ -1518,6 +1724,8 @@ impl AppView {
             }))
             .child(div().flex_1())
             .children(stop)
+            .children(calculating)
+            .children(filter)
             .into_any_element()
     }
 }

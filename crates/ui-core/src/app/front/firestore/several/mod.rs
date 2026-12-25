@@ -26,19 +26,23 @@ use firecraft_engine::commands::view_state::ViewState;
 use firecraft_engine::{Invocation, Invoker, LeadsTo, Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::query::{Answers, Query, read_query, write_query};
-use firecraft_model::firestore::{DatabaseName, Timestamp};
+use firecraft_model::firestore::query::{Aggregation, Answers, Query, read_query, write_query};
+use firecraft_model::firestore::{DatabaseName, Edition, Timestamp};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
 use self::landing::Landings;
 use super::collection::{
-    Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, not_all,
+    Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, beside_unread, not_all,
 };
 use super::columns::{is_arranged, pattern};
+use super::counting;
 use super::halted::Halted;
 use super::library::answers_of;
+use super::query::fields::Known;
 use super::query::index::{Index, Refusal, member, part_of, refusal_in};
+use super::query::local::LocalFilter;
+use super::query::totals::Totals;
 use super::query::{given, in_short};
 use super::remember::{Scrolled, outlook_of, state_of};
 use super::rows;
@@ -50,7 +54,10 @@ use crate::app::following::ended;
 use crate::app::view::Load;
 use crate::app::workspace::model::{Detail, KindId, Place};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
+use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, Marks, More, ReadAt};
+use crate::data_views::settings::DisplaySettings;
+use crate::dates::SystemTime;
 use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
@@ -62,6 +69,9 @@ pub struct Plan {
     /// The query, on the first of the targets. Its parameters are still in it.
     query: Query,
     answers: Answers,
+    /// What the query that was written asks to have calculated (FS-047). The history keeps none of
+    /// it for such a run, so that a restored tab has none.
+    aggregations: Vec<Aggregation>,
 }
 
 /// One target, and how far it was read.
@@ -105,6 +115,11 @@ pub struct Line {
     removed: bool,
     /// What is on its way for it is not taken: its documents went while it was read.
     skips: bool,
+    /// The places among its documents of those that the local filter lets through, and how many of
+    /// them it judged; none while nothing is filtered.
+    passes: Option<List<usize>>,
+    judged: usize,
+    totals: Totals,
 }
 
 impl Line {
@@ -136,6 +151,9 @@ impl Line {
             gone: false,
             removed: false,
             skips: false,
+            passes: None,
+            judged: 0,
+            totals: Totals::default(),
         }
     }
 
@@ -189,6 +207,19 @@ impl Line {
     #[must_use]
     pub const fn is_loading(&self) -> bool {
         self.awaited || self.running.is_some()
+    }
+
+    /// The places among its rows of those that the local filter lets through; none while nothing is
+    /// filtered.
+    #[must_use]
+    pub const fn passes(&self) -> Option<&List<usize>> {
+        self.passes.as_ref()
+    }
+
+    /// What was calculated of it (FS-047).
+    #[must_use]
+    pub const fn totals(&self) -> &Totals {
+        &self.totals
     }
 
     /// Whether its next page can be asked for.
@@ -260,6 +291,11 @@ impl Line {
         } else {
             tr!("This target was not read.")
         }
+    }
+
+    /// Whether the server can be asked about it: its database is known and its connection is there.
+    const fn can_count(&self) -> bool {
+        self.this.is_some() && !self.gone
     }
 
     fn stop(&mut self) {
@@ -359,6 +395,41 @@ impl Body {
         line.shown = line.shown.saturating_add(1);
     }
 
+    /// Judges the documents by `filter` that it has not judged yet (FS-053). The conditions on an
+    /// ID take every document as one of the collection that the filter is written for.
+    fn pass(&mut self, filter: Option<&LocalFilter>) {
+        let home = filter.map(|filter| filter.conditions().spot());
+        let mut start = 0_usize;
+        for line in &mut self.lines {
+            let this = line.this.as_ref();
+            let passing = filter.zip(this.or_else(|| Some(filter?.conditions().this())));
+            let passing = passing.and_then(|(filter, this)| filter.passing(this));
+            if let Some((passing, home)) = passing.zip(home) {
+                let passes = line.passes.get_or_insert_default();
+                let new = self.rows.iter_from(start.saturating_add(line.judged));
+                let last = line.shown.saturating_sub(line.judged);
+                for (at, row) in (line.judged..).zip(new.take(last)) {
+                    let id = row.id.rsplit('/').next().unwrap_or_default();
+                    if passing.lets(row, || home.below(id)) {
+                        passes.push(at);
+                    }
+                }
+            } else {
+                line.passes = None;
+            }
+            line.judged = line.shown;
+            start = start.saturating_add(line.shown);
+        }
+    }
+
+    /// Has every document judged anew.
+    fn judge_anew(&mut self) {
+        for line in &mut self.lines {
+            line.passes = None;
+            line.judged = 0;
+        }
+    }
+
     /// Takes the documents of the target `at` from the one numbered `from` on out again.
     fn cut(&mut self, at: usize, from: usize) {
         let start = self.start(at);
@@ -379,6 +450,7 @@ impl Body {
     /// Counts anew what the documents hold: one that went, or is another one now, may have brought
     /// a name or a type.
     fn recount(&mut self) {
+        self.judge_anew();
         self.tally = Tally::anew(self.tally.watched().clone());
         for (at, row) in self.rows.iter().enumerate() {
             self.tally.read(at, row, true);
@@ -429,6 +501,10 @@ pub struct Several {
     pub halted: Option<Halted>,
     columns: Arc<Vec<Column>>,
     arranged: Arranged,
+    /// What is written over the documents that are loaded (FS-053), for the first target whose
+    /// database is known: a document that a condition names is one of that collection. It goes with
+    /// what is loaded.
+    filter: Option<LocalFilter>,
     revision: u64,
     loads: u64,
     behind: bool,
@@ -516,6 +592,7 @@ impl Several {
             halted: None,
             columns: Arc::default(),
             arranged,
+            filter: None,
             revision: 0,
             loads: 0,
             behind: false,
@@ -525,14 +602,19 @@ impl Several {
 
     /// `query` on `goals`, of which nothing was asked yet; none without a target that can be.
     pub(super) fn new(query: &Query, answers: Answers, goals: Vec<Goal>) -> Option<Self> {
+        let aggregations = query.aggregations.clone();
         let query = Query {
             target: goals.first()?.way.target()?,
             database: None,
-            // What is calculated is asked for apart, of one collection.
+            // What is calculated is asked for apart.
             aggregations: Vec::new(),
             ..query.clone()
         };
-        let plan = Some(Rc::new(Plan { query, answers }));
+        let plan = Some(Rc::new(Plan {
+            query,
+            answers,
+            aggregations,
+        }));
         let lines = goals.into_iter().map(Line::new).collect();
         let mut tab = Self::over(plan, lines, Arranged::default());
         if tab.pattern().is_some() {
@@ -569,6 +651,7 @@ impl Several {
             record: self.record.clone(),
             lost: self.lost,
             scrolled: self.scrolled,
+            filter: self.filter.clone(),
             ..Self::over(self.plan.clone(), lines, self.arranged.copied())
         }
     }
@@ -805,6 +888,73 @@ impl Several {
         }
     }
 
+    /// Has the documents of every target counted, or with `written` what the query asks for
+    /// calculated: of each what the server says, beside what was read of it (FS-010, FS-047).
+    pub(super) fn calculate(&mut self, engine: &Reader, written: bool) {
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        let query = if written {
+            Query {
+                aggregations: plan.aggregations.clone(),
+                ..plan.query.clone()
+            }
+        } else {
+            counting::counted(&plan.query)
+        };
+        if query.aggregations.is_empty() {
+            return;
+        }
+        for line in self.shown.lines.iter_mut().filter(|line| line.can_count()) {
+            let asks = (query.clone(), plan.answers.clone());
+            let time = line.first_read_time.clone();
+            let spot = line.goal.spot();
+            line.totals
+                .of_target(engine, &spot, line.goal.place(), asks, time);
+        }
+        self.show();
+    }
+
+    /// Asks again for the totals that did not come.
+    pub(super) fn calculate_again(&mut self, engine: &Reader) {
+        let lines = self.shown.lines.iter_mut();
+        for line in lines.filter(|line| line.can_count() && line.totals.halted().is_some()) {
+            let time = line.first_read_time.clone();
+            line.totals.again(engine, &line.goal.spot(), time);
+        }
+        self.show();
+    }
+
+    pub(super) fn stop_totals(&mut self) {
+        let lines = self.shown.lines.iter_mut();
+        lines.for_each(|line| line.totals.stop());
+        self.show();
+    }
+
+    pub(super) fn hide_totals(&mut self) {
+        let lines = self.shown.lines.iter_mut();
+        lines.for_each(|line| line.totals.hide());
+        self.show();
+    }
+
+    /// Whether the query that was written asks for totals.
+    #[must_use]
+    pub fn has_totals(&self) -> bool {
+        let plan = self.plan.as_ref();
+        plan.is_some_and(|plan| !plan.aggregations.is_empty())
+    }
+
+    /// Whether totals are on their way, and whether any are shown or were refused.
+    #[must_use]
+    pub fn totals(&self) -> (bool, bool) {
+        let mut lines = self.shown.lines.iter().map(Line::totals);
+        let running = lines.clone().any(Totals::is_running);
+        (
+            running,
+            lines.any(|it| it.shown().is_some() || it.halted().is_some()),
+        )
+    }
+
     /// Stops every target.
     pub(super) fn stop(&mut self) {
         self.fetch = None;
@@ -812,7 +962,10 @@ impl Several {
             let what = tr!("The targets were not read again: what is shown is from before.");
             self.halted = Some(Halted::stopped(what));
         }
-        self.shown.lines.iter_mut().for_each(Line::stop);
+        for line in &mut self.shown.lines {
+            line.stop();
+            line.totals.stop();
+        }
         self.show();
     }
 
@@ -955,6 +1108,13 @@ impl Several {
                 }
             }
         }
+        for line in &mut self.shown.lines {
+            if let Some(this) = &line.this
+                && line.totals.follow(this)
+            {
+                (over, changed) = (true, true);
+            }
+        }
         if changed {
             self.show();
         }
@@ -1044,12 +1204,28 @@ impl Several {
 
     fn replace(&mut self, body: Body) {
         self.shown = body;
+        self.shown.judge_anew();
+        self.renew_filter();
         self.columns = Arc::default();
         self.loads = self.loads.wrapping_add(1);
         self.show();
     }
 
+    /// Makes the filter once there is a database that its conditions can be of, and lets go of one
+    /// whose own is another by now.
+    fn renew_filter(&mut self) {
+        let mut lines = self.shown.lines.iter();
+        let home = lines.find_map(|line| Some((line.goal.spot(), line.this.clone()?)));
+        let kept = self.filter.take().filter(|filter| {
+            let written = filter.conditions();
+            home.as_ref()
+                .is_none_or(|(spot, this)| written.spot() == spot && written.this() == this)
+        });
+        self.filter = kept.or_else(|| home.map(|(spot, this)| LocalFilter::new(spot, this)));
+    }
+
     fn show(&mut self) {
+        self.shown.pass(self.filter.as_ref());
         let before = self.columns.iter();
         let known: HashMap<_, _> = before.map(|it| (&it.key, it.characters)).collect();
         // A column keeps its width while others are read.
@@ -1114,6 +1290,7 @@ impl Several {
         Some(Plan {
             query,
             answers: answers_of(got.answers),
+            aggregations: Vec::new(),
         })
     }
 
@@ -1165,6 +1342,74 @@ impl Several {
     #[must_use]
     pub fn laid(&self) -> Laid<'_> {
         Arranges::laid(self)
+    }
+
+    /// The local filter; none before anything was asked.
+    #[must_use]
+    pub const fn filter(&self) -> Option<&LocalFilter> {
+        self.filter.as_ref()
+    }
+
+    /// Changes the local filter, whose texts are written as `display` says, and shows what passes.
+    /// Reads nothing (FS-053).
+    pub fn change_filter<T>(
+        &mut self,
+        how: impl FnOnce(&mut LocalFilter) -> T,
+        display: (DisplaySettings, SystemTime),
+        edition: Edition,
+    ) -> Option<T> {
+        let filter = self.filter.as_mut()?;
+        let changed = how(filter);
+        filter.show_as(display.0, display.1, edition);
+        self.shown.judge_anew();
+        self.show();
+        Some(changed)
+    }
+
+    /// How many of the loaded rows are shown, while they are filtered.
+    #[must_use]
+    pub fn filtered(&self) -> Option<String> {
+        let passed = self.passed()?;
+        Some(tr!(
+            "{shown} of {total} loaded rows",
+            shown = passed.to_string(),
+            total = self.shown.rows.len().to_string()
+        ))
+    }
+
+    /// How many rows the local filter lets through; none while nothing is filtered.
+    #[must_use]
+    pub fn passed(&self) -> Option<usize> {
+        let passes = self.shown.lines.iter().filter_map(Line::passes);
+        passes
+            .map(List::len)
+            .reduce(|all, passes| all.saturating_add(passes))
+    }
+
+    /// The fields that conditions of the local filter are on and the query did not ask for.
+    #[must_use]
+    pub fn filter_misses(&self) -> Vec<String> {
+        let asked = self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.query.projected_fields());
+        let filter = self.filter.as_ref();
+        filter
+            .map(|filter| filter.misses(asked))
+            .unwrap_or_default()
+    }
+
+    /// The fields that have a column, which complete what is typed in the filter.
+    #[must_use]
+    pub fn known_fields(&self) -> Vec<Known> {
+        let columns = self.columns.iter();
+        let known = |column: &Column| {
+            Some(Known {
+                path: column.key.field()?.format(),
+                kind: column.kind,
+            })
+        };
+        columns.filter_map(known).collect()
     }
 
     /// Rises with everything that changes what is shown.
@@ -1282,6 +1527,12 @@ impl Several {
     pub fn unread(&self) -> u64 {
         let lines = self.shown.lines.iter();
         lines.fold(0, |sum, line| sum.saturating_add(line.unread()))
+    }
+
+    /// How many documents are not searched, because they cannot be read (SEC-061).
+    #[must_use]
+    pub fn unread_beside(&self) -> Option<String> {
+        beside_unread(self.unread())
     }
 
     /// Why nothing is done with everything at once (SEC-061).

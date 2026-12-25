@@ -643,7 +643,7 @@ fn a_reset_of_which_a_part_failed_says_which_settings_are_as_they_were() {
         &mut stage,
         "Only some of the settings were reset. These were not: Projects in the switcher, \
          Place of short messages, Seconds a short message stays, Say when an action succeeded, \
-         Count reads and writes in the status bar.",
+         Show the count of reads and writes in the status bar.",
     );
     assert!(!says(&mut stage, "The settings were not reset."));
     assert!(!says(&mut stage, DONE));
@@ -1014,7 +1014,13 @@ fn a_tab_takes_the_data_from_another_one_only_when_it_is_asked_to() {
     let rig = Rig::over(PlatformKind::Web, Some(&saved));
     *rig.other_tab.lock().unwrap() = other;
     let mut stage = rig.mount(first());
-    assert_says(&mut stage, "the other one saves nothing more");
+    for said in [
+        "the other one saves nothing more",
+        "is cancelled, and it is then not known whether it was made",
+        "sign-ins that it keeps for its session only are dropped",
+    ] {
+        assert_says(&mut stage, said);
+    }
     pictures(&rig, &mut stage, "store-take-over", false);
     rig.adapt(&mut stage, tall());
     // Trying again asks for the data and takes it from no one.

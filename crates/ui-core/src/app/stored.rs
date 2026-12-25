@@ -113,7 +113,8 @@ pub(super) fn unanswered(error: &Error) -> bool {
 }
 
 /// The notice of a store that another tab has, where it can be taken from that one (ARC-045): what
-/// that does to both of them.
+/// that does to both of them, also to a change that the other one is just sending (SEC-125) and to
+/// what it keeps for its session only (SEC-076).
 #[must_use]
 pub fn take_over_notice() -> Notice {
     Notice {
@@ -121,7 +122,9 @@ pub fn take_over_notice() -> Notice {
         message: tr!(
             "FireCraft is open in another tab, which uses your saved data, so this tab changes \
              nothing saved. If you take over, this tab saves from then on and the other one saves \
-             nothing more: changes that are open there can no longer be saved from there."
+             nothing more: changes that are open there can no longer be saved from there. A change \
+             that it is just sending is cancelled, and it is then not known whether it was made. \
+             Keys, tokens and sign-ins that it keeps for its session only are dropped."
         ),
         retry: true,
     }

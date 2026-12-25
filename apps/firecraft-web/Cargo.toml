@@ -8,12 +8,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The start of the page and the engine's adapters, without an interface toolkit: what a host of
+# any interface needs.
+[lib]
+name = "firecraft_web_host"
+path = "src/lib.rs"
+
 [[bin]]
 name = "firecraft-web"
 path = "src/main.rs"
 
 # The app exists only in the WebAssembly build; on other targets it is an empty program (see
-# `src/main.rs`), which needs none of these.
+# `src/main.rs`) and an empty library, which need none of these.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe.workspace = true
 firecraft-engine.workspace = true
@@ -21,6 +27,7 @@ firecraft-model.workspace = true
 firecraft-platform-web.workspace = true
 firecraft-ports.workspace = true
 firecraft-ui.workspace = true
+firecraft-ui-core.workspace = true
 
 [lints]
 workspace = true

@@ -18,7 +18,7 @@ use firecraft_platform_web::{
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, KeyProtector, KvStore, Logger, PlatformKind, shared,
 };
-use firecraft_ui::app::{Persistence, PersistentStorage};
+use firecraft_ui_core::app::persist::{Persistence, PersistentStorage};
 
 /// The browser's store as the engine opens it. The key protector is made once and kept for the
 /// page's life: it opens its own connection to the database at its first call, and closes it
@@ -59,6 +59,7 @@ impl StoreSource for BrowserStore {
 
 /// The page's signer: one for its life, shared by the network, which signs with it, and the key
 /// protector, which hands it the keys saved under the passphrase at every unlock (SEC-078).
+#[must_use]
 pub fn signer() -> Arc<WebSigner> {
     shared(WebSigner::new())
 }
@@ -66,6 +67,7 @@ pub fn signer() -> Arc<WebSigner> {
 /// The store's ports in the browser. Nothing is opened here: the engine opens the store on a
 /// task. Two tabs are kept apart by the store's epoch (ARC-045), and credentials are held for the
 /// session only, unless the user saves one under a passphrase (SEC-076, SEC-078).
+#[must_use]
 pub fn ports(signer: &Arc<WebSigner>) -> StorePorts {
     let keys = WebKeyProtector::new().with_signer(Arc::clone(signer));
     StorePorts {
@@ -85,6 +87,7 @@ pub fn ports(signer: &Arc<WebSigner>) -> StorePorts {
 /// account keys ([`signer`]);
 /// no Google sign-in (M11) and no `gcloud` (a page runs no program); and emulators on loopback,
 /// asked on their ports alone, since a page reads no locator file (CON-030, SEC-070).
+#[must_use]
 pub fn network(logger: &Logger, signer: Arc<WebSigner>) -> NetworkPorts {
     let policy = EgressPolicy::fixed();
     NetworkPorts {

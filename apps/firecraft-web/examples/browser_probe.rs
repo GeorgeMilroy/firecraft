@@ -4304,16 +4304,6 @@ mod vault {
     }
 }
 
-/// The app's own store and network adapters, as `src/store.rs` makes them, for `mod app`.
-#[cfg(target_arch = "wasm32")]
-#[path = "../src/store.rs"]
-#[expect(
-    dead_code,
-    reason = "the probe drives the store and the network; the persistent storage of the \
-              interface is the app's alone"
-)]
-mod store;
-
 /// The passphrase of the web vault (SEC-078), for `crates/testkit/tests/web/web_vault.rs`.
 #[cfg(target_arch = "wasm32")]
 #[path = "browser_probe/web_vault.rs"]
@@ -4425,8 +4415,8 @@ mod app {
             capabilities: capabilities_here(),
         })
         .map_err(|error| format!("the registry: {}", describe(&error)))?;
-        let signer = crate::store::signer();
-        let network = crate::store::network(&logger, Arc::clone(&signer));
+        let signer = firecraft_web_host::store::signer();
+        let network = firecraft_web_host::store::network(&logger, Arc::clone(&signer));
         let ports = Ports {
             spawner: Arc::new(BrowserSpawner),
             clock,
@@ -4435,7 +4425,7 @@ mod app {
         let engine = Engine::with_network(
             registry,
             ports,
-            Some(crate::store::ports(&signer)),
+            Some(firecraft_web_host::store::ports(&signer)),
             Some(network),
             None,
         );

@@ -1287,7 +1287,8 @@ fn a_change_that_left_is_not_waited_for_once_the_store_is_lost() {
 }
 
 /// An answer that is there as the store is lost is told as it is, though no outcome can be written
-/// any more; a change that has not left is not sent, and a read goes on (ARC-045).
+/// any more; a change that has not left is not sent and says that the store is held elsewhere,
+/// unless the user had cancelled it before; and a read goes on (ARC-045).
 #[test]
 fn the_loss_of_the_store_stops_what_has_not_left_and_no_read() {
     covers!("ARC-045");
@@ -1312,12 +1313,49 @@ fn the_loss_of_the_store_stops_what_has_not_left_and_no_read() {
     let reading = project.rig.writer().invoke("firestore.documents.get", &got);
     project.rig.spawner.run_until_stalled();
     assert!(!change.is_ended() && !reading.is_ended());
+    let mut cancelled = project.rig.writer().invoke(UPDATE, &params);
+    project.rig.spawner.run_until_stalled();
+    cancelled.cancel();
     let _other = project.source.lock.take_over();
     project.rig.spawner.run_until_stalled();
-    let ended = block_on(change.outcome()).unwrap().unwrap_err();
-    assert_eq!(ended.category(), Category::Cancelled);
+    held_elsewhere(&block_on(change.outcome()).unwrap().unwrap_err());
+    let ended = block_on(cancelled.outcome()).unwrap().unwrap_err();
+    assert_eq!(ended.code(), crate::CANCELLED);
     assert!(project.commits().is_empty());
     assert!(!reading.is_ended(), "a read is not stopped");
+}
+
+/// `error` says that the change was not made because another tab holds the store.
+fn held_elsewhere(error: &Error) {
+    assert_eq!(error.code().as_str(), "activity.log_unavailable");
+    let state = error.fact("state").unwrap();
+    assert_eq!(state, firecraft_model::text!("held_elsewhere").into());
+}
+
+/// The store is lost after the entry was written and before the change is sent: nothing is sent,
+/// nothing is counted as written, and the entry stays without an outcome (ARC-045, SEC-125).
+#[test]
+fn a_store_lost_between_the_entry_and_the_change_sends_nothing() {
+    covers!("ARC-045", "SEC-125");
+    let project = project();
+    let (lock, kept) = (project.source.lock.clone(), Arc::new(Mutex::new(None)));
+    let guard = Arc::clone(&kept);
+    project.source.kv.once_written(move || {
+        *guard.lock().unwrap() = Some(lock.take_over());
+    });
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    assert!(kept.lock().unwrap().take().is_some(), "the lock was taken");
+    held_elsewhere(done.error());
+    assert!(project.commits().is_empty());
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    let metered = project.rig.meter()["connections"].to_string();
+    assert!(metered.contains("\"writes\":0"), "{metered}");
+    assert!(!metered.contains("\"writes\":1"), "{metered}");
+    let entry = entry_left(&project);
+    assert_eq!(entry["command"], UPDATE);
+    assert_eq!(entry["outcome"], "unknown");
+    assert!(entry["counts"].is_null());
 }
 
 // ----- the log ---------------------------------------------------------------------------------

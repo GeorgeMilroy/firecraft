@@ -1380,10 +1380,12 @@ pub(crate) async fn send(
     let (number, _) = activity::begin(store, entry, snapshots)
         .await
         .map_err(|error| safety::log_unavailable(&error))?;
+    // The lock is asked itself: the task that waits for its loss may not have run yet.
+    let lost = slot.lock_lost();
     drop(slot);
     context.local().changed(|changes| changes.activity = true);
 
-    if context.is_store_lost() {
+    if lost || context.is_store_lost() {
         // Nothing has left: the entry stays without an outcome, which only its holder may write.
         return Err(safety::log_unavailable(
             &StoreState::HeldElsewhere.unavailable(),

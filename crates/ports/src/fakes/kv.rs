@@ -28,6 +28,15 @@ struct Copy {
     whole: bool,
 }
 
+/// What a test lets happen, once.
+struct Happening(Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for Happening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Happening")
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     tables: Tables,
@@ -54,6 +63,8 @@ struct State {
     interjected: Vec<Interjection>,
     /// The failure to queue once the next batch over the whole store commits.
     after_whole: Option<(&'static str, Error)>,
+    /// What happens once the next batch committed.
+    after_batch: Option<Happening>,
 }
 
 /// A change another writer makes: the operation it lands before, the table, the key and the
@@ -194,6 +205,12 @@ impl FakeKvStore {
     /// store has committed: what an operation that has done its work reads afterwards.
     pub fn fail_after_whole(&self, operation: &'static str, error: Error) {
         lock(&self.state).after_whole = Some((operation, error));
+    }
+
+    /// Lets `happens` happen as soon as the next batch has committed, before its writer learns of
+    /// it. It must not use this store.
+    pub fn once_written(&self, happens: impl FnOnce() + Send + 'static) {
+        lock(&self.state).after_batch = Some(Happening(Box::new(happens)));
     }
 
     /// Lifts [`FakeKvStore::cut_after`]: the next process can write again.
@@ -498,6 +515,9 @@ impl KvStore for FakeKvStore {
                         state.tables = next;
                         state.writes_left = left.map(|left| left.saturating_sub(1));
                         state.committed = state.committed.saturating_add(1);
+                        if let Some(Happening(happens)) = state.after_batch.take() {
+                            happens();
+                        }
                         self.faults.take(Self::WRITE_UNCERTAIN).map_or(Ok(()), Err)
                     }),
                 }

@@ -47,7 +47,10 @@
 //!
 //! The loss of the store to another tab is stronger than a cancel (ARC-045): it cancels every
 //! running invocation that changes remote data, and a change that has left is waited for no
-//! longer. Its outcome is then unknown, and is said to be.
+//! longer. Its outcome is then unknown, and is said to be. One stopped before it left ends as
+//! `Failed` and not as `Cancelled`, since nobody cancelled it: with the error of a change that
+//! cannot be logged, whose state says that the store is held elsewhere. `Cancelled` stays the end
+//! of one that the user had cancelled before the loss.
 //!
 //! A cancel that arrives after the end has been queued changes nothing.
 //!
@@ -95,7 +98,9 @@ use firecraft_model::{
 use firecraft_ports::{BoxFuture, Clock, Logger, MaybeSend, MaybeSync};
 use serde_json::Value;
 
+use crate::local::StoreState;
 use crate::recorded::RunRecord;
+use crate::safety;
 
 /// Something the engine calls when an invocation has events to read after having none, and when
 /// its terminal event arrives, so that the interface can repaint then, and only then (ARC-043).
@@ -226,6 +231,8 @@ struct State<T> {
     kept: bool,
     /// The instance lost the store while the invocation ran ([`Stop::store_lost`]).
     store_lost: bool,
+    /// That loss is what cancelled the invocation; the user had not.
+    stopped_by_loss: bool,
     /// The handle has been dropped: nobody will read what is queued.
     consumer_gone: bool,
     /// Wakes whoever awaits the next event.
@@ -282,6 +289,7 @@ impl<T> Channel<T> {
                 cancelled: false,
                 kept: false,
                 store_lost: false,
+                stopped_by_loss: false,
                 consumer_gone: false,
                 consumer: None,
                 task: None,
@@ -424,12 +432,25 @@ impl<T> Channel<T> {
                 return;
             }
             state.store_lost = true;
+            state.stopped_by_loss |= !state.cancelled;
             state.task.clone()
         };
         self.cancel();
         // The cancel wakes nobody when the user had cancelled before.
         if let Some(task) = task {
             task.wake();
+        }
+    }
+
+    /// The end of an invocation whose work was dropped, or stopped because of a cancel: what
+    /// cancelled it.
+    fn end_of_stopped(&self) -> Event<T> {
+        if self.lock().stopped_by_loss {
+            Event::Failed(safety::log_unavailable(
+                &StoreState::HeldElsewhere.unavailable(),
+            ))
+        } else {
+            Event::Cancelled
         }
     }
 
@@ -773,7 +794,7 @@ trait Cancel: MaybeSend + MaybeSync {
 
 /// A running invocation that changes remote data, stopped when this instance loses the store.
 pub(crate) trait Stop: MaybeSend + MaybeSync {
-    /// Cancels the invocation because of the loss (ARC-045).
+    /// Stops the invocation because of the loss (ARC-045).
     fn store_lost(&self);
 }
 
@@ -889,6 +910,18 @@ pub(crate) struct Run<T> {
     pub(crate) log: RunLog,
 }
 
+impl<T> Run<T> {
+    /// Ends the invocation whose work a cancel stopped, or the loss of the store.
+    fn stopped(&self) {
+        let end = self.channel.end_of_stopped();
+        match &end {
+            Event::Failed(error) => self.log.failed(error),
+            _ => self.log.cancelled(),
+        }
+        self.channel.push(end);
+    }
+}
+
 impl<T> Future for Run<T> {
     type Output = ();
 
@@ -904,8 +937,7 @@ impl<T> Future for Run<T> {
             || (this.log.started.is_none() && !this.channel.push(Event::Started));
         if cancelled {
             this.work = None;
-            this.log.cancelled();
-            this.channel.push(Event::Cancelled);
+            this.stopped();
             return Poll::Ready(());
         }
         if this.log.started.is_none() {
@@ -936,8 +968,7 @@ impl<T> Future for Run<T> {
                         if error.category() == Category::Cancelled
                             && this.channel.is_cancelled() =>
                     {
-                        this.log.cancelled();
-                        this.channel.push(Event::Cancelled);
+                        this.stopped();
                     }
                     Err(error) => {
                         this.log.failed(&error);
@@ -956,8 +987,7 @@ impl<T> Drop for Run<T> {
             // Work dropped after a cancel ends as the cancel, as the module documentation says,
             // even when the runtime rather than the task dropped it.
             if self.channel.is_cancelled() {
-                self.log.cancelled();
-                self.channel.push(Event::Cancelled);
+                self.stopped();
                 return;
             }
             let error = Error::new(Category::Internal, error_code!("command.abandoned"));

@@ -45,34 +45,46 @@ const MOST: usize = 4;
 
 /// Where the lines at the foot of what is shown are in the frame that is laid out now.
 #[derive(Default)]
-struct Feet(Vec<Bounds<Pixels>>);
+struct Feet {
+    lines: Vec<Bounds<Pixels>>,
+    /// Where the status bar begins, on which those at the bottom stand.
+    ground: Option<Pixels>,
+}
 
 impl Global for Feet {}
 
 impl Feet {
-    /// How far down the lines begin that stand one on another at the bottom, in the lower half of
+    /// How far down the lines begin that stand one on another on the status bar, or at the edge of
     /// a window of this height. Those of a pane above another one are not at the bottom.
     fn top(mut self, height: Pixels) -> Option<Pixels> {
-        let middle = px(f32::from(height) / 2.0);
-        self.0.retain(|line| line.top() > middle);
-        self.0.sort_by_key(|line| std::cmp::Reverse(line.bottom()));
-        let mut lines = self.0.into_iter();
-        let first = lines.next()?;
-        Some(lines.fold(first.top(), |top, line| {
+        let ground = self.ground.unwrap_or(height);
+        self.lines
+            .sort_by_key(|line| std::cmp::Reverse(line.bottom()));
+        let top = self.lines.into_iter().fold(ground, |top, line| {
             // Two of them share the edge between them.
             if px(f32::from(line.bottom()) + 1.0) >= top {
                 top.min(line.top())
             } else {
                 top
             }
-        }))
+        });
+        (top < ground).then_some(top)
     }
 }
 
 /// Marks the line that it is put in, at the foot of what is shown: no toast covers it.
 pub fn clear_of_toasts() -> impl IntoElement {
+    marking(|feet, bounds| feet.lines.push(bounds))
+}
+
+/// Marks the status bar, on which the lines stand that are at the bottom of the window.
+pub fn ground_of_toasts() -> impl IntoElement {
+    marking(|feet, bounds| feet.ground = Some(bounds.top()))
+}
+
+fn marking(mark: impl FnOnce(&mut Feet, Bounds<Pixels>) + 'static) -> impl IntoElement {
     canvas(
-        |bounds, _, cx| cx.default_global::<Feet>().0.push(bounds),
+        move |bounds, _, cx| mark(cx.default_global::<Feet>(), bounds),
         |_, (), _, _| {},
     )
     .absolute()
@@ -512,7 +524,11 @@ mod toasts_at_the_bottom {
         let line = |(top, bottom): &(f32, f32)| {
             Bounds::new(point(px(0.0), px(*top)), size(px(wide), px(bottom - top)))
         };
-        Feet(lines.iter().map(line).collect())
+        let ground = 772.0;
+        Feet {
+            lines: lines.iter().map(line).collect(),
+            ground: Some(px(ground)),
+        }
     }
 
     #[test]
@@ -525,8 +541,8 @@ mod toasts_at_the_bottom {
         // One stands on another; in two panes side by side the higher one counts.
         assert_eq!(top(&[(710.0, 740.0), (740.0, 772.0)]), Some(710.0));
         assert_eq!(top(&[(740.0, 772.0), (700.0, 772.0)]), Some(700.0));
-        // That of the pane above, and one in the upper half, are not at the foot of the window.
+        // That of the pane above is not at the bottom, whether the one below has a foot or not.
         assert_eq!(top(&[(420.0, 450.0), (740.0, 772.0)]), Some(740.0));
-        assert_eq!(top(&[(300.0, 330.0)]), None);
+        assert_eq!(top(&[(600.0, 632.0)]), None);
     }
 }

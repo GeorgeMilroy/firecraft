@@ -29,7 +29,7 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
-use crate::components::toast::Manner;
+use crate::components::toast::{Manner, ground_of_toasts};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
@@ -324,6 +324,7 @@ impl AppView {
             .bg(c.surface)
             .border_t(theme.hairline)
             .border_color(c.border)
+            .child(ground_of_toasts())
             .child(
                 div()
                     .flex_none()

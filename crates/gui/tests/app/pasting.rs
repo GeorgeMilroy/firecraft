@@ -311,7 +311,8 @@ fn a_notice_that_stays_leaves_the_foot_of_the_table_free() {
         stage.resize(size.width, size.height);
         rig.settle(&mut stage);
         assert!(has(&mut stage, "Button", "Undo"));
-        let [_, _, _, bottom] = stage.node("Button", "Dismiss").bounds.unwrap();
+        let notice = stage.node("Status", "The document was saved.");
+        let [_, _, _, bottom] = notice.bounds.unwrap();
         let [_, top, ..] = stage.node("Button", "Filter loaded rows").bounds.unwrap();
         assert!(bottom <= top, "{bottom}, {top}");
         rig.click(&mut stage, "Button", "Filter loaded rows");
@@ -321,4 +322,31 @@ fn a_notice_that_stays_leaves_the_foot_of_the_table_free() {
         assert!(says(&mut stage, "1 of 7 loaded rows"));
         assert!(has(&mut stage, "Button", "Undo"), "it stays");
     }
+}
+
+/// The foot of the upper of two panes is not at the bottom of the window: a notice does not stand
+/// on it in the middle, wherever the edge between the panes is.
+#[test]
+fn a_notice_stands_at_the_bottom_when_only_the_pane_above_has_a_foot() {
+    covers!(UI: "UX-353", "UX-022");
+    let rig = stocked();
+    let mut stage = rig.mount(Setup::new(1920.0, 1000.0));
+    collection(&rig, &mut stage, "users");
+    paste(&rig, &mut stage, "36", "37");
+    rig.click(&mut stage, "Button", "Paste into 1 document");
+    let bottom = |stage: &mut Stage<AppView>| {
+        let notice = stage.node("Status", "The document was saved.");
+        notice.bounds.unwrap()[3]
+    };
+    let above_the_foot = bottom(&mut stage);
+    menu_of(&rig, &mut stage, "Tab", "users");
+    rig.click(&mut stage, "MenuItem", "Split below");
+    // The pane below was not loaded, and has no foot.
+    let (x, y) = stage.node("Splitter", "Between pane 1 and pane 2").middle();
+    stage.drag((x, y), (x, y + 200.0));
+    rig.settle(&mut stage);
+    let [_, foot, ..] = stage.node("Button", "Filter loaded rows").bounds.unwrap();
+    assert!(foot > 600.0 && foot < 850.0, "{foot}");
+    let now = bottom(&mut stage);
+    assert!(now > above_the_foot, "{now}, {above_the_foot}");
 }

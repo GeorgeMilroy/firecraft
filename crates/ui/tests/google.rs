@@ -916,6 +916,38 @@ fn each_ending_of_signing_out_is_said_and_an_unconfirmed_one_names_the_page() {
     assert_eq!(signing.google.sent_to("/revoke"), 0);
 }
 
+/// Google was asked, and then the account could not be removed: both are said, with the page where the
+/// access is removed when Google did not confirm that it ended.
+#[test]
+fn a_sign_out_that_does_not_finish_says_what_google_answered() {
+    covers!(UI: "CON-106");
+    for revoke in [Revoke::Confirms, Revoke::Refuses] {
+        let signing = Signing::new();
+        let mut harness = with_account(&signing, WIDE);
+        signing.google.revoke(revoke);
+        ask_sign_out(&signing, &mut harness);
+        signing.saved.kv.cut_after(0);
+        let title = format!("Sign out {ADDRESS}?");
+        let dialog = harness.get_by_role_and_label(Role::Dialog, &title);
+        dialog
+            .get_by_role_and_label(Role::Button, "Sign out")
+            .click_accesskit();
+        harness.run_ok();
+        signing.settle(&mut harness);
+        signing.saved.kv.restore();
+        let shown = everything(&harness);
+        let answered = if revoke == Revoke::Confirms {
+            "Google confirmed that the access of"
+        } else {
+            "Google was asked to end the access of"
+        };
+        assert!(shown.contains(answered), "{shown}");
+        assert!(shown.contains("could not remove the account from this device"));
+        assert_eq!(shown.contains(MANUAL_PAGE), revoke == Revoke::Refuses);
+        assert_eq!(signing.accounts().len(), 1);
+    }
+}
+
 // ----- signing in again and granting -----------------------------------------------------------
 
 /// An account kept with the projects listed and one connection, whose grant Google then ended,

@@ -934,6 +934,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - While a Google account is being signed out, no project of it can be added and it cannot be signed
   in again. A connection that the question did not name is no longer removed with the account: it
   stays, needs a sign-in, and is told of.
+- A sign-out that fails after Google was asked to end the access says what Google answered. An account
+  whose saved data was erased meanwhile is signed out, instead of ending with an error.
 - A service account key whose file names no key ID is compared with the other saved keys, or said to
   stay perhaps where that is not possible, instead of being said to be deleted.
 - The question about removing a connection says what becomes of its key, and is asked again when that

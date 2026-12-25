@@ -89,7 +89,10 @@ pub const ANSWER_INVALID: ErrorCode = error_code!("connections.google.answer_inv
 pub const DECISION_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 /// The page of the Google Account where the user removes FireCraft's access by hand (KC-387).
-pub const MANUAL_REVOCATION_PAGE: &str = "https://myaccount.google.com/permissions";
+pub const MANUAL_REVOCATION_PAGE: &str = MANUAL_PAGE.as_str();
+
+/// [`MANUAL_REVOCATION_PAGE`] as a fact of an error.
+pub(crate) const MANUAL_PAGE: StaticText = text!("https://myaccount.google.com/permissions");
 
 /// The next step the interface offers for a Google sign-in that needs attention (CON-130), as
 /// the fact `next` of the error.

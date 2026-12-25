@@ -2222,6 +2222,87 @@ fn what_began_before_a_sign_out_is_not_kept_during_it() {
     assert_eq!(rig.stored("connections"), 0);
 }
 
+/// A sign-out that the store ends after Google was asked says what Google answered, and the account
+/// can be signed out again (CON-106).
+#[test]
+fn a_sign_out_that_the_store_ends_says_what_became_of_the_revocation() {
+    covers!("CON-106");
+    for (revoke, told) in [
+        (Revoke::Confirms, "confirmed"),
+        (Revoke::Refuses, "not_confirmed"),
+        (Revoke::NeverAnswers, "not_confirmed"),
+    ] {
+        let (source, browser) = (new_source(), Browser::new());
+        let google = Google::new(&source);
+        let web = Made {
+            fencing: Fencing::Epoch,
+            ..DESKTOP
+        };
+        let rig = rig_with(&source, &google, &browser, &web);
+        rig.set_client();
+        let account = rig.keep_account();
+        google.set(|google| google.revoke = revoke);
+        // Another tab raises the epoch: reading goes on, and the deletion is refused.
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(source.kv.clone()),
+            keys: Arc::new(source.keys.clone()),
+            random: Arc::new(FakeRandom::with_seed(29)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        let families = &firecraft_store::M1_FAMILIES;
+        let other = firecraft_store::Store::open(ports, families, Fencing::Epoch);
+        drop(block_on(other).unwrap().unwrap());
+        let params = json!({ "account": account });
+        let mut running = rig.start("connections.remove_credential", &params, Some(ADDRESS));
+        rig.spawner.run_until_stalled();
+        rig.clock.advance(Duration::from_secs(10));
+        rig.spawner.run_until_stalled();
+        let error = block_on(running.outcome()).unwrap().unwrap_err();
+        assert_eq!(error.code(), firecraft_store::errors::STORE_LOST);
+        assert_eq!(google.to("/revoke").len(), 1);
+        let fact = |name| error.fact(name).map(|value| value.to_string());
+        assert_eq!(fact("revocation").as_deref(), Some(told), "{revoke:?}");
+        let page = (told != "confirmed").then_some(super::MANUAL_REVOCATION_PAGE);
+        assert_eq!(fact("manual_page").as_deref(), page, "{revoke:?}");
+
+        assert_eq!(rig.accounts().len(), 1, "it is still here");
+        let mut again = rig.start("connections.remove_credential", &params, Some(ADDRESS));
+        rig.spawner.run_until_stalled();
+        rig.clock.advance(Duration::from_secs(10));
+        rig.spawner.run_until_stalled();
+        block_on(again.outcome()).unwrap().unwrap();
+        assert!(rig.accounts().is_empty());
+    }
+}
+
+/// An account whose credential the user deleted in another way while Google was asked is signed out,
+/// and what became of the revocation is told as always (CON-106).
+#[test]
+fn an_account_that_is_gone_by_then_is_signed_out() {
+    covers!("CON-106");
+    for (command, params, confirm) in [
+        ("data.erase_all", json!({}), "erase"),
+        (
+            "data.clear",
+            json!({ "family": "credentials" }),
+            "credentials",
+        ),
+    ] {
+        let rig = rig();
+        rig.set_client();
+        let account = rig.keep_account();
+        rig.add_project(&account, "demo-project");
+        let running = signs_out(&rig, &account);
+        rig.run_confirmed(command, &params, Some(confirm)).unwrap();
+        let out = gives_up(&rig, running);
+        assert_eq!(out["revocation"], "not_confirmed", "{command}");
+        assert_eq!(out["manual_page"], super::MANUAL_REVOCATION_PAGE);
+        assert_eq!(out["left"], json!([]), "{command}");
+        assert_eq!(rig.stored("connections"), 0, "{command}");
+        assert!(rig.accounts().is_empty(), "{command}");
+    }
+}
+
 /// A sign-out that was cancelled while Google was asked no longer holds the account (CON-106).
 #[test]
 fn a_cancelled_sign_out_lets_the_account_be_used_again() {

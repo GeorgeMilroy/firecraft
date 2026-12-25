@@ -22,7 +22,8 @@ use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::google::account_confirmation;
 use crate::commands::usage_history::copy_facts;
 use crate::connections::google::{
-    MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, SigningOut, attention_of, secret_copy, sign_in_of,
+    MANUAL_PAGE, MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, SigningOut, attention_of, secret_copy,
+    sign_in_of,
 };
 use crate::connections::removal;
 use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
@@ -407,6 +408,45 @@ pub enum Revocation {
     AlreadyEndedByGoogle,
 }
 
+impl Revocation {
+    /// The fact of an error that says what became of the revocation before the sign-out failed.
+    const FACT: StaticText = text!("revocation");
+    /// The fact of such an error that holds [`MANUAL_REVOCATION_PAGE`].
+    const PAGE: StaticText = text!("manual_page");
+
+    const fn text(self) -> StaticText {
+        match self {
+            Self::Confirmed => text!("confirmed"),
+            Self::NotConfirmed => text!("not_confirmed"),
+            Self::AlreadyEndedByGoogle => text!("already_ended_by_google"),
+        }
+    }
+
+    /// `error`, which ended a sign-out after its revocation, with what became of that (CON-106).
+    fn told_with(self, error: Error) -> Error {
+        let error = error.with_fact(Self::FACT, self.text());
+        if self == Self::NotConfirmed {
+            error.with_fact(Self::PAGE, MANUAL_PAGE)
+        } else {
+            error
+        }
+    }
+
+    /// What became of the revocation when a sign-out failed with `error` after it; `None` when it
+    /// failed before Google was asked.
+    #[must_use]
+    pub fn before(error: &Error) -> Option<Self> {
+        let told = error.fact(Self::FACT.as_str())?;
+        [
+            Self::Confirmed,
+            Self::NotConfirmed,
+            Self::AlreadyEndedByGoogle,
+        ]
+        .into_iter()
+        .find(|one| told == one.text().into())
+    }
+}
+
 /// What `connections.remove_credential` did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RemoveCredentialOutput {
@@ -624,6 +664,27 @@ async fn sign_out(
             }
         }
     };
+    let ended = end_sign_out(context, credential, named).await;
+    // Google was asked already, and nobody else will say so: the account may still be here.
+    let (removed, left) = ended.map_err(|error| revocation.told_with(error))?;
+    Ok(RemoveCredentialOutput {
+        removed,
+        revocation: Some(revocation),
+        manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
+        others,
+        perhaps: 0,
+        left,
+    })
+}
+
+/// The part of **Sign out** that follows the revocation: deletes the credential with the connections
+/// `named` that still lead where they led. Returns the connections that went and those that stay.
+async fn end_sign_out(
+    context: &Context,
+    credential: &RecordId,
+    named: &[(RecordId, LeadsTo)],
+) -> Result<(Vec<String>, Vec<String>), Error> {
+    let net = context.local().net();
     let mut slot = open(context).await?;
     let (store, keeper, book) = slot.connections()?;
     let stands = |(id, leads): &&(RecordId, LeadsTo)| {
@@ -649,8 +710,9 @@ async fn sign_out(
         }
     }
     // One that was named and led elsewhere by then stays too, though it was said to go.
-    let stayed = users
+    let stayed = named
         .iter()
+        .map(|(id, _)| id)
         .filter(|id| !left.contains(id) && book.entries.contains_key(id));
     let left: Vec<RecordId> = left.iter().chain(stayed).cloned().collect();
     drop(slot);
@@ -664,14 +726,7 @@ async fn sign_out(
             changes.connections.changed.extend(left.iter().cloned());
         });
     }
-    Ok(RemoveCredentialOutput {
-        removed,
-        revocation: Some(revocation),
-        manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
-        others,
-        perhaps: 0,
-        left,
-    })
+    Ok((removed, left))
 }
 
 impl Command for RemoveCredential {

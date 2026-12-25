@@ -13,7 +13,9 @@ use firecraft_engine::commands::google::{
     ListAccountsOutput, ListAccountsParams,
 };
 use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
-use firecraft_engine::connections::google::{AccountView, DECISION_EXPIRED, NO_DECISION};
+use firecraft_engine::connections::google::{
+    AccountView, DECISION_EXPIRED, MANUAL_REVOCATION_PAGE, NO_DECISION,
+};
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE,
@@ -77,6 +79,12 @@ pub enum Outcome {
     Unconfirmed {
         address: String,
         page: String,
+    },
+    /// The sign-out failed after Google was asked to end the access, and the page where that is done
+    /// by hand when Google did not confirm it.
+    Unfinished {
+        report: ErrorReport,
+        page: Option<String>,
     },
     /// A sign-in whose question was closed was not kept: the page where its access is removed.
     Declined {
@@ -551,7 +559,51 @@ pub fn left_behind(count: usize) -> String {
     )
 }
 
+/// What to say of a sign-out of `address` that failed with `error` after Google was asked to end the
+/// access, and the page where that is done by hand when Google did not confirm it (CON-106); `None`
+/// when it failed before.
+#[must_use]
+pub fn unfinished(address: &str, error: &Error) -> Option<(ErrorReport, Option<String>)> {
+    let failure = failure(error);
+    let (sentence, page) = match Revocation::before(error)? {
+        Revocation::Confirmed => (
+            tr!(
+                "Google confirmed that the access of {address} ended, but FireCraft could not \
+                 remove the account from this device: {failure}. Sign it out again to remove it.",
+                address = address,
+                failure = failure
+            ),
+            None,
+        ),
+        Revocation::AlreadyEndedByGoogle => (
+            tr!(
+                "Google had already ended the access of {address}, but FireCraft could not remove \
+                 the account from this device: {failure}. Sign it out again to remove it.",
+                address = address,
+                failure = failure
+            ),
+            None,
+        ),
+        Revocation::NotConfirmed => (
+            tr!(
+                "Google was asked to end the access of {address} and did not confirm it, and \
+                 FireCraft could not remove the account from this device: {failure}. Sign it out \
+                 again to remove it, and remove FireCraft's access by hand on this page of your \
+                 Google Account:",
+                address = address,
+                failure = failure
+            ),
+            Some(MANUAL_REVOCATION_PAGE.to_owned()),
+        ),
+    };
+    Some((view::stated_alone(error, sentence), page))
+}
+
 fn ended_in(address: String, result: Result<RemoveCredentialOutput, Error>) -> Outcome {
+    let told = result.as_ref().err();
+    if let Some((report, page)) = told.and_then(|error| unfinished(&address, error)) {
+        return Outcome::Unfinished { report, page };
+    }
     match result {
         Ok(output) => match output.revocation {
             Some(Revocation::Confirmed) => Outcome::Said(

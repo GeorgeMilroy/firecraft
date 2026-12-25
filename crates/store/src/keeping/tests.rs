@@ -17,7 +17,9 @@ use super::{
 use crate::errors::{FAMILY_UNKNOWN, RECORD_CHANGED, SAME_FAMILY};
 use crate::layout::RECORDS;
 use crate::records::tests::{connection, google_sign_in, id, oauth_client, service_account_key};
-use crate::records::{ConnectionRecord, CredentialRecord, Credentials, Method, RecordId, Secret};
+use crate::records::{
+    ConnectionRecord, Connections, CredentialRecord, Credentials, Method, RecordId, Secret,
+};
 use crate::store::{Change, Deletion, Fencing, Store};
 use crate::tests::{Rig, run};
 
@@ -966,6 +968,39 @@ fn keys_without_an_id_are_compared_themselves() {
         }
     );
     assert_eq!(copies(3), Copies::default());
+}
+
+/// A Google sign-in that is gone already is signed out, with its connections; one that cannot be read,
+/// or a key in its place, is not taken for that (CON-106).
+#[test]
+fn a_sign_in_is_gone_only_when_nothing_is_kept_in_its_place() {
+    covers!("CON-106");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let account = id(20);
+    let connection = connection_of(&id(1), Some(account.clone()));
+    run(store.put::<Connections>(id(1).record_key(), connection)).unwrap();
+    let before = rig.kv.committed();
+    assert_eq!(run(keeper.sign_out(&mut store, &id(21))).unwrap(), []);
+    assert_eq!(rig.kv.committed(), before, "nothing to write");
+    assert_eq!(run(keeper.sign_out(&mut store, &account)).unwrap(), [id(1)]);
+    assert!(run(keeper.connection(&store, &id(1))).unwrap().is_none());
+
+    let CredentialRecord::ServiceAccountKey(mut key) = service_account_key() else {
+        panic!("not a key");
+    };
+    key.id = Some(account.clone());
+    let key = CredentialRecord::ServiceAccountKey(key);
+    run(store.put::<Credentials>(account.record_key(), key)).unwrap();
+    let error = run(keeper.sign_out(&mut store, &account)).unwrap_err();
+    assert_eq!(error.code(), CREDENTIAL_MISMATCH);
+    let [stored] = &credential_keys(&rig)[..] else {
+        panic!("one credential is kept");
+    };
+    let stored = stored.clone().into_bytes();
+    rig.kv.tamper(RECORDS, stored, vec![1; 40]);
+    let error = run(keeper.sign_out(&mut store, &account)).unwrap_err();
+    assert_eq!(error.code(), CREDENTIAL_MISMATCH, "it cannot be read");
 }
 
 /// Signing out removes the connections that were confirmed to go; any other of the account stays,

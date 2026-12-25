@@ -225,6 +225,10 @@ impl AppView {
                     let page = vec![self.page(page, theme, cx)];
                     banner(id, Status::Warning, &text, page, theme).into_any_element()
                 }
+                front::accounts::Outcome::Unfinished { report, page } => {
+                    let page = page.iter().map(|page| self.page(page, theme, cx)).collect();
+                    failure(id, report, page, theme).into_any_element()
+                }
                 front::accounts::Outcome::Declined { page } => {
                     let text = tr!(
                         "The sign-in was closed without an answer, so nothing was kept. The access \

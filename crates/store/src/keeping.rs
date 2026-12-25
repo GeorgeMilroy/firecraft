@@ -771,7 +771,7 @@ impl Keeper {
     ///
     /// # Errors
     ///
-    /// [`CREDENTIAL_MISMATCH`] when `id` is not a Google sign-in that is kept;
+    /// [`CREDENTIAL_MISMATCH`] when `id` is a credential that is not a readable Google sign-in;
     /// [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's error. Nothing is written
     /// then.
     pub async fn sign_out(&self, store: &mut Store, id: &RecordId) -> Result<Vec<RecordId>, Error> {
@@ -797,6 +797,8 @@ impl Keeper {
     /// # Errors
     ///
     /// As [`Keeper::sign_out`]; `also` naming the connections or credentials family is refused.
+    /// A credential that is gone by then is signed out: its connections go all the same. One that
+    /// cannot be read, or that is no Google sign-in, is a mismatch.
     pub async fn sign_out_with(
         &self,
         store: &mut Store,
@@ -805,13 +807,16 @@ impl Keeper {
         also: Deletion,
     ) -> Result<SignedOut, Error> {
         self.sign_ins_only()?;
-        let signed_in = matches!(
-            self.credential(store, id).await?,
-            Some(CredentialRecord::GoogleSignIn(_))
-        );
-        if !signed_in {
-            return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
-        }
+        let held = match self.credential(store, id).await? {
+            Some(CredentialRecord::GoogleSignIn(_)) => true,
+            None => match store.get::<Credentials>(&id.record_key()).await? {
+                Found::Missing => false,
+                Found::Present(_) | Found::Unreadable(_) => {
+                    return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+                }
+            },
+            Some(_) => return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH)),
+        };
         let mut ended = SignedOut::default();
         let mut changes = Vec::new();
         for mut user in self.users_of(store, id).await? {
@@ -824,6 +829,10 @@ impl Keeper {
                 user.credential = None;
                 changes.push(Change::Put(key, user));
             }
+        }
+        // Nothing is left to write, as after an erasure, which left no store to write to.
+        if !held && changes.is_empty() {
+            return Ok(ended);
         }
         // Signing out deletes the credential (CON-106): a deletion of LOC-073.
         store

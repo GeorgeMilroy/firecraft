@@ -509,6 +509,38 @@ fn signing_out_says_that_the_copy_kept_before_an_upgrade_goes_too() {
     pictures(&rig, &mut stage, "sign-out-copy", true);
 }
 
+/// Google was asked, and then the account could not be removed: both are said, with the page where the
+/// access is removed when Google did not confirm that it ended.
+#[test]
+fn a_sign_out_that_does_not_finish_says_what_google_answered() {
+    covers!(UI: "CON-106");
+    for refuses in [false, true] {
+        let rig = Rig::open();
+        rig.sign_in();
+        if refuses {
+            rig.network.refuses_to_revoke();
+        }
+        let mut stage = rig.mount(window(1_280.0, 800.0));
+        rig.click(&mut stage, "Button", "Sign out");
+        rig.saved.kv.cut_after(0);
+        rig.confirm(&mut stage);
+        rig.saved.kv.restore();
+        assert!(says(
+            &mut stage,
+            "could not remove the account from this device"
+        ));
+        let answered = if refuses {
+            "Google was asked to end the access of"
+        } else {
+            "Google confirmed that the access of"
+        };
+        assert!(says(&mut stage, answered), "{answered}");
+        let page = says(&mut stage, "myaccount.google.com/permissions");
+        assert_eq!(page, refuses);
+        assert_eq!(rig.accounts().len(), 1);
+    }
+}
+
 /// While Google is asked to end an account's access, no project is added from it.
 #[test]
 fn no_project_is_added_from_an_account_that_is_being_signed_out() {

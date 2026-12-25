@@ -27,7 +27,7 @@ use firecraft_engine::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
-use firecraft_ui_core::app::front::accounts::left_behind;
+use firecraft_ui_core::app::front::accounts::{left_behind, unfinished};
 
 use super::action::Action;
 use super::add::{self, Add, Begin, Start};
@@ -101,6 +101,12 @@ enum Outcome {
     Unconfirmed {
         address: String,
         page: String,
+    },
+    /// The sign-out failed after Google was asked to end the access, and the page where that is done
+    /// by hand when Google did not confirm it.
+    Unfinished {
+        report: ErrorReport,
+        page: Option<String>,
     },
 }
 
@@ -254,14 +260,17 @@ impl Accounts {
                         page: output.manual_page.unwrap_or_default().to_owned(),
                     },
                 },
-                Err(error) => Outcome::Failed(view::stated(
-                    &error,
-                    tr!(
-                        "{address} was not signed out: {failure}.",
-                        address = address,
-                        failure = failure(&error)
-                    ),
-                )),
+                Err(error) => match unfinished(&address, &error) {
+                    Some((report, page)) => Outcome::Unfinished { report, page },
+                    None => Outcome::Failed(view::stated(
+                        &error,
+                        tr!(
+                            "{address} was not signed out: {failure}.",
+                            address = address,
+                            failure = failure(&error)
+                        ),
+                    )),
+                },
             });
         }
         if let Some(running) = &mut self.adding.running
@@ -509,6 +518,13 @@ pub(crate) fn outcome(ui: &mut Ui, screens: &mut Screens) {
         }
         Some(Outcome::Failed(report)) => {
             view::banner(ui, Status::Danger, &report);
+            ui.add_space(space::S);
+        }
+        Some(Outcome::Unfinished { report, page }) => {
+            view::banner(ui, Status::Danger, &report);
+            if let Some(page) = &page {
+                add::address(ui, &screens.links(), page, CANVAS_DATA);
+            }
             ui.add_space(space::S);
         }
         Some(Outcome::Unconfirmed { address, page }) => {

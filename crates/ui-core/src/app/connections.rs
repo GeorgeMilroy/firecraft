@@ -7,6 +7,8 @@
 //! does not make the list blink. While the store is not open there is no list at all: Home then
 //! shows the store's state, never an empty list.
 
+use std::collections::BTreeSet;
+
 use firecraft_engine::commands::connections::{List, ListOutput, ListParams};
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, CredentialNeed, MethodName, ResourceKindName, ResourceView,
@@ -32,6 +34,8 @@ pub struct Connections {
     stale: bool,
     /// Those that the last listing may only have been unable to read, as they were last listed.
     lost: Vec<ConnectionView>,
+    /// Those that were removed: a listing that is still to come does not bring them back.
+    removed: BTreeSet<String>,
 }
 
 /// What a listing gave.
@@ -59,8 +63,7 @@ impl Connections {
             self.load = None;
             self.lost.clear();
         }
-        self.lost
-            .retain(|view| !changes.connections.went.contains(&view.id));
+        self.note_removed(&changes.connections.appeared, &changes.connections.went);
         if !state.is_open() {
             self.replace(None);
             self.reading = None;
@@ -107,14 +110,23 @@ impl Connections {
         }
     }
 
+    /// Those that `went` were removed. The listing that leaves them out is still to come.
+    fn note_removed(&mut self, appeared: &BTreeSet<String>, went: &BTreeSet<String>) {
+        self.removed.retain(|id| !appeared.contains(id));
+        self.removed.extend(went.iter().cloned());
+        self.lost.retain(|view| !self.removed.contains(&view.id));
+    }
+
     /// Takes in `load`. What was listed before and is not now is remembered, until a listing
-    /// without anything unreadable tells that it was removed.
+    /// without anything unreadable tells that it was removed, or the engine did.
     fn replace(&mut self, load: Option<Load<Listed>>) {
         if let Some(Load::Ready(before)) = std::mem::replace(&mut self.load, load) {
             let listed =
                 |view: &ConnectionView| before.connections.iter().any(|it| it.id == view.id);
             self.lost.retain(|view| !listed(view));
-            self.lost.extend(before.connections);
+            let left = before.connections.into_iter();
+            self.lost
+                .extend(left.filter(|view| !self.removed.contains(&view.id)));
         }
         if let Some(Load::Ready(now)) = &self.load {
             let gone = now.unreadable == 0;
@@ -141,6 +153,11 @@ impl Connections {
         matches!(&self.load, Some(Load::Ready(listed)) if listed.unreadable > 0)
     }
 
+    /// Whether every saved connection is listed, so that their number is known.
+    pub fn is_whole(&self) -> bool {
+        matches!(&self.load, Some(Load::Ready(listed)) if listed.unreadable == 0)
+    }
+
     /// The emulators discovery found, once listed (CON-030).
     pub fn found(&self) -> &[firecraft_engine::connections::emulators::FoundView] {
         match &self.load {
@@ -164,7 +181,14 @@ impl Connections {
     /// Why the connection `id` cannot be read now, though it may still be saved (LOC-015).
     pub fn unread(&self, id: &str) -> Option<String> {
         let fails = matches!(self.load, Some(Load::Failed(_))) || self.has_unreadable();
-        self.view(id).err().filter(|_| fails)
+        self.view(id)
+            .err()
+            .filter(|_| fails && !self.removed.contains(id))
+    }
+
+    /// Whether the connection `id` was removed, as far as that is known.
+    pub fn is_removed(&self, id: &str) -> bool {
+        self.get(id).is_none() && (self.is_whole() || self.removed.contains(id))
     }
 
     /// The saved connection `id`.
@@ -175,6 +199,7 @@ impl Connections {
     /// that it was removed, nor does one of which a part cannot be read (LOC-015).
     pub fn view(&self, id: &str) -> Result<&ConnectionView, String> {
         self.get(id).ok_or_else(|| match &self.load {
+            _ if self.removed.contains(id) => tr!("The connection is not saved any more."),
             Some(Load::Ready(listed)) if listed.unreadable == 0 => {
                 tr!("The connection is not saved any more.")
             }
@@ -1195,5 +1220,41 @@ mod tests {
         assert_eq!(listed.known("c1").unwrap().name, "Beta");
         listed.replace(ready(&[], 0));
         assert!(listed.known("c1").is_none());
+    }
+
+    #[test]
+    fn one_that_was_removed_is_not_known_though_another_cannot_be_read() {
+        firecraft_testkit::covers!("LOC-015", "CON-136");
+        let one = of("Alpha", MethodName::Emulator, None, None);
+        let ids = |id: &str| std::collections::BTreeSet::from([id.to_owned()]);
+        let ready = |connections: &[ConnectionView], unreadable| {
+            Some(Load::Ready(super::Listed {
+                connections: connections.to_vec(),
+                unreadable,
+                ..super::Listed::default()
+            }))
+        };
+        let none = std::collections::BTreeSet::new();
+        // The removal is told while it is still listed, and the new listing comes after it.
+        let mut listed = super::Connections::default();
+        listed.replace(ready(std::slice::from_ref(&one), 0));
+        listed.note_removed(&none, &ids("c1"));
+        listed.replace(ready(&[], 1));
+        assert!(listed.known("c1").is_none());
+        assert!(listed.is_removed("c1") && listed.unread("c1").is_none());
+        let why = listed.view("c1").unwrap_err();
+        assert_eq!(why, "The connection is not saved any more.");
+        // Or it could not be read before, and is told to be removed then.
+        let mut listed = super::Connections::default();
+        listed.replace(ready(std::slice::from_ref(&one), 0));
+        listed.replace(ready(&[], 1));
+        assert!(!listed.is_removed("c1") && listed.known("c1").is_some());
+        listed.note_removed(&none, &ids("c1"));
+        assert!(listed.is_removed("c1") && listed.known("c1").is_none());
+        // One that is saved again under the same ID is one that may be lost again.
+        listed.note_removed(&ids("c1"), &none);
+        listed.replace(ready(&[one], 1));
+        listed.replace(ready(&[], 1));
+        assert!(listed.unread("c1").is_some() && listed.known("c1").is_some());
     }
 }

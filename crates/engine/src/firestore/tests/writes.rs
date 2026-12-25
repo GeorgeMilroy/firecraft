@@ -9,7 +9,7 @@ use super::undo::{UNDO, aged};
 use super::*;
 use crate::commands::connections::{List, ListParams};
 use crate::firestore::writes::judge_place;
-use crate::store_tests::{put_newer_settings, put_settings};
+use crate::store_tests::{Tab, put_newer_settings, put_settings};
 use crate::{CONFIRMATION_REQUIRED, Event, Given, LeadsTo, Options};
 
 pub(super) const DB: &str = "(default)";
@@ -51,6 +51,10 @@ pub(super) fn bob() -> Value {
 
 pub(super) fn project_on(source: Source) -> Project {
     let rig = rig_with(&source);
+    project_of(rig, source)
+}
+
+fn project_of(rig: Rig, source: Source) -> Project {
     let id = rig.real();
     let mut documents = Documents::new();
     documents.put(DB, "users/alice", alice());
@@ -1280,6 +1284,94 @@ fn a_change_that_left_is_not_waited_for_once_the_store_is_lost() {
         }
         assert_eq!(project.requests(), requests, "{case}");
         drop(other);
+        let entry = entry_left(&project);
+        assert_eq!(entry["outcome"], "unknown", "{case}");
+        assert!(entry["counts"].is_null(), "no outcome was written: {case}");
+    }
+}
+
+/// Another tab raises the epoch of `source`: the next change that this one saves is refused.
+fn epoch_raised(source: &Source) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(23)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    let families = firecraft_store::keeping::families_for(CredentialHome::Vault);
+    let opened = block_on(firecraft_store::Store::open(
+        ports,
+        families,
+        Fencing::Epoch,
+    ));
+    drop(opened.unwrap().unwrap());
+}
+
+/// A tab whose epoch was raised lets its lock go and asks for it anew. A change that it has sent
+/// goes on while it asks and where the lock is granted, and ends at once as unknown where it is
+/// not, where the request fails, and where the opening gives the lock up (ARC-045). The clock
+/// stands still throughout.
+#[test]
+fn a_change_under_way_ends_only_when_the_lock_does_not_come_back() {
+    covers!("ARC-045", "ARC-037");
+    for case in ["granted", "not granted", "failed", "given up", "erasing"] {
+        let source = new_source();
+        let tab = Tab::new(&source);
+        tab.unaware.store(true, std::sync::atomic::Ordering::SeqCst);
+        let rig = rig_through(Arc::new(tab.clone()), Fencing::Epoch);
+        let project = project_of(rig, source.clone());
+        project.fate([Fate::Silent]);
+        let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+        let mut invocation = project.rig.writer().invoke(UPDATE, &params);
+        project.rig.spawner.run_until_stalled();
+        assert_eq!(project.commits().len(), 1, "{case}");
+
+        if ["not granted", "erasing"].contains(&case) {
+            tab.is_taken();
+        }
+        epoch_raised(&source);
+        let dark = json!({"key": "appearance.theme", "value": "dark"});
+        let mut refused = project.rig.writer().invoke("settings.set", &dark);
+        project.rig.spawner.run_until_stalled();
+        let refused = block_on(refused.outcome()).unwrap().unwrap_err();
+        assert_eq!(refused.code(), firecraft_store::errors::STORE_LOST);
+        assert!(!invocation.is_ended(), "the lock may come back: {case}");
+
+        let failure = |code| Error::new(Category::Internal, code);
+        match case {
+            "failed" => source.lock.faults().fail_next(
+                firecraft_ports::fakes::FakeInstanceLock::TRY_ACQUIRE,
+                failure(firecraft_model::error_code!("fake.lock")),
+            ),
+            "given up" => source.kv.faults().fail_next(
+                firecraft_ports::fakes::FakeKvStore::SCAN,
+                failure(firecraft_store::errors::STORE_LOST),
+            ),
+            _ => {}
+        }
+        if case == "erasing" {
+            let confirm = vec!["erase".to_owned()];
+            let writer = project.rig.writer();
+            let mut erasing = writer.invoke_confirming("data.erase_all", &json!({}), confirm);
+            project.rig.spawner.run_until_stalled();
+            let error = block_on(erasing.outcome()).unwrap().unwrap_err();
+            assert_eq!(error.code(), crate::STORE_UNAVAILABLE);
+        } else {
+            let state = block_on(project.rig.engine.open_store()).unwrap();
+            assert_eq!(state.is_open(), case == "granted", "{case}: {state:?}");
+        }
+        project.rig.spawner.run_until_stalled();
+        if case == "granted" {
+            assert!(!invocation.is_ended(), "it is waited for as before");
+            assert_eq!(project.commits().len(), 1);
+            continue;
+        }
+        assert!(invocation.is_ended(), "{case}");
+        let error = block_on(invocation.outcome()).unwrap().unwrap_err();
+        let code = error.code().as_str();
+        assert_eq!(code, "firestore.write_outcome_unknown", "{case}");
+        assert_eq!(project.commits().len(), 1, "{case}");
+        tab.is_free();
         let entry = entry_left(&project);
         assert_eq!(entry["outcome"], "unknown", "{case}");
         assert!(entry["counts"].is_null(), "no outcome was written: {case}");

@@ -36,7 +36,7 @@ use crate::commands;
 use crate::connections::NetworkPorts;
 use crate::connections::emulators::EmulatorReach;
 use crate::store_tests::{Source, about, new_source};
-use crate::{Caller, Engine, Invoker, Ports, StoreNeed, StorePorts};
+use crate::{Caller, Engine, Invoker, Ports, StoreNeed, StorePorts, StoreSource};
 
 const GOOGLE: &str = "firestore.googleapis.com:443";
 const EMULATOR: &str = "127.0.0.1:8080";
@@ -265,6 +265,11 @@ struct Rig {
 }
 
 fn rig_with(source: &Source) -> Rig {
+    rig_through(Arc::new(source.clone()), Fencing::Exclusive)
+}
+
+/// An engine that reaches its store through `adapters`.
+fn rig_through(adapters: Arc<dyn StoreSource>, fencing: Fencing) -> Rig {
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
     let logs = FakeLogSink::new();
@@ -274,10 +279,10 @@ fn rig_with(source: &Source) -> Rig {
         logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock.clone())),
     };
     let store = StorePorts {
-        source: Arc::new(source.clone()),
+        source: adapters,
         random: Arc::new(FakeRandom::with_seed(3)),
         clock: Arc::new(FakeClock::default()),
-        fencing: Fencing::Exclusive,
+        fencing,
         credentials: CredentialHome::Vault,
     };
     let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());

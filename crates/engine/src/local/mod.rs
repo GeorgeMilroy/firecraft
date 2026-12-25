@@ -590,25 +590,36 @@ impl Local {
         }
     }
 
+    /// Asks for the instance lock up to `attempts` times, a turn of the program between two.
+    async fn ask_for_lock(
+        &self,
+        ports: &StorePorts,
+        attempts: usize,
+    ) -> Result<Option<Box<dyn InstanceGuard>>, Error> {
+        let mut granted = ports.source.lock().await?;
+        for _ in 1..attempts {
+            if granted.is_some() {
+                break;
+            }
+            self.net.spawner.yield_now().await;
+            granted = ports.source.lock().await?;
+        }
+        Ok(granted)
+    }
+
     /// Takes the instance lock and makes the adapters, if not done yet. `false` when another
-    /// instance holds the store.
+    /// instance holds the store. Changes of remote data under way go on while a lock that was let
+    /// go is asked for anew, and are stopped when it is not granted (ARC-045).
     async fn take_ports(&self, slot: &mut Slot, ports: &StorePorts) -> Result<bool, Error> {
         if slot.guard.is_none() {
             self.phase(text!("engine store: taking the instance lock"));
-            let attempts = if std::mem::take(&mut slot.asks_anew) {
-                ASKS_ANEW
-            } else {
-                1
-            };
-            let mut granted = ports.source.lock().await?;
-            for _ in 1..attempts {
-                if granted.is_some() {
-                    break;
-                }
-                self.net.spawner.yield_now().await;
-                granted = ports.source.lock().await?;
+            let anew = std::mem::take(&mut slot.asks_anew);
+            let attempts = if anew { ASKS_ANEW } else { 1 };
+            let granted = self.ask_for_lock(ports, attempts).await;
+            if anew && !matches!(granted, Ok(Some(_))) {
+                self.stop_changes(&slot.loss_followed);
             }
-            match granted {
+            match granted? {
                 Some(guard) => {
                     slot.loss_followed = Arc::default();
                     self.watch(&*guard, Arc::clone(&slot.loss_followed));
@@ -726,6 +737,10 @@ impl Local {
         };
         if slot.guard.is_none() {
             slot.carried = None;
+            // The opening ended before the lock that was let go was asked for, or let it go itself.
+            if slot.asks_anew {
+                self.stop_changes(&slot.loss_followed);
+            }
         }
         self.set_state(slot, state.clone());
         // Retention runs once the store is open for writing: now, then daily (LOC-032).

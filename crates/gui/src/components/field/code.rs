@@ -2,18 +2,23 @@
 //! the area it lies in scrolls, with the caret kept in view. Enter begins a line that is indented
 //! like the one before it. A field for prose is the same without the syntax. Tab leaves
 //! the field as it leaves every other (UX-121).
+//!
+//! Long lines go on in the next row when that is asked for (UX-216), and behind a line stands
+//! what its values say, where they need it (FS-220). Neither is a part of the text.
 
 use std::ops::Range;
 
 use firecraft_ui_core::data_views::json::{Markers, Piece, lex_line};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
-    InspectorElementId, KeyBinding, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
-    Style, TextRun, UnderlineStyle, Window, actions, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, Context, Element, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, Hsla, InspectorElementId, KeyBinding, LayoutId, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, UnderlineStyle, Window, actions, fill, point, px,
+    relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use super::rows::{columns_of, count, parts};
 use super::{Edit, TextField, ends_line, field_is_dragged, follow_pointer};
 use crate::components::reveal;
 use crate::components::value::Value as Color;
@@ -72,9 +77,40 @@ pub(super) struct Code {
     wrong: Option<usize>,
     /// The column that Up and Down keep to while they pass shorter lines.
     column: Option<usize>,
-    /// The lines that were drawn last, with the number of the first.
+    /// Long lines go on in the next row.
+    wrap: bool,
+    /// How many columns a row has then, once it was drawn.
+    columns: Option<usize>,
+    /// What stands behind lines, in their order, each with the number of its line from 0.
+    hints: Vec<(usize, String)>,
+    /// The rows that were drawn last, with the number of the first.
     drawn: (usize, Vec<ShapedLine>),
     line_height: f32,
+}
+
+/// A row of the field: a part of a line, by its place in the text.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    number: usize,
+    from: usize,
+    to: usize,
+    /// It is the last of its line.
+    last: bool,
+    /// The hint of its line has a row of its own below it.
+    hinted: bool,
+}
+
+/// Whether what stands behind a line has a row of its own, below it.
+fn is_below(line: &str, hint: Option<&str>, columns: Option<usize>) -> bool {
+    /// What is between the two.
+    const BETWEEN: usize = 2;
+    let Some((hint, columns)) = hint.zip(columns) else {
+        return false;
+    };
+    let last = parts(line, Some(columns), |c| c).last().copied();
+    let last = last.and_then(|last| line.get(last.from..last.to));
+    let taken = columns_of(last.unwrap_or_default()).saturating_add(BETWEEN);
+    taken.saturating_add(columns_of(hint)) > columns
 }
 
 /// Whether a place in JSON is in a string, read from what stands before it.
@@ -176,6 +212,136 @@ impl TextField {
         }
     }
 
+    /// Whether long lines go on in the next row.
+    pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if let Some(code) = &mut self.code
+            && code.wrap != wrap
+        {
+            code.wrap = wrap;
+            code.columns = None;
+            code.drawn = (0, Vec::new());
+            self.scrolled = 0.0;
+            cx.notify();
+        }
+    }
+
+    /// What stands behind the lines, each with the number of its line from 0, in their order.
+    pub fn set_hints(&mut self, hints: Vec<(usize, String)>, cx: &mut Context<Self>) {
+        if let Some(code) = &mut self.code
+            && code.hints != hints
+        {
+            code.hints = hints;
+            cx.notify();
+        }
+    }
+
+    /// What stands behind the line of the caret, for assistive technology.
+    pub(super) fn hint_here(&self) -> Option<SharedString> {
+        let hints = &self.code.as_ref()?.hints;
+        if hints.is_empty() {
+            return None;
+        }
+        let line = self.text.get(..self.head())?.matches('\n').count();
+        let here = hints.iter().filter(|(at, _)| *at == line);
+        let said: Vec<&str> = here.map(|(_, said)| said.as_str()).collect();
+        (!said.is_empty()).then(|| inert(&said.join(", ")))
+    }
+
+    /// Where the caret is, in bytes.
+    #[must_use]
+    pub fn caret(&self) -> usize {
+        self.head()
+    }
+
+    /// Moves the caret to the place `at`.
+    pub fn go_to(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) {
+        let at = self.within(&(at..at)).start;
+        self.move_to(at, window, cx);
+    }
+
+    /// Puts `text` in the place of what is selected, as one step that can be undone.
+    pub fn put(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.edit(self.selected.clone(), text, Edit::Whole, window, cx);
+    }
+
+    /// Puts `text` in the place of the whole, as one step that can be undone.
+    pub fn put_whole(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.text != text {
+            self.edit(0..self.text.len(), text, Edit::Whole, window, cx);
+        }
+    }
+
+    /// Every line with the number of its first row and how many rows it takes, its place in the
+    /// text and what stands behind it, until `stop` says so of its rows and its place.
+    fn seek(
+        &self,
+        stop: impl Fn(&Range<usize>, &Range<usize>) -> bool,
+    ) -> (usize, Range<usize>, &str, Option<String>) {
+        let columns = self.columns();
+        let mut hints = self.hints().iter().peekable();
+        let (mut number, mut start) = (0_usize, 0_usize);
+        let mut found = (0, 0..0, "", None);
+        for (at, line) in self.text.split('\n').enumerate() {
+            let hint = hint_of(&mut hints, at);
+            let mut rows = count(line, columns);
+            if is_below(line, hint.as_deref(), columns) {
+                rows = rows.saturating_add(1);
+            }
+            let end = number.saturating_add(rows);
+            let place = start..start.saturating_add(line.len());
+            let stops = stop(&(number..end), &place);
+            start = place.end.saturating_add(1);
+            found = (number, place, line, hint);
+            if stops {
+                break;
+            }
+            number = end;
+        }
+        found
+    }
+
+    fn columns(&self) -> Option<usize> {
+        let code = self.code.as_ref()?;
+        code.columns.filter(|_| code.wrap)
+    }
+
+    fn hints(&self) -> &[(usize, String)] {
+        self.code
+            .as_ref()
+            .map(|code| code.hints.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// The rows of the line that begins at `place.start`, the first of which is `number`.
+    fn rows_of(&self, found: &(usize, Range<usize>, &str, Option<String>)) -> Vec<Row> {
+        let (number, place, line, hint) = found;
+        let columns = self.columns();
+        let hinted = is_below(line, hint.as_deref(), columns);
+        let parts = parts(line, columns, |c| c);
+        let last = parts.len().saturating_sub(1);
+        let rows = parts.iter().enumerate().map(|(at, part)| Row {
+            number: number.saturating_add(at),
+            from: place.start.saturating_add(part.from),
+            to: place.start.saturating_add(part.to),
+            last: at == last,
+            hinted: hinted && at == last,
+        });
+        rows.collect()
+    }
+
+    /// The row that the place `at` in the text is in.
+    fn row_with(&self, at: usize) -> Option<Row> {
+        let rows = self.rows_of(&self.seek(|_, place| at <= place.end));
+        rows.into_iter().find(|row| at < row.to || row.last)
+    }
+
+    /// The row `number`, or the one above it when a hint is there, or the last.
+    fn row(&self, number: usize) -> Option<Row> {
+        let rows = self.rows_of(&self.seek(|rows, _| number < rows.end));
+        rows.into_iter()
+            .find(|row| number <= row.number || row.last)
+    }
+
     /// Marks the place `at` in the text as wrong.
     pub fn set_wrong(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
@@ -198,36 +364,45 @@ impl TextField {
             .map_or(self.text.len(), |found| at.saturating_add(found))
     }
 
-    /// The place a line up or down from the caret, in the column it came from.
+    /// The place a row up or down from the caret, in the column it came from.
     fn beside_line(&mut self, down: bool) -> usize {
         let head = self.head();
-        let start = self.line_start(head);
-        let here = self.text.get(start..head).unwrap_or_default();
+        let Some(row) = self.row_with(head) else {
+            return head;
+        };
+        let here = self.text.get(row.from..head).unwrap_or_default();
         let here = here.graphemes(true).count();
+        let to = if down {
+            // What stands behind the line is no row to go to.
+            let next = row.number.saturating_add(1);
+            self.row(next.saturating_add(usize::from(row.hinted)))
+        } else {
+            row.number.checked_sub(1).and_then(|to| self.row(to))
+        };
         let Some(code) = &mut self.code else {
             return head;
         };
         let column = *code.column.get_or_insert(here);
-        let start = if down {
-            let end = self.line_end(head);
-            if end == self.text.len() {
-                return end;
+        match to {
+            None => 0,
+            Some(to) if to.number == row.number => self.text.len(),
+            Some(to) => {
+                let line = self.text.get(to.from..to.to).unwrap_or_default();
+                let mut into = line.grapheme_indices(true).skip(column);
+                let into = into.next().map(|(at, _)| at);
+                to.from.saturating_add(into.unwrap_or(self.end_of(&to)))
             }
-            end.saturating_add(1)
-        } else {
-            let Some(before) = start.checked_sub(1) else {
-                return 0;
-            };
-            self.line_start(before)
-        };
-        let line = self.text.get(start..self.line_end(start));
-        let into: usize = line
-            .unwrap_or_default()
-            .graphemes(true)
-            .take(column)
-            .map(str::len)
-            .sum();
-        start.saturating_add(into)
+        }
+    }
+
+    /// The last place in `row` that is still drawn there: where the next one begins is not.
+    fn end_of(&self, row: &Row) -> usize {
+        let line = self.text.get(row.from..row.to).unwrap_or_default();
+        if row.last {
+            return line.len();
+        }
+        let last = line.grapheme_indices(true).next_back();
+        last.map_or(0, |(at, _)| at)
     }
 
     fn step_line(&mut self, down: bool, select: bool, window: &Window, cx: &mut Context<Self>) {
@@ -300,28 +475,18 @@ impl TextField {
             return 0;
         };
         let down = f32::from(position.y) - f32::from(bounds.top());
-        let row = whole((down / code.line_height.max(1.0)).max(0.0));
-        let count = self.text.split('\n').count();
-        let row = row.min(count.saturating_sub(1));
-        let (start, line) = self.line_at(row);
+        let Some(row) = self.row(whole((down / code.line_height.max(1.0)).max(0.0))) else {
+            return 0;
+        };
+        let line = self.text.get(row.from..row.to).unwrap_or_default();
         let x = f32::from(position.x) - f32::from(bounds.left()) + self.scrolled;
         let drawn = row
+            .number
             .checked_sub(code.drawn.0)
             .and_then(|at| code.drawn.1.get(at));
         let shown = drawn.map_or(0, |drawn| drawn.closest_index_for_x(px(x)));
-        start.saturating_add(self.place_in(line, shown))
-    }
-
-    /// The line `row` and where it starts.
-    fn line_at(&self, row: usize) -> (usize, &str) {
-        let mut start = 0_usize;
-        for (at, line) in self.text.split('\n').enumerate() {
-            if at == row {
-                return (start, line);
-            }
-            start = start.saturating_add(line.len()).saturating_add(1);
-        }
-        (self.text.len(), "")
+        let within = self.place_in(line, shown).min(self.end_of(&row));
+        row.from.saturating_add(within)
     }
 
     /// Where the place `at` in `line` is drawn.
@@ -347,12 +512,11 @@ impl TextField {
     /// is in view.
     pub(super) fn point_of(&self, at: usize) -> Option<(f32, f32)> {
         let code = self.code.as_ref()?;
-        let row = self.text.get(..at)?.matches('\n').count();
-        let start = self.line_start(at);
-        let line = self.text.get(start..self.line_end(at))?;
-        let drawn = code.drawn.1.get(row.checked_sub(code.drawn.0)?)?;
-        let along = drawn.x_for_index(self.shown_in(line, at.saturating_sub(start)));
-        Some((float(row) * code.line_height, f32::from(along)))
+        let row = self.row_with(at)?;
+        let line = self.text.get(row.from..row.to)?;
+        let drawn = code.drawn.1.get(row.number.checked_sub(code.drawn.0)?)?;
+        let along = drawn.x_for_index(self.shown_in(line, at.saturating_sub(row.from)));
+        Some((float(row.number) * code.line_height, f32::from(along)))
     }
 
     pub(super) fn code_line_height(&self) -> Option<f32> {
@@ -390,6 +554,61 @@ fn ink_of(piece: Piece, colors: &Colors) -> Hsla {
     }
 }
 
+/// The next of `hints` when it is of the line `at`; those of one line are read together.
+fn hint_of<'a>(
+    hints: &mut std::iter::Peekable<impl Iterator<Item = &'a (usize, String)>>,
+    at: usize,
+) -> Option<String> {
+    let mut said: Option<String> = None;
+    while let Some((_, hint)) = hints.next_if(|(line, _)| *line <= at) {
+        match &mut said {
+            Some(said) => {
+                said.push_str(", ");
+                said.push_str(hint);
+            }
+            None => said = Some(hint.clone()),
+        }
+    }
+    said
+}
+
+/// How many rows the whole of `text` takes.
+fn rows_in(text: &str, hints: &[(usize, String)], columns: Option<usize>) -> usize {
+    let mut hints = hints.iter().peekable();
+    let lines = text.split('\n').enumerate();
+    lines
+        .map(|(at, line)| {
+            let hint = hint_of(&mut hints, at);
+            let below = is_below(line, hint.as_deref(), columns);
+            count(line, columns).saturating_add(usize::from(below))
+        })
+        .fold(0_usize, usize::saturating_add)
+}
+
+/// How many columns fit into `width`, with room for the caret at the end.
+fn columns_in(width: f32, digit: f32, theme: &Theme) -> usize {
+    whole(((width - f32::from(theme.mark)) / digit.max(1.0)).max(1.0))
+}
+
+/// The width of a digit in the text of the element, in which every character that is not wide is
+/// as wide.
+fn digit(window: &Window) -> f32 {
+    let style = window.text_style();
+    let run = TextRun {
+        len: 1,
+        font: style.font(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = style.font_size.to_pixels(window.rem_size());
+    let line = window
+        .text_system()
+        .shape_line(SharedString::from("0"), size, &[run], None);
+    f32::from(line.width)
+}
+
 /// The lines of the field, with the selection and the caret.
 pub(super) struct Lines(pub Entity<TextField>);
 
@@ -399,6 +618,9 @@ pub(super) struct Prepared {
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     scrolled: f32,
+    columns: Option<usize>,
+    /// What stands behind the lines, and where.
+    hints: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
 /// The runs of a line of `len` bytes: in the inks of its tokens, with what is composed and what
@@ -453,9 +675,25 @@ impl Element for Lines {
         let field = self.0.read(cx);
         let prose = field.code.as_ref().is_some_and(|code| code.prose);
         let least = if prose { LEAST_OF_PROSE } else { LEAST };
-        let count = field.text.split('\n').count().max(least);
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
+        if field.code.as_ref().is_some_and(|code| code.wrap) {
+            let (entity, theme) = (self.0.clone(), Theme::of(cx));
+            let (high, digit) = (f32::from(window.line_height()), digit(window));
+            // How many rows it has depends on how wide it is.
+            let id = window.request_measured_layout(style, move |known, available, _, cx| {
+                let width = known.width.unwrap_or(match available.width {
+                    AvailableSpace::Definite(width) => width,
+                    _ => px(digit),
+                });
+                let columns = columns_in(f32::from(width), digit, &theme);
+                let field = entity.read(cx);
+                let rows = rows_in(&field.text, field.hints(), Some(columns)).max(least);
+                size(width, px(high * float(rows)))
+            });
+            return (id, ());
+        }
+        let count = field.text.split('\n').count().max(least);
         style.size.height = px(f32::from(window.line_height()) * float(count)).into();
         (window.request_layout(style, [], cx), ())
     }
@@ -502,20 +740,29 @@ impl Element for Lines {
         let shape = |text: SharedString, runs: &[TextRun]| {
             window.text_system().shape_line(text, size_of, runs, None)
         };
-        let row_of = |at: usize| {
-            let before = field.text.get(..at).unwrap_or_default();
-            before.matches('\n').count()
-        };
+        let width = f32::from(bounds.size.width);
+        let columns = code.wrap.then(|| columns_in(width, digit(window), &theme));
         let (head, selected) = (field.head(), field.selected.clone());
+        // The row of the caret, and where that is in what is drawn of it.
+        let mut head_at: Option<(usize, usize)> = empty.then_some((0, 0));
+        let mut behind: Vec<(usize, usize, SharedString)> = Vec::new();
+        let mut hints = code.hints.iter().peekable();
+        let mut next_row = 0_usize;
         let mut lines = Vec::new();
         // Of every line in view, what is selected of it as it is drawn.
         let mut chosen: Vec<(usize, Range<usize>, bool)> = Vec::new();
         let mut start = 0_usize;
-        for (row, line) in field.text.split('\n').enumerate() {
+        let mut first_drawn: Option<usize> = None;
+        for (index, line) in field.text.split('\n').enumerate() {
             let from = start;
             let to = from.saturating_add(line.len());
             start = to.saturating_add(1);
-            if row < first {
+            let hint = hint_of(&mut hints, index);
+            let below = is_below(line, hint.as_deref(), columns);
+            let row = next_row;
+            let taken = count(line, columns);
+            next_row = row.saturating_add(taken).saturating_add(usize::from(below));
+            if next_row <= first {
                 continue;
             }
             if row > last {
@@ -526,9 +773,8 @@ impl Element for Lines {
                 let at = |at: usize| field.shown_in(line, at.clamp(from, to).saturating_sub(from));
                 at(range.start)..at(range.end)
             };
-            if selected.start <= to && selected.end >= from && !selected.is_empty() {
-                chosen.push((row, here(&selected), selected.end > to));
-            }
+            let picked = (selected.start <= to && selected.end >= from && !selected.is_empty())
+                .then(|| here(&selected));
             if empty {
                 let text = inert(&field.placeholder);
                 let run = TextRun {
@@ -536,6 +782,7 @@ impl Element for Lines {
                     ..plain.clone()
                 };
                 lines.push(shape(text, &[run]));
+                first_drawn = Some(0);
                 break;
             }
             let mut text: String = line.chars().map(|c| field.shown_char(c)).collect();
@@ -559,36 +806,74 @@ impl Element for Lines {
                 .flatten()
                 .map(|token| (token.range, ink_of(token.piece, &c)))
                 .collect();
-            let marks = [
-                (&marked, under(style.color, theme.hairline)),
-                (&wrong, under(c.danger.into(), theme.mark)),
-            ];
-            let runs = runs(text.len(), &inks, marks, &plain);
-            lines.push(shape(SharedString::from(text), &runs));
+            let of_line = parts(line, columns, |c| field.shown_char(c));
+            let caret = (from..=to)
+                .contains(&head)
+                .then(|| here(&(head..head)).start);
+            for (at, part) in of_line.iter().enumerate() {
+                let row = row.saturating_add(at);
+                let end = of_line.get(at.saturating_add(1));
+                let is_last = end.is_none();
+                let end = end.map_or(text.len(), |next| next.drawn);
+                let within = |range: &Range<usize>| {
+                    let at = |at: usize| at.clamp(part.drawn, end).saturating_sub(part.drawn);
+                    at(range.start)..at(range.end)
+                };
+                if let Some(caret) = caret.filter(|at| (part.drawn..end).contains(at) || is_last) {
+                    head_at.get_or_insert((row, caret.saturating_sub(part.drawn)));
+                }
+                if row < first || row > last {
+                    continue;
+                }
+                first_drawn.get_or_insert(row);
+                if let Some(picked) = &picked {
+                    let breaks = is_last && selected.end > to;
+                    let picked = within(picked);
+                    if breaks || !picked.is_empty() {
+                        chosen.push((row, picked, breaks));
+                    }
+                }
+                let inks: Vec<_> = inks
+                    .iter()
+                    .map(|(range, ink)| (within(range), *ink))
+                    .filter(|(range, _)| !range.is_empty())
+                    .collect();
+                let (marked, wrong) = (within(&marked), within(&wrong));
+                let marks = [
+                    (&marked, under(style.color, theme.hairline)),
+                    (&wrong, under(c.danger.into(), theme.mark)),
+                ];
+                let drawn = text.get(part.drawn..end).unwrap_or_default().to_owned();
+                let runs = runs(drawn.len(), &inks, marks, &plain);
+                lines.push(shape(SharedString::from(drawn), &runs));
+            }
+            if let Some(hint) = hint {
+                let last_row = row.saturating_add(taken).saturating_sub(1);
+                let at = last_row.saturating_add(usize::from(below));
+                behind.push((at, last_row, inert(&hint)));
+                // Its row is empty for the pointer and for the selection.
+                if below && (first..=last).contains(&at) {
+                    first_drawn.get_or_insert(at);
+                    lines.push(shape(SharedString::default(), &[]));
+                }
+            }
         }
 
-        let head_row = row_of(head);
-        let in_head_row = field.shown_in(
-            field
-                .text
-                .get(field.line_start(head)..head)
-                .unwrap_or_default(),
-            head,
-        );
+        let first = first_drawn.unwrap_or(first);
         let line = |row: usize| lines.get(row.checked_sub(first)?);
         let along = if empty {
             Some(0.0)
         } else {
-            line(head_row).map(|line| f32::from(line.x_for_index(in_head_row)))
+            head_at.and_then(|(row, at)| Some(f32::from(line(row)?.x_for_index(at))))
         };
         let caret_width = f32::from(theme.mark);
-        let width = f32::from(bounds.size.width);
+        let head_row = head_at.map_or(0, |(row, _)| row);
         let widest = lines
             .iter()
             .map(|line| f32::from(line.width))
             .fold(0.0, f32::max);
         let scrolled = match along {
-            Some(_) if empty => 0.0,
+            Some(_) if empty || columns.is_some() => 0.0,
             Some(along) => field
                 .scrolled
                 .min(along)
@@ -625,6 +910,25 @@ impl Element for Lines {
             ))
         });
         let selection = selection.collect();
+        let quiet = TextRun {
+            color: c.text_muted.into(),
+            ..plain.clone()
+        };
+        let behind = behind.into_iter().filter_map(|(row, of, hint)| {
+            let run = TextRun {
+                len: hint.len(),
+                ..quiet.clone()
+            };
+            let end = if row == of {
+                f32::from(line(of)?.width) + f32::from(theme.space.m)
+            } else {
+                f32::from(theme.space.m)
+            };
+            (first..=last)
+                .contains(&row)
+                .then(|| (point(px(left + end), down(row)), shape(hint, &[run])))
+        });
+        let hints = behind.collect();
         if field.focus.is_focused(window) {
             reveal::at(caret_at, cx);
         }
@@ -634,6 +938,8 @@ impl Element for Lines {
             selection,
             caret,
             scrolled,
+            columns,
+            hints,
         })
     }
 
@@ -680,6 +986,9 @@ impl Element for Lines {
                 cx,
             );
         }
+        for (at, hint) in &prepared.hints {
+            let _ = hint.paint(*at, high, gpui::TextAlign::Left, None, window, cx);
+        }
         if focused
             && ready
             && let Some(caret) = prepared.caret
@@ -689,6 +998,7 @@ impl Element for Lines {
         self.0.update(cx, |field, _| {
             if let Some(code) = &mut field.code {
                 code.drawn = (prepared.first, prepared.lines);
+                code.columns = prepared.columns;
                 code.line_height = f32::from(high);
             }
             field.bounds = Some(bounds);

@@ -164,6 +164,12 @@ impl Select {
         self
     }
 
+    /// Lets go of what was chosen, for a list from which something is done.
+    pub fn choose_none(&mut self, cx: &mut Context<Self>) {
+        self.chosen = None;
+        cx.notify();
+    }
+
     #[must_use]
     pub fn chosen(&self) -> Option<usize> {
         self.chosen

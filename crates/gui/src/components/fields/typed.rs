@@ -1,0 +1,240 @@
+//! What helps with the fields while they are typed as Typed JSON (UX-216, FS-220): writing the
+//! text again with its indents, wrapping long lines, putting in a value of any marker, opening a
+//! web address, and what timestamps and references say behind their lines. Nothing here sends
+//! anything.
+
+use std::rc::Rc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::DatabaseName;
+use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, hints, link_at};
+use firecraft_ui_core::data_views::settings::DisplaySettings;
+use firecraft_ui_core::data_views::value::ShowContext;
+use firecraft_ui_core::dates::SystemTime;
+use gpui::prelude::*;
+use gpui::{Context, Entity, Role, Subscription, Window, div, px};
+
+use super::{Event, FieldsEditor};
+use crate::components::Use;
+use crate::components::button::{Button, Height, Kind as Look};
+use crate::components::field::TextField;
+use crate::components::select::{Choice, Chosen, Select};
+use crate::icons::Icon;
+use crate::semantics::{Describe as _, States};
+use crate::theme::Theme;
+
+/// The longest line in which a web address is looked for at the caret.
+const LONGEST_LINK: usize = 16_384;
+
+/// How values are shown behind the lines.
+#[derive(Clone)]
+pub struct Showing {
+    pub settings: DisplaySettings,
+    pub system: Rc<SystemTime>,
+}
+
+/// See the module documentation.
+pub(super) struct Tools {
+    wrap: bool,
+    markers: Markers,
+    snippets: Entity<Select>,
+    /// The web address that the caret is in.
+    link: Option<String>,
+    /// Whether it can be opened from where the editor is.
+    pub links: bool,
+    show: Option<Showing>,
+    _events: [Subscription; 2],
+}
+
+/// The web address of the string in the line that `at` is in.
+fn address(text: &str, at: usize) -> Option<String> {
+    let start = text
+        .get(..at)?
+        .rfind('\n')
+        .map_or(0, |at| at.saturating_add(1));
+    let line = text.get(start..)?.split('\n').next()?;
+    if line.len() > LONGEST_LINK {
+        return None;
+    }
+    link_at(line, &Outline::of(line, false), at.saturating_sub(start))
+}
+
+impl Tools {
+    pub fn new(
+        this: &DatabaseName,
+        json: &Entity<TextField>,
+        window: &mut Window,
+        cx: &mut Context<FieldsEditor>,
+    ) -> Self {
+        let markers = Markers::new(this);
+        let choices = markers.snippets().iter();
+        let choices = choices
+            .map(|snippet| Choice::new(snippet.marker.clone()).detail(snippet.text.clone()))
+            .collect();
+        let snippets = cx.new(|cx| {
+            Select::new(tr!("Insert a typed value"), choices, None, cx)
+                .label_hidden()
+                .compact()
+                .placeholder(tr!("Insert…"))
+        });
+        let chosen = cx.subscribe_in(&snippets, window, |this, _, chosen: &Chosen, window, cx| {
+            this.put_snippet(chosen.0, window, cx)
+        });
+        // The caret moves without a change of the text.
+        let moved = cx.observe(json, |this, json, cx| {
+            let link = {
+                let json = json.read(cx);
+                address(json.value(), json.caret())
+            };
+            if this.tools.link != link {
+                this.tools.link = link;
+                cx.notify();
+            }
+        });
+        Self {
+            wrap: false,
+            markers,
+            snippets,
+            link: None,
+            links: true,
+            show: None,
+            _events: [chosen, moved],
+        }
+    }
+}
+
+impl FieldsEditor {
+    /// The editor in a dialog, which a question about a web address would close.
+    #[must_use]
+    pub fn without_links(mut self) -> Self {
+        self.tools.links = false;
+        self
+    }
+
+    /// Shows what values say as `show` has it.
+    pub(super) fn show_as(&mut self, show: &Showing, cx: &mut Context<Self>) {
+        let now = self.tools.show.as_ref().map(|now| &now.settings);
+        if now != Some(&show.settings) {
+            self.tools.show = Some(show.clone());
+            self.renew_hints(cx);
+        }
+    }
+
+    /// Writes again what stands behind the lines.
+    pub(super) fn renew_hints(&self, cx: &mut Context<Self>) {
+        let Some(show) = &self.tools.show else {
+            return;
+        };
+        let drafts = self.drafts.borrow();
+        let show = ShowContext {
+            settings: &show.settings,
+            this: drafts.this(),
+            system: Some(&show.system),
+        };
+        self.json.update(cx, |json, cx| {
+            let text = json.value();
+            let hints = hints(text, &Outline::of(text, false), &self.tools.markers, &show);
+            json.set_hints(hints, cx);
+        });
+    }
+
+    fn put_snippet(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools.snippets.update(cx, |snippets, cx| {
+            // The same one can be put in again.
+            snippets.choose_none(cx);
+        });
+        let Some(snippet) = self.tools.markers.snippets().get(at) else {
+            return;
+        };
+        self.json
+            .update(cx, |json, cx| json.put(&snippet.text, window, cx));
+        self.begin(window, cx);
+    }
+
+    fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let written = format_text(self.json.read(cx).value());
+        self.json.update(cx, |json, cx| match written {
+            Ok(text) => json.put_whole(&text, window, cx),
+            // What is wrong is said at the text already: the caret goes there.
+            Err(problem) => {
+                if let Some(at) = problem.at {
+                    json.go_to(at.offset, window, cx);
+                }
+            }
+        });
+        self.begin(window, cx);
+    }
+
+    /// The bar over the text.
+    pub(super) fn draw_tools(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let usable = self.closed.clone().map_or(Use::Ready, Use::Disabled);
+        self.tools.snippets.update(cx, |snippets, cx| {
+            snippets.set_usable(usable.clone(), window, cx);
+        });
+        let quiet = |id: &'static str, label: String| {
+            Button::new(id, label)
+                .kind(Look::Quiet)
+                .height(Height::Compact)
+        };
+        let format = quiet("format-json", tr!("Format"))
+            .usable(usable)
+            .on_click(cx.listener(|this, _, window, cx| this.format(window, cx)));
+        let wrap = quiet("wrap-json", tr!("Wrap lines"))
+            .pressed(self.tools.wrap)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tools.wrap = !this.tools.wrap;
+                let wrap = this.tools.wrap;
+                this.json.update(cx, |json, cx| json.set_wrap(wrap, cx));
+                cx.notify();
+            }));
+        let open = quiet("open-json-link", tr!("Open link…")).icon(Icon::ExternalLink);
+        let open = match self.tools.link.clone() {
+            Some(link) => open
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::OpenLink(link.clone())))),
+            None => open.disabled(tr!("Put the caret in a text that is a web address.")),
+        };
+        div()
+            .id("json-tools")
+            .semantics(Role::Toolbar, tr!("Typed JSON"), States::default())
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.space.xs)
+            .p(theme.space.xs)
+            .child(format)
+            .child(wrap)
+            .child(
+                div()
+                    .min_w_0()
+                    .w(px(theme.widths.query.operator))
+                    .child(self.tools.snippets.clone()),
+            )
+            .children(self.tools.links.then_some(open))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::address;
+
+    #[test]
+    fn the_address_around_the_caret_is_found_in_its_own_line_alone() {
+        covers!(UI: "UX-216");
+        let text = "{\n  \"a\": \"https://example.com/a\",\n  \"b\": \"javascript:x\"\n}";
+        let at = |part: &str| text.find(part).expect("it is there");
+        let found = address(text, at("example.com"));
+        assert_eq!(found.as_deref(), Some("https://example.com/a"));
+        assert_eq!(address(text, at("a\": \"h")), None);
+        assert_eq!(address(text, at("javascript")), None);
+        assert_eq!(address(text, text.len()), None);
+    }
+}

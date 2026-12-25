@@ -9,6 +9,7 @@ mod dialogs;
 mod many;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
@@ -22,6 +23,7 @@ use firecraft_ui_core::app::front::firestore::way::Way as Back;
 use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::dates::SystemTime;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -385,6 +387,7 @@ impl AppView {
         // Each pane shows the edit of its own tab; the one in use has the focus and the shortcut.
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
         let mut shown = None;
+        let show = self.shows_values();
         for tab in self.front.tabs_in_view(self.class) {
             let edit = self.edit_in(tab);
             let edit = edit.map(|edit| (edit.number, edit.drafts().clone(), closed(edit)));
@@ -399,7 +402,9 @@ impl AppView {
                     _events: events,
                 }
             });
-            editor.view.update(cx, |view, cx| view.sync(closed, cx));
+            editor
+                .view
+                .update(cx, |view, cx| view.sync(closed, &show, cx));
             if front == Some(tab) {
                 shown = Some(number);
             }
@@ -487,6 +492,15 @@ impl AppView {
         }
     }
 
+    /// How values are shown behind the lines of a text that is typed.
+    pub(super) fn shows_values(&self) -> fields::Showing {
+        let (settings, system) = self.front.display();
+        fields::Showing {
+            settings,
+            system: Rc::new(SystemTime::new(system.port())),
+        }
+    }
+
     fn on_fields(
         &mut self,
         view: &Entity<FieldsEditor>,
@@ -498,6 +512,9 @@ impl AppView {
             fields::Event::Changed => {
                 self.front.mark_unsaved();
                 cx.notify();
+            }
+            fields::Event::OpenLink(address) => {
+                self.perform(Action::OpenLink(address.clone()), window, cx);
             }
             fields::Event::Follow(reference) => {
                 let mut editors = self.editors.open.iter();

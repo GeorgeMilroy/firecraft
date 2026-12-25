@@ -12,6 +12,7 @@
 //! selected and deleted; the text keeps them as they are (SEC-128).
 
 mod code;
+mod rows;
 
 use std::ops::Range;
 
@@ -1561,7 +1562,8 @@ impl Render for TextField {
         let below = error
             .cloned()
             .or_else(|| (!self.hint.is_empty()).then(|| self.hint.clone()));
-        let description = self.usable.reason().or_else(|| below.clone());
+        let here = self.hint_here();
+        let description = self.usable.reason().or_else(|| below.clone()).or(here);
         let role = if self.masked {
             Role::PasswordInput
         } else if self.code.is_some() {

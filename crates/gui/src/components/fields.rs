@@ -5,6 +5,8 @@
 //! Only the rows in view are built, and with them the one that has the focus and its neighbours,
 //! which Tab goes to next.
 
+mod typed;
+
 use std::collections::{HashMap, HashSet};
 
 use firecraft_i18n::tr;
@@ -16,7 +18,7 @@ use firecraft_ui_core::data_views::editors::{
     Draft, Entry, Outcome, TypeChange, may_add, type_changes,
 };
 use firecraft_ui_core::data_views::glyphs::{DataIcon, type_name};
-use firecraft_ui_core::data_views::json::value_text;
+use firecraft_ui_core::data_views::json::{Markers, value_text};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -25,6 +27,8 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Window, div, px,
 };
 
+pub use self::typed::Showing;
+use self::typed::Tools;
 use super::Use;
 use super::button::{Button, Height, Kind as Look};
 use super::editor::{Allowed, Changed, EVERY, ValueEditor};
@@ -44,6 +48,8 @@ pub enum Event {
     Changed,
     /// Asks for the document that a reference names (FS-089).
     Follow(Reference),
+    /// Asks whether to open this web address (SEC-032).
+    OpenLink(String),
 }
 
 /// The longest text that is put into a field of one line.
@@ -86,6 +92,7 @@ pub struct FieldsEditor {
     shape: u64,
     form: Form,
     json: Entity<TextField>,
+    tools: Tools,
     /// Why the other form was not taken.
     refused: Option<String>,
     /// The row the focus was moved to, which may not be drawn yet.
@@ -198,14 +205,15 @@ fn held(draft: &Draft) -> Option<String> {
 
 impl FieldsEditor {
     pub fn new(drafts: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (text, form, shape) = {
+        let (text, form, shape, this) = {
             let drafts = drafts.borrow();
-            (drafts.text().to_owned(), drafts.form(), drafts.shape())
+            let text = drafts.text().to_owned();
+            (text, drafts.form(), drafts.shape(), drafts.this().clone())
         };
         let json = cx.new(|cx| {
             TextField::new(tr!("Fields as Typed JSON"), Breaks::Kept, window, cx)
                 .label_hidden()
-                .code(None)
+                .code(Some(Markers::new(&this)))
                 .text(text)
         });
         let typed = cx.subscribe(&json, |this, json, event, cx| match event {
@@ -213,6 +221,7 @@ impl FieldsEditor {
                 let text = json.read(cx).value().to_owned();
                 this.drafts.borrow_mut().set_text(text);
                 this.judge_json(cx);
+                this.renew_hints(cx);
                 cx.emit(Event::Changed);
                 cx.notify();
             }
@@ -222,7 +231,9 @@ impl FieldsEditor {
             }),
             _ => {}
         });
+        let tools = Tools::new(&this, &json, window, cx);
         let editor = Self {
+            tools,
             drafts,
             closed: None,
             folded: HashSet::new(),
@@ -242,7 +253,8 @@ impl FieldsEditor {
 
     /// Brings the controls in line with the drafts when those were changed elsewhere, and lets
     /// nothing be typed while there is a reason.
-    pub fn sync(&mut self, closed: Option<String>, cx: &mut Context<Self>) {
+    pub fn sync(&mut self, closed: Option<String>, show: &Showing, cx: &mut Context<Self>) {
+        self.show_as(show, cx);
         let closed = closed.map(SharedString::from);
         if self.closed != closed {
             let usable = closed.clone().map_or(Use::Ready, Use::Disabled);
@@ -337,6 +349,7 @@ impl FieldsEditor {
         self.column.update(cx, |column, _| column.forget());
         if form == Form::Json && self.json.read(cx).value() != text {
             self.json.update(cx, |json, cx| json.set(text, cx));
+            self.renew_hints(cx);
         }
         self.judge_json(cx);
         cx.notify();
@@ -1496,6 +1509,7 @@ impl Render for FieldsEditor {
                 .children(rows)
                 .into_any_element()
         };
+        let tools = (self.form == Form::Json).then(|| self.draw_tools(&theme, window, cx));
         div()
             .id("fields-editor")
             .semantics(Role::Form, tr!("Fields being edited"), States::default())
@@ -1505,6 +1519,7 @@ impl Render for FieldsEditor {
             .flex_col()
             .bg(theme.colors.canvas)
             .children(refused)
+            .children(tools)
             .child(
                 ScrollArea::new(
                     "edited-fields",

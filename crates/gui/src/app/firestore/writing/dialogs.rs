@@ -597,7 +597,7 @@ impl AppView {
                 }
                 if let Holds::Typed(drafts) = &making.holds {
                     let drafts = drafts.clone();
-                    let editor = cx.new(|cx| FieldsEditor::new(drafts, window, cx));
+                    let editor = cx.new(|cx| FieldsEditor::new(drafts, window, cx).without_links());
                     events.push(cx.subscribe(&editor, |_, _, event: &fields::Event, cx| {
                         // Following a reference would leave the dialog.
                         if *event == fields::Event::Changed {
@@ -671,7 +671,8 @@ impl AppView {
                     });
                 }
                 if let Some(fields) = &inputs.fields {
-                    fields.update(cx, |fields, cx| fields.sync(closed, cx));
+                    let show = self.shows_values();
+                    fields.update(cx, |fields, cx| fields.sync(closed, &show, cx));
                 }
             }
             _ => {}

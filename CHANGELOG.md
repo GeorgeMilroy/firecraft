@@ -800,6 +800,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - **Edit as Typed JSON** leads from the JSON of a document to its editor.
 - Comparisons of two versions can be read by field or line by line, one below the other or side by
   side.
+- The Typed JSON editor formats its text without changing a number or a type, wraps long lines,
+  inserts a snippet for every marker, shows times in the display time zone and where a reference
+  leads, and offers to open a web address.
 
 ### Changed
 

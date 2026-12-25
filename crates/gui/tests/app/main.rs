@@ -64,6 +64,7 @@ mod several_totals;
 mod shell;
 mod showing;
 mod standing;
+mod typed_json;
 mod unread;
 mod usage;
 mod vault;

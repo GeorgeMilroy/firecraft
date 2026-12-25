@@ -19,7 +19,8 @@ pub(crate) mod views;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::task::{Context, Waker};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::{
@@ -222,7 +223,7 @@ pub(crate) struct Slot {
     pub(crate) state: StoreState,
     pub(crate) store: Option<Store>,
     /// The instance lock, held from the first time the store or its ports were needed until the
-    /// program ends (ARC-045).
+    /// program ends or another instance takes it (ARC-045).
     guard: Option<Box<dyn InstanceGuard>>,
     kv: Option<Arc<dyn KvStore>>,
     keys: Option<Arc<dyn KeyProtector>>,
@@ -237,6 +238,18 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
+    /// Whether another instance took the lock this one held (ARC-045). It is asked of the guard
+    /// now: what it was before says nothing.
+    pub(crate) fn lock_lost(&self) -> bool {
+        self.guard.as_ref().is_some_and(|guard| {
+            guard
+                .lost()
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_ready()
+        })
+    }
+
     /// The opened store, or the error that says why there is none.
     pub(crate) fn store(&mut self) -> Result<&mut Store, Error> {
         let state = self.state.clone();
@@ -290,6 +303,9 @@ pub(crate) struct Local {
     shown: Mutex<StoreState>,
     changes: Arc<Mutex<Changes>>,
     notify: Option<Arc<dyn Notify>>,
+    /// This, for the task that waits for the loss of the instance lock. Weak: the task never
+    /// keeps the engine.
+    me: OnceLock<Weak<Self>>,
     /// Runs retention on tasks of its own (LOC-032).
     pub(crate) runner: retention::Runner,
     /// Writes the names listings saw and the usage history on tasks of their own (UX-026,
@@ -356,6 +372,7 @@ impl Local {
             shown: Mutex::new(initial),
             changes,
             notify,
+            me: OnceLock::new(),
             runner,
             background,
             views: views::SessionViews::default(),
@@ -364,6 +381,11 @@ impl Local {
             without_saved_data: AtomicBool::new(false),
             instance: OnceLock::new(),
         }
+    }
+
+    /// Tells this what it is shared as: whoever makes it does so before anything is opened.
+    pub(crate) fn known_as(&self, me: &Arc<Self>) {
+        let _ = self.me.set(Arc::downgrade(me));
     }
 
     /// The token driver, the safety policy's marks and the network ports.
@@ -478,6 +500,7 @@ impl Local {
     /// it is. Returns the state it ends in.
     pub(crate) async fn open(&self) -> StoreState {
         let mut slot = self.slot.lock().await;
+        self.follow_lock(&mut slot);
         if slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
@@ -495,6 +518,7 @@ impl Local {
     /// store.
     pub(crate) async fn hold(&self, need: StoreNeed) -> Result<Held<Slot>, Error> {
         let mut slot = self.slot.lock().await;
+        self.follow_lock(&mut slot);
         match need {
             StoreNeed::None => {}
             StoreNeed::Open => {
@@ -537,7 +561,10 @@ impl Local {
         if slot.guard.is_none() {
             self.phase(text!("engine store: taking the instance lock"));
             match ports.source.lock().await? {
-                Some(guard) => slot.guard = Some(guard),
+                Some(guard) => {
+                    self.watch(&*guard);
+                    slot.guard = Some(guard);
+                }
                 None => return Ok(false),
             }
         }
@@ -550,6 +577,43 @@ impl Local {
             Self::protector(slot, ports)?;
         }
         Ok(true)
+    }
+
+    /// Waits on a task for another instance to take the lock of `guard`, so that the interface
+    /// learns of it at once and not at its next change (ARC-045). A spawner that refuses leaves
+    /// it to the next use of the store.
+    fn watch(&self, guard: &dyn InstanceGuard) {
+        let Some(me) = self.me.get().cloned() else {
+            return;
+        };
+        let lost = guard.lost();
+        let _ = self.net.spawner.spawn(Box::pin(async move {
+            lost.await;
+            if let Some(local) = me.upgrade() {
+                let mut slot = local.slot.lock().await;
+                local.follow_lock(&mut slot);
+            }
+        }));
+    }
+
+    /// Lets go of the store once another instance took its lock (ARC-045): what was opened and
+    /// the adapters are dropped, the store is held elsewhere, and the next opening asks for the
+    /// lock as the first did. Every use of the store asks this first. On desktop the lock is
+    /// exclusive for the life of the process, so its guard never says that it was lost.
+    pub(crate) fn follow_lock(&self, slot: &mut Slot) {
+        if !slot.lock_lost() {
+            return;
+        }
+        self.forget_connections(slot);
+        let was_open = slot.state.is_open();
+        slot.store = None;
+        slot.keeper = None;
+        slot.guard = None;
+        slot.forget_adapters();
+        // A tab that is locked and had nothing open stays on its unlock screen (SEC-129).
+        if was_open || self.vault_shown() != Some(VaultState::Locked) {
+            self.set_state(slot, StoreState::HeldElsewhere);
+        }
     }
 
     async fn open_held(&self, slot: &mut Slot) -> StoreState {

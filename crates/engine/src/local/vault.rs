@@ -201,6 +201,7 @@ impl Local {
     ) -> Result<(Held<Slot>, Option<Error>), Error> {
         let ports = self.vault_ports()?;
         let mut slot = self.slot.lock().await;
+        self.follow_lock(&mut slot);
         if self.ports().is_none() {
             return Err(StoreState::Absent.unavailable());
         }

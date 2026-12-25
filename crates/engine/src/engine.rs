@@ -108,6 +108,7 @@ impl Engine {
     ) -> Self {
         net.logger = Some(ports.logger.clone());
         let local = shared(Local::new(store, net, notify.clone()));
+        local.known_as(&local);
         Self {
             inner: shared(Inner {
                 registry,

@@ -410,6 +410,8 @@ impl Background {
             self.usage().session_only = true;
             return;
         }
+        // The store may have been held elsewhere for a while, and taken back.
+        self.usage().session_only = false;
         let Ok(store) = held.store() else { return };
         let mut days = std::mem::take(&mut self.usage().days);
         if days.is_empty() {

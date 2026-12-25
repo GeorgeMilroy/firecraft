@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::saved_queries::still_as_shown;
 use crate::command::{Command, ConfirmText, Confirmation, Context};
+use crate::local::Slot;
 use crate::local::StoreState;
 use crate::local::retention::{self, RetentionReport};
 use crate::settings::{Settings, SettingsFamily};
@@ -664,8 +665,10 @@ pub struct EraseOutput {
 /// entry, then the store itself (on desktop its database file), then the pre-migration copy,
 /// then the logs with the crash notes among them. An erasure that stops on the way leaves a
 /// store that nothing can read; the next start reports it (LOC-016), and this command finishes
-/// it. It runs also while the saved data cannot be read, and while the vault is locked (SEC-129). The instance lock stays held: removing
-/// it could let a second instance open the store as well.
+/// it. It runs also while the saved data cannot be read, and while the vault is locked (SEC-129).
+/// The instance lock stays held: removing it could let a second instance open the store as well.
+/// No epoch fences these deletions, since the store may not open: each step asks anew whether the
+/// lock is still held, and the erasure ends when another instance took it (ARC-045).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EraseAll;
 
@@ -717,7 +720,7 @@ impl Command for EraseAll {
             let kv = slot.kv()?;
             // Whatever happens next, the store as it was opened is no longer what is stored.
             context.local().close(&mut slot);
-            let result = erase(&*keys, &kv).await;
+            let result = erase(&mut slot, &*keys, &kv).await;
             let result = match result {
                 Ok(removed) => {
                     // The store is gone from the device, or its removal was tried: whatever is
@@ -737,6 +740,7 @@ impl Command for EraseAll {
                     .log(Record::new(Level::Info, text!("all data erased")));
             }
             context.local().after_erasure(&mut slot, result.is_ok());
+            context.local().follow_lock(&mut slot);
             // What was kept for the session only goes too (SEC-092).
             context.local().views.clear();
             context.local().queries.clear_saved();
@@ -771,16 +775,30 @@ fn finished(
     Ok(removed)
 }
 
+/// Fails, as every use of a store that another instance holds does, once it took the lock.
+fn still_held(slot: &Slot) -> Result<(), Error> {
+    if slot.lock_lost() {
+        Err(StoreState::HeldElsewhere.unavailable())
+    } else {
+        Ok(())
+    }
+}
+
 /// The first steps of SEC-092, in its order: the keys, then every stored entry. The store's
-/// files, the copy and the logs follow in the command.
+/// files, the copy and the logs follow in the command. Directly before each deletion the lock is
+/// asked for again: from the moment another instance took it, the records are that instance's.
 async fn erase(
+    slot: &mut Slot,
     keys: &dyn firecraft_ports::KeyProtector,
     kv: &Arc<dyn KvStore>,
 ) -> Result<u64, Error> {
+    still_held(slot)?;
     keys.erase().await?;
     let mut removed = 0_u64;
     loop {
         let page = kv.scan(RECORDS, KeyRange::all(), PAGE).await?;
+        // The last page, an empty one, is followed at once by the removal of the store's files.
+        still_held(slot)?;
         if page.is_empty() {
             break;
         }

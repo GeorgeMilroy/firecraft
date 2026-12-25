@@ -1,8 +1,8 @@
 //! Tests of the store in the engine, the settings and data commands, the confirmation, the
 //! caller rule and the safety gate, on the fakes of `firecraft-ports` (QA-060).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use firecraft_model::{Category, Confirm, Effect, Error, FactValue, SecretBytes, UtcTime};
 use firecraft_ports::fakes::{
@@ -10,8 +10,8 @@ use firecraft_ports::fakes::{
     FakeSpawner, block_on,
 };
 use firecraft_ports::{
-    BoxFuture, CapabilityReport, InstanceGuard, InstanceLock, KeyProtector, KeyUnavailable,
-    KvStore, Logger, PlatformKind,
+    BoxFuture, CapabilityReport, InstanceGuard, InstanceLock, KeyProtector, KeyRange,
+    KeyUnavailable, KvEntry, KvStore, Logger, PlatformKind, Precondition, Table, WriteBatch,
 };
 use firecraft_store::layout::RECORDS;
 use firecraft_store::records::{
@@ -149,6 +149,16 @@ fn rig_fenced(source: &Source, fencing: Fencing) -> Rig {
 /// An engine over `source` whose store keeps a second instance out by `fencing`, logging to
 /// `log`.
 fn rig_logged(source: &Source, fencing: Fencing, log: &FakeLogSink) -> Rig {
+    rig_through(source, Arc::new(source.clone()), fencing, log)
+}
+
+/// An engine that reaches `source` through `adapters`.
+fn rig_through(
+    source: &Source,
+    adapters: Arc<dyn StoreSource>,
+    fencing: Fencing,
+    log: &FakeLogSink,
+) -> Rig {
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
     let ports = Ports {
@@ -157,7 +167,7 @@ fn rig_logged(source: &Source, fencing: Fencing, log: &FakeLogSink) -> Rig {
         logger: Logger::new(Arc::new(log.clone()), Arc::new(clock)),
     };
     let store = StorePorts {
-        source: Arc::new(source.clone()),
+        source: adapters,
         random: Arc::new(FakeRandom::with_seed(7)),
         clock: Arc::new(FakeClock::default()),
         fencing,
@@ -1141,6 +1151,218 @@ impl Family for NewerConnections {
     type Record = Value;
 }
 
+/// A browser tab over a [`Source`]: it can take the lock from another tab, and another tab can
+/// take it while this one lists the whole store.
+#[derive(Clone)]
+struct Tab {
+    source: Source,
+    /// Whether this tab takes the lock over instead of asking for it.
+    taking: Arc<AtomicBool>,
+    /// At which of the coming listings of the whole store another tab takes the lock; 0: none.
+    taken_at: Arc<AtomicUsize>,
+    /// The guard of the tab that took it.
+    other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
+}
+
+impl Tab {
+    fn new(source: &Source) -> Self {
+        Self {
+            source: source.clone(),
+            taking: Arc::new(AtomicBool::new(false)),
+            taken_at: Arc::new(AtomicUsize::new(0)),
+            other: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn rig(&self) -> Rig {
+        rig_through(
+            &self.source,
+            Arc::new(self.clone()),
+            Fencing::Epoch,
+            &FakeLogSink::new(),
+        )
+    }
+
+    /// Another tab takes the lock.
+    fn is_taken(&self) {
+        *self.other.lock().unwrap() = Some(self.source.lock.take_over());
+    }
+
+    /// The other tab is closed.
+    fn is_free(&self) {
+        *self.other.lock().unwrap() = None;
+    }
+}
+
+impl StoreSource for Tab {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        if self.taking.load(Ordering::SeqCst) {
+            let guard = self.source.lock.take_over();
+            Box::pin(async move { Ok(Some(guard)) })
+        } else {
+            self.source.lock.try_acquire()
+        }
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        let kv: Arc<dyn KvStore> = Arc::new(self.clone());
+        Box::pin(async move { Ok(kv) })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        self.source.key_protector()
+    }
+}
+
+impl KvStore for Tab {
+    fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        self.source.kv.get(table, key)
+    }
+
+    fn scan(
+        &self,
+        table: Table,
+        range: KeyRange,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
+        let whole = range == KeyRange::all();
+        let page = self.source.kv.scan(table, range, limit);
+        if whole && self.taken_at.load(Ordering::SeqCst) > 0 {
+            let before = self.taken_at.fetch_sub(1, Ordering::SeqCst);
+            if before == 1 {
+                self.is_taken();
+            }
+        }
+        page
+    }
+
+    fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
+        self.source.kv.write(batch)
+    }
+
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.source.kv.make_backup(require)
+    }
+
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
+        self.source.kv.has_backup()
+    }
+
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.source.kv.remove_backup(require)
+    }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.source.kv.destroy()
+    }
+}
+
+/// A tab whose lock another tab took lets go of the store and tells the interface so without
+/// being asked; opening it asks for the lock again, and a takeover takes it back (ARC-045).
+#[test]
+fn a_tab_that_lost_the_store_says_so_and_asks_for_the_lock_again() {
+    covers!("ARC-045");
+    let tab = Tab::new(&new_source());
+    let rig = tab.rig();
+    let ready = block_on(rig.engine.open_store());
+    assert_eq!(ready, Some(StoreState::Ready { created: true }));
+    rig.spawner.run_until_stalled();
+    let _ = rig.engine.take_changes();
+    let notified = rig.notified.load(Ordering::SeqCst);
+
+    tab.is_taken();
+    rig.spawner.run_until_stalled();
+    assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+    assert!(rig.engine.take_changes().store, "the interface is told");
+    assert!(rig.notified.load(Ordering::SeqCst) > notified);
+
+    let held = block_on(rig.engine.open_store());
+    assert_eq!(held, Some(StoreState::HeldElsewhere));
+    let error = rig.run("settings.get", &json!({})).unwrap_err();
+    assert_eq!(error.code(), STORE_UNAVAILABLE);
+    assert_eq!(text_fact(&error, "state"), Some("held_elsewhere"));
+
+    // Taking over takes the lock from the other tab, and this one is watched as before.
+    tab.taking.store(true, Ordering::SeqCst);
+    let back = block_on(rig.engine.open_store());
+    assert_eq!(back, Some(StoreState::Ready { created: false }));
+    let theirs = tab.other.lock().unwrap().as_ref().unwrap().lost();
+    assert!(block_on(theirs).is_some(), "the other tab lost the lock");
+    rig.run("settings.get", &json!({})).unwrap();
+    tab.is_taken();
+    rig.spawner.run_until_stalled();
+    assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+}
+
+/// Opening looks at the lock itself: it does not need the task that waits for its loss to have
+/// run (ARC-045).
+#[test]
+fn opening_never_takes_a_lost_lock_for_a_held_one() {
+    covers!("ARC-045");
+    let tab = Tab::new(&new_source());
+    let rig = tab.rig();
+    block_on(rig.engine.open_store()).unwrap();
+    tab.is_taken();
+    let held = block_on(rig.engine.open_store());
+    assert_eq!(held, Some(StoreState::HeldElsewhere));
+    tab.is_free();
+    let ready = block_on(rig.engine.open_store());
+    assert_eq!(ready, Some(StoreState::Ready { created: false }));
+}
+
+/// No epoch fences an erasure, so a tab that lost the store is refused it before it deletes a
+/// key or a record of the tab that holds the lock (ARC-045, SEC-092).
+#[test]
+fn a_tab_that_lost_the_store_erases_nothing() {
+    covers!("ARC-045", "SEC-092");
+    let source = new_source();
+    seed(&source, 3, &[other_credential()]);
+    let tab = Tab::new(&source);
+    let rig = tab.rig();
+    block_on(rig.engine.open_store()).unwrap();
+    let before = source.kv.entries(RECORDS);
+    tab.is_taken();
+    let error = rig
+        .confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap_err();
+    assert_eq!(error.code(), STORE_UNAVAILABLE);
+    assert_eq!(text_fact(&error, "state"), Some("held_elsewhere"));
+    assert_eq!(source.kv.entries(RECORDS), before);
+    assert_eq!(source.kv.destroyed(), 0);
+    let keys = block_on(source.keys.state()).unwrap().unwrap();
+    assert_eq!(keys, firecraft_ports::DeviceKeyState::Ready);
+}
+
+/// An erasure asks for the lock again before each deletion: from the moment another tab took it,
+/// nothing more goes, neither a batch of records nor the store's files (ARC-045, SEC-092).
+#[test]
+fn an_erasure_ends_when_another_tab_takes_the_store() {
+    covers!("ARC-045", "SEC-092");
+    // The records go in two batches: taken before the first, the second, and the files.
+    for (taken_at, batches) in [(1, 0), (2, 1), (3, 2)] {
+        let source = new_source();
+        seed(&source, 300, &[other_credential()]);
+        assert_eq!(source.kv.len(RECORDS).div_ceil(256), 2);
+        let tab = Tab::new(&source);
+        let rig = tab.rig();
+        block_on(rig.engine.open_store()).unwrap();
+        let committed = source.kv.committed();
+        tab.taken_at.store(taken_at, Ordering::SeqCst);
+        let error = rig
+            .confirmed("data.erase_all", &json!({}), "erase")
+            .unwrap_err();
+        assert_eq!(error.code(), STORE_UNAVAILABLE, "taken at {taken_at}");
+        assert_eq!(text_fact(&error, "state"), Some("held_elsewhere"));
+        assert_eq!(
+            source.kv.committed().checked_sub(committed),
+            Some(batches),
+            "taken at {taken_at}"
+        );
+        assert_eq!(source.kv.destroyed(), 0, "taken at {taken_at}");
+        assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+    }
+}
+
 /// Clearing a family is the store's own clearing: where the store keeps a second instance out by
 /// its epoch (the web), a tab that lost the store deletes nothing, and the tab that holds it
 /// clears the family in one batch and keeps the family's pointer record, with its count
@@ -1392,10 +1614,11 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             .engine
             .by(caller)
             .invoke("testkit.probes.write", &json!({"connection": "demo"}));
-        // Less the daily retention pass and the usage history's writer, which wait on their
-        // tasks once the store is open (LOC-032, PRD-051).
+        // Less the daily retention pass, the usage history's writer and the watch over the
+        // instance lock, which wait on their tasks once the store is open (LOC-032, PRD-051,
+        // ARC-045).
         let waiting = if rig.engine.store_state().is_open() {
-            2
+            3
         } else {
             0
         };
@@ -1435,9 +1658,9 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             connection: String::from("demo"),
             resource: None,
         });
-    // Only the daily retention pass and the usage history's writer wait on their tasks (LOC-032,
-    // PRD-051).
-    assert_eq!(rig.spawner.pending(), 2);
+    // Only the daily retention pass, the usage history's writer and the watch over the instance
+    // lock wait on their tasks (LOC-032, PRD-051, ARC-045).
+    assert_eq!(rig.spawner.pending(), 3);
     assert_eq!(
         block_on(typed.outcome()).unwrap().unwrap_err().code(),
         crate::safety::READ_ONLY

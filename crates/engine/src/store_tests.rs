@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use firecraft_model::{Category, Confirm, Effect, Error, FactValue, SecretBytes, UtcTime};
 use firecraft_ports::fakes::{
@@ -1169,6 +1170,8 @@ pub(crate) struct Tab {
     pub(crate) unaware: Arc<AtomicBool>,
     /// What happens at that listing instead, when it is set.
     meanwhile: Arc<Mutex<Option<Happening>>>,
+    /// Whether each answer of the browser takes a turn, and does not say when it is there.
+    slow: Arc<AtomicBool>,
     /// The guard of the tab that took it.
     other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
 }
@@ -1187,6 +1190,7 @@ impl Tab {
             taken_at_connections: Arc::new(AtomicBool::new(false)),
             unaware: Arc::new(AtomicBool::new(false)),
             meanwhile: Arc::new(Mutex::new(None)),
+            slow: Arc::new(AtomicBool::new(false)),
             other: Arc::new(Mutex::new(None)),
         }
     }
@@ -1198,6 +1202,22 @@ impl Tab {
             Fencing::Epoch,
             &FakeLogSink::new(),
         )
+    }
+
+    /// `answer`, what it stands for being done already, after a turn when this tab is slow.
+    fn paced<'a, T: Send + 'a>(&self, answer: BoxFuture<'a, T>) -> BoxFuture<'a, T> {
+        let mut waits = self.slow.load(Ordering::SeqCst);
+        Box::pin(async move {
+            std::future::poll_fn(|_| {
+                if std::mem::take(&mut waits) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            answer.await
+        })
     }
 
     /// Another tab takes the lock.
@@ -1219,13 +1239,13 @@ impl StoreSource for Tab {
             let guard = self.source.lock.take_over();
             Box::pin(async move { Ok(Some(guard)) })
         } else {
-            self.source.lock.try_acquire()
+            self.paced(self.source.lock.try_acquire())
         }
     }
 
     fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
         let kv: Arc<dyn KvStore> = Arc::new(self.clone());
-        Box::pin(async move { Ok(kv) })
+        self.paced(Box::pin(async move { Ok(kv) }))
     }
 
     fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
@@ -1235,7 +1255,7 @@ impl StoreSource for Tab {
 
 impl KvStore for Tab {
     fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
-        self.source.kv.get(table, key)
+        self.paced(self.source.kv.get(table, key))
     }
 
     fn scan(
@@ -1263,27 +1283,27 @@ impl KvStore for Tab {
                 }
             }
         }
-        page
+        self.paced(page)
     }
 
     fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
-        self.source.kv.write(batch)
+        self.paced(self.source.kv.write(batch))
     }
 
     fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
-        self.source.kv.make_backup(require)
+        self.paced(self.source.kv.make_backup(require))
     }
 
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
-        self.source.kv.has_backup()
+        self.paced(self.source.kv.has_backup())
     }
 
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
-        self.source.kv.remove_backup(require)
+        self.paced(self.source.kv.remove_backup(require))
     }
 
     fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
-        self.source.kv.destroy()
+        self.paced(self.source.kv.destroy())
     }
 }
 
@@ -1454,6 +1474,109 @@ fn a_refused_change_closes_the_store_and_the_lock_is_asked_for_anew() {
         settings_record(&[("appearance.theme", json!("light"))]),
     ));
     written.unwrap().unwrap();
+}
+
+/// Another tab raises the epoch of `source`.
+fn raise_epoch(source: &Source) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(23)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    let opened = block_on(Store::open(ports, &FAMILIES, Fencing::Epoch));
+    drop(opened.unwrap().unwrap());
+}
+
+/// An opening dropped at any point leaves the store closed, and the next use opens it: the first
+/// opening, one that migrates a store of an earlier build, and one after a refused change
+/// (ARC-045, LOC-021).
+#[test]
+fn an_opening_dropped_at_any_point_is_begun_anew_by_the_next_use() {
+    covers!("ARC-045", "LOC-021");
+    let dark = json!({"key": "appearance.theme", "value": "dark"});
+    let families = |rig: &Rig| rig.run("data.summary", &json!({})).unwrap()["families"].clone();
+    for case in ["first", "migrating", "again"] {
+        let prepared = || {
+            let source = if case == "migrating" {
+                m1_source()
+            } else {
+                new_source()
+            };
+            let tab = Tab::new(&source);
+            let rig = tab.rig();
+            if case == "again" {
+                block_on(rig.engine.open_store()).unwrap();
+                raise_epoch(&source);
+                rig.run("settings.set", &dark).unwrap_err();
+            }
+            (tab, rig)
+        };
+        let (_, whole) = prepared();
+        whole.run("settings.set", &dark).unwrap();
+        let expected = families(&whole);
+
+        let mut turns = 0;
+        for turn in 0.. {
+            turns = turn;
+            let (tab, rig) = prepared();
+            tab.slow.store(true, Ordering::SeqCst);
+            let mut opening = Box::pin(rig.engine.open_store());
+            let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+            let ended = (0..=turn).any(|_| opening.as_mut().poll(&mut task).is_ready());
+            if ended {
+                break;
+            }
+            assert_eq!(rig.engine.store_state(), StoreState::Opening);
+            drop(opening);
+            tab.slow.store(false, Ordering::SeqCst);
+            let at = format!("{case}, dropped at turn {turn}");
+            assert_eq!(rig.engine.store_state(), StoreState::Closed, "{at}");
+            rig.run("settings.set", &dark).expect(&at);
+            assert!(rig.engine.store_state().is_open(), "{at}");
+            assert!(tab.source.lock.is_held(), "{at}");
+            assert_eq!(rig.setting("appearance.theme"), "dark", "{at}");
+            assert_eq!(families(&rig), expected, "{at}");
+        }
+        assert!(turns > 5, "{case}: {turns} turns");
+    }
+}
+
+/// Cancelling the command that opens the store does the same, and an opening dropped after another
+/// tab took the lock says where the store is (ARC-045).
+#[test]
+fn a_cancelled_command_leaves_no_store_opening() {
+    covers!("ARC-045", "ARC-037");
+    let dark = json!({"key": "appearance.theme", "value": "dark"});
+    for taken in [false, true] {
+        let tab = Tab::new(&new_source());
+        let rig = tab.rig();
+        tab.slow.store(true, Ordering::SeqCst);
+        let mut opening = Box::pin(rig.engine.open_store());
+        let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+        for _ in 0..4 {
+            assert!(opening.as_mut().poll(&mut task).is_pending());
+        }
+        assert!(tab.source.lock.is_held(), "the lock was granted");
+        if taken {
+            tab.is_taken();
+            drop(opening);
+            assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+            continue;
+        }
+        drop(opening);
+        let interface = rig.engine.by(Caller::Interface);
+        let mut setting = interface.invoke("settings.set", &dark);
+        rig.spawner.run_until_stalled();
+        assert_eq!(rig.engine.store_state(), StoreState::Opening);
+        setting.cancel();
+        rig.spawner.run_until_stalled();
+        let ended = block_on(setting.outcome()).unwrap().unwrap_err();
+        assert_eq!(ended.code(), crate::CANCELLED);
+        assert_eq!(rig.engine.store_state(), StoreState::Closed);
+        tab.slow.store(false, Ordering::SeqCst);
+        rig.run("settings.set", &dark).unwrap();
+    }
 }
 
 /// No epoch fences an erasure, so a tab that lost the store is refused it before it deletes a

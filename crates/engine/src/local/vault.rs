@@ -206,6 +206,14 @@ impl Local {
         if self.ports().is_none() {
             return Err(StoreState::Absent.unavailable());
         }
+        // A lock that was let go is asked for before anything here can fail: a wrong passphrase
+        // must not leave a change under way without an answer to it (ARC-045).
+        if slot.asks_anew
+            && let StoreState::Failed { error } = self.open_held(&mut slot).await
+            && error.code() == vault::KEYS_CHANGED
+        {
+            return Err(error);
+        }
         let state = self.read_vault(&mut slot, &ports).await?;
         match state {
             // The tab is locked no more, and its store's state says why it is still not open.

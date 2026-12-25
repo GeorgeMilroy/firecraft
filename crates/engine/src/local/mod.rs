@@ -613,9 +613,11 @@ impl Local {
     async fn take_ports(&self, slot: &mut Slot, ports: &StorePorts) -> Result<bool, Error> {
         if slot.guard.is_none() {
             self.phase(text!("engine store: taking the instance lock"));
-            let anew = std::mem::take(&mut slot.asks_anew);
+            let anew = slot.asks_anew;
             let attempts = if anew { ASKS_ANEW } else { 1 };
             let granted = self.ask_for_lock(ports, attempts).await;
+            // Only now: whoever is dropped while it asks leaves the asking to the next use.
+            slot.asks_anew = false;
             if anew && !matches!(granted, Ok(Some(_))) {
                 self.stop_changes(&slot.loss_followed);
             }
@@ -716,11 +718,13 @@ impl Local {
         slot.asks_anew = true;
     }
 
-    async fn open_held(&self, slot: &mut Slot) -> StoreState {
+    pub(super) async fn open_held(&self, slot: &mut Slot) -> StoreState {
         let Some(ports) = self.ports().cloned() else {
             return slot.state.clone();
         };
         self.set_state(slot, StoreState::Opening);
+        let opening = OpeningOf { local: self, slot };
+        let slot = &mut *opening.slot;
         let state = match self.try_open(slot, &ports).await {
             // The lock was taken from this instance while it was opening.
             _ if slot.lock_lost() && self.vault_shown() != Some(VaultState::Locked) => {
@@ -824,6 +828,30 @@ impl Local {
         slot.store = None;
         slot.keeper = None;
         self.set_state(slot, StoreState::Closed);
+    }
+}
+
+/// An opening of the store under way. A command that is cancelled, or whose task is dropped, drops
+/// it at any `await`.
+struct OpeningOf<'a> {
+    local: &'a Local,
+    slot: &'a mut Slot,
+}
+
+impl Drop for OpeningOf<'_> {
+    /// Leaves the store of an opening that did not end closed, so that its next use opens it as if
+    /// this one had not begun. That is safe wherever it was dropped: a lock that was granted stays
+    /// held; one that is asked for anew is asked for again, with what the session carries over; and
+    /// a store that was opened, or half migrated, is what a process that ended there leaves, which
+    /// opening finishes (LOC-021, LOC-030).
+    fn drop(&mut self) {
+        if self.slot.state != StoreState::Opening {
+            return;
+        }
+        self.slot.store = None;
+        self.slot.keeper = None;
+        self.local.set_state(self.slot, StoreState::Closed);
+        self.local.follow_lock(self.slot);
     }
 }
 

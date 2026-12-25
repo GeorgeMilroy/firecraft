@@ -1378,6 +1378,54 @@ fn a_change_under_way_ends_only_when_the_lock_does_not_come_back() {
     }
 }
 
+/// A command dropped while it asks for the lock anew decides nothing: the next use of the store asks
+/// again, and the change under way goes on or ends as that says (ARC-045).
+#[test]
+fn a_dropped_reopening_leaves_the_question_of_the_lock_to_the_next_use() {
+    covers!("ARC-045", "ARC-037");
+    for comes_back in [true, false] {
+        let source = new_source();
+        let tab = Tab::new(&source);
+        tab.unaware.store(true, std::sync::atomic::Ordering::SeqCst);
+        let rig = rig_through(Arc::new(tab.clone()), Fencing::Epoch);
+        let project = project_of(rig, source.clone());
+        project.fate([Fate::Silent]);
+        let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+        let mut change = project.rig.writer().invoke(UPDATE, &params);
+        project.rig.spawner.run_until_stalled();
+        assert_eq!(project.commits().len(), 1);
+        tab.is_taken();
+        epoch_raised(&source);
+        let dark = json!({"key": "appearance.theme", "value": "dark"});
+        let refused = project.rig.run("settings.set", &dark).unwrap_err();
+        assert_eq!(refused.code(), firecraft_store::errors::STORE_LOST);
+
+        let mut opening = Box::pin(project.rig.engine.open_store());
+        let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(opening.as_mut().poll(&mut task).is_pending());
+        drop(opening);
+        assert_eq!(project.rig.engine.store_state(), crate::StoreState::Closed);
+        project.rig.spawner.run_until_stalled();
+        assert!(!change.is_ended(), "nothing is known of the lock yet");
+
+        if comes_back {
+            tab.is_free();
+        }
+        let next = project.rig.run("settings.set", &dark);
+        project.rig.spawner.run_until_stalled();
+        assert_eq!(change.is_ended(), !comes_back);
+        if comes_back {
+            next.unwrap();
+            assert_eq!(project.commits().len(), 1);
+            continue;
+        }
+        let state = next.unwrap_err().fact("state").unwrap();
+        assert_eq!(state, firecraft_model::text!("held_elsewhere").into());
+        let error = block_on(change.outcome()).unwrap().unwrap_err();
+        assert_eq!(error.code().as_str(), "firestore.write_outcome_unknown");
+    }
+}
+
 /// An answer that is there as the store is lost is told as it is, though no outcome can be written
 /// any more; a change that has not left is not sent and says that the store is held elsewhere,
 /// unless the user had cancelled it before; and a read goes on (ARC-045).

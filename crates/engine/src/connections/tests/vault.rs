@@ -4,7 +4,7 @@
 //! an error.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use firecraft_model::{Error, UtcTime};
@@ -275,6 +275,55 @@ fn locked() -> (Tab, String) {
 
 fn reason(error: &Error) -> Option<firecraft_model::FactValue> {
     error.fact("reason")
+}
+
+/// A change of remote data under way, which notes that it was stopped.
+#[derive(Default)]
+struct Change(AtomicBool);
+
+impl crate::invocation::Stop for Change {
+    fn store_lost(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Unlocking that comes to nothing still asks for a lock that was let go: a change under way is
+/// stopped when the lock does not come back, and otherwise it and the session go on (ARC-045,
+/// SEC-129).
+#[test]
+fn an_unlocking_that_fails_settles_a_lock_that_was_let_go() {
+    covers!("ARC-045", "SEC-129");
+    for (passphrase, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
+        let tab = Browser::new().tab();
+        let connection = tab.add_key();
+        if passphrase {
+            tab.set(PASS).unwrap();
+        }
+        let change = Arc::new(Change::default());
+        let running: Arc<dyn crate::invocation::Stop> = change.clone();
+        tab.engine.local().changes_remote_data(&running);
+        let precondition = firecraft_ports::kv::PRECONDITION_FAILED;
+        tab.browser.kv.faults().fail_next(
+            FakeKvStore::WRITE,
+            Error::new(firecraft_model::Category::Conflict, precondition),
+        );
+        let dark = json!({ "key": "appearance.theme", "value": "dark" });
+        assert_eq!(code(tab.run("settings.set", &dark)), "store.epoch.lost");
+        if !comes_back {
+            let failure = firecraft_model::error_code!("fake.lock");
+            tab.browser.lock.faults().fail_next(
+                FakeInstanceLock::TRY_ACQUIRE,
+                Error::new(firecraft_model::Category::Internal, failure),
+            );
+        }
+        tab.unlock(WRONG).unwrap_err();
+        let stopped = change.0.load(Ordering::SeqCst);
+        assert_eq!(stopped, !comes_back, "passphrase: {passphrase}");
+        assert_eq!(tab.engine.store_state().is_open(), comes_back);
+        if comes_back {
+            assert_eq!(tab.connection(&connection)["state"]["state"], "ready");
+        }
+    }
 }
 
 // ----- the three states ------------------------------------------------------------------------

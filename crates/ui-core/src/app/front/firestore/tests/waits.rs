@@ -26,6 +26,38 @@ fn a_wait_is_said_in_its_own_tab_until_it_is_over_or_stopped() {
     assert_eq!(rig.front.firestore.waiting(Some(tab)), None);
 }
 
+/// The engine reports the time that is left twice a second. What is said stays as it is, so that a
+/// screen reader says it once, and no report starts a timer of its own.
+#[test]
+fn a_wait_is_said_in_the_same_words_until_the_next_attempt() {
+    covers!("ARC-052", "ARC-036");
+    let mut rig = Rig::with_users(1);
+    rig.mood(Mood::Busy);
+    let tab = rig.open("users");
+    let step = std::time::Duration::from_millis(100);
+    let (mut all, mut longest, mut timers) = (Vec::new(), step, None);
+    for _ in 0..90 {
+        if let Some(waiting) = rig.front.firestore.waiting(Some(tab)) {
+            all.push(said(&waiting, false));
+            longest = longest.max(waiting.left);
+            // The engine's sleep and the one until this wait is over are among the first ones.
+            let sleepers = rig.clock.sleepers();
+            assert!(sleepers <= *timers.get_or_insert(sleepers), "{sleepers}");
+        }
+        rig.clock.advance(step);
+        rig.follow();
+    }
+    assert!(
+        longest > step * 10,
+        "a wait of several reports: {longest:?}"
+    );
+    all.dedup();
+    assert_eq!(all.len(), 4, "{all:?}");
+    for (attempt, said) in (2..=5).zip(&all) {
+        assert!(said.contains(&format!("Attempt {attempt} of 5")), "{said}");
+    }
+}
+
 #[test]
 fn the_navigator_s_waits_are_those_of_what_it_lists() {
     covers!("ARC-052");
@@ -35,8 +67,12 @@ fn the_navigator_s_waits_are_those_of_what_it_lists() {
     rig.read(Reading::Toggle(root.clone()));
     let waiting = rig.front.firestore.listing_waits(&root).unwrap();
     assert_eq!(rig.front.firestore.waiting(None), Some(waiting));
+    // Another listing of the navigator that is on its way does not wait for that.
     let other = root.at("users");
+    rig.ask(Reading::Toggle(other.clone()));
+    assert!(rig.front.firestore.listed(&other).unwrap().is_loading());
     assert_eq!(rig.front.firestore.listing_waits(&other), None);
+    assert!(rig.front.firestore.listing_waits(&root).is_some());
 }
 
 #[test]

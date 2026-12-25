@@ -150,6 +150,7 @@ impl Listed {
     fn send(&mut self, engine: &Reader) {
         self.halted = None;
         self.asks = None;
+        let engine = engine.below(&self.parent);
         let connection = self.parent.connection.clone();
         let database = Some(self.parent.database.clone());
         let page_token = self.reading().next.clone();

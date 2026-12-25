@@ -166,6 +166,15 @@ pub(super) enum Wait {
 }
 
 impl Wait {
+    /// Whether the time is still to begin, or began and is not over.
+    pub(super) fn runs(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Begins(_) => true,
+            Self::Runs(over) => !over.load(Ordering::Acquire),
+        }
+    }
+
     /// Whether the log can be read now. A time that was to begin begins.
     pub(super) fn is_over(&mut self, timing: Timing<'_>) -> bool {
         if let Self::Begins(time) = *self {

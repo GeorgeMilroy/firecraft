@@ -11,6 +11,7 @@ use firecraft_engine::{
 };
 use firecraft_model::{Category, Error, FactValue};
 
+use super::spot::Spot;
 use super::tab_name;
 use super::waiting::{Ticket, Waits};
 use crate::app::following::ended_after;
@@ -48,6 +49,8 @@ pub(super) struct Reader {
     waits: Waits,
     /// The tab whose requests these are; none for the navigator.
     tab: Option<TabId>,
+    /// What is listed is below this place.
+    below: Option<Spot>,
 }
 
 /// The page sizes of the tabs that have one of their own (FS-009).
@@ -66,6 +69,7 @@ impl Reader {
             sizes: Rc::clone(sizes),
             waits: waits.clone(),
             tab: None,
+            below: None,
         }
     }
 
@@ -74,6 +78,14 @@ impl Reader {
         Self {
             engine: self.engine.in_tab(tab_name(tab)),
             tab: Some(tab),
+            ..self.clone()
+        }
+    }
+
+    /// The same for the requests that list what is below `spot`.
+    pub(super) fn below(&self, spot: &Spot) -> Self {
+        Self {
+            below: Some(spot.clone()),
             ..self.clone()
         }
     }
@@ -126,7 +138,7 @@ impl Reader {
         Running {
             invocation: Some(invocation),
             endings: self.endings.clone(),
-            waits: self.waits.ticket(self.tab),
+            waits: self.waits.ticket(self.tab, self.below.clone()),
         }
     }
 }

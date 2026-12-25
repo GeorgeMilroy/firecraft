@@ -501,14 +501,13 @@ impl Firestore {
     /// of the navigator's.
     #[must_use]
     pub fn waiting(&self, tab: Option<TabId>) -> Option<Waiting> {
-        self.waits.of(tab)
+        self.waits.of(|held| held.tab == tab)
     }
 
-    /// The same for whoever asked for what is listed below `spot`.
+    /// The same for the requests that list what is below `spot`.
     #[must_use]
     pub fn listing_waits(&self, spot: &Spot) -> Option<Waiting> {
-        let listed = self.listed(spot).filter(|listed| listed.is_loading())?;
-        self.waits.of(listed.asked_by)
+        self.waits.of(|held| held.below.as_ref() == Some(spot))
     }
 
     /// The question before a large read that waits for an answer: of the tab `focused` first.

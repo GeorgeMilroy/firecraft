@@ -4,19 +4,34 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use firecraft_engine::{Progress, Waiting};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
+use super::spot::Spot;
 use crate::app::front::activity::{Timing, Wait};
 use crate::app::workspace::model::TabId;
 
-/// One wait: whose request it is, how it was when it was said, and until when.
-struct Held {
-    tab: Option<TabId>,
+/// One wait: whose request it is, how it was when it was first said, and until when.
+pub(super) struct Held {
+    pub tab: Option<TabId>,
+    /// The place below which the request lists.
+    pub below: Option<Spot>,
     waiting: Waiting,
+    /// How long it still was when it was last said.
+    left: Duration,
     until: Wait,
+}
+
+impl Held {
+    /// Whether `waiting` is this wait, said again: the engine says one twice a second, with the
+    /// time that is left (ARC-036).
+    fn is_still(&self, waiting: &Waiting) -> bool {
+        let same = |it: &Waiting| (it.cause, it.attempt, it.attempts);
+        same(&self.waiting) == same(waiting) && waiting.left <= self.left && self.until.runs()
+    }
 }
 
 /// The waits of all requests of a [`Firestore`](super::Firestore), each by the number of its
@@ -28,14 +43,16 @@ pub(super) struct Waits {
 }
 
 impl Waits {
-    /// Where one request of `tab` says that it waits.
-    pub(super) fn ticket(&self, tab: Option<TabId>) -> Ticket {
+    /// Where one request of `tab`, which lists what is `below` a place if it lists, says that it
+    /// waits.
+    pub(super) fn ticket(&self, tab: Option<TabId>, below: Option<Spot>) -> Ticket {
         let number = self.next.get();
         self.next.set(number.wrapping_add(1));
         Ticket {
             waits: self.clone(),
             number,
             tab,
+            below,
         }
     }
 
@@ -45,10 +62,11 @@ impl Waits {
         held.retain(|_, held| !held.until.is_over(timing));
     }
 
-    pub(super) fn of(&self, tab: Option<TabId>) -> Option<Waiting> {
+    /// The longest of the waits that are `wanted`, as it was when it began.
+    pub(super) fn of(&self, wanted: impl Fn(&Held) -> bool) -> Option<Waiting> {
         let held = self.held.borrow();
-        let of_tab = held.values().filter(|held| held.tab == tab);
-        of_tab.map(|held| held.waiting).max_by_key(|it| it.left)
+        let of = held.values().filter(|held| wanted(held));
+        of.map(|held| held.waiting).max_by_key(|it| it.left)
     }
 }
 
@@ -57,6 +75,7 @@ pub(super) struct Ticket {
     waits: Waits,
     number: u64,
     tab: Option<TabId>,
+    below: Option<Spot>,
 }
 
 impl Ticket {
@@ -64,12 +83,22 @@ impl Ticket {
         let Some(waiting) = progress.waiting else {
             return self.over();
         };
-        let held = Held {
+        let mut held = self.waits.held.borrow_mut();
+        if let Some(held) = held
+            .get_mut(&self.number)
+            .filter(|it| it.is_still(&waiting))
+        {
+            held.left = waiting.left;
+            return;
+        }
+        let new = Held {
             tab: self.tab,
+            below: self.below.clone(),
             waiting,
+            left: waiting.left,
             until: Wait::Begins(waiting.left),
         };
-        self.waits.held.borrow_mut().insert(self.number, held);
+        held.insert(self.number, new);
     }
 
     pub(super) fn over(&self) {
@@ -83,8 +112,9 @@ impl Drop for Ticket {
     }
 }
 
-/// What is said while a request waits: why, how long, and which attempt follows. It names the
-/// whole wait, so that nothing ticks and a screen reader says it once.
+/// What is said while a request waits: why, how long, and which attempt follows. A wait stays as it
+/// was when it began ([`Ticket::say`]), so that this names the whole of it and is the same until it
+/// is over: nothing ticks, and a screen reader says it once for each attempt.
 #[must_use]
 pub fn said(waiting: &Waiting, emulator: bool) -> String {
     let why = match waiting.cause {

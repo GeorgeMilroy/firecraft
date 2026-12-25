@@ -15,7 +15,9 @@
 
 use std::sync::Arc;
 
-use firecraft_engine::settings::{self, ClockFormat, Settings, SwitcherGrouping, TimeZone};
+use firecraft_engine::settings::{
+    self, ClockFormat, Settings, SwitcherGrouping, TimeZone, ToastPosition,
+};
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
 use crate::data_views::previews::RecordPreview;
@@ -75,6 +77,10 @@ pub struct Preferences {
     pub first_run_completed: bool,
     /// How the connection switcher groups the connections (CON-108).
     pub switcher_grouping: SwitcherGrouping,
+    /// Where toasts appear, for how many seconds, and whether successes are told (UX-353).
+    pub toast_position: ToastPosition,
+    pub toast_seconds: u32,
+    pub success_toasts: bool,
     /// How many documents a page asks for (FS-009).
     pub page_size: u32,
     /// How many attempts a request gets in all (ARC-052).
@@ -92,10 +98,18 @@ pub struct Preferences {
     pub known_names_days: u32,
     /// How many days the usage history goes back.
     pub usage_history_days: u32,
+    /// How long the activity log is kept, in days, and how large it may grow, in MiB.
+    pub activity_days: u32,
+    pub activity_mib: u32,
+    /// How many items, and how many MiB of them, one change keeps for Undo (JOB-130).
+    pub capture_items: u32,
+    pub capture_mib: u32,
+    /// The size the saved data is kept under, in MiB (LOC-033).
+    pub size_limit: u32,
 }
 
 /// The settings the engine gives by their key alone, with the preference that holds each.
-type Numbers = [(&'static str, fn(&mut Preferences) -> &mut u32); 6];
+type Numbers = [(&'static str, fn(&mut Preferences) -> &mut u32); 11];
 const NUMBERS: Numbers = [
     (wire!("safety.production_confirm_items"), |it| {
         &mut it.production_confirm
@@ -113,6 +127,11 @@ const NUMBERS: Numbers = [
     (wire!("retention.usage_history_days"), |it| {
         &mut it.usage_history_days
     }),
+    (wire!("retention.activity_days"), |it| &mut it.activity_days),
+    (wire!("retention.activity_mib"), |it| &mut it.activity_mib),
+    (wire!("undo.capture_items"), |it| &mut it.capture_items),
+    (wire!("undo.capture_mib"), |it| &mut it.capture_mib),
+    (wire!("store.size_limit_mib"), |it| &mut it.size_limit),
 ];
 
 /// The setting [`Preferences::capture`] holds.
@@ -171,10 +190,14 @@ impl Preferences {
         engine.emulator_ui_port = self.emulator_ui_port;
         engine.first_run_completed = self.first_run_completed;
         engine.switcher_grouping = self.switcher_grouping;
+        engine.toast_position = self.toast_position;
+        engine.toast_seconds = u8::try_from(self.toast_seconds).unwrap_or(engine.toast_seconds);
+        engine.success_toasts = self.success_toasts;
         engine.firestore_page_size = self.page_size;
         engine.large_read_items = self.large_read;
         let mut own = self.clone();
-        for (key, field) in NUMBERS {
+        // Twice, since a number may fit only beside the new value of one that comes after it.
+        for (key, field) in NUMBERS.into_iter().chain(NUMBERS) {
             let number = (*field(&mut own)).into();
             // Set only when it changes, since setting it drops a stored value that does not fit.
             if engine.get(key).is_ok_and(|kept| kept != number) {
@@ -217,6 +240,9 @@ impl Preferences {
             emulator_ui_port: engine.emulator_ui_port,
             first_run_completed: engine.first_run_completed,
             switcher_grouping: engine.switcher_grouping,
+            toast_position: engine.toast_position,
+            toast_seconds: engine.toast_seconds.into(),
+            success_toasts: engine.success_toasts,
             page_size: engine.firestore_page_size,
             large_read: engine.large_read_items,
             capture: engine
@@ -230,6 +256,11 @@ impl Preferences {
             query_history_items: 0,
             known_names_days: 0,
             usage_history_days: 0,
+            activity_days: 0,
+            activity_mib: 0,
+            capture_items: 0,
+            capture_mib: 0,
+            size_limit: 0,
         };
         for (key, field) in NUMBERS {
             let number = engine.get(key).ok().and_then(|value| value.as_u64());

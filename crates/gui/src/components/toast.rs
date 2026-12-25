@@ -3,12 +3,16 @@
 //!
 //! A toast goes by itself after a while unless it says that something went wrong or offers an
 //! action: those stay until the user dismisses them (UX-130). None goes while the pointer is
-//! over them or the focus is in them.
+//! over them or the focus is in them. The user chooses the corner, the while, and whether a
+//! success that offers nothing to do is said at all ([`Manner`], UX-353).
 //!
 //! The pointer uses a toast without moving the focus, which stays on what the user works with: a
 //! toast lies above an open dialog, and a press on it must not take the focus out of the dialog
 //! (UX-121). Tab reaches its buttons when no dialog is open.
 
+use std::time::Duration;
+
+use firecraft_engine::settings::ToastPosition;
 use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
@@ -58,6 +62,18 @@ impl Toast {
     }
 }
 
+/// How toasts are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manner {
+    pub corner: ToastPosition,
+    /// Whether they are at the bottom over the whole width instead, as in a narrow window.
+    pub narrow: bool,
+    /// How long one stays that offers no action.
+    pub stays: Duration,
+    /// Whether a success is said that offers no action.
+    pub successes: bool,
+}
+
 /// Names a toast, in the order they were shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToastId(u64);
@@ -74,6 +90,7 @@ pub struct Toasts {
     /// The one under the pointer.
     hovered: Option<ToastId>,
     in_place: bool,
+    manner: Manner,
     /// Those that offer something are not drawn for now.
     held_back: bool,
     focus: FocusHandle,
@@ -90,6 +107,12 @@ impl Toasts {
             next: 0,
             hovered: None,
             in_place: false,
+            manner: Manner {
+                corner: ToastPosition::default(),
+                narrow: false,
+                stays: Theme::of(cx).toast_stays,
+                successes: true,
+            },
             held_back: false,
             focus: cx.focus_handle(),
         }
@@ -111,10 +134,20 @@ impl Toasts {
         }
     }
 
-    /// Shows `toast`.
+    pub fn set_manner(&mut self, manner: Manner, cx: &mut Context<Self>) {
+        if self.manner != manner {
+            self.manner = manner;
+            cx.notify();
+        }
+    }
+
+    /// Shows `toast`, unless it tells a success the user does not want told.
     pub fn show(&mut self, toast: Toast, window: &Window, cx: &mut Context<Self>) -> ToastId {
         let id = ToastId(self.next);
         self.next = self.next.saturating_add(1);
+        if !self.manner.successes && toast.tone == Tone::Success && toast.action.is_none() {
+            return id;
+        }
         let stays = toast.stays();
         self.shown.push((id, toast));
         if self.shown.len() > MOST
@@ -133,7 +166,7 @@ impl Toasts {
     }
 
     fn wait(&self, id: ToastId, window: &Window, cx: &mut Context<Self>) {
-        let time = Theme::of(cx).toast_stays;
+        let time = self.manner.stays;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(time).await;
             // The window may have closed in the meantime.
@@ -191,7 +224,7 @@ impl Toasts {
                 }
             }))
             .w_full()
-            .max_w(px(theme.widths.toast))
+            .when(!self.manner.narrow, |el| el.max_w(px(theme.widths.toast)))
             .flex()
             .items_start()
             .gap(theme.space.m)
@@ -268,16 +301,35 @@ impl Render for Toasts {
             return stack.w_full().into_any_element();
         }
         let size = window.viewport_size();
+        let (narrow, corner) = (self.manner.narrow, self.manner.corner);
+        let left = matches!(corner, ToastPosition::TopLeft | ToastPosition::BottomLeft);
+        let top = matches!(corner, ToastPosition::TopLeft | ToastPosition::TopRight);
         deferred(
             anchored().position(gpui::Point::default()).child(
                 div()
                     .w(size.width)
                     .h(size.height)
                     .flex()
-                    .items_end()
-                    .justify_end()
+                    .map(|el| {
+                        if top && !narrow {
+                            el.items_start()
+                        } else {
+                            el.items_end()
+                        }
+                    })
+                    .map(|el| {
+                        if left || narrow {
+                            el.justify_start()
+                        } else {
+                            el.justify_end()
+                        }
+                    })
                     .p(theme.space.l)
-                    .child(stack.w_full().max_w(px(theme.widths.toast))),
+                    .child(
+                        stack
+                            .w_full()
+                            .when(!narrow, |el| el.max_w(px(theme.widths.toast))),
+                    ),
             ),
         )
         .with_priority(popup::TOAST)

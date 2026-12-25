@@ -597,7 +597,8 @@ fn a_reset_of_which_a_part_failed_says_which_settings_are_as_they_were() {
     rig.confirm(&mut stage);
     assert_says(
         &mut stage,
-        "Only some of the settings were reset. These were not: Projects in the switcher.",
+        "Only some of the settings were reset. These were not: Projects in the switcher, \
+         Place of short messages, Seconds a short message stays, Say when an action succeeded.",
     );
     assert!(!says(&mut stage, "The settings were not reset."));
     assert!(!says(&mut stage, DONE));
@@ -1127,4 +1128,118 @@ fn a_file_that_is_no_settings_file_and_a_picker_that_is_closed_change_nothing() 
         "it was read"
     );
     assert!(enabled(&mut stage, "Import settings"));
+}
+
+// ----- how much is kept, and for how long ----------------------------------------------------
+
+const LOG_DAYS: &str = "Days the activity log is kept";
+const LOG_SIZE: &str = "Size of the activity log, in MiB";
+const CAPTURE_SIZE: &str = "Size one change keeps for Undo, in MiB";
+const SAVED_SIZE: &str = "Size limit of the saved data, in MiB";
+
+#[test]
+fn the_limits_of_the_log_and_of_undo_are_changed_only_once_confirmed() {
+    covers!(UI: "ARC-090", "LOC-044", "JOB-123");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Data");
+    for (label, key, from, to, goes) in [
+        (
+            LOG_DAYS,
+            "retention.activity_days",
+            30,
+            7,
+            Some("Every activity entry older than the new period is deleted at once"),
+        ),
+        (
+            LOG_SIZE,
+            "retention.activity_mib",
+            500,
+            100,
+            Some("The oldest activity entries beyond the new size are deleted at once"),
+        ),
+        (
+            "Items one change keeps for Undo",
+            "undo.capture_items",
+            500,
+            50,
+            None,
+        ),
+        (CAPTURE_SIZE, "undo.capture_mib", 32, 16, None),
+        (
+            SAVED_SIZE,
+            "store.size_limit_mib",
+            1_024,
+            128,
+            Some("so they can no longer be undone, and then the oldest activity entries."),
+        ),
+    ] {
+        fill(&rig, &mut stage, label, &to.to_string());
+        rig.press(&mut stage, "enter");
+        assert_says(&mut stage, &format!("{label}: {from} to {to}"));
+        if let Some(goes) = goes {
+            assert_says(&mut stage, goes);
+        }
+        assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
+        assert_eq!(rig.setting(key), from, "nothing is changed unasked");
+        rig.press(&mut stage, "escape");
+        assert_eq!(rig.setting(key), from);
+        assert_eq!(stage.node("TextInput", label).value, from.to_string());
+
+        fill(&rig, &mut stage, label, &to.to_string());
+        rig.press(&mut stage, "enter");
+        rig.confirm(&mut stage);
+        assert!(no_dialog(&mut stage), "{label}");
+        assert_eq!(rig.setting(key), to, "{label}");
+    }
+}
+
+#[test]
+fn a_size_that_does_not_fit_the_other_says_which_would() {
+    covers!(UI: "LOC-044", "UX-129");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Data");
+    fill(&rig, &mut stage, CAPTURE_SIZE, "513");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Enter at most 512, half of the size limit");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("undo.capture_mib"), 32);
+
+    rig.set("store.size_limit_mib", 4_096);
+    rig.set("undo.capture_mib", 1_024);
+    rig.settle(&mut stage);
+    fill(&rig, &mut stage, SAVED_SIZE, "2000");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Enter at least 2048, twice what one change");
+    // The default does not fit either: it says so and stays.
+    rig.click(&mut stage, "Button", "Reset size limit of the saved data");
+    assert_says(&mut stage, "Enter at least 2048, twice what one change");
+    assert!(no_dialog(&mut stage));
+    assert_eq!(rig.setting("store.size_limit_mib"), 4_096);
+    // The section as a whole goes back in an order that fits.
+    rig.click(&mut stage, "Button", "Reset section");
+    rig.confirm(&mut stage);
+    assert_eq!(rig.setting("store.size_limit_mib"), 1_024);
+    assert_eq!(rig.setting("undo.capture_mib"), 32);
+}
+
+// ----- short messages ------------------------------------------------------------------------
+
+#[test]
+fn where_messages_appear_how_long_and_whether_successes_do_is_chosen_in_behavior() {
+    covers!(UI: "UX-353");
+    let rig = stocked();
+    let mut stage = rig.mount(tall());
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Behavior");
+    rig.click(&mut stage, "RadioButton", "Top left");
+    fill(&rig, &mut stage, "Seconds a short message stays", "31");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Enter a whole number from 4 to 30.");
+    fill(&rig, &mut stage, "Seconds a short message stays", "20");
+    rig.press(&mut stage, "enter");
+    assert!(no_dialog(&mut stage), "nothing here weakens a protection");
+    assert_eq!(rig.setting("interface.toast_position"), "top_left");
+    assert_eq!(rig.setting("interface.toast_seconds"), 20);
+    rig.click(&mut stage, "Switch", "Say when an action succeeded");
+    assert_eq!(rig.setting("interface.success_toasts"), false);
 }

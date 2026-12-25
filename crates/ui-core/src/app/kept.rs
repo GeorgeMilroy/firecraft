@@ -282,10 +282,11 @@ impl EngineStore {
                         }
                         Err(error) => {
                             // Back to what is saved, and the row says why.
-                            if let (Some(sent), Some(kept)) = (&mut self.sent, &self.kept)
-                                && let Ok(value) = kept.get(key)
-                            {
-                                let _ = sent.set(key, &value);
+                            self.sent = self.kept.clone();
+                            if let Some(sent) = &mut self.sent {
+                                for write in &self.writing {
+                                    let _ = sent.set(write.key, &write.params.value);
+                                }
                             }
                             match self.asks(&error, &params) {
                                 Some(statement) => self.asking.push(Asking {
@@ -412,7 +413,7 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
             changed.clock = firecraft_engine::settings::ClockFormat::TwentyFourHour;
         }
         Setting::RecordPreview => changed.record_preview = RecordPreview::Whole.into(),
-        Setting::FindEmulators | Setting::Capture => {
+        Setting::FindEmulators | Setting::Capture | Setting::SuccessToasts => {
             setting.turn(&mut changed, !setting.is_on(&base).unwrap_or_default());
         }
         Setting::HubPort => changed.emulator_hub_port = base.emulator_hub_port.saturating_sub(1),
@@ -420,14 +421,23 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
         Setting::SwitcherGrouping => {
             changed.switcher_grouping = firecraft_engine::settings::SwitcherGrouping::Credential;
         }
+        Setting::ToastPosition => {
+            changed.toast_position = firecraft_engine::settings::ToastPosition::TopLeft;
+        }
         Setting::PageSize
+        | Setting::ToastSeconds
         | Setting::RetryAttempts
         | Setting::LargeRead
         | Setting::ProductionConfirm
         | Setting::QueryHistoryDays
         | Setting::QueryHistoryItems
         | Setting::KnownNamesDays
-        | Setting::UsageHistoryDays => {
+        | Setting::UsageHistoryDays
+        | Setting::ActivityDays
+        | Setting::ActivityMib
+        | Setting::CaptureItems
+        | Setting::CaptureMib
+        | Setting::SizeLimit => {
             let before = setting.number(&base).unwrap_or_default();
             setting.set_number(&mut changed, before.saturating_sub(1));
         }

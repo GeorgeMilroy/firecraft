@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
+use firecraft_engine::settings::ToastPosition;
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::dialog::{self, Dialog, Dismissed};
 use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::tag::Tone;
-use firecraft_gui::components::toast::{Acted, Toast, Toasts};
+use firecraft_gui::components::toast::{Acted, Manner, Toast, Toasts};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
@@ -281,6 +282,70 @@ fn the_focus_never_leaves_an_open_dialog() {
         assert_eq!(now(&mut stage), "Rename", "{way}");
         assert_eq!(stage.read(|page| page.behind), 0);
     }
+}
+
+/// A toast is in the corner that was chosen, and at the bottom over the whole width in a narrow
+/// window; it stays as long as was chosen; and a success alone can be left out.
+#[test]
+fn toasts_are_shown_where_and_as_long_as_the_user_chose() {
+    covers!(UI: "UX-353");
+    let (width, height) = (900.0, 700.0);
+    let mut stage = stage(Setup::new(width, height));
+    let manner = |corner, narrow, seconds, successes| Manner {
+        corner,
+        narrow,
+        stays: Duration::from_secs(seconds),
+        successes,
+    };
+    let set = |stage: &mut Stage<Page>, manner| {
+        stage.change(|page, _, cx| {
+            page.toasts
+                .update(cx, |toasts, cx| toasts.set_manner(manner, cx));
+        });
+    };
+    for (corner, left, top) in [
+        (ToastPosition::TopLeft, true, true),
+        (ToastPosition::TopRight, false, true),
+        (ToastPosition::BottomLeft, true, false),
+        (ToastPosition::BottomRight, false, false),
+    ] {
+        set(&mut stage, manner(corner, false, 4, true));
+        show(&mut stage, Toast::new(Tone::Success, "Saved."));
+        let [x0, y0, x1, y1] = stage.node("Status", "Saved.").bounds.unwrap();
+        assert_eq!(x0 < width - x1, left, "{corner:?}");
+        assert_eq!(y0 < height - y1, top, "{corner:?}");
+
+        set(&mut stage, manner(corner, true, 4, true));
+        let [x0, y0, x1, y1] = stage.node("Status", "Saved.").bounds.unwrap();
+        assert!(x1 - x0 > width - 40.0, "{corner:?}: {x0} to {x1}");
+        assert!(y0 > height - y1, "{corner:?}");
+        stage.advance(Duration::from_secs(5));
+        assert!(stage.tree().find("Status", "Saved.").is_none());
+    }
+    set(&mut stage, manner(ToastPosition::TopLeft, false, 30, true));
+    show(&mut stage, Toast::new(Tone::Success, "Saved."));
+    stage.advance(Duration::from_secs(29));
+    assert!(stage.tree().find("Status", "Saved.").is_some());
+    stage.advance(Duration::from_secs(2));
+    assert!(stage.tree().find("Status", "Saved.").is_none());
+
+    set(&mut stage, manner(ToastPosition::TopLeft, false, 4, false));
+    show(&mut stage, Toast::new(Tone::Success, "Saved."));
+    assert!(stage.tree().find("Status", "Saved.").is_none());
+    for (tone, text) in [(Tone::Warning, "Slow."), (Tone::Info, "Noted.")] {
+        show(&mut stage, Toast::new(tone, text));
+        assert!(stage.tree().find("Status", text).is_some());
+    }
+    show(&mut stage, Toast::new(Tone::Danger, "Failed."));
+    show(
+        &mut stage,
+        Toast::new(Tone::Success, "Deleted.").action("Undo"),
+    );
+    // One that offers Undo stays however short the time that was chosen.
+    stage.advance(Duration::from_secs(60));
+    assert!(stage.tree().find("Alert", "Failed.").is_some());
+    assert!(stage.tree().find("Status", "Deleted.").is_some());
+    assert!(stage.tree().find("Status", "Slow.").is_none());
 }
 
 /// Without a dialog Tab reaches a toast's buttons, and a press on one leaves the focus where the

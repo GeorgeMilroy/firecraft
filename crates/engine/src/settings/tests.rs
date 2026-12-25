@@ -615,6 +615,41 @@ fn the_switchers_grouping_is_a_setting_exported_and_imported() {
     assert_eq!(settings.theme, Theme::Dark);
 }
 
+/// Where toasts appear, how long they stay and whether successes are told are settings like the
+/// others, each within its own values.
+#[test]
+fn the_settings_of_toasts_are_exported_and_imported_within_their_ranges() {
+    covers!("LOC-045", "LOC-046");
+    let mut settings = Settings::default();
+    for (key, default, chosen, wrong) in [
+        (
+            "interface.toast_position",
+            json!("bottom_right"),
+            json!("top_left"),
+            json!("center"),
+        ),
+        ("interface.toast_seconds", json!(6), json!(30), json!(31)),
+        ("interface.toast_seconds", json!(30), json!(4), json!(3)),
+        (
+            "interface.success_toasts",
+            json!(true),
+            json!(false),
+            json!("no"),
+        ),
+    ] {
+        assert_eq!(settings.get(key).unwrap(), default);
+        settings.set(key, &chosen).unwrap();
+        let refused = settings.set(key, &wrong).unwrap_err();
+        assert_eq!(refused.code(), INVALID_VALUE);
+        assert_eq!(settings.get(key).unwrap(), chosen, "{key}");
+    }
+    let read = read_file(&export(&settings, &[])).unwrap();
+    let planned = plan(&Settings::default(), &read.settings.unwrap(), TABLE).unwrap();
+    assert_eq!(planned.after, settings);
+    settings.reset(Some(Section::Interface));
+    assert_eq!(settings, Settings::default());
+}
+
 /// No proxy is used until the user turns one on (SEC-028): this build has no setting that turns
 /// one on, and a proxy named in an imported settings file, or stored by another version, takes no
 /// effect here: it is not among the settings this build applies, and an import leaves it out.

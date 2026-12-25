@@ -724,6 +724,11 @@ All notable changes to FireCraft are recorded here. The format follows
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of
   keys in descending order says what to do instead, and the question before a deletion says that an
   undo does not bring back the create time.
+- **Settings → Data** sets how long the activity log is kept and its size, how much one change
+  keeps for Undo, and the size limit of the saved data. A lower number that deletes something says
+  what, and asks first.
+- **Settings** sets where short messages appear, how long they stay, and whether an action that
+  succeeded is said.
 
 ### Changed
 

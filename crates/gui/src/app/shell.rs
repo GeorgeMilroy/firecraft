@@ -1,6 +1,8 @@
 //! The regions of the window (spec 006, sections 3 to 5): the top bar with the path, the sidebar,
 //! the workspace with its tabs, and the status bar. Home has no sidebar.
 
+use std::time::Duration;
+
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
@@ -24,6 +26,7 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
+use crate::components::toast::Manner;
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
@@ -136,6 +139,19 @@ impl AppView {
             .children(self.palette_panel(theme, window, cx))
             .children(self.dialog_layer(theme, window, cx))
             .child(self.held.toasts.clone())
+    }
+
+    /// Gives the toasts the manner the settings and the window ask for (UX-353).
+    pub(super) fn sync_toasts(&self, cx: &mut Context<Self>) {
+        let preferences = self.front.preferences();
+        let manner = Manner {
+            corner: preferences.toast_position,
+            narrow: self.class == LayoutClass::Compact,
+            stays: Duration::from_secs(preferences.toast_seconds.into()),
+            successes: preferences.success_toasts,
+        };
+        let toasts = &self.held.toasts;
+        toasts.update(cx, |toasts, cx| toasts.set_manner(manner, cx));
     }
 
     /// How the connection answered last, in a word.

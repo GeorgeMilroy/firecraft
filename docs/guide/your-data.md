@@ -65,6 +65,13 @@ Open **Settings** and choose **Data**. For each kind of data it shows how many i
 their size, and how long they are kept. It also lists any saved item that cannot be read; such an
 item is left untouched until you clear it.
 
+### How much is kept
+
+**Settings → Data** also sets how long the activity log is kept and how large it may grow, how many
+items and how much data one change keeps for **Undo**, and the size limit of everything saved. When
+a lower number would delete saved entries at once, FireCraft first says which kinds are deleted, and
+changes nothing until you confirm.
+
 ### Clearing one kind
 
 Each kind has its own button, and asks first:

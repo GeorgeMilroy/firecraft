@@ -334,6 +334,18 @@ pub mod settings {
     pub const KEPT_DAYS: RangeInclusive<u32> = 1..=365;
     /// The queries kept in the history of a database.
     pub const KEPT_QUERIES: RangeInclusive<u32> = 10..=1_000;
+    /// The seconds a toast stays that offers nothing to do.
+    pub const TOAST_SECONDS: RangeInclusive<u32> = 4..=30;
+    /// The mebibytes the activity log takes, with what Undo needs.
+    pub const ACTIVITY_MIB: RangeInclusive<u32> = 10..=10_000;
+    /// The items one change keeps for Undo.
+    pub const CAPTURE_ITEMS: RangeInclusive<u32> = 1..=10_000;
+    /// The mebibytes one change keeps for Undo.
+    pub const CAPTURE_MIB: RangeInclusive<u32> = 1..=1_024;
+    /// The mebibytes the saved data is kept under.
+    pub const SIZE_MIB: RangeInclusive<u32> = 64..=1_048_576;
+    /// How many times what one change keeps has to go into the saved data.
+    pub const CAPTURES: u32 = 2;
 }
 
 /// The queries that are written and those that were run.

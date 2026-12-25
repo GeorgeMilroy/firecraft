@@ -354,6 +354,7 @@ impl AppView {
         self.held
             .toasts
             .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
+        self.sync_toasts(cx);
         self.open_asked(window, cx);
         cx.notify();
     }

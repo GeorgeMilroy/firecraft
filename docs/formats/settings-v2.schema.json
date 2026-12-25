@@ -747,6 +747,9 @@
           "minimum": 10,
           "type": "integer"
         },
+        "interface.success_toasts": {
+          "type": "boolean"
+        },
         "interface.switcher_grouping": {
           "description": "How the connection switcher groups the connections (CON-108).",
           "oneOf": [
@@ -761,6 +764,36 @@
               "type": "string"
             }
           ]
+        },
+        "interface.toast_position": {
+          "description": "The corner of the window toasts appear in (UX-353).",
+          "oneOf": [
+            {
+              "const": "bottom_right",
+              "description": "Bottom right.",
+              "type": "string"
+            },
+            {
+              "const": "bottom_left",
+              "description": "Bottom left.",
+              "type": "string"
+            },
+            {
+              "const": "top_right",
+              "description": "Top right.",
+              "type": "string"
+            },
+            {
+              "const": "top_left",
+              "description": "Top left.",
+              "type": "string"
+            }
+          ]
+        },
+        "interface.toast_seconds": {
+          "maximum": 30,
+          "minimum": 4,
+          "type": "integer"
         },
         "network.retry_attempts": {
           "maximum": 10,

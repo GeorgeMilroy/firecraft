@@ -280,39 +280,12 @@ impl<R: Clone> Confirming<R> {
     }
 }
 
-/// The name of the setting `key` that no row of Settings shows, because nothing it governs exists yet, for a change the user is
-/// asked about; the key itself for one without a name here.
-fn unshown_name(key: &str) -> String {
-    type Name = (&'static str, fn() -> String);
-    let names: [Name; 5] = [
-        (wire!("retention.activity_days"), || {
-            tr!("Days the activity log is kept")
-        }),
-        (wire!("retention.activity_mib"), || {
-            tr!("Size of the activity log, in MiB")
-        }),
-        (wire!("undo.capture_items"), || {
-            tr!("Items one change keeps for Undo")
-        }),
-        (wire!("undo.capture_mib"), || {
-            tr!("Size one change keeps for Undo, in MiB")
-        }),
-        (wire!("store.size_limit_mib"), || {
-            tr!("Size limit of the saved data, in MiB")
-        }),
-    ];
-    names
-        .into_iter()
-        .find_map(|(known, name)| (known == key).then(name))
-        .unwrap_or_else(|| key.to_owned())
-}
-
 /// A change of a setting in words: the setting, and its value before and after.
 pub fn change_words(change: &SettingChange) -> (String, String, String) {
     let Some(setting) = setting_of(change.key) else {
         let [from, to] = [&change.from, &change.to]
             .map(|value| value.as_bool().map_or_else(|| value.to_string(), on_off));
-        return (unshown_name(change.key), from, to);
+        return (change.key.to_owned(), from, to);
     };
     let words = |value| {
         let mut engine = Settings::default();

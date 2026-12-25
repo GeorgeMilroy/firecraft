@@ -1,12 +1,9 @@
 //! The settings as the interface shows them (UX-164): their sections, what each one is called
 //! and says, its value in words, and what a search finds.
-//!
-//! The settings of how much the saved data, the activity log and what Undo needs may take, and for
-//! how long, are not here yet.
 
 use std::ops::RangeInclusive;
 
-use firecraft_engine::settings::{self, ClockFormat, SwitcherGrouping, TimeZone};
+use firecraft_engine::settings::{self, ClockFormat, SwitcherGrouping, TimeZone, ToastPosition};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
@@ -97,6 +94,9 @@ impl Section {
                 Setting::PageSize,
                 Setting::RetryAttempts,
                 Setting::SwitcherGrouping,
+                Setting::ToastPosition,
+                Setting::ToastSeconds,
+                Setting::SuccessToasts,
             ],
             Self::Safety => &[Setting::LargeRead, Setting::ProductionConfirm],
             Self::Data => &[
@@ -104,7 +104,12 @@ impl Section {
                 Setting::QueryHistoryItems,
                 Setting::KnownNamesDays,
                 Setting::UsageHistoryDays,
+                Setting::ActivityDays,
+                Setting::ActivityMib,
                 Setting::Capture,
+                Setting::CaptureItems,
+                Setting::CaptureMib,
+                Setting::SizeLimit,
             ],
             Self::Privacy | Self::About => &[],
         }
@@ -140,19 +145,31 @@ pub enum Setting {
     PageSize,
     RetryAttempts,
     SwitcherGrouping,
+    /// Where toasts appear, how long they stay, and whether successes are told (UX-353).
+    ToastPosition,
+    ToastSeconds,
+    SuccessToasts,
     LargeRead,
     ProductionConfirm,
     QueryHistoryDays,
     QueryHistoryItems,
     KnownNamesDays,
     UsageHistoryDays,
+    /// How long the activity log is kept, and how large it may grow (JOB-123).
+    ActivityDays,
+    ActivityMib,
     /// Whether what a change replaces is kept for Undo (JOB-136).
     Capture,
+    /// How much of what one change replaces is kept (JOB-130).
+    CaptureItems,
+    CaptureMib,
+    /// The size the saved data is kept under (LOC-033).
+    SizeLimit,
 }
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 28] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
@@ -166,13 +183,21 @@ impl Setting {
         Self::PageSize,
         Self::RetryAttempts,
         Self::SwitcherGrouping,
+        Self::ToastPosition,
+        Self::ToastSeconds,
+        Self::SuccessToasts,
         Self::LargeRead,
         Self::ProductionConfirm,
         Self::QueryHistoryDays,
         Self::QueryHistoryItems,
         Self::KnownNamesDays,
         Self::UsageHistoryDays,
+        Self::ActivityDays,
+        Self::ActivityMib,
         Self::Capture,
+        Self::CaptureItems,
+        Self::CaptureMib,
+        Self::SizeLimit,
     ];
 
     #[must_use]
@@ -191,6 +216,9 @@ impl Setting {
             Self::PageSize => tr!("Documents on a page"),
             Self::RetryAttempts => tr!("Attempts of a request"),
             Self::SwitcherGrouping => tr!("Projects in the switcher"),
+            Self::ToastPosition => tr!("Place of short messages"),
+            Self::ToastSeconds => tr!("Seconds a short message stays"),
+            Self::SuccessToasts => tr!("Say when an action succeeded"),
             Self::LargeRead => tr!("Documents a read may reach before FireCraft asks"),
             Self::QueryHistoryDays => tr!("Days the query history is kept"),
             Self::QueryHistoryItems => tr!("Queries kept in the history"),
@@ -200,6 +228,11 @@ impl Setting {
                 tr!("Documents a change on Production may write before it asks")
             }
             Self::Capture => tr!("Keep what a change replaces, for Undo"),
+            Self::ActivityDays => tr!("Days the activity log is kept"),
+            Self::ActivityMib => tr!("Size of the activity log, in MiB"),
+            Self::CaptureItems => tr!("Items one change keeps for Undo"),
+            Self::CaptureMib => tr!("Size one change keeps for Undo, in MiB"),
+            Self::SizeLimit => tr!("Size limit of the saved data, in MiB"),
         }
     }
 
@@ -222,7 +255,10 @@ impl Setting {
             | Self::TimeZone
             | Self::Clock
             | Self::RecordPreview
-            | Self::SwitcherGrouping => false,
+            | Self::SwitcherGrouping
+            | Self::ToastPosition
+            | Self::ToastSeconds
+            | Self::SuccessToasts => false,
             Self::FindEmulators
             | Self::HubPort
             | Self::UiPort
@@ -234,7 +270,12 @@ impl Setting {
             | Self::KnownNamesDays
             | Self::UsageHistoryDays
             | Self::ProductionConfirm
-            | Self::Capture => true,
+            | Self::ActivityDays
+            | Self::ActivityMib
+            | Self::Capture
+            | Self::CaptureItems
+            | Self::CaptureMib
+            | Self::SizeLimit => true,
         }
     }
 
@@ -298,6 +339,17 @@ impl Setting {
                 "Whether the switcher lists your projects in your groups, or under the account \
                  or key they use."
             ),
+            Self::ToastPosition => {
+                tr!("Where FireCraft says what happened. In a narrow window, always the bottom.")
+            }
+            Self::ToastSeconds => tr!(
+                "How long such a message stays when it offers nothing to do. One that offers Undo \
+                 or another action stays until you dismiss it."
+            ),
+            Self::SuccessToasts => tr!(
+                "Errors, warnings and messages that offer an action are shown whatever you choose \
+                 here."
+            ),
             Self::LargeRead => tr!(
                 "Once a view would bring its total above this many documents, FireCraft asks \
                  before it reads on."
@@ -309,6 +361,26 @@ impl Setting {
             Self::Capture => tr!(
                 "What a change replaces or deletes is kept on this device, encrypted, until its \
                  entry in the activity log expires, so that the change can be undone."
+            ),
+            Self::ActivityDays => tr!(
+                "An entry of the activity log is deleted once it is older than this, with what \
+                 was kept to undo it."
+            ),
+            Self::ActivityMib => tr!(
+                "When the activity log, with what is kept for Undo, grows beyond this, its oldest \
+                 entries are deleted."
+            ),
+            Self::CaptureItems => tr!(
+                "A change of more items than this keeps nothing for Undo, and FireCraft says so \
+                 before it."
+            ),
+            Self::CaptureMib => tr!(
+                "A change that replaces more than this keeps nothing for Undo. It is at most half \
+                 of the size limit of the saved data."
+            ),
+            Self::SizeLimit => tr!(
+                "Near this size, FireCraft deletes what was kept to undo the oldest changes, and \
+                 then the oldest entries of the activity log."
             ),
             Self::QueryHistoryDays => {
                 tr!("A query you ran is forgotten once it is older than this.")
@@ -343,6 +415,9 @@ impl Setting {
             Self::PageSize => tr!("Reset documents on a page"),
             Self::RetryAttempts => tr!("Reset attempts of a request"),
             Self::SwitcherGrouping => tr!("Reset projects in the switcher"),
+            Self::ToastPosition => tr!("Reset place of short messages"),
+            Self::ToastSeconds => tr!("Reset seconds a short message stays"),
+            Self::SuccessToasts => tr!("Reset saying when an action succeeded"),
             Self::LargeRead => tr!("Reset when FireCraft asks before a read"),
             Self::ProductionConfirm => tr!("Reset when a change on Production asks"),
             Self::Capture => tr!("Reset keeping what a change replaces"),
@@ -350,6 +425,11 @@ impl Setting {
             Self::QueryHistoryItems => tr!("Reset queries kept in the history"),
             Self::KnownNamesDays => tr!("Reset days the names seen are kept"),
             Self::UsageHistoryDays => tr!("Reset days the usage history is kept"),
+            Self::ActivityDays => tr!("Reset days the activity log is kept"),
+            Self::ActivityMib => tr!("Reset size of the activity log"),
+            Self::CaptureItems => tr!("Reset items one change keeps for Undo"),
+            Self::CaptureMib => tr!("Reset size one change keeps for Undo"),
+            Self::SizeLimit => tr!("Reset size limit of the saved data"),
         }
     }
 
@@ -360,11 +440,17 @@ impl Setting {
             Self::HubPort | Self::UiPort => numbers::PORTS,
             Self::PageSize => firecraft_engine::firestore::PAGE_SIZES,
             Self::RetryAttempts => numbers::ATTEMPTS,
+            Self::ToastSeconds => numbers::TOAST_SECONDS,
             Self::LargeRead => firecraft_engine::firestore::queries::LARGE_READ_ITEMS,
             Self::ProductionConfirm => firecraft_engine::safety::PRODUCTION_CONFIRM_ITEMS,
-            Self::QueryHistoryDays | Self::KnownNamesDays | Self::UsageHistoryDays => {
-                numbers::KEPT_DAYS
-            }
+            Self::QueryHistoryDays
+            | Self::KnownNamesDays
+            | Self::UsageHistoryDays
+            | Self::ActivityDays => numbers::KEPT_DAYS,
+            Self::ActivityMib => numbers::ACTIVITY_MIB,
+            Self::CaptureItems => numbers::CAPTURE_ITEMS,
+            Self::CaptureMib => numbers::CAPTURE_MIB,
+            Self::SizeLimit => numbers::SIZE_MIB,
             Self::QueryHistoryItems => numbers::KEPT_QUERIES,
             _ => return None,
         })
@@ -378,14 +464,52 @@ impl Setting {
             Self::UiPort => preferences.emulator_ui_port as u32,
             Self::PageSize => preferences.page_size,
             Self::RetryAttempts => preferences.retry_attempts,
+            Self::ToastSeconds => preferences.toast_seconds,
             Self::LargeRead => preferences.large_read,
             Self::ProductionConfirm => preferences.production_confirm,
             Self::QueryHistoryDays => preferences.query_history_days,
             Self::QueryHistoryItems => preferences.query_history_items,
             Self::KnownNamesDays => preferences.known_names_days,
             Self::UsageHistoryDays => preferences.usage_history_days,
+            Self::ActivityDays => preferences.activity_days,
+            Self::ActivityMib => preferences.activity_mib,
+            Self::CaptureItems => preferences.capture_items,
+            Self::CaptureMib => preferences.capture_mib,
+            Self::SizeLimit => preferences.size_limit,
             _ => return None,
         })
+    }
+
+    /// Why `number` cannot be taken beside the other settings in `preferences`, if so: what one
+    /// change keeps for Undo is at most half of the size of the saved data (LOC-044).
+    #[must_use]
+    pub fn why_not_beside(self, number: u32, preferences: &Preferences) -> Option<String> {
+        let (capture, size) = match self {
+            Self::CaptureMib => (number, preferences.size_limit),
+            Self::SizeLimit => (preferences.capture_mib, number),
+            _ => return None,
+        };
+        if capture.saturating_mul(numbers::CAPTURES) <= size {
+            return None;
+        }
+        Some(if self == Self::SizeLimit {
+            tr!(
+                "Enter at least {least}, twice what one change keeps for Undo, or lower that first.",
+                least = capture.saturating_mul(numbers::CAPTURES)
+            )
+        } else {
+            tr!(
+                "Enter at most {most}, half of the size limit of the saved data, or raise that \
+                 limit first.",
+                most = size.checked_div(numbers::CAPTURES).unwrap_or_default()
+            )
+        })
+    }
+
+    /// Why it cannot go back to its default beside the other settings in `preferences`, if so.
+    #[must_use]
+    pub fn why_not_default(self, preferences: &Preferences) -> Option<String> {
+        self.why_not_beside(self.number(&Preferences::default())?, preferences)
     }
 
     /// Changes its number in `preferences`; a setting that is no number, or a number it does not
@@ -394,6 +518,7 @@ impl Setting {
         if self
             .numbers()
             .is_none_or(|numbers| !numbers.contains(&number))
+            || self.why_not_beside(number, preferences).is_some()
         {
             return;
         }
@@ -407,12 +532,18 @@ impl Setting {
             }
             Self::PageSize => preferences.page_size = number,
             Self::RetryAttempts => preferences.retry_attempts = number,
+            Self::ToastSeconds => preferences.toast_seconds = number,
             Self::LargeRead => preferences.large_read = number,
             Self::ProductionConfirm => preferences.production_confirm = number,
             Self::QueryHistoryDays => preferences.query_history_days = number,
             Self::QueryHistoryItems => preferences.query_history_items = number,
             Self::KnownNamesDays => preferences.known_names_days = number,
             Self::UsageHistoryDays => preferences.usage_history_days = number,
+            Self::ActivityDays => preferences.activity_days = number,
+            Self::ActivityMib => preferences.activity_mib = number,
+            Self::CaptureItems => preferences.capture_items = number,
+            Self::CaptureMib => preferences.capture_mib = number,
+            Self::SizeLimit => preferences.size_limit = number,
             _ => {}
         }
     }
@@ -423,6 +554,7 @@ impl Setting {
         match self {
             Self::FindEmulators => Some(preferences.find_emulators_at_start),
             Self::Capture => Some(preferences.capture),
+            Self::SuccessToasts => Some(preferences.success_toasts),
             _ => None,
         }
     }
@@ -432,6 +564,7 @@ impl Setting {
         match self {
             Self::FindEmulators => preferences.find_emulators_at_start = on,
             Self::Capture => preferences.capture = on,
+            Self::SuccessToasts => preferences.success_toasts = on,
             _ => {}
         }
     }
@@ -461,6 +594,17 @@ impl Setting {
         })
     }
 
+    /// The number typed as `text` for a setting of `preferences`, or what is wrong with it.
+    ///
+    /// # Errors
+    ///
+    /// The sentence to show under the field.
+    pub fn read_number_in(self, text: &str, preferences: &Preferences) -> Result<u32, String> {
+        let number = self.read_number(text)?;
+        self.why_not_beside(number, preferences)
+            .map_or(Ok(number), Err)
+    }
+
     /// The setting's value in `preferences`, in words.
     #[must_use]
     pub fn value_text(self, preferences: &Preferences) -> String {
@@ -472,9 +616,10 @@ impl Setting {
             Self::TimeZone => time_zone_name(preferences.time_zone),
             Self::Clock => clock_name(preferences.clock),
             Self::RecordPreview => preferences.record_preview.mode().name(),
-            Self::FindEmulators | Self::Capture => {
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
                 self.is_on(preferences).map(on_off).unwrap_or_default()
             }
+            Self::ToastPosition => corner_name(preferences.toast_position),
             Self::SwitcherGrouping => grouping_name(preferences.switcher_grouping),
             number => number
                 .number(preferences)
@@ -497,7 +642,10 @@ impl Setting {
             Self::TimeZone => preferences.time_zone == default.time_zone,
             Self::Clock => preferences.clock == default.clock,
             Self::RecordPreview => preferences.record_preview == default.record_preview,
-            Self::FindEmulators | Self::Capture => self.is_on(preferences) == self.is_on(&default),
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+                self.is_on(preferences) == self.is_on(&default)
+            }
+            Self::ToastPosition => preferences.toast_position == default.toast_position,
             Self::SwitcherGrouping => preferences.switcher_grouping == default.switcher_grouping,
             number => number.number(preferences) == number.number(&default),
         }
@@ -513,7 +661,8 @@ impl Setting {
             Self::TimeZone => preferences.time_zone = default.time_zone,
             Self::Clock => preferences.clock = default.clock,
             Self::RecordPreview => preferences.record_preview = default.record_preview,
-            Self::FindEmulators | Self::Capture => {
+            Self::ToastPosition => preferences.toast_position = default.toast_position,
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
                 if let Some(on) = self.is_on(&default) {
                     self.turn(preferences, on);
                 }
@@ -538,7 +687,10 @@ impl Setting {
             Self::Clock => CLOCKS.map(clock_name).to_vec(),
             Self::RecordPreview => PreviewMode::ALL.map(PreviewMode::name).to_vec(),
             Self::SwitcherGrouping => GROUPINGS.map(grouping_name).to_vec(),
-            Self::FindEmulators | Self::Capture => vec![on_off(true), on_off(false)],
+            Self::ToastPosition => CORNERS.map(corner_name).to_vec(),
+            Self::FindEmulators | Self::Capture | Self::SuccessToasts => {
+                vec![on_off(true), on_off(false)]
+            }
             Self::Scale => vec![
                 tr!("Smaller interface"),
                 tr!("Larger interface"),
@@ -565,6 +717,11 @@ impl Setting {
                     .position(|one| *one == preferences.time_zone),
             ),
             Self::Clock => place(CLOCKS.iter().position(|one| *one == preferences.clock)),
+            Self::ToastPosition => place(
+                CORNERS
+                    .iter()
+                    .position(|one| *one == preferences.toast_position),
+            ),
             Self::SwitcherGrouping => place(
                 GROUPINGS
                     .iter()
@@ -594,6 +751,12 @@ impl Setting {
             }
             Self::Clock => {
                 preferences.clock = CLOCKS.get(place).copied().unwrap_or(preferences.clock);
+            }
+            Self::ToastPosition => {
+                preferences.toast_position = CORNERS
+                    .get(place)
+                    .copied()
+                    .unwrap_or(preferences.toast_position);
             }
             Self::SwitcherGrouping => {
                 preferences.switcher_grouping = GROUPINGS
@@ -634,6 +797,12 @@ pub const CLOCKS: [ClockFormat; 3] = [
 ];
 pub const GROUPINGS: [SwitcherGrouping; 2] =
     [SwitcherGrouping::Groups, SwitcherGrouping::Credential];
+pub const CORNERS: [ToastPosition; 4] = [
+    ToastPosition::TopLeft,
+    ToastPosition::TopRight,
+    ToastPosition::BottomLeft,
+    ToastPosition::BottomRight,
+];
 
 fn scale_of(preferences: &Preferences) -> f32 {
     Appearance {
@@ -705,6 +874,16 @@ pub fn grouping_name(grouping: SwitcherGrouping) -> String {
 }
 
 #[must_use]
+pub fn corner_name(corner: ToastPosition) -> String {
+    match corner {
+        ToastPosition::TopLeft => tr!("Top left"),
+        ToastPosition::TopRight => tr!("Top right"),
+        ToastPosition::BottomLeft => tr!("Bottom left"),
+        ToastPosition::BottomRight => tr!("Bottom right"),
+    }
+}
+
+#[must_use]
 pub fn on_off(on: bool) -> String {
     if on { tr!("On") } else { tr!("Off") }
 }
@@ -767,29 +946,20 @@ mod tests {
     use super::*;
     use crate::app::kept::{key_of, setting_of};
 
-    /// A setting the engine has and the interface shows nowhere is one of these: a limit of what is
-    /// kept of the changes of documents, or one that is changed by its own act.
-    const WITHOUT_EFFECT: [&str; 6] = [
-        "behavior.first_run_completed",
-        "retention.activity_days",
-        "retention.activity_mib",
-        "undo.capture_items",
-        "undo.capture_mib",
-        "store.size_limit_mib",
-    ];
+    /// The settings the engine has and the interface shows nowhere: one is changed by its own act.
+    const WITHOUT_ROW: [&str; 1] = ["behavior.first_run_completed"];
 
     /// The least and the most a field takes are what the engine takes, and each setting is in the
     /// section that resets it.
     #[test]
     fn every_setting_acted_on_is_in_settings_with_its_key_and_its_range() {
-        covers!("LOC-044", "ARC-052");
+        covers!("LOC-044", "ARC-052", "JOB-123");
+        // Room for the most that one change may keep.
+        let mut roomy = Settings::default();
+        roomy.set("store.size_limit_mib", &2_048.into()).unwrap();
         for row in TABLE {
             let Some(setting) = setting_of(row.key) else {
-                assert!(
-                    WITHOUT_EFFECT.contains(&row.key),
-                    "{} is not shown",
-                    row.key
-                );
+                assert!(WITHOUT_ROW.contains(&row.key), "{} is not shown", row.key);
                 continue;
             };
             let sections: Vec<Section> = Section::ALL
@@ -814,14 +984,14 @@ mod tests {
                 (least.saturating_sub(1), false),
                 (most.saturating_add(1), false),
             ] {
-                let mut engine = Settings::default();
+                let mut engine = roomy.clone();
                 assert_eq!(
                     engine.set(key, &number.into()).is_ok(),
                     taken,
                     "{key} {number}"
                 );
                 assert_eq!(setting.read_number(&format!(" {number} ")).is_ok(), taken);
-                let mut preferences = Preferences::default();
+                let mut preferences = Preferences::from_settings(&roomy);
                 setting.set_number(&mut preferences, number);
                 let set = setting.number(&preferences) == Some(number);
                 assert_eq!(set, taken, "{key} {number}");
@@ -837,6 +1007,31 @@ mod tests {
                 assert!(setting.read_number(wrong).is_err());
             }
         }
+    }
+
+    #[test]
+    fn what_one_change_keeps_is_at_most_half_of_the_saved_data() {
+        covers!("LOC-044");
+        let mut preferences = Preferences::default();
+        let (capture, size) = (Setting::CaptureMib, Setting::SizeLimit);
+        assert_eq!(capture.read_number_in("512", &preferences), Ok(512));
+        let why = capture.read_number_in("513", &preferences).unwrap_err();
+        assert!(why.contains("at most 512"), "{why}");
+        capture.set_number(&mut preferences, 513);
+        assert!(capture.is_default(&preferences), "it is not taken");
+
+        size.set_number(&mut preferences, 2_048);
+        capture.set_number(&mut preferences, 1_000);
+        let why = size.read_number_in("1999", &preferences).unwrap_err();
+        assert!(why.contains("at least 2000"), "{why}");
+        assert!(size.why_not_default(&preferences).is_some());
+        size.reset(&mut preferences);
+        assert_eq!(preferences.size_limit, 2_048);
+        // What the interface takes, the engine takes too.
+        let kept = preferences.to_settings(&Settings::default());
+        assert_eq!(Preferences::from_settings(&kept), preferences);
+        capture.reset(&mut preferences);
+        assert_eq!(size.why_not_default(&preferences), None);
     }
 
     #[test]

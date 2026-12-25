@@ -138,7 +138,7 @@ impl AppView {
         else {
             return;
         };
-        let read = setting.read_number(field.read(cx).value());
+        let read = setting.read_number_in(field.read(cx).value(), self.front.preferences());
         let error = read.as_ref().err().map(|error| error.clone().into());
         field.update(cx, |field, cx| field.set_error(error, cx));
         if let Ok(number) = read {
@@ -164,6 +164,15 @@ impl AppView {
     }
 
     fn reset_setting(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = setting.why_not_default(self.front.preferences()) {
+            let numbers = self.settings.iter().flat_map(|page| &page.numbers);
+            for (_, field, _) in numbers.filter(|(of, ..)| *of == setting) {
+                field.update(cx, |field, cx| {
+                    field.set_error(Some(why.clone().into()), cx)
+                });
+            }
+            return;
+        }
         // A text that was refused goes too, though the number under it stays what it was.
         if let Some(page) = &mut self.settings {
             for (of, _, given) in &mut page.numbers {

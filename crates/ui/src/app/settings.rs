@@ -511,7 +511,7 @@ fn number_control(
         .unwrap_or_else(|| setting.value_text(preferences));
     let error = draft
         .as_ref()
-        .and_then(|text| setting.read_number(text).err());
+        .and_then(|text| setting.read_number_in(text, preferences).err());
     let mut field = TextField::number(setting.label(), &mut text).error(error);
     if let Some(why) = fixed {
         field = field.disabled(why);
@@ -522,7 +522,7 @@ fn number_control(
         screens.drafts.push((setting, text.clone()));
     }
     if response.lost_focus()
-        && let Ok(value) = setting.read_number(&text)
+        && let Ok(value) = setting.read_number_in(&text, preferences)
     {
         setting.set_number(preferences, value);
         screens.drafts.retain(|(draft, _)| *draft != setting);

@@ -3,8 +3,8 @@
 //!
 //! Only the settings that rows of M0, M1 and M2 name exist: the appearance of UX-060, UX-063,
 //! UX-068 and UX-125, the date and time presentation of ARC-072, emulator discovery of CON-117
-//! and CON-118, how the connection switcher groups connections (CON-108), and how many attempts
-//! a request gets (ARC-052), and from M2 the settings of saved data (LOC-044, in [`DataSettings`]).
+//! and CON-118, how the connection switcher groups connections (CON-108), where toasts appear and
+//! for how long (UX-353), how many attempts a request gets (ARC-052), and from M2 the settings of saved data (LOC-044, in [`DataSettings`]).
 //! Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
@@ -141,6 +141,26 @@ pub enum SwitcherGrouping {
     Credential,
 }
 
+/// The corner of the window toasts appear in (UX-353).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastPosition {
+    /// Bottom right.
+    #[default]
+    BottomRight,
+    /// Bottom left.
+    BottomLeft,
+    /// Top right.
+    TopRight,
+    /// Top left.
+    TopLeft,
+}
+
+/// How many seconds a toast that offers no action stays (UX-353).
+pub const TOAST_SECONDS: std::ops::RangeInclusive<u8> = 4..=30;
+/// The default of [`TOAST_SECONDS`].
+pub const DEFAULT_TOAST_SECONDS: u8 = 6;
+
 /// The interface scale in percent, from 80 to 200 (UX-068).
 pub const SCALE_PERCENT: std::ops::RangeInclusive<u16> = 80..=200;
 
@@ -177,6 +197,13 @@ pub struct Settings {
     /// `interface.switcher_grouping` (CON-108): how the connection switcher groups the
     /// connections.
     pub switcher_grouping: SwitcherGrouping,
+    /// `interface.toast_position` (UX-353).
+    pub toast_position: ToastPosition,
+    /// `interface.toast_seconds` (UX-353), from 4 to 30.
+    pub toast_seconds: u8,
+    /// `interface.success_toasts` (UX-353): whether a toast says that an action succeeded when it
+    /// offers nothing to do about it.
+    pub success_toasts: bool,
     /// `network.retry_attempts` (ARC-052): how many attempts a request gets in all, from 1 (no
     /// retry) to 10.
     pub retry_attempts: RetryAttempts,
@@ -219,6 +246,9 @@ impl Default for Settings {
             emulator_ui_port: DEFAULT_UI_PORT,
             first_run_completed: false,
             switcher_grouping: SwitcherGrouping::default(),
+            toast_position: ToastPosition::default(),
+            toast_seconds: DEFAULT_TOAST_SECONDS,
+            success_toasts: true,
             retry_attempts: RetryAttempts::DEFAULT,
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
             data: DataSettings::default(),
@@ -266,6 +296,9 @@ pub const TABLE: &[Setting] = &[
     setting("behavior.emulator_ui_port", Section::Behavior),
     device_local("behavior.first_run_completed", Section::Behavior),
     setting("interface.switcher_grouping", Section::Interface),
+    setting("interface.toast_position", Section::Interface),
+    setting("interface.toast_seconds", Section::Interface),
+    setting("interface.success_toasts", Section::Interface),
     // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
     setting("network.retry_attempts", Section::Behavior),
     setting("behavior.firestore_page_size", Section::Behavior),
@@ -365,6 +398,9 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
         "behavior.first_run_completed" => text!("behavior.first_run_completed"),
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
+        "interface.toast_position" => text!("interface.toast_position"),
+        "interface.toast_seconds" => text!("interface.toast_seconds"),
+        "interface.success_toasts" => text!("interface.success_toasts"),
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
         "safety.large_read_items" => text!("safety.large_read_items"),
@@ -447,6 +483,9 @@ impl Settings {
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
             "behavior.first_run_completed" => Value::from(self.first_run_completed),
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
+            "interface.toast_position" => to_value(&self.toast_position),
+            "interface.toast_seconds" => Value::from(self.toast_seconds),
+            "interface.success_toasts" => Value::from(self.success_toasts),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
             "safety.large_read_items" => Value::from(self.large_read_items),
@@ -514,6 +553,19 @@ impl Settings {
             }
             "interface.switcher_grouping" => {
                 self.switcher_grouping = read("interface.switcher_grouping", value)?;
+            }
+            "interface.toast_position" => {
+                self.toast_position = read("interface.toast_position", value)?;
+            }
+            "interface.toast_seconds" => {
+                let seconds: u8 = read("interface.toast_seconds", value)?;
+                if !TOAST_SECONDS.contains(&seconds) {
+                    return Err(invalid("interface.toast_seconds"));
+                }
+                self.toast_seconds = seconds;
+            }
+            "interface.success_toasts" => {
+                self.success_toasts = read("interface.success_toasts", value)?;
             }
             "network.retry_attempts" => {
                 let attempts: u8 = read("network.retry_attempts", value)?;
@@ -784,6 +836,11 @@ fn value_schema(key: &str) -> Value {
         }
         "behavior.emulator_hub_port" | "behavior.emulator_ui_port" => integer(1, u16::MAX),
         "interface.switcher_grouping" => of::<SwitcherGrouping>(),
+        "interface.toast_position" => of::<ToastPosition>(),
+        "interface.toast_seconds" => integer(
+            u16::from(*TOAST_SECONDS.start()),
+            u16::from(*TOAST_SECONDS.end()),
+        ),
         "network.retry_attempts" => {
             integer(u16::from(RetryAttempts::MIN), u16::from(RetryAttempts::MAX))
         }

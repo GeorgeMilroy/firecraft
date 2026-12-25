@@ -2,6 +2,7 @@
 //! says whether the browser wrote it. A browser may refuse, for want of a permission or of the
 //! user's recent click, and the interface then says that the clipboard was not emptied. The
 //! error is plain data, compiled everywhere; the call exists in the WebAssembly build only.
+//! Nothing here reads the clipboard: a browser hands its text to the page when the user pastes.
 
 use firecraft_model::{Category, Error, ErrorCode, error_code};
 
@@ -15,11 +16,12 @@ pub const fn write_refused() -> Error {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::write_text;
+pub use web::{WebClipboard, write_text};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use firecraft_model::Error;
+    use firecraft_ports::BoxFuture;
     use js_sys::futures::JsFuture;
     use js_sys::{Function, Promise, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
@@ -27,12 +29,40 @@ mod web {
     use super::write_refused;
 
     /// Writes `text` to the clipboard (`navigator.clipboard.writeText(text)`), looked up when
-    /// called, as the page's script would call it.
+    /// called, as the page's script would call it. The browser is asked before this returns, while
+    /// the user's click still counts; what is returned waits for its answer.
     ///
     /// # Errors
     ///
     /// `clipboard.write_refused` when the page has no clipboard or the browser refused the write.
-    pub async fn write_text(text: &str) -> Result<(), Error> {
+    pub fn write_text(text: &str) -> impl Future<Output = Result<(), Error>> + use<> {
+        let asked = ask(text);
+        async move {
+            JsFuture::from(asked?)
+                .await
+                .map(|_| ())
+                .map_err(|_| write_refused())
+        }
+    }
+
+    /// The browser's clipboard as an interface writes it: each host gives it the shape of its
+    /// interface's own port.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct WebClipboard;
+
+    impl WebClipboard {
+        /// Writes `text`, as [`write_text`] does.
+        ///
+        /// # Errors
+        ///
+        /// Those of [`write_text`].
+        #[must_use]
+        pub fn write_text(&self, text: &str) -> BoxFuture<'static, Result<(), Error>> {
+            Box::pin(write_text(text))
+        }
+    }
+
+    fn ask(text: &str) -> Result<Promise, Error> {
         let window = web_sys::window().ok_or_else(write_refused)?;
         let navigator: JsValue = window.navigator().into();
         let clipboard = Reflect::get(&navigator, &JsValue::from_str("clipboard"))
@@ -43,14 +73,10 @@ mod web {
             .ok()
             .and_then(|value| value.dyn_into().ok())
             .ok_or_else(write_refused)?;
-        let promise: Promise = write
+        write
             .call1(&clipboard, &JsValue::from_str(text))
             .map_err(|_| write_refused())?
             .dyn_into()
-            .map_err(|_| write_refused())?;
-        JsFuture::from(promise)
-            .await
-            .map(|_| ())
             .map_err(|_| write_refused())
     }
 }

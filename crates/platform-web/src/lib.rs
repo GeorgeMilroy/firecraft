@@ -46,6 +46,12 @@
 //! [`canonical`], whose decision is plain data. Which browser the page runs in, as far as reaching
 //! this computer from an HTTPS page goes (CON-030), is read by [`agent`], also plain data.
 //!
+//! What a host of the interface needs of the page beside its canvas: [`unsaved`] asks before the
+//! page is left while an edit is unsaved (UX-365), [`drops`] hands over files dropped on it,
+//! [`online`] tells whether the browser has a network (PRD-017), [`takeover`] lets one opening of
+//! the store take it from another tab (ARC-045), and [`clipboard`] writes the clipboard. None of
+//! them names an interface library, and what each decides is plain data.
+//!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
 //! checked by the compiler for `wasm32` only; running it needs a browser test harness, which a
@@ -57,6 +63,7 @@ pub mod basis;
 mod browser;
 pub mod canonical;
 pub mod clipboard;
+pub mod drops;
 pub mod files;
 pub mod headers;
 pub mod indexeddb;
@@ -64,7 +71,10 @@ pub mod indexeddb;
 pub mod kv;
 pub mod leaving;
 #[cfg(target_arch = "wasm32")]
+mod listening;
+#[cfg(target_arch = "wasm32")]
 pub mod lock;
+pub mod online;
 #[cfg(target_arch = "wasm32")]
 mod opener;
 #[cfg(target_arch = "wasm32")]
@@ -77,6 +87,8 @@ mod signer;
 pub mod storage;
 #[cfg(target_arch = "wasm32")]
 mod subtle;
+pub mod takeover;
+pub mod unsaved;
 pub mod vault;
 #[cfg(target_arch = "wasm32")]
 pub mod vault_web;
@@ -86,6 +98,8 @@ pub use basis::capabilities_here;
 pub use basis::{Basis, capabilities_with, session_only};
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, BrowserTimeFormat, WebHttpClient};
+#[cfg(target_arch = "wasm32")]
+pub use clipboard::WebClipboard;
 #[cfg(target_arch = "wasm32")]
 pub use files::web::{BlobSource, DownloadSink, WebFilePicker};
 #[cfg(target_arch = "wasm32")]
@@ -98,6 +112,7 @@ pub use opener::WebOpener;
 pub use protector::WebKeyProtector;
 #[cfg(target_arch = "wasm32")]
 pub use signer::WebSigner;
+pub use takeover::TakeOver;
 
 use firecraft_ports::capability::{operations, reasons};
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};

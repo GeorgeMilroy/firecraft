@@ -12,8 +12,8 @@ use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreS
 use firecraft_model::Error;
 use firecraft_platform_web::storage::{self, Persistence as Answer};
 use firecraft_platform_web::{
-    BrowserClock, BrowserRandom, HeldKeys, IndexedDbStore, WebHttpClient, WebInstanceLock,
-    WebKeyProtector, WebSigner,
+    BrowserClock, BrowserRandom, HeldKeys, IndexedDbStore, TakeOver, WebHttpClient,
+    WebInstanceLock, WebKeyProtector, WebSigner,
 };
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, KeyProtector, KvStore, Logger, PlatformKind, shared,
@@ -29,12 +29,19 @@ struct BrowserStore {
     keys: Arc<dyn KeyProtector>,
     /// The key objects the protector gives the store to write when a passphrase is removed.
     held: HeldKeys,
+    /// Whether the opening that runs takes the store from the tab that has it (ARC-045).
+    take_over: TakeOver,
 }
 
 impl StoreSource for BrowserStore {
     fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
         Box::pin(async move {
-            let guard = WebInstanceLock::new().acquire().await?;
+            let lock = WebInstanceLock::new();
+            let guard = if self.take_over.is_asked() {
+                Some(lock.take_over().await?)
+            } else {
+                lock.acquire().await?
+            };
             Ok(guard.map(|guard| Box::new(guard) as Box<dyn InstanceGuard>))
         })
     }
@@ -66,14 +73,16 @@ pub fn signer() -> Arc<WebSigner> {
 
 /// The store's ports in the browser. Nothing is opened here: the engine opens the store on a
 /// task. Two tabs are kept apart by the store's epoch (ARC-045), and credentials are held for the
-/// session only, unless the user saves one under a passphrase (SEC-076, SEC-078).
+/// session only, unless the user saves one under a passphrase (SEC-076, SEC-078). An opening
+/// during the asking of `take_over` takes the store from another tab.
 #[must_use]
-pub fn ports(signer: &Arc<WebSigner>) -> StorePorts {
+pub fn ports(signer: &Arc<WebSigner>, take_over: &TakeOver) -> StorePorts {
     let keys = WebKeyProtector::new().with_signer(Arc::clone(signer));
     StorePorts {
         source: shared(BrowserStore {
             held: keys.held_keys(),
             keys: shared(keys),
+            take_over: take_over.clone(),
         }),
         random: Arc::new(BrowserRandom),
         clock: Arc::new(BrowserClock),

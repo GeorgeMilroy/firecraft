@@ -50,6 +50,12 @@ mod web_vault;
 #[path = "web/leaving.rs"]
 mod leaving;
 
+// What a host needs of the page beside its canvas: the request before leaving, dropped files,
+// online and offline, the clipboard, the preferences and the takeover (`web/host.rs`), through the
+// probe.
+#[path = "web/host.rs"]
+mod host;
+
 // The release's version, its canonical origin and what its files carry (`web/release.rs`).
 #[path = "web/release.rs"]
 mod release;

@@ -10,8 +10,8 @@ use firecraft_model::Error;
 use firecraft_platform_web::canonical::{self, Canonical};
 use firecraft_platform_web::page::{self, Framing, Preferences};
 use firecraft_platform_web::{
-    BrowserClock, BrowserSpawner, BrowserTimeFormat, PLATFORM, WebFilePicker, WebOpener, WebSigner,
-    agent, capabilities_here, leaving, session_only,
+    BrowserClock, BrowserSpawner, BrowserTimeFormat, PLATFORM, TakeOver, WebFilePicker, WebOpener,
+    WebSigner, agent, capabilities_here, leaving, session_only,
 };
 use firecraft_ports::{
     CapabilityReport, Clock, FilePicker, LocalTimeFormat, Logger, Opener, RingBufferSink, Spawner,
@@ -103,9 +103,10 @@ impl Opened {
                 Some(NotCanonical::Unreadable)
             }
         };
+        let take_over = TakeOver::new();
         let keeps_data = not_canonical.is_none();
         let store = (keeps_data && session_only(&self.report).is_none())
-            .then(|| store::ports(&self.signer));
+            .then(|| store::ports(&self.signer, &take_over));
         // Whether this browser lets an HTTPS page reach this computer's emulators (CON-030):
         // read from what the browser says of itself, and decided by the interface.
         let (kind, secure) = agent::here();
@@ -119,6 +120,7 @@ impl Opened {
             report: self.report,
             network: self.network,
             store,
+            take_over,
             browser: (browser, secure),
             not_canonical,
         })
@@ -132,6 +134,7 @@ pub struct Settled {
     report: CapabilityReport,
     network: NetworkPorts,
     store: Option<StorePorts>,
+    take_over: TakeOver,
     browser: (Browser, bool),
     not_canonical: Option<NotCanonical>,
 }
@@ -199,6 +202,7 @@ impl Settled {
             not_canonical: self.not_canonical,
             // What About and the diagnostics bundle say of this page (SEC-073, ARC-082).
             origin: page::origin(),
+            take_over: self.take_over,
         })
     }
 }
@@ -220,6 +224,9 @@ pub struct Running {
     /// Why this origin keeps nothing, when it is not the deployment's canonical one.
     pub not_canonical: Option<NotCanonical>,
     pub origin: Option<String>,
+    /// The engine's opening of the store takes it from another tab during the asking of this
+    /// (ARC-045), which only the user's own choice may start.
+    pub take_over: TakeOver,
 }
 
 /// What the browser reports of the user's preferences now, as the interface takes it. A browser

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui;
 use firecraft_engine::Notify;
 use firecraft_platform_web::page::{self, Preferences};
-use firecraft_platform_web::{BrowserSpawner, PLATFORM, clipboard};
+use firecraft_platform_web::{BrowserSpawner, PLATFORM, WebClipboard};
 use firecraft_ports::{Spawner as _, shared};
 use firecraft_ui::app::{App, ClipboardWriter, Host, page as texts};
 use firecraft_web_host::start::{self, Running};
@@ -91,7 +91,7 @@ impl ClipboardWriter for BrowserClipboard {
         &self,
         text: String,
     ) -> firecraft_ports::BoxFuture<'static, Result<(), firecraft_model::Error>> {
-        Box::pin(async move { clipboard::write_text(&text).await })
+        WebClipboard.write_text(&text)
     }
 }
 

@@ -9,10 +9,14 @@
 //! in ([`CANVAS_ID`]) and a status paragraph ([`STATUS_ID`]) that assistive technology reads,
 //! because it cannot read the canvas (KC-086, UX-132).
 
+use std::rc::Rc;
+
 use firecraft_model::{Category, Error, error_code};
 use js_sys::Object;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, HtmlCanvasElement, MediaQueryList, Window};
+
+use crate::listening::Listener;
 
 /// The `id` of the canvas element in the page.
 pub const CANVAS_ID: &str = "fc-canvas";
@@ -247,6 +251,11 @@ fn hide_canvas() {
     }
 }
 
+/// Listens to the user's preferences until dropped ([`Preferences::watch`]).
+pub struct PreferenceChanges {
+    _listeners: Vec<Listener>,
+}
+
 /// The user's preferences that the browser reports through media queries: reduced motion
 /// (UX-125) and a coarse pointer (UX-044). Each reading is live: a change in the system's
 /// settings shows in the next frame.
@@ -276,6 +285,24 @@ impl Preferences {
     #[must_use]
     pub fn reduced_motion(&self) -> Option<bool> {
         self.reduced_motion.as_ref().map(MediaQueryList::matches)
+    }
+
+    /// Calls `changed` whenever one of the two may have another answer, until what is returned is
+    /// dropped: for a host that does not read them at every frame.
+    #[must_use]
+    pub fn watch(&self, changed: impl Fn() + 'static) -> PreferenceChanges {
+        let changed = Rc::new(changed);
+        let listeners = [&self.reduced_motion, &self.coarse_pointer]
+            .into_iter()
+            .flatten()
+            .filter_map(|query| {
+                let changed = Rc::clone(&changed);
+                Listener::add(query.as_ref(), "change", move |_| changed())
+            })
+            .collect();
+        PreferenceChanges {
+            _listeners: listeners,
+        }
     }
 
     /// Whether the primary pointer is coarse, such as a finger on a touch screen.

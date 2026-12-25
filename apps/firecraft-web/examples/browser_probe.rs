@@ -96,6 +96,16 @@
 //!   that changes or removes the passphrase;
 //! - `web_vault_saved_keys`: the saved keys below the root, and after everything is erased.
 //!
+//! What a host of the interface needs of the page beside its canvas (`browser_probe/host.rs`), for
+//! `crates/testkit/tests/web/host.rs`:
+//!
+//! - `host_unsaved`: the confirm-before-leave request, there only while an edit is unsaved;
+//! - `host_drops`: files dropped on the page, each opened once and read in pieces;
+//! - `host_online`: `navigator.onLine` and its events, with the answer replaced;
+//! - `host_clipboard`: the clipboard's writer, against a stand-in of `navigator.clipboard`;
+//! - `host_preferences`: a change of the media queries of motion and pointer;
+//! - `host_take_over`: a second engine that takes the store over when it is asked to (ARC-045).
+//!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
 //!
@@ -4309,6 +4319,11 @@ mod vault {
 #[path = "browser_probe/web_vault.rs"]
 mod web_vault;
 
+/// What a host needs of the page beside its canvas, for `crates/testkit/tests/web/host.rs`.
+#[cfg(target_arch = "wasm32")]
+#[path = "browser_probe/host.rs"]
+mod host;
+
 /// What the vault leaves behind and what an interruption leaves whole (SEC-078, SEC-130), for the
 /// same tests.
 #[cfg(target_arch = "wasm32")]
@@ -4327,8 +4342,8 @@ mod app {
     use firecraft_model::{Error, Level};
     use firecraft_platform_web::indexeddb::{DATABASE, RECORDS};
     use firecraft_platform_web::{
-        BrowserClock, BrowserRandom, BrowserSpawner, IndexedDbStore, PLATFORM, WebInstanceLock,
-        WebKeyProtector, capabilities_here,
+        BrowserClock, BrowserRandom, BrowserSpawner, IndexedDbStore, PLATFORM, TakeOver,
+        WebInstanceLock, WebKeyProtector, capabilities_here,
     };
     use firecraft_ports::{
         KeyFamily, KeyProtector, KeyRange, KvStore, Logger, Precondition, RingBufferSink, Table,
@@ -4363,10 +4378,14 @@ mod app {
     /// An engine as the app's start makes it: the page's capability report, the store's ports of
     /// `src/store.rs` and the network's. Nothing is opened yet.
     pub(super) fn engine() -> Result<Engine, String> {
-        engine_with(Logger::new(
-            Arc::new(RingBufferSink::default()),
-            Arc::new(BrowserClock),
-        ))
+        engine_taking_over(&TakeOver::new())
+    }
+
+    /// [`engine`], which takes the store from another tab when it opens it while `take_over` is
+    /// asked for.
+    pub(super) fn engine_taking_over(take_over: &TakeOver) -> Result<Engine, String> {
+        let logger = Logger::new(Arc::new(RingBufferSink::default()), Arc::new(BrowserClock));
+        engine_with(logger, take_over)
     }
 
     /// A logger that keeps every level in a buffer of its own, which the probe reads when a step
@@ -4407,7 +4426,7 @@ mod app {
     /// root, so the probe says what the app's start says at the root, whose store this is: the
     /// product's own reading of the path ([`firecraft_platform_web::canonical::at_root`], SEC-079)
     /// is neither used nor changed here.
-    fn engine_with(logger: Logger) -> Result<Engine, String> {
+    fn engine_with(logger: Logger, take_over: &TakeOver) -> Result<Engine, String> {
         let clock = Arc::new(BrowserClock);
         let registry = commands::registry(About {
             build: BuildInfo::this_build(),
@@ -4425,7 +4444,7 @@ mod app {
         let engine = Engine::with_network(
             registry,
             ports,
-            Some(firecraft_web_host::store::ports(&signer)),
+            Some(firecraft_web_host::store::ports(&signer, take_over)),
             Some(network),
             None,
         );
@@ -4796,7 +4815,7 @@ mod app {
                 .await?
                 .map_err(|error| format!("a store left before: {}", describe(&error)))?;
             let (logger, sink) = traced();
-            let engine = engine_with(logger)?;
+            let engine = engine_with(logger, &TakeOver::new())?;
             within("open-store", ready(&engine, true, "the first start"))
                 .await
                 .and_then(|ready| ready)
@@ -4868,7 +4887,7 @@ mod app {
             .await
             .map_err(|problem| after_traced(&alone, problem, &sink))?;
         alone.push(format!("the lock again: {lock}"));
-        let engine = engine_with(logger)?;
+        let engine = engine_with(logger, &TakeOver::new())?;
         within("open-store", ready(&engine, false, when))
             .await
             .and_then(|ready| ready)

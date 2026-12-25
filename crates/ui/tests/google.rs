@@ -916,8 +916,9 @@ fn each_ending_of_signing_out_is_said_and_an_unconfirmed_one_names_the_page() {
     assert_eq!(signing.google.sent_to("/revoke"), 0);
 }
 
-/// Google was asked, and then the account could not be removed: both are said, with the page where the
-/// access is removed when Google did not confirm that it ended.
+/// The account could not be removed after the attempt to end its access: both are said, with the page
+/// where the access is removed when Google did not confirm that it ended. Whether Google was reached is
+/// not known then, and not claimed. Where it did confirm, a second try may puzzle, and that is said.
 #[test]
 fn a_sign_out_that_does_not_finish_says_what_google_answered() {
     covers!(UI: "CON-106");
@@ -939,9 +940,12 @@ fn a_sign_out_that_does_not_finish_says_what_google_answered() {
         let answered = if revoke == Revoke::Confirms {
             "Google confirmed that the access of"
         } else {
-            "Google was asked to end the access of"
+            "Google did not confirm that the access of"
         };
         assert!(shown.contains(answered), "{shown}");
+        assert!(!shown.contains("Google was asked"), "{shown}");
+        let again = "Google may not confirm it a second time";
+        assert_eq!(shown.contains(again), revoke == Revoke::Confirms);
         assert!(shown.contains("could not remove the account from this device"));
         assert_eq!(shown.contains(MANUAL_PAGE), revoke == Revoke::Refuses);
         assert_eq!(signing.accounts().len(), 1);

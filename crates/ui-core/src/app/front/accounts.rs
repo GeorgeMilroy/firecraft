@@ -559,8 +559,8 @@ pub fn left_behind(count: usize) -> String {
     )
 }
 
-/// What to say of a sign-out of `address` that failed with `error` after Google was asked to end the
-/// access, and the page where that is done by hand when Google did not confirm it (CON-106); `None`
+/// What to say of a sign-out of `address` that failed with `error` after the attempt to end the access
+/// at Google, and the page where that is done by hand when Google did not confirm it (CON-106); `None`
 /// when it failed before.
 #[must_use]
 pub fn unfinished(address: &str, error: &Error) -> Option<(ErrorReport, Option<String>)> {
@@ -569,7 +569,8 @@ pub fn unfinished(address: &str, error: &Error) -> Option<(ErrorReport, Option<S
         Revocation::Confirmed => (
             tr!(
                 "Google confirmed that the access of {address} ended, but FireCraft could not \
-                 remove the account from this device: {failure}. Sign it out again to remove it.",
+                 remove the account from this device: {failure}. Sign it out again to remove it. \
+                 Google may not confirm it a second time, since the access has ended already.",
                 address = address,
                 failure = failure
             ),
@@ -586,10 +587,9 @@ pub fn unfinished(address: &str, error: &Error) -> Option<(ErrorReport, Option<S
         ),
         Revocation::NotConfirmed => (
             tr!(
-                "Google was asked to end the access of {address} and did not confirm it, and \
-                 FireCraft could not remove the account from this device: {failure}. Sign it out \
-                 again to remove it, and remove FireCraft's access by hand on this page of your \
-                 Google Account:",
+                "Google did not confirm that the access of {address} ended, and FireCraft could not \
+                 remove the account from this device: {failure}. Sign it out again to remove it, and \
+                 remove FireCraft's access by hand on this page of your Google Account:",
                 address = address,
                 failure = failure
             ),

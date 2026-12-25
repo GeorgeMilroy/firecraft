@@ -509,8 +509,9 @@ fn signing_out_says_that_the_copy_kept_before_an_upgrade_goes_too() {
     pictures(&rig, &mut stage, "sign-out-copy", true);
 }
 
-/// Google was asked, and then the account could not be removed: both are said, with the page where the
-/// access is removed when Google did not confirm that it ended.
+/// The account could not be removed after the attempt to end its access: both are said, with the page
+/// where the access is removed when Google did not confirm that it ended. Whether Google was reached is
+/// not known then, and not claimed. Where it did confirm, a second try may puzzle, and that is said.
 #[test]
 fn a_sign_out_that_does_not_finish_says_what_google_answered() {
     covers!(UI: "CON-106");
@@ -530,11 +531,14 @@ fn a_sign_out_that_does_not_finish_says_what_google_answered() {
             "could not remove the account from this device"
         ));
         let answered = if refuses {
-            "Google was asked to end the access of"
+            "Google did not confirm that the access of"
         } else {
             "Google confirmed that the access of"
         };
         assert!(says(&mut stage, answered), "{answered}");
+        assert!(!says(&mut stage, "Google was asked"));
+        let again = "Google may not confirm it a second time";
+        assert_eq!(says(&mut stage, again), !refuses);
         let page = says(&mut stage, "myaccount.google.com/permissions");
         assert_eq!(page, refuses);
         assert_eq!(rig.accounts().len(), 1);

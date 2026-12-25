@@ -175,8 +175,13 @@ impl Engine {
     /// store writes nothing.
     #[must_use]
     pub fn finish(&self) -> BoxFuture<'static, ()> {
-        let background = self.inner.local.background.clone();
-        Box::pin(async move { background.settle().await })
+        let local = Arc::clone(&self.inner.local);
+        Box::pin(async move {
+            // An opening whose command was cancelled may wait for a keychain that does not answer.
+            if !local.works_alone() {
+                local.background.settle().await;
+            }
+        })
     }
 
     /// The engine's part of the store, for the methods of the vault (SEC-129).

@@ -11,6 +11,7 @@
 //! [`StoreNeed::Open`]: crate::StoreNeed::Open
 
 pub(crate) mod background;
+mod lasting;
 mod lock;
 pub(crate) mod queries;
 pub(crate) mod retention;
@@ -312,6 +313,8 @@ pub(crate) struct Local {
     /// This, for the task that waits for the loss of the instance lock. Weak: the task never
     /// keeps the engine.
     me: OnceLock<Weak<Self>>,
+    /// Whether work on the store goes on whose caller was dropped ([`lasting`]).
+    alone: Arc<AtomicBool>,
     /// The running invocations that change remote data, which a loss of the store stops.
     changing: Mutex<Vec<Weak<dyn Stop>>>,
     /// Runs retention on tasks of its own (LOC-032).
@@ -381,6 +384,7 @@ impl Local {
             changes,
             notify,
             me: OnceLock::new(),
+            alone: Arc::default(),
             changing: Mutex::new(Vec::new()),
             runner,
             background,
@@ -536,7 +540,7 @@ impl Local {
         if slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
-        self.open_held(&mut slot).await
+        self.open_kept(slot).await.1
     }
 
     /// The slot, once what `need` asks for is there.
@@ -558,27 +562,72 @@ impl Local {
             StoreNeed::None => {}
             StoreNeed::Open => {
                 if slot.state == StoreState::Closed {
-                    self.open_held(&mut slot).await;
+                    slot = self.open_kept(slot).await.0;
                 }
                 if !slot.state.is_open() {
                     return Err(Self::closed_error(&slot.state));
                 }
             }
             StoreNeed::Ports => {
-                let Some(ports) = self.ports() else {
-                    return Err(slot.state.unavailable());
-                };
-                if !self.take_ports(&mut slot, ports).await? {
-                    let state = StoreState::HeldElsewhere;
-                    // A locked tab stays on its unlock screen (SEC-129).
-                    if self.vault_shown() != Some(VaultState::Locked) {
-                        self.set_state(&mut slot, state.clone());
-                    }
-                    return Err(state.unavailable());
-                }
+                let taken;
+                (slot, taken) = self
+                    .lasting(slot, |local, slot| Box::pin(local.take_ports_held(slot)))
+                    .await;
+                taken?;
             }
         }
         Ok(slot)
+    }
+
+    /// Does `work` on the slot, and gives the slot back with what it gave. Whoever waits for it may
+    /// be dropped, as by a cancel, at once and at any time: the work goes on, holds the slot until
+    /// it ends, and the next use of the store waits for it ([`lasting`]).
+    async fn lasting<T, W>(&self, mut slot: Held<Slot>, work: W) -> (Held<Slot>, T)
+    where
+        T: MaybeSend + 'static,
+        W: for<'a> FnOnce(&'a Self, &'a mut Slot) -> BoxFuture<'a, T> + MaybeSend + 'static,
+    {
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
+            let done = work(self, &mut slot).await;
+            return (slot, done);
+        };
+        lasting::Lasting::new(
+            Box::pin(async move {
+                let done = work(&me, &mut slot).await;
+                (slot, done)
+            }),
+            Arc::clone(&self.net.spawner),
+            Arc::clone(&self.alone),
+        )
+        .await
+    }
+
+    /// Opens the store as [`Local::open_held`] does, to its end although the caller is dropped.
+    pub(super) async fn open_kept(&self, slot: Held<Slot>) -> (Held<Slot>, StoreState) {
+        self.lasting(slot, |local, slot| Box::pin(local.open_held(slot)))
+            .await
+    }
+
+    /// Whether work on the store goes on that nobody waits for: a program that ends does not
+    /// wait for it either.
+    pub(crate) fn works_alone(&self) -> bool {
+        self.alone.load(Ordering::SeqCst)
+    }
+
+    /// Takes the instance lock and makes the adapters, for a command that needs no more.
+    async fn take_ports_held(&self, slot: &mut Slot) -> Result<(), Error> {
+        let Some(ports) = self.ports() else {
+            return Err(slot.state.unavailable());
+        };
+        if self.take_ports(slot, ports).await? {
+            return Ok(());
+        }
+        let state = StoreState::HeldElsewhere;
+        // A locked tab stays on its unlock screen (SEC-129).
+        if self.vault_shown() != Some(VaultState::Locked) {
+            self.set_state(slot, state.clone());
+        }
+        Err(state.unavailable())
     }
 
     /// Tells the phase of the store's opening that begins (ARC-081): at [`Level::Debug`], text
@@ -718,7 +767,7 @@ impl Local {
         slot.asks_anew = true;
     }
 
-    pub(super) async fn open_held(&self, slot: &mut Slot) -> StoreState {
+    async fn open_held(&self, slot: &mut Slot) -> StoreState {
         let Some(ports) = self.ports().cloned() else {
             return slot.state.clone();
         };
@@ -831,8 +880,9 @@ impl Local {
     }
 }
 
-/// An opening of the store under way. A command that is cancelled, or whose task is dropped, drops
-/// it at any `await`.
+/// An opening of the store under way. A command that is cancelled leaves it to a task
+/// ([`Local::lasting`]); a spawner that takes no more tasks, or drops this one, drops it at any
+/// `await`.
 struct OpeningOf<'a> {
     local: &'a Local,
     slot: &'a mut Slot,

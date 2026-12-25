@@ -1378,12 +1378,13 @@ fn a_change_under_way_ends_only_when_the_lock_does_not_come_back() {
     }
 }
 
-/// A command dropped while it asks for the lock anew decides nothing: the next use of the store asks
-/// again, and the change under way goes on or ends as that says (ARC-045).
+/// A command dropped while it asks for the lock anew decides nothing: the reopening goes on by
+/// itself, or the next use of the store asks again where no task takes it, and the change under way
+/// goes on or ends as that says (ARC-045).
 #[test]
-fn a_dropped_reopening_leaves_the_question_of_the_lock_to_the_next_use() {
+fn a_dropped_reopening_still_settles_the_question_of_the_lock() {
     covers!("ARC-045", "ARC-037");
-    for comes_back in [true, false] {
+    for (goes_on, comes_back) in [(true, true), (true, false), (false, true), (false, false)] {
         let source = new_source();
         let tab = Tab::new(&source);
         tab.unaware.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1403,13 +1404,26 @@ fn a_dropped_reopening_leaves_the_question_of_the_lock_to_the_next_use() {
         let mut opening = Box::pin(project.rig.engine.open_store());
         let mut task = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(opening.as_mut().poll(&mut task).is_pending());
-        drop(opening);
-        assert_eq!(project.rig.engine.store_state(), crate::StoreState::Closed);
-        project.rig.spawner.run_until_stalled();
+        if goes_on {
+            drop(opening);
+            assert_eq!(project.rig.engine.store_state(), crate::StoreState::Opening);
+        } else {
+            let spawner = &project.rig.spawner;
+            let refused = firecraft_model::error_code!("test.shutting_down");
+            let refused = Error::new(Category::Internal, refused);
+            spawner.faults().fail_next(FakeSpawner::SPAWN, refused);
+            drop(opening);
+            assert_eq!(project.rig.engine.store_state(), crate::StoreState::Closed);
+            spawner.run_until_stalled();
+        }
         assert!(!change.is_ended(), "nothing is known of the lock yet");
 
         if comes_back {
             tab.is_free();
+        }
+        if goes_on {
+            project.rig.spawner.run_until_stalled();
+            assert_eq!(change.is_ended(), !comes_back, "settled by itself");
         }
         let next = project.rig.run("settings.set", &dark);
         project.rig.spawner.run_until_stalled();

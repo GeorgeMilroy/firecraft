@@ -1172,6 +1172,8 @@ pub(crate) struct Tab {
     meanwhile: Arc<Mutex<Option<Happening>>>,
     /// Whether each answer of the browser takes a turn, and does not say when it is there.
     slow: Arc<AtomicBool>,
+    /// Who waits for an answer.
+    waiting: Arc<Mutex<Vec<std::task::Waker>>>,
     /// The guard of the tab that took it.
     other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
 }
@@ -1191,6 +1193,7 @@ impl Tab {
             unaware: Arc::new(AtomicBool::new(false)),
             meanwhile: Arc::new(Mutex::new(None)),
             slow: Arc::new(AtomicBool::new(false)),
+            waiting: Arc::default(),
             other: Arc::new(Mutex::new(None)),
         }
     }
@@ -1207,9 +1210,11 @@ impl Tab {
     /// `answer`, what it stands for being done already, after a turn when this tab is slow.
     fn paced<'a, T: Send + 'a>(&self, answer: BoxFuture<'a, T>) -> BoxFuture<'a, T> {
         let mut waits = self.slow.load(Ordering::SeqCst);
+        let waiting = Arc::clone(&self.waiting);
         Box::pin(async move {
-            std::future::poll_fn(|_| {
+            std::future::poll_fn(|context| {
                 if std::mem::take(&mut waits) {
+                    waiting.lock().unwrap().push(context.waker().clone());
                     Poll::Pending
                 } else {
                     Poll::Ready(())
@@ -1218,6 +1223,19 @@ impl Tab {
             .await;
             answer.await
         })
+    }
+
+    /// The browser answers what it was asked, and from now on at once.
+    fn answers(&self) {
+        self.slow.store(false, Ordering::SeqCst);
+        self.answers_once();
+    }
+
+    /// The browser answers what it was asked so far.
+    fn answers_once(&self) {
+        for waiting in self.waiting.lock().unwrap().drain(..) {
+            waiting.wake();
+        }
     }
 
     /// Another tab takes the lock.
@@ -1488,15 +1506,20 @@ fn raise_epoch(source: &Source) {
     drop(opened.unwrap().unwrap());
 }
 
-/// An opening dropped at any point leaves the store closed, and the next use opens it: the first
-/// opening, one that migrates a store of an earlier build, and one after a refused change
-/// (ARC-045, LOC-021).
+/// An opening whose caller is dropped at any point goes on, and the next use waits for it. Where no
+/// task takes it, as in a program that ends, the store is left closed and the next use opens it.
+/// So it is for the first opening, one that migrates a store of an earlier build, and one after a
+/// refused change (ARC-045, LOC-021).
 #[test]
-fn an_opening_dropped_at_any_point_is_begun_anew_by_the_next_use() {
+fn an_opening_dropped_at_any_point_goes_on_or_is_begun_anew_by_the_next_use() {
     covers!("ARC-045", "LOC-021");
     let dark = json!({"key": "appearance.theme", "value": "dark"});
     let families = |rig: &Rig| rig.run("data.summary", &json!({})).unwrap()["families"].clone();
-    for case in ["first", "migrating", "again"] {
+    let cases = ["first", "migrating", "again"];
+    for (case, goes_on) in cases
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)])
+    {
         let prepared = || {
             let source = if case == "migrating" {
                 m1_source()
@@ -1528,10 +1551,22 @@ fn an_opening_dropped_at_any_point_is_begun_anew_by_the_next_use() {
                 break;
             }
             assert_eq!(rig.engine.store_state(), StoreState::Opening);
+            if !goes_on {
+                let refused = firecraft_model::error_code!("test.shutting_down");
+                let refused = Error::new(Category::Internal, refused);
+                rig.spawner.faults().fail_next(FakeSpawner::SPAWN, refused);
+            }
             drop(opening);
             tab.slow.store(false, Ordering::SeqCst);
-            let at = format!("{case}, dropped at turn {turn}");
-            assert_eq!(rig.engine.store_state(), StoreState::Closed, "{at}");
+            let at = format!("{case}, dropped at turn {turn}, goes on: {goes_on}");
+            let left = rig.engine.store_state();
+            if goes_on {
+                assert_eq!(left, StoreState::Opening, "{at}");
+                rig.spawner.run_until_stalled();
+                assert!(rig.engine.store_state().is_open(), "{at}");
+            } else {
+                assert_eq!(left, StoreState::Closed, "{at}");
+            }
             rig.run("settings.set", &dark).expect(&at);
             assert!(rig.engine.store_state().is_open(), "{at}");
             assert!(tab.source.lock.is_held(), "{at}");
@@ -1542,10 +1577,11 @@ fn an_opening_dropped_at_any_point_is_begun_anew_by_the_next_use() {
     }
 }
 
-/// Cancelling the command that opens the store does the same, and an opening dropped after another
-/// tab took the lock says where the store is (ARC-045).
+/// Cancelling the command that opens the store ends it at once although the opening hangs, and so
+/// does ending the program; the next command waits for that opening. One during which another tab
+/// took the lock says where the store is (ARC-037, ARC-045).
 #[test]
-fn a_cancelled_command_leaves_no_store_opening() {
+fn a_cancelled_command_leaves_its_opening_to_the_next() {
     covers!("ARC-045", "ARC-037");
     let dark = json!({"key": "appearance.theme", "value": "dark"});
     for taken in [false, true] {
@@ -1561,10 +1597,19 @@ fn a_cancelled_command_leaves_no_store_opening() {
         if taken {
             tab.is_taken();
             drop(opening);
+            tab.answers();
+            rig.spawner.run_until_stalled();
             assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
             continue;
         }
         drop(opening);
+        tab.answers();
+        rig.spawner.run_until_stalled();
+        assert!(rig.engine.store_state().is_open());
+
+        let tab = Tab::new(&new_source());
+        let rig = tab.rig();
+        tab.slow.store(true, Ordering::SeqCst);
         let interface = rig.engine.by(Caller::Interface);
         let mut setting = interface.invoke("settings.set", &dark);
         rig.spawner.run_until_stalled();
@@ -1573,10 +1618,50 @@ fn a_cancelled_command_leaves_no_store_opening() {
         rig.spawner.run_until_stalled();
         let ended = block_on(setting.outcome()).unwrap().unwrap_err();
         assert_eq!(ended.code(), crate::CANCELLED);
-        assert_eq!(rig.engine.store_state(), StoreState::Closed);
-        tab.slow.store(false, Ordering::SeqCst);
-        rig.run("settings.set", &dark).unwrap();
+        assert_eq!(rig.engine.store_state(), StoreState::Opening);
+        block_on(rig.engine.finish()).expect("the end of the program waits for no opening");
+        let mut next = interface.invoke("settings.set", &dark);
+        rig.spawner.run_until_stalled();
+        assert!(!next.is_ended());
+        tab.answers();
+        rig.spawner.run_until_stalled();
+        block_on(next.outcome()).unwrap().unwrap();
+        assert!(rig.engine.store_state().is_open());
     }
+}
+
+/// An erasure that has begun ends although it is cancelled, and says what it did: the removal of
+/// the key may be under way and would otherwise meet a store that is used again (SEC-092).
+#[test]
+fn an_erasure_that_has_begun_is_not_dropped_by_a_cancel() {
+    covers!("SEC-092");
+    let source = new_source();
+    seed(&source, 3, &[other_credential()]);
+    let tab = Tab::new(&source);
+    let rig = tab.rig();
+    block_on(rig.engine.open_store()).unwrap();
+    tab.slow.store(true, Ordering::SeqCst);
+    let confirmed = Options {
+        confirm: Some("erase".to_owned()),
+    };
+    let interface = rig.engine.by(Caller::Interface);
+    let mut erasure = interface.invoke_with("data.erase_all", &json!({}), confirmed);
+    // The confirmation reads the store before the erasure begins with the key.
+    let ready = firecraft_ports::DeviceKeyState::Ready;
+    while block_on(source.keys.state()).unwrap().unwrap() == ready {
+        assert!(!erasure.is_ended());
+        rig.spawner.run_until_stalled();
+        tab.answers_once();
+    }
+    rig.spawner.run_until_stalled();
+    erasure.cancel();
+    rig.spawner.run_until_stalled();
+    assert!(!erasure.is_ended());
+    tab.answers();
+    rig.spawner.run_until_stalled();
+    block_on(erasure.outcome()).unwrap().unwrap();
+    assert_eq!(source.kv.len(RECORDS), 0);
+    assert_eq!(rig.engine.store_state(), StoreState::Closed);
 }
 
 /// No epoch fences an erasure, so a tab that lost the store is refused it before it deletes a

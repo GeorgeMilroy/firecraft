@@ -716,6 +716,9 @@ impl Command for EraseAll {
     ) -> BoxFuture<'a, Result<EraseOutput, Error>> {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Ports).await?;
+            // From here a cancel leaves nothing half erased: the removal of the key may be under
+            // way, and would come to pass after the store was used again.
+            let _kept = context.keep()?;
             let keys = slot.keys()?;
             let kv = slot.kv()?;
             // Whatever happens next, the store as it was opened is no longer what is stored.

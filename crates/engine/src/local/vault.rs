@@ -206,13 +206,19 @@ impl Local {
         if self.ports().is_none() {
             return Err(StoreState::Absent.unavailable());
         }
-        // A lock that was let go is asked for before anything here can fail: a wrong passphrase
-        // must not leave a change under way without an answer to it (ARC-045).
-        if slot.asks_anew
-            && let StoreState::Failed { error } = self.open_held(&mut slot).await
-            && error.code() == vault::KEYS_CHANGED
-        {
-            return Err(error);
+        // What becomes of a lock that was let go is settled before the passphrase is tried, so that
+        // a wrong one leaves no change under way without an answer to it (ARC-045). The opening
+        // asks for the lock, or ends without asking where another tab has set a passphrase
+        // meanwhile: the vault is locked then, the changes are stopped, and what the session
+        // carried is dropped.
+        if slot.asks_anew {
+            let state;
+            (slot, state) = self.open_kept(slot).await;
+            if let StoreState::Failed { error } = state
+                && error.code() == vault::KEYS_CHANGED
+            {
+                return Err(error);
+            }
         }
         let state = self.read_vault(&mut slot, &ports).await?;
         match state {
@@ -250,17 +256,15 @@ impl Local {
         self.show_vault(VaultState::Unlocked);
         slot.was_locked = false;
         let mut unread = None;
-        match slot.store.as_mut() {
-            None => {
-                self.open_held(&mut slot).await;
-            }
-            Some(store) if store.write_refusal().is_none() => {
-                // A migration that stops again keeps its reason in the family's state.
-                let _ = migrations::migrate(store).await;
-                self.forget_connections(&mut slot);
-                unread = self.read_connections(&mut slot).await.err();
-            }
-            Some(_) => {}
+        if slot.store.is_none() {
+            slot = self.open_kept(slot).await.0;
+        } else if let Some(store) = slot.store.as_mut()
+            && store.write_refusal().is_none()
+        {
+            // A migration that stops again keeps its reason in the family's state.
+            let _ = migrations::migrate(store).await;
+            self.forget_connections(&mut slot);
+            unread = self.read_connections(&mut slot).await.err();
         }
         Ok((slot, unread))
     }

@@ -146,9 +146,8 @@ impl Pasted {
         let mut fields: Vec<&[String]> = judged.steps.iter().map(Step::written).collect();
         fields.sort_unstable();
         // A path sorts directly before the first of those below it.
-        judged.overlaps = fields
-            .windows(2)
-            .any(|pair| matches!(pair, [above, below] if below.starts_with(above)));
+        let mut pairs = fields.iter().zip(fields.iter().skip(1));
+        judged.overlaps = pairs.any(|(above, below)| below.starts_with(above));
         judged
     }
 }

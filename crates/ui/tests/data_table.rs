@@ -754,9 +754,10 @@ fn a_paste_of_more_than_1000_cells_is_refused() {
             .iter()
             .any(|action| matches!(action, TableAction::Paste(_)))
     );
+    // How many there are is not known: splitting stops at the first cell too many.
     let tree_text = everything(&harness);
     assert!(
-        tree_text.contains("1,001") || tree_text.contains("1001"),
+        tree_text.contains("more than the 1000 cells"),
         "{tree_text}"
     );
 }

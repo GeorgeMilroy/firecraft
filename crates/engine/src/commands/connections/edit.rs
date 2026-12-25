@@ -529,6 +529,9 @@ pub struct UpdateParams {
     /// The request concurrency, 1 to 64 (ARC-044).
     #[serde(default)]
     pub request_concurrency: Option<u8>,
+    /// The automatic counts of FS-202 on or off.
+    #[serde(default)]
+    pub automatic_counts: Option<bool>,
     /// The label of a pasted-token connection's principal (CON-029); empty removes it.
     #[serde(default)]
     pub principal_label: Option<String>,
@@ -600,6 +603,9 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
         }
         record.request_concurrency = concurrency;
     }
+    if let Some(on) = params.automatic_counts {
+        record.automatic_counts = on;
+    }
     if let Some(label) = params.principal_label {
         if record.method != Method::PastedToken {
             return Err(wrong_kind());
@@ -610,7 +616,9 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
 }
 
 /// What the change from `before` to `after` needs confirmed, and each change it is about: the
-/// environment tag and the read-only state (SEC-131, SEC-065). The facts `change` name them.
+/// environment tag, the read-only state (SEC-131, SEC-065), and the automatic counts where they
+/// are turned on for a Production connection, for they cost reads (FS-202). The facts `change`
+/// name them.
 fn weakens(
     before: &ConnectionRecord,
     after: &ConnectionRecord,
@@ -627,6 +635,11 @@ fn weakens(
     if before.read_only != after.read_only {
         facts.push((text!("change"), text!("read_only").into()));
         changes.push(StatedChange::read_only(before.read_only, after.read_only));
+    }
+    let turned_on = after.automatic_counts && !before.automatic_counts;
+    if turned_on && Tag::from(after.environment) == Tag::Production {
+        facts.push((text!("change"), text!("automatic_counts").into()));
+        changes.push(StatedChange::automatic_counts(false, true));
     }
     let wanted = (!facts.is_empty()).then(|| Confirmation {
         text: ConfirmText::ConnectionName(before.name.clone()),
@@ -663,7 +676,8 @@ impl Command for Update {
     }
 
     /// The connection's name, for a change that an import would ask to confirm item by item: the
-    /// environment tag or the read-only state (SEC-131, SEC-065). The facts `change` name them.
+    /// environment tag or the read-only state (SEC-131, SEC-065); and for automatic counts turned
+    /// on in Production (FS-202). The facts `change` name them.
     fn confirmation<'a>(
         &'a self,
         params: &'a UpdateParams,
@@ -777,6 +791,8 @@ impl Command for Duplicate {
             // The copy is a connection of its own, added now (SEC-009).
             record.added = Some(context.ports().clock.now_utc().millis_since_epoch());
             record.last_used = None;
+            // What costs reads is turned on for each connection by itself (FS-202).
+            record.automatic_counts = false;
             if let Some(name) = params.name {
                 if name.trim().is_empty() {
                     return Err(setting_refused(text!("name")));

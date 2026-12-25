@@ -296,6 +296,8 @@ pub struct ConnectionView {
     pub default_database: String,
     /// The request concurrency (ARC-044).
     pub request_concurrency: u8,
+    /// Whether it counts documents by itself, which costs reads (FS-202).
+    pub automatic_counts: bool,
     /// The state.
     pub state: ConnectionState,
     /// The last project listing of its credential no longer named its project (CON-110): the
@@ -602,6 +604,7 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         notes: record.notes.clone(),
         default_database: record.default_database.clone(),
         request_concurrency: record.request_concurrency,
+        automatic_counts: record.automatic_counts,
         state: state(held, net, home),
         project_gone: held.project_gone,
         last_test: held.last_test.clone(),

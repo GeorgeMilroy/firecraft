@@ -238,6 +238,12 @@ impl AppView {
         if count.is_running() {
             return Some((tr!("Counting…"), None));
         }
+        // Only of an automatic one: another is said once and shows nothing here.
+        if let Some(halted) = count.halted() {
+            let report = &halted.report;
+            let why = [report.message.as_str(), &report.next_step].join(" ");
+            return Some((tr!("Not counted"), Some(why.trim_end().to_owned())));
+        }
         let shown = count.shown()?;
         let (_, number) = shown.results.first()?;
         let taken = shown.read_time.as_ref();

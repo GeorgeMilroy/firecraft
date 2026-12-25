@@ -653,3 +653,36 @@ fn a_connection_is_removed_only_while_its_key_goes_or_stays_as_was_said() {
         .unwrap();
     assert!(rig.list().is_empty());
 }
+
+/// Automatic counts cost reads (FS-202): off for a new connection and for a copy of one that has
+/// them on, and turned on in Production only by who confirms it.
+#[test]
+fn automatic_counts_are_off_until_turned_on_and_confirmed_in_production() {
+    covers!("FS-202");
+    let rig = rig();
+    let id = id_of(&rig.add_token(&json!({ "name": "Shop", "environment": "development" })));
+    let on = json!({ "connection": id, "automatic_counts": true });
+    let off = json!({ "connection": id, "automatic_counts": false });
+    let update = "connections.update";
+    assert_eq!(rig.list()[0]["automatic_counts"], false);
+
+    rig.run(update, &on).unwrap();
+    assert_eq!(rig.list()[0]["automatic_counts"], true);
+    let copy = json!({ "connection": id });
+    let copy = rig.run("connections.duplicate", &copy).unwrap();
+    assert_eq!(copy["automatic_counts"], false);
+    rig.run(update, &off).unwrap();
+
+    let production = json!({ "connection": id, "environment": "production" });
+    rig.confirmed(update, &production, "Shop").unwrap();
+    let refused = rig.run(update, &on).unwrap_err();
+    assert_eq!(refused.code(), crate::CONFIRMATION_REQUIRED);
+    let asked = refused.fact("change").and_then(|change| change.as_text());
+    assert_eq!(asked, Some("automatic_counts"));
+    assert_eq!(rig.list()[0]["automatic_counts"], false);
+    rig.confirmed(update, &on, "Shop").unwrap();
+    assert_eq!(rig.list()[0]["automatic_counts"], true);
+    // Turning them off takes nothing away.
+    rig.run(update, &off).unwrap();
+    assert_eq!(rig.list()[0]["automatic_counts"], false);
+}

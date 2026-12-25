@@ -356,6 +356,7 @@ mod tests {
             notes: String::new(),
             default_database: String::new(),
             request_concurrency: 1,
+            automatic_counts: false,
             state: ConnectionState::NeedsAttention {
                 category: "auth",
                 code: "test.refused",
@@ -386,6 +387,7 @@ mod tests {
             notes: None,
             default_database: None,
             request_concurrency: None,
+            automatic_counts: None,
             principal_label: None,
         }
     }

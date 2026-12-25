@@ -174,6 +174,7 @@ impl Form {
             notes: None,
             default_database: None,
             request_concurrency: None,
+            automatic_counts: None,
             principal_label: None,
         };
         let mut fields = Vec::new();

@@ -677,7 +677,10 @@ impl AppView {
             .query()
             .is_none_or(|query| in_short(query).is_none());
         let of_place = || state.count_of(collection.spot()).filter(|_| plain);
+        let automatic = collection.automatic(state.edition_in(tab));
+        let automatic = automatic.filter(|count| collection.is_of_the_rows(count));
         let count = own.and_then(Totals::counted);
+        let count = count.or_else(|| automatic.and_then(Totals::counted));
         let count = count.or_else(|| of_place().and_then(Totals::counted));
         let mut said = vec![collection.count()];
         said.extend(count.map(server_counted));

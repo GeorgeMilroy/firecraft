@@ -7,6 +7,7 @@
 //! All of it is the project's data: it lives here only, and no `Debug` form shows it (SEC-091).
 
 pub mod asking;
+mod automatic;
 mod check;
 pub mod collection;
 pub mod columns;
@@ -277,6 +278,8 @@ pub struct Firestore {
     listed: HashMap<Spot, Listed>,
     /// The collections that were counted there.
     counts: Counts,
+    /// The automatic count of a query that is still to be taken.
+    awaited: automatic::Awaited,
     tabs: HashMap<TabId, Content>,
     /// The results of queries on several targets, those of the closed tabs among them.
     results: HashMap<TabId, Several>,
@@ -332,6 +335,18 @@ impl std::fmt::Debug for Firestore {
             .field(wire!("listed"), &self.listed.len())
             .field(wire!("tabs"), &self.tabs)
             .finish_non_exhaustive()
+    }
+}
+
+/// The edition of the database at `spot`, as far as `databases` tell it.
+fn edition_of(databases: &HashMap<String, Databases>, spot: &Spot) -> Edition {
+    let edition = databases
+        .get(&spot.connection)
+        .and_then(|databases| databases.get(&spot.database))
+        .and_then(|database| database.edition.value.as_ref());
+    match edition {
+        Some(value) if value.shown.eq_ignore_ascii_case(wire!("enterprise")) => Edition::Enterprise,
+        _ => Edition::Standard,
     }
 }
 
@@ -467,16 +482,7 @@ impl Firestore {
     /// The edition of the database of `spot`, for its limits: Standard until it is known.
     #[must_use]
     pub fn edition(&self, spot: &Spot) -> Edition {
-        let edition = self
-            .databases(&spot.connection)
-            .and_then(|databases| databases.get(&spot.database))
-            .and_then(|database| database.edition.value.as_ref());
-        match edition {
-            Some(value) if value.shown.eq_ignore_ascii_case(wire!("enterprise")) => {
-                Edition::Enterprise
-            }
-            _ => Edition::Standard,
-        }
+        edition_of(&self.databases, spot)
     }
 
     /// The edition of the database that `tab` shows.
@@ -826,6 +832,7 @@ impl Firestore {
         });
         ended |= self.take_in(&reader);
         ended |= self.follow_results(&reader, connections);
+        self.count_by_itself(&reader, workspace, connections, timing);
         self.lay_out(&reader);
         self.judge_everything();
         ended |= self.writing.follow(&reader, connections);
@@ -2199,7 +2206,11 @@ impl Firestore {
         }
         let of_tab = engine.in_tab(tab);
         match self.tabs.get_mut(&tab) {
-            Some(Content::Collection(collection)) => collection.refresh(&of_tab),
+            Some(Content::Collection(collection)) => {
+                // Its automatic count, where it has one, is of the rows from before (FS-202).
+                collection.forget_automatic();
+                collection.refresh(&of_tab);
+            }
             Some(Content::Document(document)) => document.read(&of_tab),
             None => {
                 let shown = workspace.tab(tab).filter(|tab| tab.loaded());
@@ -2268,6 +2279,7 @@ mod tests {
     use crate::data_views::rows::More;
 
     mod arranging;
+    mod by_itself;
     mod changed_project;
     mod filing;
     mod going;

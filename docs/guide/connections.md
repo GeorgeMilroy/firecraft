@@ -233,6 +233,7 @@ on its overview. Then choose **Save**.
 | **Default database** | The Firestore database opened first; the project's first one is called `(default)` |
 | **Quota project** | For user credentials: this connection's project, another project, or none |
 | **Request concurrency** | How many requests it sends at once: 1 to 64 |
+| **Automatic counts** | Count the documents of the first 50 collections when they are listed, and those of a query once it stays unchanged for a second. Each count is billed as at least one read, so this is off until you turn it on |
 | **Notes** | Free text, for you |
 
 The project and the hosts are fixed when a connection is created, so that its requests never go

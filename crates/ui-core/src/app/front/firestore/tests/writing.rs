@@ -212,6 +212,7 @@ mod a_change {
                 notes: None,
                 default_database: None,
                 request_concurrency: None,
+                automatic_counts: None,
                 principal_label: None,
             };
             let engine = self.engine.by(firecraft_engine::Caller::Interface);

@@ -777,6 +777,13 @@ All notable changes to FireCraft are recorded here. The format follows
 - **Settings** sets where short messages appear, how long they stay, and whether an action that
   succeeded is said.
 - The first start says how to install the Firebase CLI and start the emulators when none runs.
+- **Usage history** in the menu shows what FireCraft counted by day, database, source and path,
+  which of it is an estimate, and the writes that failed or whose outcome is not known. The count in
+  the status bar can be hidden.
+- A request that waits before it is sent again says why, for how long, and which attempt follows.
+- Automatic counts, off until they are turned on in a connection's settings: of the collections in
+  the navigator when they are listed, and of a query once it stays unchanged for a second. In
+  Production their cost is confirmed first.
 
 ### Changed
 
@@ -1001,6 +1008,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A touch screen no longer opens its keyboard when a button of the query builder has the focus.
 - **Undo the earlier change** asks anew when it was found out elsewhere meanwhile what became of the
   last change, instead of undoing the earlier one on what was said before.
+- Clearing the usage history also clears what was counted and not written yet, which came back
+  before.
 
 ### Security
 

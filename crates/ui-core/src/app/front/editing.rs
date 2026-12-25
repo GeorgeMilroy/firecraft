@@ -25,6 +25,7 @@ use crate::app::connections;
 use crate::app::following::{all_ended, ended};
 use crate::app::home::{SavedWith, removed_with};
 use crate::app::view::{self, Load};
+use crate::tokens::data::AUTOMATIC_COUNTS;
 use crate::wire;
 
 /// The tags a real project can carry: Local is for emulators (CON-033).
@@ -40,6 +41,7 @@ pub enum Field {
     Database,
     Quota,
     Concurrency,
+    AutomaticCounts,
     Notes,
 }
 
@@ -52,6 +54,7 @@ impl Field {
             (wire!("default_database"), Self::Database),
             (wire!("quota_project"), Self::Quota),
             (wire!("request_concurrency"), Self::Concurrency),
+            (wire!("automatic_counts"), Self::AutomaticCounts),
             (wire!("notes"), Self::Notes),
             (wire!("environment"), Self::Environment),
             (wire!("read_only"), Self::ReadOnly),
@@ -70,6 +73,7 @@ impl Field {
             Self::Database => tr!("Default database"),
             Self::Quota => tr!("Quota project"),
             Self::Concurrency => tr!("Request concurrency"),
+            Self::AutomaticCounts => tr!("Automatic counts"),
             Self::Notes => tr!("Notes"),
         }
     }
@@ -95,6 +99,7 @@ pub struct Form {
     pub quota: Quota,
     pub quota_project: String,
     pub concurrency: String,
+    pub automatic_counts: bool,
     pub notes: String,
 }
 
@@ -117,6 +122,7 @@ impl Form {
             quota,
             quota_project,
             concurrency: view.request_concurrency.to_string(),
+            automatic_counts: view.automatic_counts,
             notes: view.notes.clone(),
         }
     }
@@ -154,6 +160,7 @@ impl Form {
             notes: None,
             default_database: None,
             request_concurrency: None,
+            automatic_counts: None,
             principal_label: None,
         };
         let mut fields = Vec::new();
@@ -216,12 +223,39 @@ impl Form {
             params.request_concurrency = Some(concurrency);
             fields.push(Field::Concurrency);
         }
+        if self.automatic_counts != view.automatic_counts {
+            params.automatic_counts = Some(self.automatic_counts);
+            fields.push(Field::AutomaticCounts);
+        }
         if self.notes != view.notes {
             params.notes = Some(self.notes.clone());
             fields.push(Field::Notes);
         }
         Ok((params, fields))
     }
+}
+
+/// What automatic counts do and what each costs (FS-202), where they stand to be turned on.
+#[must_use]
+pub fn counts_cost(view: &ConnectionView) -> String {
+    let does = tr!(
+        "FireCraft then counts the documents of the first {number} collections of a database when \
+         they are listed or refreshed, and those of a query once it stays unchanged for a second.",
+        number = AUTOMATIC_COUNTS
+    );
+    let costs = if view.method == MethodName::Emulator {
+        tr!("Requests to an emulator are not billed.")
+    } else {
+        counts_billed()
+    };
+    tr!("{does} {costs}", does = does, costs = costs)
+}
+
+fn counts_billed() -> String {
+    tr!(
+        "Each count is billed as at least one read, and as one read for each 1,000 index entries \
+         that it reads."
+    )
 }
 
 /// Where a connection's requests go.
@@ -599,6 +633,8 @@ impl CredentialRemoval {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weakening {
     pub changes: Vec<String>,
+    /// What the automatic counts cost, when they are on in Production from then on (FS-202).
+    pub costs: Option<String>,
     /// The connection as it was when the changes were told from it: a confirmation holds for
     /// that alone.
     before: Box<ConnectionView>,
@@ -645,17 +681,32 @@ impl Weakening {
                             change(&tr!("Read-only"), &on_off(before.read_only), &on_off(to));
                         (said, StatedChange::read_only(before.read_only, to))
                     })
+                } else if what == wire!("automatic_counts") {
+                    params.automatic_counts.map(|to| {
+                        let was = before.automatic_counts;
+                        let said = change(&tr!("Automatic counts"), &on_off(was), &on_off(to));
+                        (said, StatedChange::automatic_counts(was, to))
+                    })
                 } else {
                     None
                 }
             })
             .collect::<Option<Vec<_>>>()?;
         let (changes, stated): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+        let tag = params.environment.unwrap_or(before.environment);
+        let counts = params.automatic_counts.unwrap_or(before.automatic_counts);
         (!changes.is_empty()).then(|| Self {
             changes,
+            costs: (counts && tag == Tag::Production).then(counts_billed),
             before: Box::new(before.clone()),
             stated,
         })
+    }
+
+    /// Whether it is about the cost of automatic counts alone, and takes no protection away.
+    #[must_use]
+    pub fn costs_only(&self) -> bool {
+        self.stated == [StatedChange::automatic_counts(false, true)]
     }
 
     /// What to send for a user who confirmed: the connection's name, for these changes alone.
@@ -756,10 +807,13 @@ impl SettingsFlow {
     /// The other settings that are saved with the change that must be confirmed.
     #[must_use]
     pub fn saved_with_it(&self) -> Vec<String> {
+        let mut asked = self.asks.iter().flat_map(|asks| &asks.stated);
+        let counts = asked.any(|it| *it == StatedChange::automatic_counts(false, true));
         self.sent
             .iter()
             .flat_map(|sent| &sent.fields)
             .filter(|field| !matches!(field, Field::Environment | Field::ReadOnly))
+            .filter(|field| !(counts && **field == Field::AutomaticCounts))
             .map(|field| field.label())
             .collect()
     }

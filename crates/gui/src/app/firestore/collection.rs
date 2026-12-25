@@ -21,7 +21,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, with_keys};
 use super::super::parts::{banner, empty, say, short, told};
 use super::copying::cells_words;
-use super::panes::{Surface, Way};
+use super::panes::{Surface, Way, server_counted};
 use super::path::is_roomy;
 use super::tab::{foot_strip, middle, read, strip};
 use crate::components::Use;
@@ -430,6 +430,31 @@ impl AppView {
         )
     }
 
+    /// The automatic count of the written query (FS-202), when it was taken, and whether it is of
+    /// other documents than those that are shown.
+    fn counted_by_itself(&self, tab: TabId, collection: &Collection) -> Option<String> {
+        let edition = self.front.firestore.edition_in(tab);
+        let count = collection.automatic(edition)?;
+        let said = if count.is_running() {
+            tr!("Counting…")
+        } else if let Some(halted) = count.halted() {
+            tr!("Not counted: {reason}", reason = &halted.report.message)
+        } else {
+            let shown = count.shown()?;
+            let number = server_counted(shown.count.as_ref()?);
+            let time = shown.read_time.as_ref().map(|time| self.read_at(time));
+            match time {
+                Some(time) => tr!("{number}, as of {time}", number = number, time = time),
+                None => number,
+            }
+        };
+        Some(if collection.is_of_the_rows(count) {
+            said
+        } else {
+            tr!("Query as it is written now: {said}", said = said)
+        })
+    }
+
     /// What is loaded, how current it is, and the next page.
     fn foot(
         &self,
@@ -440,6 +465,7 @@ impl AppView {
     ) -> AnyElement {
         let c = theme.colors;
         let mut said = vec![collection.count()];
+        said.extend(self.counted_by_itself(tab, collection));
         said.extend(collection.marks().said());
         // Another view does not show what is selected in the table, and nothing is done with it there.
         if self.way_of(tab, collection) == Way::Table {

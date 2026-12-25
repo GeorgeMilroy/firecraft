@@ -63,6 +63,8 @@ pub struct Listed {
     asks: Option<LargeRead>,
     /// The last request was for the next page.
     wants_more: bool,
+    /// A listing from a first page has ended and its collections were not counted since (FS-202).
+    uncounted: bool,
 }
 
 impl Listed {
@@ -78,6 +80,7 @@ impl Listed {
             not_refreshed: None,
             asks: None,
             wants_more: false,
+            uncounted: false,
         }
     }
 
@@ -129,6 +132,11 @@ impl Listed {
         } else {
             self.halt(Halted::declined);
         }
+    }
+
+    /// Whether it was listed from a first page on since this was last asked.
+    pub(super) const fn take_uncounted(&mut self) -> bool {
+        std::mem::replace(&mut self.uncounted, false)
     }
 
     fn reading(&self) -> &Pages {
@@ -234,6 +242,7 @@ impl Listed {
         } else {
             if let Some(whole) = self.coming.take() {
                 self.shown = whole;
+                self.uncounted = true;
                 self.not_refreshed = None;
             }
             self.read = true;

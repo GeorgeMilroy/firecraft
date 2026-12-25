@@ -12,7 +12,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::accounts::TAGS;
 use firecraft_ui_core::app::front::editing::{
     COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
-    colour_place, groups, hosts, takes_quota,
+    colour_place, counts_cost, groups, hosts, takes_quota,
 };
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
@@ -644,6 +644,18 @@ impl AppView {
                 "Settings of {name}",
                 name = self.edited().map_or("", |view| view.name.as_str())
             )),
+            Kind::Weaken(_)
+                if (front.editing.settings.asks.as_ref()).is_some_and(|asks| asks.costs_only()) =>
+            {
+                (
+                    tr!(
+                        "Turn on automatic counts for {name}?",
+                        name = self.edited().map_or("", |view| view.name.as_str())
+                    ),
+                    tr!("FireCraft then counts documents without being asked, which costs reads:"),
+                    Tone::Warning,
+                )
+            }
             Kind::Weaken(_) => (
                 tr!(
                     "Change how {name} is protected?",
@@ -1210,10 +1222,12 @@ impl AppView {
                     )
                 };
                 let changes = flow.asks.iter().flat_map(|asks| &asks.changes);
+                let costs = flow.asks.as_ref().and_then(|asks| asks.costs.as_deref());
                 (
                     body()
                         .children(changes.map(|change| say(change, Type::Button, c.text, theme)))
                         .children(self.edited().map(|view| named(view, theme)))
+                        .children(costs.map(text))
                         .child(text(&note)),
                     main(tr!("Save settings")),
                 )
@@ -1692,6 +1706,23 @@ impl AppView {
             }
         }
         requests.push(settings.concurrency.clone().into_any_element());
+        let counts = Toggle::checkbox(
+            "automatic-counts",
+            tr!("Automatic counts: count documents without being asked"),
+            form.automatic_counts,
+        )
+        .on_change(cx.processor(|this: &mut Self, on: bool, _, cx| {
+            this.edit(|form| form.automatic_counts = on, cx);
+        }));
+        requests.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .child(counts)
+                .child(note(&counts_cost(view)))
+                .into_any_element(),
+        );
         let connection = [
             settings.name.clone().into_any_element(),
             settings.colour.clone().into_any_element(),

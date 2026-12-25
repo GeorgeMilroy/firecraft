@@ -45,6 +45,16 @@ impl StatedChange {
         }
     }
 
+    /// Whether a connection counts documents by itself (FS-202).
+    #[must_use]
+    pub fn automatic_counts(before: bool, after: bool) -> Self {
+        Self {
+            what: "automatic_counts".to_owned(),
+            before: before.into(),
+            after: after.into(),
+        }
+    }
+
     /// A setting.
     #[must_use]
     pub fn setting(change: &SettingChange) -> Self {

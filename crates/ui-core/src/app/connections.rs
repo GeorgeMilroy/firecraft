@@ -863,6 +863,7 @@ mod tests {
             notes: String::new(),
             default_database: String::new(),
             request_concurrency: 1,
+            automatic_counts: false,
             state: ConnectionState::NeedsAttention {
                 category: "auth",
                 code,

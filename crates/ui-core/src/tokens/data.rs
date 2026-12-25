@@ -279,6 +279,12 @@ pub const ACTIVITY_PAGE_MOST: usize = 200;
 pub const ACTIVITY_TYPING: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long after a change the log is read again, with every other change of that time.
 pub const ACTIVITY_CHANGES: std::time::Duration = std::time::Duration::from_millis(150);
+/// How many root collections of a database are counted by themselves, where that is on (FS-202).
+pub const AUTOMATIC_COUNTS: usize = 50;
+/// How many of them are counted at the same time.
+pub const AUTOMATIC_COUNTS_AT_ONCE: usize = 4;
+/// How long a query stays unchanged before its documents are counted by themselves (FS-202).
+pub const AUTOMATIC_COUNT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// The longest text that a path is searched for, in characters.
 pub const ACTIVITY_SEARCH: usize = 256;
 /// The unit of the times that are listed alone.

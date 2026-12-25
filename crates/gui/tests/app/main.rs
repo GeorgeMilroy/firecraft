@@ -11,6 +11,7 @@ mod activity;
 mod adding;
 mod announcing;
 mod blocks;
+mod by_itself;
 mod cells;
 mod changing;
 mod columns;

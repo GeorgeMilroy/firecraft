@@ -410,6 +410,8 @@ pub struct Collection {
     runs: Runs,
     /// Its counts, sums and averages.
     totals: Totals,
+    /// The count of the written query that was taken by itself (FS-202).
+    automatic: Totals,
     /// What of the loaded rows is shown.
     filter: LocalFilter,
 
@@ -956,6 +958,7 @@ impl Collection {
             opened: Opened::default(),
             runs: Runs::default(),
             totals: Totals::default(),
+            automatic: Totals::default(),
             filter: LocalFilter::new(spot.clone(), this.clone()),
             spot,
             this,
@@ -1058,6 +1061,61 @@ impl Collection {
             .count(engine, &self.spot, asks, self.shown.first_read_time.clone());
     }
 
+    /// The count of the written query, with the answers it has, when nothing at all is wrong with
+    /// it, it reads this place, and no answer is missing (FS-202).
+    pub(super) fn to_count(&self, edition: Edition) -> Option<(Query, Answers)> {
+        let checked = self.builder.checked(edition);
+        let query = checked.query.as_ref()?;
+        if !checked.problems.is_empty() || checked.elsewhere.is_some() {
+            return None;
+        }
+        let answers = if query.parameters.is_empty() {
+            Answers::default()
+        } else {
+            let answered = self.opened.answered.as_ref();
+            answered
+                .filter(|it| it.to == query.parameters)?
+                .answers
+                .clone()
+        };
+        Some((counted(query), answers))
+    }
+
+    /// Takes the count `asks` by itself.
+    pub(super) fn count_by_itself(&mut self, engine: &Reader, asks: (Query, Answers)) {
+        self.automatic.count(engine, &self.spot, asks, None);
+    }
+
+    /// The automatic count is let go of: it is on its way for another query than the written one, or
+    /// is to be taken again.
+    pub(super) fn forget_automatic(&mut self) {
+        self.automatic.hide();
+    }
+
+    pub(super) const fn is_counting_by_itself(&self) -> bool {
+        self.automatic.is_running()
+    }
+
+    /// Whether the last automatic count was asked for `asks`.
+    pub(super) fn counts_by_itself(&self, asks: &(Query, Answers)) -> bool {
+        self.automatic.asked() == Some((&asks.0, &asks.1))
+    }
+
+    /// The count of the written query that was taken by itself, while it is of what is written.
+    #[must_use]
+    pub fn automatic(&self, edition: Edition) -> Option<&Totals> {
+        let asks = self.to_count(edition)?;
+        self.counts_by_itself(&asks).then_some(&self.automatic)
+    }
+
+    /// Whether the written query finds the documents that are shown.
+    #[must_use]
+    pub fn is_of_the_rows(&self, automatic: &Totals) -> bool {
+        automatic
+            .asked()
+            .is_some_and(|(query, answers)| self.shows_the_rows_of(query, answers))
+    }
+
     pub(super) fn calculate_again(&mut self, engine: &Reader) {
         // A count belongs to the rows only while it is of their query.
         let beside = !self.totals.are_a_run() && self.totals_are_of_the_rows();
@@ -1090,6 +1148,11 @@ impl Collection {
         let Some((query, answers)) = self.totals.asked() else {
             return true;
         };
+        self.shows_the_rows_of(query, answers)
+    }
+
+    /// Whether the documents that are shown are those of `query` with `answers`.
+    fn shows_the_rows_of(&self, query: &Query, answers: &Answers) -> bool {
         // What is calculated, and which fields are returned, change no document.
         let documents = |query: &Query| Query {
             aggregations: Vec::new(),
@@ -1298,7 +1361,8 @@ impl Collection {
     pub(super) fn follow(&mut self, engine: &Reader) -> Option<bool> {
         let left = self.leaving.len().saturating_sub(LET_GO_AT_ONCE);
         self.leaving.truncate(left);
-        let calculated = self.totals.follow(&self.this).then_some(false);
+        let calculated = self.totals.follow(&self.this) | self.automatic.follow(&self.this);
+        let calculated = calculated.then_some(false);
         self.follow_documents(engine).or(calculated)
     }
 

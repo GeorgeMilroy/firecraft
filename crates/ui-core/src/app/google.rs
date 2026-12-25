@@ -8,6 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 
 use super::asked::asked_one;
+use super::home::SavedWith;
 use super::view::{self, ErrorReport};
 use crate::status::Status;
 use crate::wire;
@@ -29,6 +30,8 @@ pub struct Statement {
     pub connections: u64,
     /// How many other credentials of the same account FireCraft holds.
     pub others: u64,
+    /// What was saved for those connections and goes with them.
+    pub saved: SavedWith,
     /// The confirmation the engine asks for: the address, or the credential's ID.
     pub confirm_with: String,
 }
@@ -47,6 +50,7 @@ impl Statement {
             revokes: matches!(error.fact(wire!("revokes")), Some(FactValue::Flag(true))),
             connections: count(wire!("connections")),
             others: count(wire!("other_credentials")),
+            saved: SavedWith::of(error)?,
             confirm_with: asked_one(error, wire!("confirm_with"))
                 .unwrap_or_default()
                 .to_owned(),

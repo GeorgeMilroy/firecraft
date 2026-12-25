@@ -778,7 +778,7 @@ impl AppView {
             Kind::Marking(_) => front.marking.asked = None,
             Kind::SaveKey(_) => front.saving.cancel(),
             Kind::Change(_) => front.cancel_change(),
-            Kind::Reset(..) => front.resetting.asked = None,
+            Kind::Reset(..) => front.resetting.cancel(),
             Kind::Clear(_) => front.data.clear = None,
             Kind::ExportLog => front.data.log = None,
             Kind::ExportSettings => front.data.export = None,
@@ -1320,6 +1320,7 @@ impl AppView {
             body.child(text(&google))
                 .children(others.map(|others| text(&others)))
                 .child(text(&removed))
+                .children(statement.saved.sentences().iter().map(|said| text(said)))
                 .child(text(&tr!(
                     "Its sign-in is destroyed on this device whatever Google answers. This \
                      cannot be undone."

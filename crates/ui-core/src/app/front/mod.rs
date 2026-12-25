@@ -393,7 +393,7 @@ impl Front {
         let zone = self.preferences().time_zone;
         let _ = self.settings.follow(&state, &changes);
         self.follow_time_zone(zone);
-        self.resetting.follow();
+        self.resetting.follow(&self.engine, &self.settings);
         self.capturing
             .follow(&self.engine, &self.settings, &mut self.data);
         self.follow_info();
@@ -1081,7 +1081,7 @@ impl Front {
             }
             Action::ResetSettings(scope) => {
                 self.resetting.outcomes.clear();
-                self.resetting.asked = Some(scope);
+                self.resetting.ask(&self.engine, &self.settings, scope);
             }
             Action::ClearData(family) => self.data.ask_clear(&self.engine, family),
             Action::EraseAllData => self.data.ask_erase(&self.engine),

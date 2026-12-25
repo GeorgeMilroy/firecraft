@@ -273,7 +273,11 @@ impl AppView {
         body: Div,
         theme: &Theme,
     ) -> (Div, Button) {
-        let statement = self.front.resetting.statement(&self.front.settings);
+        let resetting = &self.front.resetting;
+        let statement = resetting.statement(&self.front.settings);
+        let failed = resetting
+            .failed()
+            .map(|report| failure("statement", report, Vec::new(), theme));
         let (_, says) = reset_words(
             scope,
             statement.deletes().is_some(),
@@ -281,8 +285,9 @@ impl AppView {
         );
         (
             body.child(say(&says, Type::Small, theme.colors.text, theme))
-                .children(weakening(&statement, theme)),
-            main(tr!("Reset settings")),
+                .children(weakening(&statement, theme))
+                .children(failed),
+            guarded(main(tr!("Reset settings")), resetting.blocked().as_deref()),
         )
     }
 

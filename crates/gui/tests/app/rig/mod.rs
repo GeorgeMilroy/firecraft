@@ -656,6 +656,17 @@ impl Rig {
         }
     }
 
+    /// Keeps a copy of what is saved, as an upgrade does before it begins (LOC-022).
+    pub fn make_copy(&self) {
+        use std::task::{Context, Poll, Waker};
+        let mut making = self.saved.kv.make_backup(None);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            making.as_mut().poll(&mut context),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
     /// Opens the connection `name` from Home.
     pub fn open_project(&self, stage: &mut Stage<AppView>, name: &str) {
         let row = stage

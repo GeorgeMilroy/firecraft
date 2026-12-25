@@ -402,6 +402,23 @@ fn signing_out_is_confirmed_and_says_when_google_did_not_confirm() {
     assert!(says(&mut stage, "Google did not confirm"));
 }
 
+#[test]
+fn signing_out_says_that_the_copy_kept_before_an_upgrade_goes_too() {
+    covers!(UI: "CON-106");
+    covers!("LOC-073");
+    let rig = Rig::open();
+    rig.sign_in();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let goes = "The copy of your saved data kept before its last upgrade is deleted too";
+    rig.click(&mut stage, "Button", "Sign out");
+    assert!(!says(&mut stage, goes));
+    rig.press(&mut stage, "escape");
+    rig.make_copy();
+    rig.click(&mut stage, "Button", "Sign out");
+    assert!(says(&mut stage, goes));
+    pictures(&rig, &mut stage, "sign-out-copy", true);
+}
+
 /// A second account is signed out while Google has not answered for the first, and it confirms
 /// neither: both are told, each with the page where the access is removed.
 #[test]

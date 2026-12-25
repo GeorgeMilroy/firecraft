@@ -929,6 +929,10 @@ All notable changes to FireCraft are recorded here. The format follows
   connection and says that its key was not saved.
 - A key that you chose to save while adding a project is asked for also when you leave the result
   with Escape.
+- Lowering a period or a limit, and resetting settings, says everything that is deleted at once, with
+  the copy of your data kept before an update.
+- Signing out a Google account says how many changes can no longer be undone and that the copy kept
+  before an upgrade is deleted.
 - Short messages no longer cover the buttons of a dialog. Errors stay visible above them, and the
   others are shown when the dialog closes.
 - A narrow window no longer offers an empty **Status** list.

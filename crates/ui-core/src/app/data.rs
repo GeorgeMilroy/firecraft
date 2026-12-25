@@ -75,6 +75,43 @@ pub struct Statement {
     stated: StatedChange,
 }
 
+/// What the clean-up that follows a change of the settings deletes at once, as the engine's
+/// question about the change says it (LOC-044, LOC-073).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Goes {
+    /// How many records, by family.
+    records: Vec<(&'static str, u64)>,
+    /// The copy kept before a migration too.
+    copy: bool,
+}
+
+impl Goes {
+    /// What the facts of `error` say.
+    #[must_use]
+    pub fn of(error: &Error) -> Self {
+        let family = |name: &'static str| {
+            let what = name.strip_prefix(wire!("deletes"))?;
+            what.strip_prefix('_')
+        };
+        let records = error.facts().iter().filter_map(|fact| match fact.value {
+            FactValue::Unsigned(records) => Some((family(fact.name.as_str())?, records)),
+            _ => None,
+        });
+        Self {
+            records: records.collect(),
+            copy: error.fact(wire!("deletes_premigration_copy")).is_some(),
+        }
+    }
+
+    /// A sentence for the records and one for the copy, for what goes.
+    #[must_use]
+    pub fn sentences(&self) -> Vec<String> {
+        let records = deleted_at_once(self.records.iter().copied());
+        let copy = self.copy.then(copy_goes_too);
+        records.into_iter().chain(copy).collect()
+    }
+}
+
 impl Statement {
     /// The statement in the engine's refusal of an invocation sent without a confirmation.
     #[must_use]
@@ -99,25 +136,13 @@ impl Statement {
             .fact(wire!("revoke_at"))
             .and_then(|value| value.as_text())
             .map(str::to_owned);
-        let deletes_copy = error.fact(wire!("deletes_premigration_copy")).is_some();
-        let deletes = error
-            .facts()
-            .iter()
-            .filter_map(|fact| {
-                let what = fact.name.as_str().strip_prefix(wire!("deletes"))?;
-                let family = what.strip_prefix('_')?;
-                match fact.value {
-                    FactValue::Unsigned(records) => Some((family, records)),
-                    _ => None,
-                }
-            })
-            .collect();
+        let Goes { records, copy } = Goes::of(error);
         Some(Self {
             confirm,
             sign_ins,
             revoke_at,
-            deletes_copy,
-            deletes,
+            deletes_copy: copy,
+            deletes: records,
             again: error.fact(wire!("outdated")).is_some(),
             stated: StatedChange::cleared(error),
         })

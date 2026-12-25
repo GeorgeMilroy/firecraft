@@ -440,6 +440,50 @@ fn a_shorter_period_says_in_its_row_what_it_deletes() {
     assert_eq!(names(&rig), 0);
 }
 
+const COPY_GOES: &str = "The copy of your saved data kept before an update is deleted too";
+
+#[test]
+fn a_lowered_limit_and_a_reset_say_everything_that_goes_with_the_copy() {
+    covers!(UI: "LOC-044", "LOC-051");
+    covers!("LOC-073");
+    let (rig, mut stage) = aged(100);
+    rig.make_copy();
+    fill(&rig, &mut stage, "Days the names seen are kept", "1");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, NAMES_GO);
+    assert_says(&mut stage, COPY_GOES);
+    rig.press(&mut stage, "escape");
+    // A change made in another window meanwhile asks anew, and says it again.
+    fill(&rig, &mut stage, "Days the names seen are kept", "1");
+    rig.press(&mut stage, "enter");
+    change_elsewhere(&rig, NAMES_KEPT, json!(364));
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Days the names seen are kept: 364 to 1");
+    assert_says(&mut stage, COPY_GOES);
+    rig.press(&mut stage, "escape");
+    assert_eq!(names(&rig), 3);
+
+    // The default is shorter as well.
+    change_elsewhere(&rig, NAMES_KEPT, json!(365));
+    rig.settle(&mut stage);
+    for reset in ["Reset section", "Reset all settings"] {
+        rig.click(&mut stage, "Button", reset);
+        assert_says(&mut stage, "Days the names seen are kept: 365 to 30");
+        assert_says(&mut stage, NAMES_GO);
+        assert_says(&mut stage, COPY_GOES);
+        assert_eq!(rig.setting(NAMES_KEPT), 365, "asking changes nothing");
+        if reset == "Reset section" {
+            pictures(&rig, &mut stage, "settings-reset-copy", false);
+            rig.adapt(&mut stage, tall());
+        }
+        rig.press(&mut stage, "escape");
+    }
+    rig.click(&mut stage, "Button", "Reset section");
+    rig.confirm(&mut stage);
+    assert_eq!(names(&rig), 0);
+    assert_eq!(rig.setting(NAMES_KEPT), 30);
+}
+
 #[test]
 fn a_file_says_what_its_settings_delete_before_it_is_imported() {
     covers!(UI: "LOC-044");

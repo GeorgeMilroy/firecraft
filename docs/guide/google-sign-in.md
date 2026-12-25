@@ -183,10 +183,11 @@ Removing a connection, even the last one of an account, does not sign the accoun
 2. The account's sign-in is destroyed on this device, whatever Google answers, with every
    connection that uses it.
 
-The confirmation names the connections that go with it, and says so when Google had already ended
-the access (then nothing is sent to Google). If Google does not confirm that the access ended,
-FireCraft says so: remove FireCraft's access by hand on the page of your Google Account where
-third-party access is listed, <https://myaccount.google.com/permissions>.
+The confirmation names the connections that go with it, says how many changes can no longer be
+undone and whether a copy of your data kept before an upgrade is deleted too, and says so when
+Google had already ended the access (then nothing is sent to Google). If Google does not confirm
+that the access ended, FireCraft says so: remove FireCraft's access by hand on the page of your
+Google Account where third-party access is listed, <https://myaccount.google.com/permissions>.
 
 Clearing the saved credentials, and **Erase all data**, delete Google sign-ins from this device
 without asking Google to end them. The confirmation names the page above.

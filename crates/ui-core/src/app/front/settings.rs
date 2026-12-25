@@ -3,16 +3,17 @@
 
 use firecraft_engine::commands::settings::{Reset, ResetParams, SettingsOutput};
 use firecraft_engine::settings::{Section as Kept, TABLE};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::home::Outcome;
 use crate::app::confirming::Statement;
+use crate::app::data::Goes;
 use crate::app::following::all_ended;
 use crate::app::kept::{EngineStore, setting_of};
 use crate::app::settings::{Section, Setting};
-use crate::app::view;
+use crate::app::view::{self, ErrorReport};
 
 /// What a reset covers: one section, or every setting.
 pub type Scope = Option<Section>;
@@ -26,11 +27,22 @@ struct Sent {
     succeeded: bool,
 }
 
+/// What the engine is asked about a reset before the user is: everything it deletes at once
+/// (LOC-044, LOC-073).
+struct Asking {
+    /// The changes it was asked about.
+    about: Vec<StatedChange>,
+    running: Vec<((), Invocation<SettingsOutput>)>,
+    goes: Vec<Goes>,
+    failed: Option<ErrorReport>,
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Resetting {
     /// The reset the user is asked about.
     pub asked: Option<Scope>,
+    asking: Option<Asking>,
     sent: Vec<Sent>,
     pub outcomes: Vec<Outcome>,
 }
@@ -107,7 +119,100 @@ impl Sent {
 }
 
 impl Resetting {
-    pub fn follow(&mut self) {
+    /// Asks the user about the reset of `scope`.
+    pub(super) fn ask(&mut self, engine: &Invoker, settings: &EngineStore, scope: Scope) {
+        self.asked = Some(scope);
+        self.asking = None;
+        self.learn(engine, settings);
+    }
+
+    /// The user leaves the settings as they are.
+    pub fn cancel(&mut self) {
+        self.asked = None;
+        self.asking = None;
+    }
+
+    /// Asks the engine what the reset deletes, unless it was asked about the same changes. They
+    /// are stated without their confirmations, so that it refuses and nothing is reset, also when
+    /// the settings are others by then.
+    fn learn(&mut self, engine: &Invoker, settings: &EngineStore) {
+        let Some(scope) = self.asked else {
+            self.asking = None;
+            return;
+        };
+        let about = settings
+            .reset_statement(scope.map(Section::kept_as))
+            .stated();
+        if about.is_empty() {
+            self.asking = None;
+            return;
+        }
+        if self.asking.as_ref().is_some_and(|it| it.about == about) {
+            return;
+        }
+        let parts: Vec<Option<Kept>> = scope.map_or_else(
+            || vec![None],
+            |section| section.kept_as().iter().copied().map(Some).collect(),
+        );
+        let mut running = Vec::new();
+        for section in parts {
+            let part = section.map(|section| [section]);
+            let stated = settings
+                .reset_statement(part.as_ref().map(<[Kept; 1]>::as_slice))
+                .stated();
+            if !stated.is_empty() {
+                let unconfirmed = Given::of(Vec::new(), stated);
+                let params = ResetParams { section };
+                running.push(((), engine.call_confirming::<Reset>(params, unconfirmed)));
+            }
+        }
+        self.asking = Some(Asking {
+            about,
+            running,
+            goes: Vec::new(),
+            failed: None,
+        });
+    }
+
+    fn follow_asking(&mut self) {
+        let Some(asking) = &mut self.asking else {
+            return;
+        };
+        for ((), result) in all_ended(&mut asking.running) {
+            match result {
+                Err(error) if error.code() == CONFIRMATION_REQUIRED => {
+                    asking.goes.push(Goes::of(&error));
+                }
+                // It refuses what is not confirmed; nothing is confirmed here.
+                Ok(_) => {}
+                Err(error) => {
+                    asking.failed = Some(view::report(&error, &unread()));
+                }
+            }
+        }
+    }
+
+    /// Why what the reset deletes is not known.
+    #[must_use]
+    pub fn failed(&self) -> Option<&ErrorReport> {
+        self.asking.as_ref()?.failed.as_ref()
+    }
+
+    /// Why it cannot be confirmed yet.
+    #[must_use]
+    pub fn blocked(&self) -> Option<String> {
+        let asking = self.asking.as_ref()?;
+        if asking.failed.is_some() {
+            Some(unread())
+        } else {
+            let waits = !asking.running.is_empty();
+            waits.then(|| tr!("Wait until it says what is deleted."))
+        }
+    }
+
+    pub(super) fn follow(&mut self, engine: &Invoker, settings: &EngineStore) {
+        self.learn(engine, settings);
+        self.follow_asking();
         self.sent.iter_mut().for_each(Sent::follow);
         let outcomes = &mut self.outcomes;
         self.sent.retain(|sent| {
@@ -121,15 +226,22 @@ impl Resetting {
     #[must_use]
     pub fn statement(&self, settings: &EngineStore) -> Statement {
         self.asked.map_or_else(Statement::default, |scope| {
-            settings.reset_statement(scope.map(Section::kept_as))
+            let goes = self.asking.iter().flat_map(|asking| asking.goes.clone());
+            settings
+                .reset_statement(scope.map(Section::kept_as))
+                .with_goes(goes)
         })
     }
 
     /// The user confirmed: sends the reset, for the changes shown and no others.
     pub(super) fn send(&mut self, engine: &Invoker, settings: &EngineStore) {
+        if self.blocked().is_some() {
+            return;
+        }
         let Some(scope) = self.asked.take() else {
             return;
         };
+        self.asking = None;
         self.outcomes.clear();
         let mut running = Vec::new();
         let mut reset = |section, given| {
@@ -155,9 +267,13 @@ impl Resetting {
 
     /// The settings of the session were reset without the engine.
     pub(super) fn was_done(&mut self) {
-        self.asked = None;
+        self.cancel();
         self.outcomes = vec![Outcome::Done(reset_done(false))];
     }
+}
+
+fn unread() -> String {
+    tr!("It could not be read what this would delete.")
 }
 
 /// The title of the question, and what the reset does and leaves. When the settings are not

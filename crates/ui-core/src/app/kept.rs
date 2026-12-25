@@ -169,19 +169,29 @@ impl EngineStore {
     }
 
     /// Asks about what is saved now: the old values of what waits for an answer are those, and
-    /// a change that would weaken nothing any more is not asked about.
+    /// a change that would weaken nothing any more is not asked about. The engine is asked again
+    /// what another change than the one that was shown deletes; as that is stated without its
+    /// confirmation, nothing is changed by asking.
     fn ask_anew(&mut self) {
-        let Some(kept) = &self.kept else {
+        let Some(kept) = self.kept.clone() else {
             return;
         };
-        self.asking.retain_mut(|asking| {
+        for asking in std::mem::take(&mut self.asking) {
             let mut after = kept.clone();
             if after.set(&asking.params.key, &asking.params.value).is_err() {
-                return false;
+                continue;
             }
-            asking.statement = Statement::of_settings(kept, &after);
-            !asking.statement.is_empty()
-        });
+            let now = Statement::of_settings(&kept, &after);
+            if now.is_empty() {
+                continue;
+            }
+            if now.stated() == asking.statement.stated() {
+                self.asking.push(asking);
+            } else {
+                let unconfirmed = Given::of(Vec::new(), now.stated());
+                self.send(asking.key, asking.params, unconfirmed);
+            }
+        }
     }
 
     /// The user declined: nothing is sent, and the saved values stay.

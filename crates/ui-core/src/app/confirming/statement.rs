@@ -21,6 +21,7 @@ use firecraft_model::Error;
 
 use super::deletes;
 use crate::app::asked::asked;
+use crate::app::data::Goes;
 use crate::app::importing::environment_of;
 use crate::app::kept::setting_of;
 use crate::app::preferences::Preferences;
@@ -82,9 +83,22 @@ pub struct Statement {
     pub changes: Vec<Weakened>,
     /// The texts the engine expects, sent once the user confirmed.
     texts: Vec<String>,
+    /// What the engine said goes at once with the changes, for each question it was asked.
+    goes: Vec<Goes>,
 }
 
 impl Statement {
+    /// The same with what the engine said goes at once, each once.
+    #[must_use]
+    pub fn with_goes(mut self, goes: impl IntoIterator<Item = Goes>) -> Self {
+        for one in goes {
+            if !self.goes.contains(&one) {
+                self.goes.push(one);
+            }
+        }
+        self
+    }
+
     /// The changes in words, one line each.
     pub fn lines(&self) -> Vec<String> {
         self.changes.iter().map(Weakened::words).collect()
@@ -92,10 +106,10 @@ impl Statement {
 
     /// Several statements asked at once, as one; `None` when there is none.
     pub fn joined(statements: impl Iterator<Item = Self>) -> Option<Self> {
-        statements.reduce(|mut all, one| {
+        statements.reduce(|mut all, mut one| {
             all.changes.extend(one.changes);
             all.texts.extend(one.texts);
-            all
+            all.with_goes(std::mem::take(&mut one.goes))
         })
     }
 
@@ -103,14 +117,19 @@ impl Statement {
         self.changes.is_empty()
     }
 
-    /// What confirming deletes at once, a sentence for each limit it lowers (LOC-044); `None`
+    /// What confirming deletes at once: a sentence for each limit it lowers, then everything the
+    /// engine said goes, the copy kept before a migration included (LOC-044, LOC-073); `None`
     /// when it deletes nothing.
     pub fn deletes(&self) -> Option<String> {
         let mut said: Vec<String> = self.changes.iter().filter_map(Weakened::deletes).collect();
-        if said.is_empty() {
+        let goes: Vec<String> = self.goes.iter().flat_map(Goes::sentences).collect();
+        if said.is_empty() && goes.is_empty() {
             return None;
         }
-        said.push(tr!("That cannot be undone."));
+        if goes.is_empty() {
+            said.push(tr!("That cannot be undone."));
+        }
+        said.extend(goes);
         Some(said.join(" "))
     }
 
@@ -137,6 +156,7 @@ impl Statement {
         Self {
             texts: changes.iter().map(|change| change.key.to_owned()).collect(),
             changes: changes.into_iter().map(Weakened::Setting).collect(),
+            goes: Vec::new(),
         }
     }
 
@@ -162,6 +182,7 @@ impl Statement {
         Some(Self {
             changes,
             texts: texts.into_iter().map(str::to_owned).collect(),
+            goes: vec![Goes::of(error)],
         })
     }
 
@@ -198,6 +219,7 @@ impl Statement {
         (!changes.is_empty()).then(|| Self {
             changes,
             texts: vec![before.name.clone()],
+            goes: Vec::new(),
         })
     }
 }
@@ -509,6 +531,41 @@ mod tests {
         assert_eq!(of(&refusal(&[])), None);
     }
 
+    /// What the pass deletes is the engine's to say: records of every family, and the copy.
+    #[test]
+    fn everything_the_engine_says_goes_is_named_once() {
+        covers!("LOC-044", "LOC-073");
+        for key in [
+            text!("retention.query_history_days"),
+            text!("retention.known_names_days"),
+            text!("retention.usage_history_days"),
+            text!("retention.activity_days"),
+            text!("retention.activity_mib"),
+            text!("store.size_limit_mib"),
+        ] {
+            let after = Settings::default();
+            let highest = after.get(key.as_str()).unwrap().as_u64().unwrap();
+            let highest = highest.saturating_add(1);
+            let before = with(after.clone(), key.as_str(), u32::try_from(highest).unwrap());
+            let asked = refusal(&[(text!("confirm"), key), (text!("confirm_with"), text!(""))]);
+            let of = |error: &Error| {
+                let statement = Statement::of_refused_settings(error, &before, &after);
+                statement.and_then(|asked| asked.deletes())
+            };
+            let said = of(&asked
+                .with_fact(text!("deletes_activity"), 3_u64)
+                .with_fact(text!("deletes_query_history"), 2_u64)
+                .with_fact(text!("deletes_premigration_copy"), true));
+            let said = said.unwrap();
+            assert!(said.contains('3') && said.contains('2'), "{said}");
+            assert_eq!(
+                said.matches(&crate::app::data::copy_goes_too()).count(),
+                1,
+                "{key}: {said}"
+            );
+        }
+    }
+
     /// Only names are written here; which settings weaken a protection is the engine's table.
     #[test]
     fn every_setting_the_engine_asks_about_has_a_name_in_words() {
@@ -540,6 +597,7 @@ mod tests {
                 to: false,
             }],
             texts: vec![text.to_owned()],
+            goes: Vec::new(),
         };
         let mut save = Confirming::default();
         // Nothing asked: nothing to confirm.

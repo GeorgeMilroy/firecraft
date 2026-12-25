@@ -70,7 +70,8 @@ item is left untouched until you clear it.
 **Settings → Data** also sets how long the activity log is kept and how large it may grow, how many
 items and how much data one change keeps for **Undo**, and the size limit of everything saved. When
 a lower number would delete saved entries at once, FireCraft first says which kinds are deleted, and
-changes nothing until you confirm.
+changes nothing until you confirm. A copy of your data kept before an update is then deleted too,
+and FireCraft says so. The same holds when you reset settings to shorter periods or lower limits.
 
 ### Clearing one kind
 

@@ -82,6 +82,19 @@ impl Copied {
         });
         self
     }
+
+    /// These without the rows that JSON has nothing of, and how many those are: the value of one
+    /// column is written alone, and a row that lacks it has none. Several columns are written as an
+    /// object for every row (UX-217).
+    #[must_use]
+    pub fn with_values(mut self) -> (Self, usize) {
+        let before = self.rows.len();
+        if self.headers.len() == 1 {
+            self.rows.retain(|row| matches!(row.as_slice(), [Some(_)]));
+        }
+        let without = before.saturating_sub(self.rows.len());
+        (self, without)
+    }
 }
 
 /// Whether a string must be written as a JSON string literal in tab-separated text: it is

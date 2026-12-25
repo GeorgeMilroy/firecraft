@@ -113,6 +113,44 @@ fn columns_are_copied_as_json_and_as_json_lines_with_and_without_types() {
 }
 
 #[test]
+fn rows_without_a_value_are_left_out_of_json_and_counted() {
+    covers!(UI: "UX-217");
+    let rig = stocked();
+    let mut stage = people(&rig);
+    let copy = |stage: &mut Stage<AppView>, form: &str, unique: bool| {
+        of_header(&rig, stage, "active", OF_COLUMN);
+        let form = last(stage, "RadioButton", form);
+        stage.click(&form);
+        rig.settle(stage);
+        if unique {
+            rig.click(stage, "CheckBox", "Only unique values");
+        }
+        rig.click(stage, "Button", "Copy");
+        copied(stage)
+    };
+    rows(&rig, &mut stage, "ada", "ghost");
+    let all: Value = serde_json::from_str(&copy(&mut stage, "JSON", false)).unwrap();
+    assert_eq!(all, json!([true, false, true, true, false, false]));
+    let left_out = "1 row has no value in this column and was left out.";
+    assert_says(
+        &mut stage,
+        &format!("The values of 6 rows were copied. {left_out}"),
+    );
+    assert_eq!(copy(&mut stage, "JSON Lines", true), "true\nfalse");
+    assert_says(
+        &mut stage,
+        &format!("The values of 2 rows were copied. {left_out}"),
+    );
+    let csv = copy(&mut stage, "CSV", false);
+    assert_eq!(csv.lines().count(), 8, "it keeps an empty line: {csv}");
+    assert_says(&mut stage, "The values of 7 rows were copied.");
+    // Of the one that has none there is nothing to copy.
+    select(&rig, &mut stage, "ghost", Modifiers::none());
+    assert_eq!(copy(&mut stage, "JSON", false), csv);
+    assert_says(&mut stage, "Nothing was copied.");
+}
+
+#[test]
 fn what_a_spreadsheet_would_run_is_changed_unless_that_is_turned_off() {
     covers!(UI: "UX-217");
     let rig = stocked();

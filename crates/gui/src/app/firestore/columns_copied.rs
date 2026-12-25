@@ -96,7 +96,14 @@ impl Open {
         self.typed && self.wanted.untyped.is_none()
     }
 
-    fn write(&self, copied: Copied, this: &DatabaseName) -> (usize, String) {
+    /// The text, of how many rows it holds the values, and how many rows it leaves out because they
+    /// have none.
+    fn write(&self, copied: Copied, this: &DatabaseName) -> (String, usize, usize) {
+        let (copied, without) = match self.kind {
+            // Each row has its line, which is empty for one without a value.
+            Kind::Csv => (copied, 0),
+            Kind::Json | Kind::Lines => copied.with_values(),
+        };
         let copied = if self.unique {
             copied.unique(this)
         } else {
@@ -107,7 +114,7 @@ impl Open {
             Kind::Json => columns_json(&copied, this, self.is_typed()),
             Kind::Lines => columns_json_lines(&copied, this, self.is_typed()),
         };
-        (copied.rows.len(), text)
+        (text, copied.rows.len(), without)
     }
 }
 
@@ -180,13 +187,24 @@ impl AppView {
             return;
         }
         let said = match made {
-            Ok((rows, text)) => {
+            Ok((_, 0, 1..)) => {
+                tr!("None of the rows has a value in this column. Nothing was copied.")
+            }
+            Ok((text, rows, without)) => {
                 clipboard::write(text, cx).detach();
-                tr!(
+                let mut said = vec![tr!(
                     one: "The values of {count} row were copied.",
                     other: "The values of {count} rows were copied.",
                     count = rows
-                )
+                )];
+                if without > 0 {
+                    said.push(tr!(
+                        one: "{count} row has no value in this column and was left out.",
+                        other: "{count} rows have no value in this column and were left out.",
+                        count = without
+                    ));
+                }
+                said.join(" ")
             }
             Err(why) => why,
         };

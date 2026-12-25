@@ -8,6 +8,7 @@ use firecraft_ui_core::app::front::firestore::query::index::Index;
 use firecraft_ui_core::app::front::firestore::remember::Returned;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, waiting};
+use firecraft_ui_core::app::front::links::link_in;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::{ErrorReport, proxy_hint};
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -341,7 +342,17 @@ impl AppView {
         if let Some(hint) = hint.and_then(proxy_hint) {
             report.detail = format!("{} {hint}", report.detail).trim_start().to_owned();
         }
-        let refused = self.refused_with(&report, again, theme, cx);
+        let link = halted.said.as_deref().and_then(link_in);
+        let link = link.map(|address| {
+            Button::new("open-link", tr!("Open the address in the answer…"))
+                .icon(Icon::ExternalLink)
+                .height(Height::Compact)
+                .on_click(self.on(Action::OpenLink(address.to_owned()), cx))
+                .into_any_element()
+        });
+        let mut actions = vec![self.again(again, cx)];
+        actions.extend(link);
+        let refused = failure("not-read", &report, actions, theme);
         match &halted.index {
             None => refused,
             Some(index) => div()

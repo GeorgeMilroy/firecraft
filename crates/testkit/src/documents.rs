@@ -49,6 +49,8 @@ pub enum Mood {
     NoDatabase,
     /// 400 for a request the service cannot serve, whose message is shown (FS-051).
     Invalid,
+    /// 400 for a query that needs an index, with the console's address in the message (KC-475).
+    Unindexed,
     /// 400, as the emulator refuses to read documents downwards by their ID alone (KC-544).
     NoKeyScans,
     /// 200, and the stream of a query ends in an error after this many documents (KC-468).
@@ -213,6 +215,10 @@ fn stores(name: &str, path: &str, fields: &Value) -> bool {
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
     let message = match mood {
         Mood::NoKeyScans => "Firestore does not support descending key scans",
+        Mood::Unindexed => {
+            "The query requires an index. You can create it here: \
+             https://console.firebase.google.com/v1/r/project/demo-project/firestore/indexes?create_composite=example"
+        }
         _ => "The request was refused.",
     };
     let (status, name, details) = match mood {
@@ -234,7 +240,7 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
         Mood::Busy => (429, "RESOURCE_EXHAUSTED", json!([])),
         Mood::NoDatabase => (404, "NOT_FOUND", json!([])),
         Mood::Invalid => (400, "INVALID_ARGUMENT", json!([])),
-        Mood::NoKeyScans => (400, "FAILED_PRECONDITION", json!([])),
+        Mood::NoKeyScans | Mood::Unindexed => (400, "FAILED_PRECONDITION", json!([])),
     };
     let error = json!({"error": {"code": status, "status": name,
         "message": message, "details": details}});

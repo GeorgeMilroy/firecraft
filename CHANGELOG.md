@@ -790,6 +790,9 @@ All notable changes to FireCraft are recorded here. The format follows
   timestamps and geopoints, digits of numbers, quotes, the label of an empty string and the length
   of identifiers. A view of a collection can switch its previews by itself. What is copied, edited
   or exported stays the exact value.
+- A web address in a value is opened from the menu of its cell or field, and one in the answer of a
+  refused query from its message, after a question that shows all of it, its host and every hidden
+  character.
 
 ### Changed
 

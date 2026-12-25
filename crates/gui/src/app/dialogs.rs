@@ -115,6 +115,8 @@ pub(super) enum Kind {
     SaveKey(String),
     /// Taking the read-only mark of a database away.
     Marking(OnDatabase),
+    /// Opening the address of the question with this number in the browser (SEC-032).
+    Link(u64),
     /// A read above the limit the user set waits for an answer (PRD-015).
     LargeRead(Asker),
     /// Changes of the app's settings that must be confirmed, as they are said (SEC-131). Others
@@ -256,6 +258,9 @@ impl AppView {
         }
         if let Some(on) = &front.marking.asked {
             return Some(Kind::Marking(on.clone()));
+        }
+        if let Some(asked) = front.links.asked() {
+            return Some(Kind::Link(asked.number));
         }
         // The question before a large read comes when a page has arrived, whatever is open. It
         // waits for what the user has begun, whose fields would otherwise be lost.
@@ -783,6 +788,14 @@ impl AppView {
                 let (title, text) = self.marking_words();
                 (title, text, Tone::Warning)
             }
+            Kind::Link(_) => (
+                tr!("Open this address in your browser?"),
+                tr!(
+                    "It was found in data or in an answer of a server, not written by FireCraft. \
+                     The page learns that you opened it."
+                ),
+                Tone::Warning,
+            ),
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -833,6 +846,7 @@ impl AppView {
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
             Kind::Marking(_) => front.marking.asked = None,
+            Kind::Link(_) => front.links.leave(),
             Kind::SaveKey(_) => front.saving.cancel(),
             Kind::Change(_) => front.cancel_change(),
             Kind::Reset(..) => front.resetting.cancel(),
@@ -916,6 +930,7 @@ impl AppView {
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
             (Kind::Marking(_), _) => front.marking.confirm(&engine),
+            (Kind::Link(number), _) => front.open_link(*number),
             (Kind::SaveKey(_), Fields::SaveKey(fields)) => fields.send(front, window, cx),
             (Kind::Change(shown), _) => {
                 front.confirm_change(shown);
@@ -1317,6 +1332,7 @@ impl AppView {
             }
             Kind::Group(_) => self.group_body(shown, body(), cx),
             Kind::Marking(_) => self.marking_body(body(), theme),
+            Kind::Link(_) => self.link_body(body(), theme),
             Kind::SaveKey(_) => match &shown.fields {
                 Fields::SaveKey(fields) => self.save_key_body(fields, body(), theme, cx),
                 _ => (body(), main(String::new())),

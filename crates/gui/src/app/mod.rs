@@ -13,6 +13,7 @@ mod firestore;
 mod first;
 mod home;
 mod ids;
+mod links;
 mod locked;
 mod offers;
 mod overview;
@@ -397,6 +398,7 @@ impl AppView {
         self.sync_results(window, cx);
         self.sync_toasts(cx);
         self.say_marking(window, cx);
+        self.say_link(window, cx);
         self.open_asked(window, cx);
         cx.notify();
     }

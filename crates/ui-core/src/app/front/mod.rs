@@ -20,6 +20,7 @@ pub mod going;
 pub mod home;
 pub mod ids;
 pub mod leaving;
+pub mod links;
 pub mod marking;
 pub mod overview;
 pub mod palette;
@@ -59,6 +60,7 @@ use self::firestore::{Firestore, Reading};
 use self::going::Going;
 use self::home::Home;
 use self::leaving::Leaving;
+use self::links::Links;
 use self::overview::Overview;
 use self::palette::Palette;
 use self::session::Keeper;
@@ -236,6 +238,8 @@ pub enum Action {
     Usage(UsageDeed),
     /// Takes the meter out of the status bar (PRD-055); Settings brings it back.
     HideMeter,
+    /// Asks whether to open this web address, which was found in data (SEC-032).
+    OpenLink(String),
 }
 
 /// See the module documentation.
@@ -312,6 +316,8 @@ pub struct Front {
     pub saved: Option<String>,
     reopening: Option<Invocation<OpenOutput>>,
     take_over: Option<Arc<dyn Notify>>,
+    /// The web address the user is asked about.
+    pub links: Links,
     /// The open **Add connection** dialog.
     pub adding: Option<Box<Adding>>,
     /// What is asked before documents with unsaved changes are left.
@@ -400,6 +406,7 @@ impl Front {
             saved: None,
             reopening: None,
             take_over: host.take_over,
+            links: Links::default(),
             adding: None,
             leaving: None,
             quits: false,
@@ -412,6 +419,7 @@ impl Front {
     /// Takes in what the engine did since the last call: events, results and changes.
     pub fn follow(&mut self) {
         self.system_time.follow(self.clock.now_utc());
+        self.links.follow();
         let state = self.engine.engine().store_state();
         let removing = self.data.removes_tabs();
         let changes = self.engine.engine().take_changes();
@@ -1176,6 +1184,7 @@ impl Front {
                 self.follow_activity();
             }
             Action::Activity(deed) => self.perform_on_activity(deed),
+            Action::OpenLink(address) => self.ask_link(&address),
             Action::OpenUsage => {
                 self.go(Destination::Usage, class);
                 self.usage.follow(&self.engine, &Changes::default(), true);

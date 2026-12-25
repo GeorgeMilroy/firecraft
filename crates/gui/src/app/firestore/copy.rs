@@ -42,6 +42,16 @@ pub(super) fn copy_text(label: String, text: String) -> Offer {
     .into()
 }
 
+/// An entry that asks about opening the web address that `value` is (SEC-032).
+fn link_offer(value: &Value) -> Option<Offer> {
+    let Value::String(text) = value else {
+        return None;
+    };
+    let address = firecraft_ui_core::data_views::value::link(text)?.to_owned();
+    let asks = vec![Action::OpenLink(address)];
+    Some(Deed::new(tr!("Open the web address…"), Some(Icon::ExternalLink), asks).into())
+}
+
 /// An entry that copies what `text` gives once it is chosen: writing it may take long, and the
 /// palette makes its entries at every key.
 pub(super) fn copy_made(
@@ -796,6 +806,7 @@ impl AppView {
         if let Some(Value::Reference(reference)) = &value {
             offers.extend(self.reference_offer(tab, reference));
         }
+        offers.extend(value.as_ref().and_then(link_offer));
         offers.push(Offer::Line);
         let documents = match held {
             Some(Held::Documents(documents)) => Some(documents),
@@ -1064,6 +1075,9 @@ impl AppView {
         if let Some(Value::Reference(reference)) = nodes.value(row) {
             offers.extend(self.reference_offer(tab, reference));
             offers.push(Offer::Line);
+        }
+        if let Some(link) = nodes.value(row).and_then(link_offer) {
+            offers.extend([link, Offer::Line]);
         }
         let path = nodes.path(row).and_then(|path| path.cell()?.2);
         let mut field = Vec::new();

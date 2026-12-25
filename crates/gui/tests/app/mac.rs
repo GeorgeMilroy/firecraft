@@ -48,6 +48,22 @@ fn its_shortcuts_are_those_of_a_mac() {
 }
 
 #[test]
+fn a_reference_is_followed_with_cmd() {
+    covers!(UI: "FS-204");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0).mac());
+    collection(&rig, &mut stage, "users");
+    let follow = |stage: &mut _, held| {
+        select(&rig, stage, "teams/blue", held);
+        tabs(stage)
+    };
+    let before = follow(&mut stage, Modifiers::control());
+    assert_eq!(before, ["Shop, live", "users"], "Ctrl is not Cmd");
+    let after = follow(&mut stage, Modifiers::command());
+    assert_eq!(after, ["Shop, live", "users", "blue"]);
+}
+
+#[test]
 fn its_shortcuts_are_named_as_on_a_mac() {
     covers!(UI: "UX-142");
     let rig = Rig::open();

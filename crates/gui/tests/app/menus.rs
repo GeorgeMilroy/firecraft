@@ -536,14 +536,15 @@ fn a_reference_is_followed_in_a_new_tab() {
     };
     select(&rig, &mut stage, "berto", Modifiers::none());
     let before = selected(&mut stage);
+    // The keyboard is not a Mac's, whatever this machine is; `mac` has the click with Cmd.
     let team = stage.tree().starting("GridCell", "teams/blue").clone();
-    stage.click_with(team.middle(), MouseButton::Left, secondary());
+    stage.click_with(team.middle(), MouseButton::Left, Modifiers::control());
     rig.settle(&mut stage);
     assert_eq!(tabs(&mut stage), ["Shop, live", "users", "blue"]);
     rig.click(&mut stage, "Tab", "users");
     assert_eq!(selected(&mut stage), before, "the click selected nothing");
     // On another value it is a click that selects.
-    select(&rig, &mut stage, "Chidi Example", secondary());
+    select(&rig, &mut stage, "Chidi Example", Modifiers::control());
     assert_eq!(tabs(&mut stage), ["Shop, live", "users", "blue"]);
     menu_of(&rig, &mut stage, "GridCell", "teams/blue");
     rig.click(
@@ -649,13 +650,4 @@ fn pictures_of_adding_a_collection() {
     rig.click(&mut stage, "MenuItem", "Add a collection…");
     rig.click(&mut stage, "Button", "Create");
     pictures(&rig, &mut stage, "collection-added", false);
-}
-
-/// Ctrl, and Cmd on a Mac.
-fn secondary() -> Modifiers {
-    Modifiers {
-        control: !cfg!(target_os = "macos"),
-        platform: cfg!(target_os = "macos"),
-        ..Modifiers::none()
-    }
 }

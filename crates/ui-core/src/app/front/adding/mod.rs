@@ -216,6 +216,9 @@ pub struct Adding {
     warned: bool,
     suggestions: Suggestions,
     suggested_key: Option<String>,
+    /// The key is to be saved in the browser: it is asked for again once the connection is there
+    /// (SEC-076).
+    pub save_key: bool,
 }
 
 impl std::fmt::Debug for Adding {
@@ -306,6 +309,7 @@ impl Adding {
             warned: false,
             suggestions: Suggestions::default(),
             suggested_key: None,
+            save_key: false,
         };
         match start {
             Start::Methods => {
@@ -1165,8 +1169,12 @@ impl Front {
     /// Closes the dialog and opens the connection it saved.
     pub fn finish_adding(&mut self) {
         let saved = self.adding.as_ref().and_then(|adding| adding.saved());
+        let saves = self.adding.as_ref().is_some_and(|adding| adding.save_key);
         self.cancel_adding();
         if saved.is_some() {
+            if let Some(id) = saved.as_deref().filter(|_| saves) {
+                self.save_once_added(id);
+            }
             self.saved = saved;
             self.open_saved();
         }

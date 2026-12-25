@@ -39,6 +39,7 @@ use super::home::guarded;
 use super::parts::{
     banner, environment_tag, facts, failure, id_of, labelled, loading, rows_of, say, titled,
 };
+use super::saving::SaveKey;
 use super::settings::dialogs::Passphrase;
 use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
@@ -109,6 +110,8 @@ pub(super) enum Kind {
     /// The change of the settings that must be confirmed.
     Weaken(String),
     Group(String),
+    /// The key of a connection, asked for again to save it in the browser.
+    SaveKey(String),
     /// Taking the read-only mark of a database away.
     Marking(OnDatabase),
     /// A read above the limit the user set waits for an answer (PRD-015).
@@ -155,6 +158,7 @@ pub(super) enum Fields {
     /// The word that confirms erasing everything.
     Word(Entity<TextField>),
     Passphrase(Passphrase),
+    SaveKey(SaveKey),
     Library(library::Fields),
     Writing(Box<writing::Inputs>),
     /// The title of a tab, or its page size.
@@ -239,6 +243,9 @@ impl AppView {
                 Naming::Rename(group) => group.clone(),
             }));
         }
+        if let Some(target) = &front.saving.target {
+            return Some(Kind::SaveKey(target.id.clone()));
+        }
         if let Some(on) = &front.marking.asked {
             return Some(Kind::Marking(on.clone()));
         }
@@ -299,6 +306,7 @@ impl AppView {
         }
         self.sync_settings(cx);
         self.sync_passphrase(cx);
+        self.sync_save_key(cx);
         self.sync_adding(window, cx);
         if let Some(fields) = self.dialog.as_ref().and_then(Shown::of_library) {
             self.sync_library_fields(fields, cx);
@@ -436,6 +444,15 @@ impl AppView {
                     .next()
                     .map(|field| gpui::Focusable::focus_handle(field.read(cx), cx));
                 Fields::Passphrase(fields)
+            }
+            (Kind::SaveKey(_), _) => {
+                let fields = SaveKey::new(self.front.saving.failures, window, cx);
+                for field in fields.all() {
+                    events.push(cx.observe(field, |_, _, cx| cx.notify()));
+                    events.push(self.submits(field, window, cx));
+                }
+                first = Some(gpui::Focusable::focus_handle(fields.key.read(cx), cx));
+                Fields::SaveKey(fields)
             }
             (Kind::Library(kind), _) => {
                 let (fields, focus, more) = self.library_fields(window, cx, *kind);
@@ -693,6 +710,18 @@ impl AppView {
             Kind::Writing(number) => self.writing_words(*number),
             Kind::Leaving(_) => self.leaving_words(),
             Kind::Tab(question) => self.tab_words(*question),
+            Kind::SaveKey(_) => (
+                tr!(
+                    "Save the key of {name} on this device?",
+                    name = (front.saving.target.as_ref()).map_or("", |view| view.name.as_str())
+                ),
+                tr!(
+                    "FireCraft holds the key in a form it cannot read, so it needs the key file \
+                     once more. The key is saved in this browser, protected by your passphrase, \
+                     and works again after you unlock it."
+                ),
+                Tone::Neutral,
+            ),
             Kind::Marking(_) => {
                 let (title, text) = self.marking_words();
                 (title, text, Tone::Warning)
@@ -747,6 +776,7 @@ impl AppView {
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
             Kind::Marking(_) => front.marking.asked = None,
+            Kind::SaveKey(_) => front.saving.cancel(),
             Kind::Change(_) => front.cancel_change(),
             Kind::Reset(..) => front.resetting.asked = None,
             Kind::Clear(_) => front.data.clear = None,
@@ -796,6 +826,7 @@ impl AppView {
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
             (Kind::Marking(_), _) => front.marking.confirm(&engine),
+            (Kind::SaveKey(_), Fields::SaveKey(fields)) => fields.send(front, window, cx),
             (Kind::Change(shown), _) => {
                 front.confirm_change(shown);
             }
@@ -1166,6 +1197,10 @@ impl AppView {
             }
             Kind::Group(_) => self.group_body(shown, body(), cx),
             Kind::Marking(_) => self.marking_body(body(), theme),
+            Kind::SaveKey(_) => match &shown.fields {
+                Fields::SaveKey(fields) => self.save_key_body(fields, body(), theme, cx),
+                _ => (body(), main(String::new())),
+            },
             Kind::Change(_) => self.change_body(body(), theme, cx),
             Kind::Reset(scope, _) => self.reset_body(*scope, body(), theme),
             Kind::Clear(family) => self.clear_body(*family, body(), theme, cx),
@@ -1196,6 +1231,17 @@ impl AppView {
         if let Some(Fields::Passphrase(fields)) =
             self.dialog.as_mut().map(|shown| &mut shown.fields)
         {
+            fields.sync(failures, working, cx);
+        }
+    }
+
+    /// Empties the fields for the key after a failed attempt, and lets nothing be typed during
+    /// one.
+    fn sync_save_key(&mut self, cx: &mut Context<Self>) {
+        let failures = self.front.saving.failures;
+        let working = self.front.saving.is_working();
+        let shown = self.dialog.as_mut().map(|shown| &mut shown.fields);
+        if let Some(Fields::SaveKey(fields)) = shown {
             fields.sync(failures, working, cx);
         }
     }

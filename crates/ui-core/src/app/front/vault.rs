@@ -125,6 +125,11 @@ impl Vault {
         }
     }
 
+    /// What is saved changed: it is read again.
+    pub(super) const fn outdated(&mut self) {
+        self.stale = true;
+    }
+
     fn failed(&mut self, error: &Error) {
         self.problem = Some(why_not(error));
         // What was shown may be why: it is read again.

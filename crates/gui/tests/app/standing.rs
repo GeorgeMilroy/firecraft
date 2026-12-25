@@ -6,18 +6,20 @@ use std::time::Duration;
 use firecraft_engine::commands::connections::{
     AddResource, AddResourceParams, SetReadOnlyMark, SetReadOnlyMarkParams,
 };
-use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
+use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_ports::PlatformKind;
+use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
 
 use crate::firestore::{browse, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
+use crate::rig::key::key_file;
 use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, Saved, window};
-use crate::say::{assert_says, enabled, fill, has, says};
+use crate::say::{assert_says, enabled, everything, fill, has, says};
 use crate::vault::{PASS, protected, unlock, web};
 
 fn shop(rig: &Rig) -> ConnectionView {
@@ -374,4 +376,154 @@ fn a_browser_without_a_network_says_what_works_and_not_to_reload() {
     let mut stage = rig.mount(first());
     stage.change(|view, _, cx| view.set_offline(true, cx));
     assert!(!says(&mut stage, offline));
+}
+
+const OTHER_ACCOUNT: &str = "another@demo-project.iam.gserviceaccount.com";
+
+/// A browser with a passphrase, and the overview of a connection with a key.
+fn with_key() -> (Rig, Stage<AppView>) {
+    let rig = web(&protected());
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    unlock(&rig, &mut stage, PASS);
+    rig.add_key("Shop, live", Tag::Production, PROJECT);
+    rig.settle(&mut stage);
+    if has(&mut stage, "Button", "Skip") {
+        rig.click(&mut stage, "Button", "Skip");
+    }
+    rig.open_project(&mut stage, "Shop, live");
+    (rig, stage)
+}
+
+/// Pastes the text of a key file into its field.
+fn paste(rig: &Rig, stage: &mut Stage<AppView>, key: &str) {
+    fill(rig, stage, "Text of the key file", "");
+    stage.set_clipboard(key);
+    stage.press("secondary-v");
+    rig.settle(stage);
+}
+
+const SAVE: &str = "Save on this device…";
+
+#[test]
+fn a_key_is_saved_in_the_browser_only_when_it_is_given_again_with_the_passphrase() {
+    covers!(UI: "SEC-076", "SEC-078");
+    let (rig, mut stage) = with_key();
+    assert_says(&mut stage, "The key is kept for this session only.");
+    rig.click(&mut stage, "Button", SAVE);
+    assert!(!enabled(&mut stage, "Choose the file and save"));
+    pictures(&rig, &mut stage, "save-key", false);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+
+    // Nothing of what is typed is told, drawn or kept, also when it is refused.
+    let account = shop(&rig).principal.unwrap().details;
+    let key = key_file(&account, 1);
+    let other = key_file(OTHER_ACCOUNT, 2);
+    let hidden = |stage: &mut Stage<AppView>| {
+        let all = everything(stage);
+        assert!(!all.contains("PRIVATE KEY") && !all.contains(PASS), "{all}");
+    };
+    for (key, passphrase, said) in [
+        (&other, PASS, "the key of another service account"),
+        (
+            &key,
+            "synthetic passphrase two",
+            "That is not the passphrase.",
+        ),
+        (&"{}".to_owned(), PASS, "was not used"),
+    ] {
+        paste(&rig, &mut stage, key);
+        fill(&rig, &mut stage, "Passphrase", passphrase);
+        hidden(&mut stage);
+        rig.click(&mut stage, "Button", "Save the key");
+        rig.derive(&mut stage);
+        assert_says(&mut stage, said);
+        // The fields are empty again.
+        assert!(!enabled(&mut stage, "Choose the file and save"));
+        hidden(&mut stage);
+    }
+    paste(&rig, &mut stage, &key);
+    fill(&rig, &mut stage, "Passphrase", PASS);
+    rig.click(&mut stage, "Button", "Save the key");
+    rig.derive(&mut stage);
+    assert_says(&mut stage, "The key of Shop, live is saved in this browser");
+    assert_says(
+        &mut stage,
+        "The key is saved in this browser, protected by your passphrase.",
+    );
+    assert!(!has(&mut stage, "Button", SAVE));
+    hidden(&mut stage);
+}
+
+#[test]
+fn a_key_file_is_chosen_after_the_passphrase_and_choosing_none_saves_nothing() {
+    covers!(UI: "SEC-076");
+    let (rig, mut stage) = with_key();
+    let account = shop(&rig).principal.unwrap().details;
+    rig.click(&mut stage, "Button", SAVE);
+    fill(&rig, &mut stage, "Passphrase", PASS);
+    rig.click(&mut stage, "Button", "Choose the file and save");
+    rig.derive(&mut stage);
+    assert_says(&mut stage, "No key file was chosen.");
+    rig.picker.choose_files(vec![FakeFileSource::new(
+        "key.json",
+        key_file(&account, 1).into_bytes(),
+    )]);
+    fill(&rig, &mut stage, "Passphrase", PASS);
+    rig.click(&mut stage, "Button", "Choose the file and save");
+    rig.derive(&mut stage);
+    assert_says(&mut stage, "The key of Shop, live is saved in this browser");
+}
+
+#[test]
+fn a_key_that_is_added_is_saved_after_it_was_asked_for_again() {
+    covers!(UI: "SEC-076");
+    let rig = web(&protected());
+    let mut stage = rig.mount(window(1_280.0, 3_000.0));
+    unlock(&rig, &mut stage, PASS);
+    if has(&mut stage, "Button", "Skip") {
+        rig.click(&mut stage, "Button", "Skip");
+    }
+    rig.click(&mut stage, "Button", "Add project");
+    rig.click(&mut stage, "Button", "Use a service account key");
+    let key = key_file(OTHER_ACCOUNT, 2);
+    let chosen = FakeFileSource::new("key.json", key.clone().into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    let ticked = stage.node("CheckBox", "Save on this device");
+    assert!(!ticked.disabled && !ticked.name.contains("needs a passphrase"));
+    rig.click(&mut stage, "CheckBox", "Save on this device");
+    assert_says(&mut stage, "asks for the key and your passphrase once");
+    rig.click(&mut stage, "RadioButton", "Staging");
+    rig.click(&mut stage, "Button", "Add and test");
+    rig.click(&mut stage, "Button", "Done");
+    // The connection is there, and nothing of the key is saved before it is given again.
+    assert_eq!(rig.connections().len(), 1);
+    assert!(!enabled(&mut stage, "Choose the file and save"));
+    paste(&rig, &mut stage, &key);
+    fill(&rig, &mut stage, "Passphrase", PASS);
+    rig.click(&mut stage, "Button", "Save the key");
+    rig.derive(&mut stage);
+    assert_says(&mut stage, "is saved in this browser");
+}
+
+#[test]
+fn without_a_passphrase_no_key_can_be_saved_and_the_reason_is_said() {
+    covers!(UI: "SEC-076");
+    let rig = web(&Saved::in_browser());
+    let mut stage = begun(&rig);
+    rig.add_key("Shop, live", Tag::Production, PROJECT);
+    rig.settle(&mut stage);
+    rig.open_project(&mut stage, "Shop, live");
+    let save = stage.node("Button", SAVE);
+    assert!(save.disabled);
+    assert!(
+        save.description.contains("Set one in Settings, Data."),
+        "{}",
+        save.description
+    );
+    // A desktop keeps keys in its own way.
+    let rig = furnished();
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, live");
+    assert!(!has(&mut stage, "Button", SAVE));
 }

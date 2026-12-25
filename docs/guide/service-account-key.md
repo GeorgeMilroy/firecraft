@@ -78,8 +78,8 @@ FireCraft names one reason, and the line and column where there is one. It never
   deleted: delete it, or keep it where only you can read it.
 - In the web app, the key is kept for this session only, as a key that the page's script
   cannot read. After the page is reloaded, the connection asks for it again: give it with
-  **Replace credential**. **Save on this device** is shown but cannot be ticked yet: saving a
-  credential in the browser needs a passphrase, which a later release adds.
+  **Replace credential**. To keep it, tick **Save on this device**: see
+  [Credentials last for the session](your-data.md#credentials-last-for-the-session).
 - FireCraft signs a request for an access token with the key and sends it to Google. The key itself
   never leaves your device. Access tokens are kept in memory only.
 

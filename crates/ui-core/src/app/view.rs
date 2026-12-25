@@ -97,6 +97,17 @@ pub fn stated(error: &Error, sentence: String) -> ErrorReport {
     report(error, &sentence)
 }
 
+/// The same where the sentence says what to do, so that the general next step of the error is
+/// left out.
+#[must_use]
+pub fn stated_alone(error: &Error, sentence: String) -> ErrorReport {
+    ErrorReport {
+        category: String::new(),
+        next_step: String::new(),
+        ..stated(error, sentence)
+    }
+}
+
 /// The report of something a screen refused by itself, with no engine error: nothing to count.
 #[must_use]
 pub fn said(sentence: String) -> ErrorReport {

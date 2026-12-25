@@ -22,6 +22,7 @@ pub mod leaving;
 pub mod marking;
 pub mod overview;
 pub mod palette;
+pub mod saving;
 pub mod session;
 pub mod settings;
 pub mod tabs;
@@ -194,6 +195,8 @@ pub enum Action {
     RenameGroup(String),
     RemoveGroup(String),
     RemoveCredential(String),
+    /// Asks for the key of a connection once more, to save it in the browser.
+    SaveKey(String),
     /// Marks a database read-only, unmarks it, or takes it off the list.
     OnDatabase(marking::OnDatabase),
     RefreshProjects(String),
@@ -266,6 +269,8 @@ pub struct Front {
     pub editing: Editing,
     /// The read-only marks of databases, and those added by hand.
     pub marking: marking::Marking,
+    /// Saving the key of a connection in the browser.
+    pub saving: saving::Saving,
     pub emulators: Emulators,
     pub overview: Overview,
     pub firestore: Firestore,
@@ -348,6 +353,7 @@ impl Front {
             home: Home::default(),
             editing: Editing::default(),
             marking: marking::Marking::default(),
+            saving: saving::Saving::default(),
             emulators: Emulators::default(),
             overview: Overview::default(),
             firestore: Firestore::default(),
@@ -404,7 +410,7 @@ impl Front {
             &state,
             &changes,
             &previous,
-            in_settings && has_vault,
+            has_vault && (in_settings || self.tells_what_is_saved()),
         );
         if erased {
             // The app is where a first start begins, without a restart (SEC-092).
@@ -429,6 +435,10 @@ impl Front {
         for removed in self.marking.follow() {
             self.firestore
                 .forget_added(&removed.connection, &removed.database);
+        }
+        if self.saving.follow(&self.engine, &self.connections) {
+            self.vault.outdated();
+            self.wake.notify();
         }
         self.emulators.follow();
         self.overview.follow(&self.connections);
@@ -626,6 +636,12 @@ impl Front {
     pub fn vault_state(&self) -> Option<firecraft_engine::VaultState> {
         let web = self.platform == PlatformKind::Web;
         web.then(|| self.engine.engine().vault_state()).flatten()
+    }
+
+    /// Whether something outside Settings shows whether a credential can be saved: adding a
+    /// project, and the overview of one (SEC-076).
+    fn tells_what_is_saved(&self) -> bool {
+        self.adding.is_some() || self.destination == Destination::Overview
     }
 
     /// The browser tells whether it has a network. A desktop is not told, and says what its
@@ -922,6 +938,7 @@ impl Front {
             self.data.forget_outcomes();
             self.resetting.outcomes.clear();
             self.vault.outcomes.clear();
+            self.saving.outcomes.clear();
         }
     }
 
@@ -1303,6 +1320,7 @@ impl Front {
                     self.editing.settings.open(view);
                 }
             }
+            Action::SaveKey(id) => self.ask_to_save(&id),
             Action::OnDatabase(on) => {
                 if let Some(view) = self.connections.get(&on.connection) {
                     self.marking.begin(engine, view, on);

@@ -1092,12 +1092,24 @@ impl AppView {
         )
         .map(|el| self.common_settings(el, &[Field::Project], adding, inputs, theme, cx))
         .when(self.front.platform == PlatformKind::Web, |el| {
-            el.child(
-                Toggle::checkbox("save", tr!("Save on this device"), false).disabled(tr!(
-                    "Saving a credential on this device needs a passphrase, which a later release \
-                     adds"
-                )),
-            )
+            let reason = self.front.cannot_save_keys();
+            let on = adding.save_key && reason.is_none();
+            let save = Toggle::checkbox("save", tr!("Save on this device"), on);
+            let save = match reason {
+                Some(reason) => save.disabled(reason),
+                None => save.on_change(cx.processor(|this: &mut Self, on: bool, window, cx| {
+                    this.on_adding(|adding, _| adding.save_key = on, window, cx);
+                })),
+            };
+            el.child(save).when(on, |el| {
+                el.child(note(
+                    &tr!(
+                        "FireCraft does not keep the text of the key. It asks for the key and your \
+                         passphrase once the connection is added."
+                    ),
+                    theme,
+                ))
+            })
         })
     }
 

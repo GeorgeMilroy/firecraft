@@ -732,6 +732,9 @@ All notable changes to FireCraft are recorded here. The format follows
   On an emulator the bar says that Security Rules are not applied.
 - In the web app the status bar always shows whether a passphrase protects the saved data and
   whether it is locked, and leads to **Settings → Data**.
+- A service account key can be saved in the browser under your passphrase with **Save on this
+  device**, while adding it or later on the connection's overview. The key is asked for again, since
+  FireCraft does not hold its text.
 - A single Firestore database can be marked as read-only, in the list of databases and on its tab;
   taking the mark away asks first. A database added by its ID can be taken off the list again.
 - A project without a Firestore database says so, with the address of the console's page that

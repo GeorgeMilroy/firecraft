@@ -19,6 +19,7 @@ mod overview;
 mod palette;
 mod parts;
 mod rows;
+mod saving;
 mod settings;
 mod shell;
 mod side;

@@ -318,6 +318,7 @@ impl AppView {
             &front.resetting.outcomes,
             &front.data.outcomes,
             &front.vault.outcomes,
+            &front.saving.outcomes,
         ];
         let mut said = Vec::new();
         for (at, outcome) in outcomes.into_iter().flatten().enumerate() {

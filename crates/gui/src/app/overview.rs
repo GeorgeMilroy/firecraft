@@ -13,6 +13,7 @@ use firecraft_ui_core::app::emulators::{
     service_name as emulator_name,
 };
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::saving::Keeping;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::{
     credential_action, credential_kind, granted_service, lists_projects, remedy_sentence, revoking,
@@ -623,6 +624,43 @@ impl AppView {
             ))
             .child(say(&sentence, Type::Small, c.text_secondary, theme).pt(theme.space.xs))
             .children(page.map(|page| self.page(page, theme, cx)))
+            .children(self.saved_here(view, theme, cx))
+    }
+
+    /// Whether the key is saved in this browser, or saving it (SEC-076).
+    fn saved_here(
+        &self,
+        view: &ConnectionView,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let keeping = self.front.keeping(view)?;
+        let why = match &keeping {
+            Keeping::Not(why) => Some(why.as_str()),
+            Keeping::Saved | Keeping::Offered => None,
+        };
+        let said = if keeping == Keeping::Saved {
+            tr!("The key is saved in this browser, protected by your passphrase.")
+        } else {
+            tr!("The key is kept for this session only.")
+        };
+        let save = (keeping != Keeping::Saved).then(|| {
+            let save = Button::new("save-key", tr!("Save on this device…"))
+                .height(Height::Compact)
+                .on_click(self.on(Action::SaveKey(view.id.clone()), cx));
+            guarded(save, why)
+        });
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme.space.s)
+                .pt(theme.space.xs)
+                .child(say(&said, Type::Small, theme.colors.text_secondary, theme))
+                .children(save),
+        )
     }
 
     /// What the Google Cloud CLI's account asks of the user.

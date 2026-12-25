@@ -173,6 +173,11 @@ reload the tab, it is gone, and the connection asks for it again. When that is t
 connection, **Home** says "Every connection needs its credential again": give each its credential
 with **Replace credential**, from its menu. Their settings are kept.
 
+To keep a service account key in the browser, set a passphrase first, under **Settings → Data**.
+Then tick **Save on this device** when you add the key, or choose **Save on this device…** on the
+connection's overview. FireCraft does not hold the text of a key once it was read, so it asks for the
+key again, with your passphrase. The key is encrypted under the passphrase, and is ready again each
+time you unlock FireCraft. A pasted token is never saved.
 
 The state of the passphrase is always shown in the status bar: whether there is none, or whether
 what is saved is locked or unlocked. It leads to **Settings → Data**.

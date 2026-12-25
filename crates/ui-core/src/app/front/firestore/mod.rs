@@ -2297,12 +2297,19 @@ mod tests {
         instead: Arc<Mutex<Option<String>>>,
         /// How many requests are still answered before the others are refused.
         answers: Arc<Mutex<Option<usize>>>,
+        /// The time that each count was asked to be taken at, if any.
+        counted_at: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl HttpClient for Network {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
             let url = request.url();
             self.sent.lock().unwrap().push(url.path().to_owned());
+            if url.path().ends_with(":runAggregationQuery") {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+                let at = body.get("readTime").and_then(|at| at.as_str());
+                self.counted_at.lock().unwrap().push(at.map(str::to_owned));
+            }
             let mut documents = self.documents.lock().unwrap();
             if let Some(left) = &mut *self.answers.lock().unwrap() {
                 if *left == 0 {

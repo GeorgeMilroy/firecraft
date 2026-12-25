@@ -937,6 +937,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Short messages no longer cover the buttons of a dialog. Errors stay visible above them, and the
   others are shown when the dialog closes.
 - A narrow window no longer offers an empty **Status** list.
+- The count of a query that is shown is taken at the time its documents were read, as long as that
+  is less than 55 minutes ago, so that it fits the rows beside it.
 
 ### Security
 

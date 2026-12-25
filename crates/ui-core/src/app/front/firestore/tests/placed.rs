@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod a_named_place {
+    use std::time::Duration;
+
     use firecraft_testkit::covers;
     use serde_json::json;
 
@@ -14,6 +16,7 @@ mod a_named_place {
     use crate::app::front::firestore::writing::{Answer, Making, New, WriteDeed};
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
+    use firecraft_model::firestore::Timestamp;
     use firecraft_model::firestore::query::FieldOperator;
     use firecraft_model::{Category, Error, error_code};
 
@@ -106,6 +109,44 @@ mod a_named_place {
         assert_eq!(runs(&rig), 1);
         rig.read(Reading::CountShown(tab));
         assert_eq!((totals(&mut rig).as_str(), runs(&rig)), ("10", 1));
+    }
+
+    #[test]
+    fn what_a_tab_shows_is_counted_at_the_time_of_its_first_page_while_that_is_young() {
+        covers!("FS-010", "FS-011");
+        let mut rig = Rig::with_orders();
+        let tab = rig.open("orders");
+        let counted_at = |rig: &mut Rig, reading| {
+            rig.read(reading);
+            rig.network.counted_at.lock().unwrap().pop().unwrap()
+        };
+        let read = rig.collection(tab).read_times().unwrap().0.to_owned();
+        let of_rows = Some(read.clone());
+        assert_eq!(counted_at(&mut rig, Reading::CountShown(tab)), of_rows);
+        assert_eq!(counted_at(&mut rig, Reading::CalculateAgain(tab)), of_rows);
+        // A collection that is only named stands beside no rows.
+        let orders = rig.root().at("orders");
+        assert_eq!(counted_at(&mut rig, Reading::Count(orders)), None);
+
+        // Once other documents are shown, the count that stays is not of them.
+        rig.only(
+            tab,
+            "status",
+            Operator::Compares(FieldOperator::Equal),
+            Draft::String(String::from("paid")),
+        );
+        rig.read(Reading::Run(tab));
+        assert_eq!(counted_at(&mut rig, Reading::CalculateAgain(tab)), None);
+        assert_eq!(counted_at(&mut rig, Reading::CountShown(tab)), of_rows);
+
+        // The rows have become old: the count is taken now, and says so with its own time.
+        let read = Timestamp::parse_rfc3339(&read).unwrap().micros() / 1_000;
+        let now = rig.front.now().millis_since_epoch();
+        let old = u64::try_from(read - now).unwrap() + 55 * 60 * 1_000;
+        rig.clock.advance(Duration::from_millis(old));
+        assert_eq!(counted_at(&mut rig, Reading::CountShown(tab)), None);
+        rig.read(Reading::Refresh(tab));
+        assert!(rig.collection(tab).totals().shown().is_some());
     }
 
     #[test]

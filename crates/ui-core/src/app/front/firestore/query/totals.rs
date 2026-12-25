@@ -98,16 +98,40 @@ impl Totals {
         answers: Answers,
         is_run: bool,
     ) -> Option<RunRecord> {
-        self.is_run = is_run;
-        self.asked = Some(Arc::new((query, answers)));
-        self.again(engine, spot)
+        self.asks(query, answers, is_run);
+        self.again(engine, spot, None)
     }
 
-    /// Asks for what was asked last. Gives what tells which entry of the history that becomes.
+    /// Counts what `query` asks for, which is no run of it, at the `read_time` of the pages it
+    /// stands beside.
+    pub(in crate::app::front::firestore) fn count(
+        &mut self,
+        engine: &Reader,
+        spot: &Spot,
+        (query, answers): (Query, Answers),
+        read_time: Option<String>,
+    ) {
+        self.asks(query, answers, false);
+        self.again(engine, spot, read_time);
+    }
+
+    fn asks(&mut self, query: Query, answers: Answers, is_run: bool) {
+        self.is_run = is_run;
+        self.asked = Some(Arc::new((query, answers)));
+    }
+
+    /// Whether they are a run of the query, and not a count of what is shown.
+    pub(in crate::app::front::firestore) const fn are_a_run(&self) -> bool {
+        self.is_run
+    }
+
+    /// Asks for what was asked last, at the time `read_time` when there is one that the engine
+    /// finds young enough (FS-011). Gives what tells which entry of the history that becomes.
     pub(in crate::app::front::firestore) fn again(
         &mut self,
         engine: &Reader,
         spot: &Spot,
+        read_time: Option<String>,
     ) -> Option<RunRecord> {
         let asked = self.asked.as_ref()?;
         self.halted = None;
@@ -119,7 +143,7 @@ impl Totals {
             query: write_query(&asked.0, Style::Compact).into(),
             answers: given(&asked.1),
             place: Default::default(),
-            read_time: None,
+            read_time,
             record_history: self.is_run,
         }));
         self.running.as_ref().and_then(Running::history)

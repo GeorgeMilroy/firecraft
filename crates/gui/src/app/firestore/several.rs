@@ -1660,14 +1660,14 @@ impl AppView {
             ));
         }
         said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
-        let selected = self.shown_result(tab);
-        let selected = selected.map_or(0, |(table, _)| table.read(cx).selected().len());
-        if selected > 1 {
-            said.push(tr!(
-                one: "{count} selected",
-                other: "{count} selected",
-                count = selected
-            ));
+        if let Some((table, documents)) = self.shown_result(tab) {
+            let is_gone = |key: usize| {
+                let row = documents.place_of(key).and_then(|at| documents.row(at));
+                row.is_some_and(|(_, row)| row.is_deleted())
+            };
+            let is_gone = (several.marks().deleted > 0).then_some(is_gone);
+            let at = (tab, several.revision());
+            said.extend(self.selected_words(at, table.read(cx).selected(), is_gone));
         }
         let laid = several.laid();
         if let Some(name) = laid.saved_view() {

@@ -561,6 +561,8 @@ pub(super) struct Loaded {
     /// The rows that the local filter lets through, as they rise; none while nothing is
     /// filtered.
     pub passes: Option<List<usize>>,
+    /// How many of those that it lets through were deleted since (FS-205).
+    pub gone_passing: usize,
     /// How many of the rows that are shown are paths without a document.
     pub missing_shown: usize,
 }
@@ -613,6 +615,9 @@ impl Loaded {
                     continue;
                 }
                 passes.get_or_insert_default().push(at);
+                if row.is_deleted() {
+                    self.gone_passing = self.gone_passing.saturating_add(1);
+                }
             }
             if self.missing.contains(&at) {
                 self.missing_shown = self.missing_shown.saturating_add(1);
@@ -643,6 +648,10 @@ impl Loaded {
             let all = rows.iter().enumerate();
             let there = all.filter(|(_, row)| passing.lets(row, || self.spot_of(lens.spot, row)));
             there.map(|(at, _)| at).collect()
+        });
+        self.gone_passing = passes.as_ref().map_or(0, |passes| {
+            let gone = |at: &&usize| rows.get(**at).is_some_and(|row| row.is_deleted());
+            passes.iter().filter(gone).count()
         });
         let order = if self.sort.is_empty() {
             passes.clone()

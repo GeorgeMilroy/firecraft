@@ -11,13 +11,15 @@ mod a_marked_row {
 
     use super::super::super::Reading;
     use super::super::super::query::Mode;
-    use super::super::{Found, Rig};
+    use super::super::super::query::local::LocalFilter;
+    use super::super::{Action, Found, Rig};
     use crate::app::front::firestore::many::Among;
     use crate::app::front::firestore::writing::{Answer, WriteDeed};
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::{Mark, Marks};
     use crate::data_views::tree_nodes::NodePath;
+    use crate::dates::SystemTime;
 
     /// The documents of `users` whose `n` is above `above`, in their order.
     fn above(rig: &mut Rig, above: i32) -> TabId {
@@ -93,6 +95,45 @@ mod a_marked_row {
         rig.read(Reading::ShowMissing(tab, true));
         changes(&mut rig, tab, "users/b", "2");
         assert_eq!(marks(&rig, tab), [None; 3]);
+    }
+
+    #[test]
+    fn that_was_deleted_is_counted_neither_as_loaded_nor_as_one_that_a_filter_lets_through() {
+        covers!("FS-205", "FS-053");
+        let mut rig = Rig::new();
+        three(&mut rig);
+        let tab = rig.open("users");
+        let connection = rig.connection.clone();
+        rig.knows_other(&connection);
+        let result = rig.run_on(tab, &["(default)", "other"]);
+        rig.act(Action::ShowTab(tab));
+        let display = |rig: &Rig| {
+            let (settings, system) = rig.front.display();
+            (settings, SystemTime::new(system.port()))
+        };
+        let finds = |rig: &mut Rig, text: &str| {
+            let (one, other) = (display(rig), display(rig));
+            let state = &mut rig.front.firestore;
+            let how = |filter: &mut LocalFilter| filter.set_text(text);
+            let collection = state.collection_mut(tab).unwrap();
+            collection.change_filter(how, one, Edition::Standard);
+            let several = state.several_mut(result).unwrap();
+            several.change_filter(how, other, Edition::Standard);
+            let of_one = state.collection(tab).unwrap().filtered().unwrap();
+            [of_one, state.several(result).unwrap().filtered().unwrap()]
+        };
+        assert_eq!(finds(&mut rig, "b"), ["1 of 3 loaded rows"; 2]);
+        // What is deleted while the filter stands, and what a new one finds after that.
+        let gone = vec![rig.root().at("users/b")];
+        rig.write(WriteDeed::Delete(tab, gone, Among::Picked));
+        rig.answer_sheet(Answer::Yes);
+        let state = &rig.front.firestore;
+        let none = Some("0 of 2 loaded rows".to_owned());
+        assert_eq!(state.collection(tab).unwrap().filtered(), none);
+        rig.act(Action::ShowTab(result));
+        assert_eq!(rig.result().filtered(), none);
+        assert_eq!(finds(&mut rig, "a"), ["1 of 2 loaded rows"; 2]);
+        assert_eq!(finds(&mut rig, "b"), ["0 of 2 loaded rows"; 2]);
     }
 
     #[test]

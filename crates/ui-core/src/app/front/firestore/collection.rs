@@ -1741,14 +1741,16 @@ impl Collection {
         self.filter.misses(asked)
     }
 
-    /// How many of the loaded rows are shown, while they are filtered.
+    /// How many of the loaded rows are shown, while they are filtered. Those that were deleted
+    /// since are not counted as loaded (FS-205).
     #[must_use]
     pub fn filtered(&self) -> Option<String> {
-        let passes = self.shown.passes.as_ref()?;
+        let shown = self.shown.passes.as_ref()?.len();
+        let total = self.shown.rows.len();
         Some(tr!(
             "{shown} of {total} loaded rows",
-            shown = passes.len().to_string(),
-            total = self.shown.rows.len().to_string()
+            shown = shown.saturating_sub(self.shown.gone_passing).to_string(),
+            total = total.saturating_sub(self.marks().deleted).to_string()
         ))
     }
 

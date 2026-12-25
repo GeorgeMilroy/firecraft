@@ -119,6 +119,8 @@ pub struct Line {
     /// them it judged; none while nothing is filtered.
     passes: Option<List<usize>>,
     judged: usize,
+    /// How many of those that it lets through were deleted since (FS-205).
+    gone_passing: usize,
     totals: Totals,
 }
 
@@ -152,6 +154,7 @@ impl Line {
             removed: false,
             skips: false,
             passes: None,
+            gone_passing: 0,
             judged: 0,
             totals: Totals::default(),
         }
@@ -413,6 +416,9 @@ impl Body {
                     let id = row.id.rsplit('/').next().unwrap_or_default();
                     if passing.lets(row, || home.below(id)) {
                         passes.push(at);
+                        if row.is_deleted() {
+                            line.gone_passing = line.gone_passing.saturating_add(1);
+                        }
                     }
                 }
             } else {
@@ -428,6 +434,7 @@ impl Body {
         for line in &mut self.lines {
             line.passes = None;
             line.judged = 0;
+            line.gone_passing = 0;
         }
     }
 
@@ -1367,14 +1374,17 @@ impl Several {
         Some(changed)
     }
 
-    /// How many of the loaded rows are shown, while they are filtered.
+    /// How many of the loaded rows are shown, while they are filtered. Those that were deleted
+    /// since are not counted as loaded (FS-205).
     #[must_use]
     pub fn filtered(&self) -> Option<String> {
-        let passed = self.passed()?;
+        let gone = self.shown.lines.iter().map(|line| line.gone_passing);
+        let shown = gone.fold(self.passed()?, usize::saturating_sub);
+        let total = self.shown.rows.len();
         Some(tr!(
             "{shown} of {total} loaded rows",
-            shown = passed.to_string(),
-            total = self.shown.rows.len().to_string()
+            shown = shown.to_string(),
+            total = total.saturating_sub(self.marks().deleted).to_string()
         ))
     }
 

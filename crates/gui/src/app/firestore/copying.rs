@@ -1,7 +1,9 @@
 //! The block of cells that is taken in a table (UX-105), and the forms that cells are copied in: the
 //! same for the documents of one collection and for those of several targets.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
@@ -65,7 +67,65 @@ pub(super) fn cells_words(block: Block) -> String {
     )
 }
 
+/// The selected rows whose documents were deleted since, counted once for each selection and each
+/// change of the rows, since the foot is drawn with every frame.
+#[derive(Default)]
+pub(in crate::app) struct SelectedGone(RefCell<Option<Gone>>);
+
+/// How many of the rows that were `selected` in a tab, with its rows at a revision, are deleted.
+struct Gone {
+    at: (TabId, u64),
+    selected: Arc<BTreeSet<usize>>,
+    count: usize,
+}
+
+impl SelectedGone {
+    fn count(
+        &self,
+        at: (TabId, u64),
+        selected: &Arc<BTreeSet<usize>>,
+        is_gone: impl Fn(usize) -> bool,
+    ) -> usize {
+        let mut known = self.0.borrow_mut();
+        let same = |it: &&Gone| it.at == at && Arc::ptr_eq(&it.selected, selected);
+        if let Some(known) = known.as_ref().filter(same) {
+            return known.count;
+        }
+        let count = selected.iter().filter(|row| is_gone(**row)).count();
+        *known = Some(Gone {
+            at,
+            selected: Arc::clone(selected),
+            count,
+        });
+        count
+    }
+}
+
 impl AppView {
+    /// How many rows are `selected` in `tab`, whose rows are at `revision`, when they are several:
+    /// with how many of them hold no document any more, which nothing is done with (FS-205).
+    /// `is_gone` says that of a row; none when no row is one.
+    pub(super) fn selected_words(
+        &self,
+        at: (TabId, u64),
+        selected: &Arc<BTreeSet<usize>>,
+        is_gone: Option<impl Fn(usize) -> bool>,
+    ) -> Option<String> {
+        let count = selected.len();
+        let said = (count > 1)
+            .then(|| tr!(one: "{count} selected", other: "{count} selected", count = count))?;
+        let gone = is_gone.map_or(0, |is_gone| self.selected_gone.count(at, selected, is_gone));
+        Some(if gone == 0 {
+            said
+        } else {
+            tr!(
+                "{selected}, {number} of them deleted",
+                selected = said,
+                number = gone.to_string()
+            )
+        })
+    }
+
     /// The block of cells that is taken in the table shown in `tab`; none while it is one cell alone.
     pub(super) fn block_in(&self, tab: TabId, cx: &App) -> Option<(Block, Cells)> {
         let table = if self.is_result(tab) {

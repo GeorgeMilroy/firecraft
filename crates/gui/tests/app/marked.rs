@@ -124,6 +124,33 @@ fn nothing_is_done_with_a_deleted_document_but_what_its_row_asks_for() {
 }
 
 #[test]
+fn the_foot_says_how_many_of_the_selected_rows_are_deleted() {
+    covers!(UI: "FS-205", "FS-216", "FS-211");
+    let rig = peopled();
+    let mut stage = changed(&rig);
+    let selects = |stage: &mut Stage<AppView>, [first, last]: [&str; 2], says: &str| {
+        select(&rig, stage, first, Modifiers::none());
+        select(&rig, stage, last, Modifiers::shift());
+        assert_says(stage, says);
+    };
+    let two = ["berto", "fumiko"];
+    selects(&mut stage, two, "2 selected, 1 of them deleted");
+    let three = ["berto", "dana"];
+    selects(&mut stage, three, "3 selected, 1 of them deleted");
+    let of_all = offered(&rig, &mut stage, "dana");
+    assert!(
+        of_all.iter().any(|it| it.starts_with("Delete 2 documents")),
+        "{of_all:?}"
+    );
+    rig.click(&mut stage, "Tab", RESULT);
+    selects(&mut stage, three, "3 selected, 1 of them deleted");
+    // Read again, none is.
+    rig.click(&mut stage, "Button", "Refresh");
+    selects(&mut stage, ["dana", "zoe"], "2 selected");
+    assert!(!says(&mut stage, "of them deleted"));
+}
+
+#[test]
 fn a_result_of_several_targets_acts_on_no_deleted_document() {
     covers!(UI: "FS-205", "FS-211", "SEC-061");
     let rig = peopled();

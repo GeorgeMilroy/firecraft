@@ -107,6 +107,7 @@ pub struct AppView {
     panes: HashMap<TabId, firestore::panes::Pane>,
     /// The tables of the queries that run on several targets.
     results: HashMap<TabId, firestore::several::Pane>,
+    selected_gone: firestore::copying::SelectedGone,
     /// What the view keeps for the runs and the saved queries.
     held: firestore::library::Held,
     /// The editors of the documents that are edited.
@@ -243,6 +244,7 @@ impl AppView {
             side: side::Side::default(),
             panes: HashMap::new(),
             results: HashMap::new(),
+            selected_gone: firestore::copying::SelectedGone::default(),
             held,
             editors,
             search,

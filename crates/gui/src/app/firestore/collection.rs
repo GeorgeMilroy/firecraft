@@ -442,13 +442,12 @@ impl AppView {
         let mut said = vec![collection.count()];
         said.extend(collection.marks().said());
         // Another view does not show what is selected in the table, and nothing is done with it there.
-        let selected = collection.selected().len();
-        if selected > 1 && self.way_of(tab, collection) == Way::Table {
-            said.push(tr!(
-                one: "{count} selected",
-                other: "{count} selected",
-                count = selected
-            ));
+        if self.way_of(tab, collection) == Way::Table {
+            let rows = collection.rows();
+            let is_gone = |row: usize| rows.get(row).is_some_and(|row| row.is_deleted());
+            let is_gone = (collection.marks().deleted > 0).then_some(is_gone);
+            let at = (tab, collection.revision());
+            said.extend(self.selected_words(at, collection.selected(), is_gone));
         }
         said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
         if let Some(name) = collection.laid().saved_view() {

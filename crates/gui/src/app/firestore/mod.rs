@@ -10,7 +10,7 @@ mod collection;
 pub(super) mod columns;
 pub(super) mod columns_copied;
 mod copy;
-mod copying;
+pub(super) mod copying;
 mod database;
 mod document;
 pub(super) mod expanded;

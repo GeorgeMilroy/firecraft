@@ -361,6 +361,7 @@ pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft", "testkit"),
     ("firecraft-engine", "testkit"),
     ("firecraft-gui", "probe"),
+    ("firecraft-ui-core", "probe"),
     ("firecraft", "gpui-readback"),
 ];
 
@@ -2579,6 +2580,17 @@ mod tests {
             let found = with_declaration("firecraft-cli", i18n, json!({}));
             assert_single(&found, "firecraft-cli -> firecraft-i18n:", "ARC-091");
         }
+        // What lets a test lose the connections, in the interface and in what it is drawn from.
+        for interface in ["firecraft-gui", "firecraft-ui-core"] {
+            let probed = json!({ "name": interface, "kind": null, "features": ["probe"] });
+            let found = with_declaration("firecraft", probed, json!({}));
+            let edge = format!("firecraft -> {interface}:");
+            let found = found.iter().filter(|it| it.contains("feature `probe`"));
+            assert!(
+                found.into_iter().any(|it| it.starts_with(&edge)),
+                "{interface}"
+            );
+        }
         // The test routing of QA-057, in the adapter an app depends on and in the ports.
         let native =
             json!({ "name": "firecraft-platform-native", "kind": null, "features": ["testkit"] });
@@ -2675,6 +2687,9 @@ mod tests {
             release_violations("firecraft-cli", &crash).unwrap().len(),
             1
         );
+        // What lets a test lose the connections.
+        let probed = format!("{clean}firecraft-ui-core v0.0.1 (/work/crates/ui-core)|probe\n");
+        assert_eq!(release_violations("firecraft", &probed).unwrap().len(), 1);
         // The test routing of QA-057.
         let routed = format!(
             "{}firecraft-platform-native v0.0.1 (/work/crates/platform-native)|testkit\n",

@@ -15,7 +15,7 @@ use super::super::AppView;
 use super::super::parts::{banner, caption, empty, facts, id_of, say};
 use super::panes::{Surface, Way};
 use super::show::times_of;
-use super::tab::{middle, read, strip};
+use super::tab::{foot_strip, middle, read};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
 use crate::icons::Icon;
@@ -272,8 +272,7 @@ impl AppView {
     fn below(&self, tab: TabId, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors;
         let listed = self.front.firestore.listed(spot);
-        let line = strip("subcollections", theme)
-            .border_t(theme.hairline)
+        let line = foot_strip("subcollections", theme)
             .min_h(theme.control)
             .child(caption(&tr!("Subcollections"), theme));
         let Some(listed) = listed else {

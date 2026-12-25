@@ -34,7 +34,7 @@ use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
 use super::meant::Meant;
 use super::panes::{Surface, Way};
 use super::placed::Waiting;
-use super::tab::{read, strip};
+use super::tab::{foot_strip, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
@@ -810,8 +810,7 @@ impl AppView {
             document = short(spot.id())
         );
         Some(
-            strip("edited-elsewhere", theme)
-                .border_t(theme.hairline)
+            foot_strip("edited-elsewhere", theme)
                 .child(say(&said, Type::Caption, theme.colors.warning, theme))
                 .child(
                     Button::new("go-to-edit", tr!("Go to the editor"))
@@ -879,8 +878,7 @@ impl AppView {
                     count = buttons.len()
                 )
             };
-            strip("unseen-edits", theme)
-                .border_t(theme.hairline)
+            foot_strip("unseen-edits", theme)
                 .child(say(&said, Type::Caption, theme.colors.warning, theme))
                 .children(buttons)
                 .into_any_element()

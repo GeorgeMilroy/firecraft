@@ -24,6 +24,7 @@ use super::path::is_roomy;
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
+use crate::components::toast::clear_of_toasts;
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -48,6 +49,13 @@ pub(in crate::app) fn strip(id: &'static str, theme: &Theme) -> Stateful<Div> {
         .py(theme.space.xs)
         .bg(theme.colors.surface)
         .border_color(theme.colors.border)
+}
+
+/// A line under the data, at the foot of a tab: what stands in it is not covered by a toast.
+pub(in crate::app) fn foot_strip(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    strip(id, theme)
+        .border_t(theme.hairline)
+        .child(clear_of_toasts())
 }
 
 /// The place in the middle of a tab, for what it says instead of data.

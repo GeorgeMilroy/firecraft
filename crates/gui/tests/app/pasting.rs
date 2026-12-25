@@ -292,3 +292,33 @@ fn pictures_of_a_paste() {
     rig.press(&mut stage, "secondary-v");
     pictures(&rig, &mut stage, "paste-refused", false);
 }
+
+/// The notice of a change offers to undo it and stays until it is dismissed. What is offered at the
+/// foot of the table can be used meanwhile, and what it opens has the focus.
+#[test]
+fn a_notice_that_stays_leaves_the_foot_of_the_table_free() {
+    covers!(UI: "UX-353", "UX-130", "FS-053");
+    for size in [
+        first(),
+        Setup::new(360.0, 740.0),
+        Setup::new(1920.0, 1080.0),
+    ] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        paste(&rig, &mut stage, "36", "37");
+        rig.click(&mut stage, "Button", "Paste into 1 document");
+        stage.resize(size.width, size.height);
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "Button", "Undo"));
+        let [_, _, _, bottom] = stage.node("Button", "Dismiss").bounds.unwrap();
+        let [_, top, ..] = stage.node("Button", "Filter loaded rows").bounds.unwrap();
+        assert!(bottom <= top, "{bottom}, {top}");
+        rig.click(&mut stage, "Button", "Filter loaded rows");
+        let tree = stage.tree();
+        assert_eq!(tree.focused().unwrap().role, "TextInput");
+        types(&rig, &mut stage, "berto");
+        assert!(says(&mut stage, "1 of 7 loaded rows"));
+        assert!(has(&mut stage, "Button", "Undo"), "it stays");
+    }
+}

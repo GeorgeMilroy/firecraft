@@ -52,7 +52,7 @@ use super::peek::elsewhere;
 use super::placed::count_costs;
 use super::query::{Inputs, with_unread};
 use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value, of_row, text_in, went};
-use super::tab::{middle, read, strip};
+use super::tab::{foot_strip, middle, read};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
@@ -1723,8 +1723,7 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::Stop(tab)), cx))
         });
-        strip("result-foot", theme)
-            .border_t(theme.hairline)
+        foot_strip("result-foot", theme)
             .min_h(theme.control)
             .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {

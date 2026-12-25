@@ -34,7 +34,7 @@ use gpui::{
 };
 
 use super::AppView;
-use super::firestore::tab::{middle, strip};
+use super::firestore::tab::{foot_strip, middle, strip};
 use super::home::guarded;
 use super::parts::{banner, empty, failure, heading, loading, say};
 use crate::components::button::{Button, Height, Kind};
@@ -688,8 +688,7 @@ impl AppView {
         let failed = activity.more_failed.as_ref();
         let failed = failed.map(|report| failure("more-failed", report, Vec::new(), theme));
         Some(
-            strip("activity-end", theme)
-                .border_t(theme.hairline)
+            foot_strip("activity-end", theme)
                 .children(failed)
                 .children(more)
                 .children(clear)

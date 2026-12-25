@@ -15,6 +15,10 @@
 //! The pointer uses a toast without moving the focus, which stays on what the user works with: a
 //! toast lies above an open dialog, and a press on it must not take the focus out of the dialog
 //! (UX-121). Tab reaches its buttons when no dialog is open.
+//!
+//! At the bottom of the window a toast stands above the lines at the foot of what is shown, which
+//! are marked with [`clear_of_toasts`]: one that offers Undo stays until it is dismissed, and what
+//! it lies on takes no press until then (UX-353).
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,8 +27,8 @@ use firecraft_engine::settings::ToastPosition;
 use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, App, Context, EventEmitter, FocusHandle, IntoElement, Role,
-    SharedString, Task, Window, anchored, deferred, div, px,
+    Animation, AnimationExt as _, App, Bounds, Context, EventEmitter, FocusHandle, Global,
+    IntoElement, Pixels, Role, SharedString, Task, Window, anchored, canvas, deferred, div, px,
 };
 
 use super::button::{Button, Height};
@@ -38,6 +42,42 @@ use crate::theme::Theme;
 /// The most toasts shown at once; older ones that would have gone by themselves make room. While
 /// none of the older ones would, there are more.
 const MOST: usize = 4;
+
+/// Where the lines at the foot of what is shown are in the frame that is laid out now.
+#[derive(Default)]
+struct Feet(Vec<Bounds<Pixels>>);
+
+impl Global for Feet {}
+
+impl Feet {
+    /// How far down the lines begin that stand one on another at the bottom, in the lower half of
+    /// a window of this height. Those of a pane above another one are not at the bottom.
+    fn top(mut self, height: Pixels) -> Option<Pixels> {
+        let middle = px(f32::from(height) / 2.0);
+        self.0.retain(|line| line.top() > middle);
+        self.0.sort_by_key(|line| std::cmp::Reverse(line.bottom()));
+        let mut lines = self.0.into_iter();
+        let first = lines.next()?;
+        Some(lines.fold(first.top(), |top, line| {
+            // Two of them share the edge between them.
+            if px(f32::from(line.bottom()) + 1.0) >= top {
+                top.min(line.top())
+            } else {
+                top
+            }
+        }))
+    }
+}
+
+/// Marks the line that it is put in, at the foot of what is shown: no toast covers it.
+pub fn clear_of_toasts() -> impl IntoElement {
+    canvas(
+        |bounds, _, cx| cx.default_global::<Feet>().0.push(bounds),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 /// What a toast says.
 #[derive(Clone, Debug)]
@@ -127,6 +167,8 @@ pub struct Toasts {
     hovered: Option<ToastId>,
     in_place: bool,
     manner: Manner,
+    /// Where the lines at the foot of what is shown began when they were last drawn.
+    foot: Option<Pixels>,
     focus: FocusHandle,
 }
 
@@ -147,6 +189,7 @@ impl Toasts {
                 stays: Theme::of(cx).toast_stays,
                 successes: true,
             },
+            foot: None,
             focus: cx.focus_handle(),
         }
     }
@@ -257,6 +300,28 @@ impl Toasts {
         cx.notify();
     }
 
+    /// Takes in where the lines at the foot are, once those of this frame are laid out.
+    fn stand_clear(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let toasts = cx.weak_entity();
+        canvas(
+            move |_, window, cx| {
+                let feet = std::mem::take(cx.default_global::<Feet>());
+                let foot = feet.top(window.viewport_size().height);
+                let _ = toasts.update(cx, |toasts, cx| {
+                    if toasts.foot != foot {
+                        toasts.foot = foot;
+                        // Only a toast that is there has to be drawn again.
+                        if !toasts.shown.is_empty() {
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    }
+                });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+    }
+
     fn card(
         &self,
         id: ToastId,
@@ -364,7 +429,7 @@ impl Render for Toasts {
             .map(|shown| self.card(shown.id, &shown.toast, over_dialog, &theme, cx))
             .collect();
         if cards.is_empty() {
-            return div().into_any_element();
+            return Self::stand_clear(cx).into_any_element();
         }
         let stack = div()
             .id("toasts")
@@ -388,7 +453,12 @@ impl Render for Toasts {
         let margins = f32::from(theme.space.l) + f32::from(theme.space.s);
         let highest = px((foot - margins).max(0.0));
         let below = f32::from(size.height) - foot + f32::from(theme.space.s);
-        deferred(
+        let lines = self.foot.filter(|_| !top && !over_dialog);
+        let lines = lines.map(|foot| {
+            let above = f32::from(size.height) - f32::from(foot) + f32::from(theme.space.s);
+            px(above).max(theme.space.l)
+        });
+        let layer = deferred(
             anchored().position(gpui::Point::default()).child(
                 div()
                     .w(size.width)
@@ -411,6 +481,7 @@ impl Render for Toasts {
                     .p(theme.space.l)
                     // In a narrow window a dialog takes all of it: its question is at the top.
                     .when(over_dialog && !top, |el| el.pb(px(below)))
+                    .when_some(lines, gpui::Styled::pb)
                     .child(
                         stack
                             .w_full()
@@ -419,7 +490,43 @@ impl Render for Toasts {
                     ),
             ),
         )
-        .with_priority(popup::TOAST)
-        .into_any_element()
+        .with_priority(popup::TOAST);
+        div()
+            .absolute()
+            .child(Self::stand_clear(cx))
+            .child(layer)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod toasts_at_the_bottom {
+    use firecraft_testkit::covers;
+    use gpui::{point, size};
+
+    use super::*;
+
+    /// Lines that are as wide as a pane, from `top` to `bottom`.
+    fn feet(lines: &[(f32, f32)]) -> Feet {
+        let wide = 100.0;
+        let line = |(top, bottom): &(f32, f32)| {
+            Bounds::new(point(px(0.0), px(*top)), size(px(wide), px(bottom - top)))
+        };
+        Feet(lines.iter().map(line).collect())
+    }
+
+    #[test]
+    fn stand_above_the_lines_that_are_together_at_the_foot() {
+        covers!(UI: "UX-353");
+        let high = 800.0;
+        let top = |lines: &[(f32, f32)]| feet(lines).top(px(high)).map(f32::from);
+        assert_eq!(top(&[]), None);
+        assert_eq!(top(&[(740.0, 772.0)]), Some(740.0));
+        // One stands on another; in two panes side by side the higher one counts.
+        assert_eq!(top(&[(710.0, 740.0), (740.0, 772.0)]), Some(710.0));
+        assert_eq!(top(&[(740.0, 772.0), (700.0, 772.0)]), Some(700.0));
+        // That of the pane above, and one in the upper half, are not at the foot of the window.
+        assert_eq!(top(&[(420.0, 450.0), (740.0, 772.0)]), Some(740.0));
+        assert_eq!(top(&[(300.0, 330.0)]), None);
     }
 }

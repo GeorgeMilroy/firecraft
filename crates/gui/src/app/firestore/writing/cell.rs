@@ -24,7 +24,7 @@ use gpui::{
 use super::super::super::AppView;
 use super::super::super::parts::{say, short, short_name};
 use super::super::panes::{Held, Seen, Surface, Way};
-use super::super::tab::strip;
+use super::super::tab::foot_strip;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::editor::{Allowed, Changed, Entered, ValueEditor};
 use crate::components::field::Breaks;
@@ -412,8 +412,7 @@ impl AppView {
             )
         };
         Some(
-            strip("edited-cell", theme)
-                .border_t(theme.hairline)
+            foot_strip("edited-cell", theme)
                 .child(say(&said, Type::Caption, theme.colors.warning, theme))
                 .child(
                     Button::new(

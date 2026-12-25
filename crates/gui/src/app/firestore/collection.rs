@@ -23,7 +23,7 @@ use super::super::parts::{banner, empty, say, short, told};
 use super::copying::cells_words;
 use super::panes::{Surface, Way};
 use super::path::is_roomy;
-use super::tab::{middle, read, strip};
+use super::tab::{foot_strip, middle, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
@@ -526,8 +526,7 @@ impl AppView {
             .tone(Tone::Info)
             .icon(Icon::Info)
         });
-        strip("collection-foot", theme)
-            .border_t(theme.hairline)
+        foot_strip("collection-foot", theme)
             .min_h(theme.control)
             .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {

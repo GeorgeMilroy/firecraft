@@ -176,12 +176,6 @@ mod totals_of_a_result {
         assert_eq!(counts(&rig), [some("12"), some("3")]);
         assert_eq!(rig.result().calculated(), 2);
         assert_eq!(rig.result().counted_by_server(), Some(15));
-        // Asked again, they are said once all of them are there, and not one after the other.
-        rig.ask(Reading::CountShown(result));
-        assert!(rig.result().totals().0);
-        assert_eq!(rig.result().calculated(), 0);
-        rig.settle();
-        assert_eq!(rig.result().calculated(), 2);
         // More of the rows of one changes neither.
         rig.read(Reading::MoreOf(result, 0));
         assert_eq!(counts(&rig), [some("12"), some("3")]);
@@ -190,5 +184,24 @@ mod totals_of_a_result {
         rig.read(Reading::CountShown(result));
         rig.read(Reading::Refresh(result));
         assert_eq!(counts(&rig), [None, None]);
+    }
+
+    #[test]
+    fn are_said_to_be_there_once_none_is_waited_for() {
+        covers!("FS-010");
+        let (mut rig, tab) = Rig::with_two_databases(12, 3);
+        let connection = rig.connection.clone();
+        rig.knows_other(&connection);
+        let result = rig.run_on(tab, &["(default)", "other"]);
+        rig.refuse_after(1);
+        rig.read(Reading::CountShown(result));
+        assert_eq!(rig.result().calculated(), 1, "the other was refused");
+        rig.answer_all();
+        rig.ask(Reading::CalculateAgain(result));
+        // One has its count and the other is asked: that is not announced as something new.
+        assert!(rig.result().totals().0);
+        assert_eq!(rig.result().calculated(), 0);
+        rig.settle();
+        assert_eq!(rig.result().calculated(), 2);
     }
 }

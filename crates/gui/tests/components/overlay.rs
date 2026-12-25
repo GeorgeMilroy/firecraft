@@ -410,6 +410,49 @@ fn toasts_are_shown_where_and_as_long_as_the_user_chose() {
     assert!(stage.tree().find("Status", "Slow.").is_none());
 }
 
+/// The time of a toast runs only while it is shown: a dialog that hides one takes none of it, and
+/// one that came meanwhile has all of it afterwards.
+#[test]
+fn the_time_of_a_toast_runs_only_while_it_is_shown() {
+    covers!(UI: "UX-353");
+    let mut stage = stage(Setup::new(900.0, 700.0));
+    let manner = Manner {
+        corner: ToastPosition::BottomRight,
+        narrow: false,
+        stays: Duration::from_secs(4),
+        successes: true,
+    };
+    stage.change(|page, _, cx| {
+        page.toasts
+            .update(cx, |toasts, cx| toasts.set_manner(manner, cx));
+    });
+    let shown = |stage: &mut Stage<Page>, text: &str| {
+        let tree = stage.tree();
+        tree.find("Status", text).is_some()
+    };
+    show(&mut stage, Toast::new(Tone::Warning, "Slow."));
+    stage.advance(Duration::from_secs(2));
+    // Hidden twice, each time for longer than it stays.
+    for _ in 0..2 {
+        stage.change(|page, window, cx| page.open(window, cx));
+        assert!(!shown(&mut stage, "Slow."));
+        stage.advance(Duration::from_secs(10));
+        stage.change(|page, window, cx| page.close(window, cx));
+        assert!(shown(&mut stage, "Slow."), "it ended unseen");
+    }
+    stage.change(|page, window, cx| page.open(window, cx));
+    show(&mut stage, Toast::new(Tone::Success, "Saved."));
+    stage.advance(Duration::from_secs(10));
+    stage.change(|page, window, cx| page.close(window, cx));
+    stage.advance(Duration::from_secs(1));
+    assert!(shown(&mut stage, "Slow."), "it had two seconds left");
+    stage.advance(Duration::from_secs(2));
+    assert!(!shown(&mut stage, "Slow."), "its time is over");
+    assert!(shown(&mut stage, "Saved."), "it has all of its time");
+    stage.advance(Duration::from_secs(2));
+    assert!(!shown(&mut stage, "Saved."));
+}
+
 /// Without a dialog Tab reaches a toast's buttons, and a press on one leaves the focus where the
 /// user works.
 #[test]

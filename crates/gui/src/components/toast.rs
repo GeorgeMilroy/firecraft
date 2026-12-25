@@ -8,9 +8,9 @@
 //!
 //! While a dialog is open no toast covers its answers. What went wrong is said at the top of the
 //! window, in a narrow one just above the actions of the dialog, and offers nothing to do until
-//! the dialog closed,
-//! since that would lead away from its question. The others wait. The time of a toast runs from
-//! when it was first seen, so one that came while a dialog was open is there for all of it.
+//! the dialog closed, since that would lead away from its question. The others wait, and their time
+//! runs only while they are shown: one that a dialog hides has the rest of it afterwards, and one
+//! that came meanwhile all of it.
 //!
 //! The pointer uses a toast without moving the focus, which stays on what the user works with: a
 //! toast lies above an open dialog, and a press on it must not take the focus out of the dialog
@@ -24,7 +24,7 @@ use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, App, Context, EventEmitter, FocusHandle, IntoElement, Role,
-    SharedString, Window, anchored, deferred, div, px,
+    SharedString, Task, Window, anchored, deferred, div, px,
 };
 
 use super::button::{Button, Height};
@@ -92,12 +92,30 @@ pub struct Acted(pub ToastId);
 /// How long ago something was.
 type Age = Rc<dyn Fn(&App) -> Duration>;
 
+/// How long ago now is, whenever it is asked.
+fn age(cx: &App) -> Age {
+    let now = cx.background_executor().now();
+    Rc::new(move |cx: &App| {
+        let later = cx.background_executor().now();
+        later.saturating_duration_since(now)
+    })
+}
+
+/// Whether `toast` is shown while a dialog is open or not: what went wrong always is.
+fn is_drawn(toast: &Toast, over_dialog: bool) -> bool {
+    !over_dialog || toast.tone == Tone::Danger
+}
+
 /// A toast that is there.
 struct Shown {
     id: ToastId,
     toast: Toast,
-    /// How long ago it was first drawn; none while it waits for a dialog to close.
-    seen: Option<Age>,
+    /// Since when it is drawn; none while it waits for a dialog to close.
+    since: Option<Age>,
+    /// How long it was drawn before that.
+    spent: Duration,
+    /// Takes it away once its time is over. None while it is not drawn, and for one that stays.
+    timer: Option<Task<()>>,
 }
 
 /// The toasts of a window. The view keeps one and draws it last.
@@ -154,23 +172,22 @@ impl Toasts {
         if !self.manner.successes && toast.tone == Tone::Success && toast.action.is_none() {
             return id;
         }
-        let stays = toast.stays();
         self.shown.push(Shown {
             id,
             toast,
-            seen: None,
+            since: None,
+            spent: Duration::ZERO,
+            timer: None,
         });
         if self.shown.len() > MOST
             && let Some(oldest) = self
                 .shown
                 .iter()
-                .position(|shown| shown.seen.is_some() && !shown.toast.stays())
+                .position(|shown| shown.since.is_some() && !shown.toast.stays())
         {
             self.shown.remove(oldest);
         }
-        if !stays {
-            self.wait(id, self.manner.stays, window, cx);
-        }
+        self.count(self.waits(window, cx), window, cx);
         cx.notify();
         id
     }
@@ -179,28 +196,57 @@ impl Toasts {
     fn left(&self, id: ToastId, cx: &Context<Self>) -> Duration {
         let shown = self.shown.iter().find(|shown| shown.id == id);
         shown.map_or(Duration::ZERO, |shown| {
-            let gone = shown.seen.as_ref().map(|seen| seen(cx));
-            self.manner.stays.saturating_sub(gone.unwrap_or_default())
+            let now = shown.since.as_ref().map(|since| since(cx));
+            let seen = shown.spent.saturating_add(now.unwrap_or_default());
+            self.manner.stays.saturating_sub(seen)
         })
     }
 
-    fn wait(&self, id: ToastId, time: Duration, window: &Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    /// Whether a dialog is open, for which most of them wait.
+    fn waits(&self, window: &Window, cx: &App) -> bool {
+        !self.in_place && dialog::is_open(window, cx)
+    }
+
+    /// Counts the time of those that are drawn now, and stops that of those that are not.
+    fn count(&mut self, over_dialog: bool, window: &Window, cx: &mut Context<Self>) {
+        let mut begun = Vec::new();
+        for shown in &mut self.shown {
+            let drawn = is_drawn(&shown.toast, over_dialog);
+            if drawn && shown.since.is_none() {
+                shown.since = Some(age(cx));
+                begun.extend((!shown.toast.stays()).then_some(shown.id));
+            } else if !drawn && let Some(since) = shown.since.take() {
+                shown.spent = shown.spent.saturating_add(since(cx));
+                shown.timer = None;
+            }
+        }
+        for id in begun {
+            self.wait(id, self.left(id, cx), window, cx);
+        }
+    }
+
+    /// Takes `id` away after `time`, unless it is used then: it has all its time again after that.
+    fn wait(&mut self, id: ToastId, time: Duration, window: &Window, cx: &mut Context<Self>) {
+        let timer = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(time).await;
             // The window may have closed in the meantime.
             let _ = this.update_in(cx, |this, window, cx| {
                 let used = this.hovered.is_some() || this.focus.contains_focused(window, cx);
+                if used && let Some(shown) = this.shown.iter_mut().find(|it| it.id == id) {
+                    shown.spent = Duration::ZERO;
+                    shown.since = Some(age(cx));
+                }
                 let left = this.left(id, cx);
-                if used {
-                    this.wait(id, this.manner.stays, window, cx);
-                } else if left > Duration::ZERO {
+                if left > Duration::ZERO {
                     this.wait(id, left, window, cx);
                 } else {
                     this.dismiss(id, cx);
                 }
             });
-        })
-        .detach();
+        });
+        if let Some(shown) = self.shown.iter_mut().find(|shown| shown.id == id) {
+            shown.timer = Some(timer);
+        }
     }
 
     pub fn dismiss(&mut self, id: ToastId, cx: &mut Context<Self>) {
@@ -303,17 +349,9 @@ impl Toasts {
 impl Render for Toasts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let over_dialog = !self.in_place && dialog::is_open(window, cx);
-        let now = cx.background_executor().now();
-        let is_drawn = |toast: &Toast| !over_dialog || toast.tone == Tone::Danger;
-        for shown in self.shown.iter_mut().filter(|it| is_drawn(&it.toast)) {
-            shown.seen.get_or_insert_with(|| {
-                Rc::new(move |cx: &App| {
-                    let later = cx.background_executor().now();
-                    later.saturating_duration_since(now)
-                })
-            });
-        }
+        let over_dialog = self.waits(window, cx);
+        self.count(over_dialog, window, cx);
+        let is_drawn = |toast: &Toast| is_drawn(toast, over_dialog);
         // What is not drawn is not told that the pointer left it.
         let hides = |shown: &Shown| Some(shown.id) == self.hovered && !is_drawn(&shown.toast);
         if self.shown.iter().any(hides) {

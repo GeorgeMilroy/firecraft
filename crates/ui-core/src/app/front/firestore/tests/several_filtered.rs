@@ -176,6 +176,12 @@ mod totals_of_a_result {
         assert_eq!(counts(&rig), [some("12"), some("3")]);
         assert_eq!(rig.result().calculated(), 2);
         assert_eq!(rig.result().counted_by_server(), Some(15));
+        // Asked again, they are said once all of them are there, and not one after the other.
+        rig.ask(Reading::CountShown(result));
+        assert!(rig.result().totals().0);
+        assert_eq!(rig.result().calculated(), 0);
+        rig.settle();
+        assert_eq!(rig.result().calculated(), 2);
         // More of the rows of one changes neither.
         rig.read(Reading::MoreOf(result, 0));
         assert_eq!(counts(&rig), [some("12"), some("3")]);

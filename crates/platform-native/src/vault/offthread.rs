@@ -4,7 +4,7 @@
 //! block the interface thread nor wait for ever, so the call runs on a new thread, and a second
 //! thread waits for its answer for at most the limit. When the limit passes first, the future ends
 //! with "timed out" and the call is **abandoned**: whatever it answers later is dropped, and a step
-//! that would write ([`Gate::write`]) is refused once the call is abandoned, so a read that comes
+//! that would write ([`Gate::begin`]) is refused once the call is abandoned, so a read that comes
 //! back after the time-out never leads to a new or overwritten item. A call whose future is
 //! dropped, as when its command is cancelled, is abandoned in the same way.
 //!
@@ -45,17 +45,17 @@ impl Gate {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Marks the call abandoned: from now on [`Gate::write`] refuses.
+    /// Marks the call abandoned: from now on [`Gate::begin`] refuses.
     fn abandon(&self) {
         *self.lock() = true;
     }
 
-    /// Runs `write` unless the call is abandoned; `None` when it is.
-    pub fn write<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
-        if *self.lock() {
-            return None;
-        }
-        Some(write())
+    /// Runs `mark` unless the call is abandoned; `None` when it is. The call cannot be abandoned
+    /// while `mark` runs, so whoever finds it abandoned also finds the mark of a write that it can
+    /// no longer refuse. `mark` must not wait.
+    pub fn begin<T>(&self, mark: impl FnOnce() -> T) -> Option<T> {
+        let abandoned = self.lock();
+        (!*abandoned).then(mark)
     }
 }
 
@@ -188,7 +188,17 @@ mod tests {
 
     use firecraft_testkit::covers;
 
-    use super::{Answer, run, run_with, spawn_thread};
+    use super::{Answer, Gate, run, run_with, spawn_thread};
+
+    /// Nobody can find a call abandoned that is past its gate and has not marked its write yet.
+    #[test]
+    fn a_call_is_not_abandoned_between_its_gate_and_its_mark() {
+        covers!("SEC-122", "LOC-062");
+        let gate = Gate::default();
+        assert_eq!(gate.begin(|| gate.0.try_lock().is_err()), Some(true));
+        gate.abandon();
+        assert_eq!(gate.begin(|| ()), None);
+    }
 
     fn wait<T>(future: super::OffThread<T>) -> Answer<T> {
         tokio::runtime::Builder::new_current_thread()
@@ -216,7 +226,7 @@ mod tests {
         let answer = wait(run(Duration::from_millis(50), move |gate| {
             // The "read" hangs until the test lets it go, long after the limit.
             let _ = held.recv();
-            let written = gate.write(|| flag.store(true, Ordering::SeqCst));
+            let written = gate.begin(|| flag.store(true, Ordering::SeqCst));
             let _ = done.send(written);
         }));
         assert_eq!(answer, Answer::TimedOut);
@@ -236,7 +246,7 @@ mod tests {
         let (done, finished) = mpsc::channel::<Option<()>>();
         drop(run(Duration::from_secs(60), move |gate| {
             let _ = held.recv();
-            let _ = done.send(gate.write(|| ()));
+            let _ = done.send(gate.begin(|| ()));
         }));
         release.send(()).unwrap();
         assert_eq!(
@@ -276,7 +286,7 @@ mod tests {
             Duration::from_secs(10),
             move |gate| {
                 let _ = held.recv();
-                let written = gate.write(|| flag.store(true, Ordering::SeqCst));
+                let written = gate.begin(|| flag.store(true, Ordering::SeqCst));
                 let _ = done.send(written);
             },
             no_watcher,

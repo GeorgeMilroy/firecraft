@@ -28,7 +28,7 @@ use firecraft_engine::{
 };
 use firecraft_model::Error;
 use firecraft_platform_native::store_setup::{FileKeychain, TEST_KEY_FILE};
-use firecraft_platform_native::vault::{Fault, KEYCHAIN_TIME_LIMIT, Keychain, Zeroizing};
+use firecraft_platform_native::vault::{Fault, KEYCHAIN_TIME_LIMIT, Keychain, Turn, Zeroizing};
 use firecraft_platform_native::{
     DesktopKeyProtector, FileInstanceLock, OsRandom, PLATFORM, RedbStore, SystemClock,
     TokioSpawner, capabilities, enable_drivers,
@@ -55,7 +55,7 @@ struct Gated {
     /// How long a call may take.
     limit: Duration,
     /// Its own, so that tests that run at once in one process do not share it.
-    turn: Arc<Mutex<()>>,
+    turn: Arc<Turn>,
 }
 
 impl Gated {
@@ -69,7 +69,7 @@ impl Gated {
     fn settles(&self) {
         self.shut(false);
         let deadline = Instant::now() + LONG;
-        while self.turn().try_lock().is_err() {
+        while self.turn().is_changing() {
             assert!(Instant::now() < deadline, "the change never ended");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -101,7 +101,7 @@ impl Keychain for Gated {
         self.item.delete()
     }
 
-    fn turn(&self) -> &Mutex<()> {
+    fn turn(&self) -> &Turn {
         &self.turn
     }
 }

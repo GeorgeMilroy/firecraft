@@ -196,8 +196,8 @@ impl FileKeychain {
 
 #[cfg(feature = "testkit")]
 impl crate::vault::Keychain for FileKeychain {
-    fn turn(&self) -> &std::sync::Mutex<()> {
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn turn(&self) -> &crate::vault::Turn {
+        static TURN: crate::vault::Turn = crate::vault::Turn::new();
         &TURN
     }
 

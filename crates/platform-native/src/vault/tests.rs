@@ -19,7 +19,7 @@ use firecraft_testkit::covers;
 use zeroize::Zeroizing;
 
 use super::crypto::{DeviceKey, known_answers};
-use super::keychain::{Fault, Keychain, fault_of};
+use super::keychain::{Fault, Keychain, Turn, fault_of};
 use super::{DesktopKeyProtector, KEY_ALREADY_EXISTS, KEYCHAIN_UNAVAILABLE};
 
 fn hex(text: &str) -> Vec<u8> {
@@ -372,7 +372,7 @@ struct Item {
 
 /// A keychain with one item in memory, whose answers a test sets.
 #[derive(Clone, Default)]
-struct FakeKeychain(Arc<Mutex<Item>>, Arc<Mutex<()>>);
+struct FakeKeychain(Arc<Mutex<Item>>, Arc<Turn>);
 
 impl FakeKeychain {
     fn with_item(bytes: &[u8]) -> Self {
@@ -388,7 +388,7 @@ impl FakeKeychain {
     /// Waits until whatever changes the item has ended.
     fn settles(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.turn().try_lock().is_err() {
+        while self.turn().is_changing() {
             assert!(Instant::now() < deadline, "the change never ended");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -402,7 +402,7 @@ impl FakeKeychain {
 }
 
 impl Keychain for FakeKeychain {
-    fn turn(&self) -> &Mutex<()> {
+    fn turn(&self) -> &Turn {
         &self.1
     }
 
@@ -745,7 +745,7 @@ fn a_removal_past_the_limit_keeps_the_key_from_use_until_it_ends() {
         let hold = Arc::new(Hold::default());
         keychain.item().delete_hold = Some(Arc::clone(&hold));
         keychain.item().delete_fault = fault;
-        let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+        let keys = protector(&keychain).with_time_limit(Duration::from_millis(300));
         assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
         let sealed = wait(keys.seal(G1, [9; 12], b"record", b"place")).unwrap();
 
@@ -783,6 +783,39 @@ fn a_removal_past_the_limit_keeps_the_key_from_use_until_it_ends() {
     }
 }
 
+/// Whoever has the turn and has not begun to change the item is no change: neither another reader
+/// nor a call that was given up while it waited for its turn makes the keys look unavailable.
+#[test]
+fn only_a_change_that_has_begun_keeps_the_key_from_use() {
+    covers!("LOC-062", "LOC-016");
+    let keychain = FakeKeychain::with_item(&[4; 32]);
+    let turn = keychain.turn().take();
+    assert_eq!(
+        wait(protector(&keychain).state()).unwrap(),
+        DeviceKeyState::Ready
+    );
+    wait(protector(&keychain).keyed_hash(FAMILY, b"x")).unwrap();
+    let changing = turn.begin();
+    assert_eq!(wait(protector(&keychain).state()).unwrap(), LATE);
+    drop(changing);
+    assert_eq!(
+        wait(protector(&keychain).state()).unwrap(),
+        DeviceKeyState::Ready
+    );
+    drop(turn);
+    // Readers at the same moment do not take each other for a change.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..100 {
+                    let state = wait(protector(&keychain).state()).unwrap();
+                    assert_eq!(state, DeviceKeyState::Ready);
+                }
+            });
+        }
+    });
+}
+
 /// The making of a key that outlasts the limit: nothing is made beside it, and once it has ended
 /// the key that landed is the one used, or there is none and one can be made.
 #[test]
@@ -794,7 +827,7 @@ fn a_making_past_the_limit_is_waited_out_and_what_it_left_is_used() {
         let hold = Arc::new(Hold::default());
         keychain.item().write_hold = Some(Arc::clone(&hold));
         keychain.item().write_fault = fault;
-        let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+        let keys = protector(&keychain).with_time_limit(Duration::from_millis(300));
         let error = wait(keys.create()).unwrap_err();
         assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
         assert_eq!(wait(keys.state()).unwrap(), LATE);

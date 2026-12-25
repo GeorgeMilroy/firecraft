@@ -327,7 +327,7 @@ mod tests {
         commands,
     };
     use firecraft_model::Error;
-    use firecraft_platform_native::vault::{Fault, Keychain, Zeroizing};
+    use firecraft_platform_native::vault::{Fault, Keychain, Turn, Zeroizing};
     use firecraft_platform_native::{
         DesktopKeyProtector, FileInstanceLock, OsRandom, PLATFORM, RedbStore, SystemClock,
         TokioSpawner, capabilities,
@@ -435,7 +435,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Slow {
         item: Arc<Mutex<Option<Vec<u8>>>>,
-        turn: Arc<Mutex<()>>,
+        turn: Arc<Turn>,
         removing: Arc<AtomicBool>,
         let_go: Arc<AtomicBool>,
     }
@@ -460,7 +460,7 @@ mod tests {
             Ok(())
         }
 
-        fn turn(&self) -> &Mutex<()> {
+        fn turn(&self) -> &Turn {
             &self.turn
         }
     }

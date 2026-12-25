@@ -14,7 +14,8 @@
 //! [`SystemKeychain::open`] reports the port as not built.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use firecraft_model::Error;
 use firecraft_ports::KeyUnavailable;
@@ -44,6 +45,67 @@ pub enum Fault {
     Unavailable(KeyUnavailable),
 }
 
+/// Whose turn it is to change the item, and whether a change of it has begun.
+///
+/// The two are apart. Whoever has the turn may still be reading, or find that it was given up and
+/// change nothing; and a reader asks for the mark alone, so that readers never meet each other.
+#[derive(Debug, Default)]
+pub struct Turn {
+    lock: Mutex<()>,
+    changing: AtomicBool,
+}
+
+impl Turn {
+    /// A turn that nobody has.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            changing: AtomicBool::new(false),
+        }
+    }
+
+    /// The turn, once whoever has it is done.
+    pub fn take(&self) -> Taken<'_> {
+        Taken {
+            turn: self,
+            _held: self.lock.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
+    /// Whether a change of the item is under way. Its caller may have given it up long ago: until
+    /// it ends, nobody can tell whether the item found now is the one that stays.
+    #[must_use]
+    pub fn is_changing(&self) -> bool {
+        self.changing.load(Ordering::SeqCst)
+    }
+}
+
+/// The turn, until this is dropped.
+#[derive(Debug)]
+pub struct Taken<'a> {
+    turn: &'a Turn,
+    _held: MutexGuard<'a, ()>,
+}
+
+impl Taken<'_> {
+    /// Marks the item as being changed, until what is returned is dropped.
+    pub fn begin(&self) -> Changing<'_> {
+        self.turn.changing.store(true, Ordering::SeqCst);
+        Changing(self.turn)
+    }
+}
+
+/// A change of the item under way. It borrows the turn, so that it ends before the turn does.
+#[derive(Debug)]
+pub struct Changing<'a>(&'a Turn);
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.0.changing.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The one keychain item of the vault. Each call may block (a prompt on macOS) and may hang; the
 /// protector runs every call off the caller's thread, under a time limit (SEC-122).
 pub trait Keychain: Send + Sync + 'static {
@@ -70,12 +132,12 @@ pub trait Keychain: Send + Sync + 'static {
     fn delete(&self) -> Result<(), Fault>;
 
     /// Held by whoever changes the item, from the read before the change to the read after it, so
-    /// that a write whose caller is gone never lands on what a later call wrote (LOC-062). While it
-    /// is held, the item is neither read for use nor used. One for the item, not for each
+    /// that a write whose caller is gone never lands on what a later call wrote (LOC-062). While a
+    /// change is under way, the item is neither read for use nor used. One for the item, not for each
     /// protector of it, and within this process only: between processes the instance lock of the
     /// store stands for it (ARC-045), which a process that ends lets go of, whatever the system
     /// still does for it.
-    fn turn(&self) -> &Mutex<()>;
+    fn turn(&self) -> &Turn;
 }
 
 /// What a failure of `keyring-core` means for the vault. Only the variant is read: the library's
@@ -182,10 +244,10 @@ impl SystemKeychain {
 }
 
 /// The turn of the system's keychain: a build has one item.
-static TURN: Mutex<()> = Mutex::new(());
+static TURN: Turn = Turn::new();
 
 impl Keychain for SystemKeychain {
-    fn turn(&self) -> &Mutex<()> {
+    fn turn(&self) -> &Turn {
         &TURN
     }
 

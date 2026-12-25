@@ -26,7 +26,7 @@ use firecraft_ports::keys::keychain_unavailable;
 #[cfg(feature = "keychain-test")]
 pub use keychain::test_item;
 pub use keychain::{
-    ACCOUNT, Fault, Keychain, SELF_TEST_ACCOUNT, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX,
+    ACCOUNT, Fault, Keychain, SELF_TEST_ACCOUNT, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX, Turn,
 };
 pub use offthread::KEYCHAIN_TIME_LIMIT;
 pub use protector::DesktopKeyProtector;

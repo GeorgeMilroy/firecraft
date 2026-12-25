@@ -1,6 +1,6 @@
 //! The desktop `KeyProtector` (ARC-023, LOC-010, LOC-016, LOC-019, LOC-062).
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use firecraft_model::{Error, SecretBytes};
@@ -43,20 +43,6 @@ fn answered<T>(answer: Answer<T>) -> Result<T, Error> {
         Answer::TimedOut => Err(keychain_timed_out()),
         Answer::Lost => Err(keychain_unavailable(KeyUnavailable::Failed)),
     }
-}
-
-/// The turn to change the item, once whoever has it is done.
-fn taken<K: Keychain>(keychain: &K) -> MutexGuard<'_, ()> {
-    keychain
-        .turn()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Whether a change of the item is under way. Its caller may have given it up long ago: until it
-/// ends, nobody can tell whether the item found now is the one that stays.
-fn changing<K: Keychain>(keychain: &K) -> bool {
-    matches!(keychain.turn().try_lock(), Err(TryLockError::WouldBlock))
 }
 
 /// Seals, opens and hashes with keys derived from the device-bound key in the operating system's
@@ -141,7 +127,7 @@ impl<K: Keychain> DesktopKeyProtector<K> {
     /// so that [`KeyProtector::state`] reports it as a state (LOC-016, SEC-122). So is an item that
     /// is being changed: what a read found now might be gone or replaced a moment later.
     async fn read(&self) -> Reading {
-        if changing(&*self.keychain) {
+        if self.keychain.turn().is_changing() {
             return Reading::Unavailable(KeyUnavailable::TimedOut);
         }
         let keychain = Arc::clone(&self.keychain);
@@ -193,20 +179,20 @@ impl<K: Keychain> DesktopKeyProtector<K> {
         let keychain = Arc::clone(&self.keychain);
         let outcome = offthread::run(self.limit, move |gate| -> Result<DeviceKey, Error> {
             // An earlier call may still be writing: its item is found by the read below.
-            let _turn = taken(&*keychain);
+            let turn = keychain.turn().take();
             match Reading::of(keychain.read()) {
                 Reading::Absent => {}
                 Reading::Key(_) | Reading::WrongLength => return Err(already_exists()),
                 Reading::Unavailable(cause) => return Err(keychain_unavailable(cause)),
             }
             // A call abandoned after the time limit writes nothing.
-            match gate.write(|| keychain.write(key.expose())) {
-                None => return Err(keychain_timed_out()),
-                Some(Err(Fault::Unavailable(cause))) => return Err(keychain_unavailable(cause)),
-                Some(Err(Fault::Absent)) => {
-                    return Err(keychain_unavailable(KeyUnavailable::Failed));
-                }
-                Some(Ok(())) => {}
+            let Some(_changing) = gate.begin(|| turn.begin()) else {
+                return Err(keychain_timed_out());
+            };
+            match keychain.write(key.expose()) {
+                Err(Fault::Unavailable(cause)) => return Err(keychain_unavailable(cause)),
+                Err(Fault::Absent) => return Err(keychain_unavailable(KeyUnavailable::Failed)),
+                Ok(()) => {}
             }
             // Read back before the store's first batch is committed (LOC-062).
             match Reading::of(keychain.read()) {
@@ -230,8 +216,9 @@ impl<K: Keychain> DesktopKeyProtector<K> {
         let keychain = Arc::clone(&self.keychain);
         let deleted = answered(
             offthread::run(self.limit, move |gate| {
-                let _turn = taken(&*keychain);
-                gate.write(|| keychain.delete())
+                let turn = keychain.turn().take();
+                let _changing = gate.begin(|| turn.begin())?;
+                Some(keychain.delete())
             })
             .await,
         )?;

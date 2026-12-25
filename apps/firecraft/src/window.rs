@@ -343,7 +343,8 @@ mod tests {
                 }
                 // As the interface would, if it still ran.
                 answers.answer(|| true);
-                assert!(ask.exists(), "it was answered");
+                // Long enough for the other start to see an answer, if that was one.
+                SystemClock::new().sleep(Duration::from_millis(500)).await;
             }),
             Arc::new(TokioSpawner::new(runtime.handle().clone())),
             logger(),

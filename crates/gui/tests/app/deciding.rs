@@ -552,6 +552,10 @@ fn the_earlier_change_is_undone_only_while_it_is_the_one_that_is_named() {
     let rig = stocked();
     let mut stage = one_lost(&rig);
     rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    let look = in_notice(&mut stage, "Look it up");
+    rig.network.gate.hold();
+    stage.click(&look);
+    rig.settle(&mut stage);
     undo_last(&rig, &mut stage);
     let shown = read_out(&mut stage);
     // Both changes say where they went.
@@ -560,9 +564,9 @@ fn the_earlier_change_is_undone_only_while_it_is_the_one_that_is_named() {
     assert!(shown.matches("Production").count() >= 2, "{shown}");
     let earlier = last(&mut stage, "Button", "Undo the earlier change");
     rig.read(&mut stage);
-    let look = in_notice(&mut stage, "Look it up");
+    // The answer to what was asked before the question arrives while it is open.
     let commits = rig.network.commits();
-    stage.click(&look);
+    rig.network.gate.release();
     rig.settle(&mut stage);
     stage.click(&earlier);
     rig.settle(&mut stage);

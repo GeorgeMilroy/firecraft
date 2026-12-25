@@ -236,32 +236,33 @@ fn show(stage: &mut Stage<Page>, toast: Toast) {
 fn the_focus_never_leaves_an_open_dialog() {
     covers!(UI: "UX-121");
     let none = Modifiers::default();
-    for way in ["undo", "press", "right press", "dismiss", "card", "moved"] {
+    for way in ["press", "right press", "dismiss", "card", "moved"] {
         let mut stage = stage(Setup::new(640.0, 480.0));
         stage.press("tab enter tab");
         assert_eq!(now(&mut stage), "Name");
         for text in ["Deleted.", "Moved."] {
-            show(&mut stage, Toast::new(Tone::Info, text).action("Undo"));
+            show(
+                &mut stage,
+                Toast::new(Tone::Danger, text).action("Try again"),
+            );
         }
         let tree = stage.tree();
+        // What would lead away from the question is not offered over it.
+        assert!(tree.find("Button", "Try again").is_none());
         let last = |name: &str| {
             let named = tree.all("Button").filter(|node| node.name == name);
             named.last().unwrap().middle()
         };
         match way {
-            "undo" => {
-                stage.click_at(last("Undo"));
-                assert_eq!(stage.read(|page| page.acted), 1);
-            }
             "press" => {
-                stage.push(last("Undo"), MouseButton::Left, none, 1);
+                stage.push(last("Dismiss"), MouseButton::Left, none, 1);
                 assert_eq!(now(&mut stage), "Name");
                 stage.release((5.0, 200.0), MouseButton::Left, none);
             }
-            "right press" => stage.click_with(last("Undo"), MouseButton::Right, none),
+            "right press" => stage.click_with(last("Dismiss"), MouseButton::Right, none),
             "dismiss" => stage.click_at(last("Dismiss")),
             "card" => {
-                let [left, top, ..] = tree.get("Status", "Moved.").bounds.unwrap();
+                let [left, top, ..] = tree.get("Alert", "Moved.").bounds.unwrap();
                 stage.click_at((left + 3.0, top + 3.0));
             }
             _ => stage.change(|page, window, cx| window.focus(&page.elsewhere, cx)),
@@ -281,6 +282,67 @@ fn the_focus_never_leaves_an_open_dialog() {
         assert!(stage.tree().find("Dialog", "Rename the view").is_none());
         assert_eq!(now(&mut stage), "Rename", "{way}");
         assert_eq!(stage.read(|page| page.behind), 0);
+    }
+}
+
+/// No toast covers the answers of a dialog, in a wide window or a narrow one: what went wrong is
+/// said clear of them, and what went well is said when the dialog closed, for its whole time.
+#[test]
+fn no_toast_covers_the_answers_of_a_dialog() {
+    covers!(UI: "UX-353", "UX-127");
+    let corners = [
+        ToastPosition::TopLeft,
+        ToastPosition::TopRight,
+        ToastPosition::BottomLeft,
+        ToastPosition::BottomRight,
+    ];
+    let sizes = [(320.0, 300.0), (360.0, 640.0), (900.0, 500.0)];
+    for ((width, height), corner) in sizes
+        .into_iter()
+        .flat_map(|size| corners.map(|corner| (size, corner)))
+    {
+        let mut stage = stage(Setup::new(width, height));
+        stage.change(|page, window, cx| {
+            let manner = Manner {
+                corner,
+                narrow: width < 600.0,
+                stays: Duration::from_secs(4),
+                successes: true,
+            };
+            page.toasts
+                .update(cx, |toasts, cx| toasts.set_manner(manner, cx));
+            page.open(window, cx);
+        });
+        show(&mut stage, Toast::new(Tone::Success, "Saved."));
+        show(&mut stage, Toast::new(Tone::Info, "Moved.").action("Undo"));
+        for text in ["It broke.", "It broke again.", "And again."] {
+            show(&mut stage, Toast::new(Tone::Danger, text));
+        }
+        stage.advance(Duration::from_secs(9));
+        let tree = stage.tree();
+        assert_eq!(tree.all("Status").count(), 0);
+        let [_, answers, ..] = tree.get("Button", "Cancel").bounds.unwrap();
+        let [_, top, _, bottom] = tree.get("Alert", "It broke.").bounds.unwrap();
+        assert!(
+            top >= 0.0 && bottom <= answers,
+            "{width}: {bottom}, {answers}"
+        );
+        for alert in tree.all("Alert") {
+            if let Some([_, _, _, bottom]) = alert.bounds {
+                assert!(bottom <= answers, "{width}: {bottom}, {answers}");
+            }
+        }
+        // The answer takes the press.
+        stage.click_on("Button", "Cancel");
+        stage.point_at((1.0, 1.0));
+        assert!(stage.tree().find("Dialog", "Rename the view").is_none());
+        assert!(stage.tree().find("Status", "Saved.").is_some());
+        assert!(stage.tree().find("Button", "Undo").is_some());
+        stage.advance(Duration::from_millis(3_900));
+        assert!(stage.tree().find("Status", "Saved.").is_some());
+        stage.advance(Duration::from_secs(4));
+        assert!(stage.tree().find("Status", "Saved.").is_none());
+        assert!(stage.tree().find("Status", "Moved.").is_some());
     }
 }
 

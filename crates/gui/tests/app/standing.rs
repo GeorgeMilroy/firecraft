@@ -527,3 +527,56 @@ fn without_a_passphrase_no_key_can_be_saved_and_the_reason_is_said() {
     rig.open_project(&mut stage, "Shop, live");
     assert!(!has(&mut stage, "Button", SAVE));
 }
+
+#[test]
+fn compact_offers_no_empty_list_of_the_status() {
+    covers!(UI: "UX-005");
+    let rig = furnished();
+    // A pasted token is not kept over a restart, so there is nothing to test either.
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = again.mount(first());
+    again.open_project(&mut stage, "Shop, staging");
+    again.adapt(&mut stage, window(360.0, 760.0));
+    assert!(!has(&mut stage, "Button", "Status"));
+}
+
+/// What was said a moment ago lies over no answer of a question that follows, and is said once
+/// the question is answered; what went wrong is seen all the while.
+#[test]
+fn no_message_covers_the_answers_of_a_question() {
+    covers!(UI: "UX-353", "SEC-131");
+    let said = "reports is read-only now";
+    for setup in [
+        window(360.0, 640.0),
+        window(800.0, 500.0),
+        window(1_280.0, 400.0),
+    ] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        rig.open_project(&mut stage, "Shop, live");
+        rig.click(&mut stage, "Button", "Open Firestore");
+        more(&rig, &mut stage, "reports");
+        rig.click(&mut stage, "MenuItem", "Mark as read-only");
+        assert_says(&mut stage, said);
+        more(&rig, &mut stage, "reports");
+        rig.click(&mut stage, "MenuItem", "Remove the read-only mark…");
+        rig.adapt(&mut stage, setup);
+        let tree = stage.tree();
+        let answers = ["Cancel", "Remove the mark"].map(|name| {
+            let bounds = tree.get("Button", name).bounds;
+            bounds.expect("an answer is drawn")
+        });
+        for node in &tree.nodes {
+            let message = node.role == "Status" && node.name.contains("read-only now");
+            let Some([left, top, right, bottom]) = node.bounds.filter(|_| message) else {
+                continue;
+            };
+            for [x0, y0, x1, y1] in answers {
+                let apart = right <= x0 || x1 <= left || bottom <= y0 || y1 <= top;
+                assert!(apart, "{} covers an answer", node.name);
+            }
+        }
+        rig.press(&mut stage, "escape");
+        assert_says(&mut stage, said);
+    }
+}

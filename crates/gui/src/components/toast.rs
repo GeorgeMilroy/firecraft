@@ -6,23 +6,30 @@
 //! over them or the focus is in them. The user chooses the corner, the while, and whether a
 //! success that offers nothing to do is said at all ([`Manner`], UX-353).
 //!
+//! While a dialog is open no toast covers its answers. What went wrong is said at the top of the
+//! window, in a narrow one just above the actions of the dialog, and offers nothing to do until
+//! the dialog closed,
+//! since that would lead away from its question. The others wait. The time of a toast runs from
+//! when it was first seen, so one that came while a dialog was open is there for all of it.
+//!
 //! The pointer uses a toast without moving the focus, which stays on what the user works with: a
 //! toast lies above an open dialog, and a press on it must not take the focus out of the dialog
 //! (UX-121). Tab reaches its buttons when no dialog is open.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use firecraft_engine::settings::ToastPosition;
 use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, Context, EventEmitter, FocusHandle, IntoElement, Role,
+    Animation, AnimationExt as _, App, Context, EventEmitter, FocusHandle, IntoElement, Role,
     SharedString, Window, anchored, deferred, div, px,
 };
 
 use super::button::{Button, Height};
-use super::popup;
 use super::tag::Tone;
+use super::{dialog, popup};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines, spoken};
@@ -82,17 +89,26 @@ pub struct ToastId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Acted(pub ToastId);
 
+/// How long ago something was.
+type Age = Rc<dyn Fn(&App) -> Duration>;
+
+/// A toast that is there.
+struct Shown {
+    id: ToastId,
+    toast: Toast,
+    /// How long ago it was first drawn; none while it waits for a dialog to close.
+    seen: Option<Age>,
+}
+
 /// The toasts of a window. The view keeps one and draws it last.
 pub struct Toasts {
     dismiss: SharedString,
-    shown: Vec<(ToastId, Toast)>,
+    shown: Vec<Shown>,
     next: u64,
     /// The one under the pointer.
     hovered: Option<ToastId>,
     in_place: bool,
     manner: Manner,
-    /// Those that offer something are not drawn for now.
-    held_back: bool,
     focus: FocusHandle,
 }
 
@@ -113,7 +129,6 @@ impl Toasts {
                 stays: Theme::of(cx).toast_stays,
                 successes: true,
             },
-            held_back: false,
             focus: cx.focus_handle(),
         }
     }
@@ -123,15 +138,6 @@ impl Toasts {
     pub fn in_place(mut self) -> Self {
         self.in_place = true;
         self
-    }
-
-    /// Whether the toasts that offer something wait, while a dialog takes the whole window: they
-    /// would lie over its buttons, and lead away from its question.
-    pub fn hold_back(&mut self, held_back: bool, cx: &mut Context<Self>) {
-        if self.held_back != held_back {
-            self.held_back = held_back;
-            cx.notify();
-        }
     }
 
     pub fn set_manner(&mut self, manner: Manner, cx: &mut Context<Self>) {
@@ -149,30 +155,46 @@ impl Toasts {
             return id;
         }
         let stays = toast.stays();
-        self.shown.push((id, toast));
+        self.shown.push(Shown {
+            id,
+            toast,
+            seen: None,
+        });
         if self.shown.len() > MOST
             && let Some(oldest) = self
                 .shown
                 .iter()
-                .position(|(shown, toast)| *shown != id && !toast.stays())
+                .position(|shown| shown.seen.is_some() && !shown.toast.stays())
         {
             self.shown.remove(oldest);
         }
         if !stays {
-            self.wait(id, window, cx);
+            self.wait(id, self.manner.stays, window, cx);
         }
         cx.notify();
         id
     }
 
-    fn wait(&self, id: ToastId, window: &Window, cx: &mut Context<Self>) {
-        let time = self.manner.stays;
+    /// How much of the time of `id` is left.
+    fn left(&self, id: ToastId, cx: &Context<Self>) -> Duration {
+        let shown = self.shown.iter().find(|shown| shown.id == id);
+        shown.map_or(Duration::ZERO, |shown| {
+            let gone = shown.seen.as_ref().map(|seen| seen(cx));
+            self.manner.stays.saturating_sub(gone.unwrap_or_default())
+        })
+    }
+
+    fn wait(&self, id: ToastId, time: Duration, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(time).await;
             // The window may have closed in the meantime.
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.hovered.is_some() || this.focus.contains_focused(window, cx) {
-                    this.wait(id, window, cx);
+                let used = this.hovered.is_some() || this.focus.contains_focused(window, cx);
+                let left = this.left(id, cx);
+                if used {
+                    this.wait(id, this.manner.stays, window, cx);
+                } else if left > Duration::ZERO {
+                    this.wait(id, left, window, cx);
                 } else {
                     this.dismiss(id, cx);
                 }
@@ -182,7 +204,7 @@ impl Toasts {
     }
 
     pub fn dismiss(&mut self, id: ToastId, cx: &mut Context<Self>) {
-        self.shown.retain(|(shown, _)| *shown != id);
+        self.shown.retain(|shown| shown.id != id);
         if self.hovered == Some(id) {
             self.hovered = None;
         }
@@ -193,6 +215,7 @@ impl Toasts {
         &self,
         id: ToastId,
         toast: &Toast,
+        over_dialog: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -255,7 +278,7 @@ impl Toasts {
                             .text_color(c.text)
                             .child(inert_lines(&toast.text)),
                     )
-                    .children(toast.action.clone().map(|label| {
+                    .children(toast.action.clone().filter(|_| !over_dialog).map(|label| {
                         Button::new("action", label)
                             .height(Height::Compact)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -280,11 +303,27 @@ impl Toasts {
 impl Render for Toasts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        let over_dialog = !self.in_place && dialog::is_open(window, cx);
+        let now = cx.background_executor().now();
+        let is_drawn = |toast: &Toast| !over_dialog || toast.tone == Tone::Danger;
+        for shown in self.shown.iter_mut().filter(|it| is_drawn(&it.toast)) {
+            shown.seen.get_or_insert_with(|| {
+                Rc::new(move |cx: &App| {
+                    let later = cx.background_executor().now();
+                    later.saturating_duration_since(now)
+                })
+            });
+        }
+        // What is not drawn is not told that the pointer left it.
+        let hides = |shown: &Shown| Some(shown.id) == self.hovered && !is_drawn(&shown.toast);
+        if self.shown.iter().any(hides) {
+            self.hovered = None;
+        }
         let cards: Vec<_> = self
             .shown
             .iter()
-            .filter(|(_, toast)| !self.held_back || toast.action.is_none())
-            .map(|(id, toast)| self.card(*id, toast, &theme, cx))
+            .filter(|shown| is_drawn(&shown.toast))
+            .map(|shown| self.card(shown.id, &shown.toast, over_dialog, &theme, cx))
             .collect();
         if cards.is_empty() {
             return div().into_any_element();
@@ -303,7 +342,14 @@ impl Render for Toasts {
         let size = window.viewport_size();
         let (narrow, corner) = (self.manner.narrow, self.manner.corner);
         let left = matches!(corner, ToastPosition::TopLeft | ToastPosition::BottomLeft);
-        let top = matches!(corner, ToastPosition::TopLeft | ToastPosition::TopRight);
+        let at_top = matches!(corner, ToastPosition::TopLeft | ToastPosition::TopRight);
+        let top = (at_top || over_dialog) && !narrow;
+        // Until the dialog was drawn, its actions are at least below the upper third.
+        let third = f32::from(size.height) / 3.0;
+        let foot = dialog::foot(window, cx).map_or(third, f32::from);
+        let margins = f32::from(theme.space.l) + f32::from(theme.space.s);
+        let highest = px((foot - margins).max(0.0));
+        let below = f32::from(size.height) - foot + f32::from(theme.space.s);
         deferred(
             anchored().position(gpui::Point::default()).child(
                 div()
@@ -311,7 +357,7 @@ impl Render for Toasts {
                     .h(size.height)
                     .flex()
                     .map(|el| {
-                        if top && !narrow {
+                        if top {
                             el.items_start()
                         } else {
                             el.items_end()
@@ -325,10 +371,13 @@ impl Render for Toasts {
                         }
                     })
                     .p(theme.space.l)
+                    // In a narrow window a dialog takes all of it: its question is at the top.
+                    .when(over_dialog && !top, |el| el.pb(px(below)))
                     .child(
                         stack
                             .w_full()
-                            .when(!narrow, |el| el.max_w(px(theme.widths.toast))),
+                            .when(!narrow, |el| el.max_w(px(theme.widths.toast)))
+                            .when(over_dialog, |el| el.max_h(highest).overflow_y_scroll()),
                     ),
             ),
         )

@@ -26,7 +26,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, Global, IntoElement, KeyDownEvent, MouseDownEvent,
     Pixels, Point, Role, ScrollHandle, SharedString, Subscription, WeakFocusHandle, Window,
-    WindowId, anchored, deferred, div, px,
+    WindowId, anchored, canvas, deferred, div, px,
 };
 
 use super::popup::{self, Opener};
@@ -93,6 +93,8 @@ struct Open {
     window: WindowId,
     focus: WeakFocusHandle,
     since: Since,
+    /// Where its actions begin, once it was drawn with some.
+    foot: Option<Pixels>,
 }
 
 impl Global for Opened {}
@@ -105,13 +107,38 @@ impl Opened {
     }
 }
 
+/// The topmost dialog of the window that is open.
+fn topmost<'a>(window: &Window, cx: &'a App) -> Option<&'a Open> {
+    let here = window.window_handle().window_id();
+    let opened = &cx.try_global::<Opened>()?.0;
+    let mut open = opened.iter().rev();
+    open.find(|open| open.window == here && open.focus.upgrade().is_some())
+}
+
+/// Whether a dialog is open in the window.
+pub(super) fn is_open(window: &Window, cx: &App) -> bool {
+    topmost(window, cx).is_some()
+}
+
+/// How far down the actions of the topmost dialog of the window begin, once they were drawn.
+pub(super) fn foot(window: &Window, cx: &App) -> Option<Pixels> {
+    topmost(window, cx)?.foot
+}
+
+/// Keeps where the actions of the dialog with this focus begin, and draws again what goes by it.
+fn place_foot(focus: &FocusHandle, top: Pixels, window: &mut Window, cx: &mut App) {
+    let mut opened = cx.default_global::<Opened>().0.iter_mut();
+    let open = opened.find(|open| open.focus.upgrade().as_ref() == Some(focus));
+    if let Some(open) = open.filter(|open| open.foot != Some(top)) {
+        open.foot = Some(top);
+        window.defer(cx, |window, _| window.refresh());
+    }
+}
+
 /// Whether the topmost dialog of the window opened only now, so that a press that destroys
 /// something cannot be meant for it. See the module documentation.
 pub(super) fn is_new(window: &Window, cx: &App) -> bool {
-    let here = window.window_handle().window_id();
-    let opened = cx.try_global::<Opened>();
-    let top = opened.and_then(|opened| opened.0.iter().rev().find(|open| open.window == here));
-    top.is_some_and(|open| (open.since.time)(cx) < Theme::of(cx).dialog_settles)
+    topmost(window, cx).is_some_and(|open| (open.since.time)(cx) < Theme::of(cx).dialog_settles)
 }
 
 /// Brings the focus back into the topmost dialog of the window when it is on something else that
@@ -186,6 +213,7 @@ impl Dialog {
             window: window.window_handle().window_id(),
             focus: self.focus.downgrade(),
             since: since.clone(),
+            foot: None,
         });
         // When the control that has the focus goes away, the focus stays in the dialog.
         self._lost = Some(cx.on_focus_lost(window, |this, window, cx| {
@@ -338,6 +366,7 @@ impl RenderOnce for Layer {
         let since = state.since.clone();
         let (on_card, beside) = (self.dropped.clone(), self.dropped);
         let accent = c.accent;
+        let focus = state.focus.clone();
         let card = div()
             .id(id.clone())
             .when_some(on_card, |el, dropped| {
@@ -456,6 +485,7 @@ impl RenderOnce for Layer {
                 el.child(
                     div()
                         .flex_none()
+                        .relative()
                         .flex()
                         .flex_wrap()
                         .justify_end()
@@ -464,6 +494,16 @@ impl RenderOnce for Layer {
                         .py(theme.space.l)
                         .border_t(theme.hairline)
                         .border_color(c.border)
+                        .child(
+                            canvas(
+                                move |bounds, window, cx| {
+                                    place_foot(&focus, bounds.top(), window, cx);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                         .children(self.actions),
                 )
             })

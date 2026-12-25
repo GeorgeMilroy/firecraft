@@ -274,7 +274,7 @@ impl AppView {
             right.push(quiet(&rules_word()));
         }
         // Compact lists the others under one button (UX-005).
-        if shown.is_some() && compact {
+        if compact && !self.status_offers().is_empty() {
             right.push(
                 Button::new("status-more", tr!("Status"))
                     .kind(Kind::Quiet)

@@ -922,6 +922,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The activity log keeps the address of the emulator that a change was sent to. Undoing or looking
   up a change at another emulator with the same project ID is refused, also after a restart.
 - Refreshing a result after one of its pages broke off reads as far as was loaded.
+- Short messages no longer cover the buttons of a dialog. Errors stay visible above them, and the
+  others are shown when the dialog closes.
+- A narrow window no longer offers an empty **Status** list.
 
 ### Security
 

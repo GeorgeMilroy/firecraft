@@ -350,11 +350,6 @@ impl AppView {
         self.sync_dialog(window, cx);
         self.sync_library(window, cx);
         self.sync_results(window, cx);
-        let sheet =
-            (self.dialog.is_some() || self.peek.is_some()) && self.class == LayoutClass::Compact;
-        self.held
-            .toasts
-            .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
         self.sync_toasts(cx);
         self.say_marking(window, cx);
         self.open_asked(window, cx);

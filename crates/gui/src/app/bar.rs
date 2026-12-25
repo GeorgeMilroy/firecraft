@@ -286,6 +286,12 @@ impl AppView {
             )
             .into(),
             Deed::new(
+                tr!("Usage history"),
+                Some(Icon::Hash),
+                vec![Action::OpenUsage],
+            )
+            .into(),
+            Deed::new(
                 tr!("Find emulators"),
                 Some(Icon::Search),
                 vec![Action::GoHome, Action::FindEmulators],

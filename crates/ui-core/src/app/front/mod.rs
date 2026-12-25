@@ -27,6 +27,7 @@ pub mod saving;
 pub mod session;
 pub mod settings;
 pub mod tabs;
+pub mod usage;
 pub mod vault;
 
 use std::sync::Arc;
@@ -61,6 +62,7 @@ use self::palette::Palette;
 use self::session::Keeper;
 use self::settings::{Resetting, Scope};
 use self::tabs::{Opens, TabQuestion};
+use self::usage::{Usage, UsageDeed};
 use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
@@ -222,6 +224,9 @@ pub enum Action {
     Firestore(Reading),
     OpenActivity,
     Activity(ActivityDeed),
+    /// Shows the usage history (PRD-051).
+    OpenUsage,
+    Usage(UsageDeed),
 }
 
 /// See the module documentation.
@@ -279,6 +284,7 @@ pub struct Front {
     pub overview: Overview,
     pub firestore: Firestore,
     pub activity: Activity,
+    pub usage: Usage,
     pub workspace: Workspace,
     /// The open tabs as they are saved.
     pub session: Keeper,
@@ -363,6 +369,7 @@ impl Front {
             overview: Overview::default(),
             firestore: Firestore::default(),
             activity: Activity::default(),
+            usage: Usage::default(),
             workspace: Workspace::new(),
             session: Keeper::default(),
             area: Area::new(0.0, 0.0, 0.0, 0.0),
@@ -514,6 +521,8 @@ impl Front {
             },
             self.destination == Destination::Activity,
         );
+        let shown = self.destination == Destination::Usage;
+        self.usage.follow(&self.engine, &changes, shown);
         self.palette.follow(&self.engine);
         self.follow_going();
         self.follow_leaving();
@@ -1065,6 +1074,15 @@ impl Front {
                 self.follow_activity();
             }
             Action::Activity(deed) => self.perform_on_activity(deed),
+            Action::OpenUsage => {
+                self.go(Destination::Usage, class);
+                self.usage.follow(&self.engine, &Changes::default(), true);
+            }
+            Action::Usage(deed) => {
+                self.usage.perform(deed);
+                let shown = self.destination == Destination::Usage;
+                self.usage.follow(&self.engine, &Changes::default(), shown);
+            }
             Action::TestConnection(id)
             | Action::CancelTest(id)
             | Action::ConnectionSettings(id)

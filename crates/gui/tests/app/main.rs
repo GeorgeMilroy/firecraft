@@ -60,6 +60,7 @@ mod several_totals;
 mod shell;
 mod standing;
 mod unread;
+mod usage;
 mod vault;
 mod viewed;
 mod workspace;

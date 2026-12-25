@@ -25,6 +25,7 @@ mod shell;
 mod side;
 mod switcher;
 mod tabs;
+mod usage;
 mod wake;
 mod workspace;
 
@@ -77,6 +78,8 @@ pub struct AppView {
     settings: Option<settings::Page>,
     /// What the Activity view keeps while it is shown.
     activity: Option<activity::Pane>,
+    /// What the usage history keeps while it is shown.
+    usage: Option<usage::Pane>,
     /// The unlock screen, in place of all else.
     lock: Option<locked::Lock>,
     /// Whether the first start shows the whole privacy statement.
@@ -230,6 +233,7 @@ impl AppView {
             switcher: None,
             settings: None,
             activity: None,
+            usage: None,
             lock: None,
             whole_statement: false,
             palette: None,
@@ -353,6 +357,7 @@ impl AppView {
         self.sync_editors(window, cx);
         self.sync_settings_page(window, cx);
         self.sync_activity(window, cx);
+        self.sync_usage(window, cx);
         self.sync_lock(window, cx);
         self.sync_palette(cx);
         self.sync_dialog(window, cx);

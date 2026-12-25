@@ -18,6 +18,8 @@ pub enum Destination {
     Settings,
     /// The log of the changes made to remote data (JOB-121).
     Activity,
+    /// What FireCraft counted of its own requests (PRD-051).
+    Usage,
 }
 
 /// One side region: whether it is open, and how wide.

@@ -22,8 +22,11 @@ use crate::spec::{CommandMeta, StoreNeed};
 /// A day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
+/// How many distinct paths a day keeps for each connection, service and resource (PRD-052).
+pub use crate::local::background::MAX_DAY_PATHS as PATHS_A_DAY;
+
 /// The day asked for is not one of the period.
-const NOT_IN_PERIOD: ErrorCode = error_code!("usage.day_not_in_period");
+pub const NOT_IN_PERIOD: ErrorCode = error_code!("usage.day_not_in_period");
 
 /// The periods the history is shown for (PRD-051).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

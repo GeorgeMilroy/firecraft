@@ -1314,7 +1314,7 @@ fn workspace(
                 match destination {
                     Destination::Start => screens.start(ui),
                     // This interface has no view of the log.
-                    Destination::Overview | Destination::Activity => {
+                    Destination::Overview | Destination::Activity | Destination::Usage => {
                         super::overview::none_open(ui);
                     }
                     Destination::Settings => screens.settings(ui),

@@ -446,12 +446,23 @@ impl AppView {
                 .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
                 .child(self.activity_view(pane, theme, cx));
         }
+        if let Some(pane) = self
+            .usage
+            .as_ref()
+            .filter(|_| self.front.destination == Destination::Usage)
+        {
+            let notice = self.store_notice(theme, cx);
+            return self
+                .workspace_region(theme, cx)
+                .children(notice.map(|notice| div().flex_none().p(theme.space.s).child(notice)))
+                .child(self.usage_view(pane, theme, cx));
+        }
         let (key, content) = match self.front.destination {
             Destination::Start if self.front.is_first_start() => {
                 (SharedString::from("first"), self.first_start(theme, cx))
             }
-            // Drawn above, the Activity view as soon as its pane is there.
-            Destination::Overview | Destination::Activity => {
+            // Drawn above, the Activity view and the usage history as soon as their panes are there.
+            Destination::Overview | Destination::Activity | Destination::Usage => {
                 (SharedString::default(), div().into_any_element())
             }
             Destination::Start => (SharedString::default(), self.home(theme, window, cx)),

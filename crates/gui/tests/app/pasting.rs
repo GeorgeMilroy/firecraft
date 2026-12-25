@@ -3,16 +3,17 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Setup, Stage};
 use gpui::Modifiers;
 use serde_json::{Value, json};
 
 use crate::changing::undo;
+use crate::columns::{headers, of_header};
 use crate::editing::{has, held};
-use crate::firestore::{collection, menu_of, says, select, stocked};
+use crate::firestore::{collection, ids, menu_of, says, select, stocked};
 use crate::pictures::{first, pictures};
 use crate::pressing::in_a_browser;
-use crate::querying::choose;
+use crate::querying::{choose, condition, last, types};
 use crate::rig::{PROJECT, Rig};
 use crate::say::assert_says;
 use crate::several::{peopled, result};
@@ -112,6 +113,72 @@ fn a_paste_begins_at_the_first_cell_of_the_block_that_is_taken() {
     rig.press(&mut stage, "secondary-v");
     assert_says(&mut stage, "users/ada");
     assert_says(&mut stage, "37, Integer");
+}
+
+/// The documents that a paste falls on are those that are shown, in the order and with the columns
+/// that are shown: not the next ones that were loaded, nor what is hidden between them.
+#[test]
+fn a_paste_falls_on_what_a_sorted_and_filtered_table_shows() {
+    covers!(UI: "UX-206", "FS-216", "SEC-052");
+    let rig = stocked();
+    let mut stage = rig.mount(Setup::new(1920.0, 1080.0));
+    collection(&rig, &mut stage, "users");
+    of_header(&rig, &mut stage, "age", "Sort, falling");
+    of_header(&rig, &mut stage, "score", "Move left");
+    of_header(&rig, &mut stage, "joined", "Hide the column");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    condition(&rig, &mut stage, "age", ">", "");
+    choose(&rig, &mut stage, "Type", "Integer");
+    let value = last(&mut stage, "TextInput", "Value");
+    stage.click(&value);
+    types(&rig, &mut stage, "40");
+    assert_eq!(ids(&mut stage), ["dana", "fumiko", "berto"]);
+    let shown = headers(&mut stage);
+    let mut shown = shown.iter().skip_while(|it| *it != "age");
+    let three = [shown.next(), shown.next(), shown.next()];
+    assert_eq!(three.map(Option::unwrap), ["age", "score", "name"]);
+    let all = ["ada", "berto", "chidi", "dana", "emil", "fumiko", "ghost"];
+    let stored = |rig: &Rig| all.map(|id| held(rig, &format!("users/{id}")).unwrap());
+    let mut wanted = stored(&rig);
+    let mut writes = |id: &str, (age, name, score): (&str, &str, f64)| {
+        let at = all.iter().position(|it| *it == id).unwrap();
+        wanted[at]["age"] = json!({"integerValue": age});
+        wanted[at]["name"] = json!({"stringValue": name});
+        wanted[at]["score"] = json!({"doubleValue": score});
+        wanted.clone()
+    };
+    rig.network.forget_sent();
+
+    paste(
+        &rig,
+        &mut stage,
+        "52",
+        "53\t1.5\tDana D.\n48\t2.5\tFumiko F.",
+    );
+    assert!(has(&mut stage, "Dialog", DIALOG));
+    assert_says(&mut stage, "It falls on 2 documents.");
+    for part in ["users/dana", "users/fumiko", "53, Integer", "2.5, Double"] {
+        assert_says(&mut stage, part);
+    }
+    assert!(!says(&mut stage, "users/berto"));
+    rig.click(&mut stage, "Button", "Paste into 2 documents");
+    types_the_project(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Paste into 2 documents");
+    assert_eq!(rig.network.commits(), 1);
+    writes("dana", ("53", "Dana D.", 1.5));
+    let both = writes("fumiko", ("48", "Fumiko F.", 2.5));
+    assert_eq!(stored(&rig), both);
+
+    // The second row that is shown is the last one of the three that was loaded.
+    paste(&rig, &mut stage, "48", "49\t3.5\tFumi");
+    assert_says(&mut stage, "users/fumiko");
+    assert_says(&mut stage, "49, Integer");
+    for other in ["users/dana", "users/berto"] {
+        assert!(!says(&mut stage, other), "{other}");
+    }
+    rig.click(&mut stage, "Button", "Paste into 1 document");
+    assert_eq!(rig.network.commits(), 2);
+    assert_eq!(stored(&rig), writes("fumiko", ("49", "Fumi", 3.5)));
 }
 
 #[test]

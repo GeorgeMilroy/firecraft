@@ -214,6 +214,10 @@ pub mod part {
     pub const LIST_COLUMN: f32 = 760.0;
     /// The share of black in a quiet control being pressed, whose ink may be the danger color.
     pub const QUIET_PRESS_MIX: f32 = 0.06;
+    /// How wide a character is in the monospace face, and in the interface face on average, as a
+    /// part of the size of the text.
+    pub const MONO_ADVANCE: f32 = 0.62;
+    pub const SANS_ADVANCE: f32 = 0.55;
     /// The opacity of the wash behind selected text.
     pub const WASH: f32 = 0.35;
 }
@@ -328,6 +332,8 @@ pub mod settings {
 
     /// A port of this computer.
     pub const PORTS: RangeInclusive<u32> = 1..=65_535;
+    /// The points columns of a fixed width take.
+    pub const COLUMN_WIDTHS: RangeInclusive<u32> = 64..=480;
     /// How often a request is sent in all.
     pub const ATTEMPTS: RangeInclusive<u32> = 1..=10;
     /// The days a kind of local history is kept.

@@ -13,6 +13,7 @@ use firecraft_ui_core::data_views::copy::{
 };
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::dates::number;
 use firecraft_ui_core::shortcuts;
 use gpui::{App, Entity};
 
@@ -75,8 +76,8 @@ pub(super) fn cells_words(block: Block) -> String {
     let (rows, columns) = block.size();
     tr!(
         "{rows} × {columns} cells",
-        rows = rows.to_string(),
-        columns = columns.to_string()
+        rows = number(rows),
+        columns = number(columns)
     )
 }
 
@@ -134,7 +135,7 @@ impl AppView {
             tr!(
                 "{selected}, {number} of them deleted",
                 selected = said,
-                number = gone.to_string()
+                number = number(gone)
             )
         })
     }

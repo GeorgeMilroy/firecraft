@@ -208,6 +208,7 @@ fn columns_of_a_result_are_copied_with_their_targets() {
     covers!(UI: "UX-217", "FS-211", "UX-028");
     let rig = peopled();
     let mut stage = result(&rig);
+    rig.adapt(&mut stage, wide());
     rows(&rig, &mut stage, "berto", "zoe");
     menu_of(&rig, &mut stage, "GridCell", "berto");
     let mut entries = usable(&rig, &mut stage);

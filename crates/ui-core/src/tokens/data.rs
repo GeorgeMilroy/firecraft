@@ -256,6 +256,8 @@ pub const LINE_NUMBER_WIDTH: f32 = 56.0;
 /// Typed JSON writes bytes in base64 and adds markers and indentation, so a document within its
 /// limit is written in a few times its size.
 pub const JSON_TEXT_PER_DOCUMENT_BYTE: usize = 4;
+/// The numbers of digits after the decimal separator that Settings offers (UX-212).
+pub const FRACTION_DIGITS: [u8; 7] = [0, 1, 2, 3, 4, 5, 6];
 /// The hexadecimal digits of a `\u` escape.
 pub const UNICODE_ESCAPE_DIGITS: usize = 4;
 /// A document at this share of its edition's limit, or more, is warned of (FS-029).

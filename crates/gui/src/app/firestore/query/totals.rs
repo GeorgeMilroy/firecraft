@@ -126,7 +126,10 @@ impl AppView {
                     })),
             )
             .children(up_to.map(|most| {
-                let words = tr!("up to {most}", most = most.to_string());
+                let words = tr!(
+                    "up to {most}",
+                    most = firecraft_ui_core::dates::number(most)
+                );
                 div()
                     .h(theme.control_compact)
                     .flex()

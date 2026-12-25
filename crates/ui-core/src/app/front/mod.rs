@@ -781,10 +781,8 @@ impl Front {
     /// How the values of documents are written, and the system's time zone where they follow it.
     #[must_use]
     pub fn display(&self) -> (DisplaySettings, &SystemTime) {
-        let settings = DisplaySettings {
-            time_zone: self.settings.shown().time_zone,
-            ..DisplaySettings::default()
-        };
+        let shown = self.settings.shown();
+        let settings = DisplaySettings::of(&shown.display, shown.time_zone);
         (settings, &self.system_time)
     }
 

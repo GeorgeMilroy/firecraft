@@ -51,7 +51,7 @@ fn its_shortcuts_are_those_of_a_mac() {
 fn a_reference_is_followed_with_cmd() {
     covers!(UI: "FS-204");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0).mac());
+    let mut stage = rig.mount(window(2_400.0, 1_000.0).mac());
     collection(&rig, &mut stage, "users");
     let follow = |stage: &mut _, held| {
         select(&rig, stage, "teams/blue", held);

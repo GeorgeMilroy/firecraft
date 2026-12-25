@@ -1,66 +1,13 @@
 //! The display settings of the data views (UX-212, UX-346, UX-201, UX-204), as one plain value
-//! the views are handed. Declaring them in the engine's table of settings, and reading them
-//! from there, is not this module's: a later package does both and fills this struct.
+//! the views are handed: the engine's settings of the same names ([`Display`]), with the time
+//! zone of ARC-072.
 
-use firecraft_engine::settings::TimeZone;
+pub use firecraft_engine::settings::display::{
+    DataFont, DataTextSize, FractionDigits, GeopointFormat, TimestampFormat,
+};
+use firecraft_engine::settings::{Display, TimeZone, display};
 
 use crate::tokens::data as limits;
-
-/// How a timestamp is written (`appearance.timestamp_format`, UX-212).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum TimestampFormat {
-    /// ISO 8601 to the microsecond, with the offset of the time zone it is shown in: the
-    /// default.
-    #[default]
-    Iso8601,
-    /// The locale's form.
-    Locale,
-    /// The pattern of `appearance.timestamp_pattern`.
-    Custom,
-}
-
-/// How many fraction digits a double shows (`appearance.fraction_digits`, UX-212).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FractionDigits {
-    /// As stored: the shortest text that reads back to the same double. The default.
-    #[default]
-    AsStored,
-    /// A fixed count, from 0 to 6, rounding when the value has more.
-    Fixed(u8),
-}
-
-/// How a geopoint is written (`appearance.geopoint_format`, UX-212).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum GeopointFormat {
-    /// Decimal degrees, the default.
-    #[default]
-    Decimal,
-    /// Degrees, minutes and seconds.
-    DegreesMinutesSeconds,
-}
-
-/// The face data values are drawn in (`appearance.data_font`, UX-346).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum DataFont {
-    /// The monospace face, the default.
-    #[default]
-    Monospace,
-    /// The interface face.
-    Interface,
-}
-
-/// The size data values are drawn at (`appearance.data_text_size`, UX-346): the sizes of the
-/// type scale's `mono-small`, `mono` and `body` steps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum DataTextSize {
-    /// 12 points.
-    Small,
-    /// 14 points, the default.
-    #[default]
-    Regular,
-    /// 16 points.
-    Large,
-}
 
 /// Every display setting of the data views, each with the default its row gives. These change
 /// only what is drawn: copy, edit and export always use the exact value (UX-066, UX-212).
@@ -120,33 +67,38 @@ pub struct DisplaySettings {
     pub column_width: f32,
 }
 
-/// The default of `appearance.timestamp_pattern`. Its letters are the syntax of the pattern,
-/// not words, and are written as bytes so that they are not taken for interface text.
-pub const DEFAULT_TIMESTAMP_PATTERN: &[u8] = b"yyyy-MM-dd HH:mm:ss.SSSSSS";
+/// The default of `appearance.timestamp_pattern`.
+pub const DEFAULT_TIMESTAMP_PATTERN: &[u8] = display::DEFAULT_TIMESTAMP_PATTERN.as_bytes();
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        Self {
-            timestamp_format: TimestampFormat::default(),
-            timestamp_pattern: String::from_utf8_lossy(DEFAULT_TIMESTAMP_PATTERN).into_owned(),
-            time_zone: TimeZone::default(),
-            number_grouping: false,
-            fraction_digits: FractionDigits::default(),
-            geopoint_format: GeopointFormat::default(),
-            id_length: None,
-            string_quotes: false,
-            empty_string_label: String::from("\"\""),
-            grid_lines: true,
-            data_font: DataFont::default(),
-            data_text_size: DataTextSize::default(),
-            inline_previews: true,
-            fixed_column_width: false,
-            column_width: limits::COLUMN_DEFAULT,
-        }
+        Self::of(&Display::default(), TimeZone::default())
     }
 }
 
 impl DisplaySettings {
+    /// What the settings `kept` say, with timestamps in `time_zone`.
+    #[must_use]
+    pub fn of(kept: &Display, time_zone: TimeZone) -> Self {
+        Self {
+            timestamp_format: kept.timestamp_format,
+            timestamp_pattern: kept.timestamp_pattern.clone(),
+            time_zone,
+            number_grouping: kept.number_grouping,
+            fraction_digits: kept.fraction_digits,
+            geopoint_format: kept.geopoint_format,
+            id_length: kept.id_length,
+            string_quotes: kept.string_quotes,
+            empty_string_label: kept.empty_string_label.clone(),
+            grid_lines: kept.grid_lines,
+            data_font: kept.data_font,
+            data_text_size: kept.data_text_size,
+            inline_previews: kept.inline_previews,
+            fixed_column_width: kept.fixed_column_width,
+            column_width: f32::from(kept.column_width),
+        }
+    }
+
     /// `id_length` within its range: a value outside 8 to 40 is held to the nearest end.
     #[must_use]
     pub fn id_length(&self) -> Option<usize> {

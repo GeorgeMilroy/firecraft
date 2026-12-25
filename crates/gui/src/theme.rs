@@ -13,6 +13,7 @@ use core::time::Duration;
 
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::appearance::{Look, ThemeChoice};
+use firecraft_ui_core::data_views::settings::{DataFont, DataTextSize};
 use firecraft_ui_core::status::Environment;
 use firecraft_ui_core::tokens::color::{self, Color, DataInks, Palette, Token};
 use firecraft_ui_core::tokens::workbench::{self, control, home, icon, palette, radius, row, text};
@@ -22,6 +23,8 @@ use firecraft_ui_core::tokens::{
 use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, px};
 
 pub use firecraft_ui_core::appearance::{Appearance, Density, Pointer};
+
+use crate::text::{MONO, SANS};
 
 /// Which of the two themes a [`Theme`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -221,6 +224,15 @@ pub struct TextSizes {
     pub mono_small: Pixels,
 }
 
+/// How values of data are drawn (UX-346).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DataText {
+    pub family: &'static str,
+    pub size: Pixels,
+    /// How wide a character is, as a part of the size.
+    pub advance: f32,
+}
+
 /// Every token of the design system, light or dark, at one appearance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -232,6 +244,7 @@ pub struct Theme {
     pub colors: Colors,
     pub space: Space,
     pub text: TextSizes,
+    pub data: DataText,
     pub line_height: f32,
     pub radius_row: Pixels,
     pub radius_control: Pixels,
@@ -274,6 +287,20 @@ pub struct Theme {
 }
 
 impl Global for Theme {}
+
+impl DataText {
+    fn of(font: DataFont, size: DataTextSize, scale: f32) -> Self {
+        let (family, advance) = match font {
+            DataFont::Monospace => (MONO, part::MONO_ADVANCE),
+            DataFont::Interface => (SANS, part::SANS_ADVANCE),
+        };
+        Self {
+            family,
+            size: px(f32::from(size.points()) * scale),
+            advance,
+        }
+    }
+}
 
 impl Theme {
     /// The theme `mode` with `appearance` applied.
@@ -326,6 +353,7 @@ impl Theme {
                 mono: long(text::MONO),
                 mono_small: long(text::MONO_SMALL),
             },
+            data: DataText::of(DataFont::default(), DataTextSize::default(), by),
             line_height: tokens::text::LINE_HEIGHT,
             radius_row: long(radius::ROW),
             radius_control: long(radius::CONTROL),
@@ -417,6 +445,15 @@ impl Theme {
                     wide(f32::from(elevation::DIALOG_BLUR)),
                 ],
             ],
+        }
+    }
+
+    /// The same theme with values of data in the face and the size the user chose (UX-346).
+    #[must_use]
+    pub fn with_data(self, font: DataFont, size: DataTextSize) -> Self {
+        Self {
+            data: DataText::of(font, size, self.scale),
+            ..self
         }
     }
 

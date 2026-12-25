@@ -2,7 +2,7 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Node, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 
 use crate::editing::{beside, editing, held, part};
 use crate::fields::from_header;
@@ -11,6 +11,11 @@ use crate::pictures::{ending, everywhere, first, pictures};
 use crate::querying::{as_json, building, choose, condition, last};
 use crate::rig::Rig;
 use crate::say::{fill, has, says};
+
+/// The widest window that is pictured, in which the names of the users are in view.
+fn roomy() -> Setup {
+    Setup::new(1_920.0, 1_080.0)
+}
 
 /// Pastes `text` over what `field` holds.
 fn paste(rig: &Rig, stage: &mut Stage<AppView>, field: &Node, text: &str) {
@@ -104,7 +109,7 @@ fn the_fields_of_a_document_change_no_line_break_that_is_pasted() {
 fn a_cell_changes_no_line_break_that_is_pasted() {
     covers!(UI: "FS-095", "UX-105", "UX-084");
     let rig = stocked();
-    let mut stage = rig.mount(first());
+    let mut stage = rig.mount(roomy());
     collection(&rig, &mut stage, "users");
     let cell = stage.tree().starting("GridCell", "Ada Example");
     stage.click(&cell);
@@ -115,12 +120,12 @@ fn a_cell_changes_no_line_break_that_is_pasted() {
     assert!(says(&mut stage, "Edit the whole document as JSON"));
     for setup in everywhere() {
         // The cell is in view here, and in the narrowest window rows are cards.
-        if (setup.width - 1_280.0).abs() < 1.0 {
+        if (setup.width - roomy().width).abs() < 1.0 {
             rig.adapt(&mut stage, setup);
             stage.matches(&format!("paste-refused-cell-{}", ending(setup)));
         }
     }
-    rig.adapt(&mut stage, first());
+    rig.adapt(&mut stage, roomy());
     refuses(&rig, &mut stage, AS_JSON, value);
     assert_eq!(rig.network.commits(), 0);
 }

@@ -59,6 +59,7 @@ mod several_filtered;
 mod several_finding;
 mod several_totals;
 mod shell;
+mod showing;
 mod standing;
 mod unread;
 mod usage;

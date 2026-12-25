@@ -50,6 +50,11 @@ const fn id_of(view: DataView) -> &'static str {
     }
 }
 
+/// What previews maps and arrays in one view.
+fn previews_name() -> String {
+    tr!("Previews of maps and arrays in this view")
+}
+
 impl AppView {
     pub(super) fn collection_body(
         &self,
@@ -191,6 +196,18 @@ impl AppView {
         } else {
             vec![query, ways.into_any_element()]
         };
+        if collection.looks.view != DataView::Json && is_roomy(self.class_in(tab)) {
+            let on = self.previews_values(tab);
+            controls.push(
+                Button::icon_only("previews", Icon::Eye, previews_name())
+                    .height(Height::Compact)
+                    .pressed(on)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.preview_values(tab, !on, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         if collection.looks.view != DataView::Table {
             return controls;
         }
@@ -610,6 +627,21 @@ impl AppView {
                 )
                 .into(),
             );
+            if collection.looks.view != DataView::Json {
+                let on = self.previews_values(tab);
+                let label = if on {
+                    tr!("Hide previews of maps and arrays")
+                } else {
+                    tr!("Show previews of maps and arrays")
+                };
+                let icon = if on { Icon::EyeOff } else { Icon::Eye };
+                offers.push(
+                    Deed::does(label, Some(icon), move |this, window, cx| {
+                        this.preview_values(tab, !on, window, cx);
+                    })
+                    .into(),
+                );
+            }
             if collection.looks.view == DataView::Table {
                 offers.push(Self::chooser_offer(false));
             }

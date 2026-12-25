@@ -3,6 +3,7 @@
 //! in line with what was read; the others wait until their tab is shown.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Display;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::{Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
+use firecraft_ui_core::app::front::firestore::collection::{Collection, Column as Known, DataView};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
 use firecraft_ui_core::app::front::firestore::query::in_short;
@@ -29,7 +30,8 @@ use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::NodePath;
-use firecraft_ui_core::dates::SystemTime;
+use firecraft_ui_core::data_views::value::characters_of;
+use firecraft_ui_core::dates::{SystemTime, number};
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
 use gpui::{
@@ -44,7 +46,6 @@ use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
 use crate::components::table::{Column, Event, Order, Places, Rows, Table, near, to_f64, whole};
 use crate::icons::DataIcon;
-use crate::text::Type;
 use crate::theme::Theme;
 
 /// The ways a tab shows its data, each with a view of its own.
@@ -244,8 +245,8 @@ struct Beside {
     panel: Entity<Details>,
     /// The ID of that document.
     id: String,
-    /// The row it shows, and the state of the rows it is from.
-    of: (usize, u64),
+    /// The row it shows, the state of the rows it is from, and how values are shown.
+    of: (usize, u64, DisplaySettings),
     links: Vec<Option<Reference>>,
     _events: [Subscription; 2],
 }
@@ -350,10 +351,8 @@ impl Pane {
 
 /// How wide `characters` are drawn in the face of data.
 pub(super) fn wide(characters: usize, theme: &Theme) -> f32 {
-    /// The width of a character of the monospace face, as a part of its size.
-    const ADVANCE: f32 = 0.62;
     let count = u16::try_from(characters).unwrap_or(u16::MAX);
-    f32::from(count) * ADVANCE * f32::from(Type::MonoSmall.size(theme))
+    f32::from(count) * theme.data.advance * f32::from(theme.data.size)
 }
 
 /// The lines of a card, whose title is the ID: the pinned columns first (FS-021).
@@ -370,14 +369,41 @@ pub(super) fn card_lines(collection: &Collection) -> Vec<Line> {
         .collect()
 }
 
-fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
+/// How wide the column `column` is when the user gave it no width of its own: the one width that
+/// Settings gives all columns, or as wide as its header, of `head` characters and what stands
+/// beside its name, and the values of the first page need (UX-201).
+pub(super) fn own_width(
+    column: &Known,
+    (head, beside): (usize, f32),
+    show: Option<&Showing>,
+    theme: &Theme,
+) -> f32 {
+    let settings = show.map(|show| &show.settings);
+    if let Some(settings) = settings.filter(|it| it.fixed_column_width) {
+        return settings.column_width() * theme.scale;
+    }
+    let mut characters = column.characters;
+    if let Some(show) = show {
+        // How the values are written is not known where they are counted.
+        let of = |kind| characters_of(kind, &show.context());
+        characters = characters.max(column.kind.and_then(of).unwrap_or(0));
+        if column.key == ColumnKey::Id
+            && let Some(most) = show.settings.id_length()
+        {
+            characters = characters.min(most.saturating_add(1));
+        }
+    }
+    let sides =
+        2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
+    wide(characters, theme).max(wide(head, theme) + beside) + sides
+}
+
+fn table_columns(collection: &Collection, show: &Showing, theme: &Theme) -> Vec<Column> {
     let mut sort = collection.sort();
     if sort.is_empty() {
         sort = collection.server_sort();
     }
     let [narrow, widest] = theme.widths.column;
-    let sides =
-        2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
     let laid = collection.laid();
     laid.shown_columns()
         .iter()
@@ -403,9 +429,7 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
             let width = laid
                 .width_of(&column.key)
                 .map(|width| width * theme.scale)
-                .unwrap_or_else(|| {
-                    wide(column.characters, theme).max(wide(head, theme) + arrow) + sides
-                })
+                .unwrap_or_else(|| own_width(column, (head, arrow), Some(show), theme))
                 .clamp(narrow, widest);
             let place = at.map_or(0, |at| at.saturating_add(1));
             let drawn = Column::new(name, label, width).order(order);
@@ -450,14 +474,53 @@ fn tree_columns(names: usize, compact: bool, theme: &Theme) -> Vec<Column> {
 }
 
 /// That the server counted `count` documents, which need not all be loaded (UX-128).
-pub(super) fn server_counted(count: impl ToString) -> String {
-    tr!(
-        "Counted by the server: {number}",
-        number = count.to_string()
-    )
+pub(super) fn server_counted(count: impl Display) -> String {
+    tr!("Counted by the server: {number}", number = number(count))
 }
 
 impl AppView {
+    /// How the values that `tab` shows are written: as Settings says, with what was chosen for its
+    /// view (UX-204).
+    fn display_in(&self, tab: TabId) -> DisplaySettings {
+        let mut settings = self.front.display().0;
+        let collection = self.front.firestore.collection(tab);
+        if let Some(previews) = collection.and_then(|it| it.looks.previews) {
+            settings.inline_previews = previews;
+        }
+        settings
+    }
+
+    /// Whether the collection in `tab` previews maps and arrays on their line.
+    pub(super) fn previews_values(&self, tab: TabId) -> bool {
+        self.display_in(tab).inline_previews
+    }
+
+    /// Previews them or not, in this view alone.
+    pub(super) fn preview_values(
+        &mut self,
+        tab: TabId,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.looks.previews = Some(on);
+        }
+        self.settle(window, cx);
+    }
+
+    /// As [`Self::showing`], for what `tab` shows.
+    pub(super) fn showing_in(
+        &self,
+        tab: TabId,
+        this: &firecraft_model::firestore::DatabaseName,
+    ) -> Showing {
+        Showing {
+            settings: self.display_in(tab),
+            ..self.showing(this)
+        }
+    }
+
     pub(super) fn showing(&self, this: &firecraft_model::firestore::DatabaseName) -> Showing {
         let (settings, system) = self.front.display();
         Showing {
@@ -566,7 +629,7 @@ impl AppView {
             folds: pane.folds,
             form,
             preview: None,
-            settings: self.front.display().0,
+            settings: self.display_in(tab),
             scale: Theme::of(cx).scale,
             compact: self.class_in(tab) == LayoutClass::Compact,
         }
@@ -594,12 +657,12 @@ impl AppView {
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
         if stale {
-            let show = self.showing(collection.this());
+            let show = self.showing_in(tab, collection.this());
             let name = tr!("Documents of {collection}", collection = pane.spot.id());
             match way {
                 Way::Table | Way::Cards => {
+                    let columns = table_columns(collection, &show, &theme);
                     let documents = Rc::new(Documents::new(collection, show));
-                    let columns = table_columns(collection, &theme);
                     let selected = collection.selected().clone();
                     let all = collection.is_all_selected();
                     let held = Held::Documents(documents.clone());
@@ -755,13 +818,17 @@ impl AppView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Entity<Table> {
+        let ruled = seen.settings.grid_lines;
         if let Some(kept) = pane.kept.get_mut(&way)
             && let Surface::Grid(table) = &kept.surface
         {
             let table = table.clone();
             table.update(cx, |table, cx| {
+                table.set_ruled(ruled, cx);
                 // The widths the user gave the columns of a tree stay.
-                let resized = kept.seen.scale != seen.scale || kept.seen.compact != seen.compact;
+                let resized = kept.seen.scale != seen.scale
+                    || kept.seen.compact != seen.compact
+                    || kept.seen.settings != seen.settings;
                 if way != Way::Tree || resized {
                     table.set_columns(columns, cx);
                 }
@@ -787,7 +854,8 @@ impl AppView {
         }
         let table = cx.new(|cx| {
             let bars = [tr!("Rows").into(), tr!("Columns").into()];
-            let table = Table::new(name, bars, columns, rows, cx);
+            let mut table = Table::new(name, bars, columns, rows, cx).data();
+            table.set_ruled(ruled, cx);
             match way {
                 Way::Table | Way::Cards => {
                     let table = table.numbered().movable();
@@ -938,10 +1006,11 @@ impl AppView {
         if let Some(beside) = &pane.beside {
             offer(&beside.panel, cx);
         }
+        let show = self.showing(collection.this());
+        let of = (of.0, of.1, show.settings.clone());
         if pane.beside.as_ref().is_some_and(|beside| beside.of == of) {
             return;
         }
-        let show = self.showing(collection.this());
         let (fields, links) = fields_of(row, &show);
         // The fields that were not asked for are not said to be missing.
         let title = if collection.is_partial() {

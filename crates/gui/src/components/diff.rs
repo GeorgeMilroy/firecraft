@@ -9,6 +9,7 @@ use firecraft_ui_core::data_views::compared::{Compared, Excerpt};
 use firecraft_ui_core::data_views::diff::{Change, ChangeKind, RecordDiff};
 use firecraft_ui_core::data_views::diff_state::{Content, DiffState};
 use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::dates::number;
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, Div, Rgba, Role, SharedString, Window, div};
 
@@ -91,7 +92,7 @@ impl Differences {
             .child(
                 div()
                     .flex_none()
-                    .typeset(Type::MonoSmall, theme)
+                    .typeset(Type::Data, theme)
                     .text_color(ink)
                     .child(mark.to_string()),
             )
@@ -155,7 +156,7 @@ impl Differences {
                     .flex()
                     .items_start()
                     .gap(theme.space.s)
-                    .typeset(Type::Mono, theme)
+                    .typeset(Type::Data, theme)
                     .child(
                         div()
                             .flex_none()
@@ -194,8 +195,8 @@ impl Differences {
         (count > 1).then(|| {
             let at = tr!(
                 "{number} of {total}",
-                number = self.state.current().saturating_add(1).to_string(),
-                total = count.to_string()
+                number = number(self.state.current().saturating_add(1)),
+                total = number(count)
             );
             div()
                 .flex_none()

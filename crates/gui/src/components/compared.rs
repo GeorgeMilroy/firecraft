@@ -35,7 +35,7 @@ pub(super) fn version(excerpt: &Excerpt, theme: &Theme) -> Div {
         part.children(inert_pieces(text).into_iter().map(|piece| {
             div()
                 .w_full()
-                .typeset(Type::MonoSmall, theme)
+                .typeset(Type::Data, theme)
                 .text_color(c.text)
                 .child(piece)
         }))

@@ -178,7 +178,7 @@ fn a_database_is_marked_and_taken_off_the_list_from_its_menus_and_the_palette() 
 fn every_entry_of_a_menu_of_a_cell_is_in_the_palette() {
     covers!(UI: "UX-028", "FS-301");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     // A value and a reference; the ID is met in the tree.
     for cell in ["Berto Example", "teams/blue"] {
@@ -193,7 +193,7 @@ fn every_entry_of_a_menu_of_a_cell_is_in_the_palette() {
 fn every_entry_of_a_menu_of_a_column_and_of_a_place_is_in_the_palette() {
     covers!(UI: "UX-028", "FS-301");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     menu_of(&rig, &mut stage, "ColumnHeader", "name");
     let entries = usable(&rig, &mut stage);
@@ -213,7 +213,7 @@ fn every_entry_of_a_menu_of_a_column_and_of_a_place_is_in_the_palette() {
 fn every_entry_of_a_menu_of_a_document_in_the_path_is_in_the_palette() {
     covers!(UI: "UX-028", "UX-314");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     select(&rig, &mut stage, "ada", Modifiers::none());
     rig.press(&mut stage, "enter");
@@ -346,6 +346,7 @@ fn what_cannot_be_written_is_offered_with_the_reason() {
         closes(&rig, &mut stage);
     }
     rig.click(&mut stage, "TreeItem", "users");
+    rig.adapt(&mut stage, window(2_400.0, 1_000.0));
     cell_menu(&rig, &mut stage, "Ada Example");
     for entry in [
         "Edit the value",
@@ -526,7 +527,7 @@ fn a_collection_is_added_with_its_first_document() {
 fn a_reference_is_followed_in_a_new_tab() {
     covers!(UI: "FS-204");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     let selected = |stage: &mut Stage<AppView>| {
         let tree = stage.tree();

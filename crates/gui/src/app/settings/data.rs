@@ -16,6 +16,7 @@ use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{capability, vault};
+use firecraft_ui_core::dates::size;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::wire;
 use gpui::prelude::*;
@@ -139,10 +140,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let says = tr!(
-            one: "{count} record, {bytes} bytes. {kept}",
-            other: "{count} records, {bytes} bytes. {kept}",
+            one: "{count} record, {size}. {kept}",
+            other: "{count} records, {size}. {kept}",
             count = summary.records,
-            bytes = summary.bytes,
+            size = size(summary.bytes),
             kept = retention(summary.retention),
         );
         let nothing = (summary.bytes == 0).then(|| tr!("Nothing of this kind is saved."));

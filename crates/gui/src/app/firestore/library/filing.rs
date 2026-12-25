@@ -13,6 +13,7 @@ use firecraft_ui_core::app::front::firestore::filing::queries::Importing;
 use firecraft_ui_core::app::front::firestore::library::{Exported, LibraryDeed, session_words};
 use firecraft_ui_core::app::importing::choice_words;
 use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::dates::number;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, Div, ElementId, Role, Stateful, Window, div};
@@ -348,9 +349,9 @@ impl AppView {
         }
         let shown = tr!(
             "{first} to {last} of {total}",
-            first = first.to_string(),
-            last = last.to_string(),
-            total = total.to_string()
+            first = number(first),
+            last = number(last),
+            total = number(total)
         );
         let turn = |id: ElementId, label: String, on: bool, can: bool, why: String| {
             let turns = turns(on);

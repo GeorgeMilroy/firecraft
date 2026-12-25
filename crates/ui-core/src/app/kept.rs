@@ -17,12 +17,14 @@ use firecraft_engine::settings::{Settings, TABLE};
 use firecraft_engine::{Changes, Given, Invocation, Invoker, StoreState};
 use firecraft_model::Error;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use super::confirming::{Question, Statement};
 use super::following::ended;
 use super::preferences::{PreferenceStore, Preferences};
 use super::settings::Setting;
 use crate::data_views::previews::RecordPreview;
+use crate::wire;
 
 /// A `settings.set` on its way.
 struct Write {
@@ -407,8 +409,18 @@ const fn readable(state: &StoreState) -> bool {
 }
 
 /// The engine's key of `setting`: the one key whose value changes when only that setting does.
-/// The interface names no key itself, so a key the engine renames cannot drift from it.
+/// The interface names no key itself, so a key the engine renames cannot drift from it. Each is
+/// found once, since the screen asks for the keys of all it shows whenever it is drawn.
 pub fn key_of(setting: Setting) -> Option<&'static str> {
+    static KEYS: OnceLock<BTreeMap<Setting, &'static str>> = OnceLock::new();
+    let keys = KEYS.get_or_init(|| {
+        let known = |setting| Some((setting, find_key(setting)?));
+        Setting::ALL.into_iter().filter_map(known).collect()
+    });
+    keys.get(&setting).copied()
+}
+
+fn find_key(setting: Setting) -> Option<&'static str> {
     let base = Preferences::default();
     let mut changed = base.clone();
     match setting {
@@ -423,7 +435,15 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
             changed.clock = firecraft_engine::settings::ClockFormat::TwentyFourHour;
         }
         Setting::RecordPreview => changed.record_preview = RecordPreview::Whole.into(),
-        Setting::FindEmulators | Setting::Capture | Setting::SuccessToasts | Setting::CostMeter => {
+        Setting::FindEmulators
+        | Setting::Capture
+        | Setting::SuccessToasts
+        | Setting::CostMeter
+        | Setting::GridLines
+        | Setting::FixedColumnWidth
+        | Setting::InlinePreviews
+        | Setting::NumberGrouping
+        | Setting::StringQuotes => {
             setting.turn(&mut changed, !setting.is_on(&base).unwrap_or_default());
         }
         Setting::HubPort => changed.emulator_hub_port = base.emulator_hub_port.saturating_sub(1),
@@ -434,7 +454,21 @@ pub fn key_of(setting: Setting) -> Option<&'static str> {
         Setting::ToastPosition => {
             changed.toast_position = firecraft_engine::settings::ToastPosition::TopLeft;
         }
-        Setting::PageSize
+        Setting::DataFont
+        | Setting::DataTextSize
+        | Setting::TimestampFormat
+        | Setting::FractionDigits
+        | Setting::GeopointFormat
+        | Setting::DigitGrouping => {
+            let first = setting.chosen(&base) == Some(0);
+            setting.choose(&mut changed, usize::from(first));
+        }
+        Setting::TimestampPattern | Setting::EmptyStringLabel | Setting::IdLength => {
+            // A text that each of them takes and none has by default.
+            let _ = setting.set_text(&mut changed, wire!("9"));
+        }
+        Setting::ColumnWidth
+        | Setting::PageSize
         | Setting::ToastSeconds
         | Setting::RetryAttempts
         | Setting::LargeRead

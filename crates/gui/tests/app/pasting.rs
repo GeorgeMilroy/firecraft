@@ -199,7 +199,7 @@ fn what_does_not_fit_is_named_and_nothing_is_sent() {
     assert!(!has(&mut stage, "Dialog", DIALOG));
     assert_says(&mut stage, "The pasted block is 9 rows by 1 columns");
     paste(&rig, &mut stage, "36", &"1\n".repeat(1_001));
-    assert_says(&mut stage, "more than the 1000 cells");
+    assert_says(&mut stage, "more than the 1,000 cells");
     assert_eq!(rig.network.sent(), Vec::<String>::new());
 }
 

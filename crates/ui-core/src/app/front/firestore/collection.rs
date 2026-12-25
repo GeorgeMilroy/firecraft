@@ -56,6 +56,7 @@ use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortK
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::{NodePath, Step as TreeStep};
 use crate::dates::SystemTime;
+use crate::dates::number;
 use crate::tokens::data::{LET_GO_AT_ONCE, TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
@@ -87,6 +88,9 @@ pub struct Looks {
     pub view: DataView,
     /// The table in place of cards in the Compact class (UX-043).
     pub as_table: bool,
+    /// Whether maps and arrays are previewed on their line, where the user chose it for this view
+    /// (UX-204). Without a choice, Settings says it.
+    pub previews: Option<bool>,
     /// The details panel is open.
     pub details: bool,
     /// The runs of the database are shown in place of the written query.
@@ -106,6 +110,7 @@ impl std::fmt::Debug for Looks {
         f.debug_struct(wire!("looks"))
             .field(wire!("view"), &self.view)
             .field(wire!("as_table"), &self.as_table)
+            .field(wire!("previews"), &self.previews)
             .field(wire!("details"), &self.details)
             .field(wire!("runs"), &self.runs)
             .field(wire!("open"), &self.open.len())
@@ -348,6 +353,8 @@ enum Aim {
 pub(super) struct Outlook {
     pub view: DataView,
     pub as_table: bool,
+    /// Whether maps and arrays are previewed, when that was chosen for this view (UX-204).
+    pub previews: Option<bool>,
     /// The order of FireCraft's own that the loaded rows stand in.
     pub sort: Vec<SortKey>,
     /// The layout of the columns, when the user arranged them.
@@ -780,6 +787,7 @@ impl Collection {
         let looked = kept.looked;
         collection.looks.view = looked.view;
         collection.looks.as_table = looked.as_table;
+        collection.looks.previews = looked.previews;
         collection.looks.details = kept.details;
         let plain = collection.plain();
         let same = again || kept.by == plain;
@@ -823,6 +831,7 @@ impl Collection {
         Outlook {
             view: self.looks.view,
             as_table: self.looks.as_table,
+            previews: self.looks.previews,
             sort: if stands {
                 self.shown.sort.clone()
             } else {
@@ -1853,8 +1862,8 @@ impl Collection {
         let total = self.shown.rows.len();
         Some(tr!(
             "{shown} of {total} loaded rows",
-            shown = shown.saturating_sub(self.shown.gone_passing).to_string(),
-            total = total.saturating_sub(self.marks().deleted).to_string()
+            shown = number(shown.saturating_sub(self.shown.gone_passing)),
+            total = number(total.saturating_sub(self.marks().deleted))
         ))
     }
 

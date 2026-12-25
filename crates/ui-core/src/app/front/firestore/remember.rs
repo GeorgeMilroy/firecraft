@@ -174,6 +174,9 @@ impl Stood {
     }
 }
 
+/// Whether a view previews maps and arrays, among what a tab keeps of its own.
+const PREVIEWS: &str = wire!("previews");
+
 const fn name_of(view: DataView) -> &'static str {
     match view {
         DataView::Table => wire!("table"),
@@ -225,6 +228,14 @@ fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Opt
             None => own.push((key.to_owned(), value)),
         }
     }
+    // An older build leaves it as it is.
+    if before.previews != looked.previews {
+        own.retain(|(name, _)| name != PREVIEWS);
+        let chosen = looked
+            .previews
+            .map(|on| (PREVIEWS.to_owned(), Json::Bool(on)));
+        own.extend(chosen);
+    }
     let preview = |looked: &Outlook| looked.columns.as_ref().and_then(|it| it.preview.clone());
     let record = preview(looked);
     if preview(&before) != record {
@@ -267,6 +278,8 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
         .unwrap_or_default();
     let preview = part_of(&state.preview);
     let own = |name: &str| preview.as_ref().and_then(|own| text(own, name));
+    let previews = preview.as_ref().and_then(|own| own.as_object());
+    let previews = previews.and_then(|own| own.iter().find(|(name, _)| name == PREVIEWS));
     let stood = Stood::ALL
         .into_iter()
         .find(|stood| own(wire!("query")) == Some(stood.name()))
@@ -274,6 +287,10 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
     let looked = Outlook {
         view,
         as_table: own(wire!("cards")) == Some(name_of(DataView::Table)),
+        previews: previews.and_then(|(_, value)| match value {
+            Json::Bool(on) => Some(*on),
+            _ => None,
+        }),
         sort: sort_from(&state.sort),
         columns: with_preview(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,
@@ -508,6 +525,7 @@ fn without_rows(looked: &Outlook) -> Arc<Outlook> {
         saved: None,
         view: looked.view,
         as_table: looked.as_table,
+        previews: looked.previews,
     })
 }
 

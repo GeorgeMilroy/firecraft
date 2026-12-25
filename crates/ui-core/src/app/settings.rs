@@ -3,6 +3,10 @@
 
 use std::ops::RangeInclusive;
 
+use firecraft_engine::settings::display::{
+    DataFont, DataTextSize, DigitGrouping, FractionDigits, GeopointFormat, ID_LENGTHS,
+    MAX_LABEL_CHARS, MAX_PATTERN_CHARS, TimestampFormat, is_plain_text,
+};
 use firecraft_engine::settings::{self, ClockFormat, SwitcherGrouping, TimeZone, ToastPosition};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
@@ -12,6 +16,7 @@ use super::preferences::{MotionChoice, Preferences};
 use crate::appearance::{Appearance, Density, ThemeChoice};
 use crate::data_views::previews::PreviewMode;
 use crate::tokens;
+use crate::tokens::data::FRACTION_DIGITS;
 use crate::tokens::settings as numbers;
 
 /// The sections of the screen, in order.
@@ -86,6 +91,21 @@ impl Section {
                 Setting::TimeZone,
                 Setting::Clock,
                 Setting::RecordPreview,
+                Setting::DataFont,
+                Setting::DataTextSize,
+                Setting::GridLines,
+                Setting::FixedColumnWidth,
+                Setting::ColumnWidth,
+                Setting::InlinePreviews,
+                Setting::TimestampFormat,
+                Setting::TimestampPattern,
+                Setting::NumberGrouping,
+                Setting::FractionDigits,
+                Setting::GeopointFormat,
+                Setting::IdLength,
+                Setting::StringQuotes,
+                Setting::EmptyStringLabel,
+                Setting::DigitGrouping,
             ],
             Self::Behavior => &[
                 Setting::FindEmulators,
@@ -140,6 +160,26 @@ pub enum Setting {
     Clock,
     /// What a closed document of the tree shows on its line (UX-209).
     RecordPreview,
+    /// The face and the size of data (UX-346).
+    DataFont,
+    DataTextSize,
+    /// The lines and the columns of tables (UX-212, UX-201).
+    GridLines,
+    FixedColumnWidth,
+    ColumnWidth,
+    /// Previews of maps and arrays on one line (UX-204).
+    InlinePreviews,
+    /// How values are written (UX-212).
+    TimestampFormat,
+    TimestampPattern,
+    NumberGrouping,
+    FractionDigits,
+    GeopointFormat,
+    IdLength,
+    StringQuotes,
+    EmptyStringLabel,
+    /// The digits of the interface's own numbers (ARC-094).
+    DigitGrouping,
     FindEmulators,
     HubPort,
     UiPort,
@@ -172,7 +212,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 44] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
@@ -180,6 +220,21 @@ impl Setting {
         Self::TimeZone,
         Self::Clock,
         Self::RecordPreview,
+        Self::DataFont,
+        Self::DataTextSize,
+        Self::GridLines,
+        Self::FixedColumnWidth,
+        Self::ColumnWidth,
+        Self::InlinePreviews,
+        Self::TimestampFormat,
+        Self::TimestampPattern,
+        Self::NumberGrouping,
+        Self::FractionDigits,
+        Self::GeopointFormat,
+        Self::IdLength,
+        Self::StringQuotes,
+        Self::EmptyStringLabel,
+        Self::DigitGrouping,
         Self::FindEmulators,
         Self::HubPort,
         Self::UiPort,
@@ -214,6 +269,21 @@ impl Setting {
             Self::TimeZone => tr!("Time zone"),
             Self::Clock => tr!("Clock"),
             Self::RecordPreview => tr!("Preview of a document"),
+            Self::DataFont => tr!("Font of data"),
+            Self::DataTextSize => tr!("Text size of data"),
+            Self::GridLines => tr!("Grid lines"),
+            Self::FixedColumnWidth => tr!("Same width for every column"),
+            Self::ColumnWidth => tr!("Column width"),
+            Self::InlinePreviews => tr!("Previews of maps and arrays"),
+            Self::TimestampFormat => tr!("Timestamps"),
+            Self::TimestampPattern => tr!("Timestamp pattern"),
+            Self::NumberGrouping => tr!("Group the digits of data"),
+            Self::FractionDigits => tr!("Digits after the decimal point"),
+            Self::GeopointFormat => tr!("Geopoints"),
+            Self::IdLength => tr!("Length of identifiers"),
+            Self::StringQuotes => tr!("Quotes around strings"),
+            Self::EmptyStringLabel => tr!("Label of an empty string"),
+            Self::DigitGrouping => tr!("Digits of FireCraft's own numbers"),
             Self::FindEmulators => tr!("Find emulators at start"),
             Self::HubPort => tr!("Emulator Hub port"),
             Self::UiPort => tr!("Emulator UI port"),
@@ -260,6 +330,21 @@ impl Setting {
             | Self::TimeZone
             | Self::Clock
             | Self::RecordPreview
+            | Self::DataFont
+            | Self::DataTextSize
+            | Self::GridLines
+            | Self::FixedColumnWidth
+            | Self::ColumnWidth
+            | Self::InlinePreviews
+            | Self::TimestampFormat
+            | Self::TimestampPattern
+            | Self::NumberGrouping
+            | Self::FractionDigits
+            | Self::GeopointFormat
+            | Self::IdLength
+            | Self::StringQuotes
+            | Self::EmptyStringLabel
+            | Self::DigitGrouping
             | Self::SwitcherGrouping
             | Self::ToastPosition
             | Self::ToastSeconds
@@ -322,6 +407,47 @@ impl Setting {
             Self::RecordPreview => tr!(
                 "What a closed document shows on its line in a tree. A choice for a collection \
                  path goes before it."
+            ),
+            Self::DataFont => tr!("The font of values in tables, trees and details."),
+            Self::DataTextSize => {
+                tr!("How large values are, in points, on top of the interface scale.")
+            }
+            Self::GridLines => tr!("Lines between the rows and the columns of a table of data."),
+            Self::FixedColumnWidth => tr!(
+                "Without it, a column is as wide as its name and the values of the first page \
+                 need. A width you dragged stays."
+            ),
+            Self::ColumnWidth => {
+                tr!("The width in points that columns have while all are given the same.")
+            }
+            Self::InlinePreviews => tr!(
+                "Show the first entries of a map or an array on its line. The toolbar of a \
+                 collection changes it for that view."
+            ),
+            Self::TimestampFormat => tr!(
+                "How dates and times in your data are written. What you copy or export stays \
+                 exact, here and in the settings below."
+            ),
+            Self::TimestampPattern => tr!(
+                "Used while timestamps have your own pattern: yyyy, MM, dd, HH, mm, ss, SSS, \
+                 SSSSSS and XXX stand for the year, month, day, hour, minute, second, \
+                 milliseconds, microseconds and offset. Text in single quotes is kept."
+            ),
+            Self::NumberGrouping => tr!("Show 1234567 in your data as 1,234,567."),
+            Self::FractionDigits => tr!(
+                "A number that has more digits is rounded on screen and marked as shown \
+                 approximately."
+            ),
+            Self::GeopointFormat => tr!("How the places in your data are written."),
+            Self::IdLength => tr!(
+                "Show only this many characters of a document's ID, from 8 to 40. Leave it empty \
+                 to show the whole ID."
+            ),
+            Self::StringQuotes => tr!("Put quotes around the strings in your data."),
+            Self::EmptyStringLabel => tr!("What is shown where a string has no characters."),
+            Self::DigitGrouping => tr!(
+                "Whether counts and sizes that FireCraft shows are written as 1,234 or 1234. \
+                 Your data has its own setting."
             ),
             Self::FindEmulators => tr!(
                 "When FireCraft starts, look for emulators running on this computer and list \
@@ -419,6 +545,21 @@ impl Setting {
             Self::TimeZone => tr!("Reset time zone"),
             Self::Clock => tr!("Reset clock"),
             Self::RecordPreview => tr!("Reset preview of a document"),
+            Self::DataFont => tr!("Reset font of data"),
+            Self::DataTextSize => tr!("Reset text size of data"),
+            Self::GridLines => tr!("Reset grid lines"),
+            Self::FixedColumnWidth => tr!("Reset same width for every column"),
+            Self::ColumnWidth => tr!("Reset column width"),
+            Self::InlinePreviews => tr!("Reset previews of maps and arrays"),
+            Self::TimestampFormat => tr!("Reset timestamps"),
+            Self::TimestampPattern => tr!("Reset timestamp pattern"),
+            Self::NumberGrouping => tr!("Reset grouping the digits of data"),
+            Self::FractionDigits => tr!("Reset digits after the decimal point"),
+            Self::GeopointFormat => tr!("Reset geopoints"),
+            Self::IdLength => tr!("Reset length of identifiers"),
+            Self::StringQuotes => tr!("Reset quotes around strings"),
+            Self::EmptyStringLabel => tr!("Reset label of an empty string"),
+            Self::DigitGrouping => tr!("Reset digits of FireCraft's own numbers"),
             Self::FindEmulators => tr!("Reset finding emulators at start"),
             Self::HubPort => tr!("Reset Emulator Hub port"),
             Self::UiPort => tr!("Reset Emulator UI port"),
@@ -449,6 +590,7 @@ impl Setting {
     pub const fn numbers(self) -> Option<RangeInclusive<u32>> {
         Some(match self {
             Self::HubPort | Self::UiPort => numbers::PORTS,
+            Self::ColumnWidth => numbers::COLUMN_WIDTHS,
             Self::PageSize => firecraft_engine::firestore::PAGE_SIZES,
             Self::RetryAttempts => numbers::ATTEMPTS,
             Self::ToastSeconds => numbers::TOAST_SECONDS,
@@ -473,6 +615,7 @@ impl Setting {
         Some(match self {
             Self::HubPort => preferences.emulator_hub_port as u32,
             Self::UiPort => preferences.emulator_ui_port as u32,
+            Self::ColumnWidth => preferences.display.column_width as u32,
             Self::PageSize => preferences.page_size,
             Self::RetryAttempts => preferences.retry_attempts,
             Self::ToastSeconds => preferences.toast_seconds,
@@ -541,6 +684,10 @@ impl Setting {
             Self::UiPort => {
                 preferences.emulator_ui_port = port.unwrap_or(preferences.emulator_ui_port);
             }
+            Self::ColumnWidth => {
+                let display = &mut preferences.display;
+                display.column_width = port.unwrap_or(display.column_width);
+            }
             Self::PageSize => preferences.page_size = number,
             Self::RetryAttempts => preferences.retry_attempts = number,
             Self::ToastSeconds => preferences.toast_seconds = number,
@@ -567,6 +714,11 @@ impl Setting {
             Self::Capture => Some(preferences.capture),
             Self::SuccessToasts => Some(preferences.success_toasts),
             Self::CostMeter => Some(preferences.cost_meter),
+            Self::GridLines => Some(preferences.display.grid_lines),
+            Self::FixedColumnWidth => Some(preferences.display.fixed_column_width),
+            Self::InlinePreviews => Some(preferences.display.inline_previews),
+            Self::NumberGrouping => Some(preferences.display.number_grouping),
+            Self::StringQuotes => Some(preferences.display.string_quotes),
             _ => None,
         }
     }
@@ -578,6 +730,11 @@ impl Setting {
             Self::Capture => preferences.capture = on,
             Self::SuccessToasts => preferences.success_toasts = on,
             Self::CostMeter => preferences.cost_meter = on,
+            Self::GridLines => preferences.display.grid_lines = on,
+            Self::FixedColumnWidth => preferences.display.fixed_column_width = on,
+            Self::InlinePreviews => preferences.display.inline_previews = on,
+            Self::NumberGrouping => preferences.display.number_grouping = on,
+            Self::StringQuotes => preferences.display.string_quotes = on,
             _ => {}
         }
     }
@@ -618,6 +775,62 @@ impl Setting {
             .map_or(Ok(number), Err)
     }
 
+    /// Its text in `preferences`, when it is one; an identifier shown whole is no text.
+    #[must_use]
+    pub fn text(self, preferences: &Preferences) -> Option<String> {
+        let display = &preferences.display;
+        match self {
+            Self::TimestampPattern => Some(display.timestamp_pattern.clone()),
+            Self::EmptyStringLabel => Some(display.empty_string_label.clone()),
+            Self::IdLength => Some(
+                display
+                    .id_length
+                    .map_or_else(String::new, |length| length.to_string()),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Takes `text` into `preferences`; a setting that is no text stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// The sentence to show under the field: the text is not taken.
+    pub fn set_text(self, preferences: &mut Preferences, text: &str) -> Result<(), String> {
+        let display = &mut preferences.display;
+        let plain = |most: usize| {
+            if is_plain_text(text, most) {
+                Ok(text.to_owned())
+            } else {
+                Err(tr!(
+                    "Enter from 1 to {most} characters, none of them invisible.",
+                    most = most
+                ))
+            }
+        };
+        match self {
+            Self::TimestampPattern => display.timestamp_pattern = plain(MAX_PATTERN_CHARS)?,
+            Self::EmptyStringLabel => display.empty_string_label = plain(MAX_LABEL_CHARS)?,
+            Self::IdLength => {
+                let text = text.trim();
+                let length = text
+                    .parse()
+                    .ok()
+                    .filter(|length| ID_LENGTHS.contains(length));
+                if length.is_none() && !text.is_empty() {
+                    return Err(tr!(
+                        "Enter a whole number from {least} to {most}, or nothing.",
+                        least = ID_LENGTHS.start(),
+                        most = ID_LENGTHS.end()
+                    ));
+                }
+                display.id_length = length;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// The setting's value in `preferences`, in words.
     #[must_use]
     pub fn value_text(self, preferences: &Preferences) -> String {
@@ -629,10 +842,26 @@ impl Setting {
             Self::TimeZone => time_zone_name(preferences.time_zone),
             Self::Clock => clock_name(preferences.clock),
             Self::RecordPreview => preferences.record_preview.mode().name(),
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
-                self.is_on(preferences).map(on_off).unwrap_or_default()
-            }
+            Self::FindEmulators
+            | Self::Capture
+            | Self::SuccessToasts
+            | Self::CostMeter
+            | Self::GridLines
+            | Self::FixedColumnWidth
+            | Self::InlinePreviews
+            | Self::NumberGrouping
+            | Self::StringQuotes => self.is_on(preferences).map(on_off).unwrap_or_default(),
             Self::ToastPosition => corner_name(preferences.toast_position),
+            Self::DataFont => font_name(preferences.display.data_font),
+            Self::DataTextSize => points(preferences.display.data_text_size),
+            Self::TimestampFormat => timestamps_name(preferences.display.timestamp_format),
+            Self::FractionDigits => digits_name(preferences.display.fraction_digits),
+            Self::GeopointFormat => geopoints_name(preferences.display.geopoint_format),
+            Self::DigitGrouping => digit_grouping_name(preferences.display.digit_grouping),
+            Self::IdLength if preferences.display.id_length.is_none() => tr!("Not shortened"),
+            Self::IdLength | Self::TimestampPattern | Self::EmptyStringLabel => {
+                self.text(preferences).unwrap_or_default()
+            }
             Self::SwitcherGrouping => grouping_name(preferences.switcher_grouping),
             number => number
                 .number(preferences)
@@ -655,10 +884,25 @@ impl Setting {
             Self::TimeZone => preferences.time_zone == default.time_zone,
             Self::Clock => preferences.clock == default.clock,
             Self::RecordPreview => preferences.record_preview == default.record_preview,
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
-                self.is_on(preferences) == self.is_on(&default)
-            }
+            Self::FindEmulators
+            | Self::Capture
+            | Self::SuccessToasts
+            | Self::CostMeter
+            | Self::GridLines
+            | Self::FixedColumnWidth
+            | Self::InlinePreviews
+            | Self::NumberGrouping
+            | Self::StringQuotes => self.is_on(preferences) == self.is_on(&default),
             Self::ToastPosition => preferences.toast_position == default.toast_position,
+            Self::DataFont
+            | Self::DataTextSize
+            | Self::TimestampFormat
+            | Self::FractionDigits
+            | Self::GeopointFormat
+            | Self::DigitGrouping => self.chosen(preferences) == self.chosen(&default),
+            Self::IdLength | Self::TimestampPattern | Self::EmptyStringLabel => {
+                self.text(preferences) == self.text(&default)
+            }
             Self::SwitcherGrouping => preferences.switcher_grouping == default.switcher_grouping,
             number => number.number(preferences) == number.number(&default),
         }
@@ -675,12 +919,34 @@ impl Setting {
             Self::Clock => preferences.clock = default.clock,
             Self::RecordPreview => preferences.record_preview = default.record_preview,
             Self::ToastPosition => preferences.toast_position = default.toast_position,
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
+            Self::FindEmulators
+            | Self::Capture
+            | Self::SuccessToasts
+            | Self::CostMeter
+            | Self::GridLines
+            | Self::FixedColumnWidth
+            | Self::InlinePreviews
+            | Self::NumberGrouping
+            | Self::StringQuotes => {
                 if let Some(on) = self.is_on(&default) {
                     self.turn(preferences, on);
                 }
             }
             Self::SwitcherGrouping => preferences.switcher_grouping = default.switcher_grouping,
+            Self::DataFont
+            | Self::DataTextSize
+            | Self::TimestampFormat
+            | Self::FractionDigits
+            | Self::GeopointFormat
+            | Self::DigitGrouping => {
+                if let Some(place) = self.chosen(&default) {
+                    self.choose(preferences, place);
+                }
+            }
+            Self::IdLength | Self::TimestampPattern | Self::EmptyStringLabel => {
+                // Its default always fits.
+                let _ = self.set_text(preferences, &self.text(&default).unwrap_or_default());
+            }
             number => {
                 if let Some(value) = number.number(&default) {
                     number.set_number(preferences, value);
@@ -701,7 +967,22 @@ impl Setting {
             Self::RecordPreview => PreviewMode::ALL.map(PreviewMode::name).to_vec(),
             Self::SwitcherGrouping => GROUPINGS.map(grouping_name).to_vec(),
             Self::ToastPosition => CORNERS.map(corner_name).to_vec(),
-            Self::FindEmulators | Self::Capture | Self::SuccessToasts | Self::CostMeter => {
+            Self::DataFont => DATA_FONTS.map(font_name).to_vec(),
+            Self::DataTextSize => DataTextSize::ALL.map(points).to_vec(),
+            Self::TimestampFormat => TIMESTAMPS.map(timestamps_name).to_vec(),
+            Self::FractionDigits => FRACTIONS.map(digits_name).to_vec(),
+            Self::GeopointFormat => GEOPOINTS.map(geopoints_name).to_vec(),
+            Self::DigitGrouping => DIGIT_GROUPINGS.map(digit_grouping_name).to_vec(),
+            Self::IdLength => vec![tr!("Not shortened")],
+            Self::FindEmulators
+            | Self::Capture
+            | Self::SuccessToasts
+            | Self::CostMeter
+            | Self::GridLines
+            | Self::FixedColumnWidth
+            | Self::InlinePreviews
+            | Self::NumberGrouping
+            | Self::StringQuotes => {
                 vec![on_off(true), on_off(false)]
             }
             Self::Scale => vec![
@@ -720,6 +1001,7 @@ impl Setting {
     #[must_use]
     pub fn chosen(self, preferences: &Preferences) -> Option<usize> {
         let place = |found: Option<usize>| found.or(Some(usize::MAX));
+        let display = &preferences.display;
         match self {
             Self::Theme => place(THEMES.iter().position(|one| *one == preferences.theme)),
             Self::Density => place(DENSITIES.iter().position(|one| *one == preferences.density)),
@@ -739,6 +1021,32 @@ impl Setting {
                 GROUPINGS
                     .iter()
                     .position(|one| *one == preferences.switcher_grouping),
+            ),
+            Self::DataFont => place(DATA_FONTS.iter().position(|one| *one == display.data_font)),
+            Self::DataTextSize => place(
+                DataTextSize::ALL
+                    .iter()
+                    .position(|one| *one == display.data_text_size),
+            ),
+            Self::TimestampFormat => place(
+                TIMESTAMPS
+                    .iter()
+                    .position(|one| *one == display.timestamp_format),
+            ),
+            Self::FractionDigits => place(
+                FRACTIONS
+                    .iter()
+                    .position(|one| *one == display.fraction_digits),
+            ),
+            Self::GeopointFormat => place(
+                GEOPOINTS
+                    .iter()
+                    .position(|one| *one == display.geopoint_format),
+            ),
+            Self::DigitGrouping => place(
+                DIGIT_GROUPINGS
+                    .iter()
+                    .position(|one| *one == display.digit_grouping),
             ),
             _ => None,
         }
@@ -776,6 +1084,45 @@ impl Setting {
                     .get(place)
                     .copied()
                     .unwrap_or(preferences.switcher_grouping);
+            }
+            Self::DataFont => {
+                let display = &mut preferences.display;
+                display.data_font = DATA_FONTS.get(place).copied().unwrap_or(display.data_font);
+            }
+            Self::DataTextSize => {
+                let display = &mut preferences.display;
+                display.data_text_size = DataTextSize::ALL
+                    .get(place)
+                    .copied()
+                    .unwrap_or(display.data_text_size);
+            }
+            Self::TimestampFormat => {
+                let display = &mut preferences.display;
+                display.timestamp_format = TIMESTAMPS
+                    .get(place)
+                    .copied()
+                    .unwrap_or(display.timestamp_format);
+            }
+            Self::FractionDigits => {
+                let display = &mut preferences.display;
+                display.fraction_digits = FRACTIONS
+                    .get(place)
+                    .copied()
+                    .unwrap_or(display.fraction_digits);
+            }
+            Self::GeopointFormat => {
+                let display = &mut preferences.display;
+                display.geopoint_format = GEOPOINTS
+                    .get(place)
+                    .copied()
+                    .unwrap_or(display.geopoint_format);
+            }
+            Self::DigitGrouping => {
+                let display = &mut preferences.display;
+                display.digit_grouping = DIGIT_GROUPINGS
+                    .get(place)
+                    .copied()
+                    .unwrap_or(display.digit_grouping);
             }
             _ => {}
         }
@@ -816,6 +1163,31 @@ pub const CORNERS: [ToastPosition; 4] = [
     ToastPosition::BottomLeft,
     ToastPosition::BottomRight,
 ];
+
+pub const DATA_FONTS: [DataFont; 2] = [DataFont::Monospace, DataFont::Interface];
+pub const TIMESTAMPS: [TimestampFormat; 3] = [
+    TimestampFormat::Iso8601,
+    TimestampFormat::Locale,
+    TimestampFormat::Custom,
+];
+pub const FRACTIONS: [FractionDigits; 8] = {
+    let [none, one, two, three, four, five, six] = FRACTION_DIGITS;
+    [
+        FractionDigits::AsStored,
+        FractionDigits::Fixed(none),
+        FractionDigits::Fixed(one),
+        FractionDigits::Fixed(two),
+        FractionDigits::Fixed(three),
+        FractionDigits::Fixed(four),
+        FractionDigits::Fixed(five),
+        FractionDigits::Fixed(six),
+    ]
+};
+pub const GEOPOINTS: [GeopointFormat; 2] = [
+    GeopointFormat::Decimal,
+    GeopointFormat::DegreesMinutesSeconds,
+];
+pub const DIGIT_GROUPINGS: [DigitGrouping; 2] = [DigitGrouping::Locale, DigitGrouping::None];
 
 fn scale_of(preferences: &Preferences) -> f32 {
     Appearance {
@@ -893,6 +1265,51 @@ pub fn corner_name(corner: ToastPosition) -> String {
         ToastPosition::TopRight => tr!("Top right"),
         ToastPosition::BottomLeft => tr!("Bottom left"),
         ToastPosition::BottomRight => tr!("Bottom right"),
+    }
+}
+
+#[must_use]
+pub fn font_name(font: DataFont) -> String {
+    match font {
+        DataFont::Monospace => tr!("Monospace"),
+        DataFont::Interface => tr!("Interface font"),
+    }
+}
+
+fn points(size: DataTextSize) -> String {
+    size.points().to_string()
+}
+
+#[must_use]
+pub fn timestamps_name(format: TimestampFormat) -> String {
+    match format {
+        TimestampFormat::Iso8601 => tr!("ISO 8601"),
+        TimestampFormat::Locale => tr!("As dates elsewhere"),
+        TimestampFormat::Custom => tr!("Your own pattern"),
+    }
+}
+
+#[must_use]
+pub fn digits_name(digits: FractionDigits) -> String {
+    match digits {
+        FractionDigits::AsStored => tr!("As stored"),
+        FractionDigits::Fixed(digits) => digits.to_string(),
+    }
+}
+
+#[must_use]
+pub fn geopoints_name(format: GeopointFormat) -> String {
+    match format {
+        GeopointFormat::Decimal => tr!("Decimal degrees"),
+        GeopointFormat::DegreesMinutesSeconds => tr!("Degrees, minutes and seconds"),
+    }
+}
+
+#[must_use]
+pub fn digit_grouping_name(grouping: DigitGrouping) -> String {
+    match grouping {
+        DigitGrouping::Locale => tr!("Grouped"),
+        DigitGrouping::None => tr!("Not grouped"),
     }
 }
 
@@ -1045,6 +1462,55 @@ mod tests {
         assert_eq!(Preferences::from_settings(&kept), preferences);
         capture.reset(&mut preferences);
         assert_eq!(size.why_not_default(&preferences), None);
+    }
+
+    /// A text is taken or refused as the engine takes or refuses it, and a refused one leaves
+    /// the setting as it was.
+    #[test]
+    fn a_text_that_a_setting_takes_is_one_the_engine_takes() {
+        covers!("UX-212");
+        let long = "x".repeat(MAX_PATTERN_CHARS + 1);
+        for (setting, taken, refused) in [
+            (
+                Setting::TimestampPattern,
+                "dd.MM.yyyy",
+                ["", "  ", "a\u{200b}b", long.as_str()],
+            ),
+            (
+                Setting::EmptyStringLabel,
+                "(empty)",
+                ["", " ", "a\nb", long.as_str()],
+            ),
+            (Setting::IdLength, "12", ["7", "41", "x", "-9"]),
+        ] {
+            let mut preferences = Preferences::default();
+            for text in refused {
+                assert!(
+                    setting.set_text(&mut preferences, text).is_err(),
+                    "{text:?}"
+                );
+                assert!(setting.is_default(&preferences), "{text:?}");
+            }
+            setting.set_text(&mut preferences, taken).unwrap();
+            assert_eq!(setting.text(&preferences).as_deref(), Some(taken));
+            assert_eq!(setting.value_text(&preferences), taken);
+            assert!(!setting.is_default(&preferences));
+            let kept = preferences.to_settings(&Settings::default());
+            assert_eq!(
+                kept.get(key_of(setting).unwrap())
+                    .unwrap()
+                    .to_string()
+                    .trim_matches('"'),
+                taken
+            );
+            assert_eq!(Preferences::from_settings(&kept), preferences);
+            setting.reset(&mut preferences);
+            assert_eq!(preferences, Preferences::default());
+        }
+        let mut preferences = Preferences::default();
+        Setting::IdLength.set_text(&mut preferences, "12").unwrap();
+        Setting::IdLength.set_text(&mut preferences, " ").unwrap();
+        assert_eq!(preferences.display.id_length, None);
     }
 
     #[test]

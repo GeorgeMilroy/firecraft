@@ -32,6 +32,7 @@ mod workspace;
 use std::collections::HashMap;
 
 use firecraft_engine::StoreState;
+use firecraft_engine::settings::display::DigitGrouping;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::System;
 use firecraft_ui_core::app::front::firestore::Reading;
@@ -338,7 +339,10 @@ impl AppView {
     fn dress(&self, cx: &mut Context<Self>) {
         let preferences = self.front.preferences();
         let appearance = preferences.appearance(self.system);
-        let theme = Theme::new(Mode::of(preferences.theme, self.mode), &appearance);
+        let data = &preferences.display;
+        firecraft_i18n::group_digits(data.digit_grouping == DigitGrouping::Locale);
+        let theme = Theme::new(Mode::of(preferences.theme, self.mode), &appearance)
+            .with_data(data.data_font, data.data_text_size);
         cx.set_reduce_motion(appearance.motion == Motion::Reduced);
         if cx.try_global::<Theme>() != Some(&theme) {
             cx.set_global(theme);

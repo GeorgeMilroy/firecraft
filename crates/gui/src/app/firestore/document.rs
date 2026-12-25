@@ -7,6 +7,7 @@ use firecraft_ui_core::app::front::firestore::document::{Document, Found, Sectio
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::dates::{number, size as in_units};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, div};
@@ -174,8 +175,8 @@ impl AppView {
                     &tr!(
                         "The document has about {bytes} bytes, close to the {limit} that a \
                          document of this database may have.",
-                        bytes = size.bytes,
-                        limit = size.limit
+                        bytes = number(size.bytes),
+                        limit = number(size.limit)
                     ),
                     Vec::new(),
                     theme,
@@ -243,14 +244,14 @@ impl AppView {
                 .into_iter()
                 .map(|(name, time)| (name, time, Type::MonoSmall)),
         );
-        rows.push((tr!("Fields"), row.fields.len().to_string(), Type::MonoSmall));
+        rows.push((tr!("Fields"), number(row.fields.len()), Type::MonoSmall));
         if let Some(size) = size_of(spot, row, self.front.firestore.edition(spot)) {
             rows.push((
                 tr!("Size, estimated"),
                 tr!(
-                    "{bytes} of {limit} bytes",
-                    bytes = size.bytes,
-                    limit = size.limit
+                    "{size} of {limit}",
+                    size = in_units(size.bytes),
+                    limit = in_units(size.limit)
                 ),
                 Type::MonoSmall,
             ));

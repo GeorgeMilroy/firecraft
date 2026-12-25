@@ -224,7 +224,7 @@ impl AppView {
         let bars = [tr!("Lines").into(), tr!("Lines, across").into()];
         let lines = cx.new(|cx| {
             let table = Table::new(title.clone(), bars, columns, rows, cx);
-            table.lines().numbered()
+            table.lines().numbered().data()
         });
         let events = cx.subscribe_in(&lines, window, |this, _, event, _, cx| match event {
             Event::Fold(row) => this.fold_expanded(*row, cx),

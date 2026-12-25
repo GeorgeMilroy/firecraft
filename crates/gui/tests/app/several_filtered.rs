@@ -7,6 +7,7 @@ use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
 use crate::changing::act;
+use crate::columns::wide;
 use crate::firestore::{DEFAULT, menu_of, select};
 use crate::pictures::pictures;
 use crate::querying::{building, choose, condition, last, types};
@@ -74,6 +75,7 @@ fn the_menu_of_a_header_adds_a_condition_to_it() {
     covers!(UI: "UX-205", "FS-053");
     let rig = peopled();
     let mut stage = result(&rig);
+    rig.adapt(&mut stage, wide());
     rig.network.forget_sent();
     menu_of(&rig, &mut stage, "ColumnHeader", "age");
     let offer = stage.node("MenuItem", "Filter by this column");

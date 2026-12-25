@@ -119,7 +119,7 @@ fn an_order_the_query_cannot_take_says_why() {
 
 /// A window that shows every column of the users.
 pub fn wide() -> Setup {
-    Setup::new(1_920.0, 1_080.0)
+    Setup::new(2_400.0, 1_080.0)
 }
 
 /// The headers in the order they are drawn, without the types.

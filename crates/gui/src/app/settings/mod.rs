@@ -43,6 +43,8 @@ pub(super) struct Page {
     pub(super) search: Entity<TextField>,
     /// The field of each setting that is a number, and the number it was given last.
     numbers: Vec<(Setting, Entity<TextField>, u32)>,
+    /// The same of each setting that is a text.
+    texts: Vec<(Setting, Entity<TextField>, String)>,
     libraries: Entity<Table>,
     /// Which license or statement is open to be read.
     open: Option<about::Text>,
@@ -85,6 +87,16 @@ impl AppView {
                 });
             }
         }
+        for (setting, field, given) in &mut page.texts {
+            let text = setting.text(preferences).unwrap_or_default();
+            if text != *given {
+                given.clone_from(&text);
+                field.update(cx, |field, cx| {
+                    field.set(text, cx);
+                    field.set_error(None, cx);
+                });
+            }
+        }
     }
 
     fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
@@ -118,10 +130,38 @@ impl AppView {
                 Some((setting, field, number))
             })
             .collect();
+        let texts = Setting::ALL
+            .into_iter()
+            .filter_map(|setting| {
+                let text = setting.text(&preferences)?;
+                let field = cx.new(|cx| {
+                    let field = TextField::new(setting.label(), Breaks::AtEnd, window, cx)
+                        .label_hidden()
+                        .mono()
+                        .text(text.clone());
+                    if setting == Setting::IdLength {
+                        field.placeholder(setting.value_text(&Preferences::default()))
+                    } else {
+                        field
+                    }
+                });
+                events.push(cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, _, event: &field::Event, window, cx| {
+                        if matches!(event, field::Event::Submitted | field::Event::Blurred) {
+                            this.take_text(setting, window, cx);
+                        }
+                    },
+                ));
+                Some((setting, field, text))
+            })
+            .collect();
         Page {
             section: Section::Appearance,
             search,
             numbers,
+            texts,
             libraries: about::libraries(cx),
             open: None,
             copied: None,
@@ -147,6 +187,24 @@ impl AppView {
                 window,
                 cx,
             );
+        }
+    }
+
+    /// Takes the text typed for `setting`, or says why it cannot be taken.
+    fn take_text(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.settings.as_ref();
+        let Some((_, field, _)) =
+            page.and_then(|page| page.texts.iter().find(|(of, ..)| *of == setting))
+        else {
+            return;
+        };
+        let typed = field.read(cx).value().to_owned();
+        let mut preferences = self.front.preferences().clone();
+        let taken = setting.set_text(&mut preferences, &typed);
+        let error = taken.as_ref().err().map(|error| error.clone().into());
+        field.update(cx, |field, cx| field.set_error(error, cx));
+        if taken.is_ok() {
+            self.change_settings(|kept| *kept = preferences, window, cx);
         }
     }
 
@@ -179,6 +237,18 @@ impl AppView {
                 if *of == setting {
                     *given = 0;
                 }
+            }
+        }
+        let default = setting.text(&Preferences::default());
+        for (of, field, given) in self.settings.iter_mut().flat_map(|page| &mut page.texts) {
+            if *of == setting
+                && let Some(default) = &default
+            {
+                given.clone_from(default);
+                field.update(cx, |field, cx| {
+                    field.set(default.clone(), cx);
+                    field.set_error(None, cx);
+                });
             }
         }
         self.change_settings(|preferences| setting.reset(preferences), window, cx);
@@ -547,6 +617,14 @@ impl AppView {
         {
             return div()
                 .w(px(theme.widths.label))
+                .max_w_full()
+                .child(field.clone())
+                .into_any_element();
+        }
+        let texts = self.settings.iter().flat_map(|page| &page.texts);
+        if let Some((_, field, _)) = texts.into_iter().find(|(of, ..)| *of == setting) {
+            return div()
+                .w(px(theme.widths.field))
                 .max_w_full()
                 .child(field.clone())
                 .into_any_element();

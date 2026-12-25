@@ -167,7 +167,7 @@ impl Field {
                     .relative()
                     .children(frame_around(found[1], theme))
                     .w_full()
-                    .typeset(Type::MonoSmall, theme)
+                    .typeset(Type::Data, theme)
                     .text_color(self.value.map_or(c.text, |value| value.ink(&c)))
                     .when(self.value == Some(Value::Null), Styled::italic)
                     .map(|el| match self.value {
@@ -328,7 +328,7 @@ impl Details {
     fn assumed(theme: &Theme) -> f32 {
         let line = |step: Type| f32::from(step.size(theme)) * theme.line_height;
         line(Type::Button)
-            + line(Type::MonoSmall)
+            + line(Type::Data)
             + f32::from(theme.space.xs)
             + 2.0 * f32::from(theme.space.s)
             + f32::from(theme.hairline)
@@ -456,7 +456,7 @@ impl Details {
     /// The height that all of it takes when every line fits its width.
     #[must_use]
     pub fn tall(&self, theme: &Theme) -> f32 {
-        let line = f32::from(Type::MonoSmall.size(theme)) * theme.line_height;
+        let line = f32::from(Type::Data.size(theme)) * theme.line_height;
         let more = |field: &Field| field.text.lines().skip(1).count();
         let link = f32::from(theme.control) + f32::from(theme.space.xs);
         let high = |field: &Field| {

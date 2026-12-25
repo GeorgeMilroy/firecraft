@@ -208,7 +208,7 @@ fn a_document_that_went_while_its_menu_was_open_is_asked_for_first() {
 fn the_keys_of_a_peek_do_not_read_when_they_are_held() {
     covers!(UI: "UX-312", "UX-121");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     let team = stage.tree().starting("GridCell", "teams/blue");
     stage.click(&team);
@@ -231,7 +231,7 @@ fn the_keys_of_a_peek_do_not_read_when_they_are_held() {
 fn a_reference_is_peeked_at_from_its_cell_its_menu_and_the_details() {
     covers!(UI: "FS-204", "UX-312");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     rig.network.firestore(|firestore| {
         let elsewhere = "projects/demo-elsewhere/databases/(default)/documents/teams/red";
         firestore.put(
@@ -305,7 +305,7 @@ fn a_reference_is_peeked_at_from_its_cell_its_menu_and_the_details() {
 fn a_part_of_the_path_is_peeked_at_where_it_is_a_document() {
     covers!(UI: "UX-314", "UX-312");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     select(&rig, &mut stage, "ada", Modifiers::none());
     rig.press(&mut stage, "enter");
@@ -379,7 +379,7 @@ fn further(rig: &Rig, stage: &mut Stage<AppView>, menu: &str) -> Vec<String> {
 fn the_further_parts_of_a_path_show_their_own_ids() {
     covers!(UI: "UX-027");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     rig.click(&mut stage, "Button", "Edit the path");
     stage.press("ctrl-a");
@@ -409,7 +409,7 @@ fn the_further_parts_of_a_path_show_their_own_ids() {
 fn every_part_of_the_path_is_reached_in_a_narrow_window_and_by_keyboard() {
     covers!(UI: "UX-027", "UX-314", "UX-312", "UX-121");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     rig.click(&mut stage, "Button", "Edit the path");
     stage.press("ctrl-a");
@@ -548,7 +548,7 @@ fn a_saved_query_is_peeked_at_and_runs_nothing() {
 fn a_document_that_could_not_be_read_says_why_and_is_read_again() {
     covers!(UI: "UX-312", "UX-006");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     alt(&rig, &mut stage, "GridCell", "teams/blue");
     rig.network
@@ -565,7 +565,7 @@ fn a_document_that_could_not_be_read_says_why_and_is_read_again() {
 fn pictures_of_a_peek() {
     covers!(UI: "UX-046");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     alt(&rig, &mut stage, "GridCell", "teams/blue");
     pictures(&rig, &mut stage, "peek-not-loaded", true);
@@ -578,7 +578,7 @@ fn pictures_of_a_peek() {
 fn a_peek_speaks_and_is_walked_in_every_window() {
     covers!(UI: "UX-083", "UX-121", "UX-123");
     let rig = stocked();
-    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    let mut stage = rig.mount(window(2_400.0, 1_000.0));
     collection(&rig, &mut stage, "users");
     for cell in ["teams/blue", "ada"] {
         alt(&rig, &mut stage, "GridCell", cell);
@@ -589,7 +589,7 @@ fn a_peek_speaks_and_is_walked_in_every_window() {
                 is_walked("peek", setup.width, &mut stage);
             }
         }
-        rig.adapt(&mut stage, window(1_920.0, 1_000.0));
+        rig.adapt(&mut stage, window(2_400.0, 1_000.0));
         rig.press(&mut stage, "escape");
     }
 }

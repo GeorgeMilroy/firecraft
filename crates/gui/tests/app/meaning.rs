@@ -198,7 +198,7 @@ fn the_palette_peeks_at_what_is_pointed_at_in_the_view_that_is_shown() {
     // On a reference, what it refers to as well; that is not loaded, which is said first.
     let rig = stocked();
     let mut stage = users(&rig);
-    rig.adapt(&mut stage, window(1_920.0, 1_000.0));
+    rig.adapt(&mut stage, window(2_400.0, 1_000.0));
     let team = stage.tree().starting("GridCell", "teams/blue");
     stage.click(&team);
     rig.settle(&mut stage);

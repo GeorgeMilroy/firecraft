@@ -14,6 +14,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_ui_core::data_views::list::touched;
 use firecraft_ui_core::data_views::listed_json::documents_written;
+use firecraft_ui_core::dates::number;
 use serde_json::json;
 
 use crate::finding::position;
@@ -79,7 +80,7 @@ impl Loading {
         self.searched();
         self.pages += 1;
         let spent = touched() - before;
-        let said = format!("{} documents loaded", self.rows());
+        let said = format!("{} documents loaded", number(self.rows()));
         assert_says(&mut self.stage, &said);
         spent
     }

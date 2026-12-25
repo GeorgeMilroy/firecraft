@@ -5,6 +5,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
+use crate::columns::wide;
 use crate::firestore::{DEFAULT, collection, menu_of, stocked};
 use crate::pictures::{first, pictures};
 use crate::rig::Rig;
@@ -69,7 +70,7 @@ fn a_map_is_shown_whole_folds_and_is_copied() {
 fn a_press_elsewhere_in_a_cell_expands_nothing() {
     covers!(UI: "UX-107");
     let rig = stocked();
-    let mut stage = rig.mount(first());
+    let mut stage = rig.mount(wide());
     collection(&rig, &mut stage, "users");
     let cell = stage.tree().starting("GridCell", "{city:");
     stage.click(&cell);

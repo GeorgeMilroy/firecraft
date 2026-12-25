@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::FIND_PAUSE;
 use serde_json::{Value, json};
 
@@ -202,7 +203,10 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         }
         spent = spent.and(one);
     }
-    assert!(says(&mut stage, &format!("{rows} documents loaded")));
+    assert!(says(
+        &mut stage,
+        &format!("{} documents loaded", number(rows))
+    ));
     println!(
         "the other pages loaded in {:?}: app {:?}, engine and server {:?}, rig {:?}",
         start.elapsed(),

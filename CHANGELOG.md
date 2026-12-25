@@ -785,6 +785,11 @@ All notable changes to FireCraft are recorded here. The format follows
   the navigator when they are listed, and of a query once it stays unchanged for a second. In
   Production their cost is confirmed first.
 - Starting the desktop app a second time shows the window that is open and opens no other.
+- **Settings → Appearance** sets how values are shown everywhere they are shown: font and text size
+  of data, grid lines, one width for every column, previews of maps and arrays, the form of
+  timestamps and geopoints, digits of numbers, quotes, the label of an empty string and the length
+  of identifiers. A view of a collection can switch its previews by itself. What is copied, edited
+  or exported stays the exact value.
 
 ### Changed
 
@@ -869,6 +874,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - Removing a connection says how many of its changes can no longer be undone and that the copy kept
   by an upgrade is deleted. The activity log keeps its entries unless you choose to delete them.
 - The emulators of a connection are looked for again when you come back to one of its tabs.
+- Data is written at 14 points, as its new setting says by default, and no longer at 12. Fewer
+  columns fit in a window; **Settings → Appearance** has the smaller sizes.
+- FireCraft writes its own counts with their digits in groups, such as 1,000.
 
 ### Fixed
 

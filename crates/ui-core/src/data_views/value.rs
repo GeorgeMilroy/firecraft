@@ -339,6 +339,21 @@ pub fn show_id(id: &str, settings: &DisplaySettings) -> Shown {
     shown
 }
 
+/// How many characters a value of `kind` takes under the settings of `cx`, where they
+/// alone say it: a timestamp and a geopoint, whatever they are.
+#[must_use]
+pub fn characters_of(kind: Kind, cx: &ShowContext<'_>) -> Option<usize> {
+    let sample = match kind {
+        Kind::Timestamp => Value::Timestamp(Timestamp::EPOCH),
+        Kind::GeoPoint => Value::GeoPoint(GeoPoint {
+            latitude: -limits::ARC_MINUTES,
+            longitude: -limits::ARC_MINUTES,
+        }),
+        _ => return None,
+    };
+    Some(show(Some(&sample), cx).text.chars().count())
+}
+
 /// The whole of `value` as **Expand value** shows it (UX-107): a string whole, inert; a map,
 /// an array or a vector as indented Typed JSON; anything else as its cell shows it.
 #[must_use]

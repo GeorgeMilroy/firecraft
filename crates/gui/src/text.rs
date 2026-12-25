@@ -62,9 +62,12 @@ pub enum Type {
     Label,
     Mono,
     MonoSmall,
+    /// Values of data, in the face and the size that Settings gives them (UX-346).
+    Data,
 }
 
 impl Type {
+    /// The steps that have one face and one size.
     pub const ALL: [Self; 10] = [
         Self::Display,
         Self::Title,
@@ -92,12 +95,14 @@ impl Type {
             Self::Label => text.label,
             Self::Mono => text.mono,
             Self::MonoSmall => text.mono_small,
+            Self::Data => theme.data.size,
         }
     }
 
     #[must_use]
-    pub const fn family(self) -> &'static str {
+    pub const fn family(self, theme: &Theme) -> &'static str {
         match self {
+            Self::Data => theme.data.family,
             Self::Display | Self::Title => TITLES,
             Self::Mono | Self::MonoSmall => MONO,
             Self::Heading
@@ -114,9 +119,12 @@ impl Type {
         match self {
             Self::Display | Self::Title | Self::Heading => FontWeight::BOLD,
             Self::Button | Self::Label => FontWeight::SEMIBOLD,
-            Self::Body | Self::Small | Self::Caption | Self::Mono | Self::MonoSmall => {
-                FontWeight::NORMAL
-            }
+            Self::Body
+            | Self::Small
+            | Self::Caption
+            | Self::Mono
+            | Self::MonoSmall
+            | Self::Data => FontWeight::NORMAL,
         }
     }
 }
@@ -126,7 +134,7 @@ pub trait Typeset: Styled + Sized {
     #[must_use]
     fn typeset(self, step: Type, theme: &Theme) -> Self {
         let size = step.size(theme);
-        self.font_family(step.family())
+        self.font_family(step.family(theme))
             .font_weight(step.weight())
             .text_size(size)
             .line_height(px((f32::from(size) * theme.line_height).round()))

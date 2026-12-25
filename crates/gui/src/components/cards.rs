@@ -308,7 +308,7 @@ impl Cards {
                                 .relative()
                                 .w_full()
                                 .truncate()
-                                .typeset(Type::Mono, theme)
+                                .typeset(Type::Data, theme)
                                 .text_color(c.text)
                                 .child(inert(&title.clone().shown())),
                         ),
@@ -339,7 +339,7 @@ impl Cards {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .typeset(Type::MonoSmall, theme)
+                                .typeset(Type::Data, theme)
                                 .text_color(cell.ink(theme))
                                 // An empty line keeps its height, so that all cards have one.
                                 .child(inert(if cell.is_blank() { "–" } else { cell.text() })),

@@ -642,7 +642,7 @@ fn only_the_rows_in_view_are_built() {
     for _ in 0..50 {
         rig.settle(&mut stage);
     }
-    assert!(says(&mut stage, "1000 documents"));
+    assert!(says(&mut stage, "1,000 documents"));
     for view in ["Table", "Tree", "JSON"] {
         rig.click(&mut stage, "RadioButton", view);
         let drawn = stage.tree().all("Row").count();

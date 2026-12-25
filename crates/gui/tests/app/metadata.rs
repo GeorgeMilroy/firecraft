@@ -134,6 +134,7 @@ fn a_cell_of_them_is_called_by_its_column_and_lacks_no_field() {
             collection(&rig, &mut stage, "users");
             stage
         };
+        rig.adapt(&mut stage, wide());
         makes_room(&rig, &mut stage);
         shows(&rig, &mut stage, &["Full path", "Read"]);
         menu_of(&rig, &mut stage, "GridCell", "users/berto");

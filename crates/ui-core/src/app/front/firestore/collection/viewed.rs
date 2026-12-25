@@ -73,6 +73,7 @@ impl Collection {
     fn look(&mut self, looked: Outlook) {
         self.looks.view = looked.view;
         self.looks.as_table = looked.as_table;
+        self.looks.previews = looked.previews;
         self.arranged.forget_own();
         self.lay(looked.columns);
         self.sort_by(looked.sort);

@@ -482,18 +482,17 @@ impl Frame {
         columns: &[Column],
         rows: usize,
         numbered: Option<usize>,
-        lines: bool,
+        (headed, row): (bool, f32),
         offset: (f64, f64),
         size: Size<Pixels>,
         theme: &Theme,
     ) -> Self {
         let bar = f64::from(theme.widths.scroll_bar[0]);
-        let header = f64::from(f32::from(theme.control) + f32::from(theme.space.xs));
-        let row = f64::from(f32::from(theme.row));
-        let (header, row) = if lines {
-            (0.0, f64::from(line_height(theme)))
+        let row = f64::from(row);
+        let header = if headed {
+            f64::from(f32::from(theme.control) + f32::from(theme.space.xs))
         } else {
-            (header, row)
+            0.0
         };
         let (full_width, full_height) = (
             f64::from(f32::from(size.width)),
@@ -654,10 +653,9 @@ const MOST_PINNED: f64 = 0.6;
 /// The width of a digit in the monospace face, as a share of its size.
 const DIGIT: f32 = 0.62;
 
-/// The height of a line of text.
-fn line_height(theme: &Theme) -> f32 {
-    (f32::from(Type::MonoSmall.size(theme)) * theme.line_height).round()
-        + f32::from(theme.space.xxs)
+/// The height of a line of text in `step`.
+fn line_height(step: Type, theme: &Theme) -> f32 {
+    (f32::from(step.size(theme)) * theme.line_height).round() + f32::from(theme.space.xxs)
 }
 
 /// The width that the numbers of `rows` rows take.
@@ -763,6 +761,10 @@ pub struct Table {
     numbered: bool,
     tree: bool,
     lines: bool,
+    /// Its cells are values of data.
+    data: bool,
+    /// Lines are drawn between its rows and its columns.
+    ruled: bool,
     /// Across and down.
     offset: (f64, f64),
     active: Place,
@@ -822,6 +824,8 @@ impl Table {
             numbered: false,
             tree: false,
             lines: false,
+            data: false,
+            ruled: true,
             offset: (0.0, 0.0),
             active: Place {
                 row: Some(0),
@@ -918,6 +922,40 @@ impl Table {
         self.lines = true;
         self.tree = true;
         self
+    }
+
+    /// Shows values of data, in the face and the size that Settings gives them.
+    #[must_use]
+    pub fn data(mut self) -> Self {
+        self.data = true;
+        self
+    }
+
+    /// Whether lines are drawn between the rows and the columns (UX-212).
+    pub fn set_ruled(&mut self, ruled: bool, cx: &mut Context<Self>) {
+        if self.ruled != ruled {
+            self.ruled = ruled;
+            cx.notify();
+        }
+    }
+
+    /// The step of the type scale that its cells have.
+    const fn step(&self) -> Type {
+        if self.data {
+            Type::Data
+        } else {
+            Type::MonoSmall
+        }
+    }
+
+    /// How high a row is: as high as every row, and higher where the text needs it.
+    fn row_height(&self, theme: &Theme) -> f32 {
+        let line = line_height(self.step(), theme);
+        if self.lines {
+            line
+        } else {
+            f32::from(theme.row).max(line)
+        }
     }
 
     /// Selects those of `rows` that exist from the start.
@@ -1232,11 +1270,7 @@ impl Table {
     /// columns once it is drawn.
     pub fn scroll_back(&mut self, (down, across): (f64, f64), cx: &mut Context<Self>) {
         let theme = Theme::of(cx);
-        let row = if self.lines {
-            line_height(&theme)
-        } else {
-            f32::from(theme.row)
-        };
+        let row = self.row_height(&theme);
         self.offset = (across, down * f64::from(row));
         cx.notify();
     }
@@ -1725,7 +1759,11 @@ impl Table {
             return false;
         };
         let cell = self.rows.cell(row, &shown.id);
-        let size = f32::from(Type::MonoSmall.size(theme));
+        let letter = if self.data {
+            f32::from(theme.data.size) * theme.data.advance
+        } else {
+            f32::from(Type::MonoSmall.size(theme)) * DIGIT
+        };
         let gap = f32::from(theme.space.s);
         let icon = f32::from(theme.icon_xs) + gap;
         let before = if cell.icon.is_some() { icon } else { 0.0 };
@@ -1736,8 +1774,8 @@ impl Table {
         )) - gap
             - after;
         // As many characters as are sure not to fit; the others need no count.
-        let fits = whole(f64::from((right - left).max(0.0) / (DIGIT * size)));
-        cell.text.chars().nth(fits).is_some() && (right - 2.0 * DIGIT * size..=right).contains(&x)
+        let fits = whole(f64::from((right - left).max(0.0) / letter));
+        cell.text.chars().nth(fits).is_some() && (right - 2.0 * letter..=right).contains(&x)
     }
 
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1901,7 +1939,7 @@ impl Draw<'_> {
             .items_center()
             .gap(self.theme.space.s)
             .px(self.theme.space.s)
-            .when(!self.table.lines, |el| {
+            .when(!self.table.lines && self.table.ruled, |el| {
                 el.border_r(self.theme.hairline)
                     .border_color(self.theme.colors.border)
             })
@@ -2179,7 +2217,7 @@ impl Draw<'_> {
         let step = if cell.manner == Manner::Strong {
             Type::Button
         } else {
-            Type::MonoSmall
+            self.table.step()
         };
         let name = cell.spoken.clone().unwrap_or_else(|| inert(&cell.text));
         let finds = self.table.found.as_ref();
@@ -2389,7 +2427,7 @@ impl Draw<'_> {
             .top(near(top))
             .w(near(self.frame.width))
             .h(near(self.frame.row))
-            .when(!self.table.lines, |el| {
+            .when(!self.table.lines && self.table.ruled, |el| {
                 el.border_b(theme.hairline).border_color(c.border)
             })
             .map(|el| {
@@ -2538,7 +2576,7 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
                 let last = table.rows.count().checked_sub(1);
                 last.map_or(1, |last| table.rows.number(last))
             }),
-            table.lines,
+            (!table.lines, table.row_height(&theme)),
             table.offset,
             size,
             &theme,
@@ -2693,7 +2731,7 @@ mod tests {
             &columns,
             1_000_000_000,
             None,
-            false,
+            (true, f32::from(theme.row)),
             offset,
             size(px(width), px(380.0)),
             &theme,

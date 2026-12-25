@@ -317,7 +317,7 @@ impl AppView {
         let mut rows = collection.rows().iter().enumerate();
         let (_, row) = rows.find(|(at, _)| !collection.missing().contains(at))?;
         let writes = Previewing::new(Arc::new(open.written(cx).ok()?));
-        let show = self.showing(collection.this());
+        let show = self.showing_in(tab, collection.this());
         let line = Origin::of(collection).line(row, &writes, &show)?;
         Some(if line.is_empty() {
             tr!("The first loaded document would show nothing.")

@@ -47,7 +47,7 @@ use super::copy::{copy_made, copy_text};
 use super::copying::{Cells, Form, cells_words};
 use super::meant::Meant;
 use super::meter::of_each_kind;
-use super::panes::{column_name, referred, server_counted, wide};
+use super::panes::{column_name, own_width, referred, server_counted, wide};
 use super::path::is_roomy;
 use super::peek::elsewhere;
 use super::placed::count_costs;
@@ -416,16 +416,20 @@ impl AppView {
                 names: lines.map(|line| self.connection_of(&line.goal)).collect(),
             };
             let busy = several.is_loading();
+            let ruled = seen.settings.grid_lines;
             if pane
                 .table
                 .as_ref()
                 .is_none_or(|(_, _, was, _)| *was != seen)
             {
                 let documents = Rc::new(self.documents_of(several, &seen.names));
-                let columns = result_columns(several, &seen, pane.width, &theme);
+                let of_first = several.lines().iter().find_map(|line| line.this());
+                let show = of_first.map(|this| self.showing(this));
+                let columns = result_columns(several, &seen, show.as_ref(), pane.width, &theme);
                 if let Some((table, before, was, _)) = &mut pane.table {
                     let same = was.loads == seen.loads;
                     table.update(cx, |table, cx| {
+                        table.set_ruled(ruled, cx);
                         table.set_columns(columns, cx);
                         let places = follow(&documents, before, table, same);
                         table.set_rows_at(documents.clone(), places, cx);
@@ -443,6 +447,7 @@ impl AppView {
                             .expands()
                             .peeks()
                             .blocks()
+                            .data()
                     });
                     let events =
                         cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
@@ -1854,6 +1859,7 @@ fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Pla
 fn result_columns(
     several: &Several,
     seen: &Seen,
+    show: Option<&Showing>,
     target: Option<f32>,
     theme: &Theme,
 ) -> Vec<Column> {
@@ -1886,7 +1892,7 @@ fn result_columns(
                 .map_or(0, |said| said.chars().count().saturating_add(3)),
         );
         let width = laid.width_of(&column.key).map(|width| width * theme.scale);
-        let width = width.unwrap_or_else(|| wide(column.characters.max(head), theme) + sides);
+        let width = width.unwrap_or_else(|| own_width(column, (head, 0.0), show, theme));
         let mut drawn = Column::new(name, label, width.clamp(narrow, widest));
         if let (Some(kind), Some(said)) = (kind, said) {
             drawn = drawn.type_icon(DataIcon::of(kind)).kind(said);

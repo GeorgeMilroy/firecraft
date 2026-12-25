@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use firecraft_engine::settings::{
-    self, ClockFormat, Settings, SwitcherGrouping, TimeZone, ToastPosition,
+    self, ClockFormat, Display, Settings, SwitcherGrouping, TimeZone, ToastPosition,
 };
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
@@ -66,6 +66,9 @@ pub struct Preferences {
     pub clock: ClockFormat,
     /// What a closed document of a tree shows on its line (UX-209).
     pub record_preview: Arc<RecordPreview>,
+    /// How values are shown (UX-212, UX-346, UX-201, UX-204), and the interface's own numbers
+    /// (ARC-094).
+    pub display: Display,
     /// Whether emulator discovery runs once at start, on desktop (CON-117).
     pub find_emulators_at_start: bool,
     /// The Emulator Hub port discovery asks (CON-118).
@@ -187,6 +190,7 @@ impl Preferences {
         if shown != *self.record_preview {
             engine.record_preview = self.record_preview.as_kept();
         }
+        engine.display.clone_from(&self.display);
         engine.find_emulators_at_start = self.find_emulators_at_start;
         engine.emulator_hub_port = self.emulator_hub_port;
         engine.emulator_ui_port = self.emulator_ui_port;
@@ -238,6 +242,7 @@ impl Preferences {
             record_preview: RecordPreview::from_kept(&engine.record_preview)
                 .unwrap_or_default()
                 .into(),
+            display: engine.display.clone(),
             find_emulators_at_start: engine.find_emulators_at_start,
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,

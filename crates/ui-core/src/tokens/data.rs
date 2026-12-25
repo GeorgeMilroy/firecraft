@@ -250,6 +250,12 @@ pub const TEXT_DIFF_CELLS: usize = 4_000_000;
 pub const DIFF_PATH_SHARE: f32 = 0.3;
 /// The narrowest a difference view may be and still set two versions side by side, in points.
 pub const DIFF_SIDE_BY_SIDE_MIN: f32 = 560.0;
+/// How many lines that are the same are shown before and after a difference.
+pub const DIFF_LINES_AROUND: usize = 3;
+/// How many characters are shown of a line of a comparison.
+pub const DIFF_LINE_SHOWN: usize = 1_000;
+/// How many of them stand before the first place where a long line differs.
+pub const DIFF_LINE_BEFORE: usize = 60;
 /// The width of the column of line numbers, in points.
 pub const LINE_NUMBER_WIDTH: f32 = 56.0;
 /// The largest text the JSON editor reads, as a multiple of the edition's largest document:

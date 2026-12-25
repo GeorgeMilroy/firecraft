@@ -434,9 +434,10 @@ impl AppView {
                 let title = inert(&many.path(*at)).0;
                 let this = many.this.clone();
                 let names = [tr!("Now").into(), tr!("After it").into()];
-                inputs
-                    .diffs
-                    .push(cx.new(|_| Differences::new(title, names, diff, this)));
+                // The first one holds the choice for all of them.
+                let follows = !inputs.diffs.is_empty();
+                let shown = Differences::new(title, names, diff, this).follows(follows);
+                inputs.diffs.push(cx.new(|_| shown));
             }
         }
     }

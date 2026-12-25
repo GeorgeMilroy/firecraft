@@ -15,6 +15,7 @@ mod by_itself;
 mod cells;
 mod changing;
 mod columns;
+mod comparing;
 mod copying;
 mod deciding;
 mod editing;

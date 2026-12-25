@@ -1,19 +1,28 @@
 //! What two versions of a record differ in, field by field (UX-114): each difference with its
-//! mark, its path and the value on both sides, around the place where they differ. Next and Previous go from one to the next.
+//! mark, its path and the value on both sides, around the place where they differ; or, where both
+//! versions are known whole, line by line. The two stand side by side or one below the other, as
+//! the user chooses for as long as the program runs. Next and Previous go from one to the next.
+
+mod lines;
 
 use std::ops::Range;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::DatabaseName;
+use firecraft_model::firestore::{DatabaseName, Map};
+use firecraft_ui_core::data_views::by_line::ByLine;
 use firecraft_ui_core::data_views::compared::{Compared, Excerpt};
 use firecraft_ui_core::data_views::diff::{Change, ChangeKind, RecordDiff};
-use firecraft_ui_core::data_views::diff_state::{Content, DiffState};
+use firecraft_ui_core::data_views::diff_state::{Content, DiffLayout, DiffState};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates::number;
+use firecraft_ui_core::tokens::data::DIFF_SIDE_BY_SIDE_MIN;
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Div, Rgba, Role, SharedString, Window, div};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, Global, Rgba, Role, SharedString, Window, div,
+};
 
 use super::button::{Button, Height, Kind as Look};
+use super::choice::{Choice, Item};
 use super::compared::{below, version};
 use super::{inner_ring, reveal};
 use crate::icons::Icon;
@@ -23,6 +32,28 @@ use crate::theme::Theme;
 
 /// How many differences are drawn before the rest is asked for.
 const AT_ONCE: usize = 100;
+/// How many lines are.
+const LINES_AT_ONCE: usize = 400;
+
+/// How the versions are set out in every comparison: one below the other until the user chooses.
+struct Chosen(DiffLayout);
+
+impl Global for Chosen {}
+
+fn chosen(cx: &App) -> DiffLayout {
+    cx.try_global::<Chosen>()
+        .map_or(DiffLayout::Inline, |chosen| chosen.0)
+}
+
+fn ink_of(kind: ChangeKind, theme: &Theme) -> Rgba {
+    let c = theme.colors;
+    match kind {
+        ChangeKind::Added => c.success,
+        ChangeKind::Removed => c.danger,
+        ChangeKind::Changed => c.warning,
+    }
+}
+
 /// See the module documentation.
 pub struct Differences {
     title: SharedString,
@@ -33,6 +64,14 @@ pub struct Differences {
     drawn: usize,
     /// The values of the differences that were drawn.
     compared: Vec<Compared>,
+    /// Both versions, where they are known whole; none for one that does not exist.
+    whole: Option<[Option<Map>; 2]>,
+    /// The comparison line by line, once it was asked for, and whether it is shown.
+    lines: Option<ByLine>,
+    by_line: bool,
+    drawn_lines: usize,
+    /// Another comparison beside it holds the choice of how the versions stand.
+    follows: bool,
 }
 
 impl Differences {
@@ -51,9 +90,47 @@ impl Differences {
             this,
             drawn: AT_ONCE,
             compared: Vec::new(),
+            whole: None,
+            lines: None,
+            by_line: false,
+            drawn_lines: LINES_AT_ONCE,
+            follows: false,
         };
         differences.compare();
         differences
+    }
+
+    /// Both versions whole, so that they can be compared line by line too.
+    #[must_use]
+    pub fn whole(mut self, before: Option<Map>, after: Option<Map>) -> Self {
+        self.whole = Some([before, after]);
+        self
+    }
+
+    /// Whether it offers no choice of its own, since another one beside it does.
+    #[must_use]
+    pub fn follows(mut self, follows: bool) -> Self {
+        self.follows = follows;
+        self
+    }
+
+    fn show_lines(&mut self, by_line: bool, cx: &mut Context<Self>) {
+        self.by_line = by_line;
+        if by_line
+            && self.lines.is_none()
+            && let Some([before, after]) = &self.whole
+        {
+            self.lines = Some(ByLine::of(before.as_ref(), after.as_ref(), &self.this));
+        }
+        cx.notify();
+    }
+
+    /// What is compared now: the lines, or the fields.
+    fn shown(&self) -> &DiffState {
+        match &self.lines {
+            Some(lines) if self.by_line => lines.state(),
+            _ => &self.state,
+        }
     }
 
     /// Compares the values of the differences that are drawn.
@@ -68,11 +145,22 @@ impl Differences {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if forward {
-            self.state.next();
-        } else {
-            self.state.previous();
+        let step = |state: &mut DiffState| {
+            if forward {
+                state.next();
+            } else {
+                state.previous();
+            }
+        };
+        if let Some(lines) = self.lines.as_mut().filter(|_| self.by_line) {
+            step(lines.state_mut());
+            // With what stands around it.
+            let to = lines.current().map_or(0, |(from, _)| from);
+            self.drawn_lines = self.drawn_lines.max(to.saturating_add(AT_ONCE));
+            cx.notify();
+            return;
         }
+        step(&mut self.state);
         self.drawn = self.drawn.max(self.state.current().saturating_add(1));
         self.compare();
         cx.notify();
@@ -99,13 +187,16 @@ impl Differences {
             .child(version(excerpt, theme))
     }
 
-    fn row(&self, at: usize, change: &Change, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        at: usize,
+        change: &Change,
+        layout: DiffLayout,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = theme.colors;
-        let ink = match change.kind {
-            ChangeKind::Added => c.success,
-            ChangeKind::Removed => c.danger,
-            ChangeKind::Changed => c.warning,
-        };
+        let ink = ink_of(change.kind, theme);
         let current = self.state.current() == at && self.state.count() > 1;
         let compared = self.compared.get(at);
         let sides = [0, 1].map(|which| (which, compared.and_then(|it| it.version(which))));
@@ -177,10 +268,18 @@ impl Differences {
                     .flex()
                     .flex_col()
                     .pl(theme.space.l)
-                    .children(sides.into_iter().filter_map(|(which, excerpt)| {
-                        let ink = if which == 0 { c.danger } else { c.success };
-                        Some(Self::side(which, excerpt?, ink, theme))
-                    }))
+                    .map(|el| {
+                        let sides = sides.into_iter().map(|(which, excerpt)| {
+                            let ink = if which == 0 { c.danger } else { c.success };
+                            excerpt.map(|excerpt| Self::side(which, excerpt, ink, theme))
+                        });
+                        if layout == DiffLayout::Inline {
+                            return el.children(sides.flatten());
+                        }
+                        // One that is not there leaves its half empty.
+                        let halves = sides.map(|side| div().flex_1().min_w_0().children(side));
+                        el.child(div().w_full().flex().gap(theme.space.m).children(halves))
+                    })
                     .children(below.unwrap_or_default()),
             )
             .when(current && self.state.reveal, |el| {
@@ -191,11 +290,11 @@ impl Differences {
     }
 
     fn steps(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let count = self.state.count();
+        let count = self.shown().count();
         (count > 1).then(|| {
             let at = tr!(
                 "{number} of {total}",
-                number = number(self.state.current().saturating_add(1)),
+                number = number(self.shown().current().saturating_add(1)),
                 total = number(count)
             );
             div()
@@ -222,26 +321,111 @@ impl Differences {
         })
     }
 
+    /// What is compared, and how it is set out where there is room for both.
+    fn choices(&self, roomy: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        if self.state.count() == 0 || self.follows {
+            return None;
+        }
+        let of = self.whole.is_some().then(|| {
+            let items = vec![
+                Item::new("fields", tr!("By field")),
+                Item::new("lines", tr!("By line")),
+            ];
+            Choice::segments(
+                "compare-by",
+                tr!("Compare"),
+                items,
+                usize::from(self.by_line),
+            )
+            .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
+                this.show_lines(at == 1, cx);
+            }))
+        });
+        let beside = roomy.then(|| {
+            let items = vec![
+                Item::new("inline", tr!("One below the other")),
+                Item::new("beside", tr!("Side by side")),
+            ];
+            let at = usize::from(chosen(cx) == DiffLayout::SideBySide);
+            Choice::segments("versions-stand", tr!("The versions stand"), items, at).on_choose(
+                |at, _, cx| {
+                    cx.set_global(Chosen(if at == 1 {
+                        DiffLayout::SideBySide
+                    } else {
+                        DiffLayout::Inline
+                    }));
+                    cx.refresh_windows();
+                },
+            )
+        });
+        (of.is_some() || beside.is_some()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space.s)
+                .p(theme.space.xs)
+                .border_b(theme.hairline)
+                .border_color(theme.colors.border)
+                .children(of)
+                .children(beside)
+        })
+    }
+
+    /// What the two sides are called, over them.
+    fn names(&self, theme: &Theme) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .gap(theme.space.m)
+            .px(theme.space.s)
+            .py(theme.space.xxs)
+            .border_b(theme.hairline)
+            .border_color(theme.colors.border)
+            .typeset(Type::Caption, theme)
+            .text_color(theme.colors.text_secondary)
+            .children(
+                self.names
+                    .iter()
+                    .map(|name| div().flex_1().min_w_0().child(name.clone())),
+            )
+    }
+
     fn range(&self) -> Range<usize> {
         0..self.drawn.min(self.state.count())
     }
 }
 
 impl Render for Differences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let c = theme.colors;
-        let range = self.range();
+        let least = DIFF_SIDE_BY_SIDE_MIN * theme.scale;
+        let roomy = f32::from(window.viewport_size().width) >= least;
+        let layout = if roomy {
+            chosen(cx)
+        } else {
+            DiffLayout::Inline
+        };
+        let by_line = self.by_line && self.lines.is_some();
+        let range = if by_line { 0..0 } else { self.range() };
         let changes = self.state.record().map(|diff| diff.changes.as_slice());
         let rows: Vec<AnyElement> = changes
             .and_then(|changes| changes.get(range))
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .map(|(at, change)| self.row(at, change, &theme, cx))
+            .map(|(at, change)| self.row(at, change, layout, &theme, cx))
             .collect();
         self.state.reveal = false;
-        let left = self.state.count().saturating_sub(self.drawn);
+        let mut left = self.state.count().saturating_sub(self.drawn);
+        let mut lines = Vec::new();
+        if let Some(compared) = self.lines.as_mut().filter(|_| by_line) {
+            compared.set_layout(layout);
+            lines = lines::draw(compared, self.drawn_lines, &theme);
+            compared.state_mut().reveal = false;
+            left = compared.pieces().len().saturating_sub(self.drawn_lines);
+        }
         let more = (left > 0).then(|| {
             div().p(theme.space.s).child(
                 Button::new(
@@ -250,9 +434,13 @@ impl Render for Differences {
                 )
                 .kind(Look::Quiet)
                 .height(Height::Compact)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.drawn = this.drawn.saturating_add(AT_ONCE);
-                    this.compare();
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if by_line {
+                        this.drawn_lines = this.drawn_lines.saturating_add(LINES_AT_ONCE);
+                    } else {
+                        this.drawn = this.drawn.saturating_add(AT_ONCE);
+                        this.compare();
+                    }
                     cx.notify();
                 })),
             )
@@ -294,7 +482,10 @@ impl Render for Differences {
                     )
                     .children(self.steps(&theme, cx)),
             )
+            .children(self.choices(roomy, &theme, cx))
+            .children((layout == DiffLayout::SideBySide).then(|| self.names(&theme)))
             .children(rows)
+            .children(lines)
             .children(more)
             .children(none)
     }

@@ -95,7 +95,10 @@ fn documents_of(detail: &Detail, from: usize, most: usize, cx: &mut gpui::App) -
         let names = [tr!("Before the change").into(), after.clone().into()];
         let title = value::inert(path).0;
         let diff = diff_fields(before.as_ref(), now.as_ref());
-        Shown::Compared(cx.new(|_| Differences::new(title, names, diff, this.clone())))
+        let whole = (before.clone(), now.clone());
+        Shown::Compared(
+            cx.new(|_| Differences::new(title, names, diff, this.clone()).whole(whole.0, whole.1)),
+        )
     });
     shown.collect()
 }

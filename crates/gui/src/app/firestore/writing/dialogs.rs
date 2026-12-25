@@ -6,7 +6,7 @@
 //! question took its place answers nothing.
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::DatabaseName;
+use firecraft_model::firestore::{DatabaseName, Map};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
@@ -20,7 +20,7 @@ use firecraft_ui_core::app::front::firestore::writing::{
 };
 use firecraft_ui_core::app::front::leaving::Leave;
 use firecraft_ui_core::data_views::compared::Compared;
-use firecraft_ui_core::data_views::diff::{ChangeKind, RecordDiff, diff_fields};
+use firecraft_ui_core::data_views::diff::{ChangeKind, RecordDiff, apply, diff_fields};
 use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -111,18 +111,18 @@ fn removes(diff: &RecordDiff) -> bool {
 }
 
 /// How two versions of a document differ.
-fn between(both: &Both) -> RecordDiff {
+fn between(both: &Both) -> (RecordDiff, [Option<Map>; 2]) {
     let fields = |version: &Option<_>| {
         version.as_ref().map(
             |it: &firecraft_ui_core::app::front::firestore::versions::Version| it.fields.clone(),
         )
     };
     let (before, now) = (fields(&both.before), fields(&both.now));
-    diff_fields(before.as_ref(), now.as_ref())
+    (diff_fields(before.as_ref(), now.as_ref()), [before, now])
 }
 
-/// The versions `both` in the question about `differs`.
-fn compare(both: &Both, differs: &Differs) -> Differences {
+/// The versions `both` in the question about `differs`, of which they are the one at `at`.
+fn compare((at, both): (usize, &Both), differs: &Differs) -> Differences {
     let path = value::inert(&both.path).0;
     let way = differs.undoes.as_ref().map(Done::way);
     let title = match way {
@@ -132,7 +132,13 @@ fn compare(both: &Both, differs: &Differs) -> Differences {
         None => path,
     };
     let names = way.map_or_else(theirs, |way| way.versions().map(Into::into));
-    Differences::new(title, names, between(both), differs.this.clone())
+    let (diff, [before, now]) = between(both);
+    let shown = Differences::new(title, names, diff, differs.this.clone());
+    if differs.all.len() == 1 {
+        return shown.whole(before, now);
+    }
+    // Among several the first one holds the choice for all of them.
+    shown.follows(at > 0)
 }
 
 /// What became of a field that the user changed.
@@ -436,21 +442,36 @@ impl AppView {
         let Some(sheet) = self.sheet_of(number) else {
             return (inputs, first, events);
         };
-        let mut differ = |title: String, names, diff: &RecordDiff, this: &DatabaseName| {
-            let (diff, this) = (diff.clone(), this.clone());
-            inputs
-                .diffs
-                .push(cx.new(|_| Differences::new(title, names, diff, this)));
-        };
+        let mut differ =
+            |title: String, names, diff: &RecordDiff, from: Option<&Map>, this: &DatabaseName| {
+                let after = from.and_then(|from| apply(Some(from), diff));
+                let shown = Differences::new(title, names, diff.clone(), this.clone());
+                let shown = if after.is_some() {
+                    shown.whole(from.cloned(), after)
+                } else {
+                    shown
+                };
+                inputs.diffs.push(cx.new(|_| shown));
+            };
         match sheet {
             Sheet::Review(review) => {
                 let names = mine(review.merges);
-                differ(tr!("What is changed"), names, &review.diff, &review.this);
+                let edit = self.front.firestore.writing.edit(review.edit);
+                let from = edit.and_then(|edit| {
+                    if review.merges {
+                        Some(&edit.meanwhile()?.now.as_ref()?.fields)
+                    } else {
+                        Some(&edit.opened().fields)
+                    }
+                });
+                let title = tr!("What is changed");
+                differ(title, names, &review.diff, from, &review.this);
             }
             Sheet::Question(question) => {
                 if let Some(diff) = &question.diff {
                     let names = mine(question.what == What::Overwrite);
-                    differ(tr!("What is changed"), names, diff, &question.this);
+                    let title = tr!("What is changed");
+                    differ(title, names, diff, None, &question.this);
                 }
                 inputs.named = vec![listed(&question.paths, cx)];
                 if question.asks == Asks::Project {
@@ -496,7 +517,8 @@ impl AppView {
                     } else {
                         tr!("What changed since it was read")
                     };
-                    differ(title, theirs(), &diff, &edit.this());
+                    let from = Some(&edit.opened().fields);
+                    differ(title, theirs(), &diff, from, &edit.this());
                     let sides = sides.iter().map(|side| versions_of(side, &edit.this()));
                     let sides: Vec<Versions> = sides.collect();
                     let sides = sides.into_iter().map(|versions| cx.new(|_| versions));
@@ -504,7 +526,7 @@ impl AppView {
                 }
             }
             Sheet::Differs(differs) => {
-                let shown = differs.all.iter().take(differs.shown);
+                let shown = differs.all.iter().enumerate().take(differs.shown);
                 let shown = shown.map(|both| compare(both, differs));
                 let shown: Vec<Differences> = shown.collect();
                 let shown = shown.into_iter().map(|differences| cx.new(|_| differences));
@@ -599,7 +621,7 @@ impl AppView {
     ) {
         match self.front.firestore.writing.sheet() {
             Some(Sheet::Differs(differs)) => {
-                let shown = differs.all.iter().take(differs.shown);
+                let shown = differs.all.iter().enumerate().take(differs.shown);
                 for both in shown.skip(inputs.diffs.len()) {
                     let differences = compare(both, differs);
                     inputs.diffs.push(cx.new(|_| differences));

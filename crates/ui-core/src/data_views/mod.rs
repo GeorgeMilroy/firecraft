@@ -18,6 +18,7 @@
 //! - [`diff`] and [`diff_state`]: the comparison of two versions, and its rows (UX-114).
 //! - [`compared`]: the versions of one value around the place where they differ.
 
+pub mod by_line;
 pub mod compared;
 pub mod copy;
 pub mod diff;

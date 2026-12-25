@@ -798,6 +798,8 @@ All notable changes to FireCraft are recorded here. The format follows
   close with a button or `Mod+I`, are as wide as the user drags them, and are as they were left after
   a restart. A document near its size limit says so there and in its editor, with both numbers.
 - **Edit as Typed JSON** leads from the JSON of a document to its editor.
+- Comparisons of two versions can be read by field or line by line, one below the other or side by
+  side.
 
 ### Changed
 

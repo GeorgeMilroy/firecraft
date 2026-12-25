@@ -269,6 +269,8 @@ pub trait InstanceGuard: MaybeSend {
     /// future cancels the wait and leaves nothing behind (ARC-037); each call gives a future of
     /// its own, and one asked for after the loss completes on its first poll.
     ///
+    /// It is for the one task that waits; [`InstanceGuard::is_lost`] answers without waiting.
+    ///
     /// It is how the interface learns that it must say why the store is no longer this
     /// instance's (ARC-045), without polling. It fences nothing: the store's epoch refuses every
     /// write of an instance that lost the store, whatever the instance believes.
@@ -277,6 +279,14 @@ pub trait InstanceGuard: MaybeSend {
     /// (desktop) cannot be taken from its holder.
     fn lost(&self) -> BoxFuture<'static, ()> {
         Box::pin(std::future::pending())
+    }
+
+    /// Whether this instance has lost the lock: true from the moment [`InstanceGuard::lost`]
+    /// completes. Asked before every use of the store, so it makes nothing and waits for nothing.
+    ///
+    /// The default is `false`, for a lock that cannot be taken from its holder.
+    fn is_lost(&self) -> bool {
+        false
     }
 }
 

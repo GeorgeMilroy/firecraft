@@ -524,6 +524,10 @@ impl InstanceGuard for FakeGuard {
     fn lost(&self) -> BoxFuture<'static, ()> {
         Box::pin(Lost(Arc::clone(&self.loss)))
     }
+
+    fn is_lost(&self) -> bool {
+        lock(&self.loss).lost
+    }
 }
 
 impl Drop for FakeGuard {
@@ -679,7 +683,9 @@ mod tests {
         let mut waiting = held.lost();
         // Nothing has happened: the future waits.
         assert!(block_on(&mut waiting).is_none());
+        assert!(!held.is_lost());
         let taker = first.clone().take_over();
+        assert!(held.is_lost() && !taker.is_lost());
         assert!(block_on(&mut waiting).is_some());
         // Asked again after the loss, it completes at once; the taker has lost nothing.
         assert!(block_on(held.lost()).is_some());

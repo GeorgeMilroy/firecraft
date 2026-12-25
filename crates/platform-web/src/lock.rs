@@ -208,15 +208,6 @@ pub struct WebInstanceGuard {
     lost_promise: Promise,
 }
 
-impl WebInstanceGuard {
-    /// Whether another tab took the lock over: this tab no longer holds the store, and must stop
-    /// writing (ARC-045).
-    #[must_use]
-    pub fn is_lost(&self) -> bool {
-        self.lost.get()
-    }
-}
-
 impl std::fmt::Debug for WebInstanceGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebInstanceGuard")
@@ -245,5 +236,10 @@ impl InstanceGuard for WebInstanceGuard {
             // The promise is only ever resolved.
             let _ = lost.await;
         })
+    }
+
+    /// Whether another tab took the lock over, read from the guard's flag: no promise is made.
+    fn is_lost(&self) -> bool {
+        self.lost.get()
     }
 }

@@ -311,6 +311,7 @@ pub struct ScrollArea {
     names: [SharedString; 2],
     handle: Option<ScrollHandle>,
     down_only: bool,
+    fits: bool,
     content: AnyElement,
 }
 
@@ -327,6 +328,7 @@ impl ScrollArea {
             names,
             handle: None,
             down_only: false,
+            fits: false,
             content: content.into_any_element(),
         }
     }
@@ -339,6 +341,13 @@ impl ScrollArea {
             down_only: true,
             ..self
         }
+    }
+
+    /// Whether the content is known to fit, so that nothing is cut at the edges, such as a
+    /// shadow around it. For one that scrolls [down only](Self::down_only).
+    #[must_use]
+    pub fn fits(self, fits: bool) -> Self {
+        Self { fits, ..self }
     }
 
     /// Scrolls with `handle`, so that the view can scroll too.
@@ -394,12 +403,10 @@ impl RenderOnce for ScrollArea {
                     .id(self.id)
                     .map(|el| {
                         if self.down_only {
-                            el.w_full()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .overflow_y_scroll()
+                            el.w_full().flex_1().min_h_0().flex().flex_col().when(
+                                !self.fits,
+                                gpui::StatefulInteractiveElement::overflow_y_scroll,
+                            )
                         } else {
                             el.size_full().overflow_scroll()
                         }

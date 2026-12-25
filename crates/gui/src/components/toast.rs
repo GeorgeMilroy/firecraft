@@ -18,20 +18,24 @@
 //!
 //! At the bottom of the window a toast stands above the lines at the foot of what is shown, which
 //! are marked with [`clear_of_toasts`]: one that offers Undo stays until it is dismissed, and what
-//! it lies on takes no press until then (UX-353).
+//! it lies on takes no press until then (UX-353). Where there is no room for all of them they
+//! scroll, the newest in view first.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use firecraft_engine::settings::ToastPosition;
+use firecraft_i18n::tr;
 use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, Context, EventEmitter, FocusHandle, Global,
-    IntoElement, Pixels, Role, SharedString, Task, Window, anchored, canvas, deferred, div, px,
+    IntoElement, Pixels, Role, ScrollHandle, SharedString, Task, Window, anchored, canvas,
+    deferred, div, px,
 };
 
 use super::button::{Button, Height};
+use super::scroll::ScrollArea;
 use super::tag::Tone;
 use super::{dialog, popup};
 use crate::icons::{Draw as _, Icon};
@@ -42,6 +46,9 @@ use crate::theme::Theme;
 /// The most toasts shown at once; older ones that would have gone by themselves make room. While
 /// none of the older ones would, there are more.
 const MOST: usize = 4;
+
+/// The share of the window that toasts have at least, however high the lines at the foot are.
+const LEAST: f32 = 1.0 / 3.0;
 
 /// Where the lines at the foot of what is shown are in the frame that is laid out now.
 #[derive(Default)]
@@ -181,6 +188,11 @@ pub struct Toasts {
     manner: Manner,
     /// Where the lines at the foot of what is shown began when they were last drawn.
     foot: Option<Pixels>,
+    /// How high all of them were together when they were last drawn.
+    tall: Pixels,
+    /// How far they are scrolled, and how far those are that a dialog leaves in view.
+    scroll: ScrollHandle,
+    over_dialog: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -202,6 +214,9 @@ impl Toasts {
                 successes: true,
             },
             foot: None,
+            tall: Pixels::ZERO,
+            scroll: ScrollHandle::new(),
+            over_dialog: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -243,6 +258,10 @@ impl Toasts {
             self.shown.remove(oldest);
         }
         self.count(self.waits(window, cx), window, cx);
+        // One who went back to an earlier one, and uses it, keeps it in view.
+        if self.hovered.is_none() && !self.focus.contains_focused(window, cx) {
+            self.scroll.scroll_to_bottom();
+        }
         cx.notify();
         id
     }
@@ -334,6 +353,31 @@ impl Toasts {
         .absolute()
     }
 
+    /// Takes in how high all toasts are together, whatever room they have.
+    fn measure(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let toasts = cx.weak_entity();
+        canvas(
+            move |bounds, window, cx| {
+                let tall = bounds.size.height;
+                let _ = toasts.update(cx, |toasts, cx| {
+                    if toasts.tall != tall {
+                        toasts.tall = tall;
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// Whether the newest one is in view, or was when they were last drawn.
+    fn is_at_end(&self) -> bool {
+        let most = f32::from(self.scroll.max_offset().y);
+        f32::from(self.scroll.offset().y) <= 1.0 - most
+    }
+
     fn card(
         &self,
         id: ToastId,
@@ -360,7 +404,8 @@ impl Toasts {
                     ..States::default()
                 },
             )
-            .occlude()
+            // The wheel over a card scrolls the toasts that it is one of.
+            .block_mouse_except_scroll()
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_hover(cx.listener(move |this, over: &bool, _, _| {
                 if *over {
@@ -446,11 +491,14 @@ impl Render for Toasts {
         let stack = div()
             .id("toasts")
             .track_focus(&self.focus)
+            .relative()
+            .flex_none()
             .flex()
             .flex_col()
             .items_end()
             .gap(theme.space.s)
-            .children(cards);
+            .children(cards)
+            .child(Self::measure(cx));
         if self.in_place {
             return stack.w_full().into_any_element();
         }
@@ -466,10 +514,25 @@ impl Render for Toasts {
         let highest = px((foot - margins).max(0.0));
         let below = f32::from(size.height) - foot + f32::from(theme.space.s);
         let lines = self.foot.filter(|_| !top && !over_dialog);
-        let lines = lines.map(|foot| {
+        let edge = f32::from(theme.space.l);
+        let lines = lines.map_or(edge, |foot| {
             let above = f32::from(size.height) - f32::from(foot) + f32::from(theme.space.s);
-            px(above).max(theme.space.l)
+            let most = f32::from(size.height) * (1.0 - LEAST) - edge;
+            above.min(most).max(edge)
         });
+        let highest = if over_dialog {
+            highest
+        } else {
+            px((f32::from(size.height) - edge - lines).max(0.0))
+        };
+        let scroll = if over_dialog {
+            &self.over_dialog
+        } else {
+            &self.scroll
+        };
+        if !over_dialog && self.is_at_end() {
+            scroll.scroll_to_bottom();
+        }
         let layer = deferred(
             anchored().position(gpui::Point::default()).child(
                 div()
@@ -493,12 +556,27 @@ impl Render for Toasts {
                     .p(theme.space.l)
                     // In a narrow window a dialog takes all of it: its question is at the top.
                     .when(over_dialog && !top, |el| el.pb(px(below)))
-                    .when_some(lines, gpui::Styled::pb)
+                    .when(!over_dialog, |el| el.pb(px(lines)))
                     .child(
-                        stack
+                        div()
+                            .id("room-for-toasts")
                             .w_full()
                             .when(!narrow, |el| el.max_w(px(theme.widths.toast)))
-                            .when(over_dialog, |el| el.max_h(highest).overflow_y_scroll()),
+                            .max_h(highest)
+                            .flex()
+                            .flex_col()
+                            // What lies behind is not scrolled from here.
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                ScrollArea::new(
+                                    "scrolled-toasts",
+                                    [tr!("Notices").into(), tr!("Notices, across").into()],
+                                    stack.w_full(),
+                                )
+                                .handle(scroll.clone())
+                                .fits(!over_dialog && self.tall <= highest)
+                                .down_only(),
+                            ),
                     ),
             ),
         )

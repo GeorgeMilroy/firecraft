@@ -3,7 +3,7 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::Modifiers;
 use serde_json::{Value, json};
 
@@ -349,4 +349,78 @@ fn a_notice_stands_at_the_bottom_when_only_the_pane_above_has_a_foot() {
     assert!(foot > 600.0 && foot < 850.0, "{foot}");
     let now = bottom(&mut stage);
     assert!(now > above_the_foot, "{now}, {above_the_foot}");
+}
+
+/// The notices that are there, the oldest first, and how far down the foot of the page begins.
+fn notices(stage: &mut Stage<AppView>) -> (Vec<Node>, f32) {
+    let tree = stage.tree();
+    let notices = tree.all("Status");
+    let notices = notices.filter(|it| it.name == "The document was saved.");
+    let [_, foot, ..] = tree.get("Button", "Filter loaded rows").bounds.unwrap();
+    (notices.cloned().collect(), foot)
+}
+
+fn is_in_view(node: &Node, foot: f32) -> bool {
+    let [_, top, _, bottom] = node.bounds.unwrap();
+    top >= 0.0 && bottom <= foot
+}
+
+/// In a low window there is no room for every notice that offers to undo a change: the newest is
+/// in view first, and the wheel and the keys bring each of them there.
+#[test]
+fn every_notice_can_be_reached_in_a_low_window() {
+    covers!(UI: "UX-353", "UX-121", "UX-130");
+    for (width, height) in [(360.0, 320.0), (360.0, 400.0), (1280.0, 320.0)] {
+        let size = format!("{width} by {height}");
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        for (before, after) in [("36", "37"), ("41", "42"), ("28", "29"), ("52", "53")] {
+            paste(&rig, &mut stage, before, after);
+            rig.click(&mut stage, "Button", "Paste into 1 document");
+        }
+        stage.resize(width, height);
+        rig.settle(&mut stage);
+        let (all, foot) = notices(&mut stage);
+        assert_eq!(all.len(), 4);
+        assert!(is_in_view(&all[3], foot), "{size}: {}", all[3]);
+        assert!(!is_in_view(&all[0], foot), "{size}: there is room for all");
+
+        // The keys: each has its controls in view while they have the focus.
+        let mut reached = Vec::new();
+        for _ in 0..200 {
+            stage.press("tab");
+            rig.settle(&mut stage);
+            let tree = stage.tree();
+            let Some(now) = tree.focused().filter(|it| it.name == "Dismiss") else {
+                continue;
+            };
+            if reached.contains(&now.id) {
+                break;
+            }
+            assert!(is_in_view(now, foot), "{size}: {now}");
+            reached.push(now.id.clone());
+        }
+        assert_eq!(reached.len(), 4, "{size}");
+
+        // The wheel, over a notice that is in view: down to the newest and up to the oldest.
+        let mut wheel = |by| {
+            let (all, _) = notices(&mut stage);
+            let there = all.iter().find(|it| is_in_view(it, foot)).unwrap();
+            stage.scroll(there.middle(), (0.0, by));
+            notices(&mut stage).0
+        };
+        let all = wheel(-2_000.0);
+        assert!(is_in_view(&all[3], foot), "{size}: {}", all[3]);
+        assert!(!is_in_view(&all[0], foot), "{size}");
+        let all = wheel(2_000.0);
+        assert!(is_in_view(&all[0], foot), "{size}: {}", all[0]);
+        assert!(!is_in_view(&all[3], foot), "{size}");
+        let tree = stage.tree();
+        let mut dismiss = tree.all("Button").filter(|it| it.name == "Dismiss");
+        let dismiss = dismiss.find(|it| tree.is_inside(it, &all[0])).unwrap();
+        stage.click(&dismiss.clone());
+        rig.settle(&mut stage);
+        assert_eq!(notices(&mut stage).0.len(), 3, "{size}");
+    }
 }

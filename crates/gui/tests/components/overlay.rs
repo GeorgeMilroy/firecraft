@@ -10,7 +10,7 @@ use firecraft_gui::components::tag::Tone;
 use firecraft_gui::components::toast::{Acted, Manner, Toast, Toasts};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Modifiers, MouseButton, Subscription, Window, div};
 
@@ -332,6 +332,19 @@ fn no_toast_covers_the_answers_of_a_dialog() {
                 assert!(bottom <= answers, "{width}: {bottom}, {answers}");
             }
         }
+        // More than there is room for: the wheel brings the last into view.
+        for at in 0..10 {
+            show(&mut stage, Toast::new(Tone::Danger, format!("Broken {at}")));
+        }
+        let is_clear = |node: &Node| {
+            let [_, top, _, bottom] = node.bounds.unwrap();
+            top >= 0.0 && bottom <= answers
+        };
+        let tree = stage.tree();
+        assert!(!is_clear(tree.get("Alert", "Broken 9")), "{width}");
+        let first = tree.get("Alert", "It broke.").middle();
+        stage.scroll(first, (0.0, -9_000.0));
+        assert!(is_clear(stage.tree().get("Alert", "Broken 9")), "{width}");
         // The answer takes the press.
         stage.click_on("Button", "Cancel");
         stage.point_at((1.0, 1.0));

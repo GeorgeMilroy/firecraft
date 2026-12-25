@@ -445,6 +445,7 @@ fn a_change_of_the_time_zone_tells_the_engine_how_the_system_shows_times() {
                 HistoryGetParams {
                     period: Period::Today,
                     connection: None,
+                    day: None,
                 },
                 None,
             )

@@ -28,6 +28,35 @@ pub enum Source {
     Script,
 }
 
+/// What a count says besides its sums (PRD-051): how much of the reads is an estimate, and the
+/// writes that are counted apart (FS-141, FS-142). A record made before these were kept has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Apart {
+    /// How many of the reads are an estimate of what Google bills.
+    pub estimated_reads: u64,
+    /// The reads are at least those counted: Google also bills what FireCraft cannot see.
+    pub at_least: bool,
+    /// Writes and deletes that were refused, in no other sum.
+    pub failed: u64,
+    /// Writes and deletes whose outcome is not known, in no other sum.
+    pub unknown: u64,
+}
+
+impl Apart {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Adds `other`.
+    pub fn add(&mut self, other: &Self) {
+        self.estimated_reads = self.estimated_reads.saturating_add(other.estimated_reads);
+        self.at_least |= other.at_least;
+        self.failed = self.failed.saturating_add(other.failed);
+        self.unknown = self.unknown.saturating_add(other.unknown);
+    }
+}
+
 /// The counts of one source and one path of a day, of an emulator or of a real project
 /// (PRD-051, PRD-052, FS-144).
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -53,6 +82,9 @@ pub struct UsageCount {
     pub deletes: u64,
     /// Bytes.
     pub bytes: u64,
+    /// What is estimated, and what is counted apart.
+    #[serde(default, skip_serializing_if = "Apart::is_empty")]
+    pub apart: Apart,
 }
 
 impl fmt::Debug for UsageCount {
@@ -66,6 +98,7 @@ impl fmt::Debug for UsageCount {
             .field("writes", &self.writes)
             .field("deletes", &self.deletes)
             .field("bytes", &self.bytes)
+            .field("apart", &self.apart)
             .finish()
     }
 }

@@ -32,7 +32,7 @@ use firecraft_store::Found;
 use firecraft_store::Store;
 use firecraft_store::queries::{self, HistoryEntry, KnownName};
 use firecraft_store::records::{Connections, RecordId};
-use firecraft_store::usage::{self, Source as StoredSource, UsageCount, UsageDay};
+use firecraft_store::usage::{self, Apart, Source as StoredSource, UsageCount, UsageDay};
 use firecraft_store::workspace::Service as StoredService;
 
 use super::queries::SessionQueries;
@@ -601,11 +601,17 @@ fn add_taken(days: &mut BTreeMap<DayKey, UsageDay>, day: &str, counted: Taken) {
             group,
             emulator: counted.emulator,
             // What FireCraft estimates Google bills is counted with what it knows (FS-142): the
-            // history keeps one figure of reads.
+            // history keeps one figure of reads, and how much of it is an estimate.
             reads: figures.exact.reads.saturating_add(figures.estimated.reads),
             writes: figures.exact.writes,
             deletes: figures.exact.deletes,
             bytes: 0,
+            apart: Apart {
+                estimated_reads: figures.estimated.reads,
+                at_least: figures.at_least,
+                failed: figures.exact.failed,
+                unknown: figures.exact.unknown,
+            },
         },
     );
 }
@@ -638,6 +644,7 @@ pub(crate) fn add_count(day: &mut UsageDay, mut count: UsageCount) {
             kept.writes = kept.writes.saturating_add(count.writes);
             kept.deletes = kept.deletes.saturating_add(count.deletes);
             kept.bytes = kept.bytes.saturating_add(count.bytes);
+            kept.apart.add(&count.apart);
         }
         None => day.counts.push(count),
     }

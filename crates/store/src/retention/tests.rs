@@ -666,6 +666,7 @@ fn the_size_limit_is_judged_on_what_the_aged_records_leave_as_the_preview_says()
                     writes: 0,
                     deletes: 0,
                     bytes: 0,
+                    apart: usage::Apart::default(),
                 }];
                 run(usage::save_days(&mut store, vec![old])).unwrap();
             }

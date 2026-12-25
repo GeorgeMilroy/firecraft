@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 
 use firecraft_i18n::key;
-use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, Undo, text};
+use firecraft_model::{
+    Category, Confirm, Effect, Error, ErrorCode, RunsAs, Scope, Undo, error_code, text,
+};
 use firecraft_ports::BoxFuture;
-use firecraft_store::usage::{Source as StoredSource, UsageDay, UsageHistory};
+use firecraft_store::usage::{Source as StoredSource, UsageCount, UsageDay, UsageHistory};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +21,9 @@ use crate::spec::{CommandMeta, StoreNeed};
 
 /// A day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
+
+/// The day asked for is not one of the period.
+const NOT_IN_PERIOD: ErrorCode = error_code!("usage.day_not_in_period");
 
 /// The periods the history is shown for (PRD-051).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -63,9 +68,13 @@ pub struct GetParams {
     /// Only this connection's counts; every connection's when not given.
     #[serde(default)]
     pub connection: Option<String>,
+    /// Only this day of the period, `YYYY-MM-DD`, in the totals by connection, source and path;
+    /// `days` gives the others all the same.
+    #[serde(default)]
+    pub day: Option<String>,
 }
 
-/// Counts of reads, writes, deletes and bytes.
+/// Counts of reads, writes, deletes and bytes, and of the writes counted apart (FS-141).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Totals {
     /// Documents read.
@@ -76,6 +85,14 @@ pub struct Totals {
     pub deletes: u64,
     /// Bytes.
     pub bytes: u64,
+    /// How many of the reads are an estimate of what Google bills (FS-142).
+    pub estimated_reads: u64,
+    /// The reads are at least those counted: Google also bills what FireCraft cannot see (KC-500).
+    pub at_least: bool,
+    /// Writes and deletes that were refused, counted in neither.
+    pub failed: u64,
+    /// Writes and deletes whose outcome is not known, counted in neither.
+    pub unknown: u64,
 }
 
 impl Totals {
@@ -84,6 +101,29 @@ impl Totals {
         self.writes = self.writes.saturating_add(other.writes);
         self.deletes = self.deletes.saturating_add(other.deletes);
         self.bytes = self.bytes.saturating_add(other.bytes);
+        self.estimated_reads = self.estimated_reads.saturating_add(other.estimated_reads);
+        self.at_least |= other.at_least;
+        self.failed = self.failed.saturating_add(other.failed);
+        self.unknown = self.unknown.saturating_add(other.unknown);
+    }
+
+    /// Whether nothing was counted.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    const fn of(count: &UsageCount) -> Self {
+        Self {
+            reads: count.reads,
+            writes: count.writes,
+            deletes: count.deletes,
+            bytes: count.bytes,
+            estimated_reads: count.apart.estimated_reads,
+            at_least: count.apart.at_least,
+            failed: count.apart.failed,
+            unknown: count.apart.unknown,
+        }
     }
 }
 
@@ -161,6 +201,17 @@ pub struct ConnectionHistory {
     pub resources: Vec<ResourceHistory>,
 }
 
+/// The counts of one day of the period.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DayTotals {
+    /// The day, `YYYY-MM-DD`, in the time zone of the history.
+    pub day: String,
+    /// The counts of real projects.
+    pub billed: Totals,
+    /// The counts of emulator connections, never added to the others (FS-144).
+    pub emulator: Totals,
+}
+
 /// What `usage.history.get` returns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct GetOutput {
@@ -177,6 +228,10 @@ pub struct GetOutput {
     /// This program does not hold the store: its counts are kept for the session only, and the
     /// history saved by the program that holds it is not shown.
     pub session_only: bool,
+    /// Every day of the period, the newest first; one without counts too.
+    pub days: Vec<DayTotals>,
+    /// The day that the totals below are of, when only one was asked for.
+    pub day: Option<String>,
     /// The counts of real projects.
     pub billed: Totals,
     /// The counts of emulator connections: not billed, never added to the others (FS-144).
@@ -257,16 +312,29 @@ impl Command for Get {
             let (from_back, to_back) = params.period.days_back();
             let from = day_back(from_back);
             let to = day_back(to_back);
+            let mut in_period: Vec<DayTotals> = (to_back..=from_back)
+                .map(|back| DayTotals {
+                    day: day_back(back),
+                    billed: Totals::default(),
+                    emulator: Totals::default(),
+                })
+                .collect();
+            // Where the clocks change, two steps of 24 hours can end on the same day.
+            in_period.dedup_by(|a, b| a.day == b.day);
+            if let Some(day) = &params.day
+                && !in_period.iter().any(|it| it.day == *day)
+            {
+                return Err(Error::new(Category::InvalidInput, NOT_IN_PERIOD));
+            }
             // What is saved, with what is counted and not yet written added to its day.
             let mut merged: BTreeMap<(String, &'static str, String, String), UsageDay> =
                 BTreeMap::new();
             for day in days.into_iter().chain(unwritten) {
-                let in_period =
-                    day.day.as_str() >= from.as_str() && day.day.as_str() <= to.as_str();
+                let is_in = day.day.as_str() >= from.as_str() && day.day.as_str() <= to.as_str();
                 let wanted = connection
                     .as_ref()
                     .is_none_or(|id| day.connection_id == *id);
-                if !in_period || !wanted {
+                if !is_in || !wanted {
                     continue;
                 }
                 let key = (
@@ -293,13 +361,35 @@ impl Command for Get {
                 kept_days,
                 longer_than_kept: params.period.length() > kept_days,
                 session_only,
+                days: in_period,
+                day: params.day,
                 billed: Totals::default(),
                 emulator: Totals::default(),
                 connections: Vec::new(),
             };
-            summarize(&mut output, merged.into_values());
+            count_days(&mut output.days, merged.values());
+            let day = output.day.clone();
+            let of_day = |it: &UsageDay| day.as_ref().is_none_or(|day| it.day == *day);
+            summarize(&mut output, merged.into_values().filter(of_day));
             Ok(output)
         })
+    }
+}
+
+/// Adds each of `counted` to its day of `days`.
+fn count_days<'a>(days: &mut [DayTotals], counted: impl Iterator<Item = &'a UsageDay>) {
+    for day in counted {
+        let Some(sum) = days.iter_mut().find(|it| it.day == day.day) else {
+            continue;
+        };
+        for count in &day.counts {
+            let of = if count.emulator {
+                &mut sum.emulator
+            } else {
+                &mut sum.billed
+            };
+            of.add(&Totals::of(count));
+        }
     }
 }
 
@@ -321,12 +411,7 @@ fn summarize(output: &mut GetOutput, days: impl Iterator<Item = UsageDay>) {
                 .or_default()
                 .entry((day.service.as_str(), day.resource.clone()))
                 .or_default();
-            let totals = Totals {
-                reads: count.reads,
-                writes: count.writes,
-                deletes: count.deletes,
-                bytes: count.bytes,
-            };
+            let totals = Totals::of(&count);
             let source = source_of(count.source);
             resource.0.add(&totals);
             resource.1.entry(source).or_default().add(&totals);

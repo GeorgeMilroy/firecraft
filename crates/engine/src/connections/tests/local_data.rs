@@ -16,7 +16,7 @@ use firecraft_ports::fakes::{FakeKvStore, block_on};
 use firecraft_ports::{BoxFuture, LocalTimeFormat};
 use firecraft_store::queries::KnownName;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
-use firecraft_store::usage::{Source, UsageCount, UsageDay};
+use firecraft_store::usage::{Apart, Source, UsageCount, UsageDay};
 use firecraft_store::workspace::Service;
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
@@ -297,12 +297,102 @@ fn emulator_counts_are_apart_and_a_longer_period_says_what_is_kept() {
     assert_eq!(row["emulator"], true);
     assert_eq!(
         row["resources"][0]["paths"],
-        json!([{ "path": "users", "collection_group": false, "source": "interactive", "totals": { "reads": 7, "writes": 0, "deletes": 0, "bytes": 0 } }])
+        json!([{ "path": "users", "collection_group": false, "source": "interactive", "totals": { "reads": 7, "writes": 0, "deletes": 0, "bytes": 0, "estimated_reads": 0, "at_least": false, "failed": 0, "unknown": 0 } }])
     );
     rig.set("retention.usage_history_days", &json!(7));
     let month = rig.history("last_30_days");
     assert_eq!(month["kept_days"], 7);
     assert_eq!(month["longer_than_kept"], true);
+}
+
+/// Every day of a period is given, with counts or without, and one of them can be broken down
+/// alone; a day outside the period is refused (PRD-051, PRD-052).
+#[test]
+fn a_period_gives_each_of_its_days_and_breaks_one_of_them_down() {
+    covers!("PRD-051", "PRD-052");
+    let rig = rig();
+    let id = rig.token();
+    let emulator = rig.emulator();
+    rig.read(&id, false, "users", 3);
+    rig.wait(MINUTE);
+    rig.wait(Duration::from_secs(2 * 24 * 3600));
+    rig.read(&id, false, "orders", 5);
+    rig.read(&emulator, true, "orders", 9);
+    let week = rig.history("last_7_days");
+    let days: Vec<_> = week["days"].as_array().unwrap().iter().collect();
+    assert_eq!(days.len(), 7);
+    assert_eq!(
+        (&days[0]["day"], &days[6]["day"]),
+        (&week["to"], &week["from"])
+    );
+    let reads: Vec<_> = (days.iter().map(|day| &day["billed"]["reads"])).collect();
+    assert_eq!(reads, [5, 0, 3, 0, 0, 0, 0]);
+    assert_eq!(days[0]["emulator"]["reads"], 9);
+    assert_eq!(week["billed"]["reads"], 8);
+
+    let one = json!({ "period": "last_7_days", "day": days[2]["day"] });
+    let one = rig.run("usage.history.get", &one).unwrap();
+    assert_eq!(one["days"], week["days"]);
+    assert_eq!(one["day"], days[2]["day"]);
+    assert_eq!(one["billed"]["reads"], 3);
+    let paths = &one["connections"][0]["resources"][0]["paths"];
+    assert_eq!(
+        (&paths[0]["path"], paths.as_array().unwrap().len()),
+        (&json!("users"), 1)
+    );
+
+    for day in ["2024-01-01", "yesterday", ""] {
+        let asked = json!({ "period": "last_7_days", "day": day });
+        let refused = rig.run("usage.history.get", &asked).unwrap_err();
+        assert_eq!(refused.code().as_str(), "usage.day_not_in_period", "{day}");
+    }
+}
+
+/// What is an estimate, what is at least what it shows, and the writes that are counted apart
+/// are kept as the meter had them, before and after they are saved (FS-140 to FS-142).
+#[test]
+fn the_history_keeps_estimates_and_the_writes_counted_apart() {
+    covers!("PRD-051", "FS-140", "FS-141", "FS-142");
+    let rig = rig();
+    let id = rig.token();
+    rig.engine.local().net().meter.report(
+        &Caused {
+            connection: id,
+            database: String::from("(default)"),
+            service: MeteredService::Firestore,
+            emulator: false,
+            tab: None,
+            source: MeteredSource::Interactive,
+            path: PathKey::Path(String::from("users")),
+        },
+        &Figures {
+            exact: Tally {
+                reads: 10,
+                writes: 4,
+                deletes: 1,
+                failed: 2,
+                unknown: 1,
+            },
+            estimated: Tally {
+                reads: 3,
+                ..Tally::default()
+            },
+            at_least: true,
+        },
+    );
+    for written in [false, true] {
+        if written {
+            rig.wait(MINUTE);
+        }
+        assert_eq!(
+            rig.history("today")["billed"],
+            json!({
+                "reads": 13, "writes": 4, "deletes": 1, "bytes": 0, "estimated_reads": 3,
+                "at_least": true, "failed": 2, "unknown": 1
+            }),
+            "{written}"
+        );
+    }
 }
 
 /// The history keeps the label each count was made with, whatever the connection is now, before
@@ -370,6 +460,7 @@ fn a_day_keeps_a_thousand_paths_and_counts_the_rest_together() {
         writes: 0,
         deletes: 0,
         bytes: 0,
+        apart: Apart::default(),
     };
     for n in 0..MAX_DAY_PATHS {
         add_count(&mut day, count(Some(format!("c{n}")), Source::Interactive));

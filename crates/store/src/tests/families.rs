@@ -25,7 +25,7 @@ use crate::queries::{
 };
 use crate::records::{Environment, ProjectNumber, RecordId};
 use crate::store::{Fencing, Found, RecordKey, Store};
-use crate::usage::{self, Source, UsageCount, UsageDay, UsageHistory};
+use crate::usage::{self, Apart, Source, UsageCount, UsageDay, UsageHistory};
 use crate::workspace::{
     self, Direction, FilterValues, FocusedTab, PaneNode, SavedView, SavedViews, Service, Session,
     SessionTab, ViewState, WorkspaceSession,
@@ -189,6 +189,7 @@ fn usage_day() -> UsageDay {
                 writes: 1,
                 deletes: 0,
                 bytes: 4096,
+                apart: Apart::default(),
             },
             UsageCount {
                 source: Source::Interactive,
@@ -199,6 +200,7 @@ fn usage_day() -> UsageDay {
                 writes: 0,
                 deletes: 0,
                 bytes: 100,
+                apart: Apart::default(),
             },
         ],
     }
@@ -375,7 +377,8 @@ fn no_debug_form_of_an_m2_record_shows_a_path_a_name_or_a_value() {
     assert_eq!(
         format!("{deleted:?}"),
         "[UsageCount { source: Interactive, other_paths: false, group: false, emulator: false, \
-         reads: 20, writes: 1, deletes: 0, bytes: 4096 }]"
+         reads: 20, writes: 1, deletes: 0, bytes: 4096, apart: Apart { estimated_reads: 0, \
+         at_least: false, failed: 0, unknown: 0 } }]"
     );
     assert_eq!(
         format!("{:?}", usage_day()),
@@ -971,6 +974,12 @@ proptest! {
                     writes: reads / 2,
                     deletes: 0,
                     bytes: reads,
+                    apart: Apart {
+                        estimated_reads: reads / 3,
+                        at_least: reads % 5 == 0,
+                        failed: reads % 7,
+                        unknown: reads % 2,
+                    },
                 })
                 .collect(),
         };
@@ -1031,4 +1040,22 @@ fn each_m2_family_is_written_and_read_by_the_next_instance() {
         let current = store.current(spec.id()).unwrap();
         assert_eq!(current.generation, 1, "{}", spec.id());
     }
+}
+
+/// A day saved before estimates and failed writes were kept is read, and one without them is
+/// saved as it was then.
+#[test]
+fn a_day_without_what_is_counted_apart_is_read_and_saved_as_before() {
+    covers!("LOC-068", "PRD-051");
+    let mut day = usage_day();
+    let old = serde_json::json!({
+        "source": "interactive", "path": "users", "group": false, "emulator": false,
+        "reads": 20, "writes": 1, "deletes": 0, "bytes": 4096
+    });
+    day.counts.truncate(1);
+    assert_eq!(serde_json::to_value(&day.counts[0]).unwrap(), old);
+    assert_eq!(
+        serde_json::from_value::<UsageCount>(old).unwrap(),
+        day.counts[0]
+    );
 }

@@ -67,6 +67,9 @@ pub const CLIENT_MISSING: ErrorCode = error_code!("connections.google.client_mis
 pub const SCOPE_NOT_GRANTED: ErrorCode = error_code!("connections.google.scope_not_granted");
 /// The account was signed out while a request needed it.
 pub const SIGNED_OUT: ErrorCode = error_code!("connections.google.signed_out");
+/// The account is being signed out: Google is asked to end its access, so nothing new can begin to
+/// use it (CON-106).
+pub const SIGNING_OUT: ErrorCode = error_code!("connections.google.signing_out");
 /// The stored refresh token is not of a refresh token's shape: the account signs in again.
 pub const REFRESH_TOKEN_UNUSABLE: ErrorCode =
     error_code!("connections.google.refresh_token_unusable");
@@ -396,6 +399,21 @@ struct State {
     pending: Option<Pending>,
     /// The last decision whose time passed, so that a late answer is told why it is gone.
     expired: Option<RecordId>,
+    /// The accounts whose sign-out runs, by credential.
+    signing_out: BTreeSet<RecordId>,
+}
+
+/// While it is held, the account's sign-out runs, and nothing new can begin to use its credential.
+/// It ends however the sign-out does, also when that is cancelled.
+pub(crate) struct SigningOut {
+    google: Arc<Google>,
+    credential: RecordId,
+}
+
+impl Drop for SigningOut {
+    fn drop(&mut self) {
+        self.google.lock().signing_out.remove(&self.credential);
+    }
 }
 
 /// The engine's Google sign-in state outside the store: the gate that lets one sign-in wait at
@@ -432,6 +450,38 @@ impl Google {
     #[cfg(test)]
     pub(crate) fn waits(&self) -> bool {
         self.lock().pending.is_some()
+    }
+
+    /// Marks the account `credential` as being signed out. Called with the store held, as the
+    /// writes that [`Google::may_use`] judges are.
+    ///
+    /// # Errors
+    ///
+    /// [`SIGNING_OUT`] when it is being signed out already.
+    pub(crate) fn begin_sign_out(
+        self: &Arc<Self>,
+        credential: &RecordId,
+    ) -> Result<SigningOut, Error> {
+        if !self.lock().signing_out.insert(credential.clone()) {
+            return Err(Error::new(Category::Conflict, SIGNING_OUT));
+        }
+        Ok(SigningOut {
+            google: Arc::clone(self),
+            credential: credential.clone(),
+        })
+    }
+
+    /// Refuses a connection or a sign-in that would begin to use `credential` while its account is
+    /// being signed out (CON-106).
+    ///
+    /// # Errors
+    ///
+    /// [`SIGNING_OUT`].
+    pub(crate) fn may_use(&self, credential: Option<&RecordId>) -> Result<(), Error> {
+        if credential.is_some_and(|id| self.lock().signing_out.contains(id)) {
+            return Err(Error::new(Category::Conflict, SIGNING_OUT));
+        }
+        Ok(())
     }
 
     /// Drops the decision that waits, if any.

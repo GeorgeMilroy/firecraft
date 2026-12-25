@@ -56,7 +56,15 @@ pub struct SignOut {
     pub going: Vec<(String, LeadsTo)>,
     asking: Option<Invocation<RemoveCredentialOutput>>,
     /// The accounts being signed out, each until its own answer.
-    running: Vec<(String, Invocation<RemoveCredentialOutput>)>,
+    running: Vec<(AccountView, Invocation<RemoveCredentialOutput>)>,
+}
+
+impl SignOut {
+    /// Whether the account `id` is being signed out.
+    #[must_use]
+    pub fn runs(&self, id: &str) -> bool {
+        self.running.iter().any(|(account, _)| account.id == id)
+    }
 }
 
 /// What signing out ended in, shown above the accounts until the next action.
@@ -197,9 +205,9 @@ impl Accounts {
                 )),
             });
         }
-        for (address, result) in all_ended(&mut self.sign_out.running) {
+        for (account, result) in all_ended(&mut self.sign_out.running) {
             self.stale = true;
-            self.outcomes.extend(signed_out(address, result));
+            self.outcomes.extend(signed_out(address(&account), result));
         }
         let mut answers = Vec::new();
         self.answering.retain_mut(|running| {
@@ -405,6 +413,13 @@ impl Accounts {
         if project_id.is_empty() || self.adding.running.is_some() {
             return;
         }
+        if self.sign_out.runs(&account.id) {
+            self.adding.problem = Some(view::said(tr!(
+                "{address} is being signed out, so no project can be added from it.",
+                address = address(account)
+            )));
+            return;
+        }
         let running = engine.call::<AddProject>(AddProjectParams {
             from: None,
             account: Some(account.id.clone()),
@@ -469,7 +484,7 @@ impl Accounts {
                 },
                 given,
             );
-            self.sign_out.running.push((address(target), running));
+            self.sign_out.running.push((target.clone(), running));
             self.cancel_sign_out();
         }
     }
@@ -516,9 +531,24 @@ fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) ->
         );
         Outcome::Said(Status::Info, text)
     });
+    let left = result.as_ref().map_or(0, |output| output.left.len());
+    let left = (left > 0).then(|| Outcome::Said(Status::Warning, left_behind(left)));
     std::iter::once(ended_in(address, result))
         .chain(held)
+        .chain(left)
         .collect()
+}
+
+/// That `count` connections of a signed-out account stay, since the question did not name them.
+#[must_use]
+pub fn left_behind(count: usize) -> String {
+    tr!(
+        one: "{count} connection was not removed, because the question did not name it as it is now. \
+              It needs a sign-in.",
+        other: "{count} connections were not removed, because the question did not name them as they \
+                are now. They need a sign-in.",
+        count = count,
+    )
 }
 
 fn ended_in(address: String, result: Result<RemoveCredentialOutput, Error>) -> Outcome {
@@ -555,5 +585,38 @@ fn ended_in(address: String, result: Result<RemoveCredentialOutput, Error>) -> O
                 ),
             ),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    /// A sign-out removes only what its question named: that others stay, and what they need, is
+    /// said beside how it ended (CON-106).
+    #[test]
+    fn a_connection_that_outlives_a_sign_out_is_told_of() {
+        covers!("CON-106");
+        let ended = |left: &[&str]| {
+            let output = RemoveCredentialOutput {
+                removed: vec!["one".to_owned()],
+                revocation: Some(Revocation::Confirmed),
+                manual_page: None,
+                others: 0,
+                perhaps: 0,
+                left: left.iter().map(|&id| id.to_owned()).collect(),
+            };
+            signed_out("user@example.com".to_owned(), Ok(output))
+        };
+        assert_eq!(ended(&[]).len(), 1);
+        let told = ended(&["two"]);
+        assert!(matches!(
+            &told[..],
+            [Outcome::Said(Status::Success, _), Outcome::Said(Status::Warning, left)]
+                if left.contains("1 connection was not removed")
+                    && left.contains("needs a sign-in")
+        ));
     }
 }

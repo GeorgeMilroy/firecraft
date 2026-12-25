@@ -8,9 +8,23 @@ use firecraft_engine::commands::connections::OldKey;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
+use super::home::key_stays;
+
 /// What replacing `key` does to it, for the user to read before; `None` when it is not saved here.
 #[must_use]
 pub fn when_replaced(key: &OldKey, platform: PlatformKind) -> Option<String> {
+    let new = (key.on_device && platform == PlatformKind::Web).then(|| {
+        tr!(
+            "The new one is kept for this session only, until you save it on the connection's \
+             overview."
+        )
+    });
+    joined(becomes_of(key, platform), new)
+}
+
+/// What replacing `key` does to that one alone; `None` when it is not saved here.
+#[must_use]
+pub fn becomes_of(key: &OldKey, platform: PlatformKind) -> Option<String> {
     let goes = || match platform {
         PlatformKind::Web => {
             tr!("The key saved in this browser is deleted when it is replaced.")
@@ -19,14 +33,7 @@ pub fn when_replaced(key: &OldKey, platform: PlatformKind) -> Option<String> {
             tr!("The key saved on this device is deleted when it is replaced.")
         }
     };
-    let new = (key.on_device && platform == PlatformKind::Web).then(|| {
-        tr!(
-            "The new one is kept for this session only, until you save it on the connection's \
-             overview."
-        )
-    });
-    let old = stays(key, platform).or_else(|| is_deleted(key).then(goes));
-    joined(old, new)
+    stays(key, platform).or_else(|| is_deleted(key).then(goes))
 }
 
 /// What became of `key`, which was replaced; `None` when it was not saved here.
@@ -43,7 +50,11 @@ pub fn once_replaced(key: &OldKey, platform: PlatformKind) -> Option<String> {
 #[must_use]
 pub fn once_removed(name: &str, key: &OldKey) -> Option<String> {
     let others = key.stays_for();
-    (others > 0).then(|| {
+    let may = || {
+        let may = key_stays(0, key.perhaps_copies)?;
+        Some(format!("{} {may}", tr!("{name} was removed.", name = name)))
+    };
+    let stays = (others > 0).then(|| {
         tr!(
             one: "{name} was removed. Its service account key is still saved here, because {count} \
                   other connection uses it.",
@@ -52,7 +63,8 @@ pub fn once_removed(name: &str, key: &OldKey) -> Option<String> {
             count = others,
             name = name,
         )
-    })
+    });
+    stays.or_else(may)
 }
 
 /// Nothing keeps the key.
@@ -85,10 +97,21 @@ fn stays(key: &OldKey, platform: PlatformKind) -> Option<String> {
              Settings → Data lists what cannot be read."
         )
     });
-    joined(for_others, for_unreadable)
+    // Of a key that stays anyway, nothing is left to find out.
+    let perhaps = key.perhaps_copies;
+    let may = (for_others.is_none() && perhaps > 0).then(|| {
+        tr!(
+            one: "The old key may stay saved here: {count} other connection has a key of the same \
+                  service account, and it cannot be told whether it is the same one.",
+            other: "The old key may stay saved here: {count} other connections have a key of the \
+                    same service account, and it cannot be told whether it is the same one.",
+            count = perhaps,
+        )
+    });
+    joined(for_others.or(may), for_unreadable)
 }
 
-fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
+pub(super) fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
         (Some(first), Some(second)) => Some(format!("{first} {second}")),
         (first, second) => first.or(second),
@@ -110,6 +133,7 @@ mod tests {
         destroyed: true,
         other_connections: 0,
         other_copies: 0,
+        perhaps_copies: 0,
         kept_for_unreadable: false,
     };
 
@@ -123,6 +147,10 @@ mod tests {
         };
         let copied = OldKey {
             other_copies: 2,
+            ..KEY
+        };
+        let perhaps = OldKey {
+            perhaps_copies: 1,
             ..KEY
         };
         let unreadable = OldKey {
@@ -147,6 +175,11 @@ mod tests {
                     assert!(!said.contains("deleted"), "{said}");
                 }
                 assert!(once_removed("One", key).unwrap().contains(count));
+            }
+            // It cannot be told whether another connection has it.
+            let (before, after) = said(&perhaps);
+            for said in [before, after, once_removed("One", &perhaps).unwrap()] {
+                assert!(said.contains("may ") && !said.contains("deleted"), "{said}");
             }
             let (before, after) = said(&unreadable);
             assert!(before.contains("cannot be read"), "{before}");

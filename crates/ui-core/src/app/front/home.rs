@@ -7,7 +7,7 @@ use firecraft_engine::commands::connections::{
     Duplicate, DuplicateParams, RemoveConnection, RemoveConnectionParams, RemoveOutput,
 };
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
@@ -126,10 +126,12 @@ impl Home {
 
     /// Removes the connection of the open dialog, once its statement was read.
     pub fn remove(&mut self, engine: &Invoker) {
-        if let (Some(target), Some(Load::Ready(_))) =
+        if let (Some(target), Some(Load::Ready(removal))) =
             (&self.removing.target, &self.removing.statement)
         {
-            let given = Given::from(vec![target.name.clone()]).prepared_for(LeadsTo::of(target));
+            let key = StatedChange::key_given_up(removal.key.as_ref());
+            let given = Given::of(vec![target.name.clone()], vec![key]);
+            let given = given.prepared_for(LeadsTo::of(target));
             let running = engine.call_confirming::<RemoveConnection>(
                 RemoveConnectionParams {
                     connection: target.id.clone(),

@@ -2011,3 +2011,159 @@ fn a_session_refuses_a_sign_in() {
     );
     assert!(google.received().is_empty());
 }
+
+// ----- a sign-out that waits for Google ---------------------------------------------------------
+
+/// Starts to sign `account` out while Google does not answer.
+fn signs_out(rig: &Rig, account: &str) -> crate::Invocation<Value> {
+    rig.google
+        .set(|google| google.revoke = Revoke::NeverAnswers);
+    let account = json!({ "account": account });
+    let running = rig.start("connections.remove_credential", &account, Some(ADDRESS));
+    rig.spawner.run_until_stalled();
+    assert!(!running.is_ended());
+    running
+}
+
+/// Lets the ten seconds of the revocation pass.
+fn gives_up(rig: &Rig, mut running: crate::Invocation<Value>) -> Value {
+    rig.clock.advance(Duration::from_secs(10));
+    rig.spawner.run_until_stalled();
+    block_on(running.outcome()).unwrap().unwrap()
+}
+
+/// While Google is asked to end an account's access nothing new begins to use its credential: no
+/// project of it, no copy of a connection, no sign-in again, no more access (CON-106, CON-109).
+#[test]
+fn nothing_begins_to_use_an_account_that_is_being_signed_out() {
+    covers!("CON-106", "CON-109");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let running = signs_out(&rig, &account);
+    let opened = rig.browser.opened();
+    let project = |extra: Value| {
+        let mut params = json!({ "project_id": "demo-other", "environment": "development" });
+        let extra = extra.as_object().unwrap().clone();
+        params.as_object_mut().unwrap().extend(extra);
+        params
+    };
+    for (command, params) in [
+        (
+            "connections.add_project",
+            project(json!({ "account": account })),
+        ),
+        ("connections.add_project", project(json!({ "from": shop }))),
+        ("connections.duplicate", json!({ "connection": shop })),
+        ("connections.add_google", json!({ "account": account })),
+        (
+            "connections.grant_scopes",
+            json!({ "account": account, "service": "firestore" }),
+        ),
+    ] {
+        assert_eq!(
+            code(rig.run(command, &params)),
+            super::SIGNING_OUT.as_str(),
+            "{command}"
+        );
+    }
+    assert_eq!(rig.browser.opened(), opened, "no browser is opened for it");
+    // Which account signs in is known only at the end: this one is not kept either.
+    let signed = rig.run("connections.add_google", &json!({}));
+    assert_eq!(code(signed), super::SIGNING_OUT.as_str());
+    let again = rig.run_confirmed(
+        "connections.remove_credential",
+        &json!({ "account": account }),
+        Some(ADDRESS),
+    );
+    assert_eq!(code(again), super::SIGNING_OUT.as_str());
+
+    let out = gives_up(&rig, running);
+    assert_eq!(out["removed"], json!([shop]));
+    assert_eq!(out["left"], json!([]));
+    assert_eq!(rig.stored("connections"), 0);
+    // The account can be signed in anew at once.
+    let account = rig.keep_account();
+    rig.add_project(&account, "demo-other");
+}
+
+/// A sign-in that ends, and a project whose test ends, while the account is being signed out are
+/// not kept: they began before it (CON-106).
+#[test]
+fn what_began_before_a_sign_out_is_not_kept_during_it() {
+    covers!("CON-106", "CON-109");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    rig.google.set(|google| google.holds_renewals = true);
+    let rig = rig.restarted();
+    let params = json!({
+        "account": account, "project_id": "demo-other", "environment": "development",
+    });
+    let mut adding = rig.start("connections.add_project", &params, None);
+    rig.spawner.run_until_stalled();
+    assert!(!adding.is_ended(), "its test waits for a token");
+    let running = signs_out(&rig, &account);
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    let added = block_on(adding.outcome()).unwrap();
+    assert_eq!(code(added), super::SIGNING_OUT.as_str());
+    let out = gives_up(&rig, running);
+    assert_eq!(out["removed"], json!([]));
+    assert_eq!(rig.stored("connections"), 0);
+}
+
+/// A sign-out that was cancelled while Google was asked no longer holds the account (CON-106).
+#[test]
+fn a_cancelled_sign_out_lets_the_account_be_used_again() {
+    covers!("CON-106");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let running = signs_out(&rig, &account);
+    running.cancel();
+    rig.spawner.run_until_stalled();
+    assert!(running.is_ended());
+    rig.add_project(&account, "demo-project");
+}
+
+/// A connection that was turned into another project's while Google was asked was not the one that
+/// was confirmed to go: it stays, without a credential, and the answer names it (CON-109, LOC-041).
+#[test]
+fn a_connection_that_leads_elsewhere_by_then_stays_and_needs_a_sign_in() {
+    covers!("CON-106", "CON-109", "LOC-041");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let next = rig.add_project(&account, "demo-other")["connection"]["id"].clone();
+    let file = rig
+        .run("settings.export", &json!({ "sections": ["connections"] }))
+        .unwrap();
+    let mut file: Value = serde_json::from_str(file["contents"].as_str().unwrap()).unwrap();
+    let all = file["connections"].as_array_mut().unwrap();
+    all.retain(|it| it["id"] == shop);
+    all[0]["projectId"] = json!("demo-third");
+    let running = signs_out(&rig, &account);
+    let shop_id = shop.as_str().unwrap();
+    let confirmed = ["environment", "credential", "hosts"];
+    let confirmed = confirmed.map(|what| format!("connection:{shop_id}:{what}"));
+    rig.run(
+        "settings.import",
+        &json!({
+            "contents": file.to_string(), "sections": ["connections"], "apply": true,
+            "confirmed": confirmed,
+            "connections": [{ "id": shop, "choice": "replace" }],
+        }),
+    )
+    .unwrap();
+    let out = gives_up(&rig, running);
+    assert_eq!(out["removed"], json!([next]));
+    assert_eq!(out["left"], json!([shop]));
+    let left = rig.run("connections.list", &json!({})).unwrap()["connections"].clone();
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["project_id"], "demo-third");
+    assert_eq!(left[0]["state"]["state"], "credential_needed", "{left}");
+    assert_eq!(rig.stored("credentials"), 1, "the client alone");
+}

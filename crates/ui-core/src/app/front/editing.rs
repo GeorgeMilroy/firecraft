@@ -23,7 +23,7 @@ use crate::app::asked::asked;
 use crate::app::confirming::{self, overtaken};
 use crate::app::connections;
 use crate::app::following::{all_ended, ended};
-use crate::app::home::{SavedWith, key_stays};
+use crate::app::home::{SavedWith, removed_with};
 use crate::app::view::{self, Load};
 use crate::wire;
 
@@ -924,10 +924,11 @@ impl CredentialFlow {
         matches!(self.users, Some(Load::Ready(_))) && self.saved.is_some()
     }
 
-    /// Whether another connection has the same key saved by itself, which stays on the device.
+    /// Whether another connection has the same key saved by itself, which stays on the device, or
+    /// may have it.
     #[must_use]
     pub fn key_stays(&self) -> bool {
-        self.saved.is_some_and(|saved| saved.key_copies > 0)
+        self.saved.is_some_and(SavedWith::key_stays)
     }
 
     /// Removes the credential of the open dialog, once its connections were named.
@@ -983,28 +984,9 @@ impl CredentialFlow {
                 )));
             }
         }
-        let told = |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| {
-            match result {
-                Ok(output) => {
-                    let (count, names) = (output.removed.len(), names.join(", "));
-                    Outcome::Done(match key_stays(output.others) {
-                        Some(stays) => {
-                            let removed = tr!(
-                                one: "The credential was removed, with {count} connection: {names}.",
-                                other: "The credential was removed, with {count} connections: {names}.",
-                                count = count,
-                                names = names,
-                            );
-                            format!("{removed} {stays}")
-                        }
-                        None => tr!(
-                            one: "The credential was destroyed, with {count} connection: {names}.",
-                            other: "The credential was destroyed, with {count} connections: {names}.",
-                            count = count,
-                            names = names,
-                        ),
-                    })
-                }
+        let told =
+            |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| match result {
+                Ok(output) => Outcome::Done(removed_with(&output, names.join(", "))),
                 Err(error) => Outcome::Failed(match overtaken(&error) {
                     Some(overtaken) => view::stated_alone(&error, overtaken),
                     None => view::stated(
@@ -1016,8 +998,7 @@ impl CredentialFlow {
                         ),
                     ),
                 }),
-            }
-        };
+            };
         all_ended(&mut self.running).into_iter().map(told).collect()
     }
 }

@@ -971,6 +971,9 @@ async fn keep_and_release(
     access: firecraft_auth::google::PendingToken,
 ) -> Result<(), Error> {
     let mut slot = context.hold(StoreNeed::Open).await?;
+    if let CredentialRecord::GoogleSignIn(sign_in) = &record {
+        context.local().net().google.may_use(Some(&sign_in.id))?;
+    }
     let (store, keeper) = slot.keeper()?;
     let written = keeper.keep_credential(store, record).await?;
     drop(slot);
@@ -1067,6 +1070,8 @@ impl Command for AddGoogle {
             let credentials = kept_credentials(&context).await?;
             let plan = match account {
                 Some(account) => {
+                    // Not after a browser was opened for it.
+                    context.local().net().google.may_use(Some(&account))?;
                     let (sign_in, client) = plan_for_account(&credentials, &account)?;
                     let mut selection = ServiceSelection::of_credential(&granted_of(sign_in));
                     for service in &asked {
@@ -1145,6 +1150,7 @@ impl Command for GrantScopes {
             google_ports(context.local().net())?;
             vault_only(&context)?;
             let account = parse_id(&params.account)?;
+            context.local().net().google.may_use(Some(&account))?;
             let credentials = kept_credentials(&context).await?;
             let (sign_in, client) = plan_for_account(&credentials, &account)?;
             let granted = granted_of(sign_in);

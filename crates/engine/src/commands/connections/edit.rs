@@ -793,6 +793,7 @@ impl Command for Duplicate {
             let net = context.local().net();
             let saved_copy = async {
                 let mut slot = open(&context).await?;
+                net.google.may_use(record.credential.as_ref())?;
                 let (store, keeper, book) = slot.connections()?;
                 record.position = book.next_position();
                 keeper.save(store, &record.id, record.clone(), None).await?;

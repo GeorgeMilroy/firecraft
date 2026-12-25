@@ -7,17 +7,18 @@
     reason = "test code: the counts here are small and fixed by the test"
 )]
 
+use firecraft_model::SecretBytes;
 use firecraft_testkit::covers;
 
 use super::{
-    CREDENTIAL_MISMATCH, CredentialHome, ID_MISMATCH, Keeper, NO_SUCH_CONNECTION,
+    CREDENTIAL_MISMATCH, Copies, CredentialHome, ID_MISMATCH, Keeper, NO_SUCH_CONNECTION,
     REPLACE_NEEDS_VAULT, Removal, SESSION_STORE_HOLDS_CREDENTIALS, Saved, families_for,
 };
 use crate::errors::{FAMILY_UNKNOWN, RECORD_CHANGED, SAME_FAMILY};
 use crate::layout::RECORDS;
 use crate::records::tests::{connection, google_sign_in, id, oauth_client, service_account_key};
-use crate::records::{ConnectionRecord, CredentialRecord, Credentials, Method, RecordId};
-use crate::store::{Change, Fencing, Store};
+use crate::records::{ConnectionRecord, CredentialRecord, Credentials, Method, RecordId, Secret};
+use crate::store::{Change, Deletion, Fencing, Store};
 use crate::tests::{Rig, run};
 
 /// A connection record whose ID is `id`, the key it is saved under.
@@ -925,4 +926,71 @@ fn in_the_session_the_signer_lets_go_of_every_key_the_session_drops() {
     drop(keeper);
     assert!(!holds(&signer, &third), "the session's keys end with it");
     assert_eq!(signer.releases(), 3);
+}
+
+/// A key file that names no key: on the desktop the keys themselves are compared (SEC-076).
+#[test]
+fn keys_without_an_id_are_compared_themselves() {
+    covers!("SEC-076", "SEC-007", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let mut save = |at: u64, seed: u8, account: &str, key_id: Option<&str>| {
+        let CredentialRecord::ServiceAccountKey(mut key) = service_account_key() else {
+            panic!("not a key");
+        };
+        key.client_email = account.to_owned();
+        key.key_id = key_id.map(str::to_owned);
+        key.sealed_key = Secret::new(SecretBytes::new(vec![seed; 8]));
+        let credential = id(at + 10);
+        let connection = connection_of(&id(at), Some(credential.clone()));
+        let credential = (credential, CredentialRecord::ServiceAccountKey(key));
+        run(keeper.save(&mut store, &id(at), connection, Some(credential))).unwrap();
+    };
+    save(1, 1, "one@example.com", None);
+    save(2, 1, "one@example.com", None);
+    // Another key of the account, the same one from a file that names it, and another account's.
+    save(3, 2, "one@example.com", None);
+    save(4, 1, "one@example.com", Some("0123"));
+    save(5, 1, "two@example.com", None);
+    let copies = |at: u64| {
+        run(keeper.given_up(&store, &id(at)))
+            .unwrap()
+            .unwrap()
+            .copies
+    };
+    assert_eq!(
+        copies(1),
+        Copies {
+            same: 2,
+            perhaps: 0
+        }
+    );
+    assert_eq!(copies(3), Copies::default());
+}
+
+/// Signing out removes the connections that were confirmed to go; any other of the account stays,
+/// without a credential (CON-106, CON-109).
+#[test]
+fn a_connection_that_was_not_named_outlives_the_sign_out() {
+    covers!("CON-106", "CON-109");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let CredentialRecord::GoogleSignIn(sign_in) = google_sign_in(id(22)) else {
+        panic!("not a sign-in");
+    };
+    let account = sign_in.id.clone();
+    let sign_in = CredentialRecord::GoogleSignIn(sign_in);
+    let _written = run(keeper.keep_credential(&mut store, sign_in)).unwrap();
+    for at in [1, 2] {
+        let connection = connection_of(&id(at), Some(account.clone()));
+        run(keeper.save(&mut store, &id(at), connection, None)).unwrap();
+    }
+    let named = [id(1)];
+    let ended = keeper.sign_out_with(&mut store, &account, &named, Deletion::new());
+    let ended = run(ended).unwrap();
+    assert_eq!((ended.removed, ended.left), (vec![id(1)], vec![id(2)]));
+    assert!(run(keeper.connection(&store, &id(1))).unwrap().is_none());
+    let left = run(keeper.connection(&store, &id(2))).unwrap().unwrap();
+    assert_eq!(left.credential, None);
+    assert!(run(keeper.credential(&store, &account)).unwrap().is_none());
 }

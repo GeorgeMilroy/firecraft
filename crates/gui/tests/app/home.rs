@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use firecraft_engine::commands::activity::{List as Log, ListParams as LogParams};
-use firecraft_engine::commands::connections::{Duplicate, Update};
+use firecraft_engine::commands::connections::{Duplicate, RemoveConnection, Update};
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
 };
@@ -362,6 +362,20 @@ fn a_question_about_a_removal_says_what_holds_now() {
     assert!(says(&mut stage, "because 1 other connection uses it"));
     rig.press(&mut stage, "escape");
 
+    // The same file for another connection, not seen yet: the key would stay on the device.
+    offer(&rig, &mut stage, "Shop", "Remove");
+    let button = last(&mut stage, "Button", "Remove connection");
+    rig.read(&mut stage);
+    let twin = rig.add_key("Stop", Tag::Staging, PROJECT);
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(rig.connections().len(), 3);
+    assert!(says(&mut stage, "is not what you were shown any more"));
+    let twin = json!({ "connection": twin });
+    rig.call_confirming::<RemoveConnection>(serde_json::from_value(twin).unwrap(), "Stop")
+        .unwrap();
+    rig.settle(&mut stage);
+
     offer(&rig, &mut stage, "Shop", "Remove key and its connections");
     assert!(says(&mut stage, "2 connections are removed"));
     let button = last(&mut stage, "Button", "Remove key and its connections");
@@ -493,6 +507,31 @@ fn signing_out_says_that_the_copy_kept_before_an_upgrade_goes_too() {
     rig.click(&mut stage, "Button", "Sign out");
     assert!(says(&mut stage, goes));
     pictures(&rig, &mut stage, "sign-out-copy", true);
+}
+
+/// While Google is asked to end an account's access, no project is added from it.
+#[test]
+fn no_project_is_added_from_an_account_that_is_being_signed_out() {
+    covers!(UI: "CON-106", "UX-363");
+    let rig = Rig::open();
+    rig.sign_in();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Show projects");
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Sign out");
+    rig.confirm(&mut stage);
+    let project = stage.tree().starting("Button", "Demo project");
+    stage.click(&project);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "RadioButton", "Development");
+    rig.confirm(&mut stage);
+    assert!(says(
+        &mut stage,
+        "is being signed out, so no project can be added"
+    ));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(rig.connections().is_empty() && rig.accounts().is_empty());
 }
 
 /// A second account is signed out while Google has not answered for the first, and it confirms

@@ -6,6 +6,7 @@ use firecraft_model::Error;
 use firecraft_store::records::{ConnectionRecord, Method};
 use serde_json::Value;
 
+use crate::commands::connections::OldKey;
 use crate::commands::connections::edit::CheckCredentialOutput;
 use crate::connections::emulators::{AddressView, EmulatorView, addresses};
 use crate::connections::view::{ConnectionView, MethodName, ServiceName, Tag};
@@ -105,6 +106,17 @@ impl StatedChange {
         Self {
             what: "connections_removed".to_owned(),
             before: connections.into(),
+            after: Value::Null,
+        }
+    }
+
+    /// Removing a connection (CON-054): what becomes of the service account key it uses, if it uses
+    /// one, as [`OldKey::asked`] gives it.
+    #[must_use]
+    pub fn key_given_up(key: Option<&OldKey>) -> Self {
+        Self {
+            what: "key".to_owned(),
+            before: serde_json::json!(key),
             after: Value::Null,
         }
     }

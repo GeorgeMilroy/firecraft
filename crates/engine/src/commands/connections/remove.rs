@@ -12,7 +12,7 @@ use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText};
 use firecraft_model::{Undo, text};
 use firecraft_ports::BoxFuture;
-use firecraft_store::keeping::{GivenUp, Removal};
+use firecraft_store::keeping::{Copies, GivenUp, Removal, SignedOut};
 use firecraft_store::records::{CredentialRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::google::account_confirmation;
 use crate::commands::usage_history::copy_facts;
 use crate::connections::google::{
-    MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, attention_of, secret_copy, sign_in_of,
+    MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, SigningOut, attention_of, secret_copy, sign_in_of,
 };
 use crate::connections::removal;
 use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
@@ -61,6 +61,9 @@ pub struct OldKey {
     /// How many other connections have the same key saved on this device by themselves, because its
     /// file was given more than once. Those stay whatever becomes of this one.
     pub other_copies: u64,
+    /// How many other connections have a key of the same service account saved on this device of
+    /// which it cannot be told whether it is this one: a key file named no key.
+    pub perhaps_copies: u64,
     /// It is kept only because a saved connection that cannot be read may use it (LOC-015).
     pub kept_for_unreadable: bool,
 }
@@ -77,12 +80,35 @@ impl OldKey {
         shared.saturating_add(self.other_copies)
     }
 
+    /// What `connections.remove` says of the key in the refusal that asks for its confirmation;
+    /// `None` when the connection uses none.
+    #[must_use]
+    pub fn asked(error: &Error) -> Option<Self> {
+        if error.fact("credential_kind") != Some(text!("service_account_key").into()) {
+            return None;
+        }
+        let flag = |name: &str| matches!(error.fact(name), Some(FactValue::Flag(true)));
+        let count = |name: &str| match error.fact(name) {
+            Some(FactValue::Unsigned(count)) => count,
+            _ => 0,
+        };
+        Some(Self {
+            on_device: flag("on_device"),
+            destroyed: flag("credential_destroyed"),
+            other_connections: count("other_connections"),
+            other_copies: count("other_copies"),
+            perhaps_copies: count("perhaps_copies"),
+            kept_for_unreadable: flag("kept_for_unreadable"),
+        })
+    }
+
     fn of(key: GivenUp) -> Self {
         Self {
             on_device: key.on_device,
             destroyed: key.destroyed,
             other_connections: count(key.others),
-            other_copies: count(key.copies),
+            other_copies: count(key.copies.same),
+            perhaps_copies: count(key.copies.perhaps),
             kept_for_unreadable: key.kept_for_unreadable,
         }
     }
@@ -166,6 +192,14 @@ async fn removal_facts(
         (
             text!("other_copies"),
             key.map_or(0, |key| key.other_copies).into(),
+        ),
+        (
+            text!("perhaps_copies"),
+            key.map_or(0, |key| key.perhaps_copies).into(),
+        ),
+        (
+            text!("on_device"),
+            key.is_some_and(|key| key.on_device).into(),
         ),
         (
             text!("kept_for_unreadable"),
@@ -287,6 +321,8 @@ impl Command for RemoveConnection {
             meant(&context, &mut slot, &id)?;
             removal_allowed(&context, &mut slot).await?;
             let key = old_key(&mut slot, &id).await?;
+            // What becomes of the key can have changed since it was said (SEC-076).
+            context.still_confirmed(Vec::new(), &[StatedChange::key_given_up(key.as_ref())])?;
             let (store, keeper, book) = slot.connections()?;
             let also = removal::saved_for(store, std::slice::from_ref(&id), params.delete_activity)
                 .await?;
@@ -384,6 +420,12 @@ pub struct RemoveCredentialOutput {
     /// How many other connections still have the same service account key saved on this device; for
     /// a Google sign-in, how many other sign-ins of the account are kept.
     pub others: u64,
+    /// How many other connections have a key of the same service account of which it cannot be told
+    /// whether it is the same one.
+    pub perhaps: u64,
+    /// The connections of a signed-out account that stay and need a sign-in: what was confirmed to go
+    /// did not name them, or named them where they led before.
+    pub left: Vec<String>,
 }
 
 /// `connections.remove_credential` (CON-106, CON-109, SEC-007, SEC-124): a service account key
@@ -400,8 +442,8 @@ enum Target {
         name: String,
         credential: Option<RecordId>,
         users: Vec<RecordId>,
-        /// How many other connections have the same key saved by themselves.
-        copies: u64,
+        /// The other connections that have the same key saved by themselves.
+        copies: Copies,
     },
     /// A Google sign-in.
     SignIn {
@@ -451,12 +493,17 @@ async fn sign_in_target(
 /// The connections `users`, which go with a credential, with where each leads, as a confirmation
 /// states them: the user was shown those, and no others (CON-109, LOC-041).
 fn going(book: &Book, users: &[RecordId]) -> StatedChange {
-    let leads = |id: &RecordId| {
-        let held = book.get(id)?;
-        Some((id.as_str().to_owned(), LeadsTo::of_record(&held.record)))
-    };
-    let going: Vec<_> = users.iter().filter_map(leads).collect();
+    let going = leading(book, users).into_iter();
+    let going: Vec<_> = going
+        .map(|(id, leads)| (id.as_str().to_owned(), leads))
+        .collect();
     StatedChange::removed_with_credential(&going)
+}
+
+/// The connections `users`, with where each leads.
+fn leading(book: &Book, users: &[RecordId]) -> Vec<(RecordId, LeadsTo)> {
+    let leads = |id: &RecordId| Some((id.clone(), LeadsTo::of_record(&book.get(id)?.record)));
+    users.iter().filter_map(leads).collect()
 }
 
 /// What the credential the parameters name is, and which connections go with it.
@@ -483,7 +530,7 @@ async fn credential_users(
                 Holding::Pasted { token: Some(token) } => book.holders_of(token),
                 _ => vec![id.clone()],
             },
-            copies: 0,
+            copies: Copies::default(),
         }),
         Method::ServiceAccountKey | Method::GoogleSignIn => {
             let Some(credential) = held.record.credential.clone() else {
@@ -498,7 +545,7 @@ async fn credential_users(
                     if held.record.method == Method::ServiceAccountKey =>
                 {
                     let users = book.users_of(&credential);
-                    let copies = count(keeper.copies(store, &credential).await?);
+                    let copies = keeper.copies(store, &credential).await?;
                     Ok(Target::Kept {
                         name: held.record.name,
                         credential: Some(credential),
@@ -534,20 +581,24 @@ fn sign_out_decision(
 }
 
 /// **Sign out** (CON-106): revokes the refresh token first, with ten seconds on the clock, then
-/// deletes the credential and its connections whatever Google answered.
+/// deletes the credential whatever Google answered, with the connections `named` that still lead
+/// where they led when that was confirmed. The store is let go meanwhile: any other connection that
+/// uses the credential by then stays, and needs a sign-in. `_running` refuses new ones.
 async fn sign_out(
     context: &Context,
     credential: &RecordId,
-    users: &[RecordId],
+    named: &[(RecordId, LeadsTo)],
     others: u64,
+    _running: SigningOut,
 ) -> Result<RemoveCredentialOutput, Error> {
     let net = context.local().net();
+    let users: Vec<RecordId> = named.iter().map(|(id, _)| id.clone()).collect();
     // Refused before anything is revoked, when its connections cannot be removed here.
     if !users.is_empty() {
         let mut slot = context.hold(StoreNeed::Open).await?;
         removal_allowed(context, &mut slot).await?;
     }
-    let revocation = match sign_out_decision(context, credential, users) {
+    let revocation = match sign_out_decision(context, credential, &users) {
         RevocationDecision::AlreadyEndedByGoogle => Revocation::AlreadyEndedByGoogle,
         RevocationDecision::DeleteWithoutRevoking | RevocationDecision::Revoke => {
             let refresh = {
@@ -575,16 +626,42 @@ async fn sign_out(
     };
     let mut slot = open(context).await?;
     let (store, keeper, book) = slot.connections()?;
-    let also = removal::saved_for(store, &book.users_of(credential), false).await?;
-    let removed = keeper.sign_out_with(store, credential, also).await?;
+    let stands = |(id, leads): &&(RecordId, LeadsTo)| {
+        let held = book.get(id).map(|held| &held.record);
+        held.is_some_and(|record| {
+            record.credential.as_ref() == Some(credential) && LeadsTo::of_record(record) == *leads
+        })
+    };
+    let going: Vec<RecordId> = named
+        .iter()
+        .filter(stands)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let also = removal::saved_for(store, &going, false).await?;
+    let SignedOut { removed, left } = keeper
+        .sign_out_with(store, credential, &going, also)
+        .await?;
     forget(context, book, &removed);
+    for id in &left {
+        if let Some(held) = book.entries.get_mut(id) {
+            held.record.credential = None;
+            held.holding = net.attach(&held.record, None);
+        }
+    }
+    // One that was named and led elsewhere by then stays too, though it was said to go.
+    let stayed = users
+        .iter()
+        .filter(|id| !left.contains(id) && book.entries.contains_key(id));
+    let left: Vec<RecordId> = left.iter().chain(stayed).cloned().collect();
     drop(slot);
     net.detach_account(credential);
     crate::commands::google::announce_account(context, credential);
     let removed: Vec<String> = removed.iter().map(|id| id.as_str().to_owned()).collect();
-    if !removed.is_empty() {
+    let left: Vec<String> = left.iter().map(|id| id.as_str().to_owned()).collect();
+    if !removed.is_empty() || !left.is_empty() {
         context.local().changed(|changes| {
             changes.connections.went.extend(removed.iter().cloned());
+            changes.connections.changed.extend(left.iter().cloned());
         });
     }
     Ok(RemoveCredentialOutput {
@@ -592,6 +669,8 @@ async fn sign_out(
         revocation: Some(revocation),
         manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
         others,
+        perhaps: 0,
+        left,
     })
 }
 
@@ -642,7 +721,8 @@ impl Command for RemoveCredential {
                     facts: vec![
                         (text!("credential_destroyed"), true.into()),
                         (text!("connections"), count(users.len()).into()),
-                        (text!("other_copies"), copies.into()),
+                        (text!("other_copies"), count(copies.same).into()),
+                        (text!("perhaps_copies"), count(copies.perhaps).into()),
                     ],
                 },
                 Target::SignIn {
@@ -688,9 +768,12 @@ impl Command for RemoveCredential {
                     other_credentials,
                     ..
                 } => {
+                    let running = context.local().net().google.begin_sign_out(&credential)?;
+                    let named = leading(book, &users);
                     // The store is not held while Google is asked to revoke.
                     drop(slot);
-                    return sign_out(&context, &credential, &users, other_credentials).await;
+                    let others = other_credentials;
+                    return sign_out(&context, &credential, &named, others, running).await;
                 }
                 Target::Kept {
                     credential,
@@ -746,7 +829,9 @@ impl Command for RemoveCredential {
                 removed,
                 revocation: None,
                 manual_page: None,
-                others: copies,
+                others: count(copies.same),
+                perhaps: count(copies.perhaps),
+                left: Vec::new(),
             })
         })
     }

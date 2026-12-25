@@ -1,12 +1,14 @@
 //! What Home says of an action on a connection: what removing it would do, why one failed, and
 //! why nothing can be changed (UX-360, CON-054).
 
+use firecraft_engine::commands::connections::{OldKey, RemoveCredentialOutput};
 use firecraft_engine::{CONFIRMATION_REQUIRED, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
 
 use super::confirming::overtaken;
+use super::old_key::joined;
 use super::view::{self, ErrorReport};
 use crate::wire;
 
@@ -23,6 +25,8 @@ pub struct Removal {
     pub token: bool,
     /// A Google sign-in stays until it is signed out.
     pub sign_in_stays: bool,
+    /// What becomes of its service account key, which the confirmation states.
+    pub key: Option<OldKey>,
     pub saved: SavedWith,
 }
 
@@ -35,6 +39,8 @@ pub struct SavedWith {
     pub copy: bool,
     /// How many other connections have the same key saved by themselves, which stays.
     pub key_copies: u64,
+    /// How many other connections have a key saved that may be the same one.
+    pub key_perhaps: u64,
 }
 
 impl SavedWith {
@@ -51,6 +57,7 @@ impl SavedWith {
         Some(Self {
             undo_lost: count(wire!("undo_lost")),
             key_copies: count(wire!("other_copies")),
+            key_perhaps: count(wire!("perhaps_copies")),
             copy: matches!(
                 error.fact(wire!("deletes_premigration_copy")),
                 Some(FactValue::Flag(true))
@@ -61,7 +68,7 @@ impl SavedWith {
     /// What goes, and which key stays, a sentence each.
     #[must_use]
     pub fn sentences(self) -> Vec<String> {
-        let key = key_stays(self.key_copies);
+        let key = key_stays(self.key_copies, self.key_perhaps);
         let undo = (self.undo_lost > 0).then(|| {
             tr!(
                 one: "{count} change made with FireCraft can no longer be undone.",
@@ -77,13 +84,28 @@ impl SavedWith {
         });
         key.into_iter().chain(undo).chain(copy).collect()
     }
+
+    /// Whether the same key stays saved here, or may.
+    #[must_use]
+    pub const fn key_stays(self) -> bool {
+        self.key_copies > 0 || self.key_perhaps > 0
+    }
 }
 
-/// That the same key is still saved here for `copies` other connections, if it is: whoever removes
-/// one that leaked is not told that it is gone (SEC-007).
+/// That the same key is still saved here for `copies` other connections, or may be for `perhaps`:
+/// whoever removes one that leaked is not told that it is gone (SEC-007).
 #[must_use]
-pub fn key_stays(copies: u64) -> Option<String> {
-    (copies > 0).then(|| {
+pub fn key_stays(copies: u64, perhaps: u64) -> Option<String> {
+    let may_stay = (perhaps > 0).then(|| {
+        tr!(
+            one: "{count} other connection has a key of the same service account saved here. It \
+                  may be the same key.",
+            other: "{count} other connections have a key of the same service account saved here. \
+                    It may be the same key.",
+            count = perhaps,
+        )
+    });
+    let stays = (copies > 0).then(|| {
         tr!(
             one: "The same key stays saved here for {count} other connection, which was given it \
                   separately.",
@@ -91,7 +113,31 @@ pub fn key_stays(copies: u64) -> Option<String> {
                     it separately.",
             count = copies,
         )
-    })
+    });
+    joined(stays, may_stay)
+}
+
+/// That a credential was removed with the connections `names`, and whether the key stays here.
+#[must_use]
+pub fn removed_with(output: &RemoveCredentialOutput, names: String) -> String {
+    let count = output.removed.len();
+    match key_stays(output.others, output.perhaps) {
+        Some(stays) => {
+            let removed = tr!(
+                one: "The credential was removed, with {count} connection: {names}.",
+                other: "The credential was removed, with {count} connections: {names}.",
+                count = count,
+                names = names,
+            );
+            format!("{removed} {stays}")
+        }
+        None => tr!(
+            one: "The credential was destroyed, with {count} connection: {names}.",
+            other: "The credential was destroyed, with {count} connections: {names}.",
+            count = count,
+            names = names,
+        ),
+    }
 }
 
 impl Removal {
@@ -111,6 +157,7 @@ impl Removal {
             token: flag(wire!("token_discarded")),
             unreadable: flag(wire!("kept_for_unreadable")),
             sign_in_stays: flag(wire!("google_sign_in_stays")),
+            key: OldKey::asked(error),
             saved: SavedWith::of(error)?,
         })
     }
@@ -119,7 +166,7 @@ impl Removal {
     pub fn sentence(&self) -> String {
         if self.token {
             tr!("Its pasted token is discarded with it.")
-        } else if self.destroyed && self.saved.key_copies > 0 {
+        } else if self.destroyed && self.saved.key_stays() {
             tr!("Its credential is removed with it.")
         } else if self.destroyed {
             tr!("Its service account key is destroyed with it: no other connection uses it.")

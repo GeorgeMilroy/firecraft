@@ -12,7 +12,7 @@ use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::{ACCOUNT, OTHER_ACCOUNT, Rig, id_of, key_file, rig};
-use crate::commands::connections::CheckCredential;
+use crate::commands::connections::{CheckCredential, OldKey};
 use crate::connections::view::Tag;
 use crate::settings::SettingChange;
 use crate::{CONFIRMATION_REQUIRED, Caller, Given, LeadsTo, StatedChange, StoreNeed};
@@ -591,7 +591,7 @@ fn what_becomes_of_a_key_is_said_before_and_after_it_goes() {
     let key = |destroyed: bool, others: u64, copies: u64| {
         json!({
             "on_device": true, "destroyed": destroyed, "other_connections": others,
-            "other_copies": copies, "kept_for_unreadable": false,
+            "other_copies": copies, "perhaps_copies": 0, "kept_for_unreadable": false,
         })
     };
     assert_eq!(users(), key(true, 0, 0));
@@ -624,4 +624,32 @@ fn what_becomes_of_a_key_is_said_before_and_after_it_goes() {
     let twin = json!({ "connection": twin });
     let removed = rig.confirmed("connections.remove", &twin, "Twin").unwrap();
     assert_eq!(removed["key"], key(true, 0, 0));
+}
+
+/// What becomes of the key was said in the question; when that changed meanwhile, nothing goes.
+#[test]
+fn a_connection_is_removed_only_while_its_key_goes_or_stays_as_was_said() {
+    covers!("SEC-076", "CON-054", "SEC-131");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    let params = json!({ "connection": id });
+    let asked = || unconfirmed(rig.run("connections.remove", &params));
+    let shown = |asked: &Error| {
+        let key = StatedChange::key_given_up(OldKey::asked(asked).as_ref());
+        Given::of(vec!["Shop".to_owned()], vec![key])
+    };
+    let alone = asked();
+    // The same file for another connection: the key was said to go, and would stay on the device.
+    let twin = id_of(&rig.add_key(&json!({ "name": "Twin" })));
+    let refused = rig.given("connections.remove", &params, shown(&alone));
+    assert!(is_outdated(&unconfirmed(refused)));
+    assert_eq!(rig.list().len(), 2);
+    let twice = asked();
+    let gone = json!({ "connection": twin });
+    rig.confirmed("connections.remove", &gone, "Twin").unwrap();
+    let refused = rig.given("connections.remove", &params, shown(&twice));
+    assert!(is_outdated(&unconfirmed(refused)));
+    rig.given("connections.remove", &params, shown(&asked()))
+        .unwrap();
+    assert!(rig.list().is_empty());
 }

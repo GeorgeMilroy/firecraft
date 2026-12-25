@@ -143,6 +143,8 @@ pub(crate) async fn test_and_save(
             });
         }
         let mut slot = open(context).await?;
+        // A sign-out can have begun while it was tested.
+        net.google.may_use(record.credential.as_ref())?;
         let (store, keeper, book) = slot.connections()?;
         record.position = book.next_position();
         record.environment = real_project_tag(tag)?.into();
@@ -516,6 +518,7 @@ pub(crate) async fn attach_shared(
             let credential = match &record.credential {
                 Some(id) => {
                     let mut slot = open(context).await?;
+                    net.google.may_use(Some(id))?;
                     let (store, keeper, _) = slot.connections()?;
                     keeper.credential(store, id).await?
                 }
@@ -542,6 +545,7 @@ async fn add_from_account(
 ) -> Result<AddOutput, Error> {
     let credential = {
         let mut slot = open(context).await?;
+        context.local().net().google.may_use(Some(account))?;
         let (store, keeper, _) = slot.connections()?;
         keeper.credential(store, account).await?
     };

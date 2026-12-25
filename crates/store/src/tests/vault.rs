@@ -16,7 +16,7 @@ use super::run;
 use crate::activity::{Activity, UndoSnapshots};
 use crate::errors::{PREMIGRATION_NOT_REMOVED, STORE_LOST};
 use crate::family::{CONNECTIONS, CREDENTIALS, FAMILIES, Family, FamilySpec, SETTINGS};
-use crate::keeping::{CredentialHome, Keeper, NOT_SAVED_HERE, Removal};
+use crate::keeping::{Copies, CredentialHome, Keeper, NOT_SAVED_HERE, Removal};
 use crate::layout::RECORDS;
 use crate::queries::{KnownNames, QueryHistory, SavedQueries};
 use crate::records::tests::{connection, id};
@@ -426,9 +426,14 @@ fn the_copy_opens_under_the_changed_passphrase_only() {
 
 /// Saves the connection `id(1)` with its key on the device, as **Save on this device** does.
 fn save_key(store: &mut Store, keeper: &Keeper) {
-    let credential = id(9);
+    save_key_of(store, keeper, 1, 9, PEM);
+}
+
+/// The same for the connection `id(at)`, with the key `pem` as the credential `id(credential)`.
+fn save_key_of(store: &mut Store, keeper: &Keeper, at: u64, credential: u64, pem: &str) {
+    let credential = id(credential);
     let sealed =
-        run(store.save_signing_key(credential.as_str(), secret(PEM), secret(PASS))).unwrap();
+        run(store.save_signing_key(credential.as_str(), secret(pem), secret(PASS))).unwrap();
     let record = CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord {
         id: None,
         client_email: String::from("deploy@demo-project.iam.gserviceaccount.com"),
@@ -436,8 +441,31 @@ fn save_key(store: &mut Store, keeper: &Keeper) {
         key_id: None,
         sealed_key: Secret::new(SecretBytes::new(sealed.as_bytes().to_vec())),
     });
-    let connection = connection_of(&id(1), Some(credential.clone()));
-    run(keeper.save_on_device(store, &id(1), connection, (credential, record))).unwrap();
+    let connection = connection_of(&id(at), Some(credential.clone()));
+    run(keeper.save_on_device(store, &id(at), connection, (credential, record))).unwrap();
+}
+
+/// A browser cannot read the keys it holds (SEC-003): of two keys of one account whose files named
+/// no key, it is told that they may be the same.
+#[test]
+fn a_key_that_may_be_saved_twice_is_told_as_that() {
+    covers!("SEC-076", "SEC-007");
+    let browser = Browser::new();
+    let (_, mut store) = filled(&browser);
+    run(store.set_passphrase(secret(PASS))).unwrap();
+    let keeper = Keeper::new(&store, CredentialHome::Passphrase).unwrap();
+    save_key_of(&mut store, &keeper, 1, 9, PEM);
+    // Held under another name, as the browser gives each key it is handed.
+    save_key_of(&mut store, &keeper, 2, 8, "another-synthetic-key-text");
+    let given_up = run(keeper.given_up(&store, &id(1))).unwrap().unwrap();
+    assert!(given_up.on_device && given_up.destroyed);
+    assert_eq!(
+        given_up.copies,
+        Copies {
+            same: 0,
+            perhaps: 1
+        }
+    );
 }
 
 #[test]

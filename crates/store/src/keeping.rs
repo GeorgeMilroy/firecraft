@@ -32,7 +32,9 @@ use crate::family::{
     ACTIVITY, CONNECTIONS, CREDENTIALS, FAMILIES, FamilySpec, KNOWN_NAMES, QUERY_HISTORY,
     SAVED_QUERIES, SAVED_VIEWS, SETTINGS, UNDO_SNAPSHOTS, USAGE_HISTORY, WORKSPACE_SESSION,
 };
-use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
+use crate::records::{
+    ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId, ServiceAccountKeyRecord,
+};
 use crate::store::{Change, Deletion, Found, SavedCredentials, Store, Witness};
 
 /// Where credentials are kept.
@@ -170,10 +172,30 @@ pub struct GivenUp {
     pub destroyed: bool,
     /// How many other connections use it as it is kept.
     pub others: usize,
-    /// How many other connections have the same key saved on this device once more.
-    pub copies: usize,
+    /// The other connections that have the same key saved on this device once more.
+    pub copies: Copies,
     /// It would be deleted, but some saved connections cannot be read and one of them may name it.
     pub kept_for_unreadable: bool,
+}
+
+/// The connections that have a service account key saved on this device under another ID, because its
+/// file was given more than once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Copies {
+    /// How many have the same key.
+    pub same: usize,
+    /// How many have a key of the same service account of which it cannot be told whether it is the
+    /// same one: a key file named no key, and the keys themselves cannot be read here (SEC-003).
+    pub perhaps: usize,
+}
+
+/// What a signed-out account's connections became.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignedOut {
+    /// Those removed with it.
+    pub removed: Vec<RecordId>,
+    /// Those that stay, without a credential.
+    pub left: Vec<RecordId>,
 }
 
 /// The credential that a save or a removal leaves without a readable user.
@@ -537,32 +559,55 @@ impl Keeper {
         }))
     }
 
-    /// How many connections have the service account key that is kept as `id` saved on this device
-    /// under another ID: the same key file was given more than once. A key file that names no key
-    /// cannot be told from another.
+    /// The connections that have the service account key that is kept as `id` saved on this device
+    /// under another ID: the same key file was given more than once. Where a file named no key, the
+    /// keys themselves are compared; in a browser they cannot be read, and it is not known.
     ///
     /// # Errors
     ///
     /// The store's error.
-    pub async fn copies(&self, store: &Store, id: &RecordId) -> Result<usize, Error> {
+    pub async fn copies(&self, store: &Store, id: &RecordId) -> Result<Copies, Error> {
         let Some(CredentialRecord::ServiceAccountKey(key)) = self.credential(store, id).await?
         else {
-            return Ok(0);
+            return Ok(Copies::default());
         };
-        if key.key_id.is_none() {
-            return Ok(0);
-        }
-        let kept = self.credentials(store).await?.into_iter();
-        let same = kept.filter_map(|other| match other {
-            CredentialRecord::ServiceAccountKey(other)
-                if other.key_id == key.key_id && other.client_email == key.client_email =>
-            {
-                other.id.filter(|other| other != id)
+        let (mut same, mut perhaps) = (Vec::new(), Vec::new());
+        for other in self.credentials(store).await? {
+            let CredentialRecord::ServiceAccountKey(other) = other else {
+                continue;
+            };
+            if other.client_email != key.client_email {
+                continue;
             }
-            _ => None,
-        });
-        let same: Vec<RecordId> = same.collect();
-        self.users(store, |named| same.contains(named)).await
+            let is_same = match (&other.key_id, &key.key_id) {
+                (Some(other), Some(key)) => Some(other == key),
+                _ => self.are_one_key(&other, &key),
+            };
+            let Some(other) = other.id.filter(|other| other != id) else {
+                continue;
+            };
+            match is_same {
+                Some(true) => same.push(other),
+                Some(false) => {}
+                None => perhaps.push(other),
+            }
+        }
+        Ok(Copies {
+            same: self.users(store, |named| same.contains(named)).await?,
+            perhaps: self.users(store, |named| perhaps.contains(named)).await?,
+        })
+    }
+
+    /// Whether two records hold one key; `None` where that cannot be told. The vault keeps the key
+    /// itself (ADR-0014). Elsewhere a record only names the key that the signer holds, and one key
+    /// given twice has two names.
+    fn are_one_key(
+        &self,
+        one: &ServiceAccountKeyRecord,
+        other: &ServiceAccountKeyRecord,
+    ) -> Option<bool> {
+        let equal = one.sealed_key.expose() == other.sealed_key.expose();
+        (equal || self.home == CredentialHome::Vault).then_some(equal)
     }
 
     /// How many readable connections name a credential that `is` one of those looked for.
@@ -718,11 +763,24 @@ impl Keeper {
     /// [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's error. Nothing is written
     /// then.
     pub async fn sign_out(&self, store: &mut Store, id: &RecordId) -> Result<Vec<RecordId>, Error> {
-        self.sign_out_with(store, id, Deletion::new()).await
+        let users = self.users_of(store, id).await?;
+        let users: Vec<RecordId> = users.into_iter().map(|user| user.id).collect();
+        let ended = self.sign_out_with(store, id, &users, Deletion::new());
+        Ok(ended.await?.removed)
     }
 
-    /// [`Keeper::sign_out`], with `also`, what was saved for its connections in the other
-    /// families, in the same batch (CON-136, ARC-024).
+    /// The readable connections that name the credential `id`.
+    async fn users_of(&self, store: &Store, id: &RecordId) -> Result<Vec<ConnectionRecord>, Error> {
+        let listed = store.list::<Connections>().await?.records.into_iter();
+        let records = listed.map(|listed| listed.record);
+        Ok(records
+            .filter(|record| record.credential.as_ref() == Some(id))
+            .collect())
+    }
+
+    /// [`Keeper::sign_out`] with its connections `going` alone, and with `also`, what was saved for
+    /// them in the other families, in the same batch (CON-136, ARC-024). Any other connection of the
+    /// account stays, without a credential: nobody confirmed its removal (CON-109).
     ///
     /// # Errors
     ///
@@ -731,8 +789,9 @@ impl Keeper {
         &self,
         store: &mut Store,
         id: &RecordId,
+        going: &[RecordId],
         also: Deletion,
-    ) -> Result<Vec<RecordId>, Error> {
+    ) -> Result<SignedOut, Error> {
         self.sign_ins_only()?;
         let signed_in = matches!(
             self.credential(store, id).await?,
@@ -741,26 +800,27 @@ impl Keeper {
         if !signed_in {
             return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
         }
-        let users: Vec<RecordId> = store
-            .list::<Connections>()
-            .await?
-            .records
-            .into_iter()
-            .filter(|listed| listed.record.credential.as_ref() == Some(id))
-            .map(|listed| listed.record.id)
-            .collect();
-        let deletes = users
-            .iter()
-            .map(|user| Change::Delete(user.record_key()))
-            .collect();
+        let mut ended = SignedOut::default();
+        let mut changes = Vec::new();
+        for mut user in self.users_of(store, id).await? {
+            let key = user.id.record_key();
+            if going.contains(&user.id) {
+                ended.removed.push(user.id);
+                changes.push(Change::Delete(key));
+            } else {
+                ended.left.push(user.id.clone());
+                user.credential = None;
+                changes.push(Change::Put(key, user));
+            }
+        }
         // Signing out deletes the credential (CON-106): a deletion of LOC-073.
         store
             .write_several_deletion(
-                also.with::<Connections>(deletes)
+                also.with::<Connections>(changes)
                     .with::<Credentials>(vec![Change::Delete(id.record_key())]),
             )
             .await?;
-        Ok(users)
+        Ok(ended)
     }
 
     /// Deletes the OAuth client `id` (CON-133), and with it the copy kept before a migration

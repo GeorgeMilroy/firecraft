@@ -29,12 +29,18 @@
 //! which says how many there are and names them ([`explain`]). The measurement does not go on with
 //! the rest (`--failure-mode all`): what a lost profile covered is not known, so a figure without
 //! it could fall below its floor, drop from the baseline or be recorded there for no fault of the
-//! code, and nothing in the figure would show it.
+//! code, and nothing in the figure would show it. An empty profile, left by a process that was ended
+//! before its first byte, is lost as well, but the merge passes over it without a word (KC-413), so
+//! the command looks for those itself ([`none_empty`]).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::ci::Ran;
 use crate::{annotations, process, repo};
+
+/// The folder in which `cargo llvm-cov` builds and the profiles are written.
+const PROFILES: &str = "target/llvm-cov-target";
 
 /// Where `cargo llvm-cov` writes the report.
 pub const REPORT: &str = "target/coverage/lcov.info";
@@ -610,6 +616,43 @@ pub fn explain(error: String) -> String {
     )
 }
 
+/// Fails, with their number and names, when `folder` holds empty profiles after a measurement. No
+/// program leaves one in the ordinary course: the file is made as the program exits, and what is
+/// written to it always begins with a header, so one that aborts, still runs or is
+/// ended by a signal before it exits has no file at all (KC-413). A folder without any profile is not the one that was measured
+/// in, and fails too.
+fn none_empty(folder: &Path) -> Result<(), String> {
+    let unread = |error| format!("cannot look for empty coverage profiles: {error}");
+    let (mut found, mut empty) = (false, Vec::new());
+    for entry in std::fs::read_dir(folder).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".profraw") {
+            continue;
+        }
+        found = true;
+        if entry.metadata().map_err(unread)?.len() == 0 {
+            empty.push(name);
+        }
+    }
+    if !found {
+        return Err(format!(
+            "cannot look for empty coverage profiles: {} holds no profile",
+            folder.display()
+        ));
+    }
+    if empty.is_empty() {
+        return Ok(());
+    }
+    empty.sort();
+    Err(format!(
+        "no figure is given, because {} coverage profile(s) are empty and what they counted is \
+         lost:\n{}",
+        empty.len(),
+        empty.join("\n")
+    ))
+}
+
 /// Why the command does not run where `cargo-llvm-cov` is missing.
 pub const NOT_INSTALLED: &str = "cargo-llvm-cov is not installed here, so coverage was not \
                                  measured and this row did not run; the `coverage` job of the \
@@ -631,6 +674,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
             }
             let (name, value) = NO_DEBUG_INFO;
             process::cargo_with_env(&measure_args(), &[(name, value.as_ref())]).map_err(explain)?;
+            none_empty(&repo::path(PROFILES)?)?;
             report
         }
         ["--report", file] => std::path::PathBuf::from(file),
@@ -669,11 +713,11 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
 mod tests {
     use super::{
         AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, explain, figures, judge,
-        measure_args, outcome, parse, parse_baseline, percent,
+        measure_args, none_empty, outcome, parse, parse_baseline, percent,
     };
     use crate::annotations::Kept;
     use crate::ci::Ran;
-    use firecraft_testkit::covers;
+    use firecraft_testkit::{TempDir, covers};
 
     const ROOT: &str = "/work/firecraft";
 
@@ -932,6 +976,29 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("failure-mode"))
         );
+    }
+
+    #[test]
+    fn empty_profiles_are_counted_and_named_and_give_no_figure() {
+        covers!("QA-069");
+        let folder = TempDir::new("profiles").unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::write(folder.path().join(name), bytes).unwrap();
+        };
+        // Only a profile counts, and a folder without one proves nothing.
+        write("firecraft-profraw-list", b"");
+        let none = none_empty(folder.path()).unwrap_err();
+        assert!(none.ends_with("holds no profile"), "{none}");
+        write("firecraft-1-77_0.profraw", b"whole");
+        assert_eq!(none_empty(folder.path()), Ok(()));
+        write("firecraft-3-77_0.profraw", b"");
+        write("firecraft-2-77_0.profraw", b"");
+        assert_eq!(
+            none_empty(folder.path()).unwrap_err(),
+            "no figure is given, because 2 coverage profile(s) are empty and what they counted is \
+             lost:\nfirecraft-2-77_0.profraw\nfirecraft-3-77_0.profraw"
+        );
+        assert!(none_empty(&folder.path().join("missing")).is_err());
     }
 
     #[test]

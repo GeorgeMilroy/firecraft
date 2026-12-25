@@ -9,7 +9,7 @@ use firecraft_model::firestore::query::Query;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
 use super::super::query::local::LocalFilter;
-use super::super::rows::metadata;
+use super::super::rows::{PATH, metadata};
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
 use super::{Column, Source};
@@ -243,6 +243,26 @@ impl Values {
     }
 }
 
+/// The columns of what is known about the documents besides their fields (FS-203).
+fn meta_columns(wide: impl Fn(&ColumnKey, usize) -> usize) -> impl Iterator<Item = Column> {
+    metadata().into_iter().map(move |column| {
+        let (kind, characters) = if column.key == PATH {
+            (Kind::String, WIDE_CHARACTERS)
+        } else if column.estimate {
+            (Kind::Integer, NUMBER_CHARACTERS)
+        } else {
+            (Kind::Timestamp, TIMESTAMP_CHARACTERS)
+        };
+        let key = ColumnKey::Metadata(column.key);
+        Column {
+            characters: wide(&key, characters),
+            kind: Some(kind),
+            itself: true,
+            key,
+        }
+    })
+}
+
 /// How many characters of `value` count for the width of its column.
 fn characters(value: &Value) -> usize {
     match value {
@@ -399,7 +419,8 @@ impl Tally {
                 key,
             }
         });
-        std::iter::once(id).chain(fields).collect()
+        let columns = std::iter::once(id).chain(fields);
+        columns.chain(meta_columns(&wide)).collect()
     }
 
     pub(in super::super) const fn watched(&self) -> &Watched {

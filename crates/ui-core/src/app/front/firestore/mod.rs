@@ -2252,6 +2252,7 @@ mod tests {
     mod library;
     mod logged;
     mod many;
+    mod metadata;
     mod peeking;
     mod placed;
     mod queries;
@@ -2774,6 +2775,7 @@ mod tests {
         let columns: Vec<_> = collection
             .columns()
             .iter()
+            .filter(|column| !matches!(column.key, ColumnKey::Metadata(_)))
             .map(|column| (column.name(), column.kind))
             .collect();
         assert_eq!(

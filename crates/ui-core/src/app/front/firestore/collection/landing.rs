@@ -8,7 +8,7 @@ use firecraft_model::firestore::{DocumentPath, FieldPath, Timestamp};
 
 use super::{Collection, Source};
 use crate::app::front::firestore::query::check::collection_at;
-use crate::app::front::firestore::rows::changed_at as written;
+use crate::app::front::firestore::rows::{changed_at as written, in_part};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Version, only};
 use crate::data_views::rows::DataRow;
@@ -128,6 +128,7 @@ impl Collection {
         let asked: Option<&[FieldPath]> = self.shown.query().and_then(Query::projected_fields);
         if let Some(asked) = asked {
             row.fields = only(&row.fields, asked);
+            in_part(&mut row);
         }
         row
     }

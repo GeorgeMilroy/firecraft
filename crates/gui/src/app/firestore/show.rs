@@ -11,7 +11,7 @@ use std::sync::Arc;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, Kind, Reference, Value};
 use firecraft_ui_core::app::front::firestore::collection::{Collection, Ordered, Rows as Loaded};
-use firecraft_ui_core::app::front::firestore::rows::metadata;
+use firecraft_ui_core::app::front::firestore::rows::{meta_of, metadata};
 use firecraft_ui_core::data_views::copy::cell_text;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{Markers, Piece, inert_json, lex_line, value_text};
@@ -21,7 +21,9 @@ use firecraft_ui_core::data_views::line_marks::LineMarks;
 use firecraft_ui_core::data_views::list::List;
 use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
 use firecraft_ui_core::data_views::previews::{Previewing, RecordPreview};
-use firecraft_ui_core::data_views::rows::{DataRow, More};
+use firecraft_ui_core::data_views::rows::{
+    CellValue, DataRow, More, searched_text, shown_of, title_of,
+};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
     self, Flat, LoadedChildren, Node, NodePath, Step, TreeInput,
@@ -62,6 +64,19 @@ const fn color_of(kind: Kind) -> Color {
         Kind::Reference => Color::Reference,
         Kind::Null => Color::Null,
         Kind::String | Kind::Bytes | Kind::Array | Kind::Map => Color::Text,
+    }
+}
+
+/// The cell of a metadata column (FS-203).
+pub(super) fn meta_shown(row: &DataRow, key: &str, show: &Showing) -> Cell {
+    cell_of(&shown_of(&meta_of(row, key), &show.context()), false)
+}
+
+/// What a metadata column holds, as a copy writes it; none where that is not known.
+pub(super) fn meta_value(row: &DataRow, key: &str) -> Option<Value> {
+    match meta_of(row, key) {
+        CellValue::Value(value) => value.cloned(),
+        CellValue::Id(_) | CellValue::NotKnown => None,
     }
 }
 
@@ -240,7 +255,9 @@ impl Documents {
                 let value = value_at(&row.fields, path)?;
                 Some(value::display_text(Some(value), &self.show.context()))
             }
-            ColumnKey::Metadata(_) => None,
+            ColumnKey::Metadata(key) => {
+                Some(searched_text(&meta_of(row, key), &self.show.context()))
+            }
         }
     }
 
@@ -250,7 +267,7 @@ impl Documents {
         match &self.columns.get(name)?.key {
             ColumnKey::Id => Some(Value::String(row.id.clone())),
             ColumnKey::Field(path) => value_at(&row.fields, path).cloned(),
-            ColumnKey::Metadata(_) => None,
+            ColumnKey::Metadata(key) => meta_value(row, key),
         }
     }
 }
@@ -270,7 +287,14 @@ impl Rows for Documents {
                 &show(value_at(&row.fields, path), &self.show.context()),
                 !column.shared,
             ),
-            ColumnKey::Metadata(_) => Cell::default(),
+            ColumnKey::Metadata(key) => meta_shown(row, key, &self.show),
+        }
+    }
+
+    fn label(&self, column: &str) -> gpui::SharedString {
+        match self.columns.get(column).map(|column| &column.key) {
+            Some(key @ ColumnKey::Metadata(_)) => title_of(key, &metadata()).into(),
+            _ => column.to_owned().into(),
         }
     }
 
@@ -1155,6 +1179,8 @@ pub(super) fn times_of(row: &DataRow, show: &Showing) -> Vec<(String, String)> {
     metadata()
         .into_iter()
         .zip(&row.metadata)
+        // When it was created and last changed. Its page says nothing of a document in its tab.
+        .take(2)
         .map(|(column, value)| {
             let text = match value {
                 Some(firecraft_ui_core::data_views::rows::MetaValue::Value(value)) => {

@@ -377,6 +377,7 @@ mod the_layout_of_the_columns {
     #[test]
     fn a_layout_from_the_store_asks_for_a_bounded_number_of_columns() {
         covers!("FS-022");
+        use crate::app::front::firestore::rows::metadata;
         use crate::tokens::data::{FIELD_COLUMNS, WATCHED_COLUMNS};
         let mut rig = Rig::new();
         let nothing = json!({"nullValue": null});
@@ -403,7 +404,9 @@ mod the_layout_of_the_columns {
         });
         let tab = rig.open("users");
         let collection = rig.front.firestore.collection(tab).unwrap();
-        let all = [1, 1, FIELD_COLUMNS, WATCHED_COLUMNS].iter().sum::<usize>();
+        // The ID, the map, its fields, those that were added, and the metadata.
+        let all = [1, 1, FIELD_COLUMNS, WATCHED_COLUMNS, metadata().len()];
+        let all = all.iter().sum::<usize>();
         assert_eq!(collection.columns().len(), all);
         assert_eq!(collection.laid().not_shown(), 7);
         let another = FieldPath::of("another").unwrap();

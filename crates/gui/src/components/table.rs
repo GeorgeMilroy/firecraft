@@ -184,6 +184,10 @@ pub trait Rows {
     fn name(&self, _row: usize) -> Option<SharedString> {
         None
     }
+    /// What the column with the id `column` is called where it is shown without its header.
+    fn label(&self, column: &str) -> SharedString {
+        column.to_owned().into()
+    }
     /// How many rows hold `row`, one inside the other.
     fn level(&self, _row: usize) -> usize {
         0

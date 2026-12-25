@@ -215,7 +215,7 @@ impl Cards {
         {
             // The field with the match is shown, though cards have no room for it: every card
             // is as high as the others, so that it takes the place of the last one.
-            let label = id.clone();
+            let label = self.rows.label(&id);
             *last = Line { id, label };
         }
         let cells: Vec<(SharedString, Cell, Found)> = lines

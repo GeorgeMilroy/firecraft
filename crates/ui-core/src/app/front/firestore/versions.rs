@@ -55,7 +55,7 @@ impl Version {
     }
 
     pub(super) fn row(&self, path: &DocumentPath, whole_path: bool) -> DataRow {
-        rows::row(self.document(path), whole_path)
+        rows::row(self.document(path), whole_path, None)
     }
 
     fn document(&self, path: &DocumentPath) -> Document {

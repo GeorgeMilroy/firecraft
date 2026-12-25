@@ -22,7 +22,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, tab_name};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::copy::{Copied, columns_csv, id_name, reserved_name};
+use firecraft_ui_core::data_views::copy::{Copied, columns_csv, reserved_name};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
@@ -45,10 +45,10 @@ use super::copy::{copy_made, copy_text};
 use super::copying::{Cells, Form, cells_words};
 use super::meant::Meant;
 use super::meter::of_each_kind;
-use super::panes::{referred, wide};
+use super::panes::{column_name, referred, wide};
 use super::path::is_roomy;
 use super::peek::elsewhere;
-use super::show::{Showing, cell_of, id_cell};
+use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value};
 use super::tab::{middle, read, strip};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
@@ -130,7 +130,7 @@ impl Documents {
         match &self.columns.get(name)?.0 {
             ColumnKey::Id => Some(Value::String(row.id.clone())),
             ColumnKey::Field(path) => value_at(&row.fields, path).cloned(),
-            ColumnKey::Metadata(_) => None,
+            ColumnKey::Metadata(key) => meta_value(row, key),
         }
     }
 
@@ -173,7 +173,7 @@ impl Rows for Documents {
                 let value = value_at(&row.fields, path);
                 cell_of(&show(value, &showing.context()), !shared)
             }
-            ColumnKey::Metadata(_) => Cell::default(),
+            ColumnKey::Metadata(key) => meta_shown(row, key, showing),
         }
     }
 
@@ -608,11 +608,13 @@ impl AppView {
         };
         let mut offers = self.layout_offers(tab, column);
         offers.push(Offer::Line);
-        let path = key.field().map(|path| path.format());
-        offers.push(copy_text(
-            tr!("Copy the field path"),
-            path.unwrap_or_else(|| DOCUMENT_NAME.to_owned()),
-        ));
+        // What is known besides the fields has no path.
+        let path = match key {
+            ColumnKey::Id => Some(DOCUMENT_NAME.to_owned()),
+            ColumnKey::Field(path) => Some(path.format()),
+            ColumnKey::Metadata(_) => None,
+        };
+        offers.extend(path.map(|path| copy_text(tr!("Copy the field path"), path)));
         offers.extend(self.copy_result_column_offer(tab, column, cx));
         offers
     }
@@ -1619,7 +1621,7 @@ fn of_several_databases() -> String {
 fn cells(documents: &Documents, rows: &BTreeSet<usize>, names: &[String]) -> Copied {
     let header = |name: &String| match (name == TARGET, documents.columns.get(name)) {
         (true, _) => reserved_name(wire!("target")),
-        (_, Some((ColumnKey::Id, _))) => id_name(),
+        (_, Some((key, _))) => column_name(key, name),
         _ => name.clone(),
     };
     let row = |at: &usize| {

@@ -51,6 +51,8 @@ pub enum Mood {
 /// See the module documentation.
 #[derive(Clone, Debug, Default)]
 pub struct Documents {
+    /// The time that queries are read at, where it is not that of the others.
+    pub queried_at: Option<String>,
     /// The fields of each document, by its database and its path.
     held: BTreeMap<(String, String), Value>,
     /// The names that some documents are answered with in place of their own; none for no name.
@@ -692,6 +694,7 @@ impl Place<'_> {
 
     fn query(&self, query: &Query) -> Value {
         let fields: BTreeMap<&str, &Value> = self.documents().collect();
+        let read = self.held.queried_at.as_deref().unwrap_or(READ);
         let mut answers: Vec<Value> = self
             .found(query)
             .iter()
@@ -707,7 +710,7 @@ impl Place<'_> {
                             .any(|path| path.segments().first() == Some(name))
                     });
                 }
-                Some(json!({"document": self.written(&path, &whole), "readTime": READ}))
+                Some(json!({"document": self.written(&path, &whole), "readTime": read}))
             })
             .collect();
         if let Mood::Breaks(after) = self.held.mood {
@@ -715,7 +718,7 @@ impl Place<'_> {
             answers.push(json!({"error": {"code": 503, "status": "UNAVAILABLE",
                 "message": "The stream broke off."}}));
         } else if answers.is_empty() {
-            answers.push(json!({"readTime": READ}));
+            answers.push(json!({"readTime": read}));
         }
         answers.into()
     }

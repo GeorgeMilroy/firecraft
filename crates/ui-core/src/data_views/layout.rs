@@ -56,13 +56,15 @@ pub struct LayoutColumn {
 }
 
 impl LayoutColumn {
-    /// A column as a new view shows it: visible, unpinned, its width automatic.
+    /// A column as a new view shows it: visible unless it is one of metadata (UX-203), unpinned,
+    /// its width automatic.
     #[must_use]
     pub const fn new(key: ColumnKey) -> Self {
+        let hidden = matches!(key, ColumnKey::Metadata(_));
         Self {
             key,
             width: None,
-            hidden: false,
+            hidden,
             pinned: false,
             split: false,
             added: false,

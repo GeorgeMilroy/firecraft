@@ -706,7 +706,7 @@ impl Template {
                             record.system.iter().find(|(name, _)| name == field).map(
                                 |(_, value)| match value {
                                     MetaValue::Value(value) => Written::Value(value),
-                                    MetaValue::NotKnown => Written::NotKnown,
+                                    MetaValue::Read(_) | MetaValue::NotKnown => Written::NotKnown,
                                 },
                             )
                         }

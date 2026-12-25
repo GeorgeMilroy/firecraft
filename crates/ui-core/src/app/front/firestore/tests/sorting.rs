@@ -82,7 +82,7 @@ mod the_order_of_the_server {
 
     #[test]
     fn the_whole_order_of_several_columns_goes_to_the_query() {
-        covers!("UX-202", "UX-103");
+        covers!("UX-202");
         let mut rig = Rig::with_users(5);
         let tab = rig.open("users");
         rig.read(Reading::SortOnServer(tab, vec![by(field("n"), true)]));

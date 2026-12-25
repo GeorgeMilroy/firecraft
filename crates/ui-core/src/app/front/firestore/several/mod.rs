@@ -26,8 +26,8 @@ use firecraft_engine::commands::view_state::ViewState;
 use firecraft_engine::{Invocation, Invoker, LeadsTo, Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Answers, Query, read_query, write_query};
+use firecraft_model::firestore::{DatabaseName, Timestamp};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
@@ -50,7 +50,7 @@ use crate::app::following::ended;
 use crate::app::view::Load;
 use crate::app::workspace::model::{Detail, KindId, Place};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
-use crate::data_views::rows::{DataRow, More};
+use crate::data_views::rows::{DataRow, More, ReadAt};
 use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
@@ -81,6 +81,8 @@ pub struct Line {
     next: Option<String>,
     more: More,
     first_read_time: Option<String>,
+    /// When the page on its way, or the last, was read.
+    page_read: ReadAt,
     confirmed: Option<LargeRead>,
     /// It is a part of the run that is on its way, and nothing ended it yet.
     awaited: bool,
@@ -117,6 +119,7 @@ impl Line {
             next: None,
             more: More::None,
             first_read_time: None,
+            page_read: ReadAt::default(),
             confirmed: None,
             awaited: false,
             running: None,
@@ -194,6 +197,10 @@ impl Line {
     fn take_page(&mut self, output: PageOutput) {
         let coming = std::mem::take(&mut self.unread_coming);
         self.unread = self.unread.saturating_add(coming.max(output.unread));
+        let read = output.read_time.as_deref();
+        if let Some(read) = read.and_then(|it| Timestamp::parse_rfc3339(it).ok()) {
+            self.page_read.is(read);
+        }
         if !self.read {
             self.first_read_time = output.first_read_time;
         }
@@ -286,6 +293,8 @@ struct Body {
     asked: Vec<usize>,
     /// The documents that a change took out, each with where it was.
     left: Vec<Left>,
+    /// Only the fields that the query asks for are read (FS-045).
+    in_part: bool,
 }
 
 impl Body {
@@ -328,7 +337,10 @@ impl Body {
             line.unread_coming = line.unread_coming.saturating_add(1);
             return;
         };
-        let row = rows::row(document, line.goal.way.is_group());
+        let mut row = rows::row(document, line.goal.way.is_group(), Some(&line.page_read));
+        if self.in_part {
+            rows::in_part(&mut row);
+        }
         let Some(row) = landed.as_it_is(&line.goal, row) else {
             return;
         };
@@ -675,6 +687,7 @@ impl Several {
         self.running = Some(running);
         let body = Body {
             asked,
+            in_part: plan.query.projected_fields().is_some(),
             ..Body::new(lines, &self.arranged)
         };
         if self.shown.lines.iter().any(Line::is_read) {
@@ -729,6 +742,7 @@ impl Several {
         line.asks = None;
         line.skips = false;
         line.refusal = Refusal::default();
+        line.page_read = ReadAt::default();
         let running = engine.call_confirming::<RunQuery>(params, line.confirmed);
         line.record = running.history().filter(|_| !line.ran);
         if names_no_run && let Some(record) = &line.record {

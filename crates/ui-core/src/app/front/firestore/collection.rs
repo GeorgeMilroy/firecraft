@@ -24,7 +24,7 @@ use firecraft_model::firestore::query::{
     start_after_document, write_query,
 };
 use firecraft_model::firestore::{
-    DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind, Map,
+    DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind, Map, Timestamp,
 };
 use firecraft_model::json::{Style, write};
 
@@ -52,7 +52,7 @@ use crate::data_views::json_state::{JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
-use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, More, SortKey};
+use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
 use crate::data_views::value::inert;
@@ -435,6 +435,8 @@ pub struct Collection {
     /// (FS-012).
     coming: Option<Loaded>,
     running: Option<Reading>,
+    /// When the page on its way, or the last, was read.
+    page_read: ReadAt,
     /// The documents of the page on its way.
     arriving: Vec<DataRow>,
     arriving_unread: u64,
@@ -974,6 +976,7 @@ impl Collection {
             aim: Aim::More,
             coming: None,
             running: None,
+            page_read: ReadAt::default(),
             arriving: Vec::new(),
             arriving_unread: 0,
             refusal: Refusal::default(),
@@ -1272,6 +1275,7 @@ impl Collection {
                     asked.runs(record);
                     runs = Some(Arc::clone(asked));
                 }
+                self.page_read = ReadAt::default();
                 Reading::Query(running)
             }
         });
@@ -1434,9 +1438,15 @@ impl Collection {
         let document = member(&json, wire!("document"))
             .and_then(|json| rows::document(&write(json, Style::Compact), &self.this));
         match document {
-            Some(document) => self
-                .arriving
-                .push(rows::row(document, self.is_group_coming())),
+            Some(document) => {
+                let whole_path = self.is_group_coming();
+                let mut row = rows::row(document, whole_path, Some(&self.page_read));
+                let query = self.reading().query();
+                if query.and_then(Query::projected_fields).is_some() {
+                    rows::in_part(&mut row);
+                }
+                self.arriving.push(row);
+            }
             None => self.arriving_unread = self.arriving_unread.saturating_add(1),
         }
     }
@@ -1497,6 +1507,7 @@ impl Collection {
         let arrived = std::mem::take(&mut self.arriving);
         let unread = std::mem::take(&mut self.arriving_unread);
         self.take_rows(arrived.into_iter().map(|row| (row, false)).collect());
+        let page_read = self.page_read.clone();
         let into = self.reading_mut();
         if into.pages == 0 {
             into.first_read_time = output.first_read_time;
@@ -1512,8 +1523,21 @@ impl Collection {
         } else {
             More::None
         };
+        let read = output.read_time.as_deref();
+        if let Some(read) = read.and_then(|it| Timestamp::parse_rfc3339(it).ok()) {
+            page_read.is(read);
+        }
+        let is_by_read = |key: &SortKey| match &key.column {
+            ColumnKey::Metadata(name) => name == rows::READ_TIME,
+            _ => false,
+        };
+        let by_read = into.sort.iter().any(is_by_read);
         into.read_time = output.read_time;
         into.spans_two_times |= output.spans_two_times;
+        if by_read {
+            // They came before it was known.
+            self.reorder();
+        }
         true
     }
 

@@ -11,10 +11,12 @@ use firecraft_model::firestore::query::is_document_name;
 use super::super::columns::{
     Arrange, Arranging, arranged, has_arranged_columns, is_arranged, pattern,
 };
+use super::super::rows::metadata;
 use super::loaded::{Tally, Watched};
 use super::{Collection, Column};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, is_below};
 use crate::data_views::previews::RecordPreview;
+use crate::data_views::rows::title_of;
 use crate::tokens::data::WATCHED_COLUMNS;
 
 /// The layout of the columns, and what it makes of those that the loaded rows have.
@@ -298,6 +300,7 @@ impl<'a> Laid<'a> {
             (ColumnKey::Id, Ids::Short) => tr!("ID"),
             (ColumnKey::Id, Ids::Paths) => tr!("Path"),
             (ColumnKey::Id, Ids::Either) => tr!("ID or path"),
+            (ColumnKey::Metadata(_), _) => title_of(&column.key, &metadata()),
             _ => column.name(),
         }
     }
@@ -376,10 +379,12 @@ impl<'a> Laid<'a> {
         all.map(|(_, column)| column).collect()
     }
 
-    /// How many columns of the loaded rows are hidden.
+    /// How many columns of the loaded rows are hidden. Those of metadata are no part of the
+    /// documents, and nobody hid them.
     #[must_use]
     pub fn hidden_columns(self) -> usize {
         let columns = self.columns.iter();
+        let columns = columns.filter(|it| !matches!(it.key, ColumnKey::Metadata(_)));
         columns.filter(|column| self.is_hidden(&column.key)).count()
     }
 

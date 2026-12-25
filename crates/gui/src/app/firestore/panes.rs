@@ -17,7 +17,7 @@ use firecraft_ui_core::app::front::firestore::remember::Scrolled;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::copy::id_name;
+use firecraft_ui_core::data_views::copy::{id_name, reserved_name};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
@@ -356,13 +356,14 @@ pub(super) fn wide(characters: usize, theme: &Theme) -> f32 {
 
 /// The lines of a card, whose title is the ID: the pinned columns first (FS-021).
 pub(super) fn card_lines(collection: &Collection) -> Vec<Line> {
-    let columns = collection.laid().shown_columns().iter();
+    let laid = collection.laid();
+    let columns = laid.shown_columns().iter();
     columns
         .filter(|column| column.key != ColumnKey::Id)
         .take(CARD_FIELDS)
         .map(|column| Line {
             id: column.name().into(),
-            label: column.name().into(),
+            label: laid.label(column).into(),
         })
         .collect()
 }
@@ -1410,7 +1411,16 @@ impl CloneView for JsonViewState {
 /// The name of the identifier column in what is copied.
 pub(super) fn copied_name(column: &str, documents: &Documents) -> String {
     match documents.columns.get(column) {
-        Some(written) if written.key == ColumnKey::Id => id_name(),
-        _ => column.to_owned(),
+        Some(written) => column_name(&written.key, column),
+        None => column.to_owned(),
+    }
+}
+
+/// What a copy calls the column `key`, which the table has under `name`.
+pub(super) fn column_name(key: &ColumnKey, name: &str) -> String {
+    match key {
+        ColumnKey::Id => id_name(),
+        ColumnKey::Metadata(key) => reserved_name(key),
+        ColumnKey::Field(_) => name.to_owned(),
     }
 }

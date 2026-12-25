@@ -391,7 +391,7 @@ impl AppView {
         let laid = self.front.firestore.laid(tab)?;
         let columns = laid.shown_columns();
         let name = columns.iter().find(|it| it.name() == column);
-        let name = name.map_or_else(|| column.to_owned(), |it| short(&it.name()));
+        let name = name.map_or_else(|| column.to_owned(), |it| short(&laid.label(it)));
         let menu = Deed::new(tr!("Column {name}", name = name), None, Vec::new());
         (!offers.is_empty()).then(|| menu.inner(offers).into())
     }
@@ -458,10 +458,11 @@ impl AppView {
             self.pane(tab).and_then(|pane| pane.held(Way::Table))
         {
             offers.push(Offer::Line);
-            offers.push(copy_text(
-                tr!("Copy the field path"),
-                copied_name(column, documents),
-            ));
+            // What is known besides the fields has no path.
+            if !matches!(documents.key(column), Some(ColumnKey::Metadata(_))) {
+                let path = copied_name(column, documents);
+                offers.push(copy_text(tr!("Copy the field path"), path));
+            }
             offers.extend(self.copy_column_offer(tab, column, cx));
             // The ID and the times are no fields.
             if let Some(ColumnKey::Field(_)) = documents.key(column) {

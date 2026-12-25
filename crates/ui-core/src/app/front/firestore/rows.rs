@@ -1,12 +1,13 @@
-//! Documents as the data views take them: a row per document, with its times as metadata.
+//! Documents as the data views take them: a row per document, with what is known about it besides
+//! its fields as metadata (FS-203).
 
 use firecraft_engine::commands::firestore::ListedEntry;
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Document, Map, Timestamp, Value};
+use firecraft_model::firestore::{DatabaseName, Document, Map, Timestamp, Value, document_size};
 use firecraft_model::json::Limits;
 use firecraft_model::typed_json::{MAX_JSON_DEPTH, read_document};
 
-use crate::data_views::rows::{DataRow, MetaValue, MetadataColumn};
+use crate::data_views::rows::{CellValue, DataRow, MetaValue, MetadataColumn, ReadAt, meta_cell};
 use crate::tokens::data::DOCUMENT_JSON_BYTES;
 use crate::wire;
 
@@ -20,9 +21,18 @@ pub(super) fn document(text: &str, this: &DatabaseName) -> Option<Document> {
 }
 
 /// The row of `document`: its ID, or its whole path when its collection does not say where it is
-/// (FS-046), its fields, and when it was created and last changed.
-pub(super) fn row(document: Document, whole_path: bool) -> DataRow {
+/// (FS-046), its fields and its metadata: when it was created and last changed, where it is, when
+/// it was read, which nobody says of one without a page, and its size.
+pub(super) fn row(document: Document, whole_path: bool, read: Option<&ReadAt>) -> DataRow {
     let time = |at: Option<_>| at.map(|at| MetaValue::Value(Value::Timestamp(at)));
+    let size = i64::try_from(document_size(&document.path, &document.fields)).ok();
+    let metadata = vec![
+        time(document.create_time),
+        time(document.update_time),
+        Some(path_value(document.path.format())),
+        Some(read.map_or(MetaValue::NotKnown, |at| MetaValue::Read(at.clone()))),
+        size.map(|size| MetaValue::Value(Value::Integer(size))),
+    ];
     DataRow {
         id: if whole_path {
             document.path.format()
@@ -30,8 +40,37 @@ pub(super) fn row(document: Document, whole_path: bool) -> DataRow {
             document.path.id().to_owned()
         },
         fields: document.fields,
-        metadata: vec![time(document.create_time), time(document.update_time)],
+        metadata,
     }
+}
+
+const fn path_value(path: String) -> MetaValue {
+    MetaValue::Value(Value::String(path))
+}
+
+/// `row` of a document of which only some fields were read (FS-045): how large it is, they do not
+/// say.
+pub(super) fn in_part(row: &mut DataRow) {
+    if let Some(size) = row.metadata.get_mut(SIZE) {
+        *size = Some(MetaValue::NotKnown);
+    }
+}
+
+/// The place of the size among the metadata of [`row`].
+const SIZE: usize = 4;
+
+/// The key of the time at which the page of a document was read.
+pub(super) const READ_TIME: &str = wire!("read_time");
+
+/// The key of the whole path of a document.
+pub(super) const PATH: &str = wire!("path");
+
+/// What the cell of the metadata column `key` holds in `row`.
+#[must_use]
+pub fn meta_of<'a>(row: &'a DataRow, key: &str) -> CellValue<'a> {
+    let place = KEYS.iter().position(|it| *it == key);
+    let value = place.and_then(|at| row.metadata.get(at));
+    meta_cell(value.and_then(Option::as_ref))
 }
 
 /// When the document of `row` was last changed, as [`row`] noted it.
@@ -42,29 +81,47 @@ pub(super) fn changed_at(row: &DataRow) -> Option<Timestamp> {
     }
 }
 
-/// The metadata of [`row`], in its order.
+/// The keys of the metadata of [`row`], in its order.
+const KEYS: [&str; 5] = [
+    wire!("create_time"),
+    wire!("update_time"),
+    PATH,
+    READ_TIME,
+    wire!("size"),
+];
+
+/// The metadata columns of [`row`] (FS-203), in its order.
 #[must_use]
 pub fn metadata() -> Vec<MetadataColumn> {
-    let column = |key: &str, label: String| MetadataColumn {
-        key: key.to_owned(),
-        label,
-        estimate: false,
-    };
-    vec![
-        column(wire!("create_time"), tr!("Created")),
-        column(wire!("update_time"), tr!("Last changed")),
-    ]
+    let labels = [
+        tr!("Created"),
+        tr!("Last changed"),
+        tr!("Full path"),
+        tr!("Read"),
+        tr!("Size in bytes"),
+    ];
+    let columns = KEYS.into_iter().zip(labels);
+    let columns = columns
+        .enumerate()
+        .map(|(at, (key, label))| MetadataColumn {
+            key: key.to_owned(),
+            label,
+            estimate: at == SIZE,
+        });
+    columns.collect()
 }
 
 /// A page of a listing: its rows, and which of them are paths without a document.
 pub(super) fn listed(entry: &ListedEntry, this: &DatabaseName) -> Option<(DataRow, bool)> {
     match entry {
-        ListedEntry::Found(json) => Some((row(document(&json.to_string(), this)?, false), false)),
+        ListedEntry::Found(json) => {
+            Some((row(document(&json.to_string(), this)?, false, None), false))
+        }
         ListedEntry::Missing(path) => Some((
             DataRow {
                 id: path.rsplit('/').next().unwrap_or(path).to_owned(),
                 fields: Map::new(),
-                metadata: vec![None, None],
+                metadata: vec![None, None, Some(path_value(path.clone())), None, None],
             },
             true,
         )),

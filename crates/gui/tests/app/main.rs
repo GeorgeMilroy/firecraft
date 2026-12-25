@@ -35,6 +35,7 @@ mod lines;
 mod mac;
 mod meaning;
 mod menus;
+mod metadata;
 mod moving;
 mod overview;
 mod palette;

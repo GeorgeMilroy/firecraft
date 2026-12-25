@@ -4,11 +4,12 @@
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{compare_ids, compare_values};
 use firecraft_model::firestore::{
-    DatabaseName, FieldNameRule, FieldPath, FieldPathRule, Map, Value, check_field_name,
+    DatabaseName, FieldNameRule, FieldPath, FieldPathRule, Map, Timestamp, Value, check_field_name,
 };
 
 use super::layout::{ColumnKey, ColumnLayout, value_at};
@@ -41,11 +42,24 @@ impl std::fmt::Debug for DataRow {
     }
 }
 
+/// When a page was read, which its rows share: the end of the page says it, after they came.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadAt(Arc<OnceLock<Value>>);
+
+impl ReadAt {
+    /// The page was read at `time`. What was said once stays.
+    pub fn is(&self, time: Timestamp) {
+        let _ = self.0.set(Value::Timestamp(time));
+    }
+}
+
 /// The value of a metadata column for one row (FS-203).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaValue {
     /// A value.
     Value(Value),
+    /// When its page was read; not known until the page is whole.
+    Read(ReadAt),
     /// Not known for this row: the read time of a page read by listing (FS-011).
     NotKnown,
 }
@@ -275,6 +289,19 @@ pub enum CellValue<'a> {
     NotKnown,
 }
 
+/// What the cell of a metadata column holds.
+pub fn meta_cell(value: Option<&MetaValue>) -> CellValue<'_> {
+    match value {
+        Some(MetaValue::Value(value)) => CellValue::Value(Some(value)),
+        Some(MetaValue::Read(at)) => match at.0.get() {
+            Some(time) => CellValue::Value(Some(time)),
+            None => CellValue::NotKnown,
+        },
+        Some(MetaValue::NotKnown) => CellValue::NotKnown,
+        None => CellValue::Value(None),
+    }
+}
+
 /// The value of `key` in `row`.
 pub fn cell_of<'a>(
     row: &'a DataRow,
@@ -286,14 +313,8 @@ pub fn cell_of<'a>(
         ColumnKey::Field(path) => CellValue::Value(value_at(&row.fields, path)),
         ColumnKey::Metadata(name) => {
             let index = metadata.iter().position(|column| &column.key == name);
-            match index
-                .and_then(|index| row.metadata.get(index))
-                .and_then(Option::as_ref)
-            {
-                Some(MetaValue::Value(value)) => CellValue::Value(Some(value)),
-                Some(MetaValue::NotKnown) => CellValue::NotKnown,
-                None => CellValue::Value(None),
-            }
+            let value = index.and_then(|index| row.metadata.get(index));
+            meta_cell(value.and_then(Option::as_ref))
         }
     }
 }

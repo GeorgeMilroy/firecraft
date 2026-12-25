@@ -8,7 +8,7 @@ use firecraft_model::firestore::{DocumentPath, FieldPath, Timestamp};
 
 use super::goal::Goal;
 use super::{Body, Several};
-use crate::app::front::firestore::rows::changed_at;
+use crate::app::front::firestore::rows::{changed_at, in_part};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Version, only};
 use crate::data_views::rows::DataRow;
@@ -48,6 +48,7 @@ fn row_of(
     let mut row = version.row(path, goal.way.is_group());
     if let Some(fields) = fields {
         row.fields = only(&row.fields, fields);
+        in_part(&mut row);
     }
     row
 }

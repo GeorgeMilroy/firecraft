@@ -198,7 +198,9 @@ impl Document {
                 self.open.clear();
             }
             Some(json) => match rows::document(&json.to_string(), &self.this) {
-                Some(document) => self.found = Some(Found::Document(rows::row(document, false))),
+                Some(document) => {
+                    self.found = Some(Found::Document(rows::row(document, false, None)))
+                }
                 None => {
                     self.halted = Some(Halted {
                         why: Why::Refused,

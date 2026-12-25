@@ -12,7 +12,6 @@ mod landing;
 mod tab;
 
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -91,9 +90,6 @@ pub struct Line {
     pub not_read: bool,
     read: bool,
     asks: Option<LargeRead>,
-    /// How many pages of it are shown, as they were read to their end: a refresh reads as many again
-    /// (FS-012).
-    pages: u32,
     /// The query ran on it, so that what is read from now on is no run (FS-055).
     ran: bool,
     /// What tells whether the page on its way, when it is to be recorded, was.
@@ -128,7 +124,6 @@ impl Line {
             not_read: false,
             read: false,
             asks: None,
-            pages: 0,
             ran: false,
             record: None,
             gone: false,
@@ -198,8 +193,6 @@ impl Line {
     fn take_page(&mut self, output: PageOutput) {
         let coming = std::mem::take(&mut self.unread_coming);
         self.unread = self.unread.saturating_add(coming.max(output.unread));
-        // A page that broke off is none: the next one goes on in the middle of it.
-        self.pages = self.pages.saturating_add(output.pages);
         if !self.read {
             self.first_read_time = output.first_read_time;
         }
@@ -617,8 +610,8 @@ impl Several {
 
     // ----- asking -------------------------------------------------------------------------------
 
-    /// Asks for the first page of every target: a new run; or for the same documents again, as many
-    /// pages as were read (FS-012). What is shown stays until those of a refresh have come. A
+    /// Asks for the first page of every target: a new run; or for the same documents again, as far
+    /// as they were loaded (FS-012). What is shown stays until those of a refresh have come. A
     /// target on which the query never ran runs now, whatever asks for it (FS-055).
     pub(super) fn read(&mut self, engine: &Reader, connections: &Connections, run: bool) {
         self.confirmed = None;
@@ -650,11 +643,11 @@ impl Several {
             line.leads = project.map(LeadsTo::of);
             if line.this.is_some() {
                 line.awaited = true;
-                let pages = if self.is_run { 1 } else { before.pages.max(1) };
                 never_ran |= !line.ran;
                 asked.push(at);
                 targets.push(TargetParams {
-                    pages: NonZeroU32::new(pages),
+                    // What is loaded, a page that broke off in its middle included (FS-012).
+                    documents: (!self.is_run).then_some(before.loaded),
                     record_history: (!self.is_run && !line.ran).then_some(true),
                     ..line.goal.params()
                 });

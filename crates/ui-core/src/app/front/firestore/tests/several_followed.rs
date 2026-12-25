@@ -14,7 +14,7 @@ mod a_result {
     use firecraft_testkit::covers;
     use serde_json::json;
 
-    use super::super::{Action, Found, Reading, Rig, TabId, Why, tab_name};
+    use super::super::{Action, Found, Mood, Reading, Rig, TabId, Why, tab_name};
     use crate::app::front::firestore::many::Among;
     use crate::app::front::firestore::several::goal::Way;
     use crate::app::front::firestore::spot::Spot;
@@ -539,6 +539,27 @@ mod a_result {
             rig.read(Reading::Refresh(result));
             assert_eq!(rig.rows_of().len(), 20, "{round}");
         }
+    }
+
+    #[test]
+    fn is_read_again_as_far_as_it_is_loaded_after_a_page_that_broke_off() {
+        covers!("FS-012");
+        let (mut rig, tab) = two(65, 0);
+        let result = rig.run_on(tab, &[DEFAULT, "other"]);
+        // The next page breaks off after three documents, and the one after it goes on from there.
+        rig.mood(Mood::Breaks(3));
+        rig.read(Reading::MoreOf(result, 0));
+        assert_eq!(rig.rows_of().len(), 13);
+        assert!(rig.result().lines()[0].halted.is_some());
+        rig.answer_all();
+        rig.read(Reading::MoreOf(result, 0));
+        assert_eq!(rig.rows_of().len(), 23);
+        rig.forget();
+        rig.read(Reading::Refresh(result));
+        assert_eq!(rig.rows_of().len(), 30, "less is read than was loaded");
+        // Whole pages are read as often as there are.
+        rig.read(Reading::Refresh(result));
+        assert_eq!(rig.rows_of().len(), 30);
     }
 
     /// The last document of many changes elsewhere, which only another tab has read, and is

@@ -143,7 +143,7 @@ impl Goal {
             collection: place.collection,
             collection_group: place.collection_group,
             parent: place.parent,
-            pages: None,
+            documents: None,
             record_history: None,
         }
     }

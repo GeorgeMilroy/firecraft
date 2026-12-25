@@ -379,7 +379,6 @@ fn a_run_on_several_targets_counts_the_documents_that_cannot_be_read() {
 fn the_debug_form_of_a_page_shows_no_cursor() {
     covers!("SEC-091");
     let page = crate::commands::firestore_queries::PageOutput {
-        pages: 1,
         received: 1,
         unread: 1,
         loaded: 1,

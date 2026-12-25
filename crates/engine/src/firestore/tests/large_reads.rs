@@ -330,14 +330,20 @@ fn a_run_on_several_targets_reads_and_judges_every_page_that_is_asked_for() {
     let id = rig.real();
     rig.threshold(30);
     let at = run_query_at(GOOGLE, "(default)", "");
-    let run = |query: Value| {
+    // As many pages as hold what was loaded, though one of them broke off in its middle.
+    let run_for = |query: Value, documents: u64| {
         json!({"query": query, "page_size": 10, "targets": [
-            {"connection": id, "pages": 3},
+            {"connection": id, "documents": documents},
             {"connection": id, "recordHistory": true},
         ]})
     };
+    let run = |query: Value| run_for(query, 23);
     let all = run(users_query(&json!({})));
     assert_eq!(asked(rig.unconfirmed(MANY, &all).error()), asks(30, 40));
+    for (documents, items) in [(30, 40), (31, 50)] {
+        let all = run_for(users_query(&json!({})), documents);
+        assert_eq!(asked(rig.unconfirmed(MANY, &all).error()), asks(30, items));
+    }
     // The limit of the query holds for the pages together.
     let short = run(users_query(&json!({"limit": 25})));
     assert_eq!(asked(rig.unconfirmed(MANY, &short).error()), asks(30, 35));

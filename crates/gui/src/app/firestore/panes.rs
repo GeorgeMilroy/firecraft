@@ -368,7 +368,10 @@ pub(super) fn card_lines(collection: &Collection) -> Vec<Line> {
 }
 
 fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
-    let sort = collection.sort().or_else(|| collection.server_sort());
+    let mut sort = collection.sort();
+    if sort.is_empty() {
+        sort = collection.server_sort();
+    }
     let [narrow, widest] = theme.widths.column;
     let sides =
         2.0 * f32::from(theme.space.s) + f32::from(theme.icon_xs) + f32::from(theme.space.s);
@@ -384,15 +387,15 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
                 kind.as_ref()
                     .map_or(0, |kind| kind.chars().count().saturating_add(3)),
             );
-            let order = sort
-                .as_ref()
-                .filter(|(sorted, _)| *sorted == name)
-                .map(|(_, down)| if *down { Order::Falling } else { Order::Rising });
-            // The arrow is not to take the place of the name.
-            let arrow = if order.is_some() {
-                f32::from(theme.icon_xs) + f32::from(theme.space.s)
-            } else {
-                0.0
+            let at = sort.iter().position(|(sorted, _)| *sorted == name);
+            let order = at.and_then(|at| sort.get(at));
+            let order = order.map(|(_, down)| if *down { Order::Falling } else { Order::Rising });
+            // The arrow and the number are not to take the place of the name.
+            let mark = f32::from(theme.icon_xs) + f32::from(theme.space.s);
+            let arrow = match (order, sort.len()) {
+                (None, _) => 0.0,
+                (_, 1) => mark,
+                _ => 2.0 * mark,
             };
             let width = laid
                 .width_of(&column.key)
@@ -401,7 +404,9 @@ fn table_columns(collection: &Collection, theme: &Theme) -> Vec<Column> {
                     wide(column.characters, theme).max(wide(head, theme) + arrow) + sides
                 })
                 .clamp(narrow, widest);
-            let mut drawn = Column::new(name, label, width).order(order);
+            let place = at.map_or(0, |at| at.saturating_add(1));
+            let drawn = Column::new(name, label, width).order(order);
+            let mut drawn = drawn.place_in_order(place, sort.len());
             if laid.is_pinned(&column.key) {
                 drawn = drawn.pinned();
             }
@@ -1054,7 +1059,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            Event::Sort(column) => self.sort_by(tab, way, column, window, cx),
+            Event::Sort(column) => self.sort_by(tab, way, (column, false), window, cx),
+            Event::SortToo(column) => self.sort_by(tab, way, (column, true), window, cx),
             Event::Resized(column, width) => {
                 let width = width / Theme::of(cx).scale;
                 if way == Way::Table {
@@ -1313,12 +1319,13 @@ impl AppView {
     }
 
     /// Orders the loaded rows by `column` when they are all there is, and offers it with a
-    /// warning when more exist or some cannot be read (UX-103).
+    /// warning when more exist or some cannot be read (UX-103). `adds` keeps the other columns of
+    /// the order (UX-202).
     fn sort_by(
         &mut self,
         tab: TabId,
         way: Way,
-        column: &SharedString,
+        (column, adds): (&SharedString, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1335,13 +1342,24 @@ impl AppView {
             self.data_menu(tab, way, None, column, at, window, cx);
             return;
         }
-        let next = match collection.sort().filter(|(sorted, _)| *sorted == **column) {
+        let sort = collection.sort();
+        let sorted = sort.iter().find(|(sorted, _)| *sorted == **column);
+        // Alone, the click begins an order of this column, whatever others there were.
+        let next = match sorted.filter(|_| adds || sort.len() == 1) {
             None => Some(false),
             Some((_, false)) => Some(true),
             Some((_, true)) => None,
         };
-        collection.sort_loaded(next.map(|down| (column.as_ref(), down)));
+        let refused = (collection.why_not_sorted_too()).filter(|_| adds && sorted.is_none());
+        if adds {
+            collection.sort_loaded_too(column, next);
+        } else {
+            collection.sort_loaded(next.map(|down| (column.as_ref(), down)));
+        }
         self.settle(window, cx);
+        if let Some(refused) = refused {
+            self.say_briefly(refused, window, cx);
+        }
     }
 
     fn header_place(&self, tab: TabId, cx: &Context<Self>) -> gpui::Point<gpui::Pixels> {

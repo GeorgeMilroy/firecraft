@@ -350,7 +350,7 @@ mod the_layout_of_the_columns {
                 .is_some()
         );
         collection.sort_loaded(Some(("m.x", false)));
-        assert!(collection.sort().is_some());
+        assert!(!collection.sort().is_empty());
         // Split and put together again, the map leaves what was asked for by its path.
         rig.arrange(tab, Arrange::Split(at("m"), true));
         assert_eq!(rig.drawn(tab), "/ m.x `no such`.one");
@@ -369,7 +369,7 @@ mod the_layout_of_the_columns {
         rig.arrange(tab, Arrange::Remove(at("m.x")));
         assert_eq!(rig.drawn(tab), "/ m `no such`.one");
         assert!(
-            rig.collection(tab).sort().is_none(),
+            rig.collection(tab).sort().is_empty(),
             "nothing shows that order"
         );
     }

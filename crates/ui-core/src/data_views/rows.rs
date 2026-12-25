@@ -121,6 +121,9 @@ impl std::fmt::Debug for TableInput<'_> {
     }
 }
 
+/// By how many columns rows are sorted at most.
+pub const MAX_SORT_KEYS: usize = 10;
+
 /// One key of a sort.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SortKey {

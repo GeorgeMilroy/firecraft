@@ -451,16 +451,26 @@ impl AppView {
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }
-        if collection.sort().is_some() {
-            said.push(if collection.is_whole() {
-                tr!("Sorted loaded rows")
-            } else {
-                tr!("Loaded rows only are sorted")
+        let sorted = collection.sort().len();
+        if sorted > 0 {
+            said.push(match (collection.is_whole(), sorted) {
+                (true, 1) => tr!("Sorted loaded rows"),
+                (false, 1) => tr!("Loaded rows only are sorted"),
+                (true, _) => tr!(
+                    one: "Sorted loaded rows by {count} column",
+                    other: "Sorted loaded rows by {count} columns",
+                    count = sorted
+                ),
+                (false, _) => tr!(
+                    one: "Loaded rows only are sorted, by {count} column",
+                    other: "Loaded rows only are sorted, by {count} columns",
+                    count = sorted
+                ),
             });
             said.extend(collection.unread_beside());
             said.extend(collection.sort_notes());
         }
-        if collection.server_sort().is_some() {
+        if !collection.server_sort().is_empty() {
             said.push(tr!("Sorted by the server"));
         }
         let time = |text: &str| self.read_at(text);

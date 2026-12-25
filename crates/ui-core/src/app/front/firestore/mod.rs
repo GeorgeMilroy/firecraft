@@ -81,8 +81,7 @@ use crate::app::connections::Connections;
 use crate::app::front::activity::Timing;
 use crate::app::view::{ErrorReport, Load, report, said};
 use crate::app::workspace::model::{TabId, Visit, Workspace};
-use crate::data_views::layout::ColumnKey;
-use crate::data_views::rows::DataRow;
+use crate::data_views::rows::{DataRow, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::dates::SystemTime;
 use crate::status::Status;
@@ -145,7 +144,7 @@ pub enum Reading {
     /// Adds the conditions of the local filter to the query, and runs it.
     RunFilter(TabId),
     /// Adds the order by a column, downwards when true, to the query, and runs it (UX-103).
-    SortOnServer(TabId, ColumnKey, bool),
+    SortOnServer(TabId, Vec<SortKey>),
     /// Arranges the columns of a tab's table. Reads no document (UX-101).
     Arrange(TabId, Arrange),
     /// What is asked of the saved views. Reads no document (UX-213).
@@ -1426,10 +1425,10 @@ impl Firestore {
                     self.begin(engine, Then::Run(tab));
                 }
             }
-            Reading::SortOnServer(tab, column, descending) => {
+            Reading::SortOnServer(tab, keys) => {
                 let edition = self.edition_in(tab);
                 if let Some(collection) = self.collection_mut(tab)
-                    && collection.take_order(&column, descending, edition)
+                    && collection.take_order(&keys, edition)
                 {
                     self.begin(engine, Then::Run(tab));
                 }
@@ -2793,7 +2792,7 @@ mod tests {
         collection.sort_loaded(Some(("b", true)));
         // The row without the field is first in both directions, and it says so.
         assert_eq!(collection.sort_notes().len(), 1);
-        assert_eq!(collection.sort(), Some((String::from("b"), true)));
+        assert_eq!(collection.sort(), [(String::from("b"), true)]);
         assert_eq!(rig.ids(tab), ["b", "a", "c"]);
         // A selection names documents, not places on the screen.
         let collection = rig.front.firestore.collection_mut(tab).unwrap();

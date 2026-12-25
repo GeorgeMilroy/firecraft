@@ -176,13 +176,17 @@ mod a_tab {
         assert_eq!(rig.front.tab_question(), None);
         assert!(!rig.front.firestore.set_page_size(tab, Some(1_001)));
         rig.collection(tab).sort_loaded(Some(("total", true)));
+        rig.collection(tab).sort_loaded_too("/", Some(true));
 
         let is_kept = |rig: &mut Rig, tab: TabId| {
             assert_eq!(rig.front.page_size(tab), 10);
             rig.read(Reading::Load(tab));
             assert_eq!(rig.ids(tab).len(), 10);
             let sort = rig.collection(tab).sort();
-            assert_eq!(sort, Some((String::from("total"), true)));
+            assert_eq!(
+                sort,
+                [(String::from("total"), true), (String::from("/"), true)]
+            );
         };
         rig.read(Reading::Clear(tab));
         is_kept(&mut rig, tab);
@@ -202,11 +206,14 @@ mod a_tab {
         rig.mood(Mood::Answers);
         rig.read(Reading::Again(again));
         let sort = rig.collection(again).sort();
-        assert_eq!(sort, Some((String::from("total"), true)));
+        assert_eq!(
+            sort,
+            [(String::from("total"), true), (String::from("/"), true)]
+        );
         // The rows of another query stand as the server gives them.
         rig.only(again, "status", EQUAL, text("paid"));
         rig.read(Reading::Run(again));
-        assert_eq!(rig.collection(again).sort(), None);
+        assert_eq!(rig.collection(again).sort(), []);
     }
 
     #[test]

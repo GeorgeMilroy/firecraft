@@ -52,7 +52,7 @@ use crate::data_views::json_state::{JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
-use crate::data_views::rows::{DataRow, More, SortKey};
+use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, More, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
 use crate::data_views::value::inert;
@@ -1635,7 +1635,43 @@ impl Collection {
         self.sort_by(sort);
     }
 
-    fn sort_by(&mut self, sort: Vec<SortKey>) {
+    /// Has the column named `name` order the rows after those that do already, or in its place
+    /// among them; without a direction it is taken out of the order (UX-202). Reads nothing.
+    pub fn sort_loaded_too(&mut self, name: &str, descending: Option<bool>) {
+        let Some(column) = self.columns.iter().find(|column| column.name() == name) else {
+            return;
+        };
+        let mut sort = self.shown.sort.clone();
+        let known = sort.iter_mut().find(|key| key.column == column.key);
+        let is_known = known.is_some();
+        match (known, descending) {
+            (Some(key), Some(descending)) => key.descending = descending,
+            (Some(_), None) => sort.retain(|key| key.column != column.key),
+            (None, Some(descending)) => sort.push(SortKey {
+                column: column.key.clone(),
+                descending,
+            }),
+            (None, None) => return,
+        }
+        if !is_known && sort.len() > MAX_SORT_KEYS {
+            return;
+        }
+        self.sort_by(sort);
+    }
+
+    /// Why no further column can be added to the order of the loaded rows.
+    #[must_use]
+    pub fn why_not_sorted_too(&self) -> Option<String> {
+        (self.shown.sort.len() >= MAX_SORT_KEYS).then(|| {
+            tr!(
+                one: "Rows are sorted by at most {count} column.",
+                other: "Rows are sorted by at most {count} columns.",
+                count = MAX_SORT_KEYS
+            )
+        })
+    }
+
+    pub(super) fn sort_by(&mut self, sort: Vec<SortKey>) {
         // Those that come in the place of these are to stand in the same order.
         if let Some(coming) = &mut self.coming
             && (coming.by == self.shown.by || !self.read)
@@ -1825,21 +1861,29 @@ impl Collection {
         json.then(|| self.builder.held_in(edition)).flatten()
     }
 
-    /// The query that is written, ordered by the column `key` before any order it has, or why it
-    /// cannot be run so (UX-103).
-    pub fn with_order(
-        &self,
-        key: &ColumnKey,
-        descending: bool,
-        edition: Edition,
-    ) -> Result<Query, String> {
-        let field = match key {
-            ColumnKey::Id => FieldPath::of(DOCUMENT_NAME),
-            ColumnKey::Field(path) => Some(path.clone()),
-            ColumnKey::Metadata(_) => None,
+    /// The query that is written, ordered by the columns of `keys` before any order it has, or why
+    /// it cannot be run so (UX-103).
+    pub fn with_order(&self, keys: &[SortKey], edition: Edition) -> Result<Query, String> {
+        let order = |key: &SortKey| {
+            let field = match &key.column {
+                ColumnKey::Id => FieldPath::of(DOCUMENT_NAME)?,
+                ColumnKey::Field(path) => path.clone(),
+                ColumnKey::Metadata(_) => return None,
+            };
+            let direction = if key.descending {
+                Direction::Descending
+            } else {
+                Direction::Ascending
+            };
+            Some(Order { field, direction })
         };
-        let Some(field) = field else {
-            return Err(tr!("The server cannot order by this column."));
+        let orders: Option<Vec<Order>> = keys.iter().map(order).collect();
+        let Some(mut orders) = orders else {
+            return Err(if keys.len() > 1 {
+                tr!("The server cannot order by one of these columns.")
+            } else {
+                tr!("The server cannot order by this column.")
+            });
         };
         let checked = self.builder.checked(edition);
         let Some(query) = checked.runnable() else {
@@ -1854,13 +1898,10 @@ impl Collection {
             ));
         }
         let mut query = query.clone();
-        query.orders.retain(|order| order.field != field);
-        let direction = if descending {
-            Direction::Descending
-        } else {
-            Direction::Ascending
-        };
-        query.orders.insert(0, Order { field, direction });
+        let is_new = |order: &Order| !orders.iter().any(|new| new.field == order.field);
+        query.orders.retain(is_new);
+        orders.append(&mut query.orders);
+        query.orders = orders;
         match self.builder.refuses(&query, edition) {
             Some(reason) => Err(reason),
             None => Ok(query),
@@ -1869,13 +1910,8 @@ impl Collection {
 
     /// Has the server order the documents: the order goes to the query that is written, which is
     /// shown and then run (UX-103). Whether it could.
-    pub(super) fn take_order(
-        &mut self,
-        key: &ColumnKey,
-        descending: bool,
-        edition: Edition,
-    ) -> bool {
-        let Ok(query) = self.with_order(key, descending, edition) else {
+    pub(super) fn take_order(&mut self, keys: &[SortKey], edition: Edition) -> bool {
+        let Ok(query) = self.with_order(keys, edition) else {
             return false;
         };
         self.builder.put(&query);
@@ -1887,21 +1923,25 @@ impl Collection {
         true
     }
 
-    /// The column that the server ordered the rows by first, and whether downwards; none while
-    /// they are in an order of FireCraft's own.
+    /// The columns that the server ordered the rows by, and whether downwards; none while they are
+    /// in an order of FireCraft's own.
     #[must_use]
-    pub fn server_sort(&self) -> Option<(String, bool)> {
-        let order = self.shown.query()?.orders.first()?;
+    pub fn server_sort(&self) -> Vec<(String, bool)> {
         if !self.shown.sort.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let key = if is_document_name(&order.field) {
-            ColumnKey::Id
-        } else {
-            ColumnKey::Field(order.field.clone())
-        };
-        let column = self.columns.iter().find(|column| column.key == key)?;
-        Some((column.name(), order.direction == Direction::Descending))
+        let orders = self.shown.query().map(|query| query.orders.as_slice());
+        let orders = orders.unwrap_or_default().iter();
+        let named = orders.filter_map(|order| {
+            let key = if is_document_name(&order.field) {
+                ColumnKey::Id
+            } else {
+                ColumnKey::Field(order.field.clone())
+            };
+            let column = self.columns.iter().find(|column| column.key == key)?;
+            Some((column.name(), order.direction == Direction::Descending))
+        });
+        named.collect()
     }
 
     /// Selects the rows at `places` of the order shown; `current` is the one the details show.
@@ -2044,15 +2084,22 @@ impl Collection {
         self.revision
     }
 
-    /// The column the loaded rows are ordered by, and whether downwards.
+    /// The columns that the loaded rows are sorted by here, first the one that counts most, and
+    /// whether downwards (UX-202).
     #[must_use]
-    pub fn sort(&self) -> Option<(String, bool)> {
-        let key = self.shown.sort.first()?;
-        let column = self
-            .columns
-            .iter()
-            .find(|column| column.key == key.column)?;
-        Some((column.name(), key.descending))
+    pub fn sort(&self) -> Vec<(String, bool)> {
+        let keys = self.shown.sort.iter().filter_map(|key| {
+            let mut columns = self.columns.iter();
+            let column = columns.find(|column| column.key == key.column)?;
+            Some((column.name(), key.descending))
+        });
+        keys.collect()
+    }
+
+    /// The same, as it is kept.
+    #[must_use]
+    pub fn sort_keys(&self) -> &[SortKey] {
+        &self.shown.sort
     }
 
     /// What in the order is FireCraft's own (UX-202).

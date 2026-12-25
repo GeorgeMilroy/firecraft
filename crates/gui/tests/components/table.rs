@@ -394,7 +394,11 @@ fn a_table_without_rows_opens_and_selects_none() {
     stage.press("tab enter space shift-space f2 secondary-a");
     assert_eq!(
         events(&mut stage),
-        ["0", "0", "0"].map(|id| Event::Sort(id.into()))
+        [
+            Event::Sort("0".into()),
+            Event::Sort("0".into()),
+            Event::SortToo("0".into())
+        ]
     );
     assert_eq!(selected(&mut stage), Vec::<usize>::new());
     show_rows(&mut stage, 5);

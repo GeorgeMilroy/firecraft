@@ -235,9 +235,10 @@ impl Arranges for Collection {
         self.arranged.arrange(&self.columns);
         // Rows do not stand in the order of a column that is not there any more.
         let watched = self.shown.watched();
-        let lost = self.shown.sort.iter().any(|key| watched.lacks(&key.column));
-        if lost {
-            self.sort_loaded(None);
+        let mut sort = self.shown.sort.clone();
+        sort.retain(|key| !watched.lacks(&key.column));
+        if sort.len() < self.shown.sort.len() {
+            self.sort_by(sort);
         }
     }
 }

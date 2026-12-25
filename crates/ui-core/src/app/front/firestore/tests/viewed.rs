@@ -161,7 +161,7 @@ mod a_saved_view {
         );
         let collection = rig.collection(tab);
         assert_eq!(collection.looks.view, DataView::Table);
-        assert_eq!(collection.sort(), Some(("total".into(), true)));
+        assert_eq!(collection.sort(), [("total".into(), true)]);
         assert_eq!(collection.filter().text(), "nb");
         // What is changed in it is the tab's own, and no change of what the pattern remembers.
         rig.arrange(tab, Arrange::Add(field("extra")));
@@ -175,7 +175,7 @@ mod a_saved_view {
             (rig.drawn(tab), rig.passing(tab)),
             ("/ note total".into(), None)
         );
-        assert!(rig.collection(tab).sort().is_none());
+        assert!(rig.collection(tab).sort().is_empty());
         assert_eq!(rig.sent(), 1, "only the tab that was opened read something");
     }
 
@@ -288,7 +288,7 @@ mod a_saved_view {
             (rig.drawn(opened), rig.passing(opened)),
             ("/ total".into(), Some(1))
         );
-        assert_eq!(rig.collection(opened).sort(), Some(("total".into(), true)));
+        assert_eq!(rig.collection(opened).sort(), [("total".into(), true)]);
         rig.arrange(opened, Arrange::Width(field("total"), Some(77.0)));
         rig.settle();
 

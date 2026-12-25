@@ -20,7 +20,7 @@ use super::running::{Reader, Running};
 use crate::app::view::{ErrorReport, report};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, LayoutColumn};
 use crate::data_views::previews::RecordPreview;
-use crate::data_views::rows::SortKey;
+use crate::data_views::rows::{MAX_SORT_KEYS, SortKey};
 use crate::tokens::data::{COLUMN_MAX, COLUMN_MIN, LAYOUT_JSON_DEPTH};
 use crate::wire;
 
@@ -429,15 +429,21 @@ pub(super) fn sort_from(text: &str) -> Vec<SortKey> {
         return Vec::new();
     };
     let keys = kept.as_array().unwrap_or_default().iter();
-    // The rows are ordered by one column (UX-103).
-    let keys = keys.take(1).filter_map(|json| {
+    let keys = keys.take(MAX_SORT_KEYS).filter_map(|json| {
         let descending = json.get(wire!("descending")).and_then(Value::as_bool);
         Some(SortKey {
             column: key_from(json)?,
             descending: descending == Some(true),
         })
     });
-    keys.collect()
+    let mut sort: Vec<SortKey> = Vec::new();
+    for key in keys {
+        // A column orders the rows once.
+        if !sort.iter().any(|known| known.column == key.column) {
+            sort.push(key);
+        }
+    }
+    sort
 }
 
 fn parsed(text: &str) -> Option<Value> {

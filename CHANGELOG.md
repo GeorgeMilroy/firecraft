@@ -633,6 +633,9 @@ All notable changes to FireCraft are recorded here. The format follows
   JSON or JSON Lines, with or without their types, and each value once when that is wanted. It is
   offered by the menus of rows, of blocks of cells and of headers, in results of several targets
   too. The CSV keeps a spreadsheet from running a value as a formula, and says that it changes it.
+- Loaded rows are sorted by several columns: Shift with a click on a header, or its menu, adds a
+  column to the order. Each header shows its direction and its place, and the menu puts the whole
+  order into the query too.
 - Tabs can be dragged to another place, duplicated, pinned, renamed and closed together, from
   their menu and from the command palette; **All tabs** lists them where they do not fit. **New
   tab** opens a tab of the database in use with **Go to path** open in it, and reads nothing.

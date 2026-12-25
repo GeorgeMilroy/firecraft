@@ -314,6 +314,8 @@ pub struct Column {
     width: f32,
     pinned: bool,
     order: Option<Order>,
+    /// Its place in the order and how many columns are in it; 0 of 0 where it is the only one.
+    place: (usize, usize),
     icon: Option<char>,
     kind: SharedString,
     fills: bool,
@@ -328,6 +330,7 @@ impl Column {
             width,
             pinned: false,
             order: None,
+            place: (0, 0),
             icon: None,
             kind: SharedString::default(),
             fills: false,
@@ -344,6 +347,14 @@ impl Column {
     #[must_use]
     pub fn order(mut self, order: Option<Order>) -> Self {
         self.order = order;
+        self
+    }
+
+    /// The place of the column in the order that several columns give the rows, which its header
+    /// shows: the one of number 1 counts most.
+    #[must_use]
+    pub fn place_in_order(mut self, place: usize, of: usize) -> Self {
+        self.place = if of > 1 { (place, of) } else { (0, 0) };
         self
     }
 
@@ -397,6 +408,8 @@ impl Column {
 pub enum Event {
     /// A column header was used: sort by the column with this id, or offer how.
     Sort(SharedString),
+    /// The same with Shift: sort by this column too, after the others.
+    SortToo(SharedString),
     /// The user gave the column with this id this width.
     Resized(SharedString, f32),
     /// The edge of the column with this id was pressed twice: it is to fit what it shows.
@@ -1656,6 +1669,7 @@ impl Table {
                 self.set_selected(keys, true, cx);
             }
             ("c", _) if secondary && !shift => cx.emit(Event::Copy),
+            ("space" | "enter", None) if shift => cx.emit(Event::SortToo(id)),
             ("space" | "enter", None) => cx.emit(Event::Sort(id)),
             ("space", Some(row)) if shift && self.peeks => {
                 cx.emit(Event::Peek { row, column: id });
@@ -1926,6 +1940,20 @@ impl Draw<'_> {
             Order::Rising => (Icon::ArrowUp, SortDirection::Ascending),
             Order::Falling => (Icon::ArrowDown, SortDirection::Descending),
         });
+        let (place, of) = column.place;
+        let place = (of > 1 && sorted.is_some()).then_some(place);
+        let place_said = place.map(|place| {
+            tr!(
+                "Number {place} of {all} in the order",
+                place = place,
+                all = of
+            )
+        });
+        let said: Vec<String> = (Some(column.kind.to_string()).filter(|kind| !kind.is_empty()))
+            .into_iter()
+            .chain(place_said)
+            .collect();
+        let said = said.join(". ");
         let cell = self
             .slot(at)
             .id(SharedString::from(format!("header-{}", column.id)))
@@ -1937,9 +1965,7 @@ impl Draw<'_> {
                     ..States::default()
                 },
             )
-            .when(!column.kind.is_empty(), |el| {
-                el.described(column.kind.clone())
-            })
+            .when(!said.is_empty(), |el| el.described(said))
             .aria_column_index(at)
             .cursor_pointer()
             .hover(move |style| style.bg(c.hover))
@@ -1975,7 +2001,8 @@ impl Draw<'_> {
                     cx.notify();
                 });
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
+                let adds = event.modifiers().shift;
                 entity.update(cx, |table, cx| {
                     if std::mem::take(&mut table.dropped) {
                         return;
@@ -1986,7 +2013,11 @@ impl Draw<'_> {
                         column: at,
                     };
                     table.rowless = false;
-                    cx.emit(Event::Sort(id.clone()));
+                    cx.emit(if adds {
+                        Event::SortToo(id.clone())
+                    } else {
+                        Event::Sort(id.clone())
+                    });
                     cx.notify();
                 });
             })
@@ -2006,6 +2037,13 @@ impl Draw<'_> {
                 )
             })
             .children(sorted.map(|(icon, _)| icon.draw(theme.icon_xs, c.accent)))
+            .children(place.map(|place| {
+                div()
+                    .flex_none()
+                    .typeset(Type::Label, theme)
+                    .text_color(c.accent)
+                    .child(place.to_string())
+            }))
             .child(self.grip(column))
             // Where the header that is dragged would go.
             .children(landing.map(|after| {

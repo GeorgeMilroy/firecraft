@@ -16,6 +16,7 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::Copied;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::rows::SortKey;
 use firecraft_ui_core::shortcuts;
 use gpui::{App, Context, Focusable as _, Pixels, Point, Window};
 
@@ -450,40 +451,7 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
-        let sorted = collection.sort().filter(|(sorted, _)| sorted == column);
-        let all = collection.is_whole();
-        let sort = |down: Option<bool>| {
-            let column = column.to_owned();
-            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(collection) = this.front.firestore.collection_mut(tab) {
-                    collection.sort_loaded(down.map(|down| (column.as_str(), down)));
-                }
-                this.settle(window, cx);
-            }
-        };
-        let label = |rising: bool| match (rising, all) {
-            (true, true) => tr!("Sort, rising"),
-            (false, true) => tr!("Sort, falling"),
-            (true, false) => tr!("Sort loaded rows only, rising"),
-            (false, false) => tr!("Sort loaded rows only, falling"),
-        };
-        let now = |down: bool| {
-            sorted
-                .as_ref()
-                .is_some_and(|(_, sorted)| *sorted == down)
-                .then(|| tr!("The rows are in this order."))
-        };
-        let mut offers: Vec<Offer> = vec![
-            Deed::does(label(true), Some(Icon::ArrowUp), sort(Some(false)))
-                .unless(now(false))
-                .into(),
-            Deed::does(label(false), Some(Icon::ArrowDown), sort(Some(true)))
-                .unless(now(true))
-                .into(),
-        ];
-        if collection.sort().is_some() {
-            offers.push(Deed::does(tr!("Back to the order as read"), None, sort(None)).into());
-        }
+        let mut offers = Self::order_offers(tab, collection, column);
         offers.extend(self.server_order_offer(tab, collection, column));
         offers.extend(self.layout_offers(tab, column));
         if let Some(Held::Documents(documents)) =
@@ -511,6 +479,63 @@ impl AppView {
         offers
     }
 
+    /// Sorting the loaded rows by `column` alone, or after the columns that order them already
+    /// (UX-202).
+    fn order_offers(tab: TabId, collection: &Collection, column: &str) -> Vec<Offer> {
+        let sort = collection.sort();
+        let sorted = sort.iter().find(|(sorted, _)| sorted == column);
+        let sorted = sorted.map(|(_, down)| *down);
+        let all = collection.is_whole();
+        let change = |change: fn(&mut Collection, &str, bool), down: bool| {
+            let column = column.to_owned();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                    change(collection, &column, down);
+                }
+                this.settle(window, cx);
+            }
+        };
+        let icon = |down: bool| Some(if down { Icon::ArrowDown } else { Icon::ArrowUp });
+        let now = |down: bool| (sorted == Some(down)).then(|| tr!("The rows are in this order."));
+        let mut offers = Vec::new();
+        for down in [false, true] {
+            let label = match (down, all) {
+                (false, true) => tr!("Sort, rising"),
+                (true, true) => tr!("Sort, falling"),
+                (false, false) => tr!("Sort loaded rows only, rising"),
+                (true, false) => tr!("Sort loaded rows only, falling"),
+            };
+            let alone = change(|it, name, down| it.sort_loaded(Some((name, down))), down);
+            let now = now(down).filter(|_| sort.len() == 1);
+            offers.push(Deed::does(label, icon(down), alone).unless(now).into());
+        }
+        // After others, or in its place among them.
+        if sort.iter().any(|(name, _)| name != column) {
+            for down in [false, true] {
+                let label = match (down, all) {
+                    (false, true) => tr!("Sort by this column too, rising"),
+                    (true, true) => tr!("Sort by this column too, falling"),
+                    (false, false) => tr!("Sort loaded rows only by this column too, rising"),
+                    (true, false) => tr!("Sort loaded rows only by this column too, falling"),
+                };
+                let too = change(|it, name, down| it.sort_loaded_too(name, Some(down)), down);
+                let full = collection.why_not_sorted_too().filter(|_| sorted.is_none());
+                let deed = Deed::does(label, icon(down), too);
+                offers.push(deed.unless(now(down)).unless(full).into());
+            }
+            if sorted.is_some() {
+                let out = change(|it, name, _| it.sort_loaded_too(name, None), false);
+                let label = tr!("Take this column out of the order");
+                offers.push(Deed::does(label, None, out).into());
+            }
+        }
+        if !sort.is_empty() {
+            let back = change(|it, _, _| it.sort_loaded(None), false);
+            offers.push(Deed::does(tr!("Back to the order as read"), None, back).into());
+        }
+        offers
+    }
+
     /// Has the server order the documents by `column`, which is a run of the query (UX-103).
     fn server_order_offer(
         &self,
@@ -521,22 +546,22 @@ impl AppView {
         let columns = collection.columns();
         let key = &columns.iter().find(|one| one.name() == column)?.key;
         let edition = self.front.firestore.edition_in(tab);
-        let way = |label: String, icon, descending| {
-            let refused = collection.with_order(key, descending, edition).err();
+        let by = |descending| SortKey {
+            column: key.clone(),
+            descending,
+        };
+        let way = |label: String, icon, keys: Vec<SortKey>| {
+            let refused = collection.with_order(&keys, edition).err();
             Offer::from(
                 Deed::new(
                     label,
                     Some(icon),
-                    vec![Action::Firestore(Reading::SortOnServer(
-                        tab,
-                        key.clone(),
-                        descending,
-                    ))],
+                    vec![Action::Firestore(Reading::SortOnServer(tab, keys))],
                 )
                 .unless(refused),
             )
         };
-        let both = [false, true].map(|down| collection.with_order(key, down, edition).err());
+        let both = [false, true].map(|down| collection.with_order(&[by(down)], edition).err());
         // Refused in both directions for the same reason, it is said once.
         let [rising, falling] = both;
         let refused = rising.filter(|reason| falling.as_ref() == Some(reason));
@@ -551,13 +576,24 @@ impl AppView {
                  index may be needed."
             )
         };
+        let mut ways = vec![
+            way(tr!("Rising"), Icon::ArrowUp, vec![by(false)]),
+            way(tr!("Falling"), Icon::ArrowDown, vec![by(true)]),
+        ];
+        // The whole order that the loaded rows have here (UX-202).
+        let sort = collection.sort_keys();
+        if sort.len() > 1 {
+            let label = tr!(
+                one: "By the {count} column that sorts the loaded rows",
+                other: "By the {count} columns that sort the loaded rows",
+                count = sort.len()
+            );
+            ways.push(way(label, Icon::Rows2, sort.to_vec()));
+        }
         Some(
             Deed::new(tr!("Sort on the server"), Some(Icon::Database), Vec::new())
                 .note(note)
-                .inner(vec![
-                    way(tr!("Rising"), Icon::ArrowUp, false),
-                    way(tr!("Falling"), Icon::ArrowDown, true),
-                ])
+                .inner(ways)
                 .unless(refused)
                 .into(),
         )

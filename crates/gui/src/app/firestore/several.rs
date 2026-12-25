@@ -528,7 +528,7 @@ impl AppView {
                 }
                 self.settle(window, cx);
             }
-            Event::Sort(_) => {
+            Event::Sort(_) | Event::SortToo(_) => {
                 let said = tr!(
                     "The documents of each target stay together, in the order of the query. Write \
                      the order in the query to change it."

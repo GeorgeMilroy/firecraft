@@ -1372,7 +1372,7 @@ mod restored_tabs {
             again.collection(tab).laid().width_of(&at("a.b")),
             Some(77.0)
         );
-        assert!(again.collection(tab).sort().is_some());
+        assert!(!again.collection(tab).sort().is_empty());
         assert_eq!(again.session(), rig.session());
     }
 

@@ -13,9 +13,14 @@ mod the_order_of_the_server {
     use crate::app::view::Load;
     use crate::app::workspace::model::TabId;
     use crate::data_views::layout::ColumnKey;
+    use crate::data_views::rows::SortKey;
 
     fn field(name: &str) -> ColumnKey {
         ColumnKey::Field(FieldPath::of(name).unwrap())
+    }
+
+    fn by(column: ColumnKey, descending: bool) -> SortKey {
+        SortKey { column, descending }
     }
 
     impl Rig {
@@ -46,30 +51,26 @@ mod the_order_of_the_server {
         collection.sort_loaded(Some(("n", false)));
         collection.select([0], Some(0));
         rig.forget();
-        rig.read(Reading::SortOnServer(tab, field("n"), false));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), false)]));
         assert_eq!(rig.sent(), 1, "the first page is read again");
         assert_eq!(rig.orders(tab), [("n".to_owned(), false)]);
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert!(collection.builder.open, "the query that ran is in view");
         assert!(!collection.is_changed(Edition::Standard));
         assert!(collection.is_run());
-        assert_eq!(
-            collection.sort(),
-            None,
-            "no order of the loaded rows is left"
-        );
-        assert_eq!(collection.server_sort(), Some(("n".to_owned(), false)));
+        assert_eq!(collection.sort(), [], "no order of the loaded rows is left");
+        assert_eq!(collection.server_sort(), [("n".to_owned(), false)]);
         assert!(collection.selected().is_empty());
         // The one with the least number is the last by its name, which had not been read.
         assert_eq!(rig.ids(tab).first().unwrap(), "u0129");
-        rig.read(Reading::SortOnServer(tab, ColumnKey::Id, true));
+        rig.read(Reading::SortOnServer(tab, vec![by(ColumnKey::Id, true)]));
         assert_eq!(
             rig.orders(tab),
             [("__name__".to_owned(), true), ("n".to_owned(), false)],
             "the orders there were follow"
         );
         // The same column again takes its order's place.
-        rig.read(Reading::SortOnServer(tab, field("n"), true));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), true)]));
         let first = rig.orders(tab).remove(0);
         assert_eq!((first, rig.orders(tab).len()), (("n".to_owned(), true), 2));
         // Each is a run, which the history notes.
@@ -80,16 +81,70 @@ mod the_order_of_the_server {
     }
 
     #[test]
+    fn the_whole_order_of_several_columns_goes_to_the_query() {
+        covers!("UX-202", "UX-103");
+        let mut rig = Rig::with_users(5);
+        let tab = rig.open("users");
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), true)]));
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.sort_loaded(Some(("n", false)));
+        collection.sort_loaded_too("/", Some(true));
+        let keys = collection.sort_keys().to_vec();
+        assert_eq!(
+            collection.sort(),
+            [("n".to_owned(), false), ("/".to_owned(), true)]
+        );
+        assert_eq!(collection.server_sort(), []);
+        rig.read(Reading::SortOnServer(tab, keys));
+        let orders = [("n".to_owned(), false), ("__name__".to_owned(), true)];
+        assert_eq!(rig.orders(tab), orders, "none is there twice");
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.sort(), []);
+        assert_eq!(collection.server_sort().len(), 2);
+        // One that the server cannot order by refuses the whole.
+        let times = ColumnKey::Metadata(String::from("times"));
+        let keys = [by(field("n"), false), by(times, false)];
+        let refused = collection.with_order(&keys, Edition::Standard);
+        assert!(refused.unwrap_err().contains("one of these columns"));
+    }
+
+    #[test]
+    fn columns_are_added_to_the_order_turned_and_taken_out() {
+        covers!("UX-202");
+        let mut rig = Rig::with_users(0);
+        for (id, a, b) in [("x", 1, 1), ("y", 2, 1), ("z", 1, 2)] {
+            let number = |of: i32| json!({"integerValue": of.to_string()});
+            let fields = json!({"a": number(a), "b": number(b)});
+            rig.put(&format!("users/{id}"), fields);
+        }
+        let tab = rig.open("users");
+        let sorted = |rig: &mut Rig, name: &str, down| {
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            collection.sort_loaded_too(name, down);
+            rig.ids(tab)
+        };
+        assert_eq!(sorted(&mut rig, "a", Some(false)), ["x", "z", "y"]);
+        assert_eq!(sorted(&mut rig, "b", Some(true)), ["z", "x", "y"]);
+        // In its place among the others.
+        assert_eq!(sorted(&mut rig, "a", Some(true)), ["y", "z", "x"]);
+        assert_eq!(sorted(&mut rig, "gone", Some(true)), ["y", "z", "x"]);
+        assert_eq!(sorted(&mut rig, "a", None), ["z", "x", "y"]);
+        assert_eq!(sorted(&mut rig, "b", None), ["x", "y", "z"]);
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.sort(), []);
+    }
+
+    #[test]
     fn what_is_written_is_kept_and_an_unfinished_query_is_not_run() {
         covers!("FS-050");
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
         rig.forget();
         rig.type_json(tab, "{ \"from\": ");
-        rig.read(Reading::SortOnServer(tab, field("n"), false));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), false)]));
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert_eq!(collection.builder.text(), "{ \"from\": ");
-        let refused = collection.with_order(&field("n"), false, Edition::Standard);
+        let refused = collection.with_order(&[by(field("n"), false)], Edition::Standard);
         assert!(refused.unwrap_err().contains("Finish it or clear it"));
         assert_eq!(rig.sent(), 0);
         // A condition that was written stays, and is run with the order.
@@ -102,7 +157,7 @@ mod the_order_of_the_server {
             query
         };
         collection.builder.put(&query);
-        rig.read(Reading::SortOnServer(tab, field("n"), false));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), false)]));
         assert_eq!(rig.ids(tab), ["u0002", "u0001"]);
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert_eq!(collection.query().unwrap().limit, Some(2));
@@ -113,16 +168,16 @@ mod the_order_of_the_server {
         covers!("FS-050");
         let mut rig = Rig::with_users(5);
         let tab = rig.open("users");
-        rig.read(Reading::SortOnServer(tab, field("n"), true));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), true)]));
         let served = rig.ids(tab);
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         collection.sort_loaded(Some(("n", false)));
         assert_ne!(rig.ids(tab), served);
-        rig.read(Reading::SortOnServer(tab, field("n"), true));
+        rig.read(Reading::SortOnServer(tab, vec![by(field("n"), true)]));
         assert_eq!(rig.ids(tab), served);
         let collection = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(collection.sort(), None);
-        assert_eq!(collection.server_sort(), Some(("n".into(), true)));
+        assert_eq!(collection.sort(), []);
+        assert_eq!(collection.server_sort(), [("n".into(), true)]);
     }
 
     #[test]
@@ -146,12 +201,12 @@ mod the_order_of_the_server {
             before: true,
         });
         collection.builder.put(&query);
-        let why = collection.with_order(&ColumnKey::Id, false, Edition::Standard);
+        let why = collection.with_order(&[by(ColumnKey::Id, false)], Edition::Standard);
         assert!(why.unwrap_err().contains("starts or ends"));
         let times = ColumnKey::Metadata("created".into());
         assert!(
             collection
-                .with_order(&times, false, Edition::Standard)
+                .with_order(&[by(times, false)], Edition::Standard)
                 .is_err()
         );
     }
@@ -162,7 +217,7 @@ mod the_order_of_the_server {
         let mut rig = Rig::with_users(2);
         rig.put("users/u0000", json!({"wages": {"integerValue": "1"}}));
         let tab = rig.open("users");
-        let reading = Reading::SortOnServer(tab, field("wages"), false);
+        let reading = Reading::SortOnServer(tab, vec![by(field("wages"), false)]);
         assert!(!format!("{reading:?}").contains("wages"));
     }
 }

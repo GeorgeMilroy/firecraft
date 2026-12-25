@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::pictures::{ending, everywhere, first, furnished, is_brief, pictures};
 use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
+use crate::say::assert_says;
 use crate::shell::{is_sound, is_walked, windows};
 
 pub const DEFAULT: &str = "(default)";
@@ -639,6 +640,98 @@ fn only_the_rows_in_view_are_built() {
     rig.click(&mut stage, "RadioButton", "Table");
     let drawn = stage.tree().all("ListItem").count();
     assert!((2..30).contains(&drawn), "{drawn} cards");
+}
+
+#[test]
+fn a_header_adds_its_column_to_the_order_with_shift_and_from_its_menu() {
+    covers!(UI: "UX-202", "UX-103", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.forget_sent();
+    let header =
+        |stage: &mut Stage<AppView>, name: &str| stage.tree().starting("ColumnHeader", name);
+    let press = |stage: &mut Stage<AppView>, name: &str, held: Modifiers| {
+        let at = header(stage, name).middle();
+        stage.click_with(at, MouseButton::Left, held);
+        rig.settle(stage);
+    };
+    press(&mut stage, "active", Modifiers::none());
+    assert_says(&mut stage, "Sorted loaded rows");
+    assert!(!header(&mut stage, "active").description.contains("Number"));
+    press(&mut stage, "age", Modifiers::shift());
+    press(&mut stage, "age", Modifiers::shift());
+    assert_says(&mut stage, "Sorted loaded rows by 2 columns");
+    let sorted = ["ghost", "fumiko", "berto", "emil", "dana", "ada", "chidi"];
+    assert_eq!(ids(&mut stage), sorted);
+    for (name, place, way) in [("active", 1, "Ascending"), ("age", 2, "Descending")] {
+        let node = header(&mut stage, name);
+        let said = format!("Number {place} of 2 in the order");
+        assert!(node.description.ends_with(&said), "{}", node.description);
+        assert_eq!(node.sort.as_deref(), Some(way));
+    }
+    // With the keys, and out of the order again after both directions.
+    rig.press(&mut stage, "shift-enter");
+    assert_eq!(header(&mut stage, "age").sort, None);
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    rig.click(&mut stage, "MenuItem", "Sort by this column too, falling");
+    assert_eq!(ids(&mut stage), sorted);
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    rig.click(&mut stage, "MenuItem", "Take this column out of the order");
+    assert_eq!(ids(&mut stage)[..2], ["dana", "fumiko"]);
+    // Without Shift the order begins anew.
+    press(&mut stage, "active", Modifiers::shift());
+    press(&mut stage, "active", Modifiers::none());
+    assert_eq!(header(&mut stage, "age").sort, None);
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+#[test]
+fn pictures_of_an_order_by_several_columns() {
+    covers!(UI: "UX-046");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    rig.click(&mut stage, "MenuItem", "Sort, rising");
+    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+    rig.click(&mut stage, "MenuItem", "Sort by this column too, falling");
+    pictures(&rig, &mut stage, "sort-several", false);
+    menu_of(&rig, &mut stage, "ColumnHeader", "active");
+    pictures(&rig, &mut stage, "sort-several-menu", true);
+}
+
+#[test]
+fn several_columns_sort_only_what_is_loaded_when_that_is_asked_for() {
+    covers!(UI: "UX-202", "UX-103");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    menu_of(&rig, &mut stage, "ColumnHeader", "paid");
+    rig.click(&mut stage, "MenuItem", "Sort loaded rows only, falling");
+    let at = stage.tree().starting("ColumnHeader", "number").middle();
+    stage.click_with(at, MouseButton::Left, Modifiers::shift());
+    rig.settle(&mut stage);
+    // More may exist, so the click only offers it.
+    assert_eq!(ids(&mut stage)[0], "0000");
+    rig.click(
+        &mut stage,
+        "MenuItem",
+        "Sort loaded rows only by this column too, falling",
+    );
+    assert_eq!(ids(&mut stage)[0], "0048");
+    assert_says(&mut stage, "Loaded rows only are sorted, by 2 columns");
+    menu_of(&rig, &mut stage, "ColumnHeader", "number");
+    rig.click(&mut stage, "MenuItem", "Sort on the server");
+    rig.click(
+        &mut stage,
+        "MenuItem",
+        "By the 2 columns that sort the loaded rows",
+    );
+    assert_eq!(ids(&mut stage)[0], "0129");
+    assert_says(&mut stage, "Sorted by the server");
+    let node = stage.tree().starting("ColumnHeader", "number");
+    assert!(node.description.contains("Number 2 of 2"));
 }
 
 #[test]

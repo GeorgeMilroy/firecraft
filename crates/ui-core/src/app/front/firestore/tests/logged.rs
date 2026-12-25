@@ -20,8 +20,8 @@ mod the_log {
 
     use super::super::{Action, Mood, Reading, Rig, SECRET};
     use crate::app::front::activity::{
-        ActivityDeed, Detail, Filters, Listed, Period, outcome_words, settles_at, title, today,
-        why_not_looked_up, why_not_undone,
+        ActivityDeed, Detail, Filters, Listed, Period, outcome_words, place, settles_at, title,
+        today, undo_name, why_not_looked_up, why_not_undone,
     };
     use crate::app::front::firestore::drafts::Form;
     use crate::app::front::firestore::logged::{Found, Logged, Told, parts, why_not_read};
@@ -286,7 +286,7 @@ mod the_log {
         rig.creates("one");
         let before = rig.newest();
         let logged = before.logged(&rig.front.connections).unwrap();
-        assert!(why_not_undone(&before.output.change, before.way).is_none());
+        assert!(why_not_undone(&before.output.change, before.way, false).is_none());
         undone_elsewhere(&rig, logged.entry);
         // What is pressed before the view has looked again is of an entry that is undone.
         let commits = rig.commits();
@@ -295,7 +295,7 @@ mod the_log {
         assert_eq!(rig.commits(), commits, "it is undone twice");
         rig.settle();
         let detail = rig.detail();
-        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        assert!(why_not_undone(&detail.output.change, detail.way, false).is_some());
         assert_eq!(rig.numbers().len(), 2);
 
         let engine = rig.engine.by(Caller::Interface);
@@ -347,7 +347,7 @@ mod the_log {
         // It is the change of this session, which cannot be undone twice.
         assert!(!rig.front.firestore.writing.last().unwrap().paths.is_empty());
         let detail = rig.detail();
-        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        assert!(why_not_undone(&detail.output.change, detail.way, false).is_some());
         rig.news();
         let commits = rig.commits();
         rig.ask_log(undo(logged));
@@ -421,9 +421,27 @@ mod the_log {
             (&parts[0].before, &parts[0].after),
             (&Told::Not, &Told::Not)
         );
-        let why = why_not_undone(&detail.output.change, detail.way).unwrap();
+        let why = why_not_undone(&detail.output.change, detail.way, false).unwrap();
         assert!(why.contains("no earlier versions were kept"), "{why}");
         assert_eq!(title(&detail.output.change), "Create a document");
+    }
+
+    #[test]
+    fn calls_no_connection_removed_that_only_cannot_be_read() {
+        covers!("LOC-015");
+        let mut rig = Rig::new();
+        rig.creates("alice");
+        let detail = rig.newest();
+        // The engine does not find it in either case; the list tells which it is.
+        let mut entry = detail.output.change.clone();
+        entry.connection_saved = false;
+        let entry = &entry;
+        assert_eq!(place(entry, false), "Here (removed)");
+        assert_eq!(place(entry, true), "Here (cannot be read, or removed)");
+        assert_eq!(undo_name(entry, false), "Connection removed");
+        assert_eq!(undo_name(entry, true), "Not now");
+        let why = why_not_undone(entry, detail.way, true).unwrap();
+        assert!(why.contains("cannot be read, or was removed"), "{why}");
     }
 
     #[test]
@@ -436,7 +454,7 @@ mod the_log {
         rig.removes_connection();
         let detail = rig.detail();
         assert!(!detail.output.change.connection_saved);
-        assert!(why_not_undone(&detail.output.change, detail.way).is_some());
+        assert!(why_not_undone(&detail.output.change, detail.way, false).is_some());
         let gone: Vec<_> = rig.front.activity.gone().collect();
         assert_eq!(gone, [(&*rig.connection, "Here")]);
         let sent = rig.sent();

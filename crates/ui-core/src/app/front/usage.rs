@@ -406,8 +406,14 @@ fn units(output: &GetOutput, firestore: &Firestore) -> Edition {
 }
 
 fn connection_name(of: &ConnectionHistory, connections: &Connections) -> String {
-    connections.get(&of.connection).map_or_else(
-        || tr!("A connection that was removed"),
+    connections.known(&of.connection).map_or_else(
+        || {
+            if connections.unread(&of.connection).is_some() {
+                tr!("A connection that cannot be read, or was removed")
+            } else {
+                tr!("A connection that was removed")
+            }
+        },
         |view| inert(&view.name).0,
     )
 }

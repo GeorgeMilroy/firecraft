@@ -218,13 +218,15 @@ impl Firestore {
             }
         };
         // It runs where the user looks, on the database that it names, if it names one.
-        let here = front
-            .as_ref()
-            .filter(|it| connections.get(&it.connection).is_some());
-        let Some(here) = here else {
-            let message = tr!("Open the collection that it is for first.");
-            refuse(&mut self.library, &name, &[Unread { at: None, message }]);
-            return None;
+        let first = || tr!("Open the collection that it is for first.");
+        let here = front.as_ref().ok_or_else(first);
+        let here = here.and_then(|it| connections.view(&it.connection).map(|_| it));
+        let here = match here {
+            Ok(here) => here,
+            Err(message) => {
+                refuse(&mut self.library, &name, &[Unread { at: None, message }]);
+                return None;
+            }
         };
         let database = query.database.take();
         let database = database.or_else(|| Some(here.spot.as_ref()?.database.clone()));

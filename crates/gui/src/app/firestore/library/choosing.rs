@@ -72,7 +72,7 @@ impl AppView {
         let databases: Vec<AnyElement> = listed
             .into_iter()
             .map(|(at, pick)| {
-                let view = self.front.connections.get(&pick.connection);
+                let view = self.front.connections.known(&pick.connection);
                 let name = view.map_or_else(
                     || {
                         pick.project.as_ref().map_or_else(

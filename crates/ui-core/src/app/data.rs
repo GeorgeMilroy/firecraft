@@ -977,6 +977,16 @@ pub fn file_holds(connections: usize) -> String {
     )
 }
 
+/// The same while not every saved connection can be read, so that their number is not known.
+#[must_use]
+pub fn file_holds_some() -> String {
+    tr!(
+        "A settings file holds your settings and those of your saved connections that can be read, \
+         and never a credential, so you can bring them to another device, where each connection asks \
+         for its credential again. Importing shows what would change before anything does."
+    )
+}
+
 /// The defaults are shown because the saved settings cannot be read (LOC-015).
 #[must_use]
 pub fn settings_unreadable() -> String {

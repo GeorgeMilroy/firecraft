@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_ports::{PlatformKind, PortKind};
 use firecraft_ui_core::app::data::{
     below_root, clear_action, copy_kept, erase_says, family_name, family_problems, file_holds,
-    nothing_kept, retention, retention_sentence, revoke_says,
+    file_holds_some, nothing_kept, retention, retention_sentence, revoke_says,
 };
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::vault::Deed;
@@ -254,7 +254,11 @@ impl AppView {
                 reason.as_deref(),
             )
         };
-        let holds = file_holds(front.connections.listed().len());
+        let holds = if front.connections.load().is_none() || front.connections.is_whole() {
+            file_holds(front.connections.listed().len())
+        } else {
+            file_holds_some()
+        };
         let body = div()
             .w_full()
             .flex()

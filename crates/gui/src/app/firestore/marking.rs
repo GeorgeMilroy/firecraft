@@ -138,7 +138,7 @@ impl AppView {
     pub(in crate::app) fn marking_body(&self, body: Div, theme: &Theme) -> (Div, Button) {
         let c = theme.colors;
         let asked = self.front.marking.asked.as_ref();
-        let view = asked.and_then(|on| self.front.connections.get(&on.connection));
+        let view = asked.and_then(|on| self.front.connections.known(&on.connection));
         let locked = view.is_some_and(|view| view.read_only);
         let body = body
             .child(say(

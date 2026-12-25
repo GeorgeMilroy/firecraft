@@ -482,7 +482,7 @@ impl AppView {
             .map(|(at, candidate)| {
                 let name = inert(&candidate.name).0;
                 // Two of one project often differ by their environment only.
-                let view = self.front.connections.get(&candidate.id);
+                let view = self.front.connections.known(&candidate.id);
                 let label = view.map_or(name.clone(), |view| {
                     format!("{name} · {}", connections::environment(view).name())
                 });

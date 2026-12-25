@@ -117,6 +117,9 @@ impl Picks {
             let why_not = on
                 .unresolved
                 .or_else(|| view.is_none().then_some(wire!("connection_unknown")));
+            let gone = why_not == Some(wire!("connection_unknown"));
+            // One that only cannot be read now is not said to be gone (LOC-015).
+            let away = connections.unread(&on.connection).filter(|_| gone);
             match (why_not, view) {
                 (None, Some(view)) => Pick::of(view, on.database.clone(), true),
                 (why_not, _) => Pick {
@@ -124,7 +127,9 @@ impl Picks {
                     database: on.database.clone(),
                     project: on.project.clone(),
                     chosen: false,
-                    why_not: why_not.map(unresolved),
+                    why_not: away
+                        .map(|why| tr!("Skipped. {why}", why = why))
+                        .or_else(|| why_not.map(unresolved)),
                     text: on.database.to_lowercase(),
                 },
             }

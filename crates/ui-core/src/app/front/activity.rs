@@ -799,9 +799,10 @@ pub const fn environment(entry: &EntryView) -> Environment {
 }
 
 /// The connection of `entry` as it was named then, its database when that is not the default one,
-/// and whether it is saved.
+/// and whether it is saved. One that is `away` cannot be read now, and is not said to be removed
+/// (LOC-015).
 #[must_use]
-pub fn place(entry: &EntryView) -> String {
+pub fn place(entry: &EntryView, away: bool) -> String {
     let mut place = inert(&entry.connection_name).0;
     let database = entry.database.as_deref();
     if let Some(database) = database.filter(|it| *it != DEFAULT_DATABASE_ID) {
@@ -813,6 +814,11 @@ pub fn place(entry: &EntryView) -> String {
     }
     if entry.connection_saved {
         place
+    } else if away {
+        tr!(
+            "{connection} (cannot be read, or removed)",
+            connection = place
+        )
     } else {
         tr!("{connection} (removed)", connection = place)
     }
@@ -837,17 +843,19 @@ pub fn time_of(entry: &EntryView) -> Option<UtcTime> {
     ))
 }
 
-/// Whether `entry` can be undone, in a word or two.
+/// Whether `entry` can be undone, in a word or two; its connection is `away` as [`place`] says.
 #[must_use]
-pub fn undo_name(entry: &EntryView) -> String {
+pub fn undo_name(entry: &EntryView, away: bool) -> String {
     let Some(reason) = entry.not_undoable else {
         return if entry.connection_saved {
             tr!("Can be undone")
+        } else if away {
+            tr!("Not now")
         } else {
             tr!("Connection removed")
         };
     };
-    if !entry.connection_saved && reason == wire!("deleted") {
+    if !entry.connection_saved && !away && reason == wire!("deleted") {
         tr!("Connection removed")
     } else if reason == wire!("not_captured") {
         tr!("Not kept")
@@ -864,19 +872,22 @@ pub fn undo_name(entry: &EntryView) -> String {
     }
 }
 
-/// Why `entry` cannot be undone, in a sentence (JOB-131); none when it can.
+/// Why `entry` cannot be undone, in a sentence (JOB-131); none when it can. Its connection is `away`
+/// as [`place`] says.
 #[must_use]
-pub fn why_not_undone(entry: &EntryView, way: Way) -> Option<String> {
+pub fn why_not_undone(entry: &EntryView, way: Way, away: bool) -> Option<String> {
     let gone = || {
-        way.cannot(&tr!(
-            "its connection was removed, and an undo goes through no other"
-        ))
+        way.cannot(&if away {
+            tr!("its connection cannot be read, or was removed, and an undo goes through no other")
+        } else {
+            tr!("its connection was removed, and an undo goes through no other")
+        })
     };
     let Some(reason) = entry.not_undoable else {
         return (!entry.connection_saved).then(gone);
     };
     // The earlier versions go with the connection.
-    if !entry.connection_saved && reason == wire!("deleted") {
+    if !entry.connection_saved && !away && reason == wire!("deleted") {
         return Some(gone());
     }
     let reason = if reason == wire!("not_captured") {

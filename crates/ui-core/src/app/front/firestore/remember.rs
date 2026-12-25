@@ -701,7 +701,7 @@ impl Firestore {
         let tabs: Vec<(TabId, Spot)> = tabs
             .filter_map(|tab| Some((tab.id(), Spot::of(&tab.visit().place)?)))
             .filter(|(_, spot)| {
-                spot.kind() == SpotKind::Collection && connections.get(&spot.connection).is_some()
+                spot.kind() == SpotKind::Collection && connections.known(&spot.connection).is_some()
             })
             .collect();
         let mut expected = self.note_results(workspace, connections);
@@ -759,7 +759,7 @@ impl Firestore {
         let mut noted = Vec::new();
         for tab in workspace.tabs() {
             let Visit { place, detail } = tab.visit();
-            if connections.get(&place.connection).is_some()
+            if connections.known(&place.connection).is_some()
                 && let Some(result) = self.results.get_mut(&tab.id())
             {
                 let (now, waits) = result.noted(detail);
@@ -778,7 +778,7 @@ impl Firestore {
             let Visit { place, detail } = tab.visit();
             let size = self.sizes.get(&tab.id()).copied();
             let ours = Spot::of(place).is_some() || place.kind == QUERY_RESULT;
-            let there = ours && connections.get(&place.connection).is_some();
+            let there = ours && connections.known(&place.connection).is_some();
             (there && size != detail.page_size).then(|| {
                 let page_size = size;
                 let detail = Detail {
@@ -852,7 +852,8 @@ impl Firestore {
             self.remembered.returned.insert(of.clone(), returned);
         }
         let this = |spot: &Spot| {
-            let view = connections.get(&spot.connection)?;
+            // A query is given back while its connection cannot be read, too.
+            let view = connections.known(&spot.connection)?;
             DatabaseName::new(&view.project_id, &spot.database)
         };
         let is_lost = matches!(returned, Some(Returned::Gone | Returned::LeftBehind));

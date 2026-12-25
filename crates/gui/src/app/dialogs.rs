@@ -675,7 +675,7 @@ impl AppView {
                         let several = several.filter(|_| question.targets > 1);
                         let billed = several.map_or_else(
                             || {
-                                let view = front.connections.get(&question.spot.connection);
+                                let view = front.connections.known(&question.spot.connection);
                                 !view.is_some_and(is_emulator)
                             },
                             |several| self.is_billed(several),
@@ -1309,7 +1309,7 @@ impl AppView {
         let names: Vec<&str> = sign_out
             .going
             .iter()
-            .filter_map(|(id, _)| self.front.connections.get(id))
+            .filter_map(|(id, _)| self.front.connections.known(id))
             .map(|view| view.name.as_str())
             .collect();
         let google = if statement.revokes {

@@ -190,8 +190,7 @@ impl AppView {
                 let title = match library.removing.as_ref().map(|removing| &removing.what) {
                     Some(Doomed::Run(_)) => tr!("Delete this run from the history?"),
                     Some(Doomed::History(Some(id))) => {
-                        let name = self.front.connections.get(id);
-                        let name = name.map_or("", |view| view.name.as_str());
+                        let name = self.connection_called(id);
                         tr!("Clear the query history of {name}?", name = name)
                     }
                     Some(Doomed::History(None)) => tr!("Clear the whole query history?"),
@@ -719,7 +718,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = theme.colors;
-        let view = self.front.connections.get(&asking.at.connection);
+        let view = self.front.connections.known(&asking.at.connection);
         let place = view.map(|view| {
             named(view, theme).child(say(
                 asking.database(),

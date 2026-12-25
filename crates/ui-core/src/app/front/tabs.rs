@@ -118,7 +118,8 @@ impl Front {
             return Vec::new();
         };
         let current = &tab.visit().place.connection;
-        let project = self.connections.get(current).map(|view| &view.project_id);
+        let project = self.connections.known(current);
+        let project = project.map(|view| &view.project_id);
         let mut all: Vec<Choice<'_>> = self
             .connections
             .listed()

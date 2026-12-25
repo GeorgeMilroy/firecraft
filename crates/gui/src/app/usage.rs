@@ -225,12 +225,19 @@ impl AppView {
             days.collect::<Vec<_>>()
         });
         let days = days.or_else(|| pane.offered.as_ref().map(|it| it.days.clone()));
-        let connections = self.front.connections.listed().iter();
+        let listed = self.front.connections.listed().iter();
+        let mut connections: Vec<(String, String)> = listed
+            .map(|view| (view.id.clone(), view.name.clone()))
+            .collect();
+        // What is chosen is named, also while its connection cannot be read (LOC-015).
+        if let Some(chosen) = &usage.asked().connection
+            && self.front.connections.unread(chosen).is_some()
+        {
+            connections.push((chosen.clone(), self.connection_called(chosen)));
+        }
         let offered = Offered {
             asked: usage.asked().clone(),
-            connections: connections
-                .map(|view| (view.id.clone(), view.name.clone()))
-                .collect(),
+            connections,
             days: days.unwrap_or_default(),
         };
         if pane.offered.as_ref() == Some(&offered) {

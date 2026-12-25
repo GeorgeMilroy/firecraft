@@ -63,9 +63,12 @@ impl AppView {
     /// What `query` asks, in a line.
     pub(in crate::app) fn told(&self, query: &Query, spot: &Spot) -> String {
         let (settings, system) = self.front.display();
-        let project = self.front.connections.get(&spot.connection);
-        let project = project.map_or("", |view| view.project_id.as_str());
-        firecraft_model::firestore::DatabaseName::new(project, &spot.database)
+        let Some(view) = self.front.connections.known(&spot.connection) else {
+            // Its values cannot be told without its project.
+            let why = self.front.connections.view(&spot.connection).err();
+            return why.unwrap_or_default();
+        };
+        firecraft_model::firestore::DatabaseName::new(&view.project_id, &spot.database)
             .and_then(|this| {
                 let system = SystemTime::new(system.port());
                 in_words(query, &this, (settings, &system))
@@ -192,8 +195,7 @@ impl AppView {
     }
 
     fn clear_offers(&self, connection: &str) -> Vec<Offer> {
-        let name = self.front.connections.get(connection);
-        let name = name.map_or("", |view| view.name.as_str());
+        let name = self.connection_called(connection);
         let clear = |label, of| {
             let deed = vec![kept(LibraryDeed::Delete(Doomed::History(of)))];
             Deed::new(label, Some(Icon::Trash), deed).danger().into()

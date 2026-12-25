@@ -332,20 +332,23 @@ impl AppView {
         });
         for tab in front.workspace.tabs() {
             let place = &tab.visit().place;
-            let Some(view) = front.connections.get(&place.connection) else {
-                continue;
-            };
-            let environment = connections::environment(view);
-            let icon = icon_of_place(place).unwrap_or_else(|| environment.icon());
-            all.go(
-                format!("open/{:?}", tab.id()),
-                front.tab_title(tab.id()),
-                tr!(
+            let view = front.connections.known(&place.connection);
+            let environment = view.map(connections::environment);
+            let of_kind = icon_of_place(place).or_else(|| environment.map(|it| it.icon()));
+            let detail = match (view, environment) {
+                (Some(view), Some(environment)) => tr!(
                     "Open tab · {connection} · {environment}",
                     connection = view.name.as_str(),
                     environment = environment.name()
                 ),
-                icon,
+                // It is open all the same, and its banner says why (LOC-015).
+                _ => tr!("Open tab · its connection cannot be read"),
+            };
+            all.go(
+                format!("open/{:?}", tab.id()),
+                front.tab_title(tab.id()),
+                detail,
+                of_kind.unwrap_or(Icon::TriangleAlert),
                 Action::ShowTab(tab.id()),
             );
         }
@@ -405,7 +408,7 @@ impl AppView {
     fn offer_kept(&self, all: &mut Collected) {
         let front = &self.front;
         let named = |id: &str| {
-            let view = front.connections.get(id)?;
+            let view = front.connections.known(id)?;
             let environment = connections::environment(view).name();
             Some(tr!(
                 "{connection} · {environment}",

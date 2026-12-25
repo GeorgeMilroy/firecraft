@@ -477,11 +477,15 @@ impl AppView {
             |asked, on| asked.settings = on,
             cx,
         );
-        let connections = tr!(
-            one: "{count} connection, without its credential",
-            other: "{count} connections, without their credentials",
-            count = self.front.connections.listed().len()
-        );
+        let connections = if self.front.connections.is_whole() {
+            tr!(
+                one: "{count} connection, without its credential",
+                other: "{count} connections, without their credentials",
+                count = self.front.connections.listed().len()
+            )
+        } else {
+            tr!("The connections that can be read, without their credentials")
+        };
         let connections = choose(
             "export-connections",
             connections,

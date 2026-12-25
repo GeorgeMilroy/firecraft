@@ -47,7 +47,7 @@ use crate::text::Type;
 use crate::theme::Theme;
 
 /// What the table was filled with: it is filled again when any of it is another.
-type Drawn = (u64, Preferences, LayoutClass);
+type Drawn = (u64, Preferences, LayoutClass, BTreeSet<String>);
 
 /// What the view keeps itself while it is shown.
 pub(super) struct Pane {
@@ -72,6 +72,8 @@ pub(super) struct Pane {
 struct Listing {
     entries: Vec<EntryView>,
     times: Vec<SharedString>,
+    /// The connections that cannot be read now, which are not said to be removed (LOC-015).
+    away: BTreeSet<String>,
 }
 
 impl Rows for Listing {
@@ -83,13 +85,14 @@ impl Rows for Listing {
         let Some((entry, time)) = self.entries.get(row).zip(self.times.get(row)) else {
             return Cell::default();
         };
+        let away = self.away.contains(&entry.connection);
         match column {
             "time" => Cell::new(time.clone()),
             "change" => Cell::new(title(entry)).manner(Manner::Strong),
             "documents" => Cell::new(documents(entry)),
             "connection" => {
                 let environment = environment(entry);
-                let place = place(entry);
+                let place = place(entry, away);
                 let said = tr!(
                     "{connection}, {environment}",
                     connection = place.as_str(),
@@ -100,7 +103,7 @@ impl Rows for Listing {
             "outcome" => {
                 Cell::new(outcome_name(entry.outcome)).icon(outcome_status(entry.outcome).icon())
             }
-            _ => Cell::new(undo_name(entry)).manner(Manner::Quiet),
+            _ => Cell::new(undo_name(entry, away)).manner(Manner::Quiet),
         }
     }
 }
@@ -192,6 +195,7 @@ impl AppView {
         }
         let theme = Theme::of(cx);
         let nothing = Rc::new(Listing {
+            away: BTreeSet::new(),
             entries: Vec::new(),
             times: Vec::new(),
         });
@@ -266,7 +270,15 @@ impl AppView {
         let saved = saved.map(|view| (view.id.clone(), view.name.clone()));
         let gone = self.front.activity.gone();
         let gone = gone.map(|(id, name)| {
-            let name = tr!("{connection} (removed)", connection = inert(name).0);
+            let name = inert(name).0;
+            let name = if self.front.connections.unread(id).is_some() {
+                tr!(
+                    "{connection} (cannot be read, or removed)",
+                    connection = name
+                )
+            } else {
+                tr!("{connection} (removed)", connection = name)
+            };
             (id.to_owned(), name)
         });
         saved.chain(gone).collect()
@@ -337,12 +349,20 @@ impl AppView {
         pane.shown = filters;
     }
 
+    /// The connections of entries that the engine does not know now, but that were not removed.
+    fn away_in_activity(&self) -> BTreeSet<String> {
+        let gone = self.front.activity.gone().map(|(id, _)| id);
+        let away = gone.filter(|id| self.front.connections.unread(id).is_some());
+        away.map(str::to_owned).collect()
+    }
+
     fn sync_entries(&self, pane: &mut Pane, cx: &mut Context<Self>) {
         let activity = &self.front.activity;
         let drawn = (
             activity.revision(),
             self.front.preferences().clone(),
             self.class,
+            self.away_in_activity(),
         );
         let theme = Theme::of(cx);
         let listed = activity.list().and_then(Load::ready);
@@ -357,9 +377,10 @@ impl AppView {
             let listing = Listing {
                 times: times.collect(),
                 entries,
+                away: drawn.3.clone(),
             };
             pane.entries = listing.entries.iter().map(|entry| entry.entry).collect();
-            let columns = (pane.drawn.as_ref().map(|(_, _, class)| *class) != Some(self.class))
+            let columns = (pane.drawn.as_ref().map(|(_, _, class, _)| *class) != Some(self.class))
                 .then(|| columns(self.class, &theme));
             pane.table.update(cx, |table, cx| {
                 if let Some(columns) = columns {

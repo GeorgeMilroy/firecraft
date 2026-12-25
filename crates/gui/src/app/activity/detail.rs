@@ -1,7 +1,7 @@
 //! An entry of the activity log in full (JOB-121, JOB-131): what it did to each document, what
 //! became of it, and whether it can be undone, which goes the way of every other undo.
 
-use firecraft_engine::commands::activity::{BeforeView, OutcomeName};
+use firecraft_engine::commands::activity::{BeforeView, EntryView, OutcomeName};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::app::emulators::address_text;
@@ -209,6 +209,11 @@ impl AppView {
             .into_any_element()
     }
 
+    /// Whether the connection of `entry` cannot be read now, and is not known to be removed.
+    fn is_away(&self, entry: &EntryView) -> bool {
+        self.front.connections.unread(&entry.connection).is_some()
+    }
+
     fn entry_body(
         &self,
         pane: &Pane,
@@ -263,7 +268,12 @@ impl AppView {
                             .items_center()
                             .gap(theme.space.s)
                             .child(outcome)
-                            .child(say(&place(entry), Type::Button, c.text, theme))
+                            .child(say(
+                                &place(entry, self.is_away(entry)),
+                                Type::Button,
+                                c.text,
+                                theme,
+                            ))
                             .child(environment_tag(environment(entry))),
                     )
                     .children(today)
@@ -320,7 +330,8 @@ impl AppView {
                 .w_full()
                 .into_any_element()
         };
-        if let Some(why) = why_not_undone(entry, way) {
+        // The reason that it cannot be read is said, and not that it was removed.
+        if let Some(why) = why_not_undone(entry, way, self.is_away(entry)) {
             return vec![said(&why)];
         }
         let Some(logged) = detail.logged(&self.front.connections) else {
@@ -536,7 +547,11 @@ impl AppView {
         let mono = |text: &str| (value::inert(text).0, Type::MonoSmall);
         let mut rows = vec![
             (tr!("Time"), time.unwrap_or_default(), Type::Small),
-            (tr!("Connection"), place(entry), Type::Small),
+            (
+                tr!("Connection"),
+                place(entry, self.is_away(entry)),
+                Type::Small,
+            ),
         ];
         let mut fact = |name: String, (value, step): (String, Type)| rows.push((name, value, step));
         fact(tr!("Project"), mono(&entry.project));

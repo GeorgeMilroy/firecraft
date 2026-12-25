@@ -24,6 +24,12 @@
 //! Branch coverage: whether the report holds branch data depends on the toolchain
 //! ([`branch_option`]). A report without it reports the branch areas as not measured, with the
 //! reason, and never as passed.
+//!
+//! A damaged profile, which a process ended while it wrote it leaves behind, fails the command,
+//! which says how many there are and names them ([`explain`]). The measurement does not go on with
+//! the rest (`--failure-mode all`): what a lost profile covered is not known, so a figure without
+//! it could fall below its floor, drop from the baseline or be recorded there for no fault of the
+//! code, and nothing in the figure would show it.
 
 use std::collections::BTreeMap;
 
@@ -580,6 +586,30 @@ pub fn measure_args() -> Vec<&'static str> {
 /// them, and with it the build of the whole workspace fills the disk of a hosted runner.
 const NO_DEBUG_INFO: (&str, &str) = ("CARGO_PROFILE_DEV_DEBUG", "0");
 
+/// `error`, why the measurement failed, behind the number and the names of the damaged profiles
+/// when it holds any ([`annotations::damaged_profile`]). In a workflow the error holds the tool's
+/// lines; elsewhere they are on the terminal already.
+pub fn explain(error: String) -> String {
+    let (damaged, rest): (Vec<_>, Vec<_>) = error
+        .lines()
+        .partition(|line| annotations::damaged_profile(line).is_some());
+    if damaged.is_empty() {
+        return error;
+    }
+    let at_least = if error.contains(annotations::LEFT_OUT) {
+        "at least "
+    } else {
+        ""
+    };
+    format!(
+        "no figure is given, because {at_least}{} coverage profile(s) are damaged and what they \
+         counted is lost:\n{}\n{}",
+        damaged.len(),
+        damaged.join("\n"),
+        rest.join("\n")
+    )
+}
+
 /// Why the command does not run where `cargo-llvm-cov` is missing.
 pub const NOT_INSTALLED: &str = "cargo-llvm-cov is not installed here, so coverage was not \
                                  measured and this row did not run; the `coverage` job of the \
@@ -600,7 +630,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
                 })?;
             }
             let (name, value) = NO_DEBUG_INFO;
-            process::cargo_with_env(&measure_args(), &[(name, value.as_ref())])?;
+            process::cargo_with_env(&measure_args(), &[(name, value.as_ref())]).map_err(explain)?;
             report
         }
         ["--report", file] => std::path::PathBuf::from(file),
@@ -638,9 +668,10 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, figures, judge,
+        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, explain, figures, judge,
         measure_args, outcome, parse, parse_baseline, percent,
     };
+    use crate::annotations::Kept;
     use crate::ci::Ran;
     use firecraft_testkit::covers;
 
@@ -853,6 +884,54 @@ mod tests {
             ["envelope branches: not measured (the report holds no branch counts)"]
         );
         assert_eq!(outcome(&judged), Ok(Ran::Passed));
+    }
+
+    /// The error that `cargo llvm-cov` ends with when `damaged` profiles cannot be merged, made as
+    /// the output of a command in a workflow is.
+    fn failed_merge(damaged: usize) -> String {
+        let mut kept = Kept::default();
+        kept.offer("warning: unused variable: `x`");
+        for number in 0..damaged {
+            kept.offer(&format!(
+                "\u{1b}[0;1;35mwarning: \u{1b}[0m/work/target/llvm-cov-target/\
+                 firecraft-{number}-77_0.profraw: invalid instrumentation profile data (file \
+                 header is corrupt)\n"
+            ));
+        }
+        kept.offer("error: no profile can be merged\n");
+        kept.offer("error: failed to merge profile data: process didn't exit successfully\n");
+        kept.lines().join("\n")
+    }
+
+    #[test]
+    fn a_damaged_profile_is_counted_and_named_and_gives_no_figure() {
+        covers!("QA-069");
+        let said = explain(failed_merge(2));
+        assert_eq!(
+            said.lines().take(3).collect::<Vec<_>>(),
+            [
+                "no figure is given, because 2 coverage profile(s) are damaged and what they \
+                 counted is lost:",
+                "warning: /work/target/llvm-cov-target/firecraft-0-77_0.profraw: invalid instrumentation \
+                 profile data (file header is corrupt)",
+                "warning: /work/target/llvm-cov-target/firecraft-1-77_0.profraw: invalid instrumentation \
+                 profile data (file header is corrupt)",
+            ]
+        );
+        assert!(said.contains("error: no profile can be merged"), "{said}");
+        assert!(!said.contains("unused variable"), "{said}");
+        // Where lines were left out, the number is only the least there can be.
+        let many = explain(failed_merge(80));
+        assert!(many.contains("because at least 48 coverage"), "{many}");
+        // Another failure is told as it is.
+        let other = "`cargo llvm-cov` failed (exit code: 101)\nFAIL [1s] a::test";
+        assert_eq!(explain(other.to_owned()), other);
+        // The tool is not told to go on without the profiles that it cannot read.
+        assert!(
+            !measure_args()
+                .iter()
+                .any(|arg| arg.contains("failure-mode"))
+        );
     }
 
     #[test]

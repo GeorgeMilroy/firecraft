@@ -58,7 +58,7 @@ pub fn strip_ansi(text: &str) -> String {
 }
 
 /// Whether a line of a tool's output is worth repeating as the reason for a failure: a compiler
-/// or tool error, the place it points to, a panic, or a failed test.
+/// or tool error, the place it points to, a panic, a failed test, or a damaged coverage profile.
 pub fn is_diagnostic(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("error")
@@ -68,6 +68,15 @@ pub fn is_diagnostic(line: &str) -> bool {
         || line.starts_with("TIMEOUT ")
         || line.contains("panicked at")
         || line.contains("FAILED")
+        || damaged_profile(line).is_some()
+}
+
+/// The path and the reason in a line of `llvm-profdata merge` that names a profile it could not
+/// read (`warning: <path>.profraw: <reason>`). Its error after those lines names none.
+pub fn damaged_profile(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix("warning: ")
+        .filter(|rest| rest.contains(".profraw: "))
 }
 
 /// `text` with nothing in it that a workflow would read as a command. Why a command did not pass
@@ -87,6 +96,9 @@ pub fn inert(text: &str) -> String {
     });
     lines.collect::<Vec<_>>().join("\n")
 }
+
+/// How the line ends that says how many kept lines were left out.
+pub const LEFT_OUT: &str = "more diagnostic line(s) …";
 
 /// How many lines after a panic line are kept with it: they hold the assertion and its values.
 const AFTER_A_PANIC: usize = 6;
@@ -147,11 +159,12 @@ impl Kept {
         self.records.clone()
     }
 
-    /// The kept lines, with a line that says how many were left out between the two ends.
+    /// The kept lines, with a line that says how many were left out between the two ends
+    /// ([`LEFT_OUT`]).
     pub fn lines(&self) -> Vec<String> {
         let mut lines = self.first.clone();
         if self.dropped > 0 {
-            lines.push(format!("… {} more diagnostic line(s) …", self.dropped));
+            lines.push(format!("… {} {LEFT_OUT}", self.dropped));
         }
         lines.extend(self.last.iter().cloned());
         lines

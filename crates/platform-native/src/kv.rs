@@ -11,7 +11,9 @@
 //!   the same name; while it is being written it is called [`BACKUP_PARTIAL`], and it becomes
 //!   [`BACKUP_DIR`] by one rename once complete, so a copy cut short by a crash is never taken
 //!   for a whole one;
-//! - [`crate::instance::LOCK_FILE`], the file of the instance lock.
+//! - [`crate::instance::LOCK_FILE`], the file of the instance lock;
+//! - [`crate::second_start::LOCK_FILE`] and, while a second start of the app asks for its window,
+//!   [`crate::second_start::ASK_FILE`]. Like the lock file they hold nothing.
 //!
 //! Directories and files are created private and never through a link: see [`crate::paths`].
 //!

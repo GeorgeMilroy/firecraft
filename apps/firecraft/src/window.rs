@@ -28,7 +28,8 @@ use firecraft_host::motion::{FollowedMotion, ReadMotion, read_first_off_thread};
 use firecraft_host::start::{APP_ID, Failure, Parts};
 use firecraft_model::text;
 use firecraft_platform_native::{
-    NativeFilePicker, NativeOpener, PLATFORM, SystemMotion, SystemTimeFormat, capabilities,
+    FirstStart, NativeFilePicker, NativeOpener, PLATFORM, SystemMotion, SystemTimeFormat,
+    capabilities,
 };
 use firecraft_ports::Clock;
 use firecraft_ui_core::app::data::filter_label;
@@ -36,16 +37,24 @@ use firecraft_ui_core::app::front::Host;
 use firecraft_ui_core::app::window::{FIRST, SMALLEST, name};
 use gpui::prelude::*;
 use gpui::{
-    App, AsyncApp, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions,
+    WindowBounds, WindowOptions, px, size,
 };
 
 use crate::platform::{self, NO_WINDOW};
 use crate::view::{Desktop, system};
 use crate::{menu, reading};
 
-/// What is to be written as the app quits, once there is an engine that has something to write.
-type LastWrites = Rc<RefCell<Option<Closing>>>;
+/// What the app does as it quits.
+#[derive(Default)]
+struct Last {
+    /// What is to be written, once there is an engine that has something to write.
+    writes: Option<Closing>,
+    /// Where later starts of the app ask for this one's window.
+    first: Option<Arc<FirstStart>>,
+}
+
+type AtTheEnd = Rc<RefCell<Last>>;
 
 const NO_APP: Failure = Failure {
     cause: text!("app_creation"),
@@ -70,22 +79,30 @@ pub fn show(parts: Parts) -> Result<(), Failure> {
 /// how `work` failed if it did, after the last writes that `work` left. The notice is asked for
 /// before `work` starts, so that no failure of it can come too early to be told.
 ///
+/// First of all, no later start of the app is answered any more: it waits for this one's end and
+/// takes its place (ARC-045).
+///
 /// The writes and `end` run without leaving the notice: work that goes on beside it gets a fifth
 /// of a second from the toolkit.
 fn supervise(
     cx: &App,
     end: impl Fn(Result<(), Failure>) + 'static,
-    work: impl AsyncFnOnce(LastWrites, &mut AsyncApp) -> Result<(), Failure> + 'static,
+    work: impl AsyncFnOnce(AtTheEnd, &mut AsyncApp) -> Result<(), Failure> + 'static,
 ) {
-    let last = LastWrites::default();
-    let writes = Rc::clone(&last);
+    let last = AtTheEnd::default();
+    let at_the_end = Rc::clone(&last);
     let failed: Rc<Cell<Option<Failure>>> = Rc::default();
     let failure = Rc::clone(&failed);
     cx.on_app_quit(move |_| {
-        if let Some(mut closing) = writes.take() {
+        let Last { writes, first } = at_the_end.take();
+        if let Some(first) = &first {
+            first.leave();
+        }
+        if let Some(mut closing) = writes {
             closing.run(FINISH_WAIT);
         }
         end(failure.take().map_or(Ok(()), Err));
+        drop(first);
         std::future::ready(())
     })
     .detach();
@@ -134,16 +151,17 @@ fn options(mode: Mode, cx: &App) -> WindowOptions {
 }
 
 /// Opens the window over the engine, and in the self-test runs that.
-async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<(), Failure> {
+async fn open(mut parts: Parts, last: &AtTheEnd, cx: &mut AsyncApp) -> Result<(), Failure> {
     platform::graphics(cx).await?;
     let wake = Wake::new();
     let (engine, closing) = parts.engine(wake.notify()).map_err(|_| NO_APP)?;
-    last.replace(Some(closing));
+    last.borrow_mut().writes = Some(closing);
     let mode = parts.mode;
-    // Rung when the app is started again: that start asks for this window (ARC-045).
+    // Rung while a later start of the app waits for this window (ARC-045).
     let again = Wake::new();
     let bell = again.notify();
-    parts.show_when_started_again(Arc::new(move || bell.notify()));
+    let first = parts.when_started_again(Arc::new(move || bell.notify()));
+    last.borrow_mut().first.clone_from(&first);
     let decision = parts.decision.take();
     let marked = decision.as_ref().map(|_| Rc::new(Cell::new(0)));
     let painted = marked.clone();
@@ -151,8 +169,8 @@ async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<
     let mut system_motion = SystemMotion::new(parts.logger.clone());
     let read: ReadMotion = Box::new(move || system_motion.reduced());
     let ring = wake.notify();
-    let first = read_first_off_thread(read, move || ring.notify());
-    let mut motion = FollowedMotion::new(first, parts.clock.monotonic());
+    let reduced = read_first_off_thread(read, move || ring.notify());
+    let mut motion = FollowedMotion::new(reduced, parts.clock.monotonic());
     let told = motion.at(parts.clock.monotonic());
 
     let host = Host {
@@ -202,24 +220,27 @@ async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<
     if mode == Mode::Window {
         cx.update(|cx| cx.activate(true));
     }
-    let handle = gpui::AnyWindowHandle::from(window);
-    cx.spawn(async move |cx| {
-        loop {
-            again.rung().await;
-            let shown = cx.update(|cx| {
-                cx.activate(true);
-                handle.update(cx, |_, window, _| window.activate_window())
-            });
-            if shown.is_err() {
-                break;
+    let handle = AnyWindowHandle::from(window);
+    if let Some(first) = first {
+        cx.spawn(async move |cx| {
+            loop {
+                again.rung().await;
+                cx.update(|cx| first.answer(|| bring_forward(handle, cx)));
             }
-        }
-    })
-    .detach();
+        })
+        .detach();
+    }
     if let (Some(decision), Some(painted)) = (decision, painted) {
         reading::run(window.into(), decision, painted, cx).await;
     }
     Ok(())
+}
+
+/// Shows the window where the user is. Whether there is one to show.
+fn bring_forward(window: AnyWindowHandle, cx: &mut App) -> bool {
+    cx.activate(true);
+    let shown = window.update(cx, |_, window, _| window.activate_window());
+    shown.is_ok()
 }
 
 /// What the diagnostics bundle says draws the window (ARC-082).
@@ -230,13 +251,13 @@ fn renderer(backend: &str, software: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_APP, options, renderer, supervise};
+    use super::{NO_APP, bring_forward, options, renderer, supervise};
     use firecraft_host::closing::Closing;
     use firecraft_host::command_line::Mode;
     use firecraft_host::start::Failure;
-    use firecraft_platform_native::{SystemClock, TokioSpawner};
+    use firecraft_platform_native::{Start, SystemClock, TokioSpawner, begin};
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
-    use firecraft_testkit::covers;
+    use firecraft_testkit::{TempDir, covers};
     use gpui::{TestAppContext, WindowBounds, px, size};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -277,7 +298,7 @@ mod tests {
                 seen.set(Some(written.load(Ordering::SeqCst)));
             };
             supervise(cx, end, async move |last, _| {
-                last.replace(Some(closing));
+                last.borrow_mut().writes = Some(closing);
                 Ok(())
             });
         });
@@ -289,6 +310,72 @@ mod tests {
             Some(true),
             "what follows came before the writes"
         );
+    }
+
+    /// A start of the app that asks while this one still writes gets no answer, and has its place
+    /// once it ended.
+    #[test]
+    fn an_app_that_quits_answers_no_other_start_and_leaves_it_its_place() {
+        covers!("ARC-045");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let folder = TempDir::new("quits").unwrap();
+        let logger = || {
+            let sink = Arc::new(RingBufferSink::default());
+            Logger::new(sink, Arc::new(SystemClock::new()))
+        };
+        let start = async |folder: std::path::PathBuf, logger| begin(&folder, &logger).await;
+        let path = folder.path().to_path_buf();
+        let Start::First(first) = runtime.block_on(start(path.clone(), logger())).unwrap() else {
+            panic!("no app runs");
+        };
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (answers, ask) = (Arc::clone(&first), path.join("window.ask"));
+        let closing = Closing::new(
+            Box::pin(async move {
+                let next = tokio::spawn(start(path, logger()));
+                let _ = asks.send(next);
+                while !ask.exists() {
+                    SystemClock::new().sleep(Duration::from_millis(10)).await;
+                }
+                // As the interface would, if it still ran.
+                answers.answer(|| true);
+                assert!(ask.exists(), "it was answered");
+            }),
+            Arc::new(TokioSpawner::new(runtime.handle().clone())),
+            logger(),
+        );
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            supervise(
+                cx,
+                |_| {},
+                async move |last, _| {
+                    let mut last = last.borrow_mut();
+                    last.writes = Some(closing);
+                    last.first = Some(first);
+                    Ok(())
+                },
+            );
+        });
+        cx.run_until_parked();
+        cx.quit();
+        let next = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let next = runtime.block_on(next).unwrap().unwrap();
+        assert!(matches!(next, Start::First(_)), "{next:?}");
+    }
+
+    #[test]
+    fn a_window_that_is_closed_is_not_said_to_be_shown() {
+        covers!("ARC-045");
+        let mut cx = TestAppContext::single();
+        let window = cx.add_window(|_, _| gpui::Empty).into();
+        assert!(cx.update(|cx| bring_forward(window, cx)));
+        let _ = cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()));
+        assert!(!cx.update(|cx| bring_forward(window, cx)));
     }
 
     /// The notice is asked for before the work that can fail, so that a failure which comes before

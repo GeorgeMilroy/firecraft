@@ -9,7 +9,7 @@ use firecraft_engine::{
 };
 use firecraft_model::{Error, Level, Record, StaticText, text};
 use firecraft_platform_native::{
-    FirstStart, PLATFORM, RotatingFileSink, RotationPolicy, Show, Start, StoreSetup, SystemClock,
+    FirstStart, PLATFORM, Ring, RotatingFileSink, RotationPolicy, Start, StoreSetup, SystemClock,
     SystemTimeFormat, TokioSpawner, begin, capabilities, log_directory,
 };
 use firecraft_ports::{LogSink, Logger, RingBufferSink, Spawner, install_crash_hook};
@@ -54,7 +54,7 @@ pub struct Parts {
     saved: Saved,
     /// Where a later start asks for this one's window; `None` in the self-test, and where the
     /// store's folder could not be used.
-    first: Option<FirstStart>,
+    first: Option<Arc<FirstStart>>,
 }
 
 /// The store's ports with the network's, or why there is none.
@@ -67,12 +67,14 @@ impl std::fmt::Debug for Saved {
 }
 
 impl Parts {
-    /// Calls `show`, on a thread that is not the interface's, whenever the app is started again:
-    /// that start asks for this window and ends (ARC-045).
-    pub fn show_when_started_again(&mut self, show: Show) {
-        if let Some(first) = self.first.take() {
-            let _ = self.spawner.spawn(Box::pin(first.answer(show)));
-        }
+    /// Has `ring` called, on a thread that is not the interface's, while a start of the app waits
+    /// for this one's window (ARC-045). The interface then shows it and says so with
+    /// [`FirstStart::answer`], and calls [`FirstStart::leave`] as it begins to end. `None` where no
+    /// other start finds this one.
+    pub fn when_started_again(&mut self, ring: Ring) -> Option<Arc<FirstStart>> {
+        let first = self.first.clone()?;
+        let _ = self.spawner.spawn(Box::pin(Arc::clone(&first).watch(ring)));
+        Some(first)
     }
 
     /// The engine over the desktop adapters, which calls `notify` when the window should look
@@ -270,6 +272,8 @@ fn run(
     };
     // Like the store, the network is the window's only: the self-test sends no request.
     let saved = store_ports(mode, &logger).map(|store| (store, store::network(&logger)));
+    // Its place is another start's only once this one has let go of the store.
+    let place = first.clone();
     let result = window(Parts {
         mode,
         logger,
@@ -283,7 +287,9 @@ fn run(
     // What must be written was written, or given up on, as the window closed ([`Closing`]); the
     // engine's other tasks are abandoned with it.
     runtime.shutdown_background();
-    ending.code(result)
+    let code = ending.code(result);
+    drop(place);
+    code
 }
 
 /// The folder of this build's store, by which the starts of the app find each other.
@@ -294,10 +300,10 @@ fn store_directory() -> Option<PathBuf> {
 /// Which start of the app this is.
 #[derive(Debug)]
 enum Among {
-    /// The app runs already and was asked to show its window: this start has nothing to do.
+    /// The app runs already and showed its window: this start has nothing to do.
     Later,
     /// None ran before. Later ones are answered through this.
-    First(FirstStart),
+    First(Arc<FirstStart>),
 }
 
 /// Before there is a window or a store: whether the app runs already over the store in
@@ -310,11 +316,11 @@ fn place_among_starts(
     logger: &Logger,
 ) -> Option<Among> {
     let directory = directory.filter(|_| mode == Mode::Window)?;
-    let said = match runtime.block_on(begin(&directory)) {
+    let said = match runtime.block_on(begin(&directory, logger)) {
         Ok(Start::Second) => {
             logger.log(Record::new(
                 Level::Info,
-                text!("the app runs already and was asked to show its window"),
+                text!("the app runs already and showed its window"),
             ));
             return Some(Among::Later);
         }
@@ -408,8 +414,9 @@ mod tests {
             panic!("no app ran before");
         };
         let (shows, shown) = std::sync::mpsc::channel();
-        let answers = runtime.spawn(first.answer(Arc::new(move || {
-            let _ = shows.send(());
+        let answers = Arc::clone(&first);
+        let watch = runtime.spawn(Arc::clone(&first).watch(Arc::new(move || {
+            answers.answer(|| shows.send(()).is_ok());
         })));
         assert!(matches!(start(Mode::Window), Some(Among::Later)));
         assert!(shown.recv_timeout(Duration::from_secs(5)).is_ok());
@@ -417,8 +424,8 @@ mod tests {
         assert!(shown.try_recv().is_err());
         let logged: Vec<String> = sink.entries().iter().map(ToString::to_string).collect();
         assert_eq!(logged.len(), 1, "{logged:?}");
-        assert!(logged[0].contains("the app runs already"));
-        answers.abort();
+        assert!(logged[0].contains("showed its window"));
+        watch.abort();
     }
 
     /// A wait on the clock works on the engine's runtime. `tokio` panics when one is polled on

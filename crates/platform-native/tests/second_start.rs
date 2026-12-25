@@ -14,7 +14,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use firecraft_platform_native::{Start, begin};
+use firecraft_platform_native::{Start, SystemClock, begin};
+use firecraft_ports::{Logger, RingBufferSink};
 use firecraft_testkit::{TempDir, covers};
 
 const FOLDER: &str = "FIRECRAFT_TEST_SECOND_START";
@@ -48,15 +49,23 @@ fn a_start_of_the_app() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let Start::First(first) = begin(folder).await.unwrap() else {
+        let sink = Arc::new(RingBufferSink::default());
+        let logger = Logger::new(sink, Arc::new(SystemClock::new()));
+        let Start::First(first) = begin(folder, &logger).await.unwrap() else {
             println!("\nleaves");
             return;
         };
         println!("\nopens a window");
-        let show = Arc::new(|| println!("\nshows its window"));
+        let answers = Arc::clone(&first);
+        let show = Arc::new(move || {
+            answers.answer(|| {
+                println!("\nshows its window");
+                true
+            });
+        });
         // The parent ends it; this is for a parent that is gone.
         let long = std::time::Duration::from_secs(60);
-        let _ = tokio::time::timeout(long, first.answer(show)).await;
+        let _ = tokio::time::timeout(long, first.watch(show)).await;
     });
 }
 

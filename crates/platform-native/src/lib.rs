@@ -110,7 +110,7 @@ pub use paths::store_directory_for;
 #[cfg(not(target_arch = "wasm32"))]
 pub use process::NativeProcess;
 #[cfg(not(target_arch = "wasm32"))]
-pub use second_start::{FirstStart, Show, Start, begin};
+pub use second_start::{FirstStart, Ring, Start, begin};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store_setup::StoreSetup;
 #[cfg(not(target_arch = "wasm32"))]

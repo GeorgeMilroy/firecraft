@@ -54,7 +54,7 @@ use firecraft_host::command_line::Mode;
 use firecraft_host::motion::{FollowedMotion, ReadMotion, read_first_off_thread};
 use firecraft_host::start::{self, APP_ID, Failure, Parts, Program};
 use firecraft_model::{MonotonicTime, text};
-use firecraft_platform_native::{PLATFORM, SystemClock, SystemMotion, capabilities};
+use firecraft_platform_native::{FirstStart, PLATFORM, SystemClock, SystemMotion, capabilities};
 use firecraft_ports::Clock;
 use firecraft_ui::app::{self as ui_app, App, Host, System};
 
@@ -81,17 +81,13 @@ fn show(mut parts: Parts) -> Result<(), Failure> {
         Box::new(move |cc| {
             let read: ReadMotion = Box::new(move || system_motion.reduced());
             let wake = cc.egui_ctx.clone();
-            let first = read_first_off_thread(read, move || wake.request_repaint());
+            let reduced = read_first_off_thread(read, move || wake.request_repaint());
             let clock = Arc::clone(&parts.clock);
-            let motion = FollowedMotion::new(first, clock.monotonic());
+            let motion = FollowedMotion::new(reduced, clock.monotonic());
             let ctx = cc.egui_ctx.clone();
             let notify: Arc<dyn Notify> = Arc::new(move || ctx.request_repaint());
             let ctx = cc.egui_ctx.clone();
-            parts.show_when_started_again(Arc::new(move || {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                ctx.request_repaint();
-            }));
+            let first = parts.when_started_again(Arc::new(move || ctx.request_repaint()));
             let (engine, closing) = parts.engine(notify)?;
             if mode == Mode::Window {
                 // One discovery at start, on loopback only, when **Find emulators at start** is on
@@ -134,6 +130,8 @@ fn show(mut parts: Parts) -> Result<(), Failure> {
                 motion,
                 minimized: Minimized::No,
                 closing,
+                first,
+                comes_forward: false,
             }))
         }),
     )
@@ -273,6 +271,23 @@ struct Desktop {
     motion: FollowedMotion<ReadMotion>,
     minimized: Minimized,
     closing: Closing,
+    /// Where later starts of the app ask for this one's window (ARC-045).
+    first: Option<Arc<FirstStart>>,
+    /// The window was told to come to the front in the last frame.
+    comes_forward: bool,
+}
+
+/// Has the window come to the front. Whether it has: the system is told as the frame ends, so that
+/// the next one says so.
+fn bring_forward(ctx: &egui::Context, told: &mut bool) -> bool {
+    if std::mem::take(told) {
+        return true;
+    }
+    *told = true;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+    false
 }
 
 impl Desktop {
@@ -303,12 +318,21 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.follow_minimized(ctx);
+        // A window that is asked to close may be gone with this frame.
+        let closes = ctx.input(|input| input.viewport().close_requested());
+        if let Some(first) = self.first.as_ref().filter(|_| !closes) {
+            first.answer(|| bring_forward(ctx, &mut self.comes_forward));
+        }
         if let Some(test) = &mut self.self_test {
             test.logic(ctx, frame);
         }
     }
 
     fn on_exit(&mut self) {
+        // Whoever asks from now on waits for the end and takes this place.
+        if let Some(first) = &self.first {
+            first.leave();
+        }
         self.closing.run(FINISH_WAIT);
     }
 
@@ -339,7 +363,10 @@ mod resources;
 )]
 mod tests {
     use super::resources::{Product, read16, read32, resources};
-    use super::{MINIMIZE_GRACE, Minimized, WINDOW_ICON, WINDOW_ICON_SIZE, follow_minimized};
+    use super::{
+        MINIMIZE_GRACE, Minimized, WINDOW_ICON, WINDOW_ICON_SIZE, bring_forward, follow_minimized,
+    };
+    use eframe::egui;
     use firecraft_model::MonotonicTime;
     use firecraft_testkit::covers;
     use std::cell::Cell;
@@ -404,6 +431,26 @@ mod tests {
         assert!(!step(false, true, 8_100));
         assert!(!step(true, true, 20_000));
         assert_eq!(state.get(), Minimized::Leaving { since: at(20_000) });
+    }
+
+    /// The window is not said to be shown in the frame that only asks the system for it.
+    #[test]
+    fn the_window_is_said_to_be_in_front_once_the_system_was_told() {
+        covers!("ARC-045");
+        let ctx = egui::Context::default();
+        let mut told = false;
+        let mut frame = || {
+            let mut shown = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                shown = bring_forward(ui.ctx(), &mut told);
+            });
+            output.textures_delta.clear();
+            let root = &output.viewport_output[&egui::ViewportId::ROOT];
+            (shown, root.commands.contains(&egui::ViewportCommand::Focus))
+        };
+        assert_eq!(frame(), (false, true));
+        assert_eq!(frame(), (true, false));
+        assert_eq!(frame(), (false, true), "asked again later");
     }
 
     #[test]

@@ -866,6 +866,8 @@ All notable changes to FireCraft are recorded here. The format follows
   the new one. The engine refuses a change that was prepared for another project, emulator or
   address than the connection leads to now, before anything is sent. What you typed and did not save
   stays in the tab to be copied or discarded, and cannot be saved to the new place.
+- A result of several targets reads as many pages again as it had loaded, also after a refresh that
+  broke off; it no longer grows by a page each time.
 
 ### Security
 

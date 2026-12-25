@@ -91,7 +91,8 @@ pub struct Line {
     pub not_read: bool,
     read: bool,
     asks: Option<LargeRead>,
-    /// How many pages of it are shown: a refresh reads as many again (FS-012).
+    /// How many pages of it are shown, as they were read to their end: a refresh reads as many again
+    /// (FS-012).
     pages: u32,
     /// The query ran on it, so that what is read from now on is no run (FS-055).
     ran: bool,
@@ -127,7 +128,7 @@ impl Line {
             not_read: false,
             read: false,
             asks: None,
-            pages: 1,
+            pages: 0,
             ran: false,
             record: None,
             gone: false,
@@ -197,9 +198,9 @@ impl Line {
     fn take_page(&mut self, output: PageOutput) {
         let coming = std::mem::take(&mut self.unread_coming);
         self.unread = self.unread.saturating_add(coming.max(output.unread));
-        if self.read {
-            self.pages = self.pages.saturating_add(1);
-        } else {
+        // A page that broke off is none: the next one goes on in the middle of it.
+        self.pages = self.pages.saturating_add(output.pages);
+        if !self.read {
             self.first_read_time = output.first_read_time;
         }
         self.read = true;
@@ -649,11 +650,11 @@ impl Several {
             line.leads = project.map(LeadsTo::of);
             if line.this.is_some() {
                 line.awaited = true;
-                line.pages = if self.is_run { 1 } else { before.pages };
+                let pages = if self.is_run { 1 } else { before.pages.max(1) };
                 never_ran |= !line.ran;
                 asked.push(at);
                 targets.push(TargetParams {
-                    pages: NonZeroU32::new(line.pages),
+                    pages: NonZeroU32::new(pages),
                     record_history: (!self.is_run && !line.ran).then_some(true),
                     ..line.goal.params()
                 });

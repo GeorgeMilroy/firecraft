@@ -389,6 +389,9 @@ pub struct PageOutput {
     pub unread: u64,
     /// How many documents are loaded with this page: give it back as `loaded` for the next page.
     pub loaded: u64,
+    /// How many pages were read to their end: one, or more where a target is read further
+    /// (FS-012). One that broke off, or was refused, is none.
+    pub pages: u32,
     /// More may exist (FS-009, UX-161): the page came back full and the query's limit is not
     /// reached, or the stream ended with an error, or the read stopped at the number of a
     /// confirmed large read (PRD-015).
@@ -568,6 +571,7 @@ fn nothing_read(ask: &PageAsk<'_>) -> PageOutput {
         received: 0,
         unread: 0,
         loaded: ask.loaded,
+        pages: 0,
         more_may_follow: false,
         next: None,
         first_read_time: ask.first_read_time.map(Timestamp::format_rfc3339),
@@ -785,6 +789,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
         Some(last) => Some(write_cursor(&ordered_part(last, ask.query), name)),
         None => None,
     };
+    let pages = u32::from(error.is_none());
     // Why there is no next page, unless the answer ended in an error that says more.
     let error = error.or_else(|| {
         (more && next.is_none()).then(|| {
@@ -799,6 +804,7 @@ async fn read_page(ask: &PageAsk<'_>) -> Result<PageOutput, PageError> {
         received: page.received,
         unread: page.unread,
         loaded,
+        pages,
         more_may_follow: more,
         next,
         first_read_time: first.map(Timestamp::format_rfc3339),
@@ -1397,6 +1403,7 @@ fn joined(first: PageOutput, next: PageOutput) -> PageOutput {
     PageOutput {
         received: first.received.saturating_add(next.received),
         unread: first.unread.saturating_add(next.unread),
+        pages: first.pages.saturating_add(next.pages),
         first_read_time: first.first_read_time,
         spans_two_times: first.spans_two_times || next.spans_two_times,
         skipped: first.skipped,

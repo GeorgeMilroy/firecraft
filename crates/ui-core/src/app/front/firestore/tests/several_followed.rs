@@ -521,4 +521,23 @@ mod a_result {
         choosing.type_path("");
         assert!(choosing.refusal().is_none());
     }
+
+    #[test]
+    fn is_read_no_further_after_a_refresh_that_broke_off() {
+        covers!("FS-012");
+        let (mut rig, tab) = two(65, 0);
+        let result = rig.run_on(tab, &[DEFAULT, "other"]);
+        rig.read(Reading::MoreOf(result, 0));
+        assert_eq!(rig.rows_of().len(), 20);
+        for round in 0..3 {
+            rig.refuse_after(1);
+            rig.read(Reading::Refresh(result));
+            assert_eq!(rig.result().lines()[0].loaded(), 10, "{round}");
+            rig.answer_all();
+            rig.read(Reading::MoreOf(result, 0));
+            assert_eq!(rig.rows_of().len(), 20, "{round}");
+            rig.read(Reading::Refresh(result));
+            assert_eq!(rig.rows_of().len(), 20, "{round}");
+        }
+    }
 }

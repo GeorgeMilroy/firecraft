@@ -271,6 +271,64 @@ pub(crate) fn store_names(database: &IdbDatabase) -> Vec<String> {
         .collect()
 }
 
+/// A request that opens a database, with its upgrade. A request cannot be withdrawn, so where whoever
+/// waits for it is dropped, its upgrade still runs as it was meant and its connection is closed as
+/// it comes: nobody would close it when another tab asks.
+struct Opening<'a> {
+    request: &'a IdbOpenDbRequest,
+    upgrade: Option<Closure<dyn FnMut(JsValue)>>,
+}
+
+impl<'a> Opening<'a> {
+    fn of(request: &'a IdbOpenDbRequest, upgrade: Closure<dyn FnMut(JsValue)>) -> Self {
+        request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
+        Self {
+            request,
+            upgrade: Some(upgrade),
+        }
+    }
+
+    /// Waits for the request's end.
+    async fn end(mut self) -> Result<JsValue, Error> {
+        let outcome = finished(self.request, false).await;
+        self.request.set_onupgradeneeded(None);
+        self.upgrade = None;
+        outcome
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let Some(upgrade) = self.upgrade.take() else {
+            return;
+        };
+        // The browser keeps the handler as long as the request needs it.
+        let _ = upgrade.into_js_value();
+        let opened = self.request.clone();
+        // Until the request has a result, asking for it fails. A connection closed during its
+        // upgrade closes when that has committed.
+        let close = move || {
+            let database = opened
+                .result()
+                .ok()
+                .and_then(|value| value.dyn_into::<IdbDatabase>().ok());
+            if let Some(database) = &database {
+                database.close();
+            }
+            database.is_some()
+        };
+        if close() {
+            return;
+        }
+        let close = move || {
+            close();
+        };
+        let close = Closure::once_into_js(close);
+        self.request.set_onsuccess(Some(close.unchecked_ref()));
+        self.request.set_onerror(None);
+    }
+}
+
 /// Opens the store's database `name` at [`SCHEMA_VERSION`]. A new database gets every object
 /// store, one of version 1 the object stores of the copy ([`stores_to_create`]); what it already
 /// holds is not touched. A database of a higher version is refused by the browser itself
@@ -296,10 +354,7 @@ pub(crate) async fn open_database(factory: &IdbFactory, name: &str) -> Result<Id
             let _ = database.create_object_store(store);
         }
     });
-    request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
-    let outcome = finished(&request, false).await;
-    request.set_onupgradeneeded(None);
-    drop(upgrade);
+    let outcome = Opening::of(&request, upgrade).end().await;
     let database = outcome?
         .dyn_into::<IdbDatabase>()
         .map_err(|_| engine_failed())?;
@@ -345,10 +400,7 @@ async fn open_existing(factory: &IdbFactory, name: &str) -> Result<Option<IdbDat
             let _ = transaction.abort();
         }
     });
-    request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
-    let outcome = finished(&request, false).await;
-    request.set_onupgradeneeded(None);
-    drop(upgrade);
+    let outcome = Opening::of(&request, upgrade).end().await;
     match outcome {
         Err(_) if created.get() => Ok(None),
         Err(error) => Err(error),

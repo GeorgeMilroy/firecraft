@@ -71,6 +71,8 @@ pub struct Cell {
     spoken: Option<SharedString>,
     icon: Option<char>,
     manner: Manner,
+    /// A number that is drawn in another manner keeps to the end of its cell.
+    is_number: bool,
     inks: Vec<(Range<usize>, Ink)>,
     mark: Option<char>,
     tip: Option<SharedString>,
@@ -87,6 +89,7 @@ impl Cell {
 
     #[must_use]
     pub fn manner(mut self, manner: Manner) -> Self {
+        self.is_number |= manner == Manner::Data(Value::Number);
         self.manner = manner;
         self
     }
@@ -2207,10 +2210,7 @@ impl Draw<'_> {
             })
             .children(self.blocked(row, at))
             .children(frame(found, theme))
-            .when(
-                cell.manner == Manner::Data(Value::Number) && !self.table.tree,
-                Styled::justify_end,
-            )
+            .when(cell.is_number && !self.table.tree, Styled::justify_end)
             .when(cell.manner == Manner::Data(Value::Null), Styled::italic)
             .when(self.table.tree && at == 0, |el| {
                 el.gap(theme.space.xs).child(self.twist(row))

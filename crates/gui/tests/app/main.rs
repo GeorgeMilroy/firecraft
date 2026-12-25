@@ -33,6 +33,7 @@ mod keeping;
 mod library;
 mod lines;
 mod mac;
+mod marked;
 mod meaning;
 mod menus;
 mod metadata;

@@ -28,6 +28,79 @@ pub struct DataRow {
     pub fields: Map,
     /// One value per metadata column; `None` where the row has none.
     pub metadata: Vec<Option<MetaValue>>,
+    /// What became of it since it was read.
+    pub mark: Option<Mark>,
+}
+
+/// What a change made of a document that is still shown (FS-205).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// It was deleted: what is shown is what it was, and nothing can be done with it.
+    Deleted,
+    /// The query that brought it would not find it any more.
+    Unmatched,
+}
+
+impl Mark {
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::Deleted => tr!("Deleted"),
+            Self::Unmatched => tr!("No longer matches"),
+        }
+    }
+
+    /// The ID of a row with the mark after it.
+    #[must_use]
+    pub fn after(self, id: &str) -> String {
+        tr!("{id} · {mark}", id = id, mark = self.name())
+    }
+}
+
+impl DataRow {
+    #[must_use]
+    pub fn is_deleted(&self) -> bool {
+        self.mark == Some(Mark::Deleted)
+    }
+}
+
+/// How many rows have each [`Mark`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub deleted: usize,
+    pub unmatched: usize,
+}
+
+impl Marks {
+    pub fn count(&mut self, row: &DataRow) {
+        let one = match row.mark {
+            Some(Mark::Deleted) => &mut self.deleted,
+            Some(Mark::Unmatched) => &mut self.unmatched,
+            None => return,
+        };
+        *one = one.saturating_add(1);
+    }
+
+    /// What is said of them below the rows.
+    #[must_use]
+    pub fn said(self) -> Vec<String> {
+        let mut said = Vec::new();
+        if self.deleted > 0 {
+            said.push(tr!(
+                one: "{count} deleted since",
+                other: "{count} deleted since",
+                count = self.deleted
+            ));
+        }
+        if self.unmatched > 0 {
+            said.push(tr!(
+                one: "{count} no longer matches the query",
+                other: "{count} no longer match the query",
+                count = self.unmatched
+            ));
+        }
+        said
+    }
 }
 
 /// Lengths and counts only: the identifier, the names and the values are remote data (SEC-091).
@@ -135,8 +208,7 @@ impl std::fmt::Debug for TableInput<'_> {
     }
 }
 
-/// By how many columns rows are sorted at most.
-pub const MAX_SORT_KEYS: usize = 10;
+pub use crate::tokens::data::MAX_SORT_KEYS;
 
 /// One key of a sort.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -31,7 +31,7 @@ use firecraft_model::firestore::{DatabaseName, Timestamp};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
-use self::landing::{Landings, Left};
+use self::landing::Landings;
 use super::collection::{
     Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, not_all,
 };
@@ -50,7 +50,7 @@ use crate::app::following::ended;
 use crate::app::view::Load;
 use crate::app::workspace::model::{Detail, KindId, Place};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
-use crate::data_views::rows::{DataRow, More, ReadAt};
+use crate::data_views::rows::{DataRow, Marks, More, ReadAt};
 use crate::tokens::data::{TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
 
@@ -74,6 +74,8 @@ pub struct Line {
     /// How many of its documents are shown, and how many are of pages that were read whole.
     shown: usize,
     whole: usize,
+    /// How many of those that are shown a change left marked.
+    marks: Marks,
     /// How many documents were read in all, as the engine counts them for the next page.
     loaded: u64,
     unread: u64,
@@ -120,6 +122,7 @@ impl Line {
             more: More::None,
             first_read_time: None,
             page_read: ReadAt::default(),
+            marks: Marks::default(),
             confirmed: None,
             awaited: false,
             running: None,
@@ -153,9 +156,15 @@ impl Line {
         }
     }
 
-    /// How many of its documents are shown.
+    /// How many of its documents are shown, without those that were deleted since.
     #[must_use]
     pub const fn loaded(&self) -> usize {
+        self.shown.saturating_sub(self.marks.deleted)
+    }
+
+    /// How many rows are of it.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
         self.shown
     }
 
@@ -291,8 +300,6 @@ struct Body {
     arrived: usize,
     /// Which line the target of the running command with this number is.
     asked: Vec<usize>,
-    /// The documents that a change took out, each with where it was.
-    left: Vec<Left>,
     /// Only the fields that the query asks for are read (FS-045).
     in_part: bool,
 }
@@ -341,11 +348,12 @@ impl Body {
         if self.in_part {
             rows::in_part(&mut row);
         }
-        let Some(row) = landed.as_it_is(&line.goal, row) else {
+        let Some(row) = landed.as_it_is(line, row) else {
             return;
         };
         self.tally.read(self.arrived, &row, !line.read);
         self.arrived = self.arrived.saturating_add(1);
+        line.marks.count(&row);
         self.rows
             .insert(start.saturating_add(line.shown), Arc::new(row));
         line.shown = line.shown.saturating_add(1);
@@ -358,7 +366,6 @@ impl Body {
             return;
         };
         line.unread_coming = 0;
-        self.left.retain(|it| it.line != at || it.place <= from);
         if line.shown <= from {
             return;
         }
@@ -375,6 +382,13 @@ impl Body {
         self.tally = Tally::anew(self.tally.watched().clone());
         for (at, row) in self.rows.iter().enumerate() {
             self.tally.read(at, row, true);
+        }
+        let mut rows = self.rows.iter();
+        for line in &mut self.lines {
+            line.marks = Marks::default();
+            for row in rows.by_ref().take(line.shown) {
+                line.marks.count(row);
+            }
         }
         self.arrived = self.rows.len();
     }
@@ -1194,11 +1208,12 @@ impl Several {
         all.max_by_key(|row| rows::changed_at(row))
     }
 
-    /// The document at `spot`, when the target `at` brought it.
+    /// The document at `spot`, when the target `at` brought it and it was not deleted since.
     pub(super) fn found_in(&self, at: usize, spot: &Spot) -> Option<&DataRow> {
         let place = self.shown.place_in(at, spot)?;
         let row = self.shown.start(at).saturating_add(place);
-        self.shown.rows.get(row).map(|row| &**row)
+        let row = self.shown.rows.get(row).map(|row| &**row);
+        row.filter(|row| !row.is_deleted())
     }
 
     /// The query has a projection, so that no row is the whole document (FS-045).
@@ -1292,8 +1307,14 @@ impl Several {
         tr!(
             one: "{count} document loaded",
             other: "{count} documents loaded",
-            count = self.shown.rows.len()
+            count = self.shown.rows.len().saturating_sub(self.marks().deleted)
         )
+    }
+
+    /// How many of the loaded rows a change left marked (FS-205).
+    #[must_use]
+    pub const fn marks(&self) -> Marks {
+        self.shown.tally.marks()
     }
 }
 

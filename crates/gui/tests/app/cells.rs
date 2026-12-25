@@ -16,7 +16,7 @@ use crate::rig::Rig;
 use crate::say::fill;
 
 /// Double clicks the cell that shows `text`.
-fn open(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+pub fn open(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
     let cell = stage.tree().starting("GridCell", text);
     stage.click(&cell);
     let at = cell.middle();

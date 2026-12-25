@@ -52,7 +52,7 @@ use crate::data_views::json_state::{JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
-use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, More, ReadAt, SortKey};
+use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::NodePath;
 use crate::data_views::value::inert;
@@ -447,8 +447,6 @@ pub struct Collection {
     asks: Option<LargeRead>,
     /// The changes that were made while a page was on its way.
     patches: Vec<landing::Patch>,
-    /// Where the documents were that were deleted since the rows were read.
-    gone: Vec<(Spot, usize)>,
     /// The fields of the loaded rows, and the revision they are of.
     known: RefCell<KnownSoFar>,
     /// Their JSON, once it was looked at.
@@ -984,7 +982,6 @@ impl Collection {
             not_refreshed: None,
             asks: None,
             patches: Vec::new(),
-            gone: Vec::new(),
             known: RefCell::default(),
             written: None,
             behind: false,
@@ -1350,7 +1347,6 @@ impl Collection {
         // Many take longer to be let go of than a frame has.
         self.leaving = std::mem::replace(&mut self.shown, coming).rows;
         self.not_refreshed = None;
-        self.gone.clear();
         self.selected = Arc::default();
         self.selected_all = false;
         self.current = None;
@@ -1614,7 +1610,13 @@ impl Collection {
             .filter(|_| !anew)
             .map(|column| (&column.key, column.characters))
             .collect();
-        let characters = |key: &ColumnKey, new: usize| known.get(key).copied().unwrap_or(new);
+        // The column of the IDs makes room for a mark: it says what became of a document.
+        let is_marked = self.marks() != Marks::default();
+        let characters = |key: &ColumnKey, new: usize| match known.get(key).copied() {
+            Some(known) if is_marked && *key == ColumnKey::Id => known.max(new),
+            Some(known) => known,
+            None => new,
+        };
         let columns = self.shown.tally.columns(characters);
         if columns != *self.columns {
             self.columns = Arc::new(columns);
@@ -2041,6 +2043,12 @@ impl Collection {
         self.loads
     }
 
+    /// How many of the loaded rows a change left marked (FS-205).
+    #[must_use]
+    pub const fn marks(&self) -> Marks {
+        self.shown.tally.marks()
+    }
+
     /// How many of the rows that are shown are documents, not only paths.
     #[must_use]
     pub fn documents_shown(&self) -> usize {
@@ -2456,7 +2464,8 @@ impl Collection {
     /// How many documents are loaded and whether there are more (UX-161).
     #[must_use]
     pub fn count(&self) -> String {
-        let count = u64::try_from(self.shown.rows.len()).unwrap_or(u64::MAX);
+        let count = self.shown.rows.len().saturating_sub(self.marks().deleted);
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
         let unread = self.unread();
         if unread > 0 {
             let (shown, all) = (count.to_string(), count.saturating_add(unread).to_string());

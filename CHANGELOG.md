@@ -640,6 +640,10 @@ All notable changes to FireCraft are recorded here. The format follows
   last changed and read, its full path and its estimated size. They are hidden until they are
   chosen, and are sorted, searched and copied as the other columns are, in results of several
   targets too. What is not known is said to be.
+- The row of a document that a change deleted stays, marked "Deleted", and shows what the document
+  held; nothing changes it from there. A document that the query no longer finds after a change is
+  marked "No longer matches". Both are counted at the foot, in results of several targets too, and
+  go when the rows are read again.
 - Tabs can be dragged to another place, duplicated, pinned, renamed and closed together, from
   their menu and from the command palette; **All tabs** lists them where they do not fit. **New
   tab** opens a tab of the database in use with **Go to path** open in it, and reads nothing.

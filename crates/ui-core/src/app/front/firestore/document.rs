@@ -226,7 +226,7 @@ impl Document {
         self.halted = None;
         self.revision = self.revision.wrapping_add(1);
         match now {
-            Some(now) => self.found = Some(Found::Document(now.row(path, false))),
+            Some(now) => self.found = Some(Found::Document(now.row(path, false, None, None))),
             None => {
                 self.found = Some(Found::Missing { gone: true });
                 self.json = JsonViewState {

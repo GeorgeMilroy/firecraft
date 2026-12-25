@@ -44,7 +44,8 @@ pub use json::{
 };
 pub use local::{
     SortColumn, SortKey, compare_documents, compare_ids, compare_values, condition_matches,
-    field_value, filter_documents, filter_matches, sort_documents, type_order, values_equal,
+    field_value, filter_documents, filter_matches, query_finds, sort_documents, type_order,
+    values_equal,
 };
 pub use model::{
     Aggregation, AggregationFunction, Condition, Cursor, DOCUMENT_NAME, Direction, FieldOperator,

@@ -2252,6 +2252,7 @@ mod tests {
     mod library;
     mod logged;
     mod many;
+    mod marked;
     mod metadata;
     mod peeking;
     mod placed;
@@ -2628,6 +2629,15 @@ mod tests {
 
         fn sent(&self) -> usize {
             self.network.sent.lock().unwrap().len()
+        }
+
+        /// The documents that are shown in `tab` and were not deleted since.
+        fn there(&self, tab: TabId) -> Vec<String> {
+            let collection = self.front.firestore.collection(tab).unwrap();
+            let rows = collection.order().iter();
+            let rows = rows.map(|at| collection.rows().get(at).unwrap());
+            let rows = rows.filter(|row| !row.is_deleted());
+            rows.map(|row| row.id.clone()).collect()
         }
 
         fn ids(&self, tab: TabId) -> Vec<String> {

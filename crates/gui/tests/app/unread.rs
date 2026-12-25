@@ -248,7 +248,9 @@ fn rows_that_were_picked_are_copied_and_deleted() {
     rig.settle(&mut stage);
     rig.click(&mut stage, "Button", "Delete 2 documents");
     assert_eq!(rig.network.commits(), 1);
-    assert_eq!(ids(&mut stage), ["ada", "chidi", "emil", "fumiko", "ghost"]);
+    let there: Vec<String> = ids(&mut stage);
+    let there: Vec<&String> = there.iter().filter(|it| !it.contains("Deleted")).collect();
+    assert_eq!(there, ["ada", "chidi", "emil", "fumiko", "ghost"]);
     for (id, left) in [
         ("ada", true),
         ("berto", false),

@@ -48,7 +48,7 @@ use super::meter::of_each_kind;
 use super::panes::{column_name, referred, wide};
 use super::path::is_roomy;
 use super::peek::elsewhere;
-use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value};
+use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value, of_row, went};
 use super::tab::{middle, read, strip};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
@@ -116,7 +116,13 @@ impl Documents {
         Some(&self.row(at)?.1.fields)
     }
 
-    /// Where the document of the row at `at` is.
+    /// Where the document of the row at `at` is, unless it was deleted since: nothing acts on that.
+    fn there(&self, at: usize) -> Option<Spot> {
+        let (_, row) = self.row(at)?;
+        self.spot(at).filter(|_| !row.is_deleted())
+    }
+
+    /// Where the document of the row at `at` is, or was.
     fn spot(&self, at: usize) -> Option<Spot> {
         let (target, row) = self.row(at)?;
         Some(target.goal.spot_of(row))
@@ -144,7 +150,9 @@ impl Documents {
         let was = before.row(before.place_of(key)?)?;
         let is_it = |key: &usize| {
             let now = self.place_of(*key).and_then(|at| self.row(at));
-            now.is_some_and(|now| was.1.id == now.1.id && was.0.goal == now.0.goal)
+            now.is_some_and(|now| {
+                was.1.id == now.1.id && was.0.goal == now.0.goal && !went(was.1, now.1)
+            })
         };
         // A document that was deleted moves those after it, and an undo moves them back.
         let near = (0..=NEAR).flat_map(|by| [key.checked_sub(by), key.checked_add(by)]);
@@ -167,14 +175,15 @@ impl Rows for Documents {
         let (Some((key, shared)), Some(showing)) = (self.columns.get(column), &target.show) else {
             return Cell::default();
         };
-        match key {
-            ColumnKey::Id => id_cell(&row.id, false, showing),
+        let cell = match key {
+            ColumnKey::Id => id_cell(row, false, showing),
             ColumnKey::Field(path) => {
                 let value = value_at(&row.fields, path);
                 cell_of(&show(value, &showing.context()), !shared)
             }
             ColumnKey::Metadata(key) => meta_shown(row, key, showing),
-        }
+        };
+        of_row(row, cell)
     }
 
     fn refers(&self, at: usize, column: &str) -> bool {
@@ -392,7 +401,7 @@ impl AppView {
             );
             Named {
                 cell: Cell::new(text.clone()).icon(icon).tip(tip),
-                count: line.loaded(),
+                count: line.rows(),
                 show: line.this().map(|this| self.showing(this)),
                 text,
                 goal,
@@ -431,7 +440,7 @@ impl AppView {
         let (table, documents) = self.shown_result(tab)?;
         let table = table.read(cx);
         let row = row.or(table.pointed());
-        let pointed = row.and_then(|row| documents.spot(row));
+        let pointed = row.and_then(|row| documents.there(row));
         let selected = table.selected_places();
         let is_in = row.is_none_or(|row| selected.contains(&row));
         if selected.is_empty() || !is_in {
@@ -439,8 +448,11 @@ impl AppView {
         }
         let all: Vec<Spot> = selected
             .iter()
-            .filter_map(|row| documents.spot(*row))
+            .filter_map(|row| documents.there(*row))
             .collect();
+        if all.is_empty() {
+            return None;
+        }
         Some(Meant {
             one: match all.as_slice() {
                 [one] => Some(one.clone()),
@@ -462,10 +474,10 @@ impl AppView {
         let table = table.read(cx);
         let pointed = table
             .pointed()
-            .filter(|row| documents.spot(*row).as_ref() == Some(spot));
+            .filter(|row| documents.there(*row).as_ref() == Some(spot));
         let row = pointed.or_else(|| {
             let mut selected = table.selected_places().into_iter();
-            selected.find(|row| documents.spot(*row).as_ref() == Some(spot))
+            selected.find(|row| documents.there(*row).as_ref() == Some(spot))
         })?;
         documents.target(row).map(|(line, ..)| line)
     }
@@ -718,7 +730,7 @@ impl AppView {
     fn start_in_result_offer(&self, tab: TabId, row: usize) -> Option<Offer> {
         let (_, documents) = self.shown_result(tab)?;
         let (line, _, target) = documents.target(row)?;
-        let spot = documents.spot(row)?;
+        let spot = documents.there(row)?;
         let refused = self.front.firestore.starting_after(tab, line, &spot).err();
         let deed = Deed::new(
             tr!("Start after this document"),
@@ -854,7 +866,9 @@ impl AppView {
             })
             .into()
         });
-        offers.extend(about(&name, whole.into()));
+        if documents.there(row).is_some() {
+            offers.extend(about(&name, whole.into()));
+        }
         offers.push(Offer::Line);
         let table = table.read(cx);
         let selected = table.selected_places();
@@ -1427,6 +1441,7 @@ impl AppView {
         let c = theme.colors;
         let (done, failed) = several.counted();
         let mut said = vec![several.count()];
+        said.extend(several.marks().said());
         said.push(tr!(
             "{done} of {all} targets read",
             done = done.to_string(),

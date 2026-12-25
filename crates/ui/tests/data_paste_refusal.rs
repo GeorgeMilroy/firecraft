@@ -158,6 +158,7 @@ fn row(id: &str, value: Value) -> DataRow {
 
 fn field_row(id: &str, name: &str, value: Value) -> DataRow {
     DataRow {
+        mark: None,
         id: id.to_owned(),
         fields: [(name.to_owned(), value)].into_iter().collect(),
         metadata: Vec::new(),

@@ -410,7 +410,7 @@ fn what_is_typed_as_another_collection_is_added_or_cleared_before_the_run() {
     assert!(!last(&mut stage, "Button", "Run").disabled);
 }
 
-/// What is selected stays selected when a document before it goes, and nothing takes its place.
+/// What is selected stays selected when a document before it is deleted.
 #[test]
 fn a_row_stays_selected_when_a_document_before_it_is_deleted() {
     covers!(UI: "FS-211", "UX-207");
@@ -438,7 +438,9 @@ fn a_row_stays_selected_when_a_document_before_it_is_deleted() {
     rig.click(&mut stage, "MenuItem", "Delete the document…");
     rig.click(&mut stage, "Button", "Delete the document");
     rig.click(&mut stage, "Tab", "users, several targets");
-    assert_eq!(Some(ids(&mut stage).len()), before.checked_sub(1));
+    assert_eq!(ids(&mut stage).len(), before);
+    let marked = format!("{gone} · Deleted");
+    assert!(stage.tree().find("GridCell", &marked).is_some());
     assert_eq!(chosen(&mut stage), selected);
 }
 

@@ -1,6 +1,7 @@
 //! The versions of a document: the one that was read, the one there is now, and what the user
 //! typed, put together field by field (FS-088).
 
+use firecraft_model::firestore::query::{Answers, Query, query_finds, resolve};
 use firecraft_model::firestore::{
     DatabaseName, Document, DocumentPath, FieldPath, Map, Timestamp, Value,
 };
@@ -11,7 +12,7 @@ use firecraft_model::typed_json::{HashRule, write_document};
 use super::query::index::{member, part_of};
 use super::rows;
 use crate::data_views::diff::{diff_fields, update_mask};
-use crate::data_views::rows::{DataRow, MetaValue};
+use crate::data_views::rows::{DataRow, Mark, MetaValue};
 use crate::wire;
 
 /// A document as it was at one time.
@@ -54,8 +55,24 @@ impl Version {
         })
     }
 
-    pub(super) fn row(&self, path: &DocumentPath, whole_path: bool) -> DataRow {
-        rows::row(self.document(path), whole_path, None)
+    /// The row of this version among those that a query brought, or that a listing did.
+    pub(super) fn row(
+        &self,
+        path: &DocumentPath,
+        whole_path: bool,
+        asks: Option<&Asks>,
+        this: Option<&DatabaseName>,
+    ) -> DataRow {
+        let document = self.document(path);
+        let judged = asks.and_then(|asks| asks.answered.as_ref()).zip(this);
+        let finds = judged.is_none_or(|(query, this)| query_finds(query, &document, this));
+        let mut row = rows::row(document, whole_path, None);
+        if let Some(fields) = asks.and_then(|asks| asks.fields.as_deref()) {
+            row.fields = only(&row.fields, fields);
+            rows::in_part(&mut row);
+        }
+        row.mark = (!finds).then_some(Mark::Unmatched);
+        row
     }
 
     fn document(&self, path: &DocumentPath) -> Document {
@@ -70,6 +87,23 @@ impl Version {
     /// The whole document at `path` as the engine takes it back.
     pub(super) fn text(&self, path: &DocumentPath, this: &DatabaseName) -> String {
         write_document(&self.document(path), this, Style::Compact)
+    }
+}
+
+/// What a query asks of a document, by which one that changed is shown among its rows.
+pub(super) struct Asks {
+    /// With its parameters answered; none when it could not be, so that nothing is judged by it.
+    answered: Option<Query>,
+    /// The fields that it asks for, when it asks for some (FS-045).
+    fields: Option<Vec<FieldPath>>,
+}
+
+impl Asks {
+    pub(super) fn of(query: &Query, answers: &Answers) -> Self {
+        Self {
+            answered: resolve(query, answers).ok(),
+            fields: query.projected_fields().map(<[FieldPath]>::to_vec),
+        }
     }
 }
 

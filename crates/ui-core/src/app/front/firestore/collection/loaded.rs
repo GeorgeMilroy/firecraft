@@ -15,7 +15,7 @@ use super::super::spot::Spot;
 use super::{Column, Source};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;
-use crate::data_views::rows::{DataRow, More, SortKey, SortNotes, compared, sorted};
+use crate::data_views::rows::{DataRow, Marks, More, SortKey, SortNotes, compared, sorted};
 use crate::tokens::data::{
     FIELD_COLUMNS, GEOPOINT_CHARACTERS, MEASURED_CHARACTERS, NUMBER_CHARACTERS,
     TIMESTAMP_CHARACTERS, WATCHED_COLUMNS, WIDE_CHARACTERS,
@@ -287,12 +287,17 @@ pub(in super::super) struct Tally {
     /// The most characters an ID has, on the first page and on all.
     first_id: usize,
     widest_id: usize,
+    marks: Marks,
 }
 
 impl Tally {
     pub(in super::super) fn read(&mut self, at: usize, row: &DataRow, of_first: bool) {
         self.discovery.read(&row.fields);
-        let id = row.id.chars().count();
+        self.marks.count(row);
+        // What a mark says stands after the ID.
+        let mark = row.mark.map(|mark| mark.after("").chars().count());
+        let mark = mark.unwrap_or(0);
+        let id = row.id.chars().count().saturating_add(mark);
         self.widest_id = self.widest_id.max(id);
         if of_first {
             self.first_id = self.first_id.max(id);
@@ -503,6 +508,10 @@ impl Tally {
         self.first_id
     }
 
+    pub(in super::super) const fn marks(&self) -> Marks {
+        self.marks
+    }
+
     pub(super) const fn widest_id(&self) -> usize {
         self.widest_id
     }
@@ -659,6 +668,18 @@ impl Loaded {
         self.passes = passes;
     }
 
+    /// Whether there is no document at the path of the row `at`.
+    pub(super) fn set_missing(&mut self, at: usize, is_missing: bool) {
+        let place = self.missing.partition_point(|it| *it < at);
+        match (self.missing.contains(&at), is_missing) {
+            (true, false) => {
+                self.missing.remove(place);
+            }
+            (false, true) => self.missing.insert(place, at),
+            _ => {}
+        }
+    }
+
     /// Finds and counts anew what the columns are made of, in all rows: one that changed or came
     /// in between may have brought a name, or have been the last with one.
     pub(super) fn recount(&mut self) {
@@ -751,6 +772,7 @@ mod tests {
                 fields.push(("late".to_owned(), Value::Boolean(true)));
             }
             let row = DataRow {
+                mark: None,
                 id: format!(
                     "{}{at}",
                     if at.is_multiple_of(5) {
@@ -771,6 +793,7 @@ mod tests {
     fn the_names_are_those_of_all_rows_after_some_changed() {
         covers!("FS-022");
         let row = |id: &str, names: &[&str]| DataRow {
+            mark: None,
             id: id.to_owned(),
             fields: names
                 .iter()

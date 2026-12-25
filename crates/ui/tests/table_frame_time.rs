@@ -72,6 +72,7 @@ fn rows(count: usize) -> Vec<DataRow> {
                 })
                 .collect::<Map>();
             DataRow {
+                mark: None,
                 id: format!("doc{index:06}"),
                 fields,
                 metadata: Vec::new(),

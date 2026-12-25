@@ -1,17 +1,18 @@
-//! What a change does to the rows that are shown: the row of the document takes its new form, goes
-//! or comes, and nothing is read for it (FS-012, FS-140).
+//! What a change does to the rows that are shown: the row of the document takes its new form or
+//! comes, and one that was deleted or that the query would not find any more stays, marked
+//! (FS-205). Nothing is read for it (FS-012, FS-140).
 
 use std::sync::Arc;
 
 use firecraft_model::firestore::query::Query;
-use firecraft_model::firestore::{DocumentPath, FieldPath, Timestamp};
+use firecraft_model::firestore::{DocumentPath, Timestamp};
 
 use super::{Collection, Source};
 use crate::app::front::firestore::query::check::collection_at;
-use crate::app::front::firestore::rows::{changed_at as written, in_part};
+use crate::app::front::firestore::rows::changed_at as written;
 use crate::app::front::firestore::spot::Spot;
-use crate::app::front::firestore::versions::{Version, only};
-use crate::data_views::rows::DataRow;
+use crate::app::front::firestore::versions::{Asks, Version};
+use crate::data_views::rows::{DataRow, Mark};
 use crate::data_views::tree_nodes::{NodePath, Step};
 
 /// A change that was made while a page was on its way, which may hold the document as it was.
@@ -22,15 +23,6 @@ pub(super) struct Patch {
     now: Option<Version>,
     /// When the version that was deleted was written.
     was: Option<Timestamp>,
-}
-
-/// `at` after the row at `gone` went.
-fn without(at: usize, gone: usize) -> Option<usize> {
-    match at.cmp(&gone) {
-        std::cmp::Ordering::Less => Some(at),
-        std::cmp::Ordering::Equal => None,
-        std::cmp::Ordering::Greater => at.checked_sub(1),
-    }
 }
 
 /// `at` after a row came to `new`.
@@ -96,24 +88,19 @@ impl Collection {
         match (at, now) {
             (Some(at), Some(now)) => {
                 let row = self.row_of(now, path);
-                let missing = &mut self.shown.missing;
-                if missing.contains(&at) {
-                    let place = missing.partition_point(|it| *it < at);
-                    missing.remove(place);
-                }
+                self.shown.set_missing(at, false);
                 self.shown.rows.replace(at, Arc::new(row));
+                self.redraw_rows();
                 true
             }
             (Some(at), None) => {
-                self.take_out(at);
-                self.gone.push((spot.clone(), at));
+                self.mark_deleted(at);
                 true
             }
             (None, Some(now)) => {
                 let Some(at) = self.place_for(spot, path) else {
                     return false;
                 };
-                self.gone.retain(|(gone, _)| gone != spot);
                 let row = self.row_of(now, path);
                 self.put_in(at, row);
                 true
@@ -122,25 +109,19 @@ impl Collection {
         }
     }
 
-    /// The row of `version`, with the fields that were asked for (FS-045).
+    /// The row of `version` as what is shown would have it.
     fn row_of(&self, version: &Version, path: &DocumentPath) -> DataRow {
-        let mut row = version.row(path, self.is_group());
-        let asked: Option<&[FieldPath]> = self.shown.query().and_then(Query::projected_fields);
-        if let Some(asked) = asked {
-            row.fields = only(&row.fields, asked);
-            in_part(&mut row);
-        }
-        row
+        let asks = match &self.shown.by {
+            Source::Listing => None,
+            Source::Query(asked) => Some(Asks::of(&asked.query, &asked.answers)),
+        };
+        version.row(path, self.is_group(), asks.as_ref(), Some(&self.this))
     }
 
-    /// Where the document at `spot` belongs: where it was, or among the names of a collection
-    /// that is shown whole. Whether a query finds it is the server's to say.
+    /// Where a document at `spot` that is not shown belongs: among the names of a collection that
+    /// is shown whole. Whether a query finds it is the server's to say.
     fn place_for(&self, spot: &Spot, path: &DocumentPath) -> Option<usize> {
         let count = self.shown.rows.len();
-        let was = self.gone.iter().rev().find(|(gone, _)| gone == spot);
-        if let Some((_, at)) = was {
-            return Some((*at).min(count));
-        }
         let whole = match &self.shown.by {
             Source::Listing => true,
             Source::Query(asked) => {
@@ -160,19 +141,29 @@ impl Collection {
         }
     }
 
-    fn take_out(&mut self, gone: usize) {
-        if self.shown.rows.remove(gone).is_none() {
+    /// The document at `at` was deleted. Its row shows what it was, and is a path without a document
+    /// to everything that would act on it.
+    fn mark_deleted(&mut self, at: usize) {
+        let Some(row) = self.shown.rows.get(at) else {
             return;
-        }
-        for bound in [&mut self.shown.whole, &mut self.shown.first] {
-            if gone < *bound {
-                *bound = bound.saturating_sub(1);
-            }
-        }
-        for (_, at) in &mut self.gone {
-            *at = without(*at, gone).unwrap_or(*at);
-        }
-        self.renumber(|at| without(at, gone));
+        };
+        let row = DataRow {
+            mark: Some(Mark::Deleted),
+            ..DataRow::clone(row)
+        };
+        self.shown.rows.replace(at, Arc::new(row));
+        self.shown.set_missing(at, true);
+        self.retain_selected(|it| it != at);
+        self.current = self.current.filter(|it| *it != at);
+        let is_other = |path: &NodePath| path.0.first() != Some(&Step::Row(at));
+        self.looks.open.retain(is_other);
+        self.redraw_rows();
+    }
+
+    /// The text of the rows is written again.
+    fn redraw_rows(&mut self) {
+        self.looks.json.prepared = Default::default();
+        self.written = None;
     }
 
     fn put_in(&mut self, new: usize, row: DataRow) {
@@ -185,29 +176,25 @@ impl Collection {
         if new < self.shown.first {
             self.shown.first = self.shown.first.saturating_add(1);
         }
-        for (_, at) in &mut self.gone {
-            *at = with(*at, new);
-        }
-        self.renumber(|at| Some(with(at, new)));
+        self.renumber(|at| with(at, new));
     }
 
     /// Everything that names a row by its place names the same row again.
-    fn renumber(&mut self, to: impl Fn(usize) -> Option<usize>) {
-        let selected = self.selected.iter().filter_map(|at| to(*at));
+    fn renumber(&mut self, to: impl Fn(usize) -> usize) {
+        let selected = self.selected.iter().map(|at| to(*at));
         self.selected = Arc::new(selected.collect());
-        let missing = self.shown.missing.iter().filter_map(|at| to(*at));
+        let missing = self.shown.missing.iter().map(|at| to(*at));
         self.shown.missing = missing.collect();
-        self.current = self.current.and_then(&to);
+        self.current = self.current.map(&to);
         let open = std::mem::take(&mut self.looks.open);
-        let open = open.into_iter().filter_map(|mut path: NodePath| {
+        let open = open.into_iter().map(|mut path: NodePath| {
             if let Some(Step::Row(at)) = path.0.first_mut() {
-                *at = to(*at)?;
+                *at = to(*at);
             }
-            Some(path)
+            path
         });
         self.looks.open = open.collect();
-        self.looks.json.prepared = Default::default();
-        self.written = None;
+        self.redraw_rows();
     }
 
     /// Makes good what a page that was asked for before a change brought: the document as it was.

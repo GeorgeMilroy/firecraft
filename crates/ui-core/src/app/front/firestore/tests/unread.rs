@@ -209,7 +209,7 @@ mod counted {
         ));
         let agreed = yes(&rig);
         rig.read(agreed);
-        assert!(rig.ids(tab).is_empty(), "{:?}", rig.ids(tab));
+        assert!(rig.there(tab).is_empty(), "{:?}", rig.there(tab));
         assert!(!is_there(&rig, "u0000") && !is_there(&rig, "u0004"));
         assert!(is_there(&rig, "u0002"), "the one that cannot be read");
     }

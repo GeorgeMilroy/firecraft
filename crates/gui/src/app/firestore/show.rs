@@ -22,7 +22,7 @@ use firecraft_ui_core::data_views::list::List;
 use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
 use firecraft_ui_core::data_views::previews::{Previewing, RecordPreview};
 use firecraft_ui_core::data_views::rows::{
-    CellValue, DataRow, More, searched_text, shown_of, title_of,
+    CellValue, DataRow, Mark, More, searched_text, shown_of, title_of,
 };
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
@@ -64,6 +64,15 @@ const fn color_of(kind: Kind) -> Color {
         Kind::Reference => Color::Reference,
         Kind::Null => Color::Null,
         Kind::String | Kind::Bytes | Kind::Array | Kind::Map => Color::Text,
+    }
+}
+
+/// `cell` of `row`: what a deleted document held is quiet.
+pub(super) fn of_row(row: &DataRow, cell: Cell) -> Cell {
+    if row.is_deleted() {
+        cell.manner(Manner::Quiet)
+    } else {
+        cell
     }
 }
 
@@ -112,8 +121,35 @@ pub(super) fn cell_of(shown: &Shown, typed: bool) -> Cell {
     }
 }
 
-pub(super) fn id_cell(id: &str, missing: bool, show: &Showing) -> Cell {
-    let shown = show_id(id, &show.settings);
+/// The cell of the ID of `row`, with what became of its document (FS-205). `missing` says that
+/// there is none at its path.
+pub(super) fn id_cell(row: &DataRow, missing: bool, show: &Showing) -> Cell {
+    let shown = show_id(&row.id, &show.settings);
+    if let Some(mark) = row.mark {
+        let (tip, icon) = match mark {
+            Mark::Deleted => (
+                tr!(
+                    "It was deleted since it was read. Its row stays until the rows are read again."
+                ),
+                Icon::Trash,
+            ),
+            Mark::Unmatched => (
+                tr!(
+                    "The query would not find it any more, as it is now. Its row stays until the \
+                     rows are read again."
+                ),
+                Icon::Info,
+            ),
+        };
+        let cell = Cell::new(mark.after(&shown.text))
+            .spoken(mark.after(&shown.accessible))
+            .icon(icon)
+            .tip(tip);
+        return match mark {
+            Mark::Deleted => cell.manner(Manner::Quiet),
+            Mark::Unmatched => cell,
+        };
+    }
     if missing {
         let text = tr!("{id} · No document", id = shown.text.as_str());
         return Cell::new(text).manner(Manner::Quiet).icon(Icon::Minus);
@@ -135,9 +171,15 @@ pub(super) struct Written {
     since: usize,
 }
 
+/// Whether the document of `before` was deleted since, as `now` says.
+pub(super) fn went(before: &DataRow, now: &DataRow) -> bool {
+    now.is_deleted() && !before.is_deleted()
+}
+
 /// Where the documents at `places` of `before` are among those that are loaded `now`. They are
 /// known by their IDs, which are paths where the rows are of several collections: a place is
-/// another document's once one came before it or went.
+/// another document's once one came before it or went. One that was deleted since is not there any
+/// more, though its row still is.
 fn documents_from(
     now: &Loaded,
     before: &Loaded,
@@ -150,15 +192,19 @@ fn documents_from(
             continue;
         };
         // Most often rows were only added after it.
-        if now.get(at).is_some_and(|there| there.id == row.id) {
-            found.insert(at, at);
+        if let Some(there) = now.get(at).filter(|there| there.id == row.id) {
+            if !went(row, there) {
+                found.insert(at, at);
+            }
         } else {
             sought.insert(&row.id, at);
         }
     }
     if !sought.is_empty() {
         for (at, row) in now.iter().enumerate() {
-            if let Some(was) = sought.remove(row.id.as_str()) {
+            if let Some(was) = sought.remove(row.id.as_str())
+                && before.get(was).is_some_and(|before| !went(before, row))
+            {
                 found.insert(was, at);
             }
         }
@@ -281,14 +327,15 @@ impl Rows for Documents {
         let (Some((at, row)), Some(column)) = (self.row(row), self.columns.get(column)) else {
             return Cell::default();
         };
-        match &column.key {
-            ColumnKey::Id => id_cell(&row.id, self.missing.contains(&at), &self.show),
+        let cell = match &column.key {
+            ColumnKey::Id => id_cell(row, self.missing.contains(&at), &self.show),
             ColumnKey::Field(path) => cell_of(
                 &show(value_at(&row.fields, path), &self.show.context()),
                 !column.shared,
             ),
             ColumnKey::Metadata(key) => meta_shown(row, key, &self.show),
-        }
+        };
+        of_row(row, cell)
     }
 
     fn label(&self, column: &str) -> gpui::SharedString {
@@ -785,7 +832,7 @@ impl Rows for Nodes {
                 let missing = self
                     .document(row)
                     .is_some_and(|(at, _)| self.missing.contains(&at));
-                let cell = id_cell(&record.id, missing, &self.show);
+                let cell = id_cell(record, missing, &self.show);
                 if missing {
                     cell
                 } else {
@@ -1219,6 +1266,7 @@ mod tests {
             let inner = Value::Map([("deep".to_owned(), Value::Null)].into_iter().collect());
             let fields = [("a".to_owned(), Value::Null), ("map".to_owned(), inner)];
             DataRow {
+                mark: None,
                 id: format!("d{at}"),
                 // One that has nothing to open.
                 fields: fields.into_iter().filter(|_| at != 4).collect(),
@@ -1287,6 +1335,7 @@ mod tests {
         let row = |id: &str, items: std::ops::Range<i64>| {
             let items = Value::Array(items.map(Value::Integer).collect());
             Arc::new(DataRow {
+                mark: None,
                 id: id.to_owned(),
                 fields: [("items".to_owned(), items)].into_iter().collect(),
                 metadata: Vec::new(),

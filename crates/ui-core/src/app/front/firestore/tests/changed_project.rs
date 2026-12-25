@@ -448,13 +448,13 @@ mod a_connection_that_leads_elsewhere {
         };
         rig.front.firestore.land(deleted(before));
         assert_eq!(
-            rig.ids(tab).len(),
+            rig.there(tab).len(),
             3,
             "the document of the new project is there"
         );
         let now = led(&rig);
         rig.front.firestore.land(deleted(now));
-        assert_eq!(rig.ids(tab).len(), 2);
+        assert_eq!(rig.there(tab).len(), 2);
     }
 
     #[test]

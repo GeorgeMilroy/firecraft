@@ -1268,7 +1268,7 @@ mod a_change {
         rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         assert!(rig.held("users/u0001").is_none());
-        assert_eq!(rig.rows(tab), ["u0000", "u0002"]);
+        assert_eq!(rig.there(tab), ["u0000", "u0002"]);
     }
 
     #[test]
@@ -1318,11 +1318,11 @@ mod a_change {
         let two = spots(&rig);
         rig.write(WriteDeed::Delete(tab, two, Among::Picked));
         rig.answer_sheet(Answer::Yes);
-        assert_eq!(rig.rows(tab), ["u0000", "u0002"]);
+        assert_eq!(rig.there(tab), ["u0000", "u0002"]);
         // They come back where they were.
         let done = rig.undo_of();
         rig.write(WriteDeed::Undo(done));
-        assert_eq!(rig.rows(tab), ["u0000", "u0001", "u0002", "u0003"]);
+        assert_eq!(rig.there(tab), ["u0000", "u0001", "u0002", "u0003"]);
     }
 
     #[test]
@@ -1350,9 +1350,9 @@ mod a_change {
         let path = firecraft_model::firestore::DocumentPath::from_text("users/u0000").unwrap();
         let of = rig.front.firestore.collection_mut(tab).unwrap();
         of.landed(&spot, &path, None, None);
-        assert_eq!(rig.rows(tab), ["u0001"]);
+        assert_eq!(rig.there(tab), ["u0001"]);
         rig.settle();
-        assert_eq!(rig.rows(tab), ["u0001"]);
+        assert_eq!(rig.there(tab), ["u0001"]);
     }
 
     // ----- undoing -------------------------------------------------------------------------------
@@ -2515,7 +2515,7 @@ mod a_change {
             assert_eq!(rig.commits(), commits, "looking sends nothing");
             let news = rig.news();
             assert_eq!(undo_in(news.last().unwrap()).is_some(), applied);
-            assert_eq!(rig.rows(tab).len(), if applied { 1 } else { 3 });
+            assert_eq!(rig.there(tab).len(), if applied { 1 } else { 3 });
             // An answer is given once.
             let sent = rig.sent();
             rig.write(WriteDeed::LookUp(number));
@@ -2642,7 +2642,7 @@ mod a_change {
         rig.write(WriteDeed::Delete(tab, vec![first], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         let of = rig.front.firestore.collection(tab).unwrap();
-        assert_eq!(**of.selected(), BTreeSet::from([0, 2]));
+        assert_eq!(**of.selected(), BTreeSet::from([1, 3]));
         assert_eq!(of.current().unwrap().1.id, "u0003");
     }
 }

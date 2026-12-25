@@ -158,6 +158,7 @@ fn string(text: &str) -> Value {
 
 fn row(id: &str, fields: &[(&str, Value)]) -> DataRow {
     DataRow {
+        mark: None,
         id: id.to_owned(),
         fields: fields
             .iter()
@@ -1245,6 +1246,7 @@ fn columns_follow_the_first_appearance_of_each_field_and_stop_at_500() {
         .map(|index| (format!("f{index:03}"), Value::Null))
         .collect::<Map>();
     let harness = mount(View::new(vec![DataRow {
+        mark: None,
         id: String::from("wide"),
         fields: wide,
         metadata: Vec::new(),

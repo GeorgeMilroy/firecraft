@@ -107,7 +107,11 @@ impl AppView {
         let Some(value) = documents.value(row, column) else {
             return false;
         };
-        let Some(spot) = self.document_at(tab, Way::Table, row) else {
+        // What a deleted document still shows is not edited.
+        let missing = documents
+            .row(row)
+            .is_none_or(|(at, _)| documents.is_missing(at));
+        let Some(spot) = self.document_at(tab, Way::Table, row).filter(|_| !missing) else {
             return false;
         };
         let writing = &self.front.firestore.writing;

@@ -20,6 +20,7 @@ mod a_result {
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::writing::{Answer, WriteDeed};
     use crate::data_views::editors::Draft;
+    use crate::data_views::rows::Marks;
 
     const DEFAULT: &str = "(default)";
 
@@ -98,8 +99,8 @@ mod a_result {
     }
 
     #[test]
-    fn loses_a_document_that_is_deleted_and_has_it_again_where_it_was() {
-        covers!("FS-012", "SEC-052");
+    fn marks_a_document_that_is_deleted_and_has_it_again_where_it_was() {
+        covers!("FS-012", "SEC-052", "FS-205");
         let (mut rig, result) = both(12, 3);
         let gone: Vec<Spot> = ["a0002", "a0004"]
             .map(|id| rig.root().at(format!("orders/{id}")))
@@ -111,16 +112,25 @@ mod a_result {
         assert!(rig.held("orders/a0002").is_none());
         assert_eq!(
             (rig.rows_of().len(), rig.result().lines()[0].loaded()),
-            (11, 8)
+            (13, 8)
         );
+        let deleted = Marks {
+            deleted: 2,
+            unmatched: 0,
+        };
+        assert_eq!(rig.result().marks(), deleted);
+        assert!(rig.result().count().starts_with("11 "));
+        assert!(rig.result().rows().get(2).unwrap().is_deleted());
         let known = |rig: &Rig| rig.front.firestore.known_in(result, None, &gone[0]);
         assert!(known(&rig).is_none(), "no peek shows it from memory");
         // The rows after it are still those of their own target.
-        assert_eq!(&*rig.result().spot_of(8).unwrap().database, "other");
+        assert_eq!(&*rig.result().spot_of(9).unwrap().database, "(default)");
+        assert_eq!(&*rig.result().spot_of(10).unwrap().database, "other");
         rig.undo_last();
         let rows = rig.rows_of();
         assert_eq!((rows.len(), &*rows[2], &*rows[4]), (13, "a0002", "a0004"));
         assert!(matches!(known(&rig), Some(Found::Document(_))));
+        assert_eq!(rig.result().marks(), Marks::default());
         // The next page goes on where the first one ended, as if nothing had been deleted.
         rig.read(Reading::MoreOf(result, 0));
         assert_eq!(rig.result().lines()[0].loaded(), 12);
@@ -140,7 +150,7 @@ mod a_result {
         rig.write(WriteDeed::Delete(there, vec![first], Among::Picked));
         rig.answer_sheet(Answer::Yes);
         rig.act(Action::ShowTab(result));
-        assert_eq!(rig.rows_of().len(), 5);
+        assert_eq!(rig.result().marks().deleted, 1);
         // The answer to a refresh holds `a0001`, which was deleted before the answer arrived.
         rig.ask(Reading::Refresh(result));
         rig.spawner.run_until_stalled();
@@ -148,7 +158,7 @@ mod a_result {
         let several = rig.front.firestore.results.get_mut(&result).unwrap();
         several.landed(&spot, &path("a0001"), None, None);
         several.settle_landed();
-        assert_eq!(rig.rows_of(), ["a0002", "b0000", "b0001", "b0002"]);
+        assert_eq!((rig.rows_of().len(), rig.result().marks().deleted), (6, 2));
         rig.settle();
         assert_eq!(rig.rows_of(), ["a0002", "b0000", "b0001", "b0002"]);
         assert_eq!(rig.result().lines()[0].unread(), 0);
@@ -608,6 +618,6 @@ mod a_result {
         rig.read(Reading::Refresh(tab));
         assert_eq!(rig.ids(tab).len(), 250);
         let _ = deleted_meanwhile(&mut rig, tab);
-        assert_eq!(rig.ids(tab).len(), 249);
+        assert_eq!(rig.there(tab).len(), 249);
     }
 }

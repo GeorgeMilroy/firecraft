@@ -327,6 +327,9 @@ pub const FIND_FRAMES: usize = 100;
 pub const FILE_NAME_CHARACTERS: usize = 60;
 pub const FILE_REASONS: usize = 3;
 
+/// By how many columns rows are sorted at most (UX-202).
+pub const MAX_SORT_KEYS: usize = 10;
+
 /// How much of a wrong path the error of a record preview repeats, in characters.
 pub const PREVIEW_ERROR_CHARACTERS: usize = 40;
 

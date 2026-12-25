@@ -1,25 +1,18 @@
-//! What a change does to the rows of a query on several targets: a document takes its new form, or
-//! goes, in every target that brought it, and nothing is read for it (FS-012, FS-140).
+//! What a change does to the rows of a query on several targets: in every target that brought it a
+//! document takes its new form, or stays marked when it was deleted or would not be found any more
+//! (FS-205). Nothing is read for it (FS-012, FS-140).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use firecraft_model::firestore::{DocumentPath, FieldPath, Timestamp};
+use firecraft_model::firestore::{DocumentPath, Timestamp};
 
-use super::goal::Goal;
-use super::{Body, Several};
-use crate::app::front::firestore::rows::{changed_at, in_part};
+use super::{Body, Line, Several};
+use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
-use crate::app::front::firestore::versions::{Version, only};
-use crate::data_views::rows::DataRow;
-
-/// A document that a change took out of the rows.
-pub(super) struct Left {
-    /// Its target, and its place among the documents of that.
-    pub(super) line: usize,
-    pub(super) place: usize,
-    spot: Spot,
-}
+use crate::app::front::firestore::versions::{Asks, Version};
+use crate::data_views::rows::{DataRow, Mark};
 
 /// A change that was made while a page was on its way, which may hold the document as it was.
 struct Landing {
@@ -34,23 +27,12 @@ struct Landing {
 #[derive(Default)]
 pub(super) struct Landings {
     all: HashMap<Spot, Landing>,
-    /// The fields that the query asks for, when it asks for some (FS-045).
-    fields: Option<Vec<FieldPath>>,
+    asks: Option<Rc<Asks>>,
 }
 
-/// The row of `version` with the `fields` that were asked for.
-fn row_of(
-    version: &Version,
-    path: &DocumentPath,
-    goal: &Goal,
-    fields: Option<&[FieldPath]>,
-) -> DataRow {
-    let mut row = version.row(path, goal.way.is_group());
-    if let Some(fields) = fields {
-        row.fields = only(&row.fields, fields);
-        in_part(&mut row);
-    }
-    row
+/// The row of `version` as the target `line` has it.
+fn row_of(version: &Version, path: &DocumentPath, line: &Line, asks: Option<&Asks>) -> DataRow {
+    version.row(path, line.goal.way.is_group(), asks, line.this.as_ref())
 }
 
 impl Landings {
@@ -58,20 +40,19 @@ impl Landings {
         self.all.is_empty()
     }
 
-    /// `row`, which the target `goal` just brought, as its document is by now; none when it is not
+    /// `row`, which the target `line` just brought, as its document is by now; none when it is not
     /// there any more.
-    pub(super) fn as_it_is(&self, goal: &Goal, row: DataRow) -> Option<DataRow> {
+    pub(super) fn as_it_is(&self, line: &Line, row: DataRow) -> Option<DataRow> {
         if self.all.is_empty() {
             return Some(row);
         }
-        let Some(landing) = self.all.get(&goal.spot_of(&row)) else {
+        let Some(landing) = self.all.get(&line.goal.spot_of(&row)) else {
             return Some(row);
         };
         let read = changed_at(&row);
         match &landing.now {
             Some(now) if read.is_none_or(|read| read < now.updated) => {
-                let fields = self.fields.as_deref();
-                Some(row_of(now, &landing.path, goal, fields))
+                Some(row_of(now, &landing.path, line, self.asks.as_deref()))
             }
             Some(_) => Some(row),
             // What was written since is another document.
@@ -99,63 +80,32 @@ impl Body {
         &mut self,
         (spot, path): (&Spot, &DocumentPath),
         now: Option<&Version>,
-        fields: Option<&[FieldPath]>,
+        asks: Option<&Asks>,
     ) -> bool {
         let mut changed = false;
         for at in 0..self.lines.len() {
             let start = self.start(at);
             let place = self.place_in(at, spot);
             let row = place.map(|place| start.saturating_add(place));
-            let Some(line) = self.lines.get_mut(at) else {
+            let (Some(line), Some(row)) = (self.lines.get(at), row) else {
+                // Whether a query finds one that it did not bring is the server's to say.
                 continue;
             };
-            match (place.zip(row), now) {
-                (Some((_, row)), Some(now)) => {
-                    let held = self.rows.get(row).and_then(|row| changed_at(row));
-                    // A read that began before the last change brings what the document was.
-                    if held.is_none_or(|held| held <= now.updated) {
-                        let new = row_of(now, path, &line.goal, fields);
-                        self.rows.replace(row, Arc::new(new));
-                        changed = true;
-                    }
-                }
-                (Some((place, row)), None) => {
-                    let _ = self.rows.remove(row);
-                    line.shown = line.shown.saturating_sub(1);
-                    if place < line.whole {
-                        line.whole = line.whole.saturating_sub(1);
-                    }
-                    let after = self.left.iter_mut();
-                    for it in after.filter(|it| it.line == at && it.place > place) {
-                        it.place = it.place.saturating_sub(1);
-                    }
-                    self.left.push(Left {
-                        line: at,
-                        place,
-                        spot: spot.clone(),
-                    });
-                    changed = true;
-                }
-                // Undone: it goes back where it was. Whether a query finds another one is the
-                // server's to say.
-                (None, Some(now)) => {
-                    let was = |it: &Left| it.line == at && it.spot == *spot;
-                    let Some(was) = self.left.iter().position(was) else {
-                        continue;
-                    };
-                    let place = self.left.remove(was).place.min(line.whole);
-                    let new = row_of(now, path, &line.goal, fields);
-                    self.rows.insert(start.saturating_add(place), Arc::new(new));
-                    line.shown = line.shown.saturating_add(1);
-                    line.whole = line.whole.saturating_add(1);
-                    let after = self.left.iter_mut();
-                    for it in after.filter(|it| it.line == at && it.place >= place) {
-                        it.place = it.place.saturating_add(1);
-                    }
-                    changed = true;
-                }
-                (None, None) => {}
-            }
+            let Some(held) = self.rows.get(row) else {
+                continue;
+            };
+            let new = match now {
+                // A read that began before the last change brings what the document was.
+                Some(now) if changed_at(held).is_some_and(|held| held > now.updated) => continue,
+                Some(now) => row_of(now, path, line, asks),
+                // It shows what it was.
+                None => DataRow {
+                    mark: Some(Mark::Deleted),
+                    ..DataRow::clone(held)
+                },
+            };
+            self.rows.replace(row, Arc::new(new));
+            changed = true;
         }
         changed
     }
@@ -180,8 +130,7 @@ impl Several {
         was: Option<Timestamp>,
     ) {
         let plan = self.plan.as_ref();
-        let fields = plan.and_then(|plan| plan.query.projected_fields());
-        let fields: Option<Vec<FieldPath>> = fields.map(<[FieldPath]>::to_vec);
+        let asks = plan.map(|plan| Rc::new(Asks::of(&plan.query, &plan.answers)));
         if self.is_loading() {
             let landing = Landing {
                 path: path.clone(),
@@ -189,11 +138,10 @@ impl Several {
                 was: was.max(self.found(spot).and_then(changed_at)),
             };
             self.landed.all.insert(spot.clone(), landing);
-            self.landed.fields.clone_from(&fields);
+            self.landed.asks.clone_from(&asks);
         }
         for body in [Some(&mut self.shown), self.coming.as_mut()] {
-            let changed =
-                body.is_some_and(|body| body.landed((spot, path), now, fields.as_deref()));
+            let changed = body.is_some_and(|body| body.landed((spot, path), now, asks.as_deref()));
             self.recounts |= changed;
         }
     }

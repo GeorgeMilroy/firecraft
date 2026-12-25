@@ -9,10 +9,10 @@ use crate::firestore::{
     DatabaseName, Document, FieldPath, GeoPoint, Map, Reference, Value, compare_integer_double,
 };
 
-use super::builder::rebase_value;
+use super::builder::{fields_that_must_exist, rebase_document_names, rebase_value, written_order};
 use super::model::{
-    Condition, Direction, FieldOperator, Filter, GroupOperator, Operand, UnaryOperator,
-    is_document_name,
+    Condition, Cursor, Direction, FieldOperator, Filter, GroupOperator, Operand, Query,
+    UnaryOperator, is_document_name,
 };
 
 /// The place of a value's type in the order of KC-489: null, boolean, number (integers and
@@ -315,6 +315,48 @@ pub struct SortKey {
     pub column: SortColumn,
     /// The direction.
     pub direction: Direction,
+}
+
+/// Whether `query`, whose parameters are answered, finds `document` in its collections, as far as
+/// the document alone says (FS-205): its filter, the fields that must exist (FS-043) and its
+/// cursors. What a limit or an offset leaves out is a matter of the other documents and is not
+/// judged.
+#[must_use]
+pub fn query_finds(query: &Query, document: &Document, this: &DatabaseName) -> bool {
+    let query = rebase_document_names(query, this);
+    let there = |field: &FieldPath| field_value(document, field, this).is_some();
+    if !fields_that_must_exist(&query).iter().all(there) {
+        return false;
+    }
+    if let Some(filter) = &query.filter
+        && !filter_matches(filter, document, this)
+    {
+        return false;
+    }
+    let orders = written_order(&query);
+    // Where it stands to a cursor; none where the values do not say it.
+    let against = |cursor: &Cursor| {
+        for (value, order) in cursor.values.iter().zip(&orders) {
+            let held = field_value(document, &order.field, this)?;
+            let Operand::Value(value) = value else {
+                return None;
+            };
+            let stands = directed(compare_values(&held, value), order.direction);
+            if stands != Ordering::Equal {
+                return Some(stands);
+            }
+        }
+        Some(Ordering::Equal)
+    };
+    let within = |cursor: &Option<Cursor>, outside: Ordering, before: bool| {
+        let stands = cursor
+            .as_ref()
+            .and_then(|it| Some((against(it)?, it.before)));
+        stands.is_none_or(|(stands, is_before)| {
+            stands != outside && (stands != Ordering::Equal || is_before == before)
+        })
+    };
+    within(&query.start_at, Ordering::Less, true) && within(&query.end_at, Ordering::Greater, false)
 }
 
 fn is_digits(text: &str) -> bool {

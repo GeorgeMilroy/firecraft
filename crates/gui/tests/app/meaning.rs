@@ -40,7 +40,7 @@ fn leave(rig: &Rig, stage: &mut Stage<AppView>) {
 }
 
 /// The deletions that the palette offers.
-fn deletions(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn deletions(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<String> {
     let mut found = offers(rig, stage, "delete document");
     leave(rig, stage);
     found.retain(|name| name.starts_with("Delete "));
@@ -540,7 +540,9 @@ impl Walk {
                 let (id, _) = row.name.strip_prefix("  \"")?.split_once("\": {")?;
                 Some(id.to_owned())
             } else {
-                (row.level.unwrap_or(1) == 1).then(|| row.name.clone())
+                // What was deleted since is shown as that, and nothing is done with it.
+                let there = !row.name.contains(" · Deleted");
+                (row.level.unwrap_or(1) == 1 && there).then(|| row.name.clone())
             }
         })
         .collect()

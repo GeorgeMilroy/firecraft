@@ -2965,3 +2965,54 @@ fn an_alias_the_server_could_give_another_result_makes_every_alias_explicit() {
         [None, Some("field_2".to_owned())]
     );
 }
+
+#[test]
+fn a_document_that_changed_is_found_by_its_filter_its_fields_and_its_cursors() {
+    covers!("FS-205", "FS-053");
+    let one = |fields| document("users/m", fields);
+    let of = |n: i64| one(vec![("n", int(n))]);
+    let finds = |query: &Query, document: &Document| query_finds(query, document, &this());
+    let everything = query("users");
+    assert!(finds(&everything, &one(vec![])));
+    let above = with_filter(cond("n", FieldOperator::GreaterThan, int(5)));
+    assert!(finds(&above, &of(6)) && !finds(&above, &of(5)) && !finds(&above, &one(vec![])));
+
+    // Without a field that it orders by a document is not found (KC-490).
+    let mut ordered = everything.clone();
+    ordered.orders = vec![Order::new(field("n"), Direction::Descending)];
+    assert!(finds(&ordered, &of(1)) && !finds(&ordered, &one(vec![])));
+
+    // A cursor is in the direction of the order, and before or after what is equal.
+    let cursor = |n: i64, before: bool| {
+        Some(Cursor {
+            values: vec![Operand::Value(int(n))],
+            before,
+        })
+    };
+    let within = |start, end, n: i64| {
+        let query = Query {
+            start_at: start,
+            end_at: end,
+            ..ordered.clone()
+        };
+        finds(&query, &of(n))
+    };
+    assert!(within(cursor(9, true), None, 9) && !within(cursor(9, false), None, 9));
+    assert!(within(cursor(9, true), None, 3) && !within(cursor(9, true), None, 10));
+    assert!(within(None, cursor(3, false), 3) && !within(None, cursor(3, true), 3));
+    assert!(!within(None, cursor(3, false), 2));
+
+    // A document name that was written for another database is moved into this one.
+    let named = |id: &str| {
+        let name = reference(&other(), &format!("users/{id}"));
+        with_filter(cond(DOCUMENT_NAME, FieldOperator::GreaterThan, name))
+    };
+    assert!(finds(&named("a"), &of(1)) && !finds(&named("z"), &of(1)));
+    // How many it brings is a matter of the others.
+    let limited = Query {
+        limit: Some(1),
+        offset: Some(3),
+        ..everything
+    };
+    assert!(finds(&limited, &of(1)));
+}

@@ -821,7 +821,7 @@ impl AppView {
         let mut cell: Vec<Offer> = Vec::new();
         if let Some(path) = field
             .as_ref()
-            .filter(|_| value.is_some() && way == Way::Table)
+            .filter(|_| value.is_some() && way == Way::Table && !missing)
         {
             let edit = self.cell_offer(tab, row, column);
             cell.push(edit.unwrap_or_else(|| self.value_offer(tab, &spot, Some(path))));

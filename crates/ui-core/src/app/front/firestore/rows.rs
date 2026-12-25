@@ -34,6 +34,7 @@ pub(super) fn row(document: Document, whole_path: bool, read: Option<&ReadAt>) -
         size.map(|size| MetaValue::Value(Value::Integer(size))),
     ];
     DataRow {
+        mark: None,
         id: if whole_path {
             document.path.format()
         } else {
@@ -51,13 +52,14 @@ const fn path_value(path: String) -> MetaValue {
 /// `row` of a document of which only some fields were read (FS-045): how large it is, they do not
 /// say.
 pub(super) fn in_part(row: &mut DataRow) {
-    if let Some(size) = row.metadata.get_mut(SIZE) {
+    let size = KEYS.iter().position(|key| *key == SIZE);
+    if let Some(size) = size.and_then(|at| row.metadata.get_mut(at)) {
         *size = Some(MetaValue::NotKnown);
     }
 }
 
-/// The place of the size among the metadata of [`row`].
-const SIZE: usize = 4;
+/// The key of the size of a document.
+const SIZE: &str = wire!("size");
 
 /// The key of the time at which the page of a document was read.
 pub(super) const READ_TIME: &str = wire!("read_time");
@@ -87,7 +89,7 @@ const KEYS: [&str; 5] = [
     wire!("update_time"),
     PATH,
     READ_TIME,
-    wire!("size"),
+    SIZE,
 ];
 
 /// The metadata columns of [`row`] (FS-203), in its order.
@@ -101,13 +103,11 @@ pub fn metadata() -> Vec<MetadataColumn> {
         tr!("Size in bytes"),
     ];
     let columns = KEYS.into_iter().zip(labels);
-    let columns = columns
-        .enumerate()
-        .map(|(at, (key, label))| MetadataColumn {
-            key: key.to_owned(),
-            label,
-            estimate: at == SIZE,
-        });
+    let columns = columns.map(|(key, label)| MetadataColumn {
+        key: key.to_owned(),
+        label,
+        estimate: key == SIZE,
+    });
     columns.collect()
 }
 
@@ -119,6 +119,7 @@ pub(super) fn listed(entry: &ListedEntry, this: &DatabaseName) -> Option<(DataRo
         }
         ListedEntry::Missing(path) => Some((
             DataRow {
+                mark: None,
                 id: path.rsplit('/').next().unwrap_or(path).to_owned(),
                 fields: Map::new(),
                 metadata: vec![None, None, Some(path_value(path.clone())), None, None],

@@ -50,7 +50,7 @@ use crate::subtle::{
 };
 use crate::vault::{
     Added, INDEX_KEY, Shape, algorithm_of, crypto_failed, key_name, key_not_accepted,
-    made_at_unlock, pkcs8_from_pem,
+    made_at_unlock, pkcs8_from_pem, unwrapped,
 };
 
 /// What an unlocked tab holds.
@@ -417,43 +417,36 @@ impl WebKeyProtector {
         } = self.admit(passphrase, &[Use::Unwrap, Use::Wrap]).await?;
         let mut session = Session::new(record);
         session.below_root = unlocking.below_root;
-        let mut names = Vec::new();
-        for (name, value) in kept {
-            // The record itself, and a name this adapter never writes, hold no key.
-            let Some(shape) = Shape::of(&name) else {
-                continue;
-            };
-            // Below the root the saved service account keys are left alone (SEC-079).
-            if unlocking.below_root && shape == Shape::Signing {
-                continue;
-            }
-            let key = if is_wrapped(&value) {
-                let kept = value_bytes(&value)?.unwrap_or_default();
-                unwrap(&under, &name, shape, &kept, false).await?
-            } else {
-                None
-            };
-            match (signer_credential(&name), key) {
-                (Some(credential), Some(key)) => {
-                    // A key the signer refuses is one whose connection cannot sign: its error is
-                    // the signer's, when it is asked.
-                    let _ = self.signer.hold(credential, key);
+        let (found, (first, made)) = unwrapped(
+            kept,
+            unlocking.below_root,
+            async |name, shape, value| {
+                if !is_wrapped(value) {
+                    return Ok(None);
                 }
-                (Some(_), None) => {}
-                (None, Some(key)) => {
-                    session.keys.insert(name.clone(), key);
+                let kept = value_bytes(value)?.unwrap_or_default();
+                unwrap(&under, name, shape, &kept, false).await
+            },
+            async |found| {
+                let (first, next) =
+                    made_at_unlock(&found.names, &unlocking.families, unlocking.renew);
+                let mut made = BTreeMap::new();
+                for name in first.iter().chain(&next) {
+                    made.insert(name.clone(), make_wrapped(&under, name).await?);
                 }
-                (None, None) => {
-                    session.broken.insert(name.clone());
-                }
-            }
-            names.push(name);
-        }
-        let (first, next) = made_at_unlock(&names, &unlocking.families, unlocking.renew);
-        for name in first.iter().chain(&next) {
-            let made = make_wrapped(&under, name).await?;
-            session.made.insert(name.clone(), made);
-        }
+                Ok((first, made))
+            },
+            |credential, key| {
+                // A key the signer refuses is one whose connection cannot sign: its error is the
+                // signer's, when it is asked.
+                let _ = self.signer.hold(credential, key);
+            },
+        )
+        .await?;
+        // In the same turn of the page in which the signer got its keys: nothing is awaited.
+        session.keys = found.keys;
+        session.broken = found.broken;
+        session.made = made;
         session.first = first;
         self.session.replace(Some(session));
         Ok(())

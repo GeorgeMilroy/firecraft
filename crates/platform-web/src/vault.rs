@@ -5,10 +5,12 @@
 //! code that calls the browser (`crate::protector`, `crate::signer`, `crate::opener`) only turns
 //! these values into JavaScript ones.
 //!
-//! No function here holds a key: the keys live inside WebCrypto, as objects script cannot read
-//! (SEC-003). The one secret this module touches is the text of a service account key on its way
+//! No function here holds the bytes of a key: the keys live inside WebCrypto, as objects script
+//! cannot read (SEC-003), which [`unwrapped`] only sorts. The one secret this module touches is the text of a service account key on its way
 //! to `importKey`, which [`pkcs8_from_pem`] decodes into a buffer of its own that the caller
 //! overwrites.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::keys::authentication_failed;
@@ -330,6 +332,69 @@ impl Shape {
     }
 }
 
+/// What an unlock unwrapped, with the keys of the store as `K`.
+#[derive(Debug)]
+pub struct Unwrapped<K> {
+    /// The names it met, those of the saved service account keys among them.
+    pub names: Vec<String>,
+    /// The keys of the store that unwrapped, by name.
+    pub keys: BTreeMap<String, K>,
+    /// The names of the store's keys that did not unwrap.
+    pub broken: BTreeSet<String>,
+}
+
+/// Unwraps with `open` what `kept` holds, then has `make` do the rest of what an unlock waits for,
+/// and only then hands each saved service account key to `hold`, with the ID of its credential. So
+/// an unlock that fails, or is dropped at any `await`, leaves the signer no key: the vault is
+/// locked then, and a locked vault signs nothing (SEC-078). Nothing is awaited after the first key
+/// was handed over.
+///
+/// The `passphrase` record, and a name this adapter never writes, hold no key. Below the root of
+/// the origin the saved service account keys are left alone (SEC-079).
+///
+/// # Errors
+///
+/// The first error of `open` or `make`.
+pub async fn unwrapped<V, K, M>(
+    kept: Vec<(String, V)>,
+    below_root: bool,
+    mut open: impl AsyncFnMut(&str, Shape, &V) -> Result<Option<K>, Error>,
+    make: impl AsyncFnOnce(&Unwrapped<K>) -> Result<M, Error>,
+    mut hold: impl FnMut(&str, K),
+) -> Result<(Unwrapped<K>, M), Error> {
+    let mut store = Unwrapped {
+        names: Vec::new(),
+        keys: BTreeMap::new(),
+        broken: BTreeSet::new(),
+    };
+    let mut signing = Vec::new();
+    for (name, value) in kept {
+        let Some(shape) = Shape::of(&name) else {
+            continue;
+        };
+        if below_root && shape == Shape::Signing {
+            continue;
+        }
+        let key = open(&name, shape, &value).await?;
+        match (signer_credential(&name), key) {
+            (Some(credential), Some(key)) => signing.push((credential.to_owned(), key)),
+            (Some(_), None) => {}
+            (None, Some(key)) => {
+                store.keys.insert(name.clone(), key);
+            }
+            (None, None) => {
+                store.broken.insert(name.clone());
+            }
+        }
+        store.names.push(name);
+    }
+    let made = make(&store).await?;
+    for (credential, key) in signing {
+        hold(&credential, key);
+    }
+    Ok((store, made))
+}
+
 /// The names of the keys an unlock makes in memory (ADR-0018, decision 5), given the names kept in
 /// `keys`: generation 1 of every one of `families` that has no key, first; then, with `renew`, the
 /// generation after the newest of each other family and of the meta key.
@@ -567,10 +632,15 @@ pub const fn popup_blocked() -> Error {
 mod tests {
     use super::{
         Added, HANDLE_ID_BYTES, HANDLE_VERSION, INDEX_KEY, KeyName, MAX_RSA_BITS, MIN_RSA_BITS,
-        PEM_BEGIN, PEM_END, Shape, accepted_modulus, added, algorithm_of, dropped_by_retain,
-        handle_bytes, handle_id, key_name, made_at_unlock, missing_basis, open_refused, openable,
-        parse_key_name, pkcs8_from_pem, saved_handle_id, usable_key,
+        PEM_BEGIN, PEM_END, Shape, accepted_modulus, added, algorithm_of, crypto_failed,
+        dropped_by_retain, handle_bytes, handle_id, key_name, made_at_unlock, missing_basis,
+        open_refused, openable, parse_key_name, pkcs8_from_pem, saved_handle_id, unwrapped,
+        usable_key,
     };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
     use firecraft_model::Category;
     use firecraft_ports::keys::AUTHENTICATION_FAILED;
     use firecraft_ports::{KeyFamily, KeyId, Url};
@@ -796,6 +866,88 @@ mod tests {
             assert_eq!(Shape::Sealing.split(&kept).is_some(), sealing, "{length}");
             assert_eq!(Shape::Index.split(&kept).is_some(), sealing, "{length}");
             assert_eq!(Shape::Signing.split(&kept).is_some(), signing, "{length}");
+        }
+    }
+
+    /// How an unlock ends in the test below.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Whole,
+        BelowRoot,
+        /// A key after the saved one cannot be read.
+        Fails,
+        /// The keys it makes cannot be made.
+        MakesNone,
+        /// It is dropped while it waits for the key after the saved one, or for those it makes.
+        DroppedUnwrapping,
+        DroppedMaking,
+    }
+
+    #[test]
+    fn only_an_unlock_that_is_whole_hands_over_the_saved_service_account_keys() {
+        covers!("SEC-078");
+        const ID: &str = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+        for end in [
+            End::Whole,
+            End::BelowRoot,
+            End::Fails,
+            End::MakesNone,
+            End::DroppedUnwrapping,
+            End::DroppedMaking,
+        ] {
+            let kept: Vec<(String, bool)> = [
+                ("passphrase", true),
+                (&format!("signer/{ID}"), true),
+                ("index", true),
+                ("meta/g1", false),
+            ]
+            .map(|(name, opens)| (name.to_owned(), opens))
+            .into();
+            let held = RefCell::new(Vec::new());
+            // Every key is a count of this one, so that those let go of are seen.
+            let key = Rc::new(());
+            let mut unlock = Box::pin(unwrapped(
+                kept,
+                end == End::BelowRoot,
+                async |name, _, opens| {
+                    if name == "index" && end == End::Fails {
+                        return Err(crypto_failed());
+                    }
+                    if name == "index" && end == End::DroppedUnwrapping {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(opens.then(|| Rc::clone(&key)))
+                },
+                async |found| {
+                    assert!(held.borrow().is_empty(), "{end:?}");
+                    match end {
+                        End::MakesNone => Err(crypto_failed()),
+                        End::DroppedMaking => std::future::pending().await,
+                        _ => Ok(found.names.len()),
+                    }
+                },
+                |credential, key| held.borrow_mut().push((credential.to_owned(), key)),
+            ));
+            let mut context = Context::from_waker(Waker::noop());
+            let ended = match unlock.as_mut().poll(&mut context) {
+                Poll::Ready(ended) => Some(ended),
+                Poll::Pending => None,
+            };
+            drop(unlock);
+            let names: Vec<String> = held.borrow().iter().map(|(id, _)| id.clone()).collect();
+            if !matches!(end, End::Whole | End::BelowRoot) {
+                assert!(!matches!(ended, Some(Ok(_))), "{end:?}");
+                assert!(names.is_empty(), "{end:?}");
+                drop(ended);
+                assert_eq!(Rc::strong_count(&key), 1, "{end:?}");
+                continue;
+            }
+            let (found, made) = ended.unwrap().unwrap();
+            let whole = end == End::Whole;
+            assert_eq!(names, if whole { vec![ID] } else { vec![] });
+            assert_eq!(made, if whole { 3 } else { 2 });
+            assert_eq!(found.keys.keys().collect::<Vec<_>>(), ["index"]);
+            assert_eq!(found.broken.iter().collect::<Vec<_>>(), ["meta/g1"]);
         }
     }
 

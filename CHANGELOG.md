@@ -841,6 +841,8 @@ All notable changes to FireCraft are recorded here. The format follows
   data stays closed until the keychain has answered, and FireCraft says what to do then.
 - On the command line, Ctrl+C during a change that was sent or during `data.erase_all` says at once
   that the command goes on, and the guide says which work cannot be stopped.
+- In the web app, an unlock that fails or is cancelled midway leaves none of the saved service
+  account keys ready to sign while the vault is locked.
 - A submenu no longer lies over the item that opens it where the window is narrow.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and
   offers to empty it, as adding one does.

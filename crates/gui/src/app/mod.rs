@@ -172,6 +172,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        if let Some(files) = &host.files {
+            crate::files::set_picker(files.clone(), cx);
+        }
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             this.mode = mode_of(window.appearance());
             this.dress(cx);

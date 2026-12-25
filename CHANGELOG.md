@@ -806,6 +806,7 @@ All notable changes to FireCraft are recorded here. The format follows
 - A document can be saved to a Typed JSON file from its menus and from its editor, and loaded from
   one into the editor, which sends nothing before it is saved. What is typed is replaced only after a
   question.
+- The editor of a bytes value loads the bytes of a file, up to the size a value may have.
 
 ### Changed
 

@@ -1,5 +1,5 @@
-//! A document saved to a file and loaded from one: nothing typed is replaced without a
-//! question, and nothing is sent by a file alone.
+//! A document saved to a file and loaded from one, and bytes that come from a file: nothing
+//! typed is replaced without a question, and nothing is sent by a file alone.
 
 use firecraft_gui::app::AppView;
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource};
@@ -8,11 +8,11 @@ use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
 use crate::editing::{beside, editing, types};
-use crate::firestore::{menu_of, stocked};
+use crate::firestore::{DEFAULT, menu_of, stocked};
 use crate::inspecting::drawn;
 use crate::pictures::pictures;
 use crate::rig::{Rig, window};
-use crate::say::{assert_says, has};
+use crate::say::{assert_says, has, says};
 
 const FILES: &str = "Save to a file or load from one";
 const LOAD: &str = "Load the document from a file…";
@@ -116,4 +116,51 @@ fn a_file_that_is_no_document_is_refused_with_the_reason() {
         "MultilineTextInput",
         "Fields as Typed JSON"
     ));
+}
+
+/// The document `held` with bytes, in its editor.
+fn bytes(rig: &Rig) -> Stage<AppView> {
+    rig.network.firestore(|firestore| {
+        let fields = json!({"photo": {"bytesValue": "Rmlj"}});
+        firestore.put(DEFAULT, "users/held", fields);
+    });
+    editing(rig, "held")
+}
+
+#[test]
+fn bytes_are_loaded_from_a_file_up_to_the_size_that_a_value_may_have() {
+    covers!(UI: "FS-081");
+    let rig = stocked();
+    let mut stage = bytes(&rig);
+    let choose = |stage: &mut Stage<AppView>, bytes: Vec<u8>| {
+        let source = FakeFileSource::new("photo.bin", bytes);
+        rig.picker.choose_files(vec![source]);
+        rig.click(stage, "Button", "Load from a file…");
+    };
+    choose(&mut stage, vec![1, 2, 3, 0xff]);
+    assert_eq!(stage.node("TextInput", "Value").value, "AQID/w==");
+    // A cancel changes nothing.
+    rig.click(&mut stage, "Button", "Load from a file…");
+    assert_eq!(stage.node("TextInput", "Value").value, "AQID/w==");
+
+    // One byte more than a value of a Standard database may have.
+    let most = 1_048_487;
+    choose(&mut stage, vec![7; most + 1]);
+    assert_says(
+        &mut stage,
+        "The file is too large, and nothing was changed.",
+    );
+    assert_says(&mut stage, "1,048,487 bytes");
+    assert_eq!(stage.node("TextInput", "Value").value, "AQID/w==");
+    choose(&mut stage, vec![7; most]);
+    assert!(!says(&mut stage, "The file is too large"));
+    assert!(
+        !has(&mut stage, "TextInput", "Value"),
+        "it is not typed over"
+    );
+    drawn(&rig, &mut stage, "bytes-loaded");
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Remove the bytes");
+    assert_eq!(stage.node("TextInput", "Value").value, "");
+    assert_eq!(rig.network.commits(), 0);
 }

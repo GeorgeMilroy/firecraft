@@ -31,7 +31,7 @@ pub use self::typed::Showing;
 use self::typed::Tools;
 use super::Use;
 use super::button::{Button, Height, Kind as Look};
-use super::editor::{Allowed, Changed, EVERY, ValueEditor};
+use super::editor::{Allowed, Changed, EVERY, LONGEST, ValueEditor};
 use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
@@ -52,8 +52,6 @@ pub enum Event {
     OpenLink(String),
 }
 
-/// The longest text that is put into a field of one line.
-const LONGEST: usize = 10_000;
 /// How much of a value is shown where it cannot be typed.
 const SHOWN: usize = 400;
 
@@ -259,6 +257,10 @@ impl FieldsEditor {
         if self.closed != closed {
             let usable = closed.clone().map_or(Use::Ready, Use::Disabled);
             self.json.update(cx, |json, cx| json.set_usable(usable, cx));
+            // A file that is still being chosen may not change what is being saved.
+            for value in self.controls.values().filter_map(|it| it.value.as_ref()) {
+                value.update(cx, |value, _| value.stop_loading());
+            }
             self.closed = closed;
             cx.notify();
         }
@@ -614,7 +616,6 @@ impl FieldsEditor {
         }
         let shown = match draft {
             Draft::String(text) => not_for_a_field(text).is_none(),
-            Draft::Bytes { text, .. } => text.chars().count() <= LONGEST,
             Draft::Reference { path, database, .. } => {
                 not_for_a_field(path).is_none() && not_for_a_field(database).is_none()
             }
@@ -631,7 +632,7 @@ impl FieldsEditor {
                 breaks: in_json(),
             };
             let draft = draft.clone();
-            let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));
+            let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx).loads());
             let place = at.to_vec();
             events.push(cx.subscribe_in(
                 &value,
@@ -1251,9 +1252,6 @@ impl FieldsEditor {
             } else if !fixed {
                 let unfit = name.and_then(not_for_a_field).or_else(|| match draft {
                     Draft::String(text) => not_for_a_field(text),
-                    Draft::Bytes { text, .. } if text.chars().count() > LONGEST => Some(tr!(
-                        "It is too long for a field of one line. Edit it as JSON."
-                    )),
                     Draft::Reference { path, .. } => not_for_a_field(path),
                     _ => None,
                 });

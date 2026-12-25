@@ -7,29 +7,37 @@
 //! missing.
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{DatabaseName, Edition, Kind};
+use firecraft_model::Error;
+use firecraft_model::firestore::{DatabaseName, Edition, Kind, RangeRule};
 use firecraft_model::typed_json::text::{
     format_bytes, format_bytes_hex, parse_bytes, parse_bytes_hex,
 };
+use firecraft_ui_core::app::data::failure;
 use firecraft_ui_core::data_views::editors::{
     BytesForm, Draft, Entry, blank, may_add, retyped, text_error,
 };
 use firecraft_ui_core::data_views::glyphs::type_name;
+use firecraft_ui_core::data_views::json::range_text;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
 
+use super::Use;
 use super::button::{Button, Height, Kind as Look};
 use super::choice::{Choice, Item};
 use super::field::{self, Breaks, TextField};
 use super::select::{self, Chosen, Select};
 use super::toggle::Toggle;
+use crate::files::{self, Bytes};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines};
 use crate::theme::Theme;
+
+/// The longest text that is put into a field of one line.
+pub(super) const LONGEST: usize = 10_000;
 
 /// The types that a value can be given, in the order they are offered.
 pub(crate) const EVERY: [Kind; 11] = [
@@ -77,6 +85,8 @@ struct Child {
 enum Body {
     /// Nothing can be entered: a null, or a value that is only shown.
     Fixed,
+    /// Bytes that are too long for a field of one line: how many they are.
+    Many(usize),
     Truth,
     Text(Entity<TextField>),
     Reference {
@@ -96,6 +106,12 @@ pub struct ValueEditor {
     body: Body,
     last: u64,
     add: FocusHandle,
+    /// Whether bytes can be loaded from a file here.
+    loads: bool,
+    /// The file that is being chosen. Whatever takes the value's place lets go of it.
+    loading: Option<Task<()>>,
+    /// Why the last one was not loaded.
+    refused: Option<String>,
     events: Vec<Subscription>,
 }
 
@@ -120,6 +136,27 @@ fn example(kind: Kind) -> SharedString {
     }
 }
 
+fn bytes_of(text: &str, form: BytesForm) -> Option<Vec<u8>> {
+    match form {
+        BytesForm::Base64 => parse_bytes(text),
+        BytesForm::Hex => parse_bytes_hex(text),
+    }
+    .ok()
+}
+
+fn written(bytes: &[u8], form: BytesForm) -> String {
+    match form {
+        BytesForm::Base64 => format_bytes(bytes),
+        BytesForm::Hex => format_bytes_hex(bytes),
+    }
+}
+
+/// Whether bytes written as `text` are too long for a field of one line. They are not typed over
+/// then, and can be replaced.
+fn is_long(text: &str) -> bool {
+    text.len() > LONGEST
+}
+
 impl ValueEditor {
     pub fn new(
         draft: Draft,
@@ -135,10 +172,25 @@ impl ValueEditor {
             body: Body::Fixed,
             last: 0,
             add: cx.focus_handle().tab_stop(true),
+            loads: false,
+            loading: None,
+            refused: None,
             events: Vec::new(),
         };
         editor.build(draft, window, cx);
         editor
+    }
+
+    /// Offers to load bytes from a file, where files can be chosen (FS-081).
+    #[must_use]
+    pub const fn loads(mut self) -> Self {
+        self.loads = true;
+        self
+    }
+
+    /// Lets go of the file that is being chosen: nothing may be changed now.
+    pub fn stop_loading(&mut self) {
+        self.loading = None;
     }
 
     /// The value as it is typed.
@@ -264,6 +316,8 @@ impl ValueEditor {
 
     fn build(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         self.events.clear();
+        self.loading = None;
+        self.refused = None;
         self.draft = draft;
         let kind = self.draft.kind();
         self.kind = self.chooses().then(|| {
@@ -288,6 +342,9 @@ impl ValueEditor {
         self.body = match self.draft.clone() {
             Draft::Null | Draft::ReadOnly(_) => Body::Fixed,
             Draft::Boolean(_) => Body::Truth,
+            Draft::Bytes { text, form } if is_long(&text) => {
+                Body::Many(bytes_of(&text, form).map_or(0, |bytes| bytes.len()))
+            }
             Draft::Integer(text)
             | Draft::Double(text)
             | Draft::Timestamp(text)
@@ -429,6 +486,7 @@ impl ValueEditor {
             }
             _ => {}
         }
+        self.refused = None;
         self.judge(cx);
         cx.emit(Changed);
         cx.notify();
@@ -486,7 +544,7 @@ impl ValueEditor {
                     field.update(cx, |field, cx| field.set_error(said, cx));
                 }
             }
-            Body::Fixed | Body::Truth => {}
+            Body::Fixed | Body::Truth | Body::Many(_) => {}
         }
     }
 
@@ -542,22 +600,97 @@ impl ValueEditor {
         else {
             return;
         };
-        let bytes = match held {
-            BytesForm::Base64 => parse_bytes(text),
-            BytesForm::Hex => parse_bytes_hex(text),
-        };
+        let bytes = bytes_of(text, *held);
         *held = form;
-        if let Ok(bytes) = bytes {
-            *text = match form {
-                BytesForm::Base64 => format_bytes(&bytes),
-                BytesForm::Hex => format_bytes_hex(&bytes),
-            };
+        if let Some(bytes) = bytes {
+            *text = written(&bytes, form);
             let text = text.clone();
             field.update(cx, |field, cx| field.set(text, cx));
         }
         self.judge(cx);
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Asks for a file, and puts its bytes in place of those that are here.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let limit = self.allowed.edition.max_value_bytes();
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        let Some(chosen) = files::read(most, cx) else {
+            return;
+        };
+        self.loading = Some(cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            // The value may be gone with what showed it.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.loading = None;
+                this.loaded(chosen, window, cx);
+            });
+        }));
+    }
+
+    fn loaded(
+        &mut self,
+        chosen: Result<Option<Bytes>, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Draft::Bytes { form, .. } = &self.draft else {
+            return;
+        };
+        let form = *form;
+        self.refused = None;
+        match chosen {
+            // A cancel in the picker changes nothing and says nothing.
+            Ok(None) => {}
+            Ok(Some(Bytes::Fit(bytes))) => {
+                let text = written(&bytes, form);
+                self.build(Draft::Bytes { text, form }, window, cx);
+                window.focus(&self.focus_handle(cx), cx);
+                cx.emit(Changed);
+            }
+            Ok(Some(Bytes::Large)) => {
+                let limit = self.allowed.edition.max_value_bytes();
+                let why = range_text(RangeRule::BytesSize { limit });
+                self.refused = Some(tr!(
+                    "The file is too large, and nothing was changed. {reason}",
+                    reason = why
+                ));
+            }
+            Err(error) => {
+                let report = failure(&error);
+                self.refused = Some(tr!(
+                    "{what} {next} Code {code}",
+                    what = report.message,
+                    next = report.next_step,
+                    code = report.detail
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Lets go of bytes that are too long to be typed over.
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = blank(Kind::Bytes, &self.allowed.this) {
+            self.build(draft, window, cx);
+            window.focus(&self.focus_handle(cx), cx);
+            cx.emit(Changed);
+        }
+    }
+
+    fn file_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        (self.loads && files::can_be_chosen(cx)).then(|| {
+            let button = Button::new("load", tr!("Load from a file…"))
+                .icon(Icon::FileText)
+                .height(Height::Compact)
+                .focus(self.add.clone());
+            if self.loading.is_some() {
+                button.usable(Use::Busy)
+            } else {
+                button.on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))
+            }
+        })
     }
 
     fn set_truth(&mut self, truth: bool, cx: &mut Context<Self>) {
@@ -680,6 +813,18 @@ impl ValueEditor {
             .into_any_element()
     }
 
+    /// Why a file was not loaded.
+    fn refusal(&self, theme: &Theme) -> Option<AnyElement> {
+        let said = self.refused.as_ref()?;
+        let line = div()
+            .id("not-loaded")
+            .semantics(Role::Alert, said.clone(), States::default())
+            .typeset(Type::Caption, theme)
+            .text_color(theme.colors.danger)
+            .child(inert_lines(said));
+        Some(line.into_any_element())
+    }
+
     /// The controls beside the type, and those that need the whole width below it.
     fn parts(
         &self,
@@ -725,8 +870,38 @@ impl ValueEditor {
                     };
                     this.set_form(form, cx);
                 }));
-                let row = row().child(wide(field)).child(choice);
-                (Some(row.into_any_element()), None)
+                let row = row()
+                    .child(wide(field))
+                    .child(choice)
+                    .children(self.file_button(cx));
+                (Some(row.into_any_element()), self.refusal(theme))
+            }
+            (Body::Many(count), _) => {
+                let said = tr!(
+                    one: "{count} byte, too long to be typed here",
+                    other: "{count} bytes, too long to be typed here",
+                    count = *count
+                );
+                let clear = Button::new("clear", tr!("Remove the bytes"))
+                    .height(Height::Compact)
+                    .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)));
+                let load = self.file_button(cx);
+                let clear = if load.is_none() {
+                    clear.focus(self.add.clone())
+                } else {
+                    clear
+                };
+                let row = row()
+                    .child(
+                        div()
+                            .flex_grow_1()
+                            .flex_basis(least)
+                            .min_w_0()
+                            .child(Self::note(&said, theme)),
+                    )
+                    .children(load)
+                    .child(clear);
+                (Some(row.into_any_element()), self.refusal(theme))
             }
             (Body::Text(field), _) => (Some(field.clone().into_any_element()), None),
             (
@@ -790,7 +965,7 @@ impl Focusable for ValueEditor {
                     None => child.value.focus_handle(cx),
                 },
             ),
-            Body::Fixed | Body::Truth => self
+            Body::Fixed | Body::Truth | Body::Many(_) => self
                 .kind
                 .as_ref()
                 .map_or_else(|| self.add.clone(), |kind| kind.focus_handle(cx)),

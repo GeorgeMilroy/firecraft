@@ -304,7 +304,7 @@ impl AppView {
         });
         let value = (many.doing == Doing::Add).then(|| {
             let (draft, allowed) = (many.draft().clone(), allowed(many));
-            let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx));
+            let value = cx.new(|cx| ValueEditor::new(draft, allowed, window, cx).loads());
             events.push(cx.subscribe_in(
                 &value,
                 window,

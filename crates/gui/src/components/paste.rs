@@ -65,6 +65,12 @@ impl InputHandler for Taker {
         }
     }
 
+    /// Nothing can be typed here, so a touch screen shows no keyboard. What is pasted is handed over
+    /// all the same: the platform asks this about typing alone.
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+
     fn bounds_for_range(
         &mut self,
         _: Range<usize>,

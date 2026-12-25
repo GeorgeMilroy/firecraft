@@ -1,11 +1,14 @@
 //! The keys that do something with what has the focus: running, creating, deleting, and the query
 //! as a text; and the list of all keys.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use firecraft_gui::app::AppView;
 use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
-use gpui::Modifiers;
+use gpui::{InputPreference, KeyDownEvent, Keystroke, Modifiers, PlatformInput};
 
 use crate::changing::select_to;
 use crate::editing::{has, held};
@@ -196,6 +199,45 @@ fn a_page_reads_the_clipboard_only_when_the_browser_hands_it_over() {
     // What is typed there goes nowhere.
     types(&rig, &mut stage, "9");
     assert_eq!(limit(&mut stage), "");
+}
+
+/// Whether what has the focus takes a letter as text, as the platform asks before it shows the
+/// keyboard of a touch screen.
+fn takes_text(stage: &mut Stage<AppView>) -> bool {
+    let taken = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&taken);
+    stage.change(|_, window, cx| {
+        let watch = cx.intercept_keystrokes(move |event, _, _| {
+            seen.set(Some(
+                event.input_preference == InputPreference::CharacterInput,
+            ));
+        });
+        window.defer(cx, move |window, cx| {
+            let event = KeyDownEvent {
+                keystroke: Keystroke {
+                    key: "x".to_owned(),
+                    key_char: Some("x".to_owned()),
+                    ..Keystroke::default()
+                },
+                is_held: false,
+                prefer_character_input: true,
+            };
+            window.dispatch_event(PlatformInput::KeyDown(event), cx);
+            drop(watch);
+        });
+    });
+    taken.get().unwrap()
+}
+
+#[test]
+fn a_builder_that_waits_for_a_paste_calls_up_no_keyboard() {
+    covers!(UI: "UX-343");
+    let rig = in_a_browser();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "TextInput", "Limit");
+    assert!(takes_text(&mut stage));
+    rig.click(&mut stage, "RadioButton", "Builder");
+    assert!(!takes_text(&mut stage));
 }
 
 /// The names of the shortcuts that Settings lists.

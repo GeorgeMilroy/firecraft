@@ -1659,7 +1659,7 @@ impl AppView {
                 count = several.unread()
             ));
         }
-        said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
+        said.extend(self.block_taken(tab, cx).map(cells_words));
         if let Some((table, documents)) = self.shown_result(tab) {
             let is_gone = |key: usize| {
                 let row = documents.place_of(key).and_then(|at| documents.row(at));

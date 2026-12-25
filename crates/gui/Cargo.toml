@@ -10,7 +10,8 @@ publish.workspace = true
 
 [features]
 # Test-only (ARC-091): adds to the accessibility tree's report the states the toolkit leaves out
-# of it (disabled, invalid, busy, live, bounds), for the test kit to read (`src/semantics.rs`).
+# of it (disabled, invalid, busy, live, bounds), for the test kit to read (`src/semantics.rs`), and
+# counts how often the cells of a block are collected (`src/app/firestore/copying.rs`).
 probe = []
 
 [dependencies]

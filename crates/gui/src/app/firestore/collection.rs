@@ -449,7 +449,7 @@ impl AppView {
             let at = (tab, collection.revision());
             said.extend(self.selected_words(at, collection.selected(), is_gone));
         }
-        said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
+        said.extend(self.block_taken(tab, cx).map(cells_words));
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }

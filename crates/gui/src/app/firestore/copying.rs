@@ -14,13 +14,13 @@ use firecraft_ui_core::data_views::copy::{
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
-use gpui::App;
+use gpui::{App, Entity};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::panes::{Surface, Way};
 use super::several::TARGET;
-use crate::components::table::Block;
+use crate::components::table::{Block, Table};
 use crate::icons::Icon;
 use crate::keys;
 
@@ -55,6 +55,19 @@ impl Form {
 pub(super) struct Cells {
     pub rows: BTreeSet<usize>,
     pub columns: Vec<String>,
+}
+
+#[cfg(feature = "probe")]
+thread_local! {
+    static COLLECTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the cells of a block were collected in this thread. A test holds that drawing a frame
+/// does not do it: a block may be of every row that is loaded.
+#[cfg(feature = "probe")]
+#[must_use]
+pub fn blocks_collected() -> u64 {
+    COLLECTED.with(std::cell::Cell::get)
 }
 
 /// How large `block` is, in words.
@@ -126,18 +139,29 @@ impl AppView {
         })
     }
 
-    /// The block of cells that is taken in the table shown in `tab`; none while it is one cell alone.
+    /// The table that `tab` shows; none in a view that is another.
+    fn table_shown(&self, tab: TabId) -> Option<&Entity<Table>> {
+        if self.is_result(tab) {
+            return self.result_table(tab);
+        }
+        let way = self.current_way(tab).filter(|way| *way == Way::Table)?;
+        match self.pane(tab)?.surface(way)? {
+            Surface::Grid(table) => Some(table),
+            Surface::Cards(_) => None,
+        }
+    }
+
+    /// The block of cells that is taken in the table shown in `tab`; none while it is one cell
+    /// alone. This looks at none of its cells, so that every frame can ask it.
+    pub(super) fn block_taken(&self, tab: TabId, cx: &App) -> Option<Block> {
+        self.table_shown(tab)?.read(cx).block()
+    }
+
+    /// The same with its cells, for what is done with them.
     pub(super) fn block_in(&self, tab: TabId, cx: &App) -> Option<(Block, Cells)> {
-        let table = if self.is_result(tab) {
-            self.result_table(tab)?
-        } else {
-            let way = self.current_way(tab).filter(|way| *way == Way::Table)?;
-            match self.pane(tab)?.surface(way)? {
-                Surface::Grid(table) => table,
-                Surface::Cards(_) => return None,
-            }
-        };
-        let table = table.read(cx);
+        #[cfg(feature = "probe")]
+        COLLECTED.with(|count| count.set(count.get().saturating_add(1)));
+        let table = self.table_shown(tab)?.read(cx);
         let block = table.block()?;
         let columns = table.columns_in(&block).into_iter().map(String::from);
         let cells = Cells {

@@ -48,6 +48,8 @@ use gpui::{
     Subscription, Task, Window, WindowAppearance,
 };
 
+#[cfg(feature = "probe")]
+pub use self::firestore::copying::blocks_collected;
 use self::rows::Rows;
 pub use self::wake::Wake;
 use crate::components::field::{Breaks, TextField};

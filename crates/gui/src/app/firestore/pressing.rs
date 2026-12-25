@@ -88,7 +88,7 @@ impl AppView {
     /// Whether a block of cells is taken in the table in front, which names no document to delete.
     fn has_block_in_front(&self, cx: &App) -> bool {
         let tab = self.front.firestore_tab().map(|(tab, _)| tab);
-        tab.is_some_and(|tab| self.block_in(tab, cx).is_some())
+        tab.is_some_and(|tab| self.block_taken(tab, cx).is_some())
     }
 
     /// Chooses the entry of `offers` that is meant by `does`, or says why it cannot be chosen.

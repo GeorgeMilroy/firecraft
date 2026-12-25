@@ -1,7 +1,7 @@
 //! Blocks of cells in the table of a collection and in that of several targets: what is copied of
 //! them, what the menus and the palette offer for them, and what they leave alone.
 
-use firecraft_gui::app::AppView;
+use firecraft_gui::app::{AppView, blocks_collected};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use gpui::{Modifiers, MouseButton};
@@ -63,6 +63,28 @@ fn a_block_is_copied_as_text_and_as_typed_json() {
     assert!(!has(&mut stage, "MenuItem", "Copy 2 × 2 cells"));
     rig.press(&mut stage, "escape");
     assert!(!says(&mut stage, "2 × 2 cells"));
+}
+
+#[test]
+fn drawing_the_size_of_a_block_looks_at_none_of_its_cells() {
+    covers!(UI: "UX-105", "UX-207", "FS-211");
+    for several in [false, true] {
+        let rig = peopled();
+        let mut stage = if several { result(&rig) } else { people(&rig) };
+        drag(&rig, &mut stage, "berto", "dana");
+        assert_says(&mut stage, "3 × 1 cells");
+        let before = blocks_collected();
+        // Each of these draws the foot anew.
+        rig.press(&mut stage, "shift-right");
+        assert_says(&mut stage, "3 × 2 cells");
+        rig.press(&mut stage, "shift-right");
+        assert_says(&mut stage, "3 × 3 cells");
+        assert_eq!(blocks_collected(), before, "{several}");
+        // A copy does.
+        rig.press(&mut stage, "secondary-c");
+        assert_eq!(copied(&mut stage).lines().count(), 3);
+        assert!(blocks_collected() > before);
+    }
 }
 
 #[test]

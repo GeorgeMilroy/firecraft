@@ -6,6 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::document::Found;
+use firecraft_ui_core::app::front::firestore::document_files::FileDeed;
 use firecraft_ui_core::app::front::firestore::listed::Listed;
 use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::front::firestore::query::totals::Totals;
@@ -30,6 +31,7 @@ use crate::icons::Icon;
 pub(super) enum Then {
     Duplicate,
     Delete,
+    SaveFile,
     /// Its fields to the clipboard: as Typed JSON, or as plain JSON.
     Copy {
         typed: bool,
@@ -158,6 +160,13 @@ impl AppView {
                 .unless(busy)
                 .into(),
             Offer::Line,
+            deed(
+                tr!("Save the document to a file…"),
+                Icon::FileText,
+                Then::SaveFile,
+            )
+            .unless(self.why_no_files())
+            .into(),
             deed(
                 tr!("Copy the document as Typed JSON"),
                 Icon::Braces,
@@ -329,6 +338,13 @@ impl AppView {
         let deed = match then {
             Then::Duplicate => WriteDeed::Duplicate(tab, spot),
             Then::Delete => WriteDeed::Delete(tab, vec![spot], Among::Picked),
+            Then::SaveFile => {
+                let line = None;
+                let deed = FileDeed::Save { tab, line, spot };
+                let class = self.class;
+                self.front.perform(read(Reading::DocumentFile(deed)), class);
+                return;
+            }
             Then::Copy { typed } => {
                 if let Some(this) = self.this_of(tab) {
                     let text = if typed {

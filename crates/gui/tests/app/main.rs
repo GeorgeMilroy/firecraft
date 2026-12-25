@@ -18,6 +18,7 @@ mod columns;
 mod comparing;
 mod copying;
 mod deciding;
+mod document_files;
 mod editing;
 mod elsewhere;
 mod expanding;

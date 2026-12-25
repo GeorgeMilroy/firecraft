@@ -5,6 +5,7 @@
 //! asked about that change: an answer names the question it was given to, so a press on something
 //! that was drawn before never answers another. Nothing is sent again by itself.
 
+pub mod from_file;
 mod heard;
 
 use std::cell::RefCell;
@@ -829,6 +830,8 @@ pub enum Sheet {
     Making(Box<Making>),
     Many(Box<Many>),
     Passing(Passing),
+    /// What is typed in an editor would be replaced by a file.
+    Replacing(Box<from_file::Replacing>),
 }
 
 impl Sheet {
@@ -842,6 +845,7 @@ impl Sheet {
             Self::Making(making) => making.number,
             Self::Many(many) => many.number,
             Self::Passing(passing) => passing.number,
+            Self::Replacing(replacing) => replacing.number,
         }
     }
 }
@@ -1396,6 +1400,7 @@ impl Writing {
             Sheet::Review(Review { edit, .. }) | Sheet::Meanwhile { edit, .. } => {
                 edits.iter().any(|it| it.number == *edit)
             }
+            Sheet::Replacing(it) => edits.iter().any(|edit| edit.number == it.edit),
             _ => true,
         });
     }
@@ -2433,6 +2438,10 @@ impl Writing {
             self.answer_passing(engine, connections, answer);
             return;
         }
+        if let Sheet::Replacing(_) = sheet {
+            self.answer_replacing(answer);
+            return;
+        }
         if answer == Answer::Earlier {
             self.go_on(connections);
             return;
@@ -2493,7 +2502,7 @@ impl Writing {
             Sheet::Meanwhile { target, .. } => target,
             Sheet::Differs(differs) => &differs.target,
             Sheet::Making(making) => &making.target,
-            Sheet::Many(_) | Sheet::Passing(_) => return,
+            Sheet::Many(_) | Sheet::Passing(_) | Sheet::Replacing(_) => return,
         };
         let sends = !matches!(answer, Answer::No | Answer::Discard);
         if sends && !target.holds(connections) {
@@ -2595,7 +2604,7 @@ impl Writing {
                 };
                 self.send(engine, change, Given::default());
             }
-            Sheet::Making(_) | Sheet::Many(_) | Sheet::Passing(_) => {}
+            Sheet::Making(_) | Sheet::Many(_) | Sheet::Replacing(_) | Sheet::Passing(_) => {}
         }
     }
 

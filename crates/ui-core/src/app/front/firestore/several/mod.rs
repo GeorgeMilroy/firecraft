@@ -1798,6 +1798,14 @@ impl Several {
         row.filter(|row| !row.is_deleted())
     }
 
+    /// The database of the document at `spot`, as the target `at` has it, or else any that brought
+    /// it.
+    pub(super) fn this_at(&self, at: Option<usize>, spot: &Spot) -> Option<DatabaseName> {
+        let brought = |at: &usize| self.found_in(*at, spot).is_some();
+        let at = at.or_else(|| (0..self.shown.lines.len()).find(brought))?;
+        self.shown.lines.get(at)?.this().cloned()
+    }
+
     /// The query has a projection, so that no row is the whole document (FS-045).
     #[must_use]
     pub fn is_partial(&self) -> bool {

@@ -75,7 +75,7 @@ impl Version {
         row
     }
 
-    fn document(&self, path: &DocumentPath) -> Document {
+    pub(super) fn document(&self, path: &DocumentPath) -> Document {
         Document {
             path: path.clone(),
             fields: self.fields.clone(),

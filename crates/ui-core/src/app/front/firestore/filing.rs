@@ -26,7 +26,7 @@ use crate::wire;
 /// The label of the picker's filter, which the host translates.
 pub const QUERY_FILES: firecraft_i18n::Key = firecraft_i18n::key!("FireCraft query files");
 
-type Answer<T> = Mailbox<Result<Option<T>, Error>>;
+pub(super) type Answer<T> = Mailbox<Result<Option<T>, Error>>;
 
 /// The files that are being chosen, one for each way: the picker is the system's own window.
 #[derive(Default)]
@@ -64,13 +64,18 @@ fn filter() -> Vec<FileFilter> {
     }]
 }
 
-/// The name that is suggested for the file of a query on the collections `id`: with nothing in it
-/// that a file system may refuse or read as a folder.
-fn name_for(id: &str) -> String {
+/// `id` as a part of the name that is suggested for a file: with nothing in it that a file system
+/// may refuse or read as a folder.
+pub(super) fn plain_id(id: &str) -> String {
     let plain = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    let id: String = plain.take(FILE_NAME_CHARACTERS).collect();
+    plain.take(FILE_NAME_CHARACTERS).collect()
+}
+
+/// The name that is suggested for the file of a query on the collections `id`.
+fn name_for(id: &str) -> String {
+    let id = plain_id(id);
     if id.is_empty() {
         tr!(context: "file name", "query.json")
     } else {
@@ -78,8 +83,13 @@ fn name_for(id: &str) -> String {
     }
 }
 
-async fn write(picker: &dyn FilePicker, name: String, text: String) -> Result<Option<()>, Error> {
-    let Some(mut sink) = picker.pick_save(name, filter()).await? else {
+pub(super) async fn write(
+    picker: &dyn FilePicker,
+    name: String,
+    filters: Vec<FileFilter>,
+    text: String,
+) -> Result<Option<()>, Error> {
+    let Some(mut sink) = picker.pick_save(name, filters).await? else {
         return Ok(None);
     };
     sink.write(text.into_bytes()).await?;
@@ -151,7 +161,7 @@ impl Firestore {
         let mailbox = Mailbox::new();
         let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
         let task = reach.spawner.spawn(Box::pin(async move {
-            answer.put(write(&*picker, name, text).await);
+            answer.put(write(&*picker, name, filter(), text).await);
             wake.notify();
         }));
         match task {

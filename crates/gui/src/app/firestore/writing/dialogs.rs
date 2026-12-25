@@ -238,6 +238,7 @@ impl AppView {
             Sheet::Differs(differs) => Self::differs_words(differs),
             Sheet::Many(many) => super::many::words(many),
             Sheet::Passing(passing) => Self::passing_words(passing),
+            Sheet::Replacing(replacing) => self.replacing_words(replacing),
             Sheet::Making(making) if making.collection.is_some() => (
                 tr!("Add a collection"),
                 tr!(
@@ -532,6 +533,7 @@ impl AppView {
                 let shown = shown.into_iter().map(|differences| cx.new(|_| differences));
                 inputs.diffs = shown.collect();
             }
+            Sheet::Replacing(_) => {}
             Sheet::Passing(passing) => {
                 let named = passing_named(passing);
                 inputs.named = named.map(|it| listed(&it.done.paths, cx)).collect();
@@ -813,6 +815,13 @@ impl AppView {
                 let asks = self.front.firestore.writing.asks_log(passing.number);
                 Self::passing_layer((passing, asks), inputs, body, &back, view, theme)
             }
+            Sheet::Replacing(_) => (
+                body,
+                vec![
+                    back(tr!("Keep what is typed")).into_any_element(),
+                    yes(tr!("Replace it")).destroys(true).into_any_element(),
+                ],
+            ),
             Sheet::Many(many) => match &inputs.many {
                 Some(inputs) => Self::many_layer(many, inputs, body, cancel, theme, cx),
                 None => (body, vec![back(tr!("Close")).into_any_element()]),

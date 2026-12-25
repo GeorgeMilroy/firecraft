@@ -262,6 +262,13 @@ pub const LINE_NUMBER_WIDTH: f32 = 56.0;
 /// Typed JSON writes bytes in base64 and adds markers and indentation, so a document within its
 /// limit is written in a few times its size.
 pub const JSON_TEXT_PER_DOCUMENT_BYTE: usize = 4;
+/// The largest file that is loaded into the editor of a document of a Standard database, in bytes,
+/// and the same for an Enterprise one (FS-221).
+pub const DOCUMENT_FILE_STANDARD: usize = 16 * 1_024 * 1_024;
+pub const DOCUMENT_FILE_ENTERPRISE: usize = 64 * 1_024 * 1_024;
+/// The steps in such a file above the fields of its document: `documents`, the number of the
+/// document in it, and its `data`.
+pub const FILE_STEPS_ABOVE_FIELDS: usize = 3;
 /// The numbers of digits after the decimal separator that Settings offers (UX-212).
 pub const FRACTION_DIGITS: [u8; 7] = [0, 1, 2, 3, 4, 5, 6];
 /// The hexadecimal digits of a `\u` escape.

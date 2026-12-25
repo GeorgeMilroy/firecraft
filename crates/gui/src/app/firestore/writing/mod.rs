@@ -6,6 +6,7 @@
 
 mod cell;
 mod dialogs;
+mod files;
 mod many;
 
 use std::collections::HashMap;
@@ -710,6 +711,7 @@ impl AppView {
             .child(save)
             .child(leave)
             .children(forms)
+            .child(self.edit_files_button(number, cx))
             .child(say(
                 &state,
                 Type::Caption,
@@ -815,6 +817,7 @@ impl AppView {
                 banner("meanwhile", Status::Warning, &said, vec![look], theme).into_any_element(),
             );
         }
+        notes.extend(self.loaded_note(edit, theme));
         // JSON says at its text what is wrong.
         let form = edit.drafts().borrow().form();
         if let Some(fault) = verdict
@@ -958,7 +961,7 @@ impl AppView {
         let mut offers: Vec<Offer> = Vec::new();
         if let Some(spot) = one {
             let document = self.name_away(tab, &spot);
-            let edited = spot.clone();
+            let (edited, saved) = (spot.clone(), spot.clone());
             offers.push(
                 Deed::does(
                     tr!("Edit the document"),
@@ -986,6 +989,7 @@ impl AppView {
                 .unless(locked.clone())
                 .into(),
             );
+            offers.push(self.save_file_offer(tab, None, &saved).into());
         }
         let count = all.len();
         if several {
@@ -1086,6 +1090,7 @@ impl AppView {
                     .shortcut(Some(keys::shown(shortcuts::SAVE)))
                     .into(),
                 );
+                offers.extend(self.edit_file_offers(edit.number));
             }
             let (count, loaded) = self.loaded_spots(tab);
             offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None));

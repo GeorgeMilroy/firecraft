@@ -803,6 +803,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The Typed JSON editor formats its text without changing a number or a type, wraps long lines,
   inserts a snippet for every marker, shows times in the display time zone and where a reference
   leads, and offers to open a web address.
+- A document can be saved to a Typed JSON file from its menus and from its editor, and loaded from
+  one into the editor, which sends nothing before it is saved. What is typed is replaced only after a
+  question.
 
 ### Changed
 

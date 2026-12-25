@@ -12,6 +12,7 @@ use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Times
 use firecraft_model::typed_json::HashRule;
 
 use super::check::Check;
+use super::document_files::Loaded as FileLoaded;
 use super::drafts::{Drafts, Shared, Verdict};
 use super::sending::Loaded;
 use super::spot::Spot;
@@ -112,6 +113,16 @@ impl Meanwhile {
     }
 }
 
+/// What a file says of its document besides the fields. It is shown and not used (FS-221).
+#[derive(Clone, PartialEq, Eq)]
+pub struct FromFile {
+    /// The name of the file.
+    pub name: String,
+    pub path: DocumentPath,
+    pub created: Option<Timestamp>,
+    pub updated: Option<Timestamp>,
+}
+
 /// A save that was sent and has not succeeded yet.
 struct Attempt {
     /// The whole document as it is meant to be.
@@ -144,6 +155,8 @@ pub struct Edit {
     drafts: Shared,
     /// Where its values come from: a paste stays one, whatever is typed beside it (UX-206).
     from: ValuesFrom,
+    /// The file that was loaded into it last.
+    loaded: Option<FromFile>,
     pub(super) state: State,
     attempt: Option<Attempt>,
     /// Why the last save was refused.
@@ -184,6 +197,7 @@ impl Edit {
             opened,
             drafts: Rc::new(RefCell::new(drafts)),
             from: ValuesFrom::Typed,
+            loaded: None,
             state: State::Open,
             attempt: None,
             problem: None,
@@ -196,6 +210,26 @@ impl Edit {
         self.drafts.borrow_mut().take(fields);
         self.from = ValuesFrom::Pasted;
         self
+    }
+
+    /// Puts the fields of a file, whose `text` they are, in place of what is typed. Whatever is
+    /// typed beside them, they were not typed.
+    pub(super) fn load(&mut self, loaded: FileLoaded, text: String) {
+        self.drafts.borrow_mut().load(text);
+        self.from = ValuesFrom::File;
+        self.problem = None;
+        self.loaded = Some(FromFile {
+            name: loaded.name,
+            path: loaded.document.path,
+            created: loaded.document.create_time,
+            updated: loaded.document.update_time,
+        });
+    }
+
+    /// The file that was loaded into it last.
+    #[must_use]
+    pub const fn from_file(&self) -> Option<&FromFile> {
+        self.loaded.as_ref()
     }
 
     /// Whether what it holds was pasted.

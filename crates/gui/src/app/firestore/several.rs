@@ -998,6 +998,7 @@ impl AppView {
             .into()
         });
         if documents.there(row).is_some() {
+            offers.push(self.save_file_offer(tab, line, &spot).into());
             offers.extend(about(&name, whole.into()));
         }
         offers.push(Offer::Line);

@@ -532,12 +532,18 @@ pub fn check(text: &str, cx: &EditContext<'_>) -> Checked {
     check_counting(text, cx, &mut 0)
 }
 
+/// The largest text that [`check`] reads for a database of this edition, in bytes.
+#[must_use]
+pub fn max_text_bytes(edition: Edition) -> usize {
+    usize::try_from(edition.max_document_bytes())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(JSON_TEXT_PER_DOCUMENT_BYTE)
+}
+
 /// [`check`], adding to `work` the bytes read to find the places of the problems.
 fn check_counting(text: &str, cx: &EditContext<'_>, work: &mut usize) -> Checked {
     let outline = Outline::of(text, false);
-    let max_bytes = usize::try_from(cx.edition.max_document_bytes())
-        .unwrap_or(usize::MAX)
-        .saturating_mul(JSON_TEXT_PER_DOCUMENT_BYTE);
+    let max_bytes = max_text_bytes(cx.edition);
     let limits = Limits {
         max_bytes,
         max_depth: MAX_JSON_DEPTH,

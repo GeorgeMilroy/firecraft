@@ -16,6 +16,7 @@ pub mod columns;
 mod counting;
 pub mod databases;
 pub mod document;
+pub mod document_files;
 pub mod drafts;
 pub mod edit;
 pub mod filing;
@@ -188,6 +189,8 @@ pub enum Reading {
     /// Saves the query that is written in a tab to a file, or opens one from a file (FS-214).
     SaveFile(TabId),
     OpenFile,
+    /// Saves a document to a file, or loads one into its editor (FS-221).
+    DocumentFile(document_files::FileDeed),
     /// Brings in the saved queries that were read of a file, or does not (FS-058).
     Import(bool),
     /// What is asked of the runs and the saved queries.
@@ -311,6 +314,8 @@ pub struct Firestore {
     /// The runs and the saved queries.
     pub library: Library,
     pub filing: filing::Filing,
+    /// The files of documents that are being chosen.
+    files: document_files::DocumentFiles,
     /// What a query asks for before it runs.
     pub asking: Option<Asking>,
     /// The documents that are edited, and the changes on their way.
@@ -1640,7 +1645,7 @@ impl Firestore {
                 }
             }
             // They need the file picker, which the front has.
-            Reading::SaveFile(_) | Reading::OpenFile => {}
+            Reading::SaveFile(_) | Reading::OpenFile | Reading::DocumentFile(_) => {}
             Reading::Import(go_on) => self.answer_import(invoker, go_on),
             Reading::Library(deed) => self.do_deed(invoker, workspace, connections, deed),
             Reading::Delete(true) => self.library.confirm_delete(invoker),
@@ -2154,6 +2159,7 @@ impl Firestore {
             self.read_library(engine, state);
         }
         let filed = self.follow_files(connections);
+        self.follow_document_files();
         let reader = Reader::new(engine, &self.endings, &self.sizes, &self.waits);
         let mut leads = false;
         if let Some(found) = found {
@@ -2339,6 +2345,7 @@ mod tests {
     mod away;
     mod by_itself;
     mod changed_project;
+    mod document_files;
     mod filing;
     mod going;
     mod ids;

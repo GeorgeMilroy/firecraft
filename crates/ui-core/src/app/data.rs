@@ -718,6 +718,8 @@ pub fn filter_label(key: &str) -> String {
         firecraft_i18n::translate(super::exporting_log::LOG_FILES)
     } else if key == super::front::firestore::filing::QUERY_FILES.english() {
         firecraft_i18n::translate(super::front::firestore::filing::QUERY_FILES)
+    } else if key == super::front::firestore::document_files::DOCUMENT_FILES.english() {
+        firecraft_i18n::translate(super::front::firestore::document_files::DOCUMENT_FILES)
     } else if key == super::add::KEY_FILES.english() {
         firecraft_i18n::translate(super::add::KEY_FILES)
     } else if key == super::add::google::CLIENT_FILES.english() {
@@ -760,9 +762,19 @@ pub async fn read_import(picker: &dyn FilePicker) -> Result<Option<Chosen>, Erro
 
 /// Reads `source` a piece at a time, up to `limit` bytes.
 pub(crate) async fn read_chosen(
-    mut source: Box<dyn FileSource>,
+    source: Box<dyn FileSource>,
     limit: usize,
 ) -> Result<Chosen, Error> {
+    let (name, bytes) = read_bytes(source, limit).await?;
+    let contents = String::from_utf8(bytes).ok();
+    Ok(Chosen { name, contents })
+}
+
+/// The same for a file that need not be text: its name as it is shown, and its bytes.
+pub async fn read_bytes(
+    mut source: Box<dyn FileSource>,
+    limit: usize,
+) -> Result<(String, Vec<u8>), Error> {
     let mut bytes = Vec::new();
     while bytes.len() < limit {
         let wanted = limit.saturating_sub(bytes.len());
@@ -775,8 +787,7 @@ pub(crate) async fn read_chosen(
     let name = view::file_name(source.name());
     // The file is no longer needed: it is closed before anything else happens (SEC-006).
     drop(source);
-    let contents = String::from_utf8(bytes).ok();
-    Ok(Chosen { name, contents })
+    Ok((name, bytes))
 }
 
 /// How many changes an import makes: the settings it changes, when that section is chosen, the

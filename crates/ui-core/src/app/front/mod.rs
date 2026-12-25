@@ -1407,6 +1407,7 @@ impl Front {
             reading,
             Reading::SaveFile(_)
                 | Reading::OpenFile
+                | Reading::DocumentFile(_)
                 | Reading::Library(LibraryDeed::SaveToFile(_) | LibraryDeed::OpenFromFile)
         ) {
             let reach = Reach {
@@ -1416,6 +1417,10 @@ impl Front {
                 wake: &self.wake,
             };
             match reading {
+                Reading::DocumentFile(deed) => {
+                    self.firestore
+                        .file_document(&reach, &deed, self.clock.now_utc());
+                }
                 Reading::SaveFile(tab) => self.firestore.save_file(&reach, tab),
                 Reading::Library(LibraryDeed::SaveToFile(which)) => {
                     self.firestore.save_queries(&reach, which);

@@ -282,6 +282,18 @@ impl Drafts {
         Ok(())
     }
 
+    /// Shows `text`, which is written of the fields of a file, in place of what is typed (FS-221).
+    /// It is typed as Typed JSON, where a value that `FireCraft` does not edit is compared with the
+    /// one that was read (FS-094).
+    pub(super) fn load(&mut self, text: String) {
+        self.text = text;
+        self.base_text = fields_text(&self.base, &self.this);
+        self.changing = None;
+        self.form = Form::Json;
+        self.reshaped();
+        self.judge();
+    }
+
     /// Whether another field of the same map has the name of the one at `at` (FS-084).
     #[must_use]
     pub fn has_namesake(&self, at: &[usize]) -> bool {

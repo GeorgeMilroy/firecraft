@@ -327,6 +327,7 @@ fn a_part_of_the_path_is_peeked_at_where_it_is_a_document() {
             "Add a collection…",
             "Start after this document",
             "Delete the document…",
+            "Save the document to a file…",
             "Copy the document as Typed JSON",
             "Copy as plain JSON, which loses types",
             "Copy the path up to here",

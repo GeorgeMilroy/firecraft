@@ -1241,7 +1241,8 @@ impl AppView {
     ) -> Option<usize> {
         let row = self.found_again(pointed, window, cx)?;
         if self.value_at(pointed.tab, row, column).is_none() {
-            let said = tr!("The document does not have this field any more, so nothing was done.");
+            let why = self.no_value(pointed.tab, column);
+            let said = tr!("{reason} Nothing was done.", reason = why);
             self.say_briefly(said, window, cx);
             return None;
         }

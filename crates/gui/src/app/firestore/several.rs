@@ -67,7 +67,7 @@ use crate::theme::Theme;
 
 /// The column that names the target. No field has this name: a path as it is written has no
 /// slash outside of backquotes.
-const TARGET: &str = "//";
+pub(super) const TARGET: &str = "//";
 
 /// The bits of a row's key that say which document of its target it is. The others say which
 /// target, of which there are twenty at most.
@@ -799,11 +799,7 @@ impl AppView {
         let Some((table, documents)) = self.shown_result(tab) else {
             return;
         };
-        let name = match documents.columns.get(column) {
-            _ if column == TARGET => tr!("Target"),
-            Some((ColumnKey::Field(path), _)) => path.format(),
-            _ => tr!("ID"),
-        };
+        let name = self.called(tab, column);
         let (Some(value), Some(this), Some(document)) = (
             documents.value(row, column),
             documents.this(row).cloned(),
@@ -818,6 +814,7 @@ impl AppView {
     fn expand_result_offer(&self, tab: TabId, row: usize, column: &str) -> Option<Offer> {
         let (_, documents) = self.shown_result(tab)?;
         let absent = documents.value(row, column).is_none();
+        let absent = absent.then(|| self.no_value(tab, column));
         let (before, column) = (documents.clone(), column.to_owned());
         let deed = Deed::does(
             tr!("Expand value"),
@@ -831,7 +828,6 @@ impl AppView {
                 }
             },
         );
-        let absent = absent.then(|| tr!("The document does not have this field."));
         Some(deed.unless(absent).into())
     }
 
@@ -924,7 +920,7 @@ impl AppView {
         };
         let one = BTreeSet::from([row]);
         let absent = documents.value(row, column).is_none();
-        let absent = absent.then(|| tr!("The document does not have this field."));
+        let absent = absent.then(|| self.no_value(tab, column));
         cell.push(
             copies(
                 tr!("Copy the value"),
@@ -946,11 +942,7 @@ impl AppView {
             .unless(absent)
             .into(),
         );
-        let field = match documents.columns.get(column) {
-            Some((ColumnKey::Field(path), _)) => short(&path.format()),
-            _ if column == TARGET => tr!("Target"),
-            _ => tr!("ID"),
-        };
+        let field = short(&self.called(tab, column));
         let of = tr!(
             "{field} of {document}",
             field = field,

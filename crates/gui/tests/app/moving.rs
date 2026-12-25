@@ -247,7 +247,10 @@ fn a_value_that_went_meanwhile_is_not_copied_as_an_empty_one() {
     rig.settle(&mut stage);
     stage.set_clipboard("before");
     rig.click(&mut stage, "MenuItem", "Copy the value");
-    assert_says(&mut stage, "does not have this field any more");
+    assert_says(
+        &mut stage,
+        "The document does not have this field. Nothing was done.",
+    );
     assert_eq!(stage.clipboard().unwrap(), "before");
 }
 

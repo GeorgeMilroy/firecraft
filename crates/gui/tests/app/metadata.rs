@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::columns::{of_header, wide};
 use crate::firestore::{collection, ids, menu_of, select, stocked};
+use crate::menus::palette_offers;
 use crate::pictures::pictures;
 use crate::rig::Rig;
 use crate::say::{assert_says, fill, has, says};
@@ -112,6 +113,53 @@ fn a_page_of_a_query_says_when_it_was_read_and_a_listing_does_not_know() {
     rig.click(&mut stage, "MenuItem", "Show paths without documents");
     assert_eq!(count(&mut stage, "2026-12-19"), 0);
     assert_eq!(count(&mut stage, "not known"), 7);
+}
+
+/// What the open menu says of its entry `name`: whether it can be chosen, and what is said to it.
+fn entry(stage: &mut Stage<AppView>, name: &str) -> (bool, String) {
+    let entry = stage.node("MenuItem", name);
+    (!entry.disabled, entry.description.clone())
+}
+
+#[test]
+fn a_cell_of_them_is_called_by_its_column_and_lacks_no_field() {
+    covers!(UI: "UX-203", "UX-107", "UX-028", "FS-211");
+    let not_known = "This is not known of the document.";
+    for several in [false, true] {
+        let rig = peopled();
+        let mut stage = if several {
+            result(&rig)
+        } else {
+            let mut stage = rig.mount(wide());
+            collection(&rig, &mut stage, "users");
+            stage
+        };
+        makes_room(&rig, &mut stage);
+        shows(&rig, &mut stage, &["Full path", "Read"]);
+        menu_of(&rig, &mut stage, "GridCell", "users/berto");
+        rig.click(&mut stage, "MenuItem", "Expand value");
+        assert!(has(&mut stage, "Dialog", "Full path of berto"), "{several}");
+        rig.press(&mut stage, "escape");
+        // Away from the menu the entry says of which cell it is.
+        let of = if several { "users/berto" } else { "berto" };
+        let entries = [
+            "Expand value",
+            "Copy the value",
+            "Copy the value as Typed JSON",
+        ];
+        let entries = entries.map(|entry| format!("Full path of {of}: {entry}"));
+        palette_offers(&rig, &mut stage, &entries.into());
+        if several {
+            continue;
+        }
+        rig.click(&mut stage, "Button", "Actions for users");
+        rig.click(&mut stage, "MenuItem", "Show paths without documents");
+        menu_of(&rig, &mut stage, "GridCell", "not known");
+        for name in ["Expand value", "Copy the value"] {
+            let (usable, said) = entry(&mut stage, name);
+            assert!(!usable && said.contains(not_known), "{name}: {said}");
+        }
+    }
 }
 
 #[test]

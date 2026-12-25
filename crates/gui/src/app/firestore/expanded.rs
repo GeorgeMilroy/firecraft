@@ -120,11 +120,7 @@ impl AppView {
     pub(super) fn value_at(&self, tab: TabId, row: usize, column: &str) -> Option<(String, Value)> {
         match self.pane(tab)?.held(self.current_way(tab)?)? {
             Held::Documents(documents) => {
-                let name = match documents.key(column)?.field() {
-                    Some(path) => path.format(),
-                    None => tr!("ID"),
-                };
-                Some((name, documents.value(row, column)?))
+                Some((self.called(tab, column), documents.value(row, column)?))
             }
             Held::Nodes(nodes) => Some((nodes.raw_name(row), nodes.value(row)?.clone())),
             Held::Lines(_) => None,
@@ -133,6 +129,7 @@ impl AppView {
 
     pub(super) fn expand_offer(&self, tab: TabId, row: usize, column: &str) -> Offer {
         let absent = self.value_at(tab, row, column).is_none();
+        let absent = absent.then(|| self.no_value(tab, column));
         let column = column.to_owned();
         let way = self.current_way(tab);
         let pointed = way.and_then(|way| self.pointed(tab, way, row));
@@ -147,7 +144,7 @@ impl AppView {
                 }
             },
         )
-        .unless(absent.then(|| tr!("The document does not have this field.")))
+        .unless(absent)
         .into()
     }
 

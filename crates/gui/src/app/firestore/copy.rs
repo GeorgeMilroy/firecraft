@@ -845,9 +845,7 @@ impl AppView {
                     }
                 }
             };
-            let absent = value
-                .is_none()
-                .then(|| tr!("The document does not have this field."));
+            let absent = value.is_none().then(|| self.no_value(tab, column));
             cell.push(self.expand_offer(tab, row, column));
             cell.push(
                 Deed::does(tr!("Copy the value"), Some(Icon::Copy), copies(Form::Tabs))
@@ -870,7 +868,7 @@ impl AppView {
         }
         if !cell.is_empty() {
             offers.push(Offer::Line);
-            let shown = field.map_or_else(|| tr!("ID"), |path| short(&path.format()));
+            let shown = short(&self.called(tab, column));
             let of = tr!(
                 "{field} of {document}",
                 field = shown,

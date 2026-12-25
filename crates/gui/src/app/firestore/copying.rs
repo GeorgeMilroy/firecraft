@@ -9,12 +9,15 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, columns_json, tab_separated, typed_rows,
 };
+use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
 use gpui::App;
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::panes::{Surface, Way};
+use super::several::TARGET;
 use crate::components::table::Block;
 use crate::icons::Icon;
 use crate::keys;
@@ -99,6 +102,31 @@ impl AppView {
         columns
             .map(|column| (column.name(), laid.label(column)))
             .collect()
+    }
+
+    /// The column of `tab` with this name, with what its header says of it.
+    fn column_of<'a>(&'a self, tab: TabId, name: &str) -> Option<(&'a ColumnKey, String)> {
+        let laid = self.front.firestore.laid(tab)?;
+        let column = laid.columns().iter().find(|it| it.name() == name)?;
+        Some((&column.key, laid.label(column)))
+    }
+
+    /// What the column with this name is called, as its header says it.
+    pub(super) fn called(&self, tab: TabId, name: &str) -> String {
+        if self.is_result(tab) && name == TARGET {
+            return tr!("Target");
+        }
+        let known = self.column_of(tab, name).map(|(_, label)| label);
+        known.unwrap_or_else(|| inert(name).0)
+    }
+
+    /// Why a cell of the column with this name, which has no value in it, is not used. What is
+    /// known about a document besides its fields is no field that it could lack.
+    pub(super) fn no_value(&self, tab: TabId, name: &str) -> String {
+        match self.column_of(tab, name) {
+            Some((ColumnKey::Metadata(_), _)) => tr!("This is not known of the document."),
+            _ => tr!("The document does not have this field."),
+        }
     }
 
     /// What the menus offer for the block of cells in `tab` where `row` is one of its rows. `copy`

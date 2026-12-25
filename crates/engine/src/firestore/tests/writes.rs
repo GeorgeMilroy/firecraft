@@ -1228,6 +1228,98 @@ fn a_cancel_does_not_drop_a_change_that_left() {
     assert!(early.log().is_empty());
 }
 
+/// The entry of the one change of `project`, as the tab that holds the store now reads it.
+fn entry_left(project: &Project) -> Value {
+    let next = rig_with(&project.source);
+    let listed = next.ok("activity.list", &json!({}));
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    entries[0].clone()
+}
+
+/// A tab that loses the store waits for no change it has sent, whatever became of it: it ends at
+/// once as unknown, sends nothing more and writes no outcome (ARC-045). The clock stands still
+/// throughout, so that no time limit ends it.
+#[test]
+fn a_change_that_left_is_not_waited_for_once_the_store_is_lost() {
+    covers!("ARC-045", "ARC-037");
+    let commit = place("POST", GOOGLE, &format!("{ROOT}:commit"));
+    // No answer ever; an answer that has begun to arrive; a refusal that is tried again later;
+    // and one that the user had cancelled before.
+    for case in ["silent", "arriving", "tried again", "cancelled"] {
+        let project = project();
+        match case {
+            "arriving" => project.rig.firestore.stall(&commit, "{"),
+            "tried again" => project.fate([Fate::Fails(503), Fate::Silent]),
+            _ => project.fate([Fate::Silent]),
+        }
+        let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+        let mut invocation = project.rig.writer().invoke(UPDATE, &params);
+        project.rig.spawner.run_until_stalled();
+        if case == "cancelled" {
+            invocation.cancel();
+            project.rig.spawner.run_until_stalled();
+        }
+        assert_eq!(project.commits().len(), 1, "{case}");
+        assert!(!invocation.is_ended(), "{case}");
+        let requests = project.requests();
+
+        let other = project.source.lock.take_over();
+        project.rig.spawner.run_until_stalled();
+        assert!(invocation.is_ended(), "{case}");
+        let error = block_on(invocation.outcome()).unwrap().unwrap_err();
+        let code = error.code().as_str();
+        assert_eq!(code, "firestore.write_outcome_unknown", "{case}");
+        assert_eq!(error.category(), Category::Conflict, "{case}");
+        // Nothing is sent again, however much later.
+        while let Some(wait) = project.rig.clock.nearest_sleeper() {
+            project.rig.clock.advance(wait);
+            if project.rig.spawner.run_until_stalled() == 0 {
+                break;
+            }
+        }
+        assert_eq!(project.requests(), requests, "{case}");
+        drop(other);
+        let entry = entry_left(&project);
+        assert_eq!(entry["outcome"], "unknown", "{case}");
+        assert!(entry["counts"].is_null(), "no outcome was written: {case}");
+    }
+}
+
+/// An answer that is there as the store is lost is told as it is, though no outcome can be written
+/// any more; a change that has not left is not sent, and a read goes on (ARC-045).
+#[test]
+fn the_loss_of_the_store_stops_what_has_not_left_and_no_read() {
+    covers!("ARC-045");
+    let project = self::project();
+    let (lock, kept) = (project.source.lock.clone(), Arc::new(Mutex::new(None)));
+    let guard = Arc::clone(&kept);
+    project.fate([Fate::After(Box::new(move |_| {
+        *guard.lock().unwrap() = Some(lock.take_over());
+    }))]);
+    let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+    let done = project.change(UPDATE, &params, None);
+    assert_eq!(done.outcome.unwrap()["outcome_logged"], false);
+    kept.lock().unwrap().take();
+    assert!(entry_left(&project)["counts"].is_null());
+
+    let project = self::project();
+    let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
+    let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+    project.rig.firestore.hang(&read);
+    let mut change = project.rig.writer().invoke(UPDATE, &params);
+    let got = project.params(&json!({"path": "users/bob"}));
+    let reading = project.rig.writer().invoke("firestore.documents.get", &got);
+    project.rig.spawner.run_until_stalled();
+    assert!(!change.is_ended() && !reading.is_ended());
+    let _other = project.source.lock.take_over();
+    project.rig.spawner.run_until_stalled();
+    let ended = block_on(change.outcome()).unwrap().unwrap_err();
+    assert_eq!(ended.category(), Category::Cancelled);
+    assert!(project.commits().is_empty());
+    assert!(!reading.is_ended(), "a read is not stopped");
+}
+
 // ----- the log ---------------------------------------------------------------------------------
 
 #[test]

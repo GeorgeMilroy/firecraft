@@ -19,10 +19,15 @@
 //! A program that ends between 3 and 6 leaves an entry without an outcome: "outcome unknown". No
 //! step writes an outcome that is not known.
 //!
+//! When this instance loses the store to another tab after 3, the change is waited for no longer
+//! (ARC-045): not sent if it had not left, and "outcome unknown" if it had, with nothing read and
+//! nothing written.
+//!
 //! What differs from the version a change was made on is remote data. It goes to the caller as a
 //! partial result ([`Differing`]) before the error, which names rules and numbers alone (SEC-091).
 
 use std::collections::BTreeMap;
+use std::task::Poll;
 use std::time::Duration;
 
 use firecraft_clients::firestore::{
@@ -40,6 +45,7 @@ use firecraft_model::{
     Category, Effect, Error, ErrorCode, FactValue, Level, Record, StaticText, error_code, text,
 };
 use firecraft_store::activity::{self, ActivityEntry, Intended, Outcome, UndoSnapshot};
+use firecraft_store::errors::STORE_LOST;
 use firecraft_store::records::{ConnectionRecord, Environment, ResourceKind};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -53,7 +59,7 @@ use crate::commands::firestore::typed;
 use crate::connections::emulators::firestore_host;
 use crate::dispatch::{judge_change, refusal};
 use crate::given::{Given, StatedChange};
-use crate::local::hex;
+use crate::local::{StoreState, hex};
 use crate::meter::PathKey;
 use crate::safety::{self, Caller, Judged, NamedResource, NotUndoable};
 use crate::settings::Settings;
@@ -1377,8 +1383,27 @@ pub(crate) async fn send(
     drop(slot);
     context.local().changed(|changes| changes.activity = true);
 
-    let outcome = commit(&reach.retrier(), database, &writes, start_by).await;
-    let ended = settle(context, reach, database, &plan, outcome, &intended, keeps).await;
+    if context.is_store_lost() {
+        // Nothing has left: the entry stays without an outcome, which only its holder may write.
+        return Err(safety::log_unavailable(
+            &StoreState::HeldElsewhere.unavailable(),
+        ));
+    }
+    let retrier = reach.retrier();
+    let sent = commit(&retrier, database, &writes, start_by);
+    let ended = match unless_store_lost(context, sent).await {
+        Some(outcome) => settle(context, reach, database, &plan, outcome, &intended, keeps).await,
+        None => Ended {
+            result: Err(Error::new(Category::Conflict, OUTCOME_UNKNOWN)
+                .with_fact(text!("cause"), STORE_LOST.text())),
+            outcome: Outcome::Unknown,
+            counts: Counts {
+                unknown: count(items.len()),
+                ..Counts::default()
+            },
+            versions: Vec::new(),
+        },
+    };
     if ended.counts != Counts::default() {
         let paths: Vec<DocumentPath> = items.iter().map(|item| item.path.clone()).collect();
         reach.report(name.database(), counted_under(&paths), &ended.counts);
@@ -1416,10 +1441,25 @@ pub(crate) async fn send(
     })
 }
 
+/// What `sent` comes to, or `None`, and the request dropped, once this instance has lost the store
+/// (ARC-045). An answer that is there already counts.
+async fn unless_store_lost<T>(context: &Context, sent: impl Future<Output = T>) -> Option<T> {
+    let mut sent = std::pin::pin!(sent);
+    std::future::poll_fn(|task| match sent.as_mut().poll(task) {
+        Poll::Ready(outcome) => Poll::Ready(Some(outcome)),
+        Poll::Pending if context.is_store_lost() => Poll::Ready(None),
+        Poll::Pending => Poll::Pending,
+    })
+    .await
+}
+
 /// Completes the entry with the outcome. One that cannot be written leaves the entry without an
 /// outcome, "outcome unknown", which is true of what the log knows: a tab that lost the store
 /// writes none (ARC-045).
 async fn complete(context: &Context, number: u64, ended: &Ended, plan: &Plan) -> bool {
+    if context.is_store_lost() {
+        return false;
+    }
     let items = count(plan.items.len());
     let counts = activity::Counts {
         changed: if ended.outcome == Outcome::Succeeded {

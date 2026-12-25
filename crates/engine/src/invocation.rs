@@ -45,6 +45,10 @@
 //! its activity entry is written until the entry holds its outcome, the command keeps itself
 //! running ([`Kept`]), and the invocation then ends with what the change came to (ARC-037).
 //!
+//! The loss of the store to another tab is stronger than a cancel (ARC-045): it cancels every
+//! running invocation that changes remote data, and a change that has left is waited for no
+//! longer. Its outcome is then unknown, and is said to be.
+//!
 //! A cancel that arrives after the end has been queued changes nothing.
 //!
 //! # One consumer, and a bounded queue
@@ -187,6 +191,8 @@ pub(crate) trait Emitter: MaybeSend + MaybeSync {
     fn keep(&self) -> bool;
     /// Lets a cancel drop the work again.
     fn let_go(&self);
+    /// Whether the invocation was stopped because this instance lost the store (ARC-045).
+    fn is_store_lost(&self) -> bool;
     /// Where the run says which entry of the query history it became.
     fn history(&self) -> &RunRecord;
 }
@@ -218,6 +224,8 @@ struct State<T> {
     cancelled: bool,
     /// The work goes on through a cancel for now ([`Kept`]).
     kept: bool,
+    /// The instance lost the store while the invocation ran ([`Stop::store_lost`]).
+    store_lost: bool,
     /// The handle has been dropped: nobody will read what is queued.
     consumer_gone: bool,
     /// Wakes whoever awaits the next event.
@@ -273,6 +281,7 @@ impl<T> Channel<T> {
                 closed: false,
                 cancelled: false,
                 kept: false,
+                store_lost: false,
                 consumer_gone: false,
                 consumer: None,
                 task: None,
@@ -406,6 +415,24 @@ impl<T> Channel<T> {
         }
     }
 
+    /// This instance lost the store (ARC-045): the invocation is cancelled, and work kept
+    /// through a cancel is polled so that it notices ([`Emitter::is_store_lost`]).
+    fn store_lost(&self) {
+        let task = {
+            let mut state = self.lock();
+            if state.closed {
+                return;
+            }
+            state.store_lost = true;
+            state.task.clone()
+        };
+        self.cancel();
+        // The cancel wakes nobody when the user had cancelled before.
+        if let Some(task) = task {
+            task.wake();
+        }
+    }
+
     /// The handle is gone: drop what it would have read, and let waiting commands go on.
     fn consumer_dropped(&self) {
         let producers: Vec<Waker> = {
@@ -532,6 +559,10 @@ impl<T: MaybeSend> Emitter for Channel<T> {
 
     fn let_go(&self) {
         self.lock().kept = false;
+    }
+
+    fn is_store_lost(&self) -> bool {
+        self.lock().store_lost
     }
 
     fn history(&self) -> &RunRecord {
@@ -738,6 +769,18 @@ impl std::fmt::Debug for Canceller {
 /// Cancellation without the type of the result.
 trait Cancel: MaybeSend + MaybeSync {
     fn cancel(&self);
+}
+
+/// A running invocation that changes remote data, stopped when this instance loses the store.
+pub(crate) trait Stop: MaybeSend + MaybeSync {
+    /// Cancels the invocation because of the loss (ARC-045).
+    fn store_lost(&self);
+}
+
+impl<T: MaybeSend> Stop for Channel<T> {
+    fn store_lost(&self) {
+        Self::store_lost(self);
+    }
 }
 
 impl<T: MaybeSend> Cancel for Channel<T> {

@@ -18,7 +18,7 @@ pub(crate) mod vault;
 pub(crate) mod views;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
@@ -35,7 +35,7 @@ use firecraft_store::layout::RECORDS;
 use firecraft_store::{Fencing, Store, migrations};
 
 use crate::connections::{self, Book, ConnectionChanges, Net};
-use crate::invocation::Notify;
+use crate::invocation::{Notify, Stop};
 use crate::spec::StoreNeed;
 
 pub(crate) use lock::{AsyncLock, Held};
@@ -228,6 +228,9 @@ pub(crate) struct Slot {
     /// The instance lock, held from the first time the store or its ports were needed until the
     /// program ends or another instance takes it (ARC-045).
     guard: Option<Box<dyn InstanceGuard>>,
+    /// Whether what follows the loss of that lock was done at once: by the task that waits for
+    /// it or by the next use of the store, whichever came first.
+    loss_followed: Arc<AtomicBool>,
     /// Whether the lock was just let go, to be asked for anew.
     asks_anew: bool,
     kv: Option<Arc<dyn KvStore>>,
@@ -305,6 +308,8 @@ pub(crate) struct Local {
     /// This, for the task that waits for the loss of the instance lock. Weak: the task never
     /// keeps the engine.
     me: OnceLock<Weak<Self>>,
+    /// The running invocations that change remote data, which a loss of the store stops.
+    changing: Mutex<Vec<Weak<dyn Stop>>>,
     /// Runs retention on tasks of its own (LOC-032).
     pub(crate) runner: retention::Runner,
     /// Writes the names listings saw and the usage history on tasks of their own (UX-026,
@@ -372,6 +377,7 @@ impl Local {
             changes,
             notify,
             me: OnceLock::new(),
+            changing: Mutex::new(Vec::new()),
             runner,
             background,
             views: views::SessionViews::default(),
@@ -385,6 +391,27 @@ impl Local {
     /// Tells this what it is shared as: whoever makes it does so before anything is opened.
     pub(crate) fn known_as(&self, me: &Arc<Self>) {
         let _ = self.me.set(Arc::downgrade(me));
+    }
+
+    /// Keeps `running`, an invocation that changes remote data, to be stopped if this instance
+    /// loses the store (ARC-045).
+    pub(crate) fn changes_remote_data(&self, running: &Arc<dyn Stop>) {
+        let mut changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        changing.retain(|known| known.strong_count() > 0);
+        changing.push(Arc::downgrade(running));
+    }
+
+    /// Stops the running invocations that change remote data, once for each loss. It needs no
+    /// hold of the store, which a long read may have.
+    fn stop_changes(&self, followed: &AtomicBool) {
+        if followed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let changing =
+            std::mem::take(&mut *self.changing.lock().unwrap_or_else(PoisonError::into_inner));
+        for running in changing.iter().filter_map(Weak::upgrade) {
+            running.store_lost();
+        }
     }
 
     /// The token driver, the safety policy's marks and the network ports.
@@ -578,7 +605,8 @@ impl Local {
             }
             match granted {
                 Some(guard) => {
-                    self.watch(&*guard);
+                    slot.loss_followed = Arc::default();
+                    self.watch(&*guard, Arc::clone(&slot.loss_followed));
                     slot.guard = Some(guard);
                 }
                 None => return Ok(false),
@@ -598,7 +626,7 @@ impl Local {
     /// Waits on a task for another instance to take the lock of `guard`, so that the interface
     /// learns of it at once and not at its next change (ARC-045). A spawner that refuses leaves
     /// it to the next use of the store.
-    fn watch(&self, guard: &dyn InstanceGuard) {
+    fn watch(&self, guard: &dyn InstanceGuard, followed: Arc<AtomicBool>) {
         let Some(me) = self.me.get().cloned() else {
             return;
         };
@@ -606,6 +634,7 @@ impl Local {
         let _ = self.net.spawner.spawn(Box::pin(async move {
             lost.await;
             if let Some(local) = me.upgrade() {
+                local.stop_changes(&followed);
                 let mut slot = local.slot.lock().await;
                 local.follow_lock(&mut slot);
             }
@@ -613,7 +642,7 @@ impl Local {
     }
 
     /// Lets go of the store once another instance took its lock (ARC-045): what was opened and
-    /// the adapters are dropped, the store is
+    /// the adapters are dropped, the changes of remote data under way are stopped, the store is
     /// held elsewhere, and the next opening asks for the lock as the first did.
     ///
     /// [`Local::hold`], [`Local::open`] and the unlocking of the vault ask this first. What takes
@@ -627,6 +656,7 @@ impl Local {
         if !slot.lock_lost() {
             return;
         }
+        self.stop_changes(&slot.loss_followed);
         self.forget_connections(slot);
         let was_open = slot.state.is_open();
         slot.store = None;

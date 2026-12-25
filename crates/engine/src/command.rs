@@ -335,6 +335,12 @@ impl Context {
             .ok_or_else(|| Error::new(Category::Cancelled, crate::invocation::CANCELLED))
     }
 
+    /// Whether the invocation was stopped because this instance lost the store to another
+    /// (ARC-045): nothing more is sent, no answer is waited for, and no outcome is written.
+    pub(crate) fn is_store_lost(&self) -> bool {
+        self.events.is_store_lost()
+    }
+
     /// The ports.
     #[must_use]
     pub const fn ports(&self) -> &Ports {

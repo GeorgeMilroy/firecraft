@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use firecraft_model::{Category, Error, Level, Record, error_code, text};
+use firecraft_model::{Category, Effect, Error, Level, Record, error_code, text};
 use firecraft_ports::{BoxFuture, MaybeSend, shared};
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ use crate::command::{Command, Context, Ports};
 use crate::connections::{Net, NetworkPorts};
 use crate::dispatch::{self, Options};
 use crate::given::Given;
-use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
+use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog, Stop};
 use crate::local::{Changes, Local, StorePorts, StoreState};
 use crate::meter::Tab;
 use crate::registry::Registry;
@@ -285,6 +285,10 @@ impl Engine {
         meta: &CommandMeta,
     ) {
         let ports = &self.inner.ports;
+        if meta.effect >= Effect::Write {
+            let running: Arc<dyn Stop> = channel.clone();
+            self.inner.local.changes_remote_data(&running);
+        }
         let run = Run {
             channel: Arc::clone(channel),
             work: Some(work),

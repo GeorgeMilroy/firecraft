@@ -17,16 +17,17 @@
 //! may be waiting for that. A question that is left over is answered by the next window that is
 //! shown, which changes nothing for the user. One that cannot be taken away, because another program
 //! holds the file open, is tried again until it can, and the window does not come forward for it
-//! twice.
+//! twice. A start that asks meanwhile shares that question and marks it with the time, for which the
+//! window does come forward again.
 //!
-//! The files hold nothing, and nothing but that one time is read of them. This lock is apart from that of the store
-//! ([`crate::instance`]): the CLI may hold the store, and has no window to show.
+//! The files hold nothing, and nothing but those two times is read of them. This lock is apart from
+//! that of the store ([`crate::instance`]): the CLI may hold the store, and has no window to show.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use firecraft_model::text;
@@ -66,12 +67,16 @@ pub enum Start {
     Unanswered,
 }
 
+/// A question, by the time at which a start last asked it, where the system tells that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Question(Option<SystemTime>);
+
 /// The first start, for as long as this is held.
 #[derive(Debug)]
 pub struct FirstStart {
     ask: PathBuf,
-    /// The window was shown for the question that is there, which could not be taken away yet.
-    shown: AtomicBool,
+    /// The question for which the window was shown and which could not be taken away yet.
+    shown: Mutex<Option<Question>>,
     leaves: AtomicBool,
     #[expect(dead_code, reason = "held for its lock, released on drop")]
     lock: File,
@@ -98,7 +103,7 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
         let _ = lock.set_modified(SystemTime::now());
         Start::First(Arc::new(FirstStart {
             ask: ask.clone(),
-            shown: AtomicBool::new(false),
+            shown: Mutex::new(None),
             leaves: AtomicBool::new(false),
             lock,
         }))
@@ -107,17 +112,26 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
         Ok(lock) => return Ok(first(lock)),
         Err(held) => held,
     };
-    // The first one may take away the question of another start while this one opens it.
-    let question = || open(ASK_FILE, text!("window request file"));
-    drop(question().or_else(|_| question())?);
     let asked = Instant::now();
+    let mut asks = false;
     loop {
         // The place comes first: the question is not answered by one that ended.
         lock = match taken(lock)? {
             Ok(lock) => return Ok(first(lock)),
             Err(held) => held,
         };
-        if is_gone(&ask) {
+        if !asks {
+            match open(ASK_FILE, text!("window request file")) {
+                Ok(question) => {
+                    // The window may have been shown for this question before. Without the time, it
+                    // is not shown again.
+                    let _ = question.set_modified(SystemTime::now());
+                    asks = true;
+                }
+                Err(error) if passes(&error) => {}
+                Err(error) => return Err(error),
+            }
+        } else if is_gone(&ask) {
             return Ok(Start::Second);
         }
         let began = lock.metadata().and_then(|it| it.modified()).ok();
@@ -136,6 +150,19 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
 fn gives_up(waited: Duration, runs: Option<Duration>) -> bool {
     let may_open = runs.is_some_and(|runs| runs < OPENS);
     waited >= if may_open { OPENS } else { LIMIT }
+}
+
+/// Whether the question may be asked a moment after this `error`: another program keeps the file to
+/// itself, or, on macOS and Linux, the first start took away the question of another one while this
+/// one opened it.
+fn passes(error: &io::Error) -> bool {
+    /// `ERROR_SHARING_VIOLATION` of the Windows API.
+    const SHARING_VIOLATION: i32 = 32;
+    if cfg!(windows) {
+        error.raw_os_error() == Some(SHARING_VIOLATION)
+    } else {
+        error.kind() == io::ErrorKind::NotFound
+    }
 }
 
 /// `file` with its lock, or without it while another start has that.
@@ -160,7 +187,7 @@ impl FirstStart {
             if self.is_asked() {
                 ring();
             } else {
-                self.shown.store(false, Ordering::Release);
+                self.set_shown(None);
             }
             sleep(LOOKS).await;
         }
@@ -169,19 +196,43 @@ impl FirstStart {
     /// Whether another start waits for the window.
     #[must_use]
     pub fn is_asked(&self) -> bool {
-        !self.is_leaving() && fs::symlink_metadata(&self.ask).is_ok()
+        self.question().is_some()
+    }
+
+    fn question(&self) -> Option<Question> {
+        if self.is_leaving() {
+            return None;
+        }
+        let file = fs::symlink_metadata(&self.ask).ok()?;
+        Some(Question(file.modified().ok()))
+    }
+
+    fn set_shown(&self, question: Option<Question>) {
+        *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = question;
     }
 
     /// Answers a start that waits, on the interface's thread: calls `show` and, when that says that
     /// the window is shown, takes the question away. A question that stays, as while another program
-    /// holds the file open, is tried again at the next call, which does not call `show` for it.
+    /// holds the file open, is tried again at the next call, which calls `show` only if another start has asked meanwhile.
     pub fn answer(&self, show: impl FnOnce() -> bool) {
-        if !self.is_asked() || !(self.shown.load(Ordering::Acquire) || show()) {
+        self.answer_with(show, |ask| fs::remove_file(ask));
+    }
+
+    fn answer_with(
+        &self,
+        show: impl FnOnce() -> bool,
+        remove: impl FnOnce(&Path) -> io::Result<()>,
+    ) {
+        // Read before the window is shown: a start that asks after that is not answered by it.
+        let Some(question) = self.question() else {
+            return;
+        };
+        let shown = *self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if shown != Some(question) && !show() {
             return;
         }
-        let stays =
-            fs::remove_file(&self.ask).is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
-        self.shown.store(stays, Ordering::Release);
+        let stays = remove(&self.ask).is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
+        self.set_shown(stays.then_some(question));
     }
 
     /// The app is ending: it answers no one any more, and whoever asks has its place once it ended.
@@ -421,6 +472,91 @@ mod tests {
             Box::new(move || drop(held))
         })
         .await;
+    }
+
+    /// A start that asks while the question of another one cannot be taken away shares it, and is not
+    /// answered by the window that was shown before.
+    #[tokio::test]
+    async fn a_start_that_asks_while_a_question_is_held_has_the_window_shown_again() {
+        covers!("ARC-045");
+        let folder = TempDir::new("second-start").unwrap();
+        let app = first(folder.path()).await;
+        std::fs::write(folder.path().join(ASK_FILE), "").unwrap();
+        let shown = AtomicUsize::new(0);
+        let show = || {
+            shown.fetch_add(1, Ordering::SeqCst);
+            true
+        };
+        let looks_twice_while_held = || {
+            for _ in 0..2 {
+                app.answer_with(show, |_| Err(std::io::ErrorKind::ResourceBusy.into()));
+            }
+            shown.load(Ordering::SeqCst)
+        };
+        assert_eq!(looks_twice_while_held(), 1);
+        let interface = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(looks_twice_while_held(), 2);
+            app.answer(|| panic!("it was shown for both"));
+        };
+        let (next, ()) = tokio::join!(start(folder.path()), interface);
+        assert!(matches!(next, Start::Second), "{next:?}");
+    }
+
+    /// The app then opens its window without being found, and nobody waits for that.
+    #[tokio::test]
+    async fn a_question_that_can_never_be_asked_is_not_tried_again() {
+        covers!("ARC-045");
+        let folder = TempDir::new("second-start").unwrap();
+        let _app = first(folder.path()).await;
+        std::fs::create_dir(folder.path().join(ASK_FILE)).unwrap();
+        let asked = Instant::now();
+        assert!(begin(folder.path(), &logger().0).await.is_err());
+        assert!(asked.elapsed() < HALF);
+    }
+
+    /// As a program that reads the file and lets no other write to it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_question_that_another_program_keeps_from_being_asked_is_asked_later() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_SHARE_READ` alone.
+        const NO_WRITE: u32 = 1;
+        let folder = TempDir::new("second-start").unwrap();
+        let app = first(folder.path()).await;
+        let ask = folder.path().join(ASK_FILE);
+        std::fs::write(&ask, "").unwrap();
+        let mut options = std::fs::File::options();
+        let held = options.read(true).share_mode(NO_WRITE).open(&ask).unwrap();
+        let old = held.metadata().unwrap().modified().unwrap();
+        let interface = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(held);
+            while std::fs::metadata(&ask).unwrap().modified().unwrap() == old {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            app.answer(|| true);
+        };
+        let both = async { tokio::join!(start(folder.path()), interface) };
+        let (next, ()) = tokio::time::timeout(LIMIT, both).await.unwrap();
+        assert!(matches!(next, Start::Second), "{next:?}");
+    }
+
+    /// The same limit holds for a start that never gets to ask.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_start_that_is_kept_from_asking_does_not_wait_for_ever() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let folder = TempDir::new("second-start").unwrap();
+        let _app = first(folder.path()).await;
+        has_run_since(folder.path(), an_hour_ago());
+        let mut options = std::fs::File::options();
+        options.write(true).create(true).truncate(false);
+        let ask = folder.path().join(ASK_FILE);
+        let _held = options.share_mode(0).open(ask).unwrap();
+        let asked = Instant::now();
+        assert!(matches!(start(folder.path()).await, Start::Unanswered));
+        assert!((LIMIT..OPENS).contains(&asked.elapsed()));
     }
 
     /// An app that is ending answers no one, though its interface still runs, and whoever asked

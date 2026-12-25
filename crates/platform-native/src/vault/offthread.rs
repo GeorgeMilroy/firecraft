@@ -5,10 +5,12 @@
 //! thread waits for its answer for at most the limit. When the limit passes first, the future ends
 //! with "timed out" and the call is **abandoned**: whatever it answers later is dropped, and a step
 //! that would write ([`Gate::write`]) is refused once the call is abandoned, so a read that comes
-//! back after the time-out never leads to a new or overwritten item.
+//! back after the time-out never leads to a new or overwritten item. A call whose future is
+//! dropped, as when its command is cancelled, is abandoned in the same way.
 //!
 //! What cannot be prevented is a write that had already started when the limit passed and
-//! completes later: the system has the item then, and the next start reads it (LOC-062). The
+//! completes later: the system has the item then, and the next start reads it (LOC-062). Nothing
+//! else writes the item meanwhile, since each write takes its turn ([`Keychain::turn`](super::keychain::Keychain::turn)). The
 //! time-out never waits for such a write, so the future still ends at the limit.
 
 use std::future::Future;
@@ -60,8 +62,9 @@ struct Slot<T> {
     waker: Option<Waker>,
 }
 
-/// The future of [`run`].
+/// The future of [`run`]. Dropped, it abandons the call.
 pub struct OffThread<T> {
+    gate: Gate,
     slot: Arc<Mutex<Slot<T>>>,
 }
 
@@ -77,6 +80,12 @@ impl<T> Future for OffThread<T> {
                 Poll::Pending
             }
         }
+    }
+}
+
+impl<T> Drop for OffThread<T> {
+    fn drop(&mut self) {
+        self.gate.abandon();
     }
 }
 
@@ -122,10 +131,11 @@ where
         answer: None,
         waker: None,
     }));
+    let gate = Gate::default();
     let future = OffThread {
+        gate: gate.clone(),
         slot: Arc::clone(&slot),
     };
-    let gate = Gate::default();
     let (sender, receiver) = mpsc::sync_channel::<T>(1);
     let caller_gate = gate.clone();
     let started = spawn(
@@ -214,6 +224,23 @@ mod tests {
             None
         );
         assert!(!wrote.load(Ordering::SeqCst));
+    }
+
+    /// A call whose future is dropped is abandoned at once, not at the limit.
+    #[test]
+    fn a_dropped_call_cannot_write_afterwards() {
+        covers!("SEC-122", "LOC-062");
+        let (release, held) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<Option<()>>();
+        drop(run(Duration::from_secs(60), move |gate| {
+            let _ = held.recv();
+            let _ = done.send(gate.write(|| ()));
+        }));
+        release.send(()).unwrap();
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(10)).unwrap(),
+            None
+        );
     }
 
     #[test]

@@ -359,6 +359,9 @@ struct Item {
     read_fault: Option<Fault>,
     write_fault: Option<Fault>,
     hold: Option<Arc<Hold>>,
+    /// Holds the next write only, once it has begun.
+    write_hold: Option<Arc<Hold>>,
+    writing: bool,
     reads: usize,
     writes: usize,
     deletes: usize,
@@ -366,7 +369,7 @@ struct Item {
 
 /// A keychain with one item in memory, whose answers a test sets.
 #[derive(Clone, Default)]
-struct FakeKeychain(Arc<Mutex<Item>>);
+struct FakeKeychain(Arc<Mutex<Item>>, Arc<Mutex<()>>);
 
 impl FakeKeychain {
     fn with_item(bytes: &[u8]) -> Self {
@@ -387,6 +390,10 @@ impl FakeKeychain {
 }
 
 impl Keychain for FakeKeychain {
+    fn turn(&self) -> &Mutex<()> {
+        &self.1
+    }
+
     fn read(&self) -> Result<Zeroizing<Vec<u8>>, Fault> {
         let hold = self.item().hold.clone();
         if let Some(hold) = hold {
@@ -401,6 +408,11 @@ impl Keychain for FakeKeychain {
     }
 
     fn write(&self, secret: &[u8]) -> Result<(), Fault> {
+        let hold = self.item().write_hold.take();
+        if let Some(hold) = hold {
+            self.item().writing = true;
+            hold.wait();
+        }
         let mut item = self.item();
         if let Some(fault) = item.write_fault {
             return Err(fault);
@@ -653,6 +665,56 @@ fn a_keychain_that_hangs_ends_the_call_after_the_limit_and_writes_nothing_afterw
     assert!(keychain.item().bytes.is_none());
     // Once the keychain answers in time again, the state is read as usual.
     assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+}
+
+/// Polls `call` once, waits until its write of the item has begun, and drops it.
+fn dropped_as_it_writes(
+    call: firecraft_ports::BoxFuture<'_, Result<(), Error>>,
+    of: &FakeKeychain,
+) {
+    let mut call = call;
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(call.as_mut().poll(&mut context).is_pending());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !of.item().writing {
+        assert!(Instant::now() < deadline, "the write never began");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A write whose caller is gone never replaces the key a later call made, whether that call waits
+/// for the write or gives up first, and whichever protector of the item it is (LOC-062).
+#[test]
+fn a_write_whose_caller_is_gone_replaces_no_key() {
+    covers!("LOC-062", "SEC-122");
+    let keychain = FakeKeychain::default();
+    let hold = Arc::new(Hold::default());
+    keychain.item().write_hold = Some(Arc::clone(&hold));
+    let first = protector(&keychain);
+    dropped_as_it_writes(first.create(), &keychain);
+
+    let second = DesktopKeyProtector::new(keychain.clone(), Arc::new(FakeRandom::with_seed(2)));
+    assert_eq!(wait(second.state()).unwrap(), DeviceKeyState::Absent);
+    let second = second.with_time_limit(Duration::from_millis(50));
+    let error = wait(second.create()).unwrap_err();
+    assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+    assert_eq!(keychain.item().writes, 0);
+
+    let second = second.with_time_limit(Duration::from_secs(10));
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        hold.release();
+    });
+    let error = wait(second.create()).unwrap_err();
+    late.join().unwrap();
+    assert_eq!(code(&error), KEY_ALREADY_EXISTS);
+    assert_eq!(keychain.item().writes, 1, "only the first call wrote");
+    // The key that landed is the one used from then on, also at the next start.
+    assert_eq!(wait(second.state()).unwrap(), DeviceKeyState::Ready);
+    assert_eq!(
+        wait(second.keyed_hash(FAMILY, b"x")).unwrap(),
+        wait(protector(&keychain).keyed_hash(FAMILY, b"x")).unwrap()
+    );
 }
 
 #[test]

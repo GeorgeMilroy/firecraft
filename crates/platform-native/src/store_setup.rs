@@ -196,6 +196,11 @@ impl FileKeychain {
 
 #[cfg(feature = "testkit")]
 impl crate::vault::Keychain for FileKeychain {
+    fn turn(&self) -> &std::sync::Mutex<()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        &TURN
+    }
+
     fn read(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, crate::vault::Fault> {
         match std::fs::read(&self.path) {
             Ok(bytes) => Ok(zeroize::Zeroizing::new(bytes)),

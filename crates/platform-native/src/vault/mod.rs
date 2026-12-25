@@ -31,6 +31,8 @@ pub use keychain::{
 pub use offthread::KEYCHAIN_TIME_LIMIT;
 pub use protector::DesktopKeyProtector;
 pub use signer::{DesktopSigner, KEY_NOT_ACCEPTED, MAX_RSA_BITS, MIN_RSA_BITS, UNKNOWN_SEALED_KEY};
+/// What [`Keychain::read`] gives, for whoever implements it.
+pub use zeroize::Zeroizing;
 
 /// The code of the error the vault reports when the keychain cannot be used now: it refused
 /// access, failed, or did not answer within [`KEYCHAIN_TIME_LIMIT`] (SEC-122, LOC-016). The fact

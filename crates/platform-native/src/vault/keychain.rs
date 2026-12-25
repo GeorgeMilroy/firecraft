@@ -14,7 +14,7 @@
 //! [`SystemKeychain::open`] reports the port as not built.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use firecraft_model::Error;
 use firecraft_ports::KeyUnavailable;
@@ -68,6 +68,11 @@ pub trait Keychain: Send + Sync + 'static {
     ///
     /// [`Fault::Absent`] when there was none, [`Fault::Unavailable`] otherwise.
     fn delete(&self) -> Result<(), Fault>;
+
+    /// Held by whoever changes the item, from the read before the change to the read after it, so
+    /// that a write whose caller is gone never lands on what a later call wrote (LOC-062). One
+    /// for the item, not for each protector of it.
+    fn turn(&self) -> &Mutex<()>;
 }
 
 /// What a failure of `keyring-core` means for the vault. Only the variant is read: the library's
@@ -173,7 +178,14 @@ impl SystemKeychain {
     }
 }
 
+/// The turn of the system's keychain: a build has one item.
+static TURN: Mutex<()> = Mutex::new(());
+
 impl Keychain for SystemKeychain {
+    fn turn(&self) -> &Mutex<()> {
+        &TURN
+    }
+
     fn read(&self) -> Result<Zeroizing<Vec<u8>>, Fault> {
         self.entry
             .get_secret()

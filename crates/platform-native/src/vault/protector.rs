@@ -1,6 +1,6 @@
 //! The desktop `KeyProtector` (ARC-023, LOC-010, LOC-016, LOC-019, LOC-062).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use firecraft_model::{Error, SecretBytes};
@@ -45,6 +45,14 @@ fn answered<T>(answer: Answer<T>) -> Result<T, Error> {
     }
 }
 
+/// The turn to change the item, once whoever has it is done.
+fn taken<K: Keychain>(keychain: &K) -> MutexGuard<'_, ()> {
+    keychain
+        .turn()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Seals, opens and hashes with keys derived from the device-bound key in the operating system's
 /// keychain (ADR-0005, ADR-0013, ADR-0014).
 ///
@@ -52,9 +60,10 @@ fn answered<T>(answer: Answer<T>) -> Result<T, Error> {
 ///   type that erases itself, for the life of the protector. Every key the store names is derived
 ///   from it for each call with HKDF-SHA-256 (LOC-019); none is kept.
 /// - Nothing is ever created as a side effect: only [`KeyProtector::create`] writes the item, and
-///   only after a read in the same call found none (LOC-062).
+///   only after a read in the same call found none (LOC-062). One call at a time changes the item
+///   ([`Keychain::turn`]), and one that waits for its turn past the time limit changes nothing.
 /// - Every keychain call runs on a thread of its own and is abandoned after the time limit
-///   (30 seconds, SEC-122), and the abandoned call writes nothing. [`KeyProtector::state`] then
+///   (30 seconds, SEC-122) or when its caller is gone, and the abandoned call writes nothing. [`KeyProtector::state`] then
 ///   answers [`KeyUnavailable::TimedOut`] as a state; every other call ends with
 ///   `keys.keychain_unavailable` and the cause `timed_out`.
 /// - When the device-bound key does not exist, sealing, opening and hashing fail with the port's
@@ -164,6 +173,8 @@ impl<K: Keychain> DesktopKeyProtector<K> {
             .ok_or_else(|| keychain_unavailable(KeyUnavailable::Failed))?;
         let keychain = Arc::clone(&self.keychain);
         let outcome = offthread::run(self.limit, move |gate| -> Result<DeviceKey, Error> {
+            // An earlier call may still be writing: its item is found by the read below.
+            let _turn = taken(&*keychain);
             match Reading::of(keychain.read()) {
                 Reading::Absent => {}
                 Reading::Key(_) | Reading::WrongLength => return Err(already_exists()),
@@ -196,7 +207,11 @@ impl<K: Keychain> DesktopKeyProtector<K> {
     async fn erase_now(&self) -> Result<(), Error> {
         let keychain = Arc::clone(&self.keychain);
         let deleted = answered(
-            offthread::run(self.limit, move |gate| gate.write(|| keychain.delete())).await,
+            offthread::run(self.limit, move |gate| {
+                let _turn = taken(&*keychain);
+                gate.write(|| keychain.delete())
+            })
+            .await,
         )?;
         match deleted {
             None => Err(keychain_timed_out()),

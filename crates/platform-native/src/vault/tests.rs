@@ -362,6 +362,9 @@ struct Item {
     /// Holds the next write only, once it has begun.
     write_hold: Option<Arc<Hold>>,
     writing: bool,
+    /// Holds the next delete only, once it has begun.
+    delete_hold: Option<Arc<Hold>>,
+    delete_fault: Option<Fault>,
     reads: usize,
     writes: usize,
     deletes: usize,
@@ -380,6 +383,15 @@ impl FakeKeychain {
 
     fn item(&self) -> std::sync::MutexGuard<'_, Item> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until whatever changes the item has ended.
+    fn settles(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.turn().try_lock().is_err() {
+            assert!(Instant::now() < deadline, "the change never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn hold_calls(&self) -> Arc<Hold> {
@@ -423,12 +435,13 @@ impl Keychain for FakeKeychain {
     }
 
     fn delete(&self) -> Result<(), Fault> {
-        let hold = self.item().hold.clone();
+        let held = self.item().delete_hold.take();
+        let hold = held.or_else(|| self.item().hold.clone());
         if let Some(hold) = hold {
             hold.wait();
         }
         let mut item = self.item();
-        if let Some(fault) = item.read_fault {
+        if let Some(fault) = item.read_fault.or(item.delete_fault) {
             return Err(fault);
         }
         item.deletes += 1;
@@ -694,7 +707,8 @@ fn a_write_whose_caller_is_gone_replaces_no_key() {
     dropped_as_it_writes(first.create(), &keychain);
 
     let second = DesktopKeyProtector::new(keychain.clone(), Arc::new(FakeRandom::with_seed(2)));
-    assert_eq!(wait(second.state()).unwrap(), DeviceKeyState::Absent);
+    // "Absent" would not hold for long.
+    assert_eq!(wait(second.state()).unwrap(), LATE);
     let second = second.with_time_limit(Duration::from_millis(50));
     let error = wait(second.create()).unwrap_err();
     assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
@@ -715,6 +729,91 @@ fn a_write_whose_caller_is_gone_replaces_no_key() {
         wait(second.keyed_hash(FAMILY, b"x")).unwrap(),
         wait(protector(&keychain).keyed_hash(FAMILY, b"x")).unwrap()
     );
+}
+
+const LATE: DeviceKeyState = DeviceKeyState::Unavailable(KeyUnavailable::TimedOut);
+
+/// A removal that outlasts the limit may still come to pass, so its key seals and opens nothing
+/// from then on, not even the one held, by any protector of the item. Once it has ended, the item
+/// says how: gone, and the removal can be finished, or still there, and what was sealed opens.
+#[test]
+fn a_removal_past_the_limit_keeps_the_key_from_use_until_it_ends() {
+    covers!("LOC-062", "SEC-122", "LOC-016");
+    let refused = Fault::Unavailable(KeyUnavailable::Failed);
+    for fault in [None, Some(refused)] {
+        let keychain = FakeKeychain::with_item(&[4; 32]);
+        let hold = Arc::new(Hold::default());
+        keychain.item().delete_hold = Some(Arc::clone(&hold));
+        keychain.item().delete_fault = fault;
+        let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+        assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+        let sealed = wait(keys.seal(G1, [9; 12], b"record", b"place")).unwrap();
+
+        let error = wait(keys.erase()).unwrap_err();
+        assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+        // The item can still be read: it is not trusted.
+        assert!(keychain.item().bytes.is_some());
+        for keys in [&keys, &protector(&keychain)] {
+            assert_eq!(wait(keys.state()).unwrap(), LATE);
+            for error in [
+                wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err(),
+                wait(keys.keyed_hash(FAMILY, b"x")).unwrap_err(),
+            ] {
+                assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+                assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+            }
+        }
+        // As long as it does not end, another try ends the same way and changes nothing.
+        let error = wait(keys.erase()).unwrap_err();
+        assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+
+        hold.release();
+        keychain.settles();
+        let keys = keys.with_time_limit(Duration::from_secs(10));
+        if fault.is_none() {
+            assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+            let error = wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err();
+            assert_eq!(code(&error), NO_SUCH_KEY);
+            wait(keys.erase()).unwrap();
+        } else {
+            assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+            let opened = wait(keys.open(G1, [9; 12], &sealed, b"place")).unwrap();
+            assert_eq!(opened.expose(), b"record");
+        }
+    }
+}
+
+/// The making of a key that outlasts the limit: nothing is made beside it, and once it has ended
+/// the key that landed is the one used, or there is none and one can be made.
+#[test]
+fn a_making_past_the_limit_is_waited_out_and_what_it_left_is_used() {
+    covers!("LOC-062", "SEC-122", "LOC-016");
+    let refused = Fault::Unavailable(KeyUnavailable::Failed);
+    for fault in [None, Some(refused)] {
+        let keychain = FakeKeychain::default();
+        let hold = Arc::new(Hold::default());
+        keychain.item().write_hold = Some(Arc::clone(&hold));
+        keychain.item().write_fault = fault;
+        let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+        let error = wait(keys.create()).unwrap_err();
+        assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+        assert_eq!(wait(keys.state()).unwrap(), LATE);
+
+        hold.release();
+        keychain.settles();
+        keychain.item().write_fault = None;
+        let keys = keys.with_time_limit(Duration::from_secs(10));
+        if fault.is_some() {
+            assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+            wait(keys.create()).unwrap();
+        }
+        assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+        assert_eq!(keychain.item().writes, 1);
+        assert_eq!(
+            wait(keys.keyed_hash(FAMILY, b"x")).unwrap(),
+            wait(protector(&keychain).keyed_hash(FAMILY, b"x")).unwrap()
+        );
+    }
 }
 
 #[test]

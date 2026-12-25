@@ -33,6 +33,17 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
         | StoreState::Closed
         | StoreState::Opening
         | StoreState::Ready { .. } => return None,
+        // It may be read in a moment, and a removal of the key may be under way: neither that it
+        // is lost nor that nothing changes can be said (LOC-062).
+        StoreState::KeyUnreadable { error } if cause_of(error) == wire!("timed_out") => Notice {
+            status: Status::Danger,
+            message: tr!(
+                "Your saved data cannot be read now: the keychain did not answer in time. Nothing \
+                 can be saved until it does. Answer the keychain if it asks something, then try \
+                 again. If that does not help, close FireCraft and start it again."
+            ),
+            retry: true,
+        },
         StoreState::KeyUnreadable { error } => Notice {
             status: Status::Danger,
             message: tr!(
@@ -89,6 +100,14 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
     Some(notice)
 }
 
+/// The cause the keychain or the store names, empty where there is none.
+fn cause_of(error: &Error) -> &str {
+    error
+        .fact(wire!("cause"))
+        .and_then(|value| value.as_text())
+        .unwrap_or_default()
+}
+
 /// Why the saved data cannot be read, as the keychain or the store names it (LOC-016).
 fn key_cause(error: &Error) -> String {
     if error.code().as_str() == wire!("store.key.wrong") {
@@ -97,18 +116,13 @@ fn key_cause(error: &Error) -> String {
              computer"
         );
     }
-    let cause = error
-        .fact(wire!("cause"))
-        .and_then(|value| value.as_text())
-        .unwrap_or_default();
+    let cause = cause_of(error);
     if cause == wire!("not_found") {
         tr!("the key that protects it is not in this device's keychain")
     } else if cause == wire!("denied") {
         tr!("the keychain refused FireCraft the key that protects it")
     } else if cause == wire!("locked") {
         tr!("the keychain that holds the key that protects it is locked")
-    } else if cause == wire!("timed_out") {
-        tr!("the keychain did not answer in time")
     } else {
         tr!(
             "the keychain could not give the key that protects it (code {code})",

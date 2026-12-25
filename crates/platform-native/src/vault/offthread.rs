@@ -8,10 +8,12 @@
 //! back after the time-out never leads to a new or overwritten item. A call whose future is
 //! dropped, as when its command is cancelled, is abandoned in the same way.
 //!
-//! What cannot be prevented is a write that had already started when the limit passed and
-//! completes later: the system has the item then, and the next start reads it (LOC-062). Nothing
-//! else writes the item meanwhile, since each write takes its turn ([`Keychain::turn`](super::keychain::Keychain::turn)). The
-//! time-out never waits for such a write, so the future still ends at the limit.
+//! What cannot be prevented is a write or a removal that had already started when the limit passed
+//! and completes later. Until it does, nothing else changes the item, since each change takes its
+//! turn ([`Keychain::turn`](super::keychain::Keychain::turn)), and nothing in this process reads or
+//! uses it; then its outcome is read (LOC-062). The time-out never waits for such a change, so the
+//! future still ends at the limit. A process that ends meanwhile leaves the change to the system,
+//! which may still complete it; no later process can tell.
 
 use std::future::Future;
 use std::pin::Pin;

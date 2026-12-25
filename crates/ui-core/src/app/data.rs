@@ -313,6 +313,29 @@ pub fn failure(error: &Error) -> ErrorReport {
     )
 }
 
+/// What a failed erasure says. Where the keychain did not answer in time, the removal of the key
+/// may still come to pass: the sentence says what is known, and what to do in either case.
+#[must_use]
+pub fn erase_failure(error: &Error) -> ErrorReport {
+    let late = error.code().as_str() == wire!("keys.keychain_unavailable")
+        && error
+            .fact(wire!("cause"))
+            .and_then(|value| value.as_text())
+            .is_some_and(|cause| cause == wire!("timed_out"));
+    if !late {
+        return failure(error);
+    }
+    view::stated(
+        error,
+        tr!(
+            "The keychain did not answer in time, so it is not known whether the key that protects \
+             your saved data was removed. Your saved data stays closed until the keychain has \
+             answered. Then choose Try again if you want to keep it, which works if the key is \
+             still there, or Erase all data to finish."
+        ),
+    )
+}
+
 /// Why a settings file was not imported, said of the file `name`, with where the problem is
 /// when the engine says (LOC-045, SEC-061).
 pub fn file_refusal(error: &Error, name: &str) -> ErrorReport {

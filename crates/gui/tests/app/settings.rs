@@ -904,6 +904,39 @@ fn a_keychain_that_refuses_is_named_and_can_be_tried_again() {
     assert_eq!(rig.setting("appearance.density"), "compact");
 }
 
+/// An erasure whose keychain did not answer in time says that the key may or may not be gone and
+/// what to do in either case; the notice of the closed store offers to try again (LOC-062).
+#[test]
+fn an_erasure_the_keychain_did_not_answer_says_what_to_do() {
+    covers!(UI: "LOC-016");
+    covers!("SEC-092");
+    let saved = Saved::new();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(first());
+    rig.click(&mut stage, "Button", "Skip");
+    rig.set("appearance.density", "compact");
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    rig.adapt(&mut stage, tall());
+    saved.keys.faults().fail_next(
+        FakeKeyProtector::ERASE,
+        firecraft_ports::keys::keychain_unavailable(KeyUnavailable::TimedOut),
+    );
+    saved.keys.set_unavailable(Some(KeyUnavailable::TimedOut));
+    rig.click(&mut stage, "Button", "Erase all data");
+    fill(&rig, &mut stage, "Type erase to confirm", "erase");
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "it is not known whether the key");
+    assert_says(&mut stage, "or Erase all data to finish");
+    assert_says(&mut stage, "Nothing can be saved until it does");
+    assert!(!says(&mut stage, "Nothing was changed"));
+    assert!(enabled(&mut stage, "Erase all data"));
+    // The key was not removed after all.
+    saved.keys.set_unavailable(None);
+    rig.click(&mut stage, "Button", "Try again");
+    assert_eq!(rig.setting("appearance.density"), "compact");
+}
+
 #[test]
 fn a_store_this_version_cannot_read_is_left_as_it_is() {
     covers!(UI: "LOC-023");

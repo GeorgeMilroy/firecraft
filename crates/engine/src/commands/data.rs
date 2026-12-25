@@ -717,7 +717,9 @@ impl Command for EraseAll {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Ports).await?;
             // From here a cancel leaves nothing half erased: the removal of the key may be under
-            // way, and would come to pass after the store was used again.
+            // way, and would come to pass after the store was used again. One that outlasts the time
+            // limit of the keychain cannot be waited for: the protector gives out no key until it
+            // has ended, so the store stays closed as long (LOC-062).
             let _kept = context.keep()?;
             let keys = slot.keys()?;
             let kv = slot.kv()?;

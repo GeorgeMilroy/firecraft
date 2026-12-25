@@ -111,6 +111,8 @@ impl Default for FakeKeyProtector {
 impl FakeKeyProtector {
     /// The operation name of `seal`, for [`Faults::fail_next`].
     pub const SEAL: &'static str = "seal";
+    /// The operation name of `erase`.
+    pub const ERASE: &'static str = "erase";
     /// The operation name of `open`.
     pub const OPEN: &'static str = "open";
     /// The operation name of `keyed_hash`.
@@ -352,6 +354,9 @@ impl KeyProtector for FakeKeyProtector {
     }
 
     fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        if let Some(error) = self.faults.take(Self::ERASE) {
+            return ready(Err(error));
+        }
         let mut state = lock(&self.state);
         state.device = None;
         state.prepared.clear();

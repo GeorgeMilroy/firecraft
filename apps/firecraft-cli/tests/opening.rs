@@ -1,6 +1,7 @@
-//! An opening of the store whose command is cancelled, on the desktop's own adapters: the store's
-//! file in the test's own folder, and the device-bound key in a file there, behind a keychain that
-//! a test can keep from answering (ARC-037, ARC-045, LOC-062).
+//! An opening of the store whose command is cancelled, and an erasure whose keychain answers late,
+//! on the desktop's own adapters: the store's file in the test's own folder, and the device-bound
+//! key in a file there, behind a keychain that a test can keep from answering (ARC-037, ARC-045,
+//! LOC-062, SEC-092).
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use end_to_end::Machine;
 use firecraft_engine::{
@@ -27,13 +28,14 @@ use firecraft_engine::{
 };
 use firecraft_model::Error;
 use firecraft_platform_native::store_setup::{FileKeychain, TEST_KEY_FILE};
-use firecraft_platform_native::vault::{Fault, Keychain, Zeroizing};
+use firecraft_platform_native::vault::{Fault, KEYCHAIN_TIME_LIMIT, Keychain, Zeroizing};
 use firecraft_platform_native::{
     DesktopKeyProtector, FileInstanceLock, OsRandom, PLATFORM, RedbStore, SystemClock,
     TokioSpawner, capabilities, enable_drivers,
 };
 use firecraft_ports::{
-    BoxFuture, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger, RingBufferSink,
+    BoxFuture, InstanceGuard, InstanceLock, KeyProtector, KeyUnavailable, KvStore, Logger,
+    RingBufferSink,
 };
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
@@ -41,16 +43,38 @@ use serde_json::{Value, json};
 /// How long a test waits for what must happen.
 const LONG: Duration = Duration::from_secs(20);
 
-/// A keychain whose writes wait while it is shut.
+/// A keychain whose writes and removals wait while it is shut.
 #[derive(Clone)]
 struct Gated {
     item: FileKeychain,
     shut: Arc<(Mutex<bool>, Condvar)>,
     writing: Arc<AtomicBool>,
     writes: Arc<AtomicUsize>,
+    /// Whether it refuses a removal once it answers.
+    refuses: Arc<AtomicBool>,
+    /// How long a call may take.
+    limit: Duration,
+    /// Its own, so that tests that run at once in one process do not share it.
+    turn: Arc<Mutex<()>>,
 }
 
 impl Gated {
+    /// Waits while it is shut.
+    fn pass(&self) {
+        let shut = self.shut.0.lock().unwrap();
+        drop(self.shut.1.wait_while(shut, |shut| *shut).unwrap());
+    }
+
+    /// Opens it, and waits until what it held has ended.
+    fn settles(&self) {
+        self.shut(false);
+        let deadline = Instant::now() + LONG;
+        while self.turn().try_lock().is_err() {
+            assert!(Instant::now() < deadline, "the change never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn shut(&self, shut: bool) {
         *self.shut.0.lock().unwrap() = shut;
         self.shut.1.notify_all();
@@ -64,18 +88,21 @@ impl Keychain for Gated {
 
     fn write(&self, secret: &[u8]) -> Result<(), Fault> {
         self.writing.store(true, Ordering::SeqCst);
-        let shut = self.shut.0.lock().unwrap();
-        drop(self.shut.1.wait_while(shut, |shut| *shut).unwrap());
+        self.pass();
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.item.write(secret)
     }
 
     fn delete(&self) -> Result<(), Fault> {
+        self.pass();
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(Fault::Unavailable(KeyUnavailable::Failed));
+        }
         self.item.delete()
     }
 
     fn turn(&self) -> &Mutex<()> {
-        self.item.turn()
+        &self.turn
     }
 }
 
@@ -98,10 +125,8 @@ impl StoreSource for Folder {
     }
 
     fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
-        Ok(Arc::new(DesktopKeyProtector::new(
-            self.keychain.clone(),
-            Arc::new(OsRandom),
-        )))
+        let keys = DesktopKeyProtector::new(self.keychain.clone(), Arc::new(OsRandom));
+        Ok(Arc::new(keys.with_time_limit(self.keychain.limit)))
     }
 }
 
@@ -147,12 +172,26 @@ impl Program {
     }
 
     fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
+        self.confirmed(id, params, Vec::new())
+    }
+
+    fn erase(&self) -> Result<Value, Error> {
+        self.confirmed("data.erase_all", &json!({}), vec!["erase".to_owned()])
+    }
+
+    fn confirmed(&self, id: &str, params: &Value, given: Vec<String>) -> Result<Value, Error> {
         let invoker = self.engine.by(Caller::Interface);
         self.runtime.block_on(async {
-            tokio::time::timeout(LONG, invoker.invoke(id, params).outcome())
+            let mut invocation = invoker.invoke_confirming(id, params, given);
+            tokio::time::timeout(LONG, invocation.outcome())
                 .await
                 .expect("the command ends")
         })
+    }
+
+    fn theme(&self) -> Value {
+        let shown = self.run("settings.get", &json!({"key": "appearance.theme"}));
+        shown.unwrap()["settings"][0]["value"].clone()
     }
 }
 
@@ -162,6 +201,9 @@ fn gated(machine: &Machine) -> Gated {
         shut: Arc::default(),
         writing: Arc::default(),
         writes: Arc::default(),
+        refuses: Arc::default(),
+        limit: KEYCHAIN_TIME_LIMIT,
+        turn: Arc::default(),
     }
 }
 
@@ -237,4 +279,53 @@ fn a_cancel_ends_at_once_and_the_next_command_waits_for_the_same_key() {
         .run("settings.get", &json!({"key": "appearance.theme"}))
         .unwrap();
     assert_eq!(shown["settings"][0]["value"], "dark");
+}
+
+/// An erasure whose keychain does not answer in time ends with that error, and the removal of the
+/// key may still come to pass. Until it has ended the store stays closed, so nothing is reported
+/// as saved that the removal makes unreadable. Then the key is gone and a second erasure finishes
+/// the first, or it is still there and everything saved is as it was (LOC-062, SEC-092).
+#[test]
+fn nothing_is_saved_while_a_late_removal_of_the_key_may_come_to_pass() {
+    covers!("LOC-062", "SEC-092", "LOC-016");
+    for refused in [false, true] {
+        let machine = Machine::new("cli-erasure-late");
+        let mut keychain = gated(&machine);
+        let program = Program::start(&machine, &keychain);
+        program.run("settings.set", &dark()).unwrap();
+        drop(program);
+
+        keychain.limit = Duration::from_millis(200);
+        keychain.refuses.store(refused, Ordering::SeqCst);
+        let program = Program::start(&machine, &keychain);
+        assert_eq!(program.theme(), "dark");
+        keychain.shut(true);
+        let error = program.erase().unwrap_err();
+        assert_eq!(error.code().as_str(), "keys.keychain_unavailable");
+        let light = json!({"key": "appearance.theme", "value": "light"});
+        for _ in 0..2 {
+            let error = program.run("settings.set", &light).unwrap_err();
+            assert_eq!(error.code().as_str(), "store.unavailable", "{error:?}");
+            let state = program.engine.store_state();
+            let cause = state.error().and_then(|error| error.fact("cause"));
+            let cause = cause.and_then(|cause| cause.as_text());
+            assert_eq!(cause, Some("timed_out"), "{state:?}");
+            program.run("store.open", &json!({})).unwrap();
+        }
+
+        keychain.settles();
+        program.run("store.open", &json!({})).unwrap();
+        if refused {
+            assert_eq!(program.theme(), "dark");
+        } else {
+            let state = program.engine.store_state();
+            let code = state.error().map(|error| error.code().as_str());
+            assert_eq!(code, Some("store.key.not_found"), "{state:?}");
+            program.erase().unwrap();
+            assert_eq!(program.theme(), "system");
+        }
+        program.run("settings.set", &light).unwrap();
+        drop(program);
+        assert_eq!(Program::start(&machine, &keychain).theme(), "light");
+    }
 }

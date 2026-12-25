@@ -836,6 +836,9 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- **Erase all data** whose keychain does not answer in time no longer lets you go on saving under a
+  key that may still be removed, which made everything saved unreadable at the next start. The saved
+  data stays closed until the keychain has answered, and FireCraft says what to do then.
 - A submenu no longer lies over the item that opens it where the window is narrow.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and
   offers to empty it, as adding one does.

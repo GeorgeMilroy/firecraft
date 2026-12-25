@@ -70,8 +70,11 @@ pub trait Keychain: Send + Sync + 'static {
     fn delete(&self) -> Result<(), Fault>;
 
     /// Held by whoever changes the item, from the read before the change to the read after it, so
-    /// that a write whose caller is gone never lands on what a later call wrote (LOC-062). One
-    /// for the item, not for each protector of it.
+    /// that a write whose caller is gone never lands on what a later call wrote (LOC-062). While it
+    /// is held, the item is neither read for use nor used. One for the item, not for each
+    /// protector of it, and within this process only: between processes the instance lock of the
+    /// store stands for it (ARC-045), which a process that ends lets go of, whatever the system
+    /// still does for it.
     fn turn(&self) -> &Mutex<()>;
 }
 

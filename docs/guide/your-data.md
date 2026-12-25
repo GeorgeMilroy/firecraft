@@ -106,6 +106,12 @@ it, as if FireCraft had never run here:
 
 To confirm, type `erase`. FireCraft then starts as it did the first time. This cannot be undone.
 
+If the keychain does not answer in time, nothing but the key can be gone yet, and FireCraft cannot
+tell whether it is. Your saved data then stays closed until the keychain has answered, so that
+nothing new is saved under a key that may still be removed. Answer the keychain if it asks
+something, then choose **Try again**: your data opens as before, or FireCraft says that the key is
+not in the keychain. In that case choose **Erase all data** again to finish.
+
 In the web app, it deletes the site's database with its keys, and lets go of the credentials held
 in the page. A browser may keep the deleted bytes on disk until it compacts its storage.
 
@@ -223,7 +229,8 @@ the other one, then try again.
 If FireCraft cannot open what it saved, it says why, changes nothing, and offers **Try again**:
 
 - the key that protects it is not in this device's keychain, the keychain is locked, refused
-  FireCraft the key, or did not answer in time;
+  FireCraft the key, or did not answer in time. After an answer that never comes, close FireCraft
+  and start it again;
 - the key on this device does not open it, as happens when it was copied from another computer;
 - it was written by a newer version of FireCraft: use that version, or update this one;
 - it is damaged in a way this version cannot read.

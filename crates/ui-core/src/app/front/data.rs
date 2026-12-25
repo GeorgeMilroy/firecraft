@@ -22,8 +22,8 @@ use firecraft_ports::{FilePicker, Spawner};
 use super::firestore::filing::bringing::QueryPicks;
 use super::home::Outcome;
 use crate::app::data::{
-    Chosen, Mailbox, Statement, cleared, exported, failure, file_refusal, import_blocked,
-    import_changes, imported, read_import, statement, suggested_name, write_export,
+    Chosen, Mailbox, Statement, cleared, erase_failure, exported, failure, file_refusal,
+    import_blocked, import_changes, imported, read_import, statement, suggested_name, write_export,
 };
 use crate::app::exporting_log::{Exported, write_log};
 use crate::app::following::{all_ended, ended};
@@ -472,7 +472,7 @@ impl Data {
                     self.outcomes.clear();
                     self.revoke = said.sign_ins_sentence().and(said.revoke_at);
                 }
-                Err(error) => self.outcomes.push(Outcome::Failed(failure(&error))),
+                Err(error) => self.outcomes.push(Outcome::Failed(erase_failure(&error))),
             }
         }
         erased

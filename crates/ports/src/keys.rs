@@ -187,7 +187,8 @@ pub enum KeyUnavailable {
     /// Any other failure the system reported.
     Failed,
     /// The keychain did not answer within the adapter's time limit (SEC-122): the call was
-    /// abandoned, and nothing is known about the item.
+    /// abandoned, and nothing is known about the item. Also while an abandoned change of the item
+    /// may still come to pass (LOC-062).
     TimedOut,
 }
 
@@ -230,8 +231,9 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
     /// port that needs the keychain ([`KeyProtector::create`], [`KeyProtector::erase`], and the
     /// first [`KeyProtector::seal`], [`KeyProtector::open`] or [`KeyProtector::keyed_hash`] while
     /// no key is held) fails with an error of the adapter instead, also at the time limit: a
-    /// `create` or `erase` that was abandoned may still have reached the keychain, so its caller
-    /// reads the state again rather than assume an outcome.
+    /// `create` or `erase` that was abandoned may still reach the keychain, so its caller reads the
+    /// state again rather than assume an outcome. Until such a change has ended, the state is
+    /// [`KeyUnavailable::TimedOut`] and no key is given out, also one that was held before.
     fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>>;
 
     /// Creates the device's keys: on desktop the device-bound key, written to the keychain and

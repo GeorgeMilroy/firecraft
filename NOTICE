@@ -12,7 +12,7 @@ Space Grotesk, version 2.000
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/SpaceGrotesk-Bold.ttf
   File: crates/gui/assets/fonts/SpaceGrotesk-Bold.ttf
-  License text: crates/ui/assets/fonts/SpaceGrotesk-OFL.txt
+  License text: crates/ui-core/assets/licenses/SpaceGrotesk-OFL.txt
 
 Inter, version 4.001
   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
@@ -22,7 +22,7 @@ Inter, version 4.001
   File: crates/gui/assets/fonts/Inter-Bold.ttf
   File: crates/gui/assets/fonts/Inter-SemiBold.ttf, a static instance made from
     InterVariable.ttf at weight 600
-  License text: crates/ui/assets/fonts/Inter-OFL.txt
+  License text: crates/ui-core/assets/licenses/Inter-OFL.txt
 
 DM Mono, version 1.000
   Copyright 2020 The DM Mono Project Authors
@@ -30,7 +30,7 @@ DM Mono, version 1.000
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/DMMono-Regular.ttf
   File: crates/gui/assets/fonts/DMMono-Regular.ttf
-  License text: crates/ui/assets/fonts/DMMono-OFL.txt
+  License text: crates/ui-core/assets/licenses/DMMono-OFL.txt
 
 Lucide icons, version 1.94.0, as a font
   Copyright Lucide Icons and Contributors (https://lucide.dev)
@@ -38,13 +38,13 @@ Lucide icons, version 1.94.0, as a font
   Icons derived from Feather: Copyright 2013-present Cole Bemis, MIT License
   File: crates/ui/assets/fonts/Lucide.ttf
   File: crates/gui/assets/fonts/Lucide.ttf
-  License text: crates/ui/assets/fonts/Lucide-LICENSE.txt
+  License text: crates/ui-core/assets/licenses/Lucide-LICENSE.txt
 
 
 Rust libraries
   The binaries also contain code from Rust crates, among them egui and epaint
   (MIT OR Apache-2.0). Every crate compiled into a shipped app is listed with
-  its version and license in crates/ui/assets/rust-libraries.tsv and on the
+  its version and license in crates/ui-core/assets/rust-libraries.tsv and on the
   About screen; `cargo xtask licenses` keeps the list current. Every license
   is one that deny.toml allows, and each crate's own source carries its
   license text and notices.

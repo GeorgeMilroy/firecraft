@@ -35,20 +35,20 @@ pub fn build_name(commit: &str) -> String {
 }
 
 /// The generated list of Rust libraries compiled into the shipped apps.
-pub const RUST_LIBRARIES: &str = include_str!("../../../ui/assets/rust-libraries.tsv");
+pub const RUST_LIBRARIES: &str = include_str!("../../assets/rust-libraries.tsv");
 
 pub const MIT: &str = include_str!("../../../../LICENSE-MIT");
 pub const APACHE: &str = include_str!("../../../../LICENSE-APACHE");
-const SPACE_GROTESK_LICENSE: &str = include_str!("../../../ui/assets/fonts/SpaceGrotesk-OFL.txt");
-const INTER_LICENSE: &str = include_str!("../../../ui/assets/fonts/Inter-OFL.txt");
-const DM_MONO_LICENSE: &str = include_str!("../../../ui/assets/fonts/DMMono-OFL.txt");
-const LUCIDE_LICENSE: &str = include_str!("../../../ui/assets/fonts/Lucide-LICENSE.txt");
+const SPACE_GROTESK_LICENSE: &str = include_str!("../../assets/licenses/SpaceGrotesk-OFL.txt");
+const INTER_LICENSE: &str = include_str!("../../assets/licenses/Inter-OFL.txt");
+const DM_MONO_LICENSE: &str = include_str!("../../assets/licenses/DMMono-OFL.txt");
+const LUCIDE_LICENSE: &str = include_str!("../../assets/licenses/Lucide-LICENSE.txt");
 
 /// The name of the file of full license texts that comes with FireCraft: installed with the
 /// desktop app, and among each release's downloads (the third-party license bundle of spec 013,
 /// section 4). It is kept in `assets/license-bundle.txt`, the one
 /// place to change it: a file name is the same in every language, so it is not interface text.
-pub const LICENSE_BUNDLE: &str = include_str!("../../../ui/assets/license-bundle.txt").trim_ascii();
+pub const LICENSE_BUNDLE: &str = include_str!("../../assets/license-bundle.txt").trim_ascii();
 
 /// One Rust library: name, version and license expression.
 #[derive(Clone, Debug, PartialEq, Eq)]

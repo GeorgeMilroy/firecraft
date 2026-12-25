@@ -2,7 +2,7 @@
 
 The app embeds these four font files and loads no font from the network (UX-065, SEC-071). Each
 file is an unmodified copy of the upstream file named below. `NOTICE` at the repository root lists
-their licenses, and each license text sits beside its font.
+their licenses; the texts, which About shows, are in `crates/ui-core/assets/licenses`.
 
 | File | Font and version | Source | SHA-256 |
 | --- | --- | --- | --- |

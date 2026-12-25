@@ -37,8 +37,8 @@ use serde_json::Value;
 
 use crate::{process, repo};
 
-/// The checked-in list, embedded by `firecraft-ui`.
-pub const LIST: &str = "crates/ui/assets/rust-libraries.tsv";
+/// The checked-in list, embedded by `firecraft-ui-core`.
+pub const LIST: &str = "crates/ui-core/assets/rust-libraries.tsv";
 
 /// A release build: the apps built together, and the targets it is made for.
 pub struct Build {

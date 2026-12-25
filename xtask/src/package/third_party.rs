@@ -56,25 +56,25 @@ pub const ASSETS: &[(&str, &str, &str, &str)] = &[
         "Space Grotesk",
         "2.000",
         "SIL Open Font License 1.1",
-        "crates/ui/assets/fonts/SpaceGrotesk-OFL.txt",
+        "crates/ui-core/assets/licenses/SpaceGrotesk-OFL.txt",
     ),
     (
         "Inter",
         "4.001",
         "SIL Open Font License 1.1",
-        "crates/ui/assets/fonts/Inter-OFL.txt",
+        "crates/ui-core/assets/licenses/Inter-OFL.txt",
     ),
     (
         "DM Mono",
         "1.000",
         "SIL Open Font License 1.1",
-        "crates/ui/assets/fonts/DMMono-OFL.txt",
+        "crates/ui-core/assets/licenses/DMMono-OFL.txt",
     ),
     (
         "Lucide (icons, as a font)",
         "1.94.0",
         "ISC License",
-        "crates/ui/assets/fonts/Lucide-LICENSE.txt",
+        "crates/ui-core/assets/licenses/Lucide-LICENSE.txt",
     ),
 ];
 

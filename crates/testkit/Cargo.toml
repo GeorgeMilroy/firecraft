@@ -44,12 +44,12 @@ emulators = ["dep:serde_json", "dep:process-wrap", "dep:sha2", "dep:firecraft-mo
 # that is already installed. Only `tests/web.rs` turns it on. `serde_json` speaks the WebDriver
 # protocol (JSON over HTTP on loopback, written here with the standard library) and reads what
 # the page returns; `sha2` and `base64` recompute the names and integrity values of the files
-# served; `firecraft-ui` gives the texts the page must show.
+# served; `firecraft-ui-core` gives the texts the page must show.
 web = [
   "dep:sha2",
   "dep:base64",
   "dep:serde_json",
-  "dep:firecraft-ui",
+  "dep:firecraft-ui-core",
   "dep:rustls",
   "passphrase",
 ]
@@ -140,6 +140,7 @@ firecraft-engine = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 firecraft-ui = { workspace = true, optional = true }
+firecraft-ui-core = { workspace = true, optional = true }
 firecraft-gui = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui_renderer_wgpu = { workspace = true, optional = true }

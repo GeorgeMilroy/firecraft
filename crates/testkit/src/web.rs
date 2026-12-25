@@ -84,7 +84,7 @@ use sha2::{Digest as _, Sha256, Sha384};
 use crate::hosting::{self, Origin, Rule};
 
 /// The texts the page shows, as the app writes them, so that a test compares the page with them.
-pub use firecraft_ui::app::page as texts;
+pub use firecraft_ui_core::app::page as texts;
 
 /// The finished build directory (`apps/firecraft-web/dist`), as an absolute path.
 pub const DIST_VARIABLE: &str = "FIRECRAFT_WEB_DIST";

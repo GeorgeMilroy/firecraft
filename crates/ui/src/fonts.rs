@@ -8,7 +8,7 @@
 //! - **DM Mono** (SIL Open Font License 1.1) for data, paths, IDs and code.
 //! - **Lucide** (ISC, with icons from Feather under MIT) for icons, as a font: see [`crate::icons`].
 //!
-//! The files are in `crates/ui/assets/fonts/` beside their licenses, and are compiled into the
+//! The files are in `crates/ui/assets/fonts/`, and are compiled into the
 //! binary, so nothing is loaded from the network or the disk at run time. egui's own fonts are
 //! not built in (its `default_fonts` feature is off). Their licenses are listed in `NOTICE` at
 //! the root of the repository.

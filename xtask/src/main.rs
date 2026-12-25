@@ -118,7 +118,7 @@ Commands:
   kc            Report on the knowledge register (QA-012)
   parity        Check the parity matrix (QA-039)
   licenses [--write]
-                Check that crates/ui/assets/rust-libraries.tsv lists every Rust library the
+                Check that crates/ui-core/assets/rust-libraries.tsv lists every Rust library the
                 shipped apps compile in, with its license (UX-166); --write regenerates it
   icon [--write]
                 Check that the app icon files in apps/firecraft/assets/icon are what the brand

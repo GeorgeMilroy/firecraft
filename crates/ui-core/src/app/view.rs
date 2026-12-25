@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, ErrorCode};
 
+use crate::wire;
+
 thread_local! {
     /// The errors told in this session, for the diagnostics (ARC-082). The interface is one
     /// thread, and nothing of an error but its category and its code is kept.
@@ -151,6 +153,19 @@ fn next_step(category: Category) -> String {
     }
 }
 
+/// What may be behind a failure `code` of a request to Google's hosts that ended before TLS: a
+/// network with a proxy, which this version does not use (SEC-028). None for another failure.
+#[must_use]
+pub fn proxy_hint(code: &str) -> Option<String> {
+    let before_tls = [wire!("network.connect"), wire!("network.timeout")];
+    before_tls.contains(&code).then(|| {
+        tr!(
+            "One possible cause is a network that requires a proxy, which FireCraft does not \
+             support until release 0.2."
+        )
+    })
+}
+
 /// A file's name as the system or the browser gives it, made safe to show and to speak: every
 /// control and format character (a right-to-left override among them) replaced by a visible
 /// mark, as [`OutsideText`](firecraft_model::OutsideText) does, and cut at
@@ -178,7 +193,20 @@ pub fn file_name(raw: &str) -> String {
 mod tests {
     use firecraft_model::{Category, Error, error_code};
 
-    use super::{cancelled, report};
+    use super::{cancelled, proxy_hint, report};
+
+    #[test]
+    fn a_failure_before_tls_names_a_proxy_among_the_causes_and_no_other_does() {
+        firecraft_testkit::covers!("SEC-028");
+        for code in ["network.connect", "network.timeout"] {
+            let hint = proxy_hint(code).unwrap_or_default();
+            assert!(hint.contains("proxy"), "{code}");
+            assert!(hint.contains("release 0.2"), "{code}");
+        }
+        for code in ["network.tls", "network.tls_certificate", "network.body", ""] {
+            assert_eq!(proxy_hint(code), None, "{code}");
+        }
+    }
 
     #[test]
     fn every_category_is_shown_with_its_name_a_message_and_a_next_step_and_only_the_code() {

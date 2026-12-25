@@ -173,8 +173,9 @@ reload the tab, it is gone, and the connection asks for it again. When that is t
 connection, **Home** says "Every connection needs its credential again": give each its credential
 with **Replace credential**, from its menu. Their settings are kept.
 
-**Save on this device** is shown when you add a key, but cannot be ticked yet: saving a
-credential in the browser needs a passphrase, which a later release adds.
+
+The state of the passphrase is always shown in the status bar: whether there is none, or whether
+what is saved is locked or unlocked. It leads to **Settings → Data**.
 
 ### Persistent storage
 

@@ -175,7 +175,7 @@ impl AppView {
                 cx,
             ));
         let said: Vec<AnyElement> = self
-            .trouble_banner(view, theme, cx)
+            .trouble_banner(view, false, theme, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .chain(self.outcomes(theme, cx))
@@ -202,10 +202,12 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The banner that stays while the connection cannot be used or nothing answers (UX-006).
-    fn trouble_banner(
+    /// The banner that stays while the connection cannot be used or nothing answers (UX-006): on
+    /// its overview, and with `in_tab` over what its other tabs show.
+    pub(super) fn trouble_banner(
         &self,
         view: &ConnectionView,
+        in_tab: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -240,19 +242,36 @@ impl AppView {
             return None;
         }
         if is_offline(last) {
+            let mut said = tr!(
+                "Nothing answered: no service could be reached over the network. Check the \
+                 connection to the internet, then test again."
+            );
+            let mut codes = last.test.services.iter().filter_map(|service| service.code);
+            if let Some(hint) = codes.find_map(words_of::proxy_hint) {
+                said = tr!("{before} {hint}", before = said, hint = hint);
+            }
+            if in_tab {
+                // What was read since may have come through.
+                let when = tested_at(last, self.front.formatting());
+                said = tr!("{before} {when}.", before = said, when = when);
+            }
+            // On the overview, Test again is right below.
+            let again = in_tab.then(|| {
+                Button::new("test-again", tr!("Test again"))
+                    .icon(Icon::RefreshCw)
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::TestConnection(view.id.clone()), cx))
+                    .into_any_element()
+            });
             return Some(banner(
                 "offline",
                 Status::Warning,
-                &tr!(
-                    "Nothing answered: no service could be reached over the network. Check the \
-                     connection to the internet, then test again."
-                ),
-                // Test again is right below.
-                Vec::new(),
+                &said,
+                again.into_iter().collect(),
                 theme,
             ));
         }
-        last.test.project_unknown.then(|| {
+        (last.test.project_unknown && !in_tab).then(|| {
             banner(
                 "project-unknown",
                 Status::Danger,
@@ -384,6 +403,9 @@ impl AppView {
                 )
             });
         let details = service_details(service, self.front.formatting());
+        let means = (service.remedy.as_ref())
+            .map(|remedy| self.remedy_means(remedy, theme, cx))
+            .unwrap_or_default();
         div()
             .id(id_of("service", &name))
             .semantics(
@@ -428,6 +450,7 @@ impl AppView {
                             .iter()
                             .map(|text| say(text, Type::Small, c.text_secondary, theme)),
                     )
+                    .children(means)
                     .children(grant),
             )
     }
@@ -808,6 +831,7 @@ pub(super) fn service_details(
             (_, None) => tr!("{problem}.", problem = problem),
         });
     }
+    said.extend(service.code.and_then(words_of::proxy_hint));
     if service.code == Some(wire!("auth.token.clock_wrong")) {
         said.push(tr!(
             "This computer's clock is too far from Google's: set it to the right time, with \

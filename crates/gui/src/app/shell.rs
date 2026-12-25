@@ -8,11 +8,13 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::running_word;
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::firestore::is_emulator;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::tested_at;
 use firecraft_ui_core::app::settings::Section;
 use firecraft_ui_core::app::shell::{Destination, Region, overlays};
 use firecraft_ui_core::app::stored;
+use firecraft_ui_core::app::vault::state_words;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::tokens::breakpoint;
 use gpui::prelude::*;
@@ -20,6 +22,7 @@ use gpui::{Context, Div, ExternalPaths, Role, SharedString, Stateful, Window, di
 
 use super::AppView;
 use super::home::guarded;
+use super::offers::{Deed, Offer};
 use super::overview::is_offline;
 use super::parts::{banner, id_of, region, say, tone, words};
 use crate::components::button::{Button, Height, Kind};
@@ -31,6 +34,11 @@ use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
 use crate::theme::Theme;
+
+/// What the status bar says on an emulator connection.
+fn rules_word() -> String {
+    tr!("Security Rules are not applied")
+}
 
 /// The group of everything in the window.
 const WINDOW: &str = "window";
@@ -154,6 +162,12 @@ impl AppView {
         toasts.update(cx, |toasts, cx| toasts.set_manner(manner, cx));
     }
 
+    /// The browser tells whether it has a network, when that changes (PRD-017).
+    pub fn set_offline(&mut self, offline: bool, cx: &mut Context<Self>) {
+        self.front.set_browser_offline(offline);
+        cx.notify();
+    }
+
     /// How the connection answered last, in a word.
     fn reach(&self, view: &ConnectionView) -> (Tone, String) {
         if self.front.overview.running(&view.id) {
@@ -161,6 +175,9 @@ impl AppView {
         }
         if let Some(said) = connections::said(view) {
             return (tone(said.status), said.state);
+        }
+        if self.front.is_browser_offline() && !is_emulator(view) {
+            return (Tone::Warning, tr!("Offline"));
         }
         // An emulator connection is as well as the first of its emulators that does not run.
         let running = view.emulators.iter().map(|one| running_word(one.running));
@@ -244,11 +261,30 @@ impl AppView {
                 &firecraft_ui_core::app::diagnostics::verbose_indicator(),
             ));
         }
-        if let Some(view) = shown {
-            let meter = match &mixed {
-                Some(mixed) => self.meter_of_result(mixed, cx),
-                None => self.meter(view, cx),
-            };
+        right.extend(self.front.vault_state().map(|state| {
+            let (word, name) = state_words(state);
+            Button::new("vault-state", name)
+                .shown(word)
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .on_click(self.on(Action::OpenSettings(Some(Section::Data)), cx))
+                .into_any_element()
+        }));
+        if shown.is_some() && !compact && self.passes_rules() {
+            right.push(quiet(&rules_word()));
+        }
+        // Compact lists the others under one button (UX-005).
+        if shown.is_some() && compact {
+            right.push(
+                Button::new("status-more", tr!("Status"))
+                    .kind(Kind::Quiet)
+                    .height(Height::Compact)
+                    .on_click(self.opens_menu(tr!("Status").into(), Self::status_offers, cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(view) = shown.filter(|_| !compact) {
+            let meter = self.meter(view, mixed.as_ref(), cx);
             right.extend(meter.map(IntoElement::into_any_element));
         }
         // What is about one connection has no place for several.
@@ -320,6 +356,68 @@ impl AppView {
                     })),
             )
             .children(right)
+    }
+
+    /// Whether everything in front is of emulators, which apply no Security Rules to what
+    /// FireCraft asks (FS-172).
+    fn passes_rules(&self) -> bool {
+        match (self.front.mixed_shown(), self.front.shown()) {
+            (Some(mixed), _) => mixed.views().iter().all(|view| is_emulator(view)),
+            (None, view) => view.is_some_and(is_emulator),
+        }
+    }
+
+    /// What the status bar has no room for in Compact.
+    fn status_offers(&self) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        let Some(view) = self.front.shown() else {
+            return offers;
+        };
+        if self.passes_rules() {
+            // It says something, and does nothing.
+            let why = tr!("Emulators apply no rules to the admin access that FireCraft uses.");
+            offers.push(
+                Deed::new(rules_word(), None, Vec::new())
+                    .unless(Some(why))
+                    .into(),
+            );
+        }
+        let mixed = self.front.mixed_shown();
+        offers.extend(self.meter_offers(view, mixed.as_ref()));
+        if mixed.is_none() && connections::usable(view) {
+            let testing = (self.front.overview.running(&view.id))
+                .then(|| tr!("The connection is being tested."));
+            let test = Deed::new(
+                tr!("Test connection"),
+                Some(Icon::RefreshCw),
+                vec![Action::TestConnection(view.id.clone())],
+            );
+            let last = view.last_test.as_ref();
+            let last = last.map_or_else(
+                || tr!("Not tested in this session."),
+                |last| tested_at(last, self.front.formatting()),
+            );
+            offers.push(test.unless(testing).note(last).into());
+        }
+        offers
+    }
+
+    /// The banner of the web app without a network: what still works, and what must not be done
+    /// (PRD-017).
+    fn offline_notice(&self, theme: &Theme) -> Option<Stateful<Div>> {
+        self.front.is_browser_offline().then(|| {
+            banner(
+                "browser-offline",
+                Status::Warning,
+                &tr!(
+                    "This browser is offline. What is saved here can still be seen and changed; \
+                     whatever asks Google fails until the network is back. Do not reload this \
+                     page: FireCraft cannot be loaded without a network."
+                ),
+                Vec::new(),
+                theme,
+            )
+        })
     }
 
     fn workspace(
@@ -436,6 +534,10 @@ impl AppView {
             .when(self.front.destination != Destination::Overview, |el| {
                 el.children(self.tab_strip(None, theme, cx))
             })
+            .children(
+                self.offline_notice(theme)
+                    .map(|notice| div().flex_none().p(theme.space.s).child(notice)),
+            )
             .children(self.app_outcomes(theme, cx))
             .children(self.session_notice(theme, cx).map(|notice| {
                 div().flex_none().p(theme.space.s).child(notice)

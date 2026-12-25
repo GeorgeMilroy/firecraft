@@ -88,7 +88,15 @@ impl AppView {
                     theme,
                 )
                 .into_any_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                service
+                    .code
+                    .and_then(view::proxy_hint)
+                    .map(|hint| note(&hint, theme).into_any_element()),
+            )
+            .collect(),
             Outcome::NotGranted => {
                 vec![note(&connections::not_granted(), theme).into_any_element()]
             }
@@ -202,6 +210,18 @@ impl AppView {
             .iter()
             .map(|step| text(step, theme).into_any_element())
             .collect();
+        said.extend(self.remedy_means(remedy, theme, cx));
+        said
+    }
+
+    /// The command and the page of a remedy, for the user to run and to open (CON-103).
+    pub(in crate::app) fn remedy_means(
+        &self,
+        remedy: &RemedyReport,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut said = Vec::new();
         if let Some(command) = &remedy.command {
             said.push(
                 text(

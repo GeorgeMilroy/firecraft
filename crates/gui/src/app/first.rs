@@ -128,6 +128,14 @@ impl AppView {
             .children(self.outcomes(theme, cx))
             .child(ways)
             .children(found)
+            // Those that run are listed; otherwise it says how to get them.
+            .children(emulators.is_none().then(|| {
+                quiet(&tr!(
+                    "To try the emulators, install the Firebase CLI and start them in your \
+                     Firebase project's folder with firebase emulators:start."
+                ))
+                .text_center()
+            }))
             .children(emulators.into_iter().flatten())
             .when(web, |el| el.child(quiet(&safer_choice())))
             .child(titled(

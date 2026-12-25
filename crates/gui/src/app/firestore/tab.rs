@@ -2,7 +2,6 @@
 //! what is loaded, and the states of a tab that is not read, is being read or was refused.
 
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::halted::{Halted, Why};
 use firecraft_ui_core::app::front::firestore::query::index::Index;
@@ -10,7 +9,7 @@ use firecraft_ui_core::app::front::firestore::remember::Returned;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
 use firecraft_ui_core::app::layout::LayoutClass;
-use firecraft_ui_core::app::view::ErrorReport;
+use firecraft_ui_core::app::view::{ErrorReport, proxy_hint};
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
@@ -101,7 +100,7 @@ impl AppView {
             .workspace
             .tab(tab)
             .is_some_and(|tab| tab.loaded());
-        let body = if loaded {
+        let mut body = if loaded {
             match spot.kind() {
                 SpotKind::Database => self.database_body(tab, spot, theme, window, cx),
                 SpotKind::Collection => self.collection_body(tab, theme, window, cx),
@@ -113,6 +112,13 @@ impl AppView {
                 self.not_loaded(tab, spot, theme, cx),
             ]
         };
+        // What the connection needs before anything can be read stays in view, under the path.
+        let view = self.front.connections.get(&spot.connection);
+        let trouble = view.and_then(|view| self.trouble_banner(view, true, theme, cx));
+        if let Some(trouble) = trouble {
+            let trouble = div().flex_none().w_full().p(theme.space.s).child(trouble);
+            body.insert(body.len().min(1), trouble.into_any_element());
+        }
         div()
             .id("firestore-tab")
             .flex_1()
@@ -171,10 +177,6 @@ impl AppView {
         }
         let returned = self.front.firestore.returned(tab, spot);
         what.extend(returned.map(Returned::said));
-        let view = self.front.connections.get(&spot.connection);
-        // What the connection needs before anything can be read (UX-006).
-        let said = view.and_then(connections::said);
-        what.extend(said.map(|said| format!("{}. {}", said.state, said.next_step)));
         let unread = matches!(returned, Some(Returned::Unread(_)));
         let load = Button::new("load", tr!("Load")).icon(Icon::RefreshCw);
         // What the user has here is the query: that comes first while it may still be read.
@@ -307,6 +309,12 @@ impl AppView {
                 tr!("Google answered: {answer}", answer = answer)
             };
             report.detail = format!("{} {said}", report.detail).trim_start().to_owned();
+        }
+        let view = self.front.connections.get(&spot.connection);
+        let code = report.source.map(|(_, code)| code.as_str());
+        let hint = code.filter(|_| !view.is_some_and(is_emulator));
+        if let Some(hint) = hint.and_then(proxy_hint) {
+            report.detail = format!("{} {hint}", report.detail).trim_start().to_owned();
         }
         let refused = self.refused_with(&report, again, theme, cx);
         match &halted.index {

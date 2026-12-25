@@ -22,6 +22,8 @@ fn the_first_start_says_what_is_sent_and_is_seen_in_every_window() {
     assert_says(&mut stage, "It sends requests only to Google");
     assert_says(&mut stage, "does not look for new versions by itself");
     assert_says(&mut stage, "risk-free");
+    assert_says(&mut stage, "install the Firebase CLI");
+    assert_says(&mut stage, "firebase emulators:start");
     pictures(&rig, &mut stage, "first-start", false);
     for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
         rig.adapt(&mut stage, setup);

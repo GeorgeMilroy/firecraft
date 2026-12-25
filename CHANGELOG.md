@@ -724,16 +724,27 @@ All notable changes to FireCraft are recorded here. The format follows
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of
   keys in descending order says what to do instead, and the question before a deletion says that an
   undo does not bring back the create time.
+- A tab says for as long as it lasts that its connection's credential failed or that nothing
+  answered, with the button for the next step, also when it was just restored. Where nothing
+  answers, a network that requires a proxy is named as a possible cause: FireCraft does not
+  support one before release 0.2.
+- In a narrow window the button **Status** of the status bar lists what the bar has no room for.
+  On an emulator the bar says that Security Rules are not applied.
+- In the web app the status bar always shows whether a passphrase protects the saved data and
+  whether it is locked, and leads to **Settings → Data**.
 - A single Firestore database can be marked as read-only, in the list of databases and on its tab;
   taking the mark away asks first. A database added by its ID can be taken off the list again.
 - A project without a Firestore database says so, with the address of the console's page that
   creates one and a button to list the databases again.
+- A connection's overview shows the command and the page that help when a permission is missing or
+  an API is turned off.
 - A connection's settings have a field for notes.
 - **Settings → Data** sets how long the activity log is kept and its size, how much one change
   keeps for Undo, and the size limit of the saved data. A lower number that deletes something says
   what, and asks first.
 - **Settings** sets where short messages appear, how long they stay, and whether an action that
   succeeded is said.
+- The first start says how to install the Firebase CLI and start the emulators when none runs.
 
 ### Changed
 
@@ -817,6 +828,7 @@ All notable changes to FireCraft are recorded here. The format follows
   last change** too, and undone where a document is as the change left it.
 - Removing a connection says how many of its changes can no longer be undone and that the copy kept
   by an upgrade is deleted. The activity log keeps its entries unless you choose to delete them.
+- The emulators of a connection are looked for again when you come back to one of its tabs.
 
 ### Fixed
 

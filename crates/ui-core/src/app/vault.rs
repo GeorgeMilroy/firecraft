@@ -4,13 +4,33 @@
 use firecraft_engine::commands::vault::VaultStatus;
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_ports::vault;
+use firecraft_ports::vault::{self, VaultState};
 
 use super::front::vault::Deed;
 use super::view::{self, ErrorReport};
 
 /// The fewest characters of a passphrase.
 pub const LEAST: usize = vault::MIN_SCALAR_VALUES;
+
+/// The vault's state, as the shell always shows it: a word or two, and the whole name, which
+/// begins with them (SEC-129).
+#[must_use]
+pub fn state_words(state: VaultState) -> (String, String) {
+    match state {
+        VaultState::NoPassphrase => (
+            tr!("No passphrase"),
+            tr!("No passphrase protects the data saved in this browser"),
+        ),
+        VaultState::Locked => (
+            tr!("Locked"),
+            tr!("Locked: the data saved in this browser is not open"),
+        ),
+        VaultState::Unlocked => (
+            tr!("Unlocked"),
+            tr!("Unlocked with your passphrase: the data saved in this browser"),
+        ),
+    }
+}
 
 /// What a deed that ended says.
 #[must_use]

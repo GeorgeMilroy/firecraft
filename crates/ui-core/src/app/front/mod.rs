@@ -228,6 +228,7 @@ pub struct Front {
     pub files: Option<Arc<dyn FilePicker>>,
     pub opener: Option<Arc<dyn Opener>>,
     pub browser: Option<(Browser, bool)>,
+    browser_offline: bool,
     pub not_canonical: Option<NotCanonical>,
     pub origin: Option<String>,
     clock: Arc<dyn Clock>,
@@ -336,6 +337,7 @@ impl Front {
             files: host.files,
             opener: host.opener,
             browser: host.browser,
+            browser_offline: false,
             not_canonical: host.not_canonical,
             origin: host.origin,
             clock: host.clock,
@@ -619,6 +621,25 @@ impl Front {
             && self.engine.engine().vault_state() == Some(firecraft_engine::VaultState::Locked)
     }
 
+    /// The vault's state, where there is one: on the web (SEC-129).
+    #[must_use]
+    pub fn vault_state(&self) -> Option<firecraft_engine::VaultState> {
+        let web = self.platform == PlatformKind::Web;
+        web.then(|| self.engine.engine().vault_state()).flatten()
+    }
+
+    /// The browser tells whether it has a network. A desktop is not told, and says what its
+    /// requests came to.
+    pub const fn set_browser_offline(&mut self, offline: bool) {
+        self.browser_offline = offline;
+    }
+
+    /// Whether the web app is without a network (PRD-017).
+    #[must_use]
+    pub fn is_browser_offline(&self) -> bool {
+        self.platform == PlatformKind::Web && self.browser_offline
+    }
+
     /// The version and the build, once asked for.
     #[must_use]
     pub const fn info(&self) -> Option<&Load<AppInfoOutput>> {
@@ -836,7 +857,9 @@ impl Front {
             .focused_tab()
             .map(|tab| (tab.visit().place.connection.clone(), tab.loaded()));
         if let Some((id, loaded)) = shown {
-            if self.active.as_ref() != Some(&id) {
+            // Emulators start and stop while the user is elsewhere in the application (CON-034).
+            let comes_back = self.destination != Destination::Overview;
+            if comes_back || self.active.as_ref() != Some(&id) {
                 self.active = Some(id.clone());
                 // A tab that is not loaded asks nothing of anybody (UX-024).
                 if loaded {

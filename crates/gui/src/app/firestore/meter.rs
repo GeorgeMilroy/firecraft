@@ -25,6 +25,36 @@ pub(super) fn of_each_kind(billed: Option<&str>, emulators: Option<&str>) -> Vec
     billed.into_iter().chain(emulators).collect()
 }
 
+/// A count: what the bar shows, its whole name, and what is said when the pointer rests on it.
+struct Said {
+    shown: String,
+    name: String,
+    tip: String,
+}
+
+/// The connections that are counted from zero again, each by its ID, and by name when there are
+/// several.
+fn counted(view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> Vec<(String, Option<String>)> {
+    match mixed {
+        None => vec![(view.id.clone(), None)],
+        Some(mixed) => (mixed.views().iter())
+            .map(|view| (view.id.clone(), Some(view.name.clone())))
+            .collect(),
+    }
+}
+
+fn resets(counted: &[(String, Option<String>)]) -> Vec<Deed> {
+    let deed = |(id, name): &(String, Option<String>)| {
+        let label = name.as_ref().map_or_else(
+            || tr!("Count from zero again"),
+            |name| tr!("Count {connection} from zero again", connection = name),
+        );
+        let reset = read(Reading::ResetMeter(id.clone()));
+        Deed::new(label, Some(Icon::Eraser), vec![reset])
+    };
+    counted.iter().map(deed).collect()
+}
+
 impl AppView {
     /// What `of` counts for the databases that the result `several` reads, together: first those
     /// that are billed, and then those of emulators. None for a kind that it does not read.
@@ -54,11 +84,7 @@ impl AppView {
     }
 
     /// The count of the databases of the result in front, which are of several connections.
-    pub(in crate::app) fn meter_of_result(
-        &self,
-        mixed: &Mixed<'_>,
-        cx: &mut Context<Self>,
-    ) -> Option<Button> {
+    fn result_words(&self) -> Option<Said> {
         let tab = self.tab_in_front()?;
         let several = self.front.firestore.several(tab)?;
         let of_all = self.of_its_databases(several, Meter::of_database);
@@ -70,7 +96,12 @@ impl AppView {
                 let figure = words(sum.as_ref()?);
                 Some(if said { figure.said } else { figure.shown })
             });
-            of_each_kind(billed.as_deref(), local.as_deref())
+            let mut all = of_each_kind(billed.as_deref(), local.as_deref());
+            if self.class == LayoutClass::Compact {
+                // There is room for one, and what is billed goes first.
+                all.truncate(1);
+            }
+            all
         };
         let name = tr!(
             "{figures} from the databases of this result in this session",
@@ -81,45 +112,64 @@ impl AppView {
             all = name.as_str(),
             figures = in_words(&own, true).join(" · ")
         );
-        let mut shown = in_words(&of_all, false);
-        if self.class == LayoutClass::Compact {
-            // There is room for one, and what is billed goes first.
-            shown.truncate(1);
+        Some(Said {
+            shown: in_words(&of_all, false).join(" · "),
+            name,
+            tip,
+        })
+    }
+
+    fn meter_words(&self, view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> Option<Said> {
+        match mixed {
+            Some(_) => self.result_words(),
+            None => self.database_words(view),
         }
-        let named = mixed.views().iter();
-        let named: Vec<(String, String)> = named
-            .map(|view| (view.id.clone(), view.name.clone()))
-            .collect();
+    }
+
+    /// The count of what is in front: of the databases of `mixed`, or of the one of `view`.
+    pub(in crate::app) fn meter(
+        &self,
+        view: &ConnectionView,
+        mixed: Option<&Mixed<'_>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let said = self.meter_words(view, mixed)?;
+        let named = counted(view, mixed);
         Some(
-            Button::new("meter", name)
-                .shown(shown.join(" · "))
-                .tip(tip)
+            Button::new("meter", said.name)
+                .shown(said.shown)
+                .tip(said.tip)
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .on_click(self.opens_menu(
                     tr!("Session count").into(),
-                    move |_| -> Vec<Offer> {
-                        let named = named.iter().map(|(id, name)| {
-                            Deed::new(
-                                tr!("Count {connection} from zero again", connection = name),
-                                Some(Icon::Eraser),
-                                vec![read(Reading::ResetMeter(id.clone()))],
-                            )
-                            .into()
-                        });
-                        named.collect()
-                    },
+                    move |_| resets(&named).into_iter().map(Into::into).collect(),
                     cx,
                 )),
         )
     }
 
-    /// The count of the database in front, once a tab or the sidebar shows Firestore.
-    pub(in crate::app) fn meter(
+    /// The same as entries of a menu, the first of which says the count.
+    pub(in crate::app) fn meter_offers(
         &self,
         view: &ConnectionView,
-        cx: &mut Context<Self>,
-    ) -> Option<Button> {
+        mixed: Option<&Mixed<'_>>,
+    ) -> Vec<Offer> {
+        let Some(said) = self.meter_words(view, mixed) else {
+            return Vec::new();
+        };
+        let mut note = Some(said.name);
+        let resets = resets(&counted(view, mixed)).into_iter();
+        resets
+            .map(|deed| match note.take() {
+                Some(note) => deed.note(note).into(),
+                None => deed.into(),
+            })
+            .collect()
+    }
+
+    /// The count of the database in front, once a tab or the sidebar shows Firestore.
+    fn database_words(&self, view: &ConnectionView) -> Option<Said> {
         let state = &self.front.firestore;
         let tab = self.front.firestore_tab().or_else(|| {
             // A result of several targets counts with its first one here, and says all below it.
@@ -165,27 +215,6 @@ impl AppView {
                 figures = own.said
             );
         }
-        let id = view.id.clone();
-        Some(
-            Button::new("meter", name)
-                .shown(shown)
-                .tip(tip)
-                .kind(Kind::Quiet)
-                .height(Height::Compact)
-                .on_click(self.opens_menu(
-                    tr!("Session count").into(),
-                    move |_| -> Vec<Offer> {
-                        vec![
-                            Deed::new(
-                                tr!("Count from zero again"),
-                                Some(Icon::Eraser),
-                                vec![read(Reading::ResetMeter(id.clone()))],
-                            )
-                            .into(),
-                        ]
-                    },
-                    cx,
-                )),
-        )
+        Some(Said { shown, name, tip })
     }
 }

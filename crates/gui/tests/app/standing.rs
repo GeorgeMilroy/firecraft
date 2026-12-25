@@ -8,13 +8,17 @@ use firecraft_engine::commands::connections::{
 };
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName};
 use firecraft_gui::app::AppView;
+use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
+use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
 
-use crate::firestore::{browse, stocked};
+use crate::firestore::{browse, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
-use crate::rig::{PROJECT, Rig};
-use crate::say::{assert_says, fill, has, says};
+use crate::rig::network::Answer;
+use crate::rig::{PROJECT, Rig, Saved, window};
+use crate::say::{assert_says, enabled, fill, has, says};
+use crate::vault::{PASS, protected, unlock, web};
 
 fn shop(rig: &Rig) -> ConnectionView {
     let mut listed = rig.connections().into_iter();
@@ -183,4 +187,191 @@ fn a_project_without_a_database_says_so_and_offers_the_page_and_another_listing(
     rig.network.firestore(crate::firestore::shop);
     rig.click(&mut stage, "Button", "List the databases again");
     assert!(!has(&mut stage, "Heading", "No Firestore database"));
+}
+
+#[test]
+fn a_failed_credential_and_no_network_stay_said_over_the_tabs_with_the_next_step() {
+    covers!(UI: "UX-006");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.network.answer(Answer::Unreachable);
+    rig.click(&mut stage, "Button", "Test connection");
+    assert_says(&mut stage, "Nothing answered: no service could be reached");
+    assert_says(&mut stage, "a network that requires a proxy");
+    pictures(&rig, &mut stage, "tab-offline", true);
+    rig.adapt(&mut stage, first());
+    rig.network.answer(Answer::Reachable);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(!says(&mut stage, "Nothing answered"));
+
+    rig.network.answer(Answer::RefuseTokens);
+    rig.click(&mut stage, "Button", "Test connection");
+    pictures(&rig, &mut stage, "tab-credential", true);
+}
+
+#[test]
+fn a_restored_tab_whose_credential_is_gone_says_so_with_its_next_step() {
+    covers!(UI: "UX-006", "UX-024");
+    let rig = furnished();
+    rig.network.firestore(crate::firestore::shop);
+    let mut stage = rig.mount(first());
+    browse(&rig, &mut stage, "Shop, staging");
+    rig.click(&mut stage, "TreeItem", "(default)");
+    rig.click(&mut stage, "TreeItem", "users");
+    rig.settle(&mut stage);
+    drop(stage);
+    // A pasted token is not kept over a restart.
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = again.mount(first());
+    assert_says(&mut stage, "Not loaded");
+    assert!(enabled(&mut stage, "Paste token"));
+    assert_eq!(again.network.ever_sent(), Vec::<String>::new());
+    again.click(&mut stage, "Button", "Paste token");
+    assert!(stage.tree().all("Dialog").next().is_some());
+    assert_eq!(again.network.ever_sent(), Vec::<String>::new());
+}
+
+#[test]
+fn compact_lists_the_rest_of_the_status_bar_under_one_button() {
+    covers!(UI: "UX-005", "FS-172");
+    let rig = stocked();
+    let compact = window(360.0, 760.0);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    assert!(!has(&mut stage, "Button", "Status"));
+    assert!(!says(&mut stage, "Security Rules are not applied"));
+    rig.adapt(&mut stage, compact);
+    assert!(!has(&mut stage, "Button", "Test connection"));
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", "Status");
+    assert_says(&mut stage, "from the database (default) in this session");
+    assert!(!says(&mut stage, "Security Rules"));
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    rig.click(&mut stage, "MenuItem", "Test connection");
+    assert!(!rig.network.sent().is_empty());
+
+    // An emulator applies no rules, which the bar says, and the list where it has no room.
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "On this machine");
+    assert_says(&mut stage, "Security Rules are not applied");
+    rig.adapt(&mut stage, compact);
+    assert!(!says(&mut stage, "Security Rules are not applied"));
+    rig.click(&mut stage, "Button", "Status");
+    assert_says(&mut stage, "Security Rules are not applied");
+    pictures(&rig, &mut stage, "status-list", true);
+}
+
+#[test]
+fn a_refusal_in_the_overview_comes_with_its_command_and_its_page() {
+    covers!(UI: "CON-103");
+    let rig = furnished();
+    let opened = rig.browser.opened().len();
+    let mut stage = rig.mount(window(1_280.0, 2_000.0));
+    rig.open_project(&mut stage, "Shop, live");
+    let refuse = |mood| {
+        rig.network.firestore(|documents| {
+            documents.mood = mood;
+            documents.listing = mood;
+        });
+    };
+    refuse(Mood::Disabled);
+    rig.click(&mut stage, "Button", "Test again");
+    assert_says(
+        &mut stage,
+        "gcloud services enable firestore.googleapis.com",
+    );
+    refuse(Mood::Refuses);
+    rig.click(&mut stage, "Button", "Test again");
+    assert_says(&mut stage, "Missing permission: ");
+    assert_says(&mut stage, "FireCraft never runs it for you");
+    assert_says(&mut stage, "gcloud projects add-iam-policy-binding");
+    rig.click(&mut stage, "Button", "Copy the command");
+    assert!(stage.clipboard().unwrap().starts_with("gcloud "));
+    pictures(&rig, &mut stage, "overview-remedy", true);
+    assert_eq!(rig.browser.opened().len(), opened);
+}
+
+#[test]
+fn the_emulators_are_asked_again_when_the_user_comes_back_to_them() {
+    covers!(UI: "CON-034");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "On this machine");
+    assert_says(&mut stage, "Stopped");
+    rig.click(&mut stage, "Button", "Home");
+    rig.network.emulator_runs("127.0.0.1:8080", false);
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Tab", "On this machine");
+    assert!(!rig.network.sent().is_empty(), "it asked again");
+    assert_says(&mut stage, "Running");
+    // Going from one tab of it to another asks nothing.
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Tab", "On this machine");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+    // A connection to Google is asked nothing.
+    rig.click(&mut stage, "Button", "Home");
+    rig.open_project(&mut stage, "Shop, live");
+    rig.click(&mut stage, "Button", "Home");
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Tab", "Shop, live");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+/// Where the first start was left.
+fn begun(rig: &Rig) -> Stage<AppView> {
+    let mut stage = rig.mount(first());
+    if has(&mut stage, "Button", "Skip") {
+        rig.click(&mut stage, "Button", "Skip");
+    }
+    stage
+}
+
+#[test]
+fn the_browser_always_shows_whether_its_saved_data_is_protected() {
+    covers!(UI: "SEC-129", "UX-005");
+    let rig = web(&Saved::in_browser());
+    let mut stage = begun(&rig);
+    let name = "No passphrase protects the data saved in this browser";
+    assert!(has(&mut stage, "Button", name));
+    pictures(&rig, &mut stage, "vault-state", true);
+    rig.adapt(&mut stage, first());
+    rig.click(&mut stage, "Button", name);
+    assert!(has(&mut stage, "Button", "Set a passphrase"));
+
+    let rig = web(&protected());
+    let mut stage = rig.mount(first());
+    unlock(&rig, &mut stage, PASS);
+    let state = stage.tree().starting("Button", "Unlocked");
+    assert!(state.name.starts_with("Unlocked with your passphrase"));
+    let rig = web(&protected());
+    let mut stage = rig.mount(first());
+    rig.click(&mut stage, "Button", "Continue without saved data");
+    let state = stage.tree().starting("Button", "Locked");
+    assert!(state.name.starts_with("Locked: "));
+
+    // A desktop has no such state.
+    let mut stage = furnished().mount(first());
+    assert!(!says(&mut stage, "saved in this browser"));
+}
+
+#[test]
+fn a_browser_without_a_network_says_what_works_and_not_to_reload() {
+    covers!(UI: "UX-006");
+    let rig = web(&Saved::in_browser());
+    let mut stage = begun(&rig);
+    let offline = "Do not reload this page";
+    assert!(!says(&mut stage, offline));
+    stage.change(|view, _, cx| view.set_offline(true, cx));
+    assert_says(&mut stage, offline);
+    pictures(&rig, &mut stage, "browser-offline", true);
+    rig.adapt(&mut stage, first());
+    stage.change(|view, _, cx| view.set_offline(false, cx));
+    assert!(!says(&mut stage, offline));
+
+    // A desktop loads nothing, and is not told.
+    let rig = furnished();
+    let mut stage = rig.mount(first());
+    stage.change(|view, _, cx| view.set_offline(true, cx));
+    assert!(!says(&mut stage, offline));
 }

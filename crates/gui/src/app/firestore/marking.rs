@@ -6,6 +6,7 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::home::Outcome;
 use firecraft_ui_core::app::front::marking::{MarkDeed, OnDatabase, is_added, is_marked};
 use firecraft_ui_core::data_views::value::inert;
@@ -62,6 +63,12 @@ impl AppView {
                     .into()
             })
             .collect()
+    }
+
+    /// The same for the database at `spot`, wherever it is named, while its connection is saved.
+    pub(super) fn database_offers(&self, spot: &Spot) -> Vec<Offer> {
+        let view = self.front.connections.get(&spot.connection);
+        view.map_or_else(Vec::new, |view| self.mark_offers(view, &spot.database))
     }
 
     /// The same as buttons.

@@ -77,7 +77,11 @@ impl AppView {
     /// What can be done with what is at `spot`, besides opening it and copying its name.
     pub(super) fn named_offers(&self, spot: &Spot) -> Vec<Offer> {
         match spot.kind() {
-            SpotKind::Database => vec![self.collection_offer(spot).into()],
+            SpotKind::Database => {
+                let mut offers = vec![self.collection_offer(spot).into()];
+                offers.extend(self.database_offers(spot));
+                offers
+            }
             SpotKind::Collection => vec![
                 self.new_offer(
                     tr!("New document…"),

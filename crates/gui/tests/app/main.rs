@@ -24,6 +24,7 @@ mod first;
 mod frame_time;
 mod going;
 mod growing;
+mod guarded;
 mod home;
 mod ids;
 mod keeping;

@@ -735,8 +735,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - A service account key can be saved in the browser under your passphrase with **Save on this
   device**, while adding it or later on the connection's overview. The key is asked for again, since
   FireCraft does not hold its text.
-- A single Firestore database can be marked as read-only, in the list of databases and on its tab;
-  taking the mark away asks first. A database added by its ID can be taken off the list again.
+- A single Firestore database can be marked as read-only, in the list of databases, in its menus, on
+  its tab and from the command palette; taking the mark away asks first. A database added by its ID
+  can be taken off the list again in the same places.
 - A project without a Firestore database says so, with the address of the console's page that
   creates one and a button to list the databases again.
 - A connection's overview shows the command and the page that help when a permission is missing or

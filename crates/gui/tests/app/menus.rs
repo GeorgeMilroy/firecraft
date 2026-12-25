@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use firecraft_engine::commands::connections::SetReadOnlyMark;
+use firecraft_engine::commands::connections::{AddResource, AddResourceParams, SetReadOnlyMark};
+use firecraft_engine::connections::view::ResourceKindName;
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
@@ -23,7 +24,7 @@ fn open_items(stage: &mut Stage<AppView>) -> Vec<Node> {
 }
 
 /// The entries of the open menu that can be chosen, those of its inner menus among them.
-fn usable(rig: &Rig, stage: &mut Stage<AppView>) -> BTreeSet<String> {
+pub fn usable(rig: &Rig, stage: &mut Stage<AppView>) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
     let outer = open_items(stage);
     let names: BTreeSet<String> = outer.iter().map(|it| it.name.clone()).collect();
@@ -55,7 +56,7 @@ fn words_of(text: &str) -> Vec<String> {
 
 /// That the palette, opened over what is in front, offers each of `entries`: under a title that
 /// holds all its words, whatever name it adds.
-fn palette_offers(rig: &Rig, stage: &mut Stage<AppView>, entries: &BTreeSet<String>) {
+pub fn palette_offers(rig: &Rig, stage: &mut Stage<AppView>, entries: &BTreeSet<String>) {
     assert!(entries.len() > 2, "{entries:?}");
     rig.press(stage, "secondary-k");
     // Commands alone, for as long as it is open.
@@ -80,7 +81,7 @@ fn palette_offers(rig: &Rig, stage: &mut Stage<AppView>, entries: &BTreeSet<Stri
 }
 
 /// Unfolds the item `name` of the navigator.
-fn unfold(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn unfold(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let item = stage.node("TreeItem", name);
     let [left, top, _, _] = item.bounds.unwrap();
     let level = u16::try_from(item.level.unwrap()).unwrap();
@@ -89,7 +90,7 @@ fn unfold(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
 }
 
 /// The navigator with the documents of `users` unfolded, and the tab of the database in front.
-fn unfolded(rig: &Rig) -> Stage<AppView> {
+pub fn unfolded(rig: &Rig) -> Stage<AppView> {
     let mut stage = rig.mount(window(1_280.0, 1_000.0));
     browse(rig, &mut stage, "Shop, live");
     rig.click(&mut stage, "TreeItem", DEFAULT);
@@ -103,7 +104,7 @@ fn cell_menu(rig: &Rig, stage: &mut Stage<AppView>, cell: &str) {
     menu_of(rig, stage, "GridCell", cell);
 }
 
-fn closes(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn closes(rig: &Rig, stage: &mut Stage<AppView>) {
     rig.press(stage, "escape");
     assert!(open_items(stage).is_empty());
 }
@@ -120,6 +121,57 @@ fn every_entry_of_a_menu_of_the_navigator_is_in_the_palette() {
         // Closing the menu gave the focus back to the item.
         palette_offers(&rig, &mut stage, &entries);
     }
+}
+
+#[test]
+fn a_database_is_marked_and_taken_off_the_list_from_its_menus_and_the_palette() {
+    covers!(UI: "UX-028", "SEC-110", "CON-042");
+    let rig = stocked();
+    let mut shop = rig.connections().into_iter();
+    let shop = shop.find(|it| it.name == "Shop, live").unwrap().id;
+    rig.call::<AddResource>(AddResourceParams {
+        connection: shop.clone(),
+        kind: ResourceKindName::FirestoreDatabase,
+        name: "archive".to_owned(),
+    })
+    .unwrap();
+    let marked = |rig: &Rig| {
+        let views = rig.connections();
+        let view = views.iter().find(|it| it.id == shop).unwrap();
+        let one = view.resources.iter().find(|it| it.name == "archive");
+        one.map(|it| it.read_only)
+    };
+    let mut stage = rig.mount(window(1_280.0, 1_000.0));
+    browse(&rig, &mut stage, "Shop, live");
+    menu_of(&rig, &mut stage, "TreeItem", "archive");
+    let entries = usable(&rig, &mut stage);
+    for entry in ["Mark as read-only", "Take off the list"] {
+        assert!(entries.contains(entry), "{entries:?}");
+    }
+    closes(&rig, &mut stage);
+    palette_offers(&rig, &mut stage, &entries);
+    menu_of(&rig, &mut stage, "TreeItem", "archive");
+    rig.click(&mut stage, "MenuItem", "Mark as read-only");
+    assert_eq!(marked(&rig), Some(true));
+
+    // Its own tab offers the same, and so does the palette over it.
+    rig.click(&mut stage, "TreeItem", "archive");
+    rig.click(&mut stage, "Button", "Actions for archive");
+    let entries = usable(&rig, &mut stage);
+    assert!(
+        entries.contains("Remove the read-only mark…"),
+        "{entries:?}"
+    );
+    closes(&rig, &mut stage);
+    palette_offers(&rig, &mut stage, &entries);
+    rig.press(&mut stage, "secondary-k");
+    stage.enter(">take off the list");
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "enter");
+    assert!(has(&mut stage, "Dialog", "Take archive off the list?"));
+    assert_eq!(marked(&rig), Some(true), "it asks first");
+    rig.confirm(&mut stage);
+    assert_eq!(marked(&rig), None);
 }
 
 #[test]
@@ -589,6 +641,11 @@ fn pictures_of_adding_a_collection() {
     browse(&rig, &mut stage, "Shop, live");
     rig.click(&mut stage, "TreeItem", DEFAULT);
     rig.click(&mut stage, "Button", "Actions for (default)");
+    pictures(&rig, &mut stage, "menu-database", true);
+    rig.adapt(&mut stage, first());
+    if open_items(&mut stage).is_empty() {
+        rig.click(&mut stage, "Button", "Actions for (default)");
+    }
     rig.click(&mut stage, "MenuItem", "Add a collection…");
     rig.click(&mut stage, "Button", "Create");
     pictures(&rig, &mut stage, "collection-added", false);

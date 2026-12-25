@@ -71,7 +71,7 @@ answer a data request then receives is not documented (KC-472).
 
 | Item | Context-menu actions in M2 |
 | --- | --- |
-| Database | Open, Open in new tab, Refresh (FS-201), Copy ID |
+| Database | Open, Open in new tab, Refresh (FS-201), Add collection (FS-219), Mark as read-only or Remove the read-only mark (SEC-110), Take off the list (CON-042, only one that was added by hand), Copy ID |
 | Collection (navigator node, path segment) | Open, Open in new tab, New document (FS-080), Count (FS-010), Query the collection group with this ID (FS-046), Copy path, Copy ID |
 | Document (row, tree node, navigator node) | Open, Open in new tab, Peek (UX-312), Duplicate (FS-090), Delete (FS-091), Add collection (FS-219), Start after this document (FS-207), Add to selection (UX-218, while **Select across parents** is on), Save to file (FS-221), Copy path, Copy ID, Copy as Typed JSON, Copy as plain JSON (FS-092) |
 | Path with no document (FS-007, FS-008) | Open, Open in new tab, Create document here (FS-080), Copy path |

@@ -593,7 +593,9 @@ impl AppView {
             if spot.kind() != SpotKind::Collection {
                 offers.push(self.collection_offer(&spot).into());
             }
-            if spot.kind() != SpotKind::Database {
+            if spot.kind() == SpotKind::Database {
+                offers.extend(self.database_offers(&spot));
+            } else {
                 offers.push(self.clear_offer(tab).into());
             }
             offers.push(

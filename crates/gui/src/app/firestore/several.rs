@@ -22,9 +22,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, tab_name};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::copy::{
-    Copied, columns_csv, id_name, reserved_name, tab_separated, typed_rows,
-};
+use firecraft_ui_core::data_views::copy::{Copied, columns_csv, id_name, reserved_name};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
@@ -43,6 +41,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{empty, environment_tag, say, short};
 use super::copy::{copy_made, copy_text};
+use super::copying::{Cells, Form, cells_words};
 use super::meant::Meant;
 use super::meter::of_each_kind;
 use super::panes::{referred, wide};
@@ -344,6 +343,7 @@ impl AppView {
                             .movable()
                             .expands()
                             .peeks()
+                            .blocks()
                     });
                     let events =
                         cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
@@ -408,6 +408,10 @@ impl AppView {
                 .map(|column| (column.name(), (column.key.clone(), column.kind.is_some())))
                 .collect(),
         }
+    }
+
+    pub(super) fn result_table(&self, tab: TabId) -> Option<&Entity<Table>> {
+        self.shown_result(tab).map(|(table, _)| table)
     }
 
     fn shown_result(&self, tab: TabId) -> Option<(&Entity<Table>, &Rc<Documents>)> {
@@ -551,7 +555,7 @@ impl AppView {
                 let name = tr!("Actions for the column");
                 self.open_menu(name, offers, menu::Place::At(*at), window, cx);
             }
-            Event::Selected => cx.notify(),
+            Event::Selected | Event::Block => cx.notify(),
             Event::Fold(_) => {}
         }
     }
@@ -685,7 +689,16 @@ impl AppView {
         let line = documents.target(row).map(|(line, ..)| line);
         let refers = self.referred_in_result(tab, row, column);
         let name = self.name_away(tab, &spot);
-        let mut offers: Vec<Offer> = vec![
+        let of_block = |Cells { rows, columns }: Cells, form: Form| {
+            let documents = documents.clone();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.write_cells(&documents, &rows, Some(&columns), form, window, cx);
+            }
+        };
+        let mut offers = self.block_offers(tab, row, of_block, cx);
+        // The keys that copy mean the block then.
+        let in_block = !offers.is_empty();
+        let opening: Vec<Offer> = vec![
             Deed::new(
                 tr!("Open in tab"),
                 Some(Icon::ExternalLink),
@@ -717,6 +730,7 @@ impl AppView {
                 .shortcut(Self::peek_keys().filter(|_| refers.is_none()))
                 .into(),
         ];
+        offers.extend(opening);
         if let Some(Some(spot)) = &refers {
             offers.extend(self.referred_offers(spot));
         }
@@ -728,7 +742,8 @@ impl AppView {
             // What is copied is what the menu was opened over, though more came since.
             let documents = documents.clone();
             Deed::does(label, Some(Icon::Copy), move |_, _, cx| {
-                if let Some(text) = written(&documents, &rows, column.as_deref(), form) {
+                let columns = column.as_ref().map(std::slice::from_ref);
+                if let Some(text) = written(&documents, &rows, columns, form) {
                     clipboard::write(text, cx).detach();
                 }
             })
@@ -753,7 +768,7 @@ impl AppView {
                 Some(column.to_owned()),
                 Form::Typed,
             )
-            .shortcut(Some(self.copy_json_keys()))
+            .shortcut((!in_block).then(|| self.copy_json_keys()))
             .unless(absent)
             .into(),
         );
@@ -818,7 +833,33 @@ impl AppView {
         offers
     }
 
-    /// The copy of the keyboard: the active cell, or the selected rows when they are several.
+    /// Copies the cells of `documents` at `rows` in `columns`, or in all that are shown. Whether it
+    /// did: in Typed JSON a row would not say of which database it is.
+    fn write_cells(
+        &self,
+        documents: &Documents,
+        rows: &BTreeSet<usize>,
+        columns: Option<&[String]>,
+        form: Form,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if form.is_typed() && !of_one_database(documents, rows) {
+            let said =
+                tr!("Nothing was copied: rows of several databases cannot be one Typed JSON text.");
+            self.say_briefly(said, window, cx);
+            return false;
+        }
+        let text = written(documents, rows, columns, form);
+        let is_there = text.is_some();
+        if let Some(text) = text {
+            clipboard::write(text, cx).detach();
+        }
+        is_there
+    }
+
+    /// The copy of the keyboard: the block of cells, the active cell, or the selected rows when they
+    /// are several.
     fn copy_result(
         &mut self,
         tab: TabId,
@@ -844,18 +885,17 @@ impl AppView {
             active.into_iter().collect()
         };
         let form = if typed { Form::Typed } else { Form::Tabs };
-        if several && typed && !of_one_database(&documents, &rows) {
-            let said =
-                tr!("Nothing was copied: rows of several databases cannot be one Typed JSON text.");
-            self.say_briefly(said, window, cx);
+        if let Some((_, Cells { rows, columns })) = self.block_in(tab, cx) {
+            self.write_cells(&documents, &rows, Some(&columns), form, window, cx);
             return;
         }
-        let column = (!several).then_some(column.as_str());
-        if let Some(text) = written(&documents, &rows, column, form) {
-            clipboard::write(text, cx).detach();
-            if several && let Some(note) = self.hidden_from_copy(tab) {
-                self.say_briefly(note, window, cx);
-            }
+        let column = (!several).then_some(column);
+        let columns = column.as_ref().map(std::slice::from_ref);
+        if self.write_cells(&documents, &rows, columns, form, window, cx)
+            && several
+            && let Some(note) = self.hidden_from_copy(tab)
+        {
+            self.say_briefly(note, window, cx);
         }
     }
 
@@ -1342,6 +1382,7 @@ impl AppView {
                 count = several.unread()
             ));
         }
+        said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
         let selected = self.shown_result(tab);
         let selected = selected.map_or(0, |(table, _)| table.read(cx).selected().len());
         if selected > 1 {
@@ -1439,6 +1480,10 @@ fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Pla
         active: active.or(kept.active),
         anchor: place(kept.anchor).unwrap_or(kept.anchor),
         pointed: kept.pointed && active.is_some(),
+        steady: same
+            && table
+                .taken()
+                .is_none_or(|mut taken| taken.all(|row| place(row) == Some(row))),
         selected: Some(selected.collect()),
     }
 }
@@ -1492,14 +1537,6 @@ fn result_columns(
     all
 }
 
-/// The forms that rows are copied in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    Tabs,
-    Typed,
-    Csv,
-}
-
 /// Whether the rows at `rows` are all of one database of one connection: a text that does not name
 /// the target would hide where each came from, and a reference is only right in its own.
 fn of_one_database(documents: &Documents, rows: &BTreeSet<usize>) -> bool {
@@ -1509,16 +1546,16 @@ fn of_one_database(documents: &Documents, rows: &BTreeSet<usize>) -> bool {
     first.is_none_or(|first| all.all(|this| this == first))
 }
 
-/// The cells at `rows` in the columns as they are shown, or in `column` alone, as text. Whole
+/// The cells at `rows` in the columns as they are shown, or in `columns` alone, as text. Whole
 /// rows begin with their target. Each row is written as a value of its own database.
 fn written(
     documents: &Documents,
     rows: &BTreeSet<usize>,
-    column: Option<&str>,
+    columns: Option<&[String]>,
     form: Form,
 ) -> Option<String> {
-    let names: Vec<String> = match column {
-        Some(column) => vec![column.to_owned()],
+    let names: Vec<String> = match columns {
+        Some(columns) => columns.to_vec(),
         None => {
             let names = documents.names.iter().cloned();
             std::iter::once(TARGET.to_owned()).chain(names).collect()
@@ -1536,7 +1573,7 @@ fn written(
     };
     let first = documents.this(*rows.first()?)?;
     Some(match form {
-        Form::Typed => typed_rows(
+        Form::Typed | Form::Plain => form.write(
             &Copied {
                 headers: headers.clone(),
                 rows: rows.iter().flat_map(|at| row(*at).rows).collect(),
@@ -1546,7 +1583,7 @@ fn written(
         Form::Tabs => {
             let lines = rows
                 .iter()
-                .filter_map(|at| Some(tab_separated(&row(*at), documents.this(*at)?)));
+                .filter_map(|at| Some(form.write(&row(*at), documents.this(*at)?)));
             lines.collect::<Vec<_>>().join("\n")
         }
         Form::Csv => {

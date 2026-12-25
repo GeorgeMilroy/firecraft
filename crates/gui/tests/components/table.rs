@@ -8,10 +8,19 @@ use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Modifiers, MouseButton, Subscription, Window, div};
 
-struct Numbers {
+pub struct Numbers {
     count: usize,
     /// How many cells were asked for.
     asked: Rc<Count<usize>>,
+}
+
+impl Numbers {
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            asked: Rc::default(),
+        }
+    }
 }
 
 impl Rows for Numbers {

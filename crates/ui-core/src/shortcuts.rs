@@ -68,6 +68,9 @@ pub const COPY: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::C);
 pub const PASTE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::V);
 /// Selects every loaded row.
 pub const SELECT_ALL: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::A);
+/// Takes a block of cells of a table, with Left as with Right; Shift with any arrow then makes it
+/// larger or smaller (UX-105).
+pub const TAKE_CELLS: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::ArrowRight);
 /// Opens the menu of what has the focus, as the Menu key does.
 pub const CONTEXT_MENU: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F10);
 /// Edits what has the focus, and leaves that.

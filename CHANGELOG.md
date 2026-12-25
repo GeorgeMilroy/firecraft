@@ -626,6 +626,9 @@ All notable changes to FireCraft are recorded here. The format follows
   current one, and steps through them with `F3` and `Shift+F3`. The current match stays on its cell
   when more rows come or the order changes. A cell that is being edited stays that cell: when it is
   out of view, a line says which one it is and leads back to it.
+- A block of cells is taken by dragging over them or with Shift and the arrow keys, and copied as
+  text for a spreadsheet or as Typed JSON, from its menu and from the command palette too. Dragging
+  over the row numbers selects rows. A block selects no document: Delete does nothing with one.
 - Tabs can be dragged to another place, duplicated, pinned, renamed and closed together, from
   their menu and from the command palette; **All tabs** lists them where they do not fit. **New
   tab** opens a tab of the database in use with **Go to path** open in it, and reads nothing.

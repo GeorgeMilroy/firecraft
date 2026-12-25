@@ -1,6 +1,7 @@
 //! The components, driven as a user drives them, and read as assistive technology reads them.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
+mod blocks;
 mod button;
 mod cards;
 mod choice;

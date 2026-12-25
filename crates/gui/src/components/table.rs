@@ -4,7 +4,10 @@
 //! It is one tab stop. The arrow keys, Home, End, Page Up and Page Down move the active cell,
 //! which assistive technology is told of; Up from the first row reaches the column headers. A
 //! row is selected by a click or Space, a range with Shift, and one more or one less with Ctrl
-//! (Cmd on macOS). The view gives the rows through [`Rows`] and does what the [`Event`]s ask.
+//! (Cmd on macOS). Dragging over the numbers of the rows selects those rows, and in a table of
+//! [blocks](Table::blocks) dragging over the cells, or Shift with Left or Right, takes a
+//! [block](Block) of cells. The view gives the rows through [`Rows`] and does what the [`Event`]s
+//! ask.
 //!
 //! The same view shows a tree ([`Table::tree`]), whose rows hold others: Right and Left in its
 //! first column open and close them. And it shows the lines of a text ([`Table::lines`]), which
@@ -217,6 +220,50 @@ pub struct Places {
     pub pointed: bool,
     /// The selected rows, where their place is all they are known by.
     pub selected: Option<BTreeSet<usize>>,
+    /// The rows that are [taken](Table::taken) are all where they were.
+    pub steady: bool,
+}
+
+/// Cells beside and below each other, from one corner to the other (UX-105). They are cells, and no
+/// rows: while there is a block, no row is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The row and the column where it begins.
+    from: (usize, usize),
+    /// Those that it was taken to.
+    to: (usize, usize),
+}
+
+impl Block {
+    #[must_use]
+    pub fn rows(&self) -> RangeInclusive<usize> {
+        self.from.0.min(self.to.0)..=self.from.0.max(self.to.0)
+    }
+
+    /// By their places among the columns that are shown.
+    #[must_use]
+    pub fn columns(&self) -> RangeInclusive<usize> {
+        self.from.1.min(self.to.1)..=self.from.1.max(self.to.1)
+    }
+
+    /// The row where it was begun.
+    #[must_use]
+    pub const fn begins(&self) -> usize {
+        self.from.0
+    }
+
+    /// How many rows and columns it has.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        let ((top, left), (bottom, right)) = (self.from, self.to);
+        let along = |a: usize, b: usize| a.abs_diff(b).saturating_add(1);
+        (along(top, bottom), along(left, right))
+    }
+
+    #[must_use]
+    pub fn has(&self, row: usize, column: usize) -> bool {
+        self.rows().contains(&row) && self.columns().contains(&column)
+    }
 }
 
 /// What Find found in the rows (UX-108).
@@ -362,6 +409,8 @@ pub enum Event {
     },
     /// The selected rows changed.
     Selected,
+    /// Another block of cells was taken, or none any more.
+    Block,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
     /// The mark at the end of a value that does not fit was pressed: show it whole.
@@ -552,6 +601,25 @@ impl Frame {
             .filter(|column| column.saturating_add(1) < self.edges.len())
     }
 
+    /// The row and the column that are nearest to a place in the element or beside it. The row may
+    /// be after the last.
+    fn nearest(&self, x: f64, y: f64) -> (usize, usize) {
+        let below = y - self.header + self.down.offset;
+        let row = if self.row > 0.0 {
+            whole((below / self.row).max(0.0))
+        } else {
+            0
+        };
+        let along = if x < self.held() {
+            x
+        } else {
+            x + self.across.offset
+        };
+        let last = self.edges.len().saturating_sub(2);
+        let after = self.edges.partition_point(|edge| *edge <= along);
+        (row, after.saturating_sub(1).min(last))
+    }
+
     fn row_at(&self, y: f64, count: usize) -> Option<usize> {
         let below = y - self.header;
         if below < 0.0 || below >= self.height || self.row <= 0.0 {
@@ -635,6 +703,32 @@ struct Moving {
     moved: bool,
 }
 
+/// The pointer went down on a row or a cell, and takes in what it is dragged over (UX-207).
+#[derive(Clone, Debug)]
+struct Dragging {
+    /// The row and the column where it begins.
+    from: (usize, usize),
+    /// Whole rows, not a block of cells.
+    rows: bool,
+    /// The rows come to those that are selected already.
+    adds: bool,
+    /// It left where it went down: until then it is a click.
+    moved: bool,
+    /// What Escape brings back.
+    before: Chosen,
+}
+
+/// What is chosen in the table.
+#[derive(Clone, Debug)]
+struct Chosen {
+    active: Place,
+    pointed: bool,
+    anchor: usize,
+    selected: Arc<BTreeSet<usize>>,
+    all: bool,
+    block: Option<Block>,
+}
+
 /// See the module documentation.
 pub struct Table {
     name: SharedString,
@@ -663,6 +757,10 @@ pub struct Table {
     all: bool,
     /// Where a range selected with Shift begins.
     anchor: usize,
+    /// Blocks of cells can be taken.
+    blocks: bool,
+    block: Option<Block>,
+    dragging: Option<Dragging>,
     resizing: Option<Resizing>,
     /// The headers can be dragged to other places.
     movable: bool,
@@ -714,6 +812,9 @@ impl Table {
             selected: Arc::default(),
             all: false,
             anchor: 0,
+            blocks: false,
+            block: None,
+            dragging: None,
             resizing: None,
             movable: false,
             expands: false,
@@ -767,6 +868,13 @@ impl Table {
     #[must_use]
     pub fn expands(mut self) -> Self {
         self.expands = true;
+        self
+    }
+
+    /// Lets the user take a [`Block`] of cells, of which [`Event::Block`] tells.
+    #[must_use]
+    pub fn blocks(mut self) -> Self {
+        self.blocks = true;
         self
     }
 
@@ -826,7 +934,19 @@ impl Table {
             anchor: self.anchor,
             pointed: self.pointed,
             selected: by_place.then(|| self.selected_places()),
+            steady: false,
         }
+    }
+
+    /// The rows of the block of cells, or those that are being dragged over: it means them only while
+    /// they stay where they are.
+    #[must_use]
+    pub fn taken(&self) -> Option<RangeInclusive<usize>> {
+        let dragged = || {
+            let (from, to) = (self.dragging.as_ref()?.from.0, self.active.row?);
+            Some(from.min(to)..=from.max(to))
+        };
+        self.block.map(|block| block.rows()).or_else(dragged)
     }
 
     /// Other rows, among which what was active and selected is at `places` now.
@@ -836,6 +956,11 @@ impl Table {
         self.pointed = places.pointed;
         if let Some(selected) = places.selected {
             self.selected = Arc::new(selected);
+        }
+        if !places.steady {
+            // A block of other cells than the user took is none of theirs.
+            self.dragging = None;
+            self.drop_block(cx);
         }
         self.set_rows(rows, cx);
     }
@@ -855,6 +980,17 @@ impl Table {
         let active = self.column_id(self.active.column);
         if let Some(at) = columns.iter().position(|column| column.is(&active)) {
             self.active.column = at;
+        }
+        if let Some(block) = self.block {
+            let is_at = |at: usize| {
+                let of = |columns: &[Column]| columns.get(at).map(|column| column.id.clone());
+                of(&self.columns) == of(&columns)
+            };
+            // Only of the very columns that the user took.
+            if !block.columns().all(is_at) {
+                self.dragging = None;
+                self.drop_block(cx);
+            }
         }
         self.columns = columns;
         self.keep_active();
@@ -894,6 +1030,40 @@ impl Table {
             cx.notify();
         }
         self.selected = keys;
+        if !self.selected.is_empty() {
+            self.drop_block(cx);
+        }
+    }
+
+    /// The block of cells that is taken; none while it is one cell alone.
+    #[must_use]
+    pub fn block(&self) -> Option<Block> {
+        self.block.filter(|block| block.size() != (1, 1))
+    }
+
+    /// The IDs of the columns that `block` is of.
+    #[must_use]
+    pub fn columns_in(&self, block: &Block) -> Vec<SharedString> {
+        let columns = self.columns.get(block.columns()).unwrap_or_default();
+        columns.iter().map(|column| column.id.clone()).collect()
+    }
+
+    fn drop_block(&mut self, cx: &mut Context<Self>) {
+        if self.block.take().is_some() {
+            cx.emit(Event::Block);
+            cx.notify();
+        }
+    }
+
+    /// Takes the cells from the row and column `from` to those at `to`, and no row.
+    fn take_block(&mut self, from: (usize, usize), to: (usize, usize), cx: &mut Context<Self>) {
+        let block = Some(Block { from, to });
+        if self.block != block {
+            self.block = block;
+            cx.emit(Event::Block);
+            cx.notify();
+        }
+        self.set_selected(BTreeSet::new(), false, cx);
     }
 
     /// Whether the selected rows were selected all at once, so that they stand for everything
@@ -942,6 +1112,9 @@ impl Table {
     /// Makes `place` active and brings it into view. A range selected from there begins there. The
     /// user points at another row only by what they do in the table itself.
     pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.active != place {
+            self.drop_block(cx);
+        }
         self.pointed &= self.active.row == place.row;
         self.active = place;
         self.anchor = place.row.unwrap_or(self.anchor);
@@ -967,6 +1140,12 @@ impl Table {
         self.rowless &= last.is_none();
         self.pointed &= self.active.row == before;
         self.active.column = self.active.column.min(self.columns.len().saturating_sub(1));
+        let (rows, columns) = (self.rows.count(), self.columns.len());
+        let is_there = |block: &Block| {
+            let there = |(row, column): (usize, usize)| row < rows && column < columns;
+            there(block.from) && there(block.to)
+        };
+        self.block = self.block.filter(is_there);
     }
 
     /// Brings the part of the active cell between `from` and `to`, in points from its left edge,
@@ -1084,6 +1263,9 @@ impl Table {
 
     fn set_selected(&mut self, selected: BTreeSet<usize>, all: bool, cx: &mut Context<Self>) {
         let all = all && !selected.is_empty();
+        if !selected.is_empty() {
+            self.drop_block(cx);
+        }
         if selected != *self.selected || all != self.all {
             self.selected = Arc::new(selected);
             self.all = all;
@@ -1119,6 +1301,82 @@ impl Table {
             cx.emit(Event::Resized(column.id.clone(), column.width));
         }
         cx.notify();
+    }
+
+    fn chosen(&self) -> Chosen {
+        Chosen {
+            active: self.active,
+            pointed: self.pointed,
+            anchor: self.anchor,
+            selected: self.selected.clone(),
+            all: self.all,
+            block: self.block,
+        }
+    }
+
+    /// Takes in what the pointer at `at` was dragged over. Beyond the edge of what is in view, more
+    /// comes into it.
+    fn drag_over(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(dragging), Some(last)) = (&self.dragging, self.rows.count().checked_sub(1))
+        else {
+            return;
+        };
+        let x = f64::from(f32::from(at.x) - f32::from(self.bounds.left()));
+        let y = f64::from(f32::from(at.y) - f32::from(self.bounds.top()));
+        let (row, column) = self.frame.nearest(x, y);
+        let to = (
+            row.min(last),
+            if dragging.rows {
+                dragging.from.1
+            } else {
+                column
+            },
+        );
+        if to == (self.active.row.unwrap_or(0), self.active.column) {
+            return;
+        }
+        let (from, rows) = (dragging.from, dragging.rows);
+        let kept = dragging.adds.then(|| dragging.before.selected.clone());
+        if let Some(dragging) = &mut self.dragging {
+            dragging.moved = true;
+        }
+        self.active = Place {
+            row: Some(to.0),
+            column: to.1,
+        };
+        if rows {
+            let range = from.0.min(to.0)..=from.0.max(to.0);
+            let mut keys: BTreeSet<usize> = range.map(|row| self.rows.key_of(row)).collect();
+            keys.extend(kept.iter().flat_map(|kept| kept.iter().copied()));
+            self.set_selected(keys, false, cx);
+        } else {
+            self.take_block(from, to, cx);
+        }
+        self.reveal();
+        cx.notify();
+    }
+
+    /// Goes back to what was chosen when the pointer went down (UX-207).
+    fn cancel_dragging(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Dragging {
+            moved: true,
+            before,
+            ..
+        }) = self.dragging.take()
+        else {
+            return false;
+        };
+        self.set_selected(BTreeSet::clone(&before.selected), before.all, cx);
+        self.active = before.active;
+        self.pointed = before.pointed;
+        self.anchor = before.anchor;
+        if self.block != before.block {
+            self.block = before.block;
+            cx.emit(Event::Block);
+        }
+        self.keep_active();
+        cx.notify();
+        true
     }
 
     /// Follows the pointer with the header it holds.
@@ -1272,6 +1530,15 @@ impl Table {
             cx.notify();
             return;
         }
+        if key == "escape" && self.cancel_dragging(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.block.is_some() {
+            cx.stop_propagation();
+            self.drop_block(cx);
+            return;
+        }
         if row.is_none() && held.shift && matches!(key, "left" | "right") {
             cx.stop_propagation();
             let width = self.columns.get(column).map_or(0.0, |column| column.width);
@@ -1349,10 +1616,24 @@ impl Table {
         self.active = to;
         self.pointed = true;
         self.rowless = false;
+        // The keys go on from where the pointer is.
+        self.dragging = None;
+        let across = matches!(key, "left" | "right" | "home" | "end") && !secondary;
+        let begins = match self.block {
+            Some(block) => Some(block.from),
+            None => (self.blocks && across).then_some((self.anchor, column)),
+        };
+        if !held.shift {
+            self.drop_block(cx);
+        }
         if held.shift
             && let Some(row) = to.row
         {
-            self.select_range(row, cx);
+            if let Some(from) = begins {
+                self.take_block(from, (row, to.column), cx);
+            } else {
+                self.select_range(row, cx);
+            }
         } else if let Some(row) = to.row {
             // A range begins where the active row was last moved to without Shift.
             self.anchor = row;
@@ -1408,6 +1689,12 @@ impl Table {
         Some((row, column))
     }
 
+    /// Whether `at` is on the numbers of the rows.
+    fn is_on_numbers(&self, at: Point<Pixels>) -> bool {
+        let x = f64::from(f32::from(at.x) - f32::from(self.bounds.left()));
+        (0.0..self.frame.gutter()).contains(&x)
+    }
+
     /// Whether `x`, in the element, is on the mark that ends a value which is wider than its cell.
     fn is_on_cut(&self, row: usize, column: usize, x: f32, theme: &Theme) -> bool {
         let Some(shown) = self.columns.get(column).filter(|_| self.expands) else {
@@ -1460,8 +1747,14 @@ impl Table {
         };
         self.pointed = true;
         cx.notify();
+        let block = self.block;
+        // What a drag from here on takes in: cells where there are blocks, and else rows.
+        let mut from = (row, column);
+        let mut rows = !self.blocks || self.is_on_numbers(event.position);
         if event.button == MouseButton::Right {
-            if !self.is_selected(row) {
+            if block.is_some_and(|block| block.has(row, column)) {
+                // The menu is for the block too.
+            } else if !self.is_selected(row) {
                 self.select_only(row, cx);
             }
             cx.emit(Event::Menu {
@@ -1469,9 +1762,21 @@ impl Table {
                 column: self.column_id(column),
                 at: event.position,
             });
-        } else if held.shift {
-            self.select_range(row, cx);
-        } else if keys::command(held) {
+            return;
+        }
+        let adds = keys::command(held);
+        let selected = self.selected.clone();
+        if held.shift {
+            if let Some(block) = block.filter(|_| !rows) {
+                from = block.from;
+                self.take_block(from, (row, column), cx);
+            } else {
+                from.0 = self.anchor;
+                rows = true;
+                self.select_range(row, cx);
+            }
+        } else if adds {
+            rows = true;
             self.toggle(row, cx);
         } else {
             self.select_only(row, cx);
@@ -1481,13 +1786,28 @@ impl Table {
                     row,
                     column: self.column_id(column),
                 });
-            } else if event.click_count == 2 {
+                return;
+            }
+            if event.click_count == 2 {
                 cx.emit(Event::Opened {
                     row,
                     column: self.column_id(column),
                 });
+                return;
             }
         }
+        let mut before = self.chosen();
+        if adds {
+            // The rows that are dragged over come to those that were there.
+            before.selected = selected;
+        }
+        self.dragging = Some(Dragging {
+            from,
+            rows,
+            adds,
+            moved: false,
+            before,
+        });
     }
 
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1782,6 +2102,26 @@ impl Draw<'_> {
             })
     }
 
+    /// The ground and the edge of the block of cells, as far as they are in this one. The edge says
+    /// it too, so that color does not say it alone (UX-123).
+    fn blocked(&self, row: usize, column: usize) -> Option<Div> {
+        let block = self.table.block().filter(|block| block.has(row, column))?;
+        let c = self.theme.colors;
+        let (rows, columns) = (block.rows(), block.columns());
+        let edge = self.theme.hairline;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(c.selected)
+                .border_color(c.accent)
+                .when(row == *rows.start(), |el| el.border_t(edge))
+                .when(row == *rows.end(), |el| el.border_b(edge))
+                .when(column == *columns.start(), |el| el.border_l(edge))
+                .when(column == *columns.end(), |el| el.border_r(edge)),
+        )
+    }
+
     fn cell(&self, row: usize, at: usize) -> Option<AnyElement> {
         let theme = &self.theme;
         let c = theme.colors;
@@ -1820,6 +2160,10 @@ impl Draw<'_> {
             .aria_column_index(at)
             .typeset(step, theme)
             .text_color(ink)
+            .when(self.table.block().is_some(), |el| {
+                el.aria_selected(self.table.block().is_some_and(|it| it.has(row, at)))
+            })
+            .children(self.blocked(row, at))
             .children(frame(found, theme))
             .when(
                 cell.manner == Manner::Data(Value::Number) && !self.table.tree,
@@ -2185,7 +2529,8 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
     .all()
 }
 
-/// Follows the pointer while the edge of a column or its header is dragged.
+/// Follows the pointer while the edge of a column or its header is dragged, or rows and cells are
+/// dragged over.
 fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
     let moved = entity.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -2196,6 +2541,12 @@ fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
                     table.resize(&resizing.column, resizing.width + by, false, cx);
                 }
                 table.drag_header(event.position, cx);
+                if event.pressed_button == Some(MouseButton::Left) {
+                    table.drag_over(event.position, cx);
+                } else {
+                    // It was let go of where the window is not told.
+                    table.dragging = None;
+                }
             });
         }
     });
@@ -2205,6 +2556,7 @@ fn follow_edge(entity: &Entity<Table>, window: &mut Window) {
             released.update(cx, |table, cx| {
                 table.end_resizing(cx);
                 table.drop_header(cx);
+                table.dragging = None;
             });
         }
     });
@@ -2265,7 +2617,8 @@ impl Render for Table {
                     },
                     move |_, measured, window, cx| {
                         let table = measured.read(cx);
-                        if table.resizing.is_some() || table.moving.is_some() {
+                        let dragging = table.dragging.is_some();
+                        if dragging || table.resizing.is_some() || table.moving.is_some() {
                             follow_edge(&measured, window);
                         }
                     },

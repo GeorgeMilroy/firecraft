@@ -1,6 +1,7 @@
 //! The keys that do something with what has the focus in Firestore (spec 006, section 10): running
 //! the query, a new item, deleting, and the query as a text.
 
+use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::spot::SpotKind;
@@ -50,6 +51,14 @@ impl AppView {
             let Some((offers, does)) = self.offers_to_delete(window, cx) else {
                 return false;
             };
+            if self.has_block_in_front(cx) {
+                let said = tr!(
+                    "Cells are taken, and not the documents they are of. Select rows to delete \
+                     their documents."
+                );
+                self.say_briefly(said, window, cx);
+                return true;
+            }
             return self.carries_out(offers, does, event, window, cx);
         } else if keys::is(shortcuts::COPY, event) || keys::is(shortcuts::PASTE, event) {
             let copies = keys::is(shortcuts::COPY, event);
@@ -66,6 +75,12 @@ impl AppView {
             return false;
         }
         true
+    }
+
+    /// Whether a block of cells is taken in the table in front, which names no document to delete.
+    fn has_block_in_front(&self, cx: &App) -> bool {
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        tab.is_some_and(|tab| self.block_in(tab, cx).is_some())
     }
 
     /// Chooses the entry of `offers` that is meant by `does`, or says why it cannot be chosen.

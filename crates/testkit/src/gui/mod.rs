@@ -427,14 +427,19 @@ impl<V: Render + 'static> Stage<V> {
         self.push(from, MouseButton::Left, Modifiers::default(), 1);
         let middle = (f32::midpoint(from.0, to.0), f32::midpoint(from.1, to.1));
         for at in [middle, to] {
-            self.send(PlatformInput::MouseMove(MouseMoveEvent {
-                position: place(at),
-                pressed_button: Some(MouseButton::Left),
-                modifiers: Modifiers::default(),
-            }));
-            self.settle();
+            self.pull(at);
         }
         self.release(to, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Moves the pointer to `at` while its button is held down.
+    pub fn pull(&mut self, at: (f32, f32)) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: place(at),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        self.settle();
     }
 
     /// Turns the wheel over `at` so that the content moves by `by` points: a negative number

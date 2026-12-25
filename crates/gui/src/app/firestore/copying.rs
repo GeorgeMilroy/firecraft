@@ -1,0 +1,122 @@
+//! The block of cells that is taken in a table (UX-105), and the forms that cells are copied in: the
+//! same for the documents of one collection and for those of several targets.
+
+use std::collections::BTreeSet;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::DatabaseName;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::copy::{
+    Copied, columns_csv, columns_json, tab_separated, typed_rows,
+};
+use firecraft_ui_core::shortcuts;
+use gpui::App;
+
+use super::super::AppView;
+use super::super::offers::{Deed, Offer};
+use super::panes::{Surface, Way};
+use crate::components::table::Block;
+use crate::icons::Icon;
+use crate::keys;
+
+/// The forms that cells are copied in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    Tabs,
+    Typed,
+    Plain,
+    Csv,
+}
+
+impl Form {
+    /// Whether the text says of which type each value is, so that it is read back as it was.
+    pub(super) const fn is_typed(self) -> bool {
+        matches!(self, Self::Typed)
+    }
+
+    /// `copied` in this form, of rows of the database `this`.
+    pub(super) fn write(self, copied: &Copied, this: &DatabaseName) -> String {
+        match self {
+            Self::Tabs => tab_separated(copied, this),
+            Self::Typed => typed_rows(copied, this),
+            Self::Plain => columns_json(copied, this, false),
+            Self::Csv => columns_csv(copied, this),
+        }
+    }
+}
+
+/// The cells of a block: its rows by their places, and its columns by their names.
+#[derive(Clone)]
+pub(super) struct Cells {
+    pub rows: BTreeSet<usize>,
+    pub columns: Vec<String>,
+}
+
+/// How large `block` is, in words.
+pub(super) fn cells_words(block: Block) -> String {
+    let (rows, columns) = block.size();
+    tr!(
+        "{rows} × {columns} cells",
+        rows = rows.to_string(),
+        columns = columns.to_string()
+    )
+}
+
+impl AppView {
+    /// The block of cells that is taken in the table shown in `tab`; none while it is one cell alone.
+    pub(super) fn block_in(&self, tab: TabId, cx: &App) -> Option<(Block, Cells)> {
+        let table = if self.is_result(tab) {
+            self.result_table(tab)?
+        } else {
+            let way = self.current_way(tab).filter(|way| *way == Way::Table)?;
+            match self.pane(tab)?.surface(way)? {
+                Surface::Grid(table) => table,
+                Surface::Cards(_) => return None,
+            }
+        };
+        let table = table.read(cx);
+        let block = table.block()?;
+        let columns = table.columns_in(&block).into_iter().map(String::from);
+        let cells = Cells {
+            rows: block.rows().collect(),
+            columns: columns.collect(),
+        };
+        Some((block, cells))
+    }
+
+    /// What the menus offer for the block of cells in `tab` where `row` is one of its rows. `copy`
+    /// makes what copies it.
+    pub(super) fn block_offers<A>(
+        &self,
+        tab: TabId,
+        row: usize,
+        copy: impl Fn(Cells, Form) -> A,
+        cx: &App,
+    ) -> Vec<Offer>
+    where
+        A: Fn(&mut Self, &mut gpui::Window, &mut gpui::Context<Self>) + 'static,
+    {
+        let Some((block, cells)) = self.block_in(tab, cx) else {
+            return Vec::new();
+        };
+        if !cells.rows.contains(&row) {
+            return Vec::new();
+        }
+        let size = cells_words(block);
+        let tabs = Deed::does(
+            tr!("Copy {cells}", cells = size.as_str()),
+            Some(Icon::Copy),
+            copy(cells.clone(), Form::Tabs),
+        );
+        let typed = Deed::does(
+            tr!("Copy {cells} as Typed JSON", cells = size),
+            Some(Icon::Braces),
+            copy(cells, Form::Typed),
+        );
+        vec![
+            tabs.shortcut(Some(keys::shown(shortcuts::COPY))).into(),
+            typed.shortcut(Some(self.copy_json_keys())).into(),
+            Offer::Line,
+        ]
+    }
+}

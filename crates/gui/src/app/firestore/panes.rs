@@ -99,6 +99,7 @@ impl Held {
             active: kept.active.map(now),
             anchor: now(kept.anchor),
             pointed: kept.pointed && there,
+            steady: kept.steady,
             selected: kept
                 .selected
                 .map(|selected| self.selection_from(before, &selected, folded)),
@@ -720,6 +721,12 @@ impl AppView {
                 }
                 // The state knows which rows of the table are selected.
                 let mut places = table.places(way != Way::Table);
+                places.steady = kept.seen.loads == seen.loads
+                    && table.taken().is_none_or(|taken| {
+                        let taken: BTreeSet<usize> = taken.collect();
+                        let now = held.places_from(&kept.held, &taken, false);
+                        taken.iter().all(|row| now.get(row) == Some(row))
+                    });
                 if kept.seen.loads != seen.loads {
                     places.pointed = false;
                     places.selected = places.selected.map(|_| BTreeSet::new());
@@ -736,7 +743,10 @@ impl AppView {
             let bars = [tr!("Rows").into(), tr!("Columns").into()];
             let table = Table::new(name, bars, columns, rows, cx);
             match way {
-                Way::Table | Way::Cards => table.numbered().movable().expands().peeks(),
+                Way::Table | Way::Cards => {
+                    let table = table.numbered().movable();
+                    table.expands().peeks().blocks()
+                }
                 Way::Tree => table.tree().peeks(),
                 Way::Json => table.lines().numbered(),
             }
@@ -1084,6 +1094,7 @@ impl AppView {
                     kept.folded = Folded::default();
                 }
             }
+            Event::Block => cx.notify(),
             Event::Opened { row, column } => {
                 let in_cell = way == Way::Table && self.edit_cell(tab, *row, column, window, cx);
                 if !in_cell {
@@ -1114,16 +1125,20 @@ impl AppView {
         };
         let table = table.read(cx);
         let (selected, all) = (table.selected().clone(), table.is_all_selected());
+        // Of a block, the details stay with the row where it was begun.
+        let block = table.block();
         let active = table.active().row;
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
             let order = collection.order();
+            let begun = block.and_then(|block| order.row_at(block.begins()));
             let current = active
                 .and_then(|place| order.row_at(place))
                 .filter(|row| selected.contains(row))
                 .or_else(|| {
                     let selected = selected.iter().copied();
                     selected.max_by_key(|row| order.place_of(*row))
-                });
+                })
+                .or(begun);
             collection.select_rows(selected, current, all);
         }
     }

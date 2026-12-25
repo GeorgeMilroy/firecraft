@@ -77,6 +77,10 @@ impl AppView {
             (tr!("Cancel or close"), Some(shortcuts::CANCEL)),
             (tr!("Select every loaded row"), Some(shortcuts::SELECT_ALL)),
             (
+                tr!("Take a block of cells, which the other arrows go on with"),
+                Some(shortcuts::TAKE_CELLS),
+            ),
+            (
                 tr!("Delete what is selected, after a question"),
                 Some(shortcuts::DELETE),
             ),

@@ -20,6 +20,7 @@ use gpui::{AnyElement, Context, Window, div, px};
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, with_keys};
 use super::super::parts::{banner, empty, say, short};
+use super::copying::cells_words;
 use super::panes::{Surface, Way};
 use super::path::is_roomy;
 use super::tab::{middle, read, strip};
@@ -446,6 +447,7 @@ impl AppView {
                 count = selected
             ));
         }
+        said.extend(self.block_in(tab, cx).map(|(block, _)| cells_words(block)));
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }

@@ -13,9 +13,7 @@ use firecraft_ui_core::app::front::firestore::many::{Among, Doing, Wish};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::copy::{
-    Copied, columns_csv, columns_json, tab_separated, typed_rows,
-};
+use firecraft_ui_core::data_views::copy::Copied;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::shortcuts;
@@ -24,6 +22,7 @@ use gpui::{App, Context, Focusable as _, Pixels, Point, Window};
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, about, with_keys};
 use super::super::parts::{short, short_name};
+use super::copying::{Cells, Form};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
 use super::show::{NAME, Nodes, VALUE, copied};
@@ -58,15 +57,6 @@ pub(super) fn copy_made(
     })
 }
 
-/// The forms rows are copied in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    Tabs,
-    Typed,
-    Plain,
-    Csv,
-}
-
 impl AppView {
     pub(super) fn copy_json_keys(&self) -> String {
         keys::shown(self.copy_json_shortcut())
@@ -98,14 +88,20 @@ impl AppView {
         self.front.platform == firecraft_ports::PlatformKind::Web
     }
 
-    /// The cells of the documents at `rows`, in the columns in view order; in `column` alone
-    /// when it is given.
-    fn block(&self, tab: TabId, way: Way, rows: &[usize], column: Option<&str>) -> Option<Copied> {
+    /// The cells of the documents at `rows`, in the columns in view order; in `columns` alone
+    /// when they are given.
+    fn cells(
+        &self,
+        tab: TabId,
+        way: Way,
+        rows: &[usize],
+        columns: Option<&[String]>,
+    ) -> Option<Copied> {
         let Held::Documents(documents) = self.pane(tab)?.held(way)? else {
             return None;
         };
-        let names: Vec<String> = match column {
-            Some(column) => vec![column.to_owned()],
+        let names: Vec<String> = match columns {
+            Some(columns) => columns.to_vec(),
             None => self
                 .front
                 .firestore
@@ -161,28 +157,21 @@ impl AppView {
         tab: TabId,
         way: Way,
         rows: &[usize],
-        column: Option<&str>,
+        columns: Option<&[String]>,
         form: Form,
         cx: &mut Context<Self>,
     ) {
-        let (Some(block), Some(collection)) = (
-            self.block(tab, way, rows, column),
+        let (Some(cells), Some(collection)) = (
+            self.cells(tab, way, rows, columns),
             self.front.firestore.collection(tab),
         ) else {
             return;
         };
-        let this = collection.this();
-        let text = match form {
-            Form::Tabs => tab_separated(&block, this),
-            Form::Typed => typed_rows(&block, this),
-            Form::Plain => columns_json(&block, this, false),
-            Form::Csv => columns_csv(&block, this),
-        };
-        clipboard::write(text, cx).detach();
+        clipboard::write(form.write(&cells, collection.this()), cx).detach();
     }
 
-    /// The copy of the keyboard: the active cell, or every column of the selected rows when
-    /// they are several (UX-105). In a text it is the selected lines. What was selected all at once,
+    /// The copy of the keyboard: the block of cells, the active cell, or every column of the
+    /// selected rows when they are several (UX-105). In a text it is the selected lines. What was selected all at once,
     /// and the folded line that holds a whole text, stand for everything (SEC-061).
     pub(in crate::app) fn copy_shown(
         &mut self,
@@ -193,6 +182,12 @@ impl AppView {
     ) {
         if self.shows_all_selected(tab, cx) && self.front.firestore.refuses_all(tab) {
             self.settle(window, cx);
+            return;
+        }
+        if let Some((_, Cells { rows, columns })) = self.block_in(tab, cx) {
+            let form = if typed { Form::Typed } else { Form::Tabs };
+            let rows: Vec<usize> = rows.into_iter().collect();
+            self.write_block(tab, Way::Table, &rows, Some(&columns), form, cx);
             return;
         }
         let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
@@ -221,8 +216,15 @@ impl AppView {
         match held {
             Held::Documents(_) => {
                 let form = if typed { Form::Typed } else { Form::Tabs };
-                let column = (!several).then_some(column.as_str());
-                self.write_block(tab, way, &rows, column, form, cx);
+                let column = (!several).then_some(column);
+                self.write_block(
+                    tab,
+                    way,
+                    &rows,
+                    column.as_ref().map(std::slice::from_ref),
+                    form,
+                    cx,
+                );
                 if several && let Some(note) = self.hidden_from_copy(tab) {
                     self.say_briefly(note, window, cx);
                 }
@@ -679,7 +681,26 @@ impl AppView {
         };
         // On a reference the key shows what that refers to.
         let refers = matches!(value, Some(Value::Reference(_)));
-        let mut offers = self.opening_offers(tab, &spot, !refers);
+        let of_block = |Cells { rows, columns }: Cells, form| {
+            let pointed = pointed.clone();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(rows) = this.places_now(&pointed, &rows) {
+                    this.write_block(tab, way, &rows, Some(&columns), form, cx);
+                } else {
+                    let said =
+                        tr!("Not all of these rows are shown any more, so nothing was copied.");
+                    this.say_briefly(said, window, cx);
+                }
+            }
+        };
+        let mut offers = if way == Way::Table {
+            self.block_offers(tab, row, of_block, cx)
+        } else {
+            Vec::new()
+        };
+        // The keys that copy mean the block then.
+        let in_block = !offers.is_empty();
+        offers.extend(self.opening_offers(tab, &spot, !refers));
         if let Some(Value::Reference(reference)) = &value {
             offers.extend(self.reference_offer(tab, reference));
         }
@@ -721,7 +742,14 @@ impl AppView {
                 let (pointed, column) = (pointed.clone(), column.to_owned());
                 move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     if let Some(row) = this.found_with(&pointed, &column, window, cx) {
-                        this.write_block(tab, way, &[row], Some(&column), form, cx);
+                        this.write_block(
+                            tab,
+                            way,
+                            &[row],
+                            Some(std::slice::from_ref(&column)),
+                            form,
+                            cx,
+                        );
                     }
                 }
             };
@@ -740,7 +768,7 @@ impl AppView {
                     Some(Icon::Braces),
                     copies(Form::Typed),
                 )
-                .shortcut(Some(self.copy_json_keys()))
+                .shortcut((!in_block).then(|| self.copy_json_keys()))
                 .unless(absent)
                 .into(),
             );

@@ -132,7 +132,7 @@ mod a_change {
         }
 
         /// Lets the time pass that the engine waits before it tries again.
-        fn wait(&mut self) {
+        pub(in super::super) fn wait(&mut self) {
             for _ in 0..20 {
                 self.clock.advance(Duration::from_secs(30));
                 self.settle();

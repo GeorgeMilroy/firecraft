@@ -165,6 +165,7 @@ fn entry(time: i64) -> ActivityEntry {
         environment: Environment::Development,
         project_id: String::from("demo-project"),
         project_number: None,
+        emulator: None,
         database_id: Some(String::from("(default)")),
         principal: None,
         instance: String::from("1"),

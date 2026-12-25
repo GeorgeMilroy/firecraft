@@ -3,6 +3,7 @@
 //! log holds nothing to compare with is the document of an editor read, for the editor to compare
 //! it with what is typed there.
 
+use firecraft_engine::LeadsTo;
 use firecraft_engine::commands::activity::{LookUp, LookUpOutput, LookUpParams, LookedUpView};
 use firecraft_engine::commands::firestore::GetOutput;
 use firecraft_engine::firestore::undo;
@@ -15,15 +16,15 @@ use super::running::{LargeRead, Reader, Running};
 use super::spot::Spot;
 use super::versions::Version;
 use super::words;
-use super::writing::{get, version_in};
+use super::writing::{get_there, not_read, version_in};
 use crate::app::view::ErrorReport;
 use crate::wire;
 
-/// Asks the log what became of `entry`, a change of `documents` documents at `base`. That many
-/// reads are what the button named.
+/// Asks the log what became of `entry`, a change of `documents` documents at `base`, sent where `to`
+/// says. That many reads are what the button named.
 pub(super) fn ask(
     engine: &Reader,
-    base: &Spot,
+    (base, to): (&Spot, &LeadsTo),
     entry: u64,
     documents: usize,
 ) -> Running<LookUpOutput> {
@@ -38,7 +39,7 @@ pub(super) fn ask(
         database: base.database.clone(),
         entry,
     };
-    engine.call_confirming::<LookUp>(params, Some(named))
+    engine.call_there::<LookUp>(params, Some(named), to)
 }
 
 /// The document as it was read; an error when it cannot be read here.
@@ -79,7 +80,9 @@ pub(super) fn with_unkept(text: String, output: Option<&LookUpOutput>) -> String
 pub(super) fn failed(error: &Error, what: &str) -> ErrorReport {
     let mut report = words::refusal(error, what, words::Sought::Documents);
     let code = error.code();
-    if code == undo::UNDO_TOO_EARLY {
+    if code.as_str() == wire!("connections.changed_meanwhile") {
+        report.next_step = not_read();
+    } else if code == undo::UNDO_TOO_EARLY {
         report.next_step = tr!(
             "The server may still apply what was sent. It can be looked up a few minutes after \
              it was sent."
@@ -150,18 +153,20 @@ pub(super) enum Check {
 pub(super) type Failure = Option<Error>;
 
 impl Check {
-    pub(super) fn begin(engine: &Reader, spot: &Spot, entry: u64) -> Self {
-        Self::Log(ask(engine, spot, entry, 1))
+    /// Of the document at `spot`, whose change was sent where `to` says.
+    pub(super) fn begin(engine: &Reader, (spot, to): (&Spot, &LeadsTo), entry: u64) -> Self {
+        Self::Log(ask(engine, (spot, to), entry, 1))
     }
 
-    /// What was found, once that is known.
+    /// What was found, once that is known. The document is read only where the change was sent: the
+    /// one at the same path elsewhere says nothing of it.
     pub(super) fn ended(
         &mut self,
         engine: &Reader,
-        spot: &Spot,
+        (spot, to): (&Spot, &LeadsTo),
         this: &DatabaseName,
     ) -> Option<Result<Checked, Failure>> {
-        let read = |found| Self::Document(found, get(engine, spot));
+        let read = |found| Self::Document(found, get_there(engine, spot, to));
         match self {
             Self::Log(running) => match running.ended()? {
                 Ok(output) => {

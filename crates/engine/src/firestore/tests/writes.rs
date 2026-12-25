@@ -1045,6 +1045,19 @@ fn what_was_read_of_one_project_changes_nothing_in_another() {
     let shown = format!("{:?}", Given::default().prepared_for(before));
     assert!(!shown.contains("demo") && !shown.contains("127"), "{shown}");
 
+    // A read that says where it is to be made is made there or not at all.
+    let project = self::project();
+    let one = (
+        "firestore.documents.get",
+        json!({"path": "users/alice"}),
+        None,
+    );
+    let ended = sends(&project, &one, Some(&LeadsTo::real("demo-other")));
+    assert_eq!(code(ended), "connections.changed_meanwhile");
+    assert_eq!(project.requests(), 0);
+    sends(&project, &one, Some(&leads(&project))).unwrap();
+    sends(&project, &one, None).unwrap();
+
     // The one it was prepared for takes it, whatever else of the connection changed.
     let project = self::project();
     let was = leads(&project);

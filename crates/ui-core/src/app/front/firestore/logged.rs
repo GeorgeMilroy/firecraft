@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use firecraft_engine::LeadsTo;
 use firecraft_engine::commands::activity::{EntryView, GetOutput, LookUpOutput, OutcomeName};
+use firecraft_engine::connections::emulators::AddressView;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Map};
@@ -28,6 +30,8 @@ pub struct Logged {
     pub entry: u64,
     pub connection: String,
     pub project: String,
+    /// The emulator that it was sent to, where the log says one.
+    emulator: Option<AddressView>,
     pub database: String,
     /// The documents that it changed.
     pub paths: Vec<String>,
@@ -57,6 +61,7 @@ impl Logged {
             entry: entry.entry,
             connection: entry.connection.clone(),
             project: entry.project.clone(),
+            emulator: entry.emulator.clone(),
             database,
             paths: entry.targets.clone(),
             way,
@@ -259,7 +264,8 @@ pub struct Looking {
     pub failed: Option<ErrorReport>,
 }
 
-/// Why the documents of `logged` cannot be read through `view`.
+/// Why the documents of `logged` cannot be read through `view`: those at the same paths elsewhere
+/// say nothing of it (JOB-140).
 #[must_use]
 pub fn why_not_read(view: Option<&ConnectionView>, logged: &Logged) -> Option<String> {
     let Some(view) = view else {
@@ -270,15 +276,23 @@ pub fn why_not_read(view: Option<&ConnectionView>, logged: &Logged) -> Option<St
             "The connection leads to another project now than when the change was made."
         ));
     }
+    let sent_to = logged.emulator.as_ref();
+    if sent_to.is_some() && sent_to != LeadsTo::of(view).emulator() {
+        return Some(tr!(
+            "The connection does not lead to the emulator that the change was sent to."
+        ));
+    }
     (!connections::usable(view))
         .then(|| tr!("The connection cannot be used now. Its overview says why."))
 }
 
 impl Looking {
-    /// Asks what became of `logged`; none when it names no database that there can be.
+    /// Asks what became of `logged`; none when it names no database that there can be, or its
+    /// connection is gone.
     pub(super) fn begin(engine: &Reader, logged: Logged) -> Option<Self> {
         let base = Spot::database(&logged.connection, &logged.database);
-        let running = check::ask(engine, &base, logged.entry, logged.paths.len());
+        let to = logged.today.as_ref()?.to();
+        let running = check::ask(engine, (&base, to), logged.entry, logged.paths.len());
         Some(Self {
             this: logged.this()?,
             logged,

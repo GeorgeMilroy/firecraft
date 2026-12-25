@@ -31,6 +31,7 @@ use super::writes::{
 };
 use crate::command::Context;
 use crate::commands::connections::{open, saved};
+use crate::connections::emulators::firestore_host;
 use crate::connections::view::parse_id;
 
 /// There is no such entry on the connection.
@@ -313,6 +314,11 @@ pub(super) fn same_target(
     let local = |environment: Environment| environment == Environment::Local;
     if local(entry.environment) != local(record.environment) {
         return Err(target_changed(text!("emulator")));
+    }
+    // Another emulator can serve the same project ID. An entry from before the address was kept
+    // names none, and is held by the version of each document alone.
+    if entry.emulator.is_some() && entry.emulator != firestore_host(record) {
+        return Err(target_changed(text!("emulator_address")));
     }
     // One added by hand is offered whatever a listing names (CON-104).
     let by_hand = record.added_resources.iter().any(|resource| {

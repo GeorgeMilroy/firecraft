@@ -50,6 +50,7 @@ use super::{CountOnDrop, Reach, path_key, reach};
 use crate::command::{ConfirmText, Confirmation, Context};
 use crate::commands::connections::{open, saved};
 use crate::commands::firestore::typed;
+use crate::connections::emulators::firestore_host;
 use crate::dispatch::{judge_change, refusal};
 use crate::given::{Given, StatedChange};
 use crate::local::hex;
@@ -523,7 +524,7 @@ pub(crate) fn document_changed(documents: usize) -> Error {
 }
 
 /// The refusal of a change whose connection is not what it was when the change was prepared.
-const fn connection_changed() -> Error {
+pub(super) const fn connection_changed() -> Error {
     Error::new(Category::Conflict, CONNECTION_CHANGED)
 }
 
@@ -1349,6 +1350,7 @@ pub(crate) async fn send(
         environment: record.environment,
         project_id: record.project_id.clone(),
         project_number: record.project_number.clone(),
+        emulator: firestore_host(&record),
         database_id: Some(name.database().to_owned()),
         principal: record.principal.clone(),
         instance,

@@ -16,7 +16,7 @@ use firecraft_model::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::family::{ACTIVITY, Family, FamilySpec, UNDO_SNAPSHOTS};
-use crate::records::{Environment, ProjectNumber, RecordId};
+use crate::records::{EmulatorHost, Environment, ProjectNumber, RecordId};
 use crate::store::{Change, Found, RecordKey, Store};
 
 /// The computed effect of the invocation an entry records (ARC-032): only `write` and
@@ -128,6 +128,10 @@ pub struct ActivityEntry {
     pub project_id: String,
     /// Its project number, once known (CON-040).
     pub project_number: Option<ProjectNumber>,
+    /// The emulator that it was sent to (JOB-140); `None` for the real project, and in an entry
+    /// that was written before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulator: Option<EmulatorHost>,
     /// The database ID (JOB-140); `None` for a command that names no database.
     pub database_id: Option<String>,
     /// The principal as SEC-009 shows it; `None` where it is not known ("Unknown").

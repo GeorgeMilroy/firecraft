@@ -869,11 +869,20 @@ impl std::fmt::Debug for Writing {
 }
 
 pub(super) fn get(engine: &Reader, spot: &Spot) -> Running<GetOutput> {
-    engine.call::<GetDocument>(GetParams {
+    engine.call::<GetDocument>(params_of(spot))
+}
+
+/// The same where `to` says, or not at all.
+pub(super) fn get_there(engine: &Reader, spot: &Spot, to: &LeadsTo) -> Running<GetOutput> {
+    engine.call_there::<GetDocument>(params_of(spot), None, to)
+}
+
+fn params_of(spot: &Spot) -> GetParams {
+    GetParams {
         connection: spot.connection.clone(),
         database: Some(spot.database.clone()),
         path: spot.path().unwrap_or_default().to_owned(),
-    })
+    }
 }
 
 /// The document of an answer; an error when it cannot be read here.
@@ -1951,7 +1960,7 @@ impl Writing {
             return;
         }
         let engine = engine.in_tab(edit.tab);
-        let check = Check::begin(&engine, edit.spot(), entry);
+        let check = Check::begin(&engine, (edit.spot(), &edit.target.to), entry);
         edit.state = State::Checking(entry, check);
     }
 
@@ -2399,7 +2408,8 @@ impl Writing {
                     }
                     let entry = *entry;
                     let engine = engine.in_tab(making.tab);
-                    making.state = Step3::Checking(entry, Check::begin(&engine, &spot, entry));
+                    let check = Check::begin(&engine, (&spot, &making.target.to), entry);
+                    making.state = Step3::Checking(entry, check);
                 }
                 return;
             }
@@ -2506,8 +2516,8 @@ impl Writing {
     /// Takes in what became of what was sent and read. Whether a request ended.
     pub(super) fn follow(&mut self, engine: &Reader, connections: &Connections) -> bool {
         let mut ended = self.follow_openings();
-        ended |= self.follow_checks(engine);
-        ended |= self.follow_making(engine);
+        ended |= self.follow_checks(engine, connections);
+        ended |= self.follow_making(engine, connections);
         ended |= self.follow_many(engine, connections);
         ended |= self.follow_looks();
         for mut sent in std::mem::take(&mut self.sent) {
@@ -2669,21 +2679,32 @@ impl Writing {
         }
     }
 
-    /// Takes in what was looked up of saves without an answer (JOB-260).
-    fn follow_checks(&mut self, engine: &Reader) -> bool {
+    /// Takes in what was looked up of saves without an answer (JOB-260). Nothing is taken for one
+    /// whose connection leads elsewhere by now, and nothing more is read of it (LOC-041).
+    fn follow_checks(&mut self, engine: &Reader, connections: &Connections) -> bool {
         let mut checked = Vec::new();
+        let mut left = false;
         for edit in &mut self.edits {
+            let State::Checking(entry, _) = &edit.state else {
+                continue;
+            };
+            if !Self::leads_there(connections, Some(&edit.target)) {
+                edit.state = State::Unknown(*entry);
+                edit.problem = Some(said(not_read()));
+                left = true;
+                continue;
+            }
             let (spot, this) = (edit.spot().clone(), edit.this());
             let engine = engine.in_tab(edit.tab);
             if let State::Checking(entry, check) = &mut edit.state
-                && let Some(result) = check.ended(&engine, &spot, &this)
+                && let Some(result) = check.ended(&engine, (&spot, &edit.target.to), &this)
             {
                 let entry = *entry;
                 edit.state = State::Unknown(entry);
                 checked.push((edit.number, entry, result));
             }
         }
-        let ended = !checked.is_empty();
+        let ended = left || !checked.is_empty();
         for (number, entry, result) in checked {
             let step = self.awaited(entry, |by| matches!(by, For::Edit(it, _) if it == number));
             let Some(edit) = self.edit_mut(number) else {
@@ -2766,8 +2787,9 @@ impl Writing {
         read
     }
 
-    fn follow_making(&mut self, engine: &Reader) -> bool {
+    fn follow_making(&mut self, engine: &Reader, connections: &Connections) -> bool {
         let mut found = None;
+        let mut left = false;
         for sheet in &mut self.sheets {
             let Sheet::Making(making) = sheet else {
                 continue;
@@ -2784,9 +2806,17 @@ impl Writing {
             let Some(spot) = making.sent.clone() else {
                 continue;
             };
+            if let Step3::Checking(entry, _) = &making.state
+                && !Self::leads_there(connections, Some(&making.target))
+            {
+                making.state = Step3::Unknown(*entry);
+                making.problem = Some(said(not_read()));
+                left = true;
+                continue;
+            }
             let engine = engine.in_tab(making.tab);
             if let Step3::Checking(entry, check) = &mut making.state
-                && let Some(result) = check.ended(&engine, &spot, &making.this)
+                && let Some(result) = check.ended(&engine, (&spot, &making.target.to), &making.this)
             {
                 let entry = *entry;
                 making.state = Step3::Unknown(entry);
@@ -2794,7 +2824,7 @@ impl Writing {
             }
         }
         let Some((number, entry, spot, result)) = found else {
-            return false;
+            return left;
         };
         let step = self.awaited(entry, |by| by == For::Making(number));
         let Some(making) = self.making_of(number) else {
@@ -2935,7 +2965,8 @@ impl Writing {
             return;
         }
         let base = Spot::database(&target.connection, &target.database);
-        let running = check::ask(engine, &base, lost.entry, lost.change.paths.len());
+        let count = lost.change.paths.len();
+        let running = check::ask(engine, (&base, &target.to), lost.entry, count);
         self.looks.push(Look { lost, running });
     }
 
@@ -3697,7 +3728,7 @@ fn generate(engine: &Reader) -> Running<GenerateOutput> {
 }
 
 /// Why nothing was read of what was asked for.
-fn not_read() -> String {
+pub(super) fn not_read() -> String {
     tr!("Nothing was read: the connection is not what it was when this was shown.")
 }
 

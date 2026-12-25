@@ -4,7 +4,7 @@
 use firecraft_engine::commands::activity::{BeforeView, OutcomeName};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
-use firecraft_ui_core::app::connections;
+use firecraft_ui_core::app::emulators::address_text;
 use firecraft_ui_core::app::front::activity::{
     ActivityDeed, Detail, Opened, environment, outcome_name, outcome_status, outcome_words, place,
     settles_at, time_of, title, today, why_not_looked_up, why_not_undone,
@@ -515,7 +515,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Button> {
         let view = self.front.connections.get(&logged.connection)?;
-        if view.project_id != logged.project || !connections::usable(view) {
+        if why_not_read(Some(view), logged).is_some() {
             return None;
         }
         let spot = Spot::database(&logged.connection, &logged.database).at(path);
@@ -540,6 +540,9 @@ impl AppView {
         ];
         let mut fact = |name: String, (value, step): (String, Type)| rows.push((name, value, step));
         fact(tr!("Project"), mono(&entry.project));
+        if let Some(address) = &entry.emulator {
+            fact(tr!("Emulator"), mono(&address_text(address)));
+        }
         if let Some(database) = &entry.database {
             fact(tr!("Database"), mono(database));
         }

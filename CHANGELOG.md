@@ -872,6 +872,11 @@ All notable changes to FireCraft are recorded here. The format follows
   them and their most careful environment, and its bar shows that environment beside other panes.
 - A document that you delete while a table is read again no longer comes back in it when somebody
   had changed the document shortly before.
+- What became of a save whose answer was lost is read only where the save was sent. When the
+  connection leads elsewhere by then, the edit or the new document stays open and says so.
+- The activity log keeps the address of the emulator that a change was sent to. Undoing or looking
+  up a change at another emulator with the same project ID is refused, also after a restart.
+- Refreshing a result after one of its pages broke off reads as far as was loaded.
 
 ### Security
 

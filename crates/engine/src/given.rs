@@ -201,6 +201,15 @@ impl LeadsTo {
         &self.project
     }
 
+    /// Where its Firestore emulator listens; `None` for the real project.
+    #[must_use]
+    pub const fn emulator(&self) -> Option<&AddressView> {
+        match &self.place {
+            Place::Emulator(address) => address.as_ref(),
+            Place::Google => None,
+        }
+    }
+
     /// Whether it is an emulator.
     #[must_use]
     pub const fn is_emulator(&self) -> bool {

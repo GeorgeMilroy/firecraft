@@ -34,6 +34,7 @@ use super::data;
 use super::firestore::typed;
 use super::saved_queries::{limit_of, page_of, search_of};
 use crate::command::{Command, Confirmation, Context};
+use crate::connections::emulators::AddressView;
 use crate::connections::view::{Tag, parse_id};
 use crate::firestore::look_up::{self, Open, tells};
 use crate::firestore::undo::{
@@ -171,6 +172,9 @@ pub struct EntryView {
     pub environment: Tag,
     /// The project's ID.
     pub project: String,
+    /// The emulator that it was sent to; `None` for the real project, and where the entry does not
+    /// say it.
+    pub emulator: Option<AddressView>,
     /// The database ID.
     pub database: Option<String>,
     /// Who made it; `None` where that was not known.
@@ -249,6 +253,7 @@ fn entry_view(
         connection_name: entry.connection_name.clone(),
         environment: entry.environment.into(),
         project: entry.project_id.clone(),
+        emulator: entry.emulator.as_ref().and_then(AddressView::of_stored),
         database: entry.database_id.clone(),
         principal: entry.principal.clone(),
         command: entry.command.clone(),
@@ -894,6 +899,15 @@ fn entry_line(
                 ("failed".to_owned(), number(counts.failed)),
                 ("skipped".to_owned(), number(counts.skipped)),
             ]),
+        ));
+    }
+    if let Some(address) = entry.emulator.as_ref().and_then(AddressView::of_stored) {
+        let AddressView {
+            scheme, host, port, ..
+        } = address;
+        members.push((
+            "emulator".to_owned(),
+            text_json(&format!("{scheme}://{host}:{port}")),
         ));
     }
     if let Some(of) = entry.undoes {

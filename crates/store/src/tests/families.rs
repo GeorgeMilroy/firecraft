@@ -138,6 +138,7 @@ fn entry() -> ActivityEntry {
         environment: Environment::Development,
         project_id: String::from("demo-project"),
         project_number: ProjectNumber::parse("123456789"),
+        emulator: None,
         database_id: Some(String::from("(default)")),
         principal: Some(String::from("someone@example.com")),
         instance: String::from("0123456789abcdef0123456789abcdef"),
@@ -327,6 +328,32 @@ fn the_fixture_of_every_m2_family_at_version_1_reads() {
         .unwrap(),
         vec![saved_view()]
     );
+}
+
+/// An entry that was written before the emulator's address was kept reads as one that names none, and
+/// one of the real project is written as it was before (JOB-140).
+#[test]
+fn an_activity_entry_names_the_emulator_it_was_sent_to_or_none() {
+    covers!("JOB-140", "LOC-068");
+    let plain = serde_json::to_string(&entry()).unwrap();
+    assert!(!plain.contains("emulator"), "{plain}");
+    assert!(serde_json::from_str::<ActivityEntry>(&plain).unwrap() == entry());
+    let sent = ActivityEntry {
+        environment: Environment::Local,
+        emulator: Some(crate::records::EmulatorHost {
+            service: crate::records::EmulatorService::Firestore,
+            host: String::from("127.0.0.1"),
+            port: 8080,
+            https: false,
+        }),
+        ..entry()
+    };
+    let rig = Rig::new().on_device(1);
+    let mut store = open(&rig);
+    let (number, _) = run(activity::begin(&mut store, sent.clone(), Vec::new())).unwrap();
+    let kept = run(store.get::<Activity>(&RecordKey::Sequence(number))).unwrap();
+    assert!(present(kept) == sent);
+    assert!(!format!("{sent:?}").contains("127.0.0.1"));
 }
 
 /// Each record holds paths, names, queries or values of the user's project: a debug form of one,
@@ -848,6 +875,7 @@ fn entries() -> impl Strategy<Value = ActivityEntry> {
                 environment: Environment::Production,
                 project_id: project,
                 project_number: None,
+                emulator: None,
                 database_id: database,
                 principal: None,
                 instance,

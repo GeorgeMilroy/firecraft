@@ -539,6 +539,45 @@ mod the_log {
     }
 
     #[test]
+    fn neither_looks_up_nor_undoes_at_another_emulator_of_the_same_project() {
+        covers!("JOB-140", "LOC-041");
+        let at = |rig: &mut Rig, port: &str| {
+            rig.replaces(|it| {
+                it["emulators"][0]["address"] = json!(format!("http://127.0.0.1:{port}"));
+            });
+            rig.settle();
+            rig.forget();
+        };
+        let (mut rig, before) = lost(true);
+        at(&mut rig, "8081");
+        // Neither with the entry as it was shown before, nor as it is shown now.
+        rig.ask_log(ActivityDeed::LookUp(before));
+        let logged = rig.newest().logged(&rig.front.connections).unwrap();
+        let view = rig.front.connections.get(&rig.connection).unwrap();
+        let why = why_not_read(Some(view), &logged).unwrap();
+        assert!(why.contains("emulator"), "{why}");
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.sent(), 0);
+        assert_eq!(rig.newest().output.change.outcome, OutcomeName::Unknown);
+        at(&mut rig, "8080");
+        let logged = rig.newest().logged(&rig.front.connections).unwrap();
+        rig.ask_log(ActivityDeed::LookUp(logged));
+        assert_eq!(rig.newest().output.change.outcome, OutcomeName::Succeeded);
+
+        // Another run knows it from the log alone.
+        let mut rig = rig.started_again();
+        let mut undoes = |port: &str| {
+            at(&mut rig, port);
+            let logged = rig.newest().logged(&rig.front.connections).unwrap();
+            rig.ask_log(ActivityDeed::Undo(logged));
+            rig.agree();
+            (rig.commits(), rig.held(ALICE).is_some())
+        };
+        assert_eq!(undoes("8081"), (0, true));
+        assert_eq!(undoes("8080"), (1, false));
+    }
+
+    #[test]
     fn undoes_an_entry_once_its_connection_leads_back_though_it_was_tried_before() {
         covers!("LOC-041", "JOB-140");
         let leads_to = |rig: &mut Rig, project: &str| {

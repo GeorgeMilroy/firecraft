@@ -143,15 +143,29 @@ pub(crate) fn addresses(record: &ConnectionRecord) -> Vec<(EmulatorService, Emul
         .iter()
         .filter_map(|entry| {
             let service = service_of(entry.service)?;
-            let host = EmulatorHost::parse(&entry.host).ok()?;
-            let scheme = if entry.https {
-                Scheme::Https
-            } else {
-                Scheme::Http
-            };
-            Some((service, EmulatorAddress::new(scheme, host, entry.port)))
+            Some((service, address_of(entry)?))
         })
         .collect()
+}
+
+/// The address that the store holds as `entry`, if this build can read it.
+fn address_of(entry: &StoredHost) -> Option<EmulatorAddress> {
+    let host = EmulatorHost::parse(&entry.host).ok()?;
+    let scheme = if entry.https {
+        Scheme::Https
+    } else {
+        Scheme::Http
+    };
+    Some(EmulatorAddress::new(scheme, host, entry.port))
+}
+
+/// Where the Firestore emulator of an emulator connection listens, as an activity entry keeps it
+/// (JOB-140): written as the address reads, so that two of the same address are the same.
+pub(crate) fn firestore_host(record: &ConnectionRecord) -> Option<StoredHost> {
+    let (service, address) = addresses(record)
+        .into_iter()
+        .find(|(service, _)| *service == EmulatorService::Firestore)?;
+    Some(stored(service, &address))
 }
 
 // ----- the added hosts -------------------------------------------------------------------------
@@ -308,6 +322,11 @@ impl AddressView {
             port: address.port(),
             not_encrypted: not_encrypted(address),
         }
+    }
+
+    /// The address of an activity entry; `None` for one that this build cannot read.
+    pub(crate) fn of_stored(stored: &StoredHost) -> Option<Self> {
+        address_of(stored).map(|address| Self::of(&address))
     }
 }
 

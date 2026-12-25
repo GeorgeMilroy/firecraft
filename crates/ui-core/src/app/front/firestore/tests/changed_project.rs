@@ -10,7 +10,7 @@ mod a_connection_that_leads_elsewhere {
     use firecraft_testkit::covers;
     use serde_json::{Value as Json, json};
 
-    use super::super::{Action, Found, Reading, Rig, TabId};
+    use super::super::{Action, Found, Mood, Reading, Rig, TabId};
     use crate::app::front::firestore::many::{Among, Doing};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::writing::{Answer, Landed, Now, Sheet, WriteDeed};
@@ -442,6 +442,89 @@ mod a_connection_that_leads_elsewhere {
         rig.becomes(OLD);
         let listed = rig.front.firestore.listed(&root).unwrap();
         assert!(!listed.is_read() && listed.halted().is_some());
+    }
+
+    /// The answer to what `send` sends is lost, and the log keeps nothing to compare with, so that
+    /// the document itself is read to find out.
+    fn loses(rig: &mut Rig, applied: bool, send: impl Fn(&mut Rig)) {
+        rig.set("undo.capture", false);
+        *rig.network.lost.lock().unwrap() = Some(applied);
+        send(rig);
+        rig.wait();
+        rig.mood(Mood::Answers);
+        rig.forget();
+    }
+
+    /// Asks for `check`, and has the connection lead elsewhere once the log has answered.
+    fn moved_after_the_log(rig: &mut Rig, check: WriteDeed, change: impl Fn(&mut Json)) {
+        rig.ask(Reading::Write(check));
+        rig.spawner.run_until_stalled();
+        rig.replaces(change);
+        rig.settle();
+    }
+
+    #[test]
+    fn has_no_save_called_made_by_a_document_of_another_project() {
+        covers!("LOC-041", "UX-365", "ARC-052");
+        let project: fn(&mut Json) = |it| it["projectId"] = json!(NEW);
+        let address: fn(&mut Json) =
+            |it| it["emulators"][0]["address"] = json!("http://127.0.0.1:8081");
+        for change in [project, address] {
+            let (mut rig, tab, one) = users();
+            let edit = rig.edit(tab, &one);
+            rig.types(edit, "n", number("77"));
+            loses(&mut rig, true, |rig| rig.send(edit));
+            moved_after_the_log(&mut rig, WriteDeed::Check(edit), change);
+            assert_eq!(rig.sent(), 0, "it is read elsewhere");
+            let state = rig.front.firestore.writing.edit(edit).unwrap();
+            assert_eq!(state.is_unknown(), Some(false), "it is judged");
+            assert!(state.problem().is_some());
+            // Asked again, nothing is read either, until it leads back.
+            rig.write(WriteDeed::Check(edit));
+            assert_eq!(rig.sent(), 0);
+            rig.replaces(|it| {
+                it["projectId"] = json!(OLD);
+                it["emulators"][0]["address"] = json!("http://127.0.0.1:8080");
+            });
+            rig.settle();
+            rig.write(WriteDeed::Check(edit));
+            assert_eq!(rig.sent(), 1);
+            assert!(
+                rig.front.firestore.writing.edit(edit).is_none(),
+                "it was saved"
+            );
+        }
+    }
+
+    #[test]
+    fn has_no_new_document_called_created_by_one_of_another_project() {
+        covers!("LOC-041", "UX-365", "ARC-052");
+        for applied in [true, false] {
+            let (mut rig, tab, _) = users();
+            rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+            let number = rig.sheet().unwrap().number();
+            let writing = &mut rig.front.firestore.writing;
+            writing
+                .making_mut(number)
+                .unwrap()
+                .set_id(String::from("mine"));
+            loses(&mut rig, applied, |rig| {
+                rig.write(WriteDeed::Answer(number, Answer::Yes));
+            });
+            let check = WriteDeed::Answer(number, Answer::Check);
+            moved_after_the_log(&mut rig, check.clone(), |it| it["projectId"] = json!(NEW));
+            assert_eq!(rig.sent(), 0, "it is read elsewhere");
+            let making = |rig: &mut Rig| {
+                let making = rig.front.firestore.writing.making_mut(number);
+                making.map(|making| (making.is_unknown(), making.problem.is_some()))
+            };
+            assert_eq!(making(&mut rig), Some((Some(false), true)), "{applied}");
+            rig.is_of(OLD);
+            rig.settle();
+            rig.write(check);
+            assert_eq!(rig.sent(), 1);
+            assert_ne!(making(&mut rig), Some((Some(false), true)), "{applied}");
+        }
     }
 
     /// What was asked in a dialog that a change of before opened.

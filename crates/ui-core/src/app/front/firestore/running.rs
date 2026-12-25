@@ -89,6 +89,18 @@ impl Reader {
         self.follows(self.engine.call_confirming::<C>(params, given))
     }
 
+    /// Reads where `place` says, or not at all: what is there is held against what was sent there.
+    pub(super) fn call_there<C: Command>(
+        &self,
+        params: C::Params,
+        confirmed: Option<LargeRead>,
+        place: &LeadsTo,
+    ) -> Running<C::Output> {
+        let given: Vec<String> = confirmed.iter().map(|read| read.text()).collect();
+        let given = Given::from(given).prepared_for(place.clone());
+        self.follows(self.engine.call_confirming::<C>(params, given))
+    }
+
     /// Changes something, with the user's confirmation of exactly what they were shown. It was
     /// prepared from what was read where `place` says, and the engine sends it nowhere else: there is
     /// no other way here to a command that writes, and one that is called without a place is refused.

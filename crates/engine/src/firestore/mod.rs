@@ -55,6 +55,7 @@ use firecraft_store::queries::HistoryEntry;
 use firecraft_store::records::{ConnectionRecord, Method, RecordId, ResourceKind};
 use firecraft_store::retention::Place;
 
+use self::writes::connection_changed;
 use crate::command::Context;
 use crate::commands::connections::{network, open, saved, usable};
 use crate::connections::emulators::{EmulatorJoined, addresses};
@@ -445,7 +446,9 @@ impl std::fmt::Debug for Reach {
 ///
 /// The connection's ID or record (`connections.unknown`), the store's error, a connection that
 /// cannot be used now ([`NOT_READY`]), a program without network ports, a project ID the clients
-/// refuse, an emulator connection without a Firestore emulator ([`NO_EMULATOR`]).
+/// refuse, an emulator connection without a Firestore emulator ([`NO_EMULATOR`]), and
+/// `connections.changed_meanwhile` for what was prepared for another place than the connection leads
+/// to by now.
 pub(crate) async fn reach(context: &Context, connection: &str) -> Result<Reach, Error> {
     let id = parse_id(connection)?;
     let net = context.local().net();
@@ -456,6 +459,10 @@ pub(crate) async fn reach(context: &Context, connection: &str) -> Result<Reach, 
         let (settings, _) = crate::commands::settings::load_or_unread(slot.store()?).await?;
         (held, settings)
     };
+    // What says where it was prepared for is not sent elsewhere, a read included (LOC-041).
+    if !context.given().fits(&held.record) {
+        return Err(connection_changed());
+    }
     if !usable(held.holding) {
         return Err(Error::new(Category::InvalidInput, NOT_READY));
     }

@@ -34,6 +34,7 @@ fn entry(connection: &RecordId) -> ActivityEntry {
         environment: Environment::Staging,
         project_id: String::from("demo-project"),
         project_number: None,
+        emulator: None,
         database_id: Some(String::from("(default)")),
         principal: None,
         instance: "0".repeat(32),

@@ -1076,6 +1076,63 @@ fn an_import_that_moves_the_connection_ends_the_undo_of_its_changes() {
     );
 }
 
+/// Two emulators can serve the same project ID: what was sent to one is neither undone nor looked up
+/// at the other, also by what is asked anew in another run.
+#[test]
+fn what_was_sent_to_an_emulator_is_undone_and_looked_up_at_its_address_alone() {
+    covers!("JOB-140", "LOC-041");
+    let project = project();
+    let old = project.exported();
+    let on = |address: &str| {
+        let mut moved = old.clone();
+        let connection = &mut moved["connections"][0];
+        connection["method"] = json!("emulator");
+        connection["environment"] = json!("local");
+        connection["principal"] = Value::Null;
+        connection["emulators"] = json!([{"service": "firestore", "address": address}]);
+        project.import(&moved, "replace");
+    };
+    let refused = |entry: u64| {
+        let error = project.refuses(entry, "activity.undo_target_changed");
+        assert_eq!(changed(&error), Some("emulator_address"));
+        let looked = project.change("activity.look_up", &json!({"entry": entry}), None);
+        is(&looked, "activity.undo_target_changed");
+        assert_eq!(project.requests(), 0, "nothing is read for it");
+    };
+    on("http://127.0.0.1:8080");
+    let entry = project.edited();
+    project.rewrite(entry, |entry| {
+        entry.outcome = Some(firecraft_store::activity::Outcome::Unknown);
+        // Later than what was sent could still be applied.
+        entry.time = entry.time.saturating_sub(1_000_000);
+    });
+    let shown = &project.log()[0]["emulator"];
+    assert_eq!(
+        (&shown["host"], &shown["port"]),
+        (&json!("127.0.0.1"), &json!(8080))
+    );
+    let exported = project.rig.ok("activity.export", &json!({}));
+    let exported = exported["contents"].as_str().unwrap();
+    assert!(
+        exported.contains(r#""emulator":"http://127.0.0.1:8080""#),
+        "{exported}"
+    );
+
+    on("http://127.0.0.1:8081");
+    refused(entry);
+    on("https://127.0.0.1:8080");
+    refused(entry);
+    // An entry from before the address was kept says none, so its documents' versions hold it.
+    project.rewrite(entry, |entry| entry.emulator = None);
+    assert!(project.log()[0]["emulator"].is_null());
+    project.undo(entry, Some("users/alice")).ok();
+    assert_eq!(project.fields("users/alice"), Some(alice()));
+    // The real project is named by none.
+    let project = self::project();
+    project.edited();
+    assert!(project.log()[0]["emulator"].is_null());
+}
+
 #[test]
 fn a_snapshot_is_used_for_its_own_entry_alone() {
     covers!("JOB-139");

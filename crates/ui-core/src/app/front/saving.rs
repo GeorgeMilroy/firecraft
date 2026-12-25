@@ -15,7 +15,7 @@ use firecraft_engine::commands::vault::VaultStatus;
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_engine::{Invocation, Invoker, Notify, StoreState};
 use firecraft_i18n::tr;
-use firecraft_model::{Error, SecretBytes};
+use firecraft_model::{Category, Error, SecretBytes};
 use firecraft_ports::{FilePicker, PlatformKind, Spawner, vault};
 
 use super::Front;
@@ -24,7 +24,7 @@ use crate::app::add::file::{self, Mailbox, Read};
 use crate::app::add::secret::parameter;
 use crate::app::add::words::key_refusal;
 use crate::app::connections::Connections;
-use crate::app::following::ended;
+use crate::app::following::ended_after;
 use crate::app::vault::why_not;
 use crate::app::view::{self, ErrorReport, Load};
 use crate::wire;
@@ -35,6 +35,17 @@ struct Picking {
     passphrase: SecretBytes,
 }
 
+/// A key on its way to the engine.
+struct Running {
+    /// The connection it is of.
+    of: ConnectionView,
+    invocation: Invocation<SaveCredentialOutput>,
+    /// It is being written, which nothing stops any more.
+    writes: bool,
+    /// The user cancelled it.
+    left: bool,
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Saving {
@@ -43,7 +54,7 @@ pub struct Saving {
     /// The connection that is asked about as soon as it is listed: the user chose it while adding.
     awaited: Option<String>,
     picking: Option<Picking>,
-    running: Option<(ConnectionView, Invocation<SaveCredentialOutput>)>,
+    running: Option<Running>,
     /// Why the last attempt failed.
     pub problem: Option<ErrorReport>,
     /// How many attempts failed: the view clears its fields after each.
@@ -58,11 +69,35 @@ impl Saving {
         self.target = Some(view.clone());
     }
 
-    /// Closes the question. A file that is chosen after that is dropped unread.
+    /// The user cancels. What runs is stopped before anything is written, and the question closes
+    /// once the engine said that it was; while the key is being written, nothing is done.
     pub fn cancel(&mut self) {
+        match &mut self.running {
+            Some(running) if running.writes => {}
+            Some(running) => {
+                running.left = true;
+                running.invocation.cancel();
+            }
+            None => self.close(),
+        }
+    }
+
+    /// Closes the question. A file that is chosen after that is dropped unread.
+    fn close(&mut self) {
         self.target = None;
         self.picking = None;
         self.problem = None;
+    }
+
+    /// Why it cannot be cancelled now.
+    #[must_use]
+    pub fn cannot_cancel(&self) -> Option<String> {
+        let running = self.running.as_ref()?;
+        if running.writes {
+            Some(tr!("The key is being written."))
+        } else {
+            running.left.then(|| tr!("It is being cancelled."))
+        }
     }
 
     /// Whether a key was given and its saving has not ended, or its file is being chosen.
@@ -80,7 +115,12 @@ impl Saving {
             key: parameter(key),
             passphrase: parameter(passphrase),
         };
-        self.running = Some((target.clone(), engine.call::<SaveCredential>(params)));
+        self.running = Some(Running {
+            of: target.clone(),
+            invocation: engine.call::<SaveCredential>(params),
+            writes: false,
+            left: false,
+        });
     }
 
     /// Saves `key`, the text of the key file, under `passphrase`.
@@ -120,8 +160,8 @@ impl Saving {
         self.problem = Some(problem);
     }
 
-    /// Takes in what has ended. Whether a key was saved.
-    pub(super) fn follow(&mut self, engine: &Invoker, connections: &Connections) -> bool {
+    /// Takes in what has ended.
+    pub(super) fn follow(&mut self, engine: &Invoker, connections: &Connections) {
         let listed = |id: &mut String| connections.get(id).is_some();
         if let Some(id) = self.awaited.take_if(listed)
             && let Some(view) = connections.get(&id)
@@ -130,7 +170,7 @@ impl Saving {
         }
         let gone = |target: &mut ConnectionView| connections.get(&target.id).is_none();
         if self.target.take_if(gone).is_some() {
-            self.cancel();
+            self.close();
         }
         let picked = self.picking.as_ref().and_then(|it| it.file.take());
         if let Some(result) = picked
@@ -142,28 +182,61 @@ impl Saving {
                 Err(error) => self.failed(refusal(&error)),
             }
         }
-        if let Some((_, running)) = &mut self.running
-            && let Some(result) = ended(running)
-            && let Some((of, _)) = self.running.take()
-        {
-            // The question may have been closed meanwhile, and another connection asked about.
-            let asked = self.target.as_ref().is_some_and(|it| it.id == of.id);
-            match result {
-                Ok(_) => {
-                    if asked {
-                        self.cancel();
-                    }
-                    self.outcomes.push(Outcome::Done(tr!(
-                        "The key of {name} is saved in this browser, protected by your passphrase.",
-                        name = of.name
-                    )));
-                    return true;
-                }
-                Err(error) if asked => self.failed(refusal(&error)),
-                Err(error) => self.outcomes.push(Outcome::Failed(refusal(&error))),
-            }
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let writes = &mut running.writes;
+        let result = ended_after(&mut running.invocation, |told| *writes = told.done > 0);
+        let Some(result) = result else {
+            return;
+        };
+        let Some(Running { of, left, .. }) = self.running.take() else {
+            return;
+        };
+        // The question may have closed meanwhile, or the user turned away from it.
+        let asked = !left && self.target.as_ref().is_some_and(|it| it.id == of.id);
+        if !asked && !matches!(result, Err(ref error) if error.category() == Category::Cancelled) {
+            self.outcomes.push(late(&of.name, &result, left));
         }
-        false
+        match result {
+            Ok(_) if asked => {
+                self.outcomes.push(Outcome::Done(tr!(
+                    "The key of {name} is saved in this browser, protected by your passphrase.",
+                    name = of.name
+                )));
+                self.close();
+            }
+            Err(error) if asked => self.failed(refusal(&error)),
+            _ if left => self.close(),
+            _ => {}
+        }
+    }
+}
+
+/// How the saving of the key of `name` ended that nothing on the screen tells of any more, since
+/// the user `left` it or its connection went.
+fn late(name: &str, result: &Result<SaveCredentialOutput, Error>, left: bool) -> Outcome {
+    match result {
+        Ok(_) if left => Outcome::Done(tr!(
+            "The key of {name} was already being written when you cancelled, so it is saved in \
+             this browser, protected by your passphrase.",
+            name = name
+        )),
+        Ok(_) => Outcome::Done(tr!(
+            "The key of {name} is saved in this browser, protected by your passphrase.",
+            name = name
+        )),
+        Err(error) => {
+            let why = refusal(error);
+            Outcome::Failed(ErrorReport {
+                message: tr!(
+                    "The key of {name} was not saved. {reason}",
+                    name = name,
+                    reason = why.message
+                ),
+                ..why
+            })
+        }
     }
 }
 

@@ -70,8 +70,8 @@ impl Vault {
         if state != previous
             || changes.store
             || changes.erased
-            || !changes.connections.appeared.is_empty()
-            || !changes.connections.went.is_empty()
+            // A key that is saved or replaced changes its connection.
+            || !changes.connections.is_empty()
         {
             self.stale = true;
         }
@@ -123,11 +123,6 @@ impl Vault {
             }
             self.reading = Some(engine.call::<Status>(StatusParams {}));
         }
-    }
-
-    /// What is saved changed: it is read again.
-    pub(super) const fn outdated(&mut self) {
-        self.stale = true;
     }
 
     fn failed(&mut self, error: &Error) {

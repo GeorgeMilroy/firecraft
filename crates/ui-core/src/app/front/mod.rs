@@ -436,10 +436,7 @@ impl Front {
             self.firestore
                 .forget_added(&removed.connection, &removed.database);
         }
-        if self.saving.follow(&self.engine, &self.connections) {
-            self.vault.outdated();
-            self.wake.notify();
-        }
+        self.saving.follow(&self.engine, &self.connections);
         self.emulators.follow();
         self.overview.follow(&self.connections);
         self.with_adding(|_, _| {});

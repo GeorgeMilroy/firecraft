@@ -609,6 +609,60 @@ fn a_credential_is_saved_only_under_a_passphrase_and_signs_after_an_unlock() {
     assert!(tab.browser.google.token_requests().len() > before);
 }
 
+/// The interface offers to cancel until the key is being written, and says so from then on.
+#[test]
+fn a_cancel_keeps_a_credential_from_being_saved_until_it_is_written() {
+    covers!("SEC-076", "ARC-037");
+    let tab = Browser::new().tab();
+    let connection = tab.add_key();
+    tab.set(PASS).unwrap();
+    let derivations = tab.derivations();
+    let params = json!({
+        "connection": connection,
+        "key": key_file(ACCOUNT, 11),
+        "passphrase": PASS,
+    });
+    let begin = || {
+        let invocation = tab.engine.by(Caller::Interface).invoke_with(
+            "connections.save_credential",
+            &params,
+            Options::default(),
+        );
+        tab.spawner.run_until_stalled();
+        invocation
+    };
+
+    let mut stopped = begin();
+    stopped.cancel();
+    tab.clock.advance(Duration::from_millis(50));
+    tab.spawner.run_until_stalled();
+    let mut last = None;
+    while let Some(event) = stopped.try_next() {
+        last = Some(event);
+    }
+    assert!(matches!(last, Some(Event::Cancelled)), "{last:?}");
+    assert_eq!(tab.derivations(), derivations);
+    assert_eq!(tab.browser.stored("credentials"), 0);
+
+    let mut written = begin();
+    tab.clock.advance(Duration::from_millis(50));
+    let mut told = false;
+    let mut last = None;
+    for _ in 0..20 {
+        tab.spawner.run_until_stalled();
+        while let Some(event) = written.try_next() {
+            if let Event::Progress(progress) = &event {
+                told |= progress.done > 0;
+            }
+            last = Some(event);
+        }
+        written.cancel();
+    }
+    assert!(told, "it is told that the key is being written");
+    assert!(matches!(last, Some(Event::Finished(_))), "{last:?}");
+    assert_eq!(tab.browser.stored("credentials"), 1);
+}
+
 #[test]
 fn below_the_root_no_credential_is_saved_and_no_passphrase_set() {
     // SEC-079 is proven in the browser; what the engine refuses is the unit's.

@@ -17,6 +17,7 @@ use super::{open, saved, shown};
 use crate::command::{Command, Context};
 use crate::connections::Held;
 use crate::connections::view::{ConnectionView, WRONG_KIND, parse_id};
+use crate::invocation::Progress;
 use crate::local::vault::deriving;
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -105,6 +106,12 @@ impl Command for SaveCredential {
                 return Err(Error::new(Category::InvalidInput, OTHER_PRINCIPAL));
             }
             deriving(&context).await;
+            // From here a cancel drops nothing half written: the key is saved, or refused.
+            let kept = context.keep()?;
+            context.progress(Progress {
+                done: 1,
+                total: Some(1),
+            });
             // A record of its own, for this connection alone: another that shares the session's
             // credential keeps it for the session.
             let credential_id = RecordId::new(&*local.random()?)?;
@@ -148,6 +155,7 @@ impl Command for SaveCredential {
             let view = shown(&context, &held);
             book.entries.insert(id.clone(), held);
             drop(slot);
+            drop(kept);
             local.changed(|changes| {
                 changes.connections.changed.insert(id.as_str().to_owned());
             });

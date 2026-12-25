@@ -1021,7 +1021,7 @@ impl Adding {
         }
     }
 
-    fn follow_pending(&mut self, front: &Front) {
+    fn follow_pending(&mut self, front: &mut Front) {
         match &mut self.pending {
             Some(Pending::Add(running)) => {
                 if let Some(result) = ended(running) {
@@ -1063,9 +1063,11 @@ impl Adding {
         }
     }
 
-    fn replaced(&mut self, result: Result<SetCredentialOutput, Error>, front: &Front) {
+    fn replaced(&mut self, result: Result<SetCredentialOutput, Error>, front: &mut Front) {
         match result {
             Ok(output) => {
+                // That the key before it was saved is no longer so.
+                front.saving.outcomes.clear();
                 self.kept = None;
                 self.outcome = Some(Outcome::Credential(
                     Box::new(output.connection),
@@ -1166,15 +1168,21 @@ impl Front {
         }
     }
 
+    /// Closes the dialog as the user asks. A key that was to be saved of a connection that is
+    /// there is asked for all the same (SEC-076).
+    pub fn leave_adding(&mut self) {
+        let adding = self.adding.as_ref().filter(|adding| adding.save_key);
+        if let Some(id) = adding.and_then(|adding| adding.saved()) {
+            self.save_once_added(&id);
+        }
+        self.cancel_adding();
+    }
+
     /// Closes the dialog and opens the connection it saved.
     pub fn finish_adding(&mut self) {
         let saved = self.adding.as_ref().and_then(|adding| adding.saved());
-        let saves = self.adding.as_ref().is_some_and(|adding| adding.save_key);
-        self.cancel_adding();
+        self.leave_adding();
         if saved.is_some() {
-            if let Some(id) = saved.as_deref().filter(|_| saves) {
-                self.save_once_added(id);
-            }
             self.saved = saved;
             self.open_saved();
         }

@@ -922,6 +922,13 @@ All notable changes to FireCraft are recorded here. The format follows
 - The activity log keeps the address of the emulator that a change was sent to. Undoing or looking
   up a change at another emulator with the same project ID is refused, also after a restart.
 - Refreshing a result after one of its pages broke off reads as far as was loaded.
+- After **Replace credential** the web app no longer says that the key is saved in this browser. The
+  replacement says that the saved key is deleted, and the new one can be saved.
+- **Cancel** while a key is being saved in the browser stops it before anything is written, and
+  cannot be chosen any more once the key is being written. A failure that arrives later names the
+  connection and says that its key was not saved.
+- A key that you chose to save while adding a project is asked for also when you leave the result
+  with Escape.
 - Short messages no longer cover the buttons of a dialog. Errors stay visible above them, and the
   others are shown when the dialog closes.
 - A narrow window no longer offers an empty **Status** list.

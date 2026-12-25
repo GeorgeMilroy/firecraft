@@ -91,7 +91,8 @@ menu to reach another project with the same service account.
 After you rotate a key, open the connection's menu and choose **Replace credential**, then give
 the new key. The connection keeps its settings. If the new key belongs to another service account,
 FireCraft names both and asks first. The old key is deleted from this device when no other
-connection uses it.
+connection uses it. In the web app that includes a key saved in the browser: the new one is kept for
+the session until you choose **Save on this device** on the connection's overview.
 
 ## Ending it
 

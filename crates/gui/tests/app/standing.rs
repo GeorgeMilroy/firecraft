@@ -13,6 +13,7 @@ use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
+use gpui::Keystroke;
 
 use crate::firestore::{browse, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
@@ -403,6 +404,7 @@ fn paste(rig: &Rig, stage: &mut Stage<AppView>, key: &str) {
 }
 
 const SAVE: &str = "Save on this device…";
+const FOR_NOW: &str = "The key is kept for this session only.";
 
 #[test]
 fn a_key_is_saved_in_the_browser_only_when_it_is_given_again_with_the_passphrase() {
@@ -526,6 +528,109 @@ fn without_a_passphrase_no_key_can_be_saved_and_the_reason_is_said() {
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, live");
     assert!(!has(&mut stage, "Button", SAVE));
+}
+
+/// Asks to save the key with everything typed, and leaves the work at the pause before the key
+/// is derived.
+fn saving(rig: &Rig, stage: &mut Stage<AppView>, passphrase: &str) {
+    let account = shop(rig).principal.unwrap().details;
+    rig.click(stage, "Button", SAVE);
+    paste(rig, stage, &key_file(&account, 1));
+    fill(rig, stage, "Passphrase", passphrase);
+    rig.click(stage, "Button", "Save the key");
+    assert_says(stage, "Saving the key");
+}
+
+#[test]
+fn a_replaced_key_is_no_longer_said_to_be_saved_and_can_be_saved_again() {
+    covers!(UI: "SEC-076", "CON-101");
+    let (rig, mut stage) = with_key();
+    saving(&rig, &mut stage, PASS);
+    rig.derive(&mut stage);
+    assert!(!has(&mut stage, "Button", SAVE));
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Replace credential");
+    assert_says(&mut stage, "The key saved in this browser is deleted");
+    let chosen = FakeFileSource::new("next.json", key_file(OTHER_ACCOUNT, 2).into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    // So does the question about the key of another account.
+    assert!(has(&mut stage, "Button", "Replace the credential"));
+    assert_says(&mut stage, "The key saved in this browser is deleted");
+    pictures(&rig, &mut stage, "replace-saved-key", false);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.click(&mut stage, "Button", "Replace the credential");
+    rig.click(&mut stage, "Button", "Done");
+    assert_says(&mut stage, FOR_NOW);
+    assert!(enabled(&mut stage, SAVE));
+    assert!(!says(&mut stage, "protected by your passphrase."));
+}
+
+#[test]
+fn cancel_stops_the_saving_of_a_key_before_anything_is_written() {
+    covers!(UI: "SEC-076");
+    for leave in ["Cancel", "escape"] {
+        let (rig, mut stage) = with_key();
+        saving(&rig, &mut stage, PASS);
+        if leave == "Cancel" {
+            rig.click(&mut stage, "Button", leave);
+        } else {
+            rig.press(&mut stage, leave);
+        }
+        rig.derive(&mut stage);
+        assert!(stage.tree().all("Dialog").next().is_none(), "{leave}");
+        assert_says(&mut stage, FOR_NOW);
+        assert!(enabled(&mut stage, SAVE));
+        assert!(!says(&mut stage, "is saved in this browser"));
+    }
+}
+
+/// Escape is pressed when the engine has gone on already, and the window has not heard of it.
+#[test]
+fn a_cancel_that_comes_too_late_says_what_became_of_which_key() {
+    covers!(UI: "SEC-076");
+    for (passphrase, said) in [
+        (PASS, "The key of Shop, live was already being written"),
+        (
+            "synthetic passphrase two",
+            "The key of Shop, live was not saved. That is not the passphrase.",
+        ),
+    ] {
+        let (rig, mut stage) = with_key();
+        saving(&rig, &mut stage, passphrase);
+        stage.change(|_, window, cx| {
+            rig.clock.advance(Duration::from_millis(50));
+            rig.spawner.run_until_stalled();
+            window.defer(cx, |window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            });
+        });
+        rig.derive(&mut stage);
+        assert!(stage.tree().all("Dialog").next().is_none());
+        assert_says(&mut stage, said);
+    }
+}
+
+#[test]
+fn the_wish_to_save_a_key_is_kept_when_the_result_is_left_with_escape() {
+    covers!(UI: "SEC-076");
+    let rig = web(&protected());
+    let mut stage = rig.mount(window(1_280.0, 3_000.0));
+    unlock(&rig, &mut stage, PASS);
+    if has(&mut stage, "Button", "Skip") {
+        rig.click(&mut stage, "Button", "Skip");
+    }
+    rig.click(&mut stage, "Button", "Add project");
+    rig.click(&mut stage, "Button", "Use a service account key");
+    let chosen = FakeFileSource::new("key.json", key_file(OTHER_ACCOUNT, 2).into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    rig.click(&mut stage, "CheckBox", "Save on this device");
+    rig.click(&mut stage, "RadioButton", "Staging");
+    rig.click(&mut stage, "Button", "Add and test");
+    rig.press(&mut stage, "escape");
+    assert_eq!(rig.connections().len(), 1);
+    assert!(has(&mut stage, "Button", "Choose the file and save"));
 }
 
 #[test]

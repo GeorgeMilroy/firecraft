@@ -27,6 +27,7 @@ use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::{
     Adding, Clipboard, Field, Outcome, Page, Place, Secret,
 };
+use firecraft_ui_core::app::front::saving::Keeping;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::suggest::{Chosen, Suggestions};
 use firecraft_ui_core::status::Status;
@@ -1192,8 +1193,27 @@ impl AppView {
             ),
             theme,
         ))
+        .children(self.saved_goes(view, theme))
         .child(self.long_lived(theme))
         .map(|el| self.key_input(el, adding, inputs, theme, cx))
+    }
+
+    /// That replacing the key of `view` deletes the one saved in the browser (SEC-076).
+    pub(in crate::app) fn saved_goes(
+        &self,
+        view: &ConnectionView,
+        theme: &Theme,
+    ) -> Option<gpui::Stateful<Div>> {
+        let saved = self.front.keeping(view) == Some(Keeping::Saved);
+        saved.then(|| {
+            text(
+                &tr!(
+                    "The key saved in this browser is deleted when it is replaced. The new one is \
+                     kept for this session only, until you save it on the connection's overview."
+                ),
+                theme,
+            )
+        })
     }
 
     /// After a paste, what the clipboard may still hold, and the offer to empty it (CON-012).

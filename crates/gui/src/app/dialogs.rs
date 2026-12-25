@@ -765,7 +765,7 @@ impl AppView {
             }
             Kind::Leaving(number) => front.answer_leaving(*number, Leave::Stay),
             Kind::Tab(_) => front.leave_tab_question(),
-            Kind::Add => front.cancel_adding(),
+            Kind::Add => front.leave_adding(),
             Kind::Replace(_) => front.with_adding(|adding, _| adding.keep_credential()),
             Kind::Remove(_) => front.home.cancel_remove(),
             Kind::SignOut(_) => front.accounts.cancel_sign_out(),
@@ -925,11 +925,15 @@ impl AppView {
         }
         let (content, confirm) = self.dialog_body(shown, theme, cx);
         let kind = shown.kind.clone();
+        let cancel = Button::new("cancel", tr!("Cancel"))
+            .focus(shown.cancel.clone())
+            .on_click(cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)));
+        let saves_key = matches!(shown.kind, Kind::SaveKey(_));
+        let too_late = saves_key
+            .then(|| self.front.saving.cannot_cancel())
+            .flatten();
         let actions = vec![
-            Button::new("cancel", tr!("Cancel"))
-                .focus(shown.cancel.clone())
-                .on_click(cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)))
-                .into_any_element(),
+            guarded(cancel, too_late.as_deref()).into_any_element(),
             confirm
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // A press on what was drawn before another question took its place answers
@@ -998,6 +1002,7 @@ impl AppView {
                 (
                     asked.map_or_else(body, |(view, check)| {
                         replace_body(view, check, stacked, body(), theme)
+                            .children(self.saved_goes(view, theme))
                     }),
                     danger(tr!("Replace the credential")),
                 )

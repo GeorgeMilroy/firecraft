@@ -485,7 +485,8 @@ fn one_sign_in_waits_at_a_time() {
     let google = Google::start();
     let mut machine = machine_with_client("google-one-at-a-time", &google);
     machine.set(SIGN_IN_VARIABLE, "nothing");
-    let mut waiting = machine.command(&["run", "connections.add_google", "--params", "{}"]);
+    let args = ["run", "connections.add_google", "--params", "{}"];
+    let mut waiting = machine.command_to_kill(&args);
     let started = Instant::now();
     while google.oauth.sign_in().pages().is_empty() {
         assert!(

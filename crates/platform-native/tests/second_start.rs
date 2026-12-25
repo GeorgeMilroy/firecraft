@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use firecraft_platform_native::{Start, SystemClock, begin};
 use firecraft_ports::{Logger, RingBufferSink};
-use firecraft_testkit::{TempDir, covers};
+use firecraft_testkit::{TempDir, covers, profiles};
 
 const FOLDER: &str = "FIRECRAFT_TEST_SECOND_START";
 
@@ -73,7 +73,9 @@ fn a_start_of_the_app() {
 fn a_second_process_leaves_and_the_first_shows_its_window() {
     covers!("ARC-045");
     let folder = TempDir::new("two-starts").unwrap();
-    let mut first = start(folder.path()).spawn().unwrap();
+    let mut first = profiles::leaves_none(&mut start(folder.path()))
+        .spawn()
+        .unwrap();
     let mut said = BufReader::new(first.stdout.take().unwrap()).lines();
     let mut waits_for = |line: &str| {
         let mut said = said.by_ref().map(Result::unwrap);
@@ -92,7 +94,9 @@ fn a_second_process_leaves_and_the_first_shows_its_window() {
     // One that was ended, however it ended, answers no more: the next start is the first.
     first.kill().unwrap();
     first.wait().unwrap();
-    let mut next = start(folder.path()).spawn().unwrap();
+    let mut next = profiles::leaves_none(&mut start(folder.path()))
+        .spawn()
+        .unwrap();
     let mut said = BufReader::new(next.stdout.take().unwrap()).lines();
     assert!(
         said.by_ref()

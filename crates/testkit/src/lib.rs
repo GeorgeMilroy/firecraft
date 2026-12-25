@@ -87,6 +87,8 @@ pub mod drives;
 /// (SEC-076, LOC-014), tested on every machine.
 pub mod leaks;
 mod net;
+/// Programs that a test ends, under coverage measurement (QA-069).
+pub mod profiles;
 /// What the files of the built web site may hold (REL-036), tested on every machine.
 pub mod site;
 mod temp;

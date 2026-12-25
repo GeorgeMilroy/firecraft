@@ -30,12 +30,12 @@ use firecraft_platform_native::test_browser::SIGN_IN_VARIABLE;
 use firecraft_platform_native::test_clock::WAIT_LIMIT_VARIABLE;
 use firecraft_ports::EgressPolicy;
 use firecraft_ports::routing::{ROUTING_VARIABLE, RoutingTable, TestRouting};
-use firecraft_testkit::TempDir;
 use firecraft_testkit::standins::apis::GoogleApis;
 use firecraft_testkit::standins::oauth::OAuth;
 use firecraft_testkit::standins::{
     EgressEntry, assert_only_allowed_hosts, assert_only_allowed_names, read_record,
 };
+use firecraft_testkit::{TempDir, profiles};
 use rcgen::{KeyPair, PKCS_RSA_SHA256};
 use serde_json::{Value, json};
 
@@ -132,7 +132,16 @@ impl Machine {
 
     /// Starts the CLI with `args`, its output captured, and returns at once.
     pub fn command(&self, args: &[&str]) -> std::process::Child {
-        self.prepare(args)
+        Self::start(&mut self.prepare(args))
+    }
+
+    /// The same for a run that the test kills.
+    pub fn command_to_kill(&self, args: &[&str]) -> std::process::Child {
+        Self::start(profiles::leaves_none(&mut self.prepare(args)))
+    }
+
+    fn start(command: &mut Command) -> std::process::Child {
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

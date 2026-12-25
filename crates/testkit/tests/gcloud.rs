@@ -28,7 +28,7 @@ use firecraft_ports::fakes::FakeClock;
 use firecraft_ports::system::process::{Run, SearchInputs, codes};
 use firecraft_ports::{Process, ProgramLocation, Random as _};
 use firecraft_testkit::standins::gcloud::{Scenario, StandinGcloud};
-use firecraft_testkit::{TempDir, covers};
+use firecraft_testkit::{TempDir, covers, profiles};
 
 /// A tree of the test's own, under the build's own temporary folder: the system's shared one is
 /// writable by everyone on Linux, which SEC-126 refuses.
@@ -179,6 +179,52 @@ async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_o
         let changed = start.values_against(&salt, &std::env::vars_os().collect::<Vec<_>>());
         assert_eq!(changed.len(), 0, "variables whose value changed, by count");
     }
+}
+
+/// Under coverage measurement the stand-in starts itself again without a profile, which the test
+/// above would take for a changed environment if the record did not hold what was given.
+#[test]
+fn the_record_holds_the_environment_given_where_coverage_is_measured() {
+    covers!(C: "SEC-120");
+    let installed = install("gcloud-measured");
+    let salt = salt();
+    installed.standin.salt(&salt).unwrap();
+    installed
+        .standin
+        .play(&Scenario::prints(b"token", 3))
+        .unwrap();
+    let measured = installed.folder.join("run-%p.profraw").into_os_string();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs the stand-in gcloud it installed"
+    )]
+    let output = std::process::Command::new(installed.standin.program())
+        .args(PRINT_TOKEN_ARGS)
+        .env(profiles::VARIABLE, &measured)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"token");
+    let starts = installed.standin.starts().unwrap();
+    assert_eq!(starts.len(), 1, "one start is recorded once");
+    assert_eq!(starts[0].args, PRINT_TOKEN_ARGS);
+    let mut given: Vec<_> = std::env::vars_os()
+        .filter(|(name, _)| name != profiles::VARIABLE)
+        .collect();
+    given.push((profiles::VARIABLE.into(), measured));
+    let names: Vec<_> = given
+        .iter()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    let (added, missing) = starts[0].variables_against(&names);
+    assert_eq!((added.len(), missing.len()), (0, 0), "by count");
+    assert_eq!(starts[0].values_against(&salt, &given).len(), 0, "by count");
+    // An instrumented stand-in would have written its profile here.
+    let left = std::fs::read_dir(&installed.folder).unwrap();
+    let profiles = left
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|it| it == "profraw"));
+    assert!(cfg!(windows) || profiles.count() == 0);
 }
 
 #[tokio::test]

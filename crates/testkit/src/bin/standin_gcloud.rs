@@ -20,6 +20,10 @@
 //! one ends only when the whole tree is ended (SEC-119). The stand-in waits for the process id
 //! before it goes on, so that the run cannot end before the grandchild runs.
 //!
+//! The code under test ends it, often just as it exits, so it leaves no coverage profile: where it
+//! was started to write one, it first replaces itself with a copy that writes none
+//! ([`profiles::leave_none`]), and records the environment as it was given.
+//!
 //! It is a test program: it never runs in a release build (ARC-091), and it reads nothing but
 //! its scenario.
 
@@ -32,6 +36,7 @@ use std::time::Duration;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use firecraft_testkit::profiles;
 use firecraft_testkit::standins::gcloud::{
     GRANDCHILD_ARG, GRANDCHILD_LIFETIME, GRANDCHILD_LOCK, GRANDCHILD_PID, GRANDCHILD_STOP,
     HEARTBEATS, RECORD, SALT, SCENARIO, Scenario, StartRecord, VERSION_SCENARIO, value_digest,
@@ -61,7 +66,7 @@ fn record(folder: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let environment: Vec<_> = std::env::vars_os().collect();
+    let environment = profiles::given(std::env::vars_os().collect());
     let start = StartRecord {
         args: std::env::args_os()
             .skip(1)
@@ -181,7 +186,10 @@ fn play(folder: &Path) -> io::Result<u8> {
 }
 
 fn main() -> ExitCode {
-    match folder().and_then(|folder| play(&folder)) {
+    let played = profiles::leave_none()
+        .and_then(|()| folder())
+        .and_then(|folder| play(&folder));
+    match played {
         Ok(status) => ExitCode::from(status),
         // A closed stream or a missing scenario: a status no scenario uses.
         Err(_) => ExitCode::from(125),

@@ -141,16 +141,17 @@ impl Front {
     /// by hand or marked, and those that were listed and open (CON-111).
     #[must_use]
     pub fn known_databases(&self, connection: &str) -> Vec<String> {
-        let Some(view) = self.connections.get(connection) else {
+        let Some(view) = self.connections.known(connection) else {
             return Vec::new();
         };
         self.firestore.known_databases(view)
     }
 
     /// The databases to offer in place of the one of `spot`, when its connection is not known to
-    /// have that one; none when it is.
+    /// have that one; none when it is, or when nothing is known of the connection.
     #[must_use]
     pub fn other_databases(&self, spot: &Spot) -> Option<Vec<String>> {
+        self.connections.known(&spot.connection)?;
         let known = self.known_databases(&spot.connection);
         (!known.contains(&spot.database)).then_some(known)
     }
@@ -179,7 +180,7 @@ impl Front {
             );
         }
         self.connections
-            .get(&place.connection)
+            .known(&place.connection)
             .map_or_else(|| tr!("Connection"), |view| view.name.clone())
     }
 

@@ -219,6 +219,27 @@ mod a_connection_that_cannot_be_read {
     }
 
     #[test]
+    fn keeps_the_name_and_the_databases_that_its_tabs_are_told_by() {
+        covers!("LOC-015");
+        let mut rig = Rig::new();
+        let id = rig.connection.clone();
+        rig.act(Action::OpenConnection(id.clone()));
+        let tab = rig.front.workspace.focused_tab().unwrap().id();
+        let spot = rig.root();
+        for whole in [false, true] {
+            assert_eq!(rig.front.automatic_title(tab), "Here");
+            assert_eq!(rig.front.other_databases(&spot), None);
+            rig.front.connections.lose(whole);
+            rig.settle();
+        }
+        assert_eq!(rig.front.automatic_title(tab), "Here");
+        assert_eq!(rig.front.other_databases(&spot), None);
+        // Nothing is said of the databases of one that nothing is known of.
+        let unknown = Spot::database("unknown", DEFAULT);
+        assert_eq!(rig.front.other_databases(&unknown), None);
+    }
+
+    #[test]
     fn has_no_large_read_agreed_to() {
         covers!("LOC-015", "PRD-015");
         let (mut rig, result, second) = on_two(35);

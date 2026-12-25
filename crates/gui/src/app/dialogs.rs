@@ -1186,7 +1186,7 @@ impl AppView {
                         .children(
                             front
                                 .connections
-                                .get(&question.spot.connection)
+                                .known(&question.spot.connection)
                                 .filter(|_| question.targets == 1)
                                 .map(|view| named(view, theme)),
                         )

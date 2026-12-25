@@ -1082,7 +1082,7 @@ impl Library {
             Doomed::Run(entry) => entry.to_string(),
             Doomed::History(None) => wire!("query_history").to_owned(),
             Doomed::History(Some(id)) => connections
-                .get(id)
+                .known(id)
                 .map(|view| view.name.clone())
                 .unwrap_or_default(),
             Doomed::Saved(id) => self.query(id).map(|it| it.name.clone()).unwrap_or_default(),

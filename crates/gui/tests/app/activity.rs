@@ -29,14 +29,14 @@ fn open(rig: &Rig, stage: &mut Stage<AppView>) {
 pub fn creates(rig: &Rig, id: &str, fields: Value) {
     let shop = rig.connections();
     let shop = shop.iter().find(|view| view.name == "Shop, live").unwrap();
-    rig.call::<CreateDocument>(CreateParams {
+    let params = CreateParams {
         connection: shop.id.clone(),
         database: String::from("(default)"),
         collection: String::from("users"),
         id: Some(id.to_owned()),
         fields: Some(fields),
-    })
-    .unwrap();
+    };
+    rig.call_elsewhere::<CreateDocument>(params, "").unwrap();
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn changes_many(rig: &Rig, documents: &[(&str, Value)]) {
         "documents": documents,
     });
     let params = serde_json::from_value(params).unwrap();
-    rig.call_confirming::<UpdateMany>(params, "demo-project")
+    rig.call_elsewhere::<UpdateMany>(params, "demo-project")
         .unwrap();
 }
 
@@ -423,7 +423,7 @@ fn an_open_entry_follows_what_another_window_does_to_it() {
         .entries[0]
         .entry;
     let undo = json!({"connection": shop(&rig), "database": "(default)", "entry": entry});
-    rig.call_confirming::<Undo>(serde_json::from_value(undo).unwrap(), "users/ada")
+    rig.call_elsewhere::<Undo>(serde_json::from_value(undo).unwrap(), "users/ada")
         .unwrap();
     rig.settle(&mut stage);
     assert!(says(&mut stage, "it was undone already"));

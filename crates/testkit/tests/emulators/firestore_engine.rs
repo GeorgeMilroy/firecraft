@@ -98,7 +98,7 @@ async fn seed(suite: &EmulatorSuite, paths: &[String]) {
 
 async fn command(engine: &firecraft_engine::Engine, id: &str, params: &Value) -> Value {
     engine
-        .by(firecraft_engine::Caller::Interface)
+        .by(firecraft_engine::Caller::Cli)
         .invoke(id, params)
         .outcome()
         .await
@@ -269,7 +269,7 @@ async fn confirmed(
         confirm: Some(confirm.to_owned()),
     };
     engine
-        .by(firecraft_engine::Caller::Interface)
+        .by(firecraft_engine::Caller::Cli)
         .invoke_with(id, params, options)
         .outcome()
         .await

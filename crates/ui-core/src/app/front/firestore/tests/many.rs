@@ -181,7 +181,7 @@ mod a_field {
                     panic!("{what}: it cannot be sent");
                 };
                 rig.answer_sheet(Answer::No);
-                let engine = rig.engine.by(Caller::Interface);
+                let engine = rig.engine.by(Caller::Cli);
                 let given = vec![String::from("users/zoe")];
                 let mut running = engine.call_confirming::<UpdateMany>(params, given);
                 rig.spawner.run_until_stalled();

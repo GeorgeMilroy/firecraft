@@ -102,6 +102,11 @@ impl Pick {
 }
 
 impl Choosing {
+    /// Whether a database of the connection `id` is offered or chosen.
+    pub(in super::super) fn names(&self, id: &str) -> bool {
+        self.picks.iter().any(|pick| pick.connection == id)
+    }
+
     /// Asks where `query`, which reads `at` now, runs. `known` gives the databases of a connection.
     pub(in super::super) fn new(
         (query, answers): (Query, Answers),

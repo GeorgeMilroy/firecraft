@@ -26,8 +26,8 @@ use firecraft_store::{Found, RecordKey, Store};
 use super::Reach;
 use super::masks;
 use super::writes::{
-    Change, Item, Parameters, Plan, Reading, State, Versions, WriteOutput, differ, hash, may_read,
-    read, send, state_of, text_json, versions,
+    Change, Item, Parameters, Plan, Reading, State, Versions, WriteOutput, check_place, differ,
+    hash, may_read, read, send, state_of, text_json, versions,
 };
 use crate::command::Context;
 use crate::commands::connections::{open, saved};
@@ -438,7 +438,7 @@ fn effect_of(rule: HashRule, recorded: &[Recorded], this: &FirestoreDatabase) ->
 ///
 /// # Errors
 ///
-/// [`ENTRY_NOT_FOUND`]; [`UNDO_TARGET_CHANGED`]; `activity.undo_rule_unknown`; [`NOT_UNDOABLE`];
+/// `connections.changed_meanwhile`; [`ENTRY_NOT_FOUND`]; [`UNDO_TARGET_CHANGED`]; `activity.undo_rule_unknown`; [`NOT_UNDOABLE`];
 /// [`UNDO_TOO_EARLY`]; [`UNDO_SNAPSHOT_MISMATCH`].
 pub(crate) async fn prepare(
     context: &Context,
@@ -452,6 +452,9 @@ pub(crate) async fn prepare(
         .map_err(|error| crate::safety::log_unavailable(&error))?;
     let entry = entry_in(slot.store()?, &id, database, number).await?;
     let record = saved(&mut slot, &id).map_err(|_| connection_gone())?.record;
+    // Before the entry is held against the connection: that it leads elsewhere for a while is no
+    // reason for this entry never to be undone.
+    check_place(context, &record)?;
     same_target(&entry, database, &record, context)?;
     let rule = HashRule::from_number(
         entry

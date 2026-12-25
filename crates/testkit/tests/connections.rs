@@ -253,6 +253,14 @@ async fn run(engine: &Engine, id: &str, params: Value) -> Result<Value, Error> {
     run_confirmed(engine, id, params, None).await
 }
 
+/// Runs the test command that writes, as the command line does: the interface has to say what it
+/// prepared a change for.
+async fn writes(engine: &Engine, params: Value) -> Result<Value, Error> {
+    let engine = engine.by(Caller::Cli);
+    let mut running = engine.invoke("testkit.probes.write", &params);
+    running.outcome().await
+}
+
 async fn run_confirmed(
     engine: &Engine,
     id: &str,
@@ -480,25 +488,22 @@ async fn a_read_only_connection_is_refused_by_the_gate() {
     .await
     .unwrap();
     let sent = google.record.entries().len();
-    let refused = run(
+    let refused = writes(
         &engine,
-        "testkit.probes.write",
         json!({ "connection": read_only["connection"]["id"] }),
     )
     .await
     .unwrap_err();
     assert_eq!(refused.code(), firecraft_engine::safety::READ_ONLY);
-    let ran = run(
+    let ran = writes(
         &engine,
-        "testkit.probes.write",
         json!({ "connection": writable["connection"]["id"] }),
     )
     .await
     .unwrap();
     assert_eq!(ran, json!({"runs": 1}));
-    let unknown = run(
+    let unknown = writes(
         &engine,
-        "testkit.probes.write",
         json!({ "connection": "33333333-0000-4000-8000-000000000009" }),
     )
     .await

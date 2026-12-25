@@ -504,7 +504,8 @@ impl Rig {
     }
 
     fn write_probe(&self, connection: &str) -> Result<Value, Error> {
-        self.run("testkit.probes.write", &json!({ "connection": connection }))
+        let params = json!({ "connection": connection });
+        self.run_as(Caller::Cli, "testkit.probes.write", &params, None)
     }
 
     /// How many records of `family` the store holds.

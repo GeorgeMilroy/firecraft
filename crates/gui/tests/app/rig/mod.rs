@@ -374,6 +374,19 @@ impl Rig {
         block_on(invocation.outcome()).expect("the command ended")
     }
 
+    /// Runs the command `C`, which changes documents, as another program does: the interface has to
+    /// say what it read a change of documents from.
+    pub fn call_elsewhere<C: Command>(
+        &self,
+        params: C::Params,
+        text: &str,
+    ) -> Result<C::Output, Error> {
+        let engine = self.engine.by(Caller::Cli);
+        let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the command ended")
+    }
+
     /// Changes the setting `key`, confirmed with its name, as raising a limit asks for.
     pub fn set(&self, key: &str, value: impl Into<serde_json::Value>) {
         let params = SetParams {

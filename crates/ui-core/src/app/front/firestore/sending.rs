@@ -4,7 +4,6 @@
 
 use std::rc::Rc;
 
-use firecraft_engine::Given;
 use firecraft_engine::commands::activity::{RestoreAnyway, Undo, UndoOutput, UndoParams};
 use firecraft_engine::commands::firestore_writes::{
     ChangedDocument, CreateDocument, CreateParams, DeleteDocument, DeleteOutput, DeleteParams,
@@ -12,6 +11,7 @@ use firecraft_engine::commands::firestore_writes::{
     NamedDocument, UpdateDocument, UpdateMany, UpdateManyParams, UpdateParams, ValuesFrom,
 };
 use firecraft_engine::firestore::writes::WriteOutput;
+use firecraft_engine::{Given, LeadsTo};
 use firecraft_model::firestore::{DatabaseName, DocumentPath, FieldPath, Map, Timestamp};
 use firecraft_model::json::{Style, write};
 use firecraft_model::typed_json::encode_fields;
@@ -177,27 +177,28 @@ pub(super) fn undo(connection: &str, database: &str, entry: u64, shown: &[Both])
 }
 
 impl Call {
-    pub(super) fn send(&self, engine: &Reader, given: Given) -> Flight {
+    /// Sends it to where it was prepared for, and nowhere else.
+    pub(super) fn send(&self, engine: &Reader, given: Given, place: &LeadsTo) -> Flight {
         match self.clone() {
             Self::Create(params, _) => {
-                Flight::Write(engine.call_given::<CreateDocument>(params, given))
+                Flight::Write(engine.change::<CreateDocument>(params, given, place))
             }
             Self::Update(params, ..) => {
-                Flight::Write(engine.call_given::<UpdateDocument>(params, given))
+                Flight::Write(engine.change::<UpdateDocument>(params, given, place))
             }
             Self::DeleteSelected(params) => {
-                Flight::Write(engine.call_given::<DeleteSelected>(params, given))
+                Flight::Write(engine.change::<DeleteSelected>(params, given, place))
             }
             Self::Duplicate(params) => {
-                Flight::Duplicate(engine.call_given::<DuplicateDocument>(params, given))
+                Flight::Duplicate(engine.change::<DuplicateDocument>(params, given, place))
             }
             Self::Delete(params) => {
-                Flight::Delete(engine.call_given::<DeleteDocument>(params, given))
+                Flight::Delete(engine.change::<DeleteDocument>(params, given, place))
             }
             Self::UpdateMany(params, _) => {
-                Flight::Write(engine.call_given::<UpdateMany>(params, given))
+                Flight::Write(engine.change::<UpdateMany>(params, given, place))
             }
-            Self::Undo(params) => Flight::Undo(engine.call_given::<Undo>(params, given)),
+            Self::Undo(params) => Flight::Undo(engine.change::<Undo>(params, given, place)),
         }
     }
 }

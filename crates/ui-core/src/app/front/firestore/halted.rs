@@ -1,6 +1,7 @@
 //! A read that was asked for and brought nothing: it was refused, stopped, or not agreed to. What
 //! was there before it stays, and this says what is missing and what to do.
 
+use firecraft_engine::LeadsTo;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
@@ -63,6 +64,32 @@ impl Halted {
              shown any more."
         );
         let next = tr!("Choose Try again to run the query on the project it is of now.");
+        Self::of(Why::Refused, what, next)
+    }
+
+    /// What was read is of where the connection led before, `was`, and it leads to `now`.
+    pub(super) fn leads_elsewhere(was: &LeadsTo, now: &LeadsTo) -> Self {
+        if was.project() != now.project() {
+            let next = tr!("Choose Try again to read it in the project it is of now.");
+            let mut halted = Self::another_project();
+            halted.report.next_step = next;
+            return halted;
+        }
+        let what = match (was.is_emulator(), now.is_emulator()) {
+            (false, _) => tr!(
+                "The connection leads to an emulator now, so what was read of the real project is \
+                 not shown any more."
+            ),
+            (true, false) => tr!(
+                "The connection leads to the real project now, so what was read of the emulator is \
+                 not shown any more."
+            ),
+            (true, true) => tr!(
+                "The connection leads to an emulator at another address now, so what was read of \
+                 the one before is not shown any more."
+            ),
+        };
+        let next = tr!("Choose Try again to read it where the connection leads now.");
         Self::of(Why::Refused, what, next)
     }
 

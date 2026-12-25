@@ -141,6 +141,9 @@ fn not_all_saved(edit: &Edit) -> String {
 
 /// Why it cannot be saved now, as the button says it.
 fn not_saved(edit: &Edit, verdict: &Verdict) -> Option<String> {
+    if edit.is_elsewhere() {
+        return Some(tr!("The connection leads elsewhere now."));
+    }
     closed(edit).or_else(|| {
         if let Some(fault) = &verdict.fault {
             Some(fault.said.clone())
@@ -206,6 +209,11 @@ impl AppView {
 
     /// The edit that `tab` shows.
     pub(super) fn edit_in(&self, tab: TabId) -> Option<&Edit> {
+        // Its document is not shown any more, and what is typed still is.
+        let left = self.front.firestore.left_edit(tab);
+        if left.is_some() {
+            return left;
+        }
         let spot = self.document_in(tab)?;
         if self.home_of(&spot).is_some_and(|home| home != tab) {
             return None;
@@ -645,6 +653,40 @@ impl AppView {
             .into_any_element()
     }
 
+    /// What a tab shows in place of its documents, of which none is shown for `refused`, while it still
+    /// has an `edit`: what is typed stays in view, to be copied or discarded. With `named`, it says
+    /// of which document it is.
+    pub(super) fn left_behind(
+        &self,
+        refused: Option<gpui::Stateful<gpui::Div>>,
+        edit: &Edit,
+        named: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
+        let why = div()
+            .id("refused")
+            .flex_none()
+            .w_full()
+            .p(theme.space.s)
+            .flex()
+            .flex_col()
+            .gap(theme.space.s)
+            .children(refused)
+            .children(
+                edit.spot()
+                    .path()
+                    .filter(|_| named)
+                    .map(|path| say(path, Type::MonoSmall, theme.colors.text_secondary, theme)),
+            );
+        let edit = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.edit_panel(edit, false, theme, cx));
+        [why.into_any_element(), edit.into_any_element()]
+    }
+
     /// What keeps an edit from being saved, or what became of saving it.
     fn edit_notes(
         &self,
@@ -764,6 +806,8 @@ impl AppView {
             edit.tab == tab
                 && Some(edit.number) != shown
                 && edit.is_unsaved()
+                // These are shown one after the other, in place of what the tab showed.
+                && !edit.is_elsewhere()
                 && !self.is_in_cell(edit.spot())
         });
         let edits: Vec<&Edit> = edits.collect();

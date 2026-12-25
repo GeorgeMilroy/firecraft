@@ -481,6 +481,23 @@ mod a_result {
     }
 
     #[test]
+    fn lets_go_of_the_documents_of_an_emulator_in_place_of_which_another_is_read() {
+        covers!("LOC-041");
+        let (mut rig, result) = both(12, 3);
+        assert_eq!(rig.rows_of().len(), 13);
+        rig.replaces(|it| it["emulators"][0]["address"] = json!("http://127.0.0.1:8081"));
+        rig.settle();
+        assert!(rig.rows_of().is_empty());
+        for line in rig.result().lines() {
+            let why = &line.halted.as_ref().unwrap().report.message;
+            assert!(why.contains("another address"), "{why}");
+            assert!(!line.has_next());
+        }
+        rig.read(Reading::Refresh(result));
+        assert_eq!(rig.rows_of().len(), 13);
+    }
+
+    #[test]
     fn is_not_run_while_a_collection_is_typed_and_not_added() {
         covers!("PRD-015");
         let (mut rig, tab) = two(3, 3);

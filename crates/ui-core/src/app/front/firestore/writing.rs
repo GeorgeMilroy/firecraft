@@ -18,7 +18,7 @@ use firecraft_engine::firestore::undo;
 use firecraft_engine::firestore::writes::{
     DOCUMENT_CHANGED, DOCUMENT_DELETED, DOCUMENT_EXISTS, NOT_APPLIED, OUTCOME_UNKNOWN,
 };
-use firecraft_engine::{CONFIRMATION_REQUIRED, Given, StatedChange};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{
     DEFAULT_DATABASE_ID, DatabaseName, DocumentPath, Edition, IdRule, Map, Timestamp, check_id,
@@ -144,6 +144,8 @@ enum Stands {
 pub struct Done {
     number: u64,
     pub connection: String,
+    /// Where its connection led when it was made; none when that is not known here.
+    to: Option<Box<LeadsTo>>,
     pub database: String,
     pub did: Did,
     /// The documents that it changed.
@@ -294,6 +296,7 @@ pub struct Target {
     pub environment: Environment,
     pub database: String,
     pub emulator: bool,
+    to: LeadsTo,
 }
 
 impl Target {
@@ -305,22 +308,19 @@ impl Target {
             environment: connections::environment(view),
             database: database.to_owned(),
             emulator: is_emulator(view),
+            to: LeadsTo::of(view),
         }
     }
 
     /// Whether it still leads to the same place, whatever it is called now.
     fn leads_to(&self, other: &Self) -> bool {
-        (
-            &self.connection,
-            &self.project,
-            &self.database,
-            self.emulator,
-        ) == (
-            &other.connection,
-            &other.project,
-            &other.database,
-            other.emulator,
-        )
+        (&self.connection, &self.database, &self.to)
+            == (&other.connection, &other.database, &other.to)
+    }
+
+    /// Where its connection led.
+    pub(super) const fn to(&self) -> &LeadsTo {
+        &self.to
     }
 
     /// Whether the connection is still what the user was shown.
@@ -783,9 +783,20 @@ pub(super) enum Now {
 
 pub(super) struct Landed {
     pub spot: Spot,
+    /// Where its connection led. What came from elsewhere than it leads to now is shown nowhere.
+    pub to: LeadsTo,
     pub this: DatabaseName,
     pub path: DocumentPath,
     pub now: Now,
+}
+
+/// A document that a change touched and that is read again, and where its connection led then.
+#[derive(Clone)]
+pub(super) struct Touched {
+    pub spot: Spot,
+    pub to: LeadsTo,
+    pub this: DatabaseName,
+    pub path: DocumentPath,
 }
 
 /// A document that is read before it can be edited, since the tab holds only a part of it.
@@ -840,8 +851,8 @@ pub struct Writing {
     /// No earlier versions are kept, as the settings say.
     pub(in crate::app::front) keeps_none: bool,
     landed: Vec<Landed>,
-    to_read: VecDeque<(Spot, DatabaseName, DocumentPath)>,
-    reading: Vec<(Spot, DatabaseName, DocumentPath, Running<GetOutput>)>,
+    to_read: VecDeque<Touched>,
+    reading: Vec<(Touched, Running<GetOutput>)>,
     numbers: u64,
 }
 
@@ -938,10 +949,12 @@ impl Writing {
         self.edits.iter_mut().find(|edit| edit.number == number)
     }
 
-    /// The edit of the document at `spot`: there is one at most.
+    /// The edit of the document at `spot`: there is one at most. One that was begun where the
+    /// connection does not lead any more is of another document.
     #[must_use]
     pub fn edit_at(&self, spot: &Spot) -> Option<&Edit> {
-        self.edits.iter().find(|edit| edit.spot() == spot)
+        let mut edits = self.edits.iter();
+        edits.find(|edit| edit.spot() == spot && !edit.is_elsewhere())
     }
 
     /// Whether the document at `spot` is read to be edited.
@@ -1164,10 +1177,20 @@ impl Writing {
             Stands::NotMade => return Some(tr!("It was not made.")),
             Stands::Entry(_) => {}
         }
-        connections.get(&done.connection).map_or_else(
-            || Some(tr!("Its connection is not saved any more.")),
-            |view| why_not(view, &done.database),
-        )
+        Self::why_not_undone(connections, done)
+    }
+
+    /// Why `done` cannot be undone where its connection leads now; none when it can.
+    fn why_not_undone(connections: &Connections, done: &Done) -> Option<String> {
+        let Some(view) = connections.get(&done.connection) else {
+            return Some(tr!("Its connection is not saved any more."));
+        };
+        if done.to.as_ref().is_some_and(|to| **to != LeadsTo::of(view)) {
+            return Some(tr!(
+                "The connection does not reach what it reached when the change was made."
+            ));
+        }
+        why_not(view, &done.database)
     }
 
     /// Whether the undo that `differs` is about stands before earlier changes, which the user can
@@ -1248,6 +1271,11 @@ impl Writing {
         self.opening.retain(|it| shown(it.tab, &it.home));
         self.edits
             .retain(|edit| edit.is_saving() || shown(edit.tab, &edit.home));
+        self.drop_orphans();
+    }
+
+    /// Closes the questions about edits that are not there any more.
+    fn drop_orphans(&mut self) {
         let edits = &self.edits;
         self.sheets.retain(|sheet| match sheet {
             Sheet::Review(Review { edit, .. }) | Sheet::Meanwhile { edit, .. } => {
@@ -1332,14 +1360,8 @@ impl Writing {
         let edit = self.edit_mut(number)?;
         let spot = edit.spot();
         let target = Self::target(connections, &spot.connection, &spot.database)?;
-        if target.leads_to(&edit.target) {
-            return Some(target);
-        }
-        edit.problem = Some(said(tr!(
-            "This was opened from another project than the connection leads to now. Nothing is \
-             saved from here: copy what you need, then discard the changes."
-        )));
-        None
+        edit.compare(target.to());
+        (!edit.is_elsewhere()).then_some(target)
     }
 
     fn begin(
@@ -1756,6 +1778,10 @@ impl Writing {
             let done = Done {
                 number: self.number(),
                 connection: logged.connection.clone(),
+                to: logged
+                    .today
+                    .as_ref()
+                    .map(|today| Box::new(today.to.clone())),
                 database: logged.database.clone(),
                 did: match logged.way {
                     Way::Undo => Did::MadeAgain,
@@ -1952,10 +1978,7 @@ impl Writing {
             return;
         };
         let view = connections.get(&done.connection);
-        let refused = view.map_or_else(
-            || Some(tr!("Its connection is not saved any more.")),
-            |view| why_not(view, &done.database),
-        );
+        let refused = Self::why_not_undone(connections, done);
         let place = view.and_then(|view| {
             let this = DatabaseName::new(&view.project_id, &done.database)?;
             Some((Target::of(view, &done.database), this))
@@ -1987,6 +2010,7 @@ impl Writing {
         self.done.push(Done {
             number: change.step,
             connection: change.target.connection.clone(),
+            to: Some(Box::new(change.target.to.clone())),
             database: change.target.database.clone(),
             did: change.did(),
             paths: change.paths.clone(),
@@ -1998,7 +2022,7 @@ impl Writing {
         let engine = change
             .tab
             .map_or_else(|| engine.clone(), |tab| engine.in_tab(tab));
-        let flight = change.call.send(&engine, given);
+        let flight = change.call.send(&engine, given, &change.target.to);
         self.sent.push(Sent {
             change,
             flight,
@@ -2508,19 +2532,26 @@ impl Writing {
             }
         }
         let mut found = Vec::new();
-        self.reading.retain_mut(|(spot, this, path, running)| {
+        self.reading.retain_mut(|(what, running)| {
             let Some(result) = running.ended() else {
                 return true;
             };
-            found.push((spot.clone(), this.clone(), path.clone(), result));
+            found.push((what.clone(), result));
             false
         });
-        for (spot, this, path, result) in found {
+        for (what, result) in found {
+            let Touched {
+                spot,
+                to,
+                this,
+                path,
+            } = what;
             ended = true;
             let now = result.map(|output| version_in(&output, &this));
             if let Ok(Ok(now)) = now {
                 self.landed.push(Landed {
                     spot,
+                    to,
                     this,
                     path,
                     now: now.map_or(Now::Gone, Now::Is),
@@ -2533,10 +2564,10 @@ impl Writing {
             }
         }
         while self.reading.len() < READ_AGAIN_AT_A_TIME
-            && let Some((spot, this, path)) = self.to_read.pop_front()
+            && let Some(what) = self.to_read.pop_front()
         {
-            let running = get(engine, &spot);
-            self.reading.push((spot, this, path, running));
+            let running = get(engine, &what.spot);
+            self.reading.push((what, running));
         }
         self.forget_oldest();
         let undone: Vec<u64> = self.undone_now().map(|done| done.number).collect();
@@ -2558,8 +2589,24 @@ impl Writing {
     }
 
     /// Reads a document again that a change touched, since what it holds now is not known here.
-    pub(super) fn read_again(&mut self, spot: Spot, this: DatabaseName, path: DocumentPath) {
-        self.to_read.push_back((spot, this, path));
+    pub(super) fn read_again(&mut self, what: Touched) {
+        self.to_read.push_back(what);
+    }
+
+    /// The connection `id` leads to `now`, and led elsewhere. What was being read of the documents
+    /// of before is let go of. What is typed stays, though it is of no document that there is now;
+    /// a question that is open stays too, and nothing is sent when it is answered.
+    pub(super) fn leads_elsewhere(&mut self, id: &str, now: &LeadsTo) {
+        self.opening.retain(|it| it.spot.connection != id);
+        self.to_read.retain(|it| it.spot.connection != id);
+        self.reading.retain(|(it, _)| it.spot.connection != id);
+        self.edits
+            .retain(|edit| edit.spot().connection != id || edit.is_unsaved());
+        let edits = self.edits.iter_mut();
+        for edit in edits.filter(|edit| edit.spot().connection == id) {
+            edit.compare(now);
+        }
+        self.drop_orphans();
     }
 
     fn follow_openings(&mut self) -> bool {
@@ -2612,6 +2659,7 @@ impl Writing {
         if let Some(document) = DocumentPath::from_text(path) {
             self.landed.push(Landed {
                 spot: Spot::database(&target.connection, &target.database).at(path),
+                to: target.to.clone(),
                 this: this.clone(),
                 path: document,
                 now,
@@ -2650,6 +2698,7 @@ impl Writing {
                 }
             };
             let this = edit.this();
+            let to = edit.target.to.clone();
             let (spot, path) = (edit.spot().clone(), edit.path().clone());
             let made = match told {
                 Told::Made => Some(true),
@@ -2691,6 +2740,7 @@ impl Writing {
             }
             self.landed.push(Landed {
                 spot,
+                to,
                 this,
                 path,
                 now: now.map_or(Now::Gone, Now::Is),
@@ -2771,7 +2821,7 @@ impl Writing {
             }
             (Told::Neither, _) => None,
         };
-        let this = making.this.clone();
+        let (this, to) = (making.this.clone(), making.target.to.clone());
         match (made, &now) {
             (Some(true), _) => {
                 self.sheets.retain(|sheet| sheet.number() != number);
@@ -2806,6 +2856,7 @@ impl Writing {
         if let Some(path) = path_of(&spot) {
             self.landed.push(Landed {
                 spot,
+                to,
                 this,
                 path,
                 now: now.map_or(Now::Gone, Now::Is),
@@ -2902,7 +2953,10 @@ impl Writing {
                     let report = check::failed(&error, &tr!("The documents could not be read."));
                     let why = format!("{} {}", report.message, report.next_step);
                     let text = tr!("It is still not known. {reason}", reason = why);
-                    if let Some(reason) = check::never(&error) {
+                    // A connection that leads elsewhere can lead back.
+                    let never =
+                        check::never(&error).filter(|_| error.code() != undo::UNDO_TARGET_CHANGED);
+                    if let Some(reason) = never {
                         self.lasts(change.step, reason);
                         self.say(Status::Danger, text);
                     } else {
@@ -3015,8 +3069,8 @@ impl Writing {
         for written in &output.documents {
             // What is being read of it since an earlier change is what it was.
             let at = Spot::database(&target.connection, &target.database).at(&written.path);
-            self.reading.retain(|(spot, ..)| *spot != at);
-            self.to_read.retain(|(spot, ..)| *spot != at);
+            self.reading.retain(|(it, _)| it.spot != at);
+            self.to_read.retain(|it| it.spot != at);
             let time = written.update_time.as_deref();
             let time = time.map(Timestamp::parse_rfc3339);
             let now = match (time, &call) {

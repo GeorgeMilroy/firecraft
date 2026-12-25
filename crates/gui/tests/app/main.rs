@@ -14,6 +14,7 @@ mod changing;
 mod columns;
 mod deciding;
 mod editing;
+mod elsewhere;
 mod expanding;
 mod fields;
 mod finding;

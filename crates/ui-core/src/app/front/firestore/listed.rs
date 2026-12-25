@@ -81,6 +81,15 @@ impl Listed {
         }
     }
 
+    /// The same place where its connection leads now, of which nothing was listed: `halted` says
+    /// why.
+    pub(super) fn led_elsewhere(&self, halted: Halted) -> Self {
+        Self {
+            halted: Some(halted),
+            ..Self::new(self.parent.clone())
+        }
+    }
+
     /// Lists from a new first page, as many pages as are there. What is shown stays until they
     /// have come (FS-012).
     pub(super) fn refresh(&mut self, engine: &Reader) {

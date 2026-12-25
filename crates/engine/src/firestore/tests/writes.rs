@@ -2,11 +2,15 @@
 //! Firestore in memory that applies commits as the emulator was seen to
 //! (`firecraft_testkit::documents`).
 
+use firecraft_store::records::ConnectionRecord;
+
 use super::queries::Streamed;
 use super::undo::{UNDO, aged};
 use super::*;
+use crate::commands::connections::{List, ListParams};
+use crate::firestore::writes::judge_place;
 use crate::store_tests::{put_newer_settings, put_settings};
-use crate::{CONFIRMATION_REQUIRED, Event, Options};
+use crate::{CONFIRMATION_REQUIRED, Event, Given, LeadsTo, Options};
 
 pub(super) const DB: &str = "(default)";
 pub(super) const CREATE: &str = "firestore.documents.create";
@@ -88,7 +92,7 @@ impl Project {
         cancels: impl Fn(&Rig) -> bool,
     ) -> Streamed {
         let texts: Vec<String> = confirm.iter().map(|text| (*text).to_owned()).collect();
-        let mut invocation = self.rig.invoker().invoke_confirming(id, params, texts);
+        let mut invocation = self.rig.writer().invoke_confirming(id, params, texts);
         let mut partials = Vec::new();
         for _ in 0..1_000 {
             self.rig.spawner.run_until_stalled();
@@ -200,7 +204,7 @@ impl Project {
     ) -> Result<Value, Error> {
         let read = place("POST", GOOGLE, &format!("{ROOT}:batchGet"));
         self.rig.firestore.answer(&read, 503, "{}");
-        let mut invocation = self.rig.invoker().invoke(id, &self.params(more));
+        let mut invocation = self.rig.writer().invoke(id, &self.params(more));
         self.rig.spawner.run_until_stalled();
         meanwhile(self);
         let mut state = self.rig.firestore.state.lock().unwrap();
@@ -886,6 +890,169 @@ fn a_connection_changed_while_a_change_reads_stops_it() {
     project.interrupted(UPDATE, &params, |_| {}).unwrap();
 }
 
+/// The record of the connection of `project`.
+fn record(project: &Project) -> ConnectionRecord {
+    let local = project.rig.engine.local();
+    let record = block_on(async {
+        let mut slot = local.hold(StoreNeed::Open).await.unwrap();
+        let (_, _, book) = slot.connections().unwrap();
+        let id = RecordId::parse(&project.id).unwrap();
+        book.entries.get(&id).unwrap().record.clone()
+    });
+    record.unwrap()
+}
+
+/// Where the connection of `project` leads now, by its record and as the interface knows it.
+fn leads(project: &Project) -> LeadsTo {
+    let record = record(project);
+    let invoker = project.rig.invoker();
+    let mut listing = invoker.call::<List>(ListParams::default());
+    project.rig.spawner.run_until_stalled();
+    let listed = block_on(listing.outcome()).unwrap().unwrap();
+    let mut views = listed.connections.iter();
+    let view = views.find(|view| view.id == project.id).unwrap();
+    assert!(LeadsTo::of(view) == LeadsTo::of_record(&record));
+    LeadsTo::of(view)
+}
+
+/// Every command that changes documents, each with parameters that are fine, and the undo of a
+/// change that is made for it.
+fn every_change(project: &Project) -> Vec<(&'static str, Value, Option<&'static str>)> {
+    let edit = project.edit("users/bob", &json!({"age": 42}), &["age"]);
+    project.change(UPDATE, &edit, None).ok();
+    let entry = json!({"entry": project.newest()});
+    let mut all = each(project);
+    all.push((UNDO, entry, Some("users/bob")));
+    all
+}
+
+/// The interface sends one of them, prepared for `place`.
+fn sends(
+    project: &Project,
+    (id, params, confirm): &(&'static str, Value, Option<&'static str>),
+    place: Option<&LeadsTo>,
+) -> Result<Value, Error> {
+    let texts: Vec<String> = confirm.iter().map(|text| (*text).to_owned()).collect();
+    let given = Given::from(texts);
+    let given = match place {
+        Some(place) => given.prepared_for(place.clone()),
+        None => given,
+    };
+    project.rig.firestore.forget_sent();
+    let invoker = project.rig.invoker();
+    let mut running = invoker.invoke_confirming(id, &project.params(params), given);
+    project.rig.spawner.run_until_stalled();
+    block_on(running.outcome()).unwrap()
+}
+
+/// A command that writes and is not in [`every_change`] fails here, and so does one that the
+/// interface can call without saying where it read what it changes.
+#[test]
+fn the_interface_changes_nothing_without_saying_where_it_was_prepared_for() {
+    covers!("LOC-041");
+    let project = project();
+    let all = every_change(&project);
+    let mut named: Vec<&str> = all.iter().map(|(id, ..)| *id).collect();
+    named.sort_unstable();
+    let specs = project.rig.engine.registry().specs();
+    let writes = specs.filter(|spec| spec.meta().effect >= firecraft_model::Effect::Write);
+    let writes = writes.map(|spec| spec.id().as_str());
+    let writes: Vec<&str> = writes
+        .filter(|id| !crate::commands::TEST_ONLY.contains(id))
+        .collect();
+    assert_eq!(named, writes);
+
+    let logged = project.log().len();
+    for one in &all {
+        let refused = sends(&project, one, None);
+        assert_eq!(code(refused), "safety.place_unstated", "{}", one.0);
+        assert_eq!(project.requests(), 0, "{}", one.0);
+    }
+    assert_eq!(project.log().len(), logged);
+    // Said, each of them is made.
+    for at in 0..all.len() {
+        let project = self::project();
+        let one = every_change(&project).swap_remove(at);
+        sends(&project, &one, Some(&leads(&project))).unwrap();
+        assert_eq!(project.log().len(), logged.saturating_add(1), "{}", one.0);
+    }
+}
+
+/// What a command declares is not all there is to go by: a change that reaches the one way to the
+/// server is judged there again.
+#[test]
+fn a_change_that_the_gate_let_through_is_refused_where_it_is_sent() {
+    covers!("LOC-041");
+    let record = record(&project());
+    let other = LeadsTo::real("demo-other");
+    for (states, there, wanted) in [
+        (false, true, Some("safety.place_unstated")),
+        (true, false, Some("connections.changed_meanwhile")),
+        (true, true, None),
+    ] {
+        let place = if there {
+            LeadsTo::of_record(&record)
+        } else {
+            other.clone()
+        };
+        let given = match states {
+            true => Given::default().prepared_for(place),
+            false => Given::default(),
+        };
+        let judged = judge_place(Caller::Interface, &given, &record);
+        let judged = judged.err().map(|error| error.code().as_str());
+        assert_eq!(judged, wanted);
+    }
+    assert!(judge_place(Caller::Cli, &Given::default(), &record).is_ok());
+}
+
+#[test]
+fn what_was_read_of_one_project_changes_nothing_in_another() {
+    covers!("LOC-041");
+    let project = project();
+    let was = leads(&project);
+    let old = project.exported();
+    let on_emulator = |address: &str| {
+        let mut moved = old.clone();
+        let connection = &mut moved["connections"][0];
+        connection["method"] = json!("emulator");
+        connection["environment"] = json!("local");
+        connection["principal"] = Value::Null;
+        connection["emulators"] = json!([{"service": "firestore", "address": address}]);
+        moved
+    };
+    let emulator = on_emulator("http://127.0.0.1:8080");
+    let another_emulator = on_emulator("http://127.0.0.1:8081");
+    let mut of_another = another_emulator.clone();
+    of_another["connections"][0]["projectId"] = json!("demo-other");
+    let all = every_change(&project);
+    let logged = project.log().len();
+    let mut before = was;
+    for file in [emulator, another_emulator, of_another] {
+        project.import(&file, "replace");
+        for one in &all {
+            let ended = sends(&project, one, Some(&before));
+            assert_eq!(code(ended), "connections.changed_meanwhile", "{}", one.0);
+            let requests = project.requests();
+            assert_eq!(requests, 0, "{}: nothing is read for it either", one.0);
+        }
+        let now = leads(&project);
+        assert!(now != before);
+        before = now;
+    }
+    assert_eq!(project.log().len(), logged);
+    // Neither the project nor the address is in what is written down of it (SEC-041).
+    let shown = format!("{:?}", Given::default().prepared_for(before));
+    assert!(!shown.contains("demo") && !shown.contains("127"), "{shown}");
+
+    // The one it was prepared for takes it, whatever else of the connection changed.
+    let project = self::project();
+    let was = leads(&project);
+    project.update(&json!({"name": "Renamed"}));
+    let one = each(&project).swap_remove(1);
+    sends(&project, &one, Some(&was)).unwrap();
+}
+
 #[test]
 fn production_asks_for_the_item_the_project_or_the_count() {
     covers!("SEC-052");
@@ -1039,7 +1206,7 @@ fn a_cancel_does_not_drop_a_change_that_left() {
     // Before it leaves, a cancel sends nothing and leaves no entry.
     let early = self::project();
     let params = early.params(&early.edit("users/alice", &json!({"age": 41}), &["age"]));
-    let mut invocation = early.rig.invoker().invoke(UPDATE, &params);
+    let mut invocation = early.rig.writer().invoke(UPDATE, &params);
     invocation.cancel();
     early.rig.spawner.run_until_stalled();
     let ended = block_on(invocation.outcome()).unwrap().unwrap_err();
@@ -1587,7 +1754,7 @@ fn a_change_waits_for_the_store_and_sends_nothing_before() {
     let held = block_on(project.rig.engine.local().hold(StoreNeed::Open))
         .unwrap()
         .unwrap();
-    let mut invocation = project.rig.invoker().invoke(UPDATE, &params);
+    let mut invocation = project.rig.writer().invoke(UPDATE, &params);
     project.rig.spawner.run_until_stalled();
     assert_eq!(project.requests(), 0);
     assert!(!invocation.is_ended());
@@ -1842,7 +2009,7 @@ fn the_answer_to_what_was_shown_confirms_the_read_and_the_change_at_once() {
         let given = crate::Given::of(vec![String::from("4"); 2], shown);
         let mut invocation = project
             .rig
-            .invoker()
+            .writer()
             .invoke_confirming(SELECTED, &params, given);
         project.rig.spawner.run_until_stalled();
         block_on(invocation.outcome()).unwrap()

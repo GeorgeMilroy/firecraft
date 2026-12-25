@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use firecraft_engine::LeadsTo;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
 use firecraft_model::typed_json::HashRule;
@@ -15,7 +16,7 @@ use super::sending::Loaded;
 use super::spot::Spot;
 use super::versions::{Pick, Side, Version, merged, sides};
 use super::writing::Target;
-use crate::app::view::ErrorReport;
+use crate::app::view::{ErrorReport, said};
 use crate::app::workspace::model::TabId;
 use crate::data_views::editors::Edited;
 use crate::wire;
@@ -144,6 +145,8 @@ pub struct Edit {
     attempt: Option<Attempt>,
     /// Why the last save was refused.
     pub(super) problem: Option<ErrorReport>,
+    /// That its connection leads elsewhere now than when it was opened. Nothing is saved then.
+    elsewhere: Option<ErrorReport>,
 }
 
 /// Where it is, never what it holds (SEC-091).
@@ -180,7 +183,34 @@ impl Edit {
             state: State::Open,
             attempt: None,
             problem: None,
+            elsewhere: None,
         }
+    }
+
+    /// Notes whether its connection, which leads to `now`, still leads to where it was opened.
+    pub(super) fn compare(&mut self, now: &LeadsTo) {
+        let was = self.target.to();
+        self.elsewhere = (was != now).then(|| {
+            said(if was.project() == now.project() {
+                tr!(
+                    "This was opened from another place than the connection leads to now: the real \
+                     project or an emulator. Nothing is saved from here: copy what you need, then \
+                     discard the changes."
+                )
+            } else {
+                tr!(
+                    "This was opened from another project than the connection leads to now. \
+                     Nothing is saved from here: copy what you need, then discard the changes."
+                )
+            })
+        });
+    }
+
+    /// Whether its connection leads elsewhere now than when it was opened: what is typed can be
+    /// copied and discarded, and is saved nowhere.
+    #[must_use]
+    pub const fn is_elsewhere(&self) -> bool {
+        self.elsewhere.is_some()
     }
 
     #[must_use]
@@ -214,9 +244,10 @@ impl Edit {
         self.drafts.borrow().this().clone()
     }
 
+    /// Why it is not saved: its connection leads elsewhere now, or what the last save met.
     #[must_use]
-    pub const fn problem(&self) -> Option<&ErrorReport> {
-        self.problem.as_ref()
+    pub fn problem(&self) -> Option<&ErrorReport> {
+        self.elsewhere.as_ref().or(self.problem.as_ref())
     }
 
     /// Whether something would be lost with it.
@@ -229,7 +260,10 @@ impl Edit {
     #[must_use]
     pub fn can_be_saved(&self) -> bool {
         let verdict = self.verdict();
-        self.is_open() && verdict.fault.is_none() && verdict.edited.is_some()
+        self.is_open()
+            && !self.is_elsewhere()
+            && verdict.fault.is_none()
+            && verdict.edited.is_some()
     }
 
     /// Whether it can be typed in.

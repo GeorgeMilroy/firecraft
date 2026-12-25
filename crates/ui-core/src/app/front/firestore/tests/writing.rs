@@ -1652,7 +1652,7 @@ mod a_change {
         rig.send(edit);
         let entry = rig.front.firestore.writing.last().unwrap().entry().unwrap();
         // It is undone elsewhere, say in the command line.
-        let engine = rig.engine.by(firecraft_engine::Caller::Interface);
+        let engine = rig.engine.by(firecraft_engine::Caller::Cli);
         let params = firecraft_engine::commands::activity::UndoParams {
             connection: rig.connection.clone(),
             database: String::from("(default)"),

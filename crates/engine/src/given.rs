@@ -1,11 +1,14 @@
 //! What an invocation confirms: the texts of SEC-124, and the changes the user was shown when they
 //! were asked (SEC-131).
 
+use firecraft_clients::EmulatorService;
 use firecraft_model::Error;
+use firecraft_store::records::{ConnectionRecord, Method};
 use serde_json::Value;
 
 use crate::commands::connections::edit::CheckCredentialOutput;
-use crate::connections::view::Tag;
+use crate::connections::emulators::{AddressView, EmulatorView, addresses};
+use crate::connections::view::{ConnectionView, MethodName, ServiceName, Tag};
 use crate::dispatch::Options;
 use crate::local::retention::RetentionReport;
 use crate::settings::SettingChange;
@@ -134,6 +137,86 @@ impl std::fmt::Debug for StatedChange {
     }
 }
 
+/// Where a connection leads: which project, and whether that is the real one or an emulator's, with
+/// the address of its Firestore emulator. An import can turn a connection into another project's,
+/// or an emulator's into a real one's, under the same ID (LOC-041), so the ID alone does not say
+/// where what was read of it came from.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LeadsTo {
+    project: String,
+    place: Place,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Place {
+    Google,
+    /// None when no Firestore emulator is named.
+    Emulator(Option<AddressView>),
+}
+
+impl LeadsTo {
+    /// Where the connection of `view` leads.
+    #[must_use]
+    pub fn of(view: &ConnectionView) -> Self {
+        let firestore = |it: &&EmulatorView| it.service == ServiceName::Firestore;
+        Self {
+            project: view.project_id.clone(),
+            place: if view.method == MethodName::Emulator {
+                let emulator = view.emulators.iter().find(firestore);
+                Place::Emulator(emulator.map(|it| it.address.clone()))
+            } else {
+                Place::Google
+            },
+        }
+    }
+
+    /// Where the connection of `record` leads.
+    pub(crate) fn of_record(record: &ConnectionRecord) -> Self {
+        Self {
+            project: record.project_id.clone(),
+            place: if record.method == Method::Emulator {
+                let emulators = addresses(record);
+                let firestore = emulators
+                    .iter()
+                    .find(|(service, _)| *service == EmulatorService::Firestore);
+                Place::Emulator(firestore.map(|(_, address)| AddressView::of(address)))
+            } else {
+                Place::Google
+            },
+        }
+    }
+
+    /// The real project `id`.
+    #[cfg(test)]
+    pub(crate) fn real(id: &str) -> Self {
+        Self {
+            project: id.to_owned(),
+            place: Place::Google,
+        }
+    }
+
+    /// The project's ID.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// Whether it is an emulator.
+    #[must_use]
+    pub const fn is_emulator(&self) -> bool {
+        matches!(self.place, Place::Emulator(_))
+    }
+}
+
+/// The project's ID is an identifier (SEC-041).
+impl std::fmt::Debug for LeadsTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LeadsTo")
+            .field("emulator", &self.is_emulator())
+            .finish_non_exhaustive()
+    }
+}
+
 /// What an invocation confirms. The CLI and automation clients give the texts alone; the
 /// interface also says which changes the user was shown, so that a confirmation of one change
 /// never confirms another that took its place meanwhile (SEC-131).
@@ -141,6 +224,7 @@ impl std::fmt::Debug for StatedChange {
 pub struct Given {
     texts: Vec<String>,
     shown: Option<Vec<StatedChange>>,
+    prepared_for: Option<LeadsTo>,
 }
 
 impl Given {
@@ -152,7 +236,28 @@ impl Given {
         Self {
             texts,
             shown: Some(shown),
+            prepared_for: None,
         }
+    }
+
+    /// The same for a change that was prepared from what was read where `place` says. It is refused
+    /// when its connection leads elsewhere by the time it is to be sent, so that what was read of
+    /// one project never changes another.
+    #[must_use]
+    pub fn prepared_for(mut self, place: LeadsTo) -> Self {
+        self.prepared_for = Some(place);
+        self
+    }
+
+    /// Whether it says where what it is given for was prepared for.
+    pub(crate) const fn states_place(&self) -> bool {
+        self.prepared_for.is_some()
+    }
+
+    /// Whether the connection of `record` leads to where it says; true where it says nothing.
+    pub(crate) fn fits(&self, record: &ConnectionRecord) -> bool {
+        let place = self.prepared_for.as_ref();
+        place.is_none_or(|place| *place == LeadsTo::of_record(record))
     }
 
     /// The texts.
@@ -179,7 +284,10 @@ impl Given {
 
 impl From<Vec<String>> for Given {
     fn from(texts: Vec<String>) -> Self {
-        Self { texts, shown: None }
+        Self {
+            texts,
+            ..Self::default()
+        }
     }
 }
 
@@ -195,6 +303,7 @@ impl std::fmt::Debug for Given {
         f.debug_struct("Given")
             .field("texts", &self.texts.len())
             .field("shown", &self.shown)
+            .field("prepared_for", &self.prepared_for)
             .finish()
     }
 }

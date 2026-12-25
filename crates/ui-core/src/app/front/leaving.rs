@@ -72,6 +72,11 @@ fn hindrance(edit: &Edit) -> Option<String> {
     if edit.meanwhile().is_some() {
         return Some(tr!("It changed meanwhile, and waits for your choice."));
     }
+    if edit.is_elsewhere() {
+        return Some(tr!(
+            "It cannot be saved: the connection leads elsewhere now than when it was opened."
+        ));
+    }
     let verdict = edit.verdict();
     let fault = verdict.fault.as_ref()?;
     Some(tr!(
@@ -387,8 +392,10 @@ impl Front {
             let mut edits = self.firestore.writing.edits().iter();
             // The document's own tab shows the edit too, wherever it was begun.
             let shown = self.firestore.document(tab).map(Document::spot);
-            let unsaved = edits
-                .any(|edit| (edit.tab == tab || shown == Some(edit.spot())) && edit.is_unsaved());
+            let unsaved = edits.any(|edit| {
+                let there = shown == Some(edit.spot()) && !edit.is_elsewhere();
+                (edit.tab == tab || there) && edit.is_unsaved()
+            });
             self.workspace.set_unsaved(tab, unsaved);
         }
     }

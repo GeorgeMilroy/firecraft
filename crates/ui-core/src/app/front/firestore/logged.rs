@@ -315,12 +315,16 @@ impl Looking {
             }
         };
         self.found = Some(Found::of(&output));
+        let Some(today) = &self.logged.today else {
+            return (true, Some(output));
+        };
         let base = Spot::database(&self.logged.connection, &self.logged.database);
         for document in &output.documents {
             let now = check::version_of(document, &self.this);
             if let (Some(path), Ok(now)) = (DocumentPath::from_text(&document.path), now) {
                 landed.push(Landed {
                     spot: base.at(&document.path),
+                    to: today.to().clone(),
                     this: self.this.clone(),
                     path,
                     now: now.map_or(Now::Gone, Now::Is),

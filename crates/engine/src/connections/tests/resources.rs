@@ -74,9 +74,11 @@ impl Rig {
     }
 
     fn write_to(&self, id: &str, kind: &str, name: &str) -> Result<Value, Error> {
-        self.run(
+        self.run_as(
+            crate::Caller::Cli,
             "testkit.probes.write",
             &json!({ "connection": id, "resource": { "kind": kind, "name": name } }),
+            None,
         )
     }
 

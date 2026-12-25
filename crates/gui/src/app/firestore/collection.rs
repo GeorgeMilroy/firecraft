@@ -65,6 +65,15 @@ impl AppView {
         parts.extend(self.query_panel(tab, collection, theme, window, cx));
         parts.extend(self.chips(tab, collection, theme, cx));
         parts.extend(self.totals(tab, collection, theme, cx));
+        // What is typed comes before the rows, which may be another project's by now.
+        if let Some(edit) = self.front.firestore.left_edit(tab) {
+            let again = Reading::Again(tab);
+            let why = collection
+                .halted()
+                .map(|halted| self.halted(halted, collection.spot(), again, theme, cx));
+            parts.extend(self.left_behind(why, edit, true, theme, cx));
+            return parts;
+        }
         if !collection.is_read() {
             let again = Reading::Again(tab);
             parts.push(match collection.halted() {

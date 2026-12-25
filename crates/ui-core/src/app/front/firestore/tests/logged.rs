@@ -18,7 +18,7 @@ mod the_log {
     use firecraft_testkit::covers;
     use serde_json::json;
 
-    use super::super::{Action, Mood, Rig, SECRET};
+    use super::super::{Action, Mood, Reading, Rig, SECRET};
     use crate::app::front::activity::{
         ActivityDeed, Detail, Filters, Listed, Period, outcome_words, settles_at, title, today,
         why_not_looked_up, why_not_undone,
@@ -71,7 +71,9 @@ mod the_log {
                 id: Some(id.to_owned()),
                 fields: Some(json!({"n": 1})),
             };
-            let _ = self.call::<CreateDocument>(params);
+            let mut running = self.engine.by(Caller::Cli).call::<CreateDocument>(params);
+            self.spawner.run_until_stalled();
+            let _ = block_on(running.outcome()).unwrap().unwrap();
         }
 
         /// Saves another name in the document that is open.
@@ -247,7 +249,7 @@ mod the_log {
 
     /// Undoes `entry` as another window does.
     fn undone_elsewhere(rig: &Rig, entry: u64) {
-        let engine = rig.engine.by(Caller::Interface);
+        let engine = rig.engine.by(Caller::Cli);
         let params = UndoParams {
             connection: rig.connection.clone(),
             database: String::from("(default)"),
@@ -470,7 +472,7 @@ mod the_log {
     fn lost(applied: bool) -> (Rig, Logged) {
         let mut rig = Rig::new();
         *rig.network.lost.lock().unwrap() = Some(applied);
-        let engine = rig.engine.by(Caller::Interface);
+        let engine = rig.engine.by(Caller::Cli);
         let _running = engine.call::<CreateDocument>(CreateParams {
             connection: rig.connection.clone(),
             database: String::from("(default)"),
@@ -537,6 +539,56 @@ mod the_log {
     }
 
     #[test]
+    fn undoes_an_entry_once_its_connection_leads_back_though_it_was_tried_before() {
+        covers!("LOC-041", "JOB-140");
+        let leads_to = |rig: &mut Rig, project: &str| {
+            rig.replaces(|it| it["projectId"] = json!(project));
+            rig.settle();
+            rig.forget();
+        };
+        let mut rig = Rig::new();
+        rig.creates("alice");
+        let mut undoes = |project: &str| {
+            leads_to(&mut rig, project);
+            let logged = rig.newest().logged(&rig.front.connections).unwrap();
+            rig.ask_log(ActivityDeed::Undo(logged));
+            rig.agree();
+            (rig.commits(), rig.held(ALICE).is_some())
+        };
+        assert_eq!(undoes("other-project"), (0, true));
+        assert_eq!(undoes("demo-project"), (1, false));
+
+        // The log does not say which emulator it was, so that the first try ends without an answer.
+        let mut rig = Rig::new();
+        rig.creates("alice");
+        for (address, mood) in [
+            ("http://127.0.0.1:8081", Mood::Refuses),
+            ("http://127.0.0.1:8080", Mood::Answers),
+        ] {
+            rig.replaces(|it| it["emulators"][0]["address"] = json!(address));
+            rig.settle();
+            rig.mood(mood);
+            assert!(rig.held(ALICE).is_some());
+            let logged = rig.newest().logged(&rig.front.connections).unwrap();
+            rig.ask_log(ActivityDeed::Undo(logged));
+            rig.agree();
+        }
+        assert!(rig.held(ALICE).is_none());
+
+        // So is it with one that is looked up.
+        let (mut rig, _) = lost(true);
+        for (project, outcome) in [
+            ("other-project", OutcomeName::Unknown),
+            ("demo-project", OutcomeName::Succeeded),
+        ] {
+            leads_to(&mut rig, project);
+            let logged = rig.newest().logged(&rig.front.connections).unwrap();
+            rig.ask_log(ActivityDeed::LookUp(logged));
+            assert_eq!(rig.detail().output.change.outcome, outcome, "{project}");
+        }
+    }
+
+    #[test]
     fn says_so_where_the_log_keeps_nothing_to_look_a_change_up_by() {
         covers!("JOB-260", "JOB-120");
         let (rig, _) = lost(true);
@@ -544,7 +596,7 @@ mod the_log {
         let mut rig = Rig::new();
         rig.set("undo.capture", false);
         *rig.network.lost.lock().unwrap() = Some(true);
-        let engine = rig.engine.by(Caller::Interface);
+        let engine = rig.engine.by(Caller::Cli);
         let params = CreateParams {
             connection: rig.connection.clone(),
             database: String::from("(default)"),
@@ -997,6 +1049,36 @@ mod the_log {
         rig.answer_sheet(Answer::Check);
         assert_eq!(rig.commits(), commits, "something was sent");
         rig.news().last().unwrap().clone()
+    }
+
+    #[test]
+    fn a_change_that_was_looked_up_elsewhere_is_looked_up_once_its_connection_leads_back() {
+        covers!("LOC-041", "JOB-260");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
+        *rig.network.lost.lock().unwrap() = Some(true);
+        rig.agree();
+        waits(&mut rig);
+        rig.mood(Mood::Answers);
+        rig.undo_last();
+        assert!(matches!(rig.sheet(), Some(Sheet::Passing(passing)) if passing.looks_up));
+        // The interface asks before it has heard that the connection leads elsewhere.
+        rig.replaces(|it| it["projectId"] = json!("other-project"));
+        let number = rig.sheet().unwrap().number();
+        rig.forget();
+        rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::Check)));
+        rig.settle();
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.front.firestore.writing.last().unwrap().is_unanswered());
+        rig.replaces(|it| it["projectId"] = json!("demo-project"));
+        rig.settle();
+        if rig.sheet().is_some() {
+            rig.answer_sheet(Answer::No);
+        }
+        rig.undo_last();
+        rig.answer_sheet(Answer::Check);
+        let last = rig.front.firestore.writing.last().unwrap();
+        assert!(!last.is_unanswered() && last.entry().is_some());
     }
 
     #[test]

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_engine::{
-    CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Given, Invocation, Invoker, RunRecord,
+    CANCELLED, CONFIRMATION_REQUIRED, Command, Event, Given, Invocation, Invoker, LeadsTo,
+    RunRecord,
 };
 use firecraft_model::{Category, Error, FactValue};
 
@@ -88,12 +89,16 @@ impl Reader {
         self.follows(self.engine.call_confirming::<C>(params, given))
     }
 
-    /// Asks with the user's confirmation of exactly what they were shown.
-    pub(super) fn call_given<C: Command>(
+    /// Changes something, with the user's confirmation of exactly what they were shown. It was
+    /// prepared from what was read where `place` says, and the engine sends it nowhere else: there is
+    /// no other way here to a command that writes, and one that is called without a place is refused.
+    pub(super) fn change<C: Command>(
         &self,
         params: C::Params,
         given: Given,
+        place: &LeadsTo,
     ) -> Running<C::Output> {
+        let given = given.prepared_for(place.clone());
         self.follows(self.engine.call_confirming::<C>(params, given))
     }
 

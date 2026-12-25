@@ -98,7 +98,7 @@ pub use firecraft_ports::VaultState;
 pub use firecraft_store::Fencing;
 /// Where credentials are kept, for [`StorePorts`].
 pub use firecraft_store::keeping::CredentialHome;
-pub use given::{Given, StatedChange};
+pub use given::{Given, LeadsTo, StatedChange};
 pub use invocation::{
     CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
     PartialResult, Progress,

@@ -127,6 +127,18 @@ impl Document {
         }
     }
 
+    /// The same document where its connection leads now, `this`, of which nothing was read:
+    /// `halted` says why.
+    pub(super) fn led_elsewhere(&self, this: DatabaseName, halted: Option<Halted>) -> Self {
+        Self {
+            section: self.section,
+            halted,
+            revision: self.revision.wrapping_add(1),
+            loads: self.loads.wrapping_add(1),
+            ..Self::known(self.spot.clone(), this, None)
+        }
+    }
+
     /// Reads it, or reads it again: one read.
     pub(super) fn read(&mut self, engine: &Reader) {
         self.halted = None;

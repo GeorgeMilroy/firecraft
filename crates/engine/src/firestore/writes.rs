@@ -54,7 +54,7 @@ use crate::dispatch::{judge_change, refusal};
 use crate::given::{Given, StatedChange};
 use crate::local::hex;
 use crate::meter::PathKey;
-use crate::safety::{self, Judged, NamedResource, NotUndoable};
+use crate::safety::{self, Caller, Judged, NamedResource, NotUndoable};
 use crate::settings::Settings;
 use crate::spec::StoreNeed;
 
@@ -522,10 +522,36 @@ pub(crate) fn document_changed(documents: usize) -> Error {
     Error::new(Category::Conflict, DOCUMENT_CHANGED).with_fact(text!("documents"), documents)
 }
 
+/// The refusal of a change whose connection is not what it was when the change was prepared.
+const fn connection_changed() -> Error {
+    Error::new(Category::Conflict, CONNECTION_CHANGED)
+}
+
+/// Refuses a change that was prepared for another place than the connection of `record` leads to
+/// (LOC-041), and one by the interface that does not say for which. The gate refuses the latter by
+/// what a command declares, and this does whatever it declares.
+pub(crate) fn check_place(context: &Context, record: &ConnectionRecord) -> Result<(), Error> {
+    judge_place(context.caller(), context.given(), record)
+}
+
+pub(super) fn judge_place(
+    caller: Caller,
+    given: &Given,
+    record: &ConnectionRecord,
+) -> Result<(), Error> {
+    safety::place_rule(caller, given.states_place())?;
+    if given.fits(record) {
+        Ok(())
+    } else {
+        Err(connection_changed())
+    }
+}
+
 // ----- before the change -----------------------------------------------------------------------
 
 /// Reaches `connection` and `database` for a change. Where the store cannot take an activity entry
-/// the change is refused here, before anything is read or sent (SEC-125, ARC-045).
+/// the change is refused here, before anything is read or sent (SEC-125, ARC-045), and so is one that
+/// was prepared for another place than the connection leads to by now.
 pub(crate) async fn reach_to_write(
     context: &Context,
     connection: &str,
@@ -541,6 +567,7 @@ pub(crate) async fn reach_to_write(
         }
     }
     let reach = reach(context, connection).await?;
+    check_place(context, reach.record())?;
     let database = reach.database(Some(database))?;
     Ok((reach, database))
 }
@@ -1265,9 +1292,11 @@ pub(crate) async fn send(
         .await
         .map_err(|error| safety::log_unavailable(&error))?;
     let record = saved(&mut slot, reach.connection())?.record;
+    // The last look before the entry is written and the change is sent, whatever led here.
     if !same_target(reach.record(), &record) {
-        return Err(Error::new(Category::Conflict, CONNECTION_CHANGED));
+        return Err(connection_changed());
     }
+    check_place(context, &record)?;
     safety::writable(
         effect,
         Some(record.id.as_str()),

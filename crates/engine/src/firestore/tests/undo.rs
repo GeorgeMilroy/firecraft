@@ -950,12 +950,12 @@ fn an_undo_runs_only_where_its_change_ran() {
     let entry = project.edited();
     let mut params = project.params(&json!({"entry": entry}));
     params["database"] = json!("other");
-    let refused = project.rig.run(UNDO, &params);
+    let refused = project.rig.run_with(&project.rig.writer(), UNDO, &params);
     assert_eq!(code(refused), "activity.entry_not_found");
     let second = project.rig.real();
     params["database"] = json!(DB);
     params["connection"] = json!(second);
-    let refused = project.rig.run(UNDO, &params);
+    let refused = project.rig.run_with(&project.rig.writer(), UNDO, &params);
     assert_eq!(code(refused), "activity.entry_not_found");
 
     // The database is gone from the last complete listing.
@@ -997,14 +997,14 @@ fn an_undo_runs_only_where_its_change_ran() {
 
 impl Project {
     /// The settings file of the connections as they are.
-    fn exported(&self) -> Value {
+    pub(super) fn exported(&self) -> Value {
         let exported = self.rig.ok("settings.export", &json!({}));
         serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap()
     }
 
     /// Imports the connections of `file`, `choice` for the one of this project, each change that is
     /// asked for confirmed.
-    fn import(&self, file: &Value, choice: &str) {
+    pub(super) fn import(&self, file: &Value, choice: &str) {
         let mut params = json!({
             "contents": file.to_string(), "sections": ["connections"],
         });

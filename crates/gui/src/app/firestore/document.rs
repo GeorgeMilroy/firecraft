@@ -61,6 +61,12 @@ impl AppView {
         let mut parts = vec![self.tab_bar(tab, spot, controls, theme, cx)];
         if let Some(halted) = document.halted() {
             let refused = self.halted(halted, spot, Reading::Again(tab), theme, cx);
+            if document.found().is_none()
+                && let Some(edit) = edit
+            {
+                parts.extend(self.left_behind(Some(refused), edit, false, theme, cx));
+                return parts;
+            }
             if document.found().is_none() {
                 parts.push(middle("refused", refused, theme));
                 return parts;

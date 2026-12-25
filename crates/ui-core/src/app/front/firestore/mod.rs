@@ -16,6 +16,7 @@ pub mod drafts;
 pub mod edit;
 pub mod filing;
 pub mod halted;
+mod leading;
 pub mod library;
 pub mod listed;
 pub mod logged;
@@ -44,7 +45,7 @@ use firecraft_engine::commands::saved_queries::DatabaseView;
 use firecraft_engine::connections::view::{
     ConnectionView, MethodName, Outcome, ResourceKindName, ServiceName, ServiceReport,
 };
-use firecraft_engine::{Changes, Invoker, StoreState};
+use firecraft_engine::{Changes, Invoker, LeadsTo, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::query::{Answers, Query, Target};
@@ -71,7 +72,7 @@ use self::several::{Several, has_preview, is_more_than_columns};
 use self::spot::{Spot, SpotKind};
 use self::versions::Version;
 use self::views::{Of, SavedViews, ViewDeed, Views};
-use self::writing::{Everything, Held, Landed, Now, WriteDeed, Writing};
+use self::writing::{Everything, Held, Landed, Now, Touched, WriteDeed, Writing};
 use crate::app::connections::Connections;
 use crate::app::front::activity::Timing;
 use crate::app::view::{ErrorReport, Load, report, said};
@@ -252,6 +253,8 @@ type Display = (DisplaySettings, Arc<dyn LocalTimeFormat>);
 /// See the module documentation.
 #[derive(Default)]
 pub struct Firestore {
+    /// Where each connection led when it was looked at last: what is here was read there.
+    leads: HashMap<String, LeadsTo>,
     databases: HashMap<String, Databases>,
     /// The connections whose Firestore is unfolded in the navigator.
     services: HashSet<String>,
@@ -541,12 +544,17 @@ impl Firestore {
     fn held(&self, tab: TabId, spot: &Spot) -> Option<Held> {
         let edition = self.edition(spot);
         let (version, partial, this, home) = match self.tabs.get(&tab)? {
-            Content::Document(document) if document.spot() == spot => (
-                document.row().and_then(Version::of_row),
-                false,
-                document.this().clone(),
-                document.spot().clone(),
-            ),
+            // Nothing is known of one that was not read where its connection leads now.
+            Content::Document(document)
+                if document.spot() == spot && document.found().is_some() =>
+            {
+                (
+                    document.row().and_then(Version::of_row),
+                    false,
+                    document.this().clone(),
+                    document.spot().clone(),
+                )
+            }
             Content::Document(_) => return None,
             Content::Collection(collection) => {
                 let row = row_at(collection, spot).map(|(_, row)| row);
@@ -623,10 +631,15 @@ impl Firestore {
     fn land(&mut self, landed: Landed) {
         let Landed {
             spot,
+            to,
             this,
             path,
             now,
         } = landed;
+        // It is of no document that is there now.
+        if self.leads.get(&spot.connection) != Some(&to) {
+            return;
+        }
         let now = match now {
             Now::Is(version) => Some(version),
             Now::Gone => None,
@@ -638,7 +651,12 @@ impl Firestore {
                 let shown = shown || self.results.values().any(|it| it.knows(&spot));
                 let peeked = self.peek.as_ref().and_then(Peek::shown_document);
                 if shown || peeked.is_some_and(|it| *it.spot() == spot) {
-                    self.writing.read_again(spot, this, path);
+                    self.writing.read_again(Touched {
+                        spot,
+                        to,
+                        this,
+                        path,
+                    });
                 }
                 return;
             }
@@ -700,6 +718,7 @@ impl Firestore {
     ) {
         let now = timing.clock.now_utc();
         self.let_go(workspace);
+        self.follow_leads(workspace, connections);
         self.follow_restored(engine, connections, timing);
         let reader = Reader::new(engine, &self.endings, &self.sizes);
         // What was cancelled may have read something until then (FS-140).
@@ -1214,6 +1233,7 @@ impl Firestore {
         workspace: &mut Workspace,
         connections: &Connections,
     ) -> bool {
+        self.follow_leads(workspace, connections);
         // What the navigator asks for is no tab's: only a tab's own requests name one (PRD-050).
         let engine = &Reader::new(invoker, &self.endings, &self.sizes);
         let project = |id: &str| connections.get(id).map(|view| view.project_id.clone());
@@ -2114,6 +2134,7 @@ mod tests {
     use crate::data_views::rows::More;
 
     mod arranging;
+    mod changed_project;
     mod filing;
     mod going;
     mod kept;

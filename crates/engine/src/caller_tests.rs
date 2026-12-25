@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 
 use crate::safety::INTERACTIVE_ONLY;
 use crate::{
-    About, BuildInfo, Caller, ConnectionMarks, Engine, Event, Invocation, Ports, commands,
+    About, BuildInfo, Caller, ConnectionMarks, Engine, Event, Given, Invocation, LeadsTo, Ports,
+    commands,
 };
 
 /// Every caller the engine knows. The match stops compiling when a caller is added, so that the
@@ -227,7 +228,9 @@ fn every_caller_runs_every_command_that_is_not_interactive_only() {
     assert!(open.iter().any(|(id, _, _)| id == "app.info"));
     for caller in every_caller() {
         for (id, _, params) in &open {
-            let mut invocation = engine.by(caller).invoke(id, params);
+            // The interface says where a change was prepared for (LOC-041).
+            let given = Given::default().prepared_for(LeadsTo::real("demo-project"));
+            let mut invocation = engine.by(caller).invoke_confirming(id, params, given);
             assert_eq!(spawner.pending(), 1, "{id} for {caller:?} was not spawned");
             spawner.run_until_stalled();
             let events = drain(&mut invocation);

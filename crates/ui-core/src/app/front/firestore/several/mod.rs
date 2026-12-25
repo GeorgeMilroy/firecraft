@@ -23,7 +23,7 @@ use firecraft_engine::commands::firestore_queries::{
 };
 use firecraft_engine::commands::query_history;
 use firecraft_engine::commands::view_state::ViewState;
-use firecraft_engine::{Invocation, Invoker, Recorded, RunRecord};
+use firecraft_engine::{Invocation, Invoker, LeadsTo, Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::DatabaseName;
@@ -69,6 +69,8 @@ pub struct Line {
     pub goal: Goal,
     /// The database that its documents are of; none before it was asked.
     this: Option<DatabaseName>,
+    /// Where its connection led then.
+    leads: Option<LeadsTo>,
     /// How many of its documents are shown, and how many are of pages that were read whole.
     shown: usize,
     whole: usize,
@@ -108,6 +110,7 @@ impl Line {
         Self {
             goal,
             this: None,
+            leads: None,
             shown: 0,
             whole: 0,
             loaded: 0,
@@ -643,6 +646,7 @@ impl Several {
             let project = connections.get(&line.goal.connection);
             line.this =
                 project.and_then(|it| DatabaseName::new(&it.project_id, &line.goal.database));
+            line.leads = project.map(LeadsTo::of);
             if line.this.is_some() {
                 line.awaited = true;
                 line.pages = if self.is_run { 1 } else { before.pages };
@@ -704,6 +708,7 @@ impl Several {
             // Nothing says where the next page begins: the target is read from its first page on.
             let mut anew = line.anew();
             anew.this = line.this.take();
+            anew.leads = line.leads.take();
             anew.confirmed = line.confirmed;
             anew.shown = line.shown;
             *line = anew;
@@ -811,7 +816,8 @@ impl Several {
     }
 
     /// Takes the documents of a connection that went out, and asks nothing of it any more. Those of
-    /// one that is another project's now go too: they are not that project's.
+    /// one that is another project's now, or that leads to an emulator and not to the real project
+    /// any more, go too: they are not what is there.
     pub(super) fn follow_connections(&mut self, connections: &Connections) {
         if !matches!(connections.load(), Some(Load::Ready(_))) {
             return;
@@ -831,18 +837,26 @@ impl Several {
                 let removed = gone && (line.removed || !connections.has_unreadable());
                 self.renote |= removed != line.removed;
                 line.removed = removed;
-                let this = view.zip(line.this.as_ref()).and_then(|(view, this)| {
-                    let other = view.project_id != this.project();
-                    let now = || DatabaseName::new(&view.project_id, &line.goal.database);
-                    other.then(now).flatten()
+                let leads = view.map(LeadsTo::of);
+                let moved = leads.as_ref().zip(line.leads.as_ref());
+                let moved = moved.filter(|(now, was)| now != was);
+                let halted = moved.map(|(now, was)| {
+                    if now.project() == was.project() {
+                        Halted::leads_elsewhere(was, now)
+                    } else {
+                        Halted::another_project()
+                    }
                 });
-                if (gone && !line.gone) || this.is_some() {
-                    let halted = this.is_some().then(Halted::another_project);
+                if (gone && !line.gone) || halted.is_some() {
+                    let project = view.filter(|_| halted.is_some());
+                    let this = project
+                        .and_then(|it| DatabaseName::new(&it.project_id, &line.goal.database));
                     *line = Line {
                         shown: line.shown,
                         gone,
                         removed,
                         this,
+                        leads,
                         halted,
                         skips: true,
                         ..Line::new(line.goal.clone())

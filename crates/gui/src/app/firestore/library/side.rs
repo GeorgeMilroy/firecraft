@@ -89,7 +89,7 @@ impl AppView {
                     0,
                     tr!("Try again"),
                     Icon::RefreshCw,
-                    Stands::Does(read(Reading::Library(LibraryDeed::ReadAgain))),
+                    Stands::does(Reading::Library(LibraryDeed::ReadAgain)),
                 );
             }
             Some(Load::Ready(saved)) => {

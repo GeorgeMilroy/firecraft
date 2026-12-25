@@ -725,6 +725,44 @@ impl Collection {
         kept: Kept,
         again: bool,
     ) -> Self {
+        let (mut collection, by, run) = Self::as_kept(spot, this, kept, again);
+        // It is a run of its own, whatever is known of the one before.
+        let by = if run { by.once_more() } else { by };
+        collection.read_anew(engine, by, 1, run);
+        collection
+    }
+
+    /// The same collection where its connection leads now, `this`, of which nothing was read:
+    /// `halted` says why. The query stays, as it does for a tab that is moved there (UX-309), and is
+    /// read by when the user asks for it.
+    pub(super) fn led_elsewhere(&self, this: DatabaseName, halted: Halted) -> Self {
+        let spot = self.spot.clone();
+        let (mut collection, by, run) = match self.leave() {
+            Some(kept) => {
+                let kept = kept.moved(&spot, &this);
+                Self::as_kept(spot, this, kept, true)
+            }
+            None => {
+                let collection = Self::new(spot, this);
+                let plain = collection.plain();
+                (collection, plain, false)
+            }
+        };
+        // Where nothing was asked for, there is nothing to say of it.
+        if !self.waits() {
+            collection.aim = Aim::Anew { by, pages: 1, run };
+            collection.halted = Some(halted);
+        }
+        collection.looks.runs = self.looks.runs;
+        collection.revision = self.revision.wrapping_add(1);
+        collection.base = collection.revision;
+        collection.loads = self.loads.wrapping_add(1);
+        collection
+    }
+
+    /// The collection with what a tab `kept` of it, of which nothing was asked yet; what it is to be
+    /// read by, and whether that is a run.
+    fn as_kept(spot: Spot, this: DatabaseName, kept: Kept, again: bool) -> (Self, Source, bool) {
         let mut collection = Self::new(spot, this);
         // It was looked at before: the default view is for what is opened.
         collection.be_settled();
@@ -749,10 +787,7 @@ impl Collection {
             }
         }
         let run = by != plain && matches!(by, Source::Query(_));
-        // It is a run of its own, whatever is known of the one before.
-        let by = if run { by.once_more() } else { by };
-        collection.read_anew(engine, by, 1, run);
-        collection
+        (collection, by, run)
     }
 
     /// What there is to keep of it when the tab goes elsewhere; none when nothing was written

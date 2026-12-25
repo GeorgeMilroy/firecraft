@@ -322,6 +322,8 @@ struct Coming {
     fetch: Fetch,
     /// How often the history did not give it.
     refused: u8,
+    /// Its connection leads elsewhere by now than where it ran.
+    elsewhere: bool,
 }
 
 /// Where reading an entry of the history stands.
@@ -342,6 +344,7 @@ impl Coming {
             stood,
             fetch: Self::fetch(engine, entry),
             refused: 0,
+            elsewhere: false,
         }
     }
 
@@ -385,7 +388,10 @@ impl Coming {
     fn again(&self, engine: &Invoker) -> Self {
         let ran_at = self.ran_at.clone();
         let looked = Arc::clone(&self.looked);
-        Self::of(engine, ran_at, self.entry, looked, self.stood)
+        Self {
+            elsewhere: self.elsewhere,
+            ..Self::of(engine, ran_at, self.entry, looked, self.stood)
+        }
     }
 }
 
@@ -455,6 +461,16 @@ impl Remembered {
     /// What `tab` shows at `spot` next is not what it was scrolled in.
     pub(super) fn forget_scrolled(&mut self, tab: TabId, spot: &Spot) {
         self.scrolled.remove(&(tab, spot.clone()));
+    }
+
+    /// The connection `id` leads elsewhere now. Its documents are others, and a query that is still
+    /// on its way comes as one of another place.
+    pub(super) fn leads_elsewhere(&mut self, id: &str) {
+        self.scrolled.retain(|(_, spot), _| spot.connection != id);
+        self.sections.retain(|(_, spot), _| spot.connection != id);
+        for coming in self.coming.values_mut() {
+            coming.elsewhere |= coming.ran_at.connection == id;
+        }
     }
 
     /// The tab was loaded: what was said of its query was read.
@@ -819,7 +835,7 @@ impl Firestore {
                 Stood::AsRun => None,
             };
             let of = (tab.id(), spot.clone());
-            self.bring_back(connections, of, &spot, None, looked, returned);
+            self.bring_back(connections, of, (&spot, false), None, looked, returned);
         }
     }
 
@@ -827,7 +843,7 @@ impl Firestore {
         &mut self,
         connections: &Connections,
         of: (TabId, Spot),
-        ran_at: &Spot,
+        (ran_at, elsewhere): (&Spot, bool),
         query: Option<(u64, Query, Answers)>,
         looked: Arc<Outlook>,
         returned: Option<Returned>,
@@ -847,7 +863,7 @@ impl Firestore {
         };
         let worth = query.is_some() || *looked != Outlook::default();
         if let Some(there) = this(&of.1).filter(|_| worth) {
-            let kept = if of.1 == *ran_at {
+            let kept = if of.1 == *ran_at && !elsewhere {
                 Kept::restored(ran_at, &there, query, looked)
             } else {
                 // It ran in the place that the tab showed before (UX-309).
@@ -876,14 +892,15 @@ impl Firestore {
                     entry,
                     looked,
                     stood,
+                    elsewhere,
                     ..
                 } = coming;
-                let place = (of.clone(), ran_at.clone());
+                let place = (of.clone(), (ran_at.clone(), *elsewhere));
                 (place, *entry, Arc::clone(looked), *stood, got)
             }));
             waits
         });
-        for ((of, spot), entry, looked, stood, got) in over {
+        for ((of, (spot, elsewhere)), entry, looked, stood, got) in over {
             let query = got.filter(|got| is_of(&got.run, &spot)).and_then(|got| {
                 let mut query = read_query(got.text.as_bytes()).ok()?;
                 if query.database.as_ref() == Some(&spot.database) {
@@ -898,7 +915,8 @@ impl Firestore {
                 (Some(_), Stood::WithTotals) => Some(Returned::WithoutTotals),
                 (Some(_), _) => None,
             };
-            self.bring_back(connections, of, &spot, query, looked, returned);
+            let ran_at = (&spot, elsewhere);
+            self.bring_back(connections, of, ran_at, query, looked, returned);
         }
     }
 }

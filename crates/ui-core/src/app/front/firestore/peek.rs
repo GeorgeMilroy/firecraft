@@ -11,6 +11,7 @@ use firecraft_model::firestore::DatabaseName;
 use firecraft_model::firestore::query::{Query, read_query};
 
 use super::document::{Document, Found};
+use super::halted::Halted;
 use super::running::Reader;
 use super::spot::Spot;
 use crate::app::following::ended;
@@ -140,6 +141,16 @@ impl Peek {
     /// Whether the tab that it lies over is still in front, with what it showed.
     pub(super) fn is_over(&self, workspace: &Workspace) -> bool {
         in_front(workspace).as_ref() == Some(&self.over)
+    }
+
+    /// The connection of the document leads elsewhere now, to `this`: nothing was read of it there,
+    /// which `halted` says. One that waits to be told to read goes on waiting.
+    pub(super) fn led_elsewhere(&mut self, this: DatabaseName, halted: Halted) {
+        let halted = (!self.asks()).then_some(halted);
+        self.from_tab = false;
+        if let Some(document) = self.document_mut() {
+            *document = document.led_elsewhere(this, halted);
+        }
     }
 
     /// The tab that it lies over, and what that shows.

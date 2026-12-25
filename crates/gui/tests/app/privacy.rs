@@ -77,7 +77,8 @@ fn everything_a_session_sends_is_in_the_statement() {
     let create = serde_json::from_value(json!({
         "connection": shop, "database": DEFAULT, "collection": "users", "id": "new",
     }));
-    let _ = rig.call::<CreateDocument>(create.unwrap());
+    rig.call_elsewhere::<CreateDocument>(create.unwrap(), "")
+        .unwrap();
 
     let local = stocked();
     let mut stage = local.mount(setup);

@@ -319,6 +319,12 @@ impl Rig {
         self.engine.by(Caller::Interface)
     }
 
+    /// Who changes documents: the command line, which does not say where a change was prepared for,
+    /// as the interface has to.
+    fn writer(&self) -> Invoker {
+        self.engine.by(Caller::Cli)
+    }
+
     fn run_with(&self, invoker: &Invoker, id: &str, params: &Value) -> Result<Value, Error> {
         let mut invocation = invoker.invoke(id, params);
         self.spawner.run_until_stalled();

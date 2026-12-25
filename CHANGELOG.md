@@ -860,6 +860,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - The usage history counts its days in the time zone you chose from the first minute of a run, no
   longer counts twice what was saved although the disk reported a failure, and always shows the
   counts that are being written.
+- When a connection becomes another project's, or leads to another emulator or to the real project
+  in place of one, what tabs, results and peeks had read of the old place is dropped and each tab
+  says why. Before, a document shown from the old project could be deleted, duplicated or saved in
+  the new one. The engine refuses a change that was prepared for another project, emulator or
+  address than the connection leads to now, before anything is sent. What you typed and did not save
+  stays in the tab to be copied or discarded, and cannot be saved to the new place.
 
 ### Security
 

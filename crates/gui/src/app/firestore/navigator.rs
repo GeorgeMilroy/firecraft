@@ -40,13 +40,19 @@ pub(in crate::app) enum Stands {
     Spot(Spot),
     Service,
     /// Pressing it does this.
-    Does(Action),
+    Does(Box<Action>),
     /// Pressing it opens the panel where a database is chosen or its ID typed.
     Chooses,
     /// A saved query, by its ID.
     Saved(String),
     /// A folder of saved queries, by its path.
     Folder(String),
+}
+
+impl Stands {
+    pub(in crate::app) fn does(reading: Reading) -> Self {
+        Self::Does(Box::new(read(reading)))
+    }
 }
 
 /// What the items stand for, by their IDs.
@@ -195,7 +201,7 @@ impl Items {
             level,
             tr!("Try again"),
             Icon::RefreshCw,
-            Stands::Does(read(again)),
+            Stands::does(again),
         );
     }
 
@@ -390,7 +396,7 @@ impl AppView {
                 1,
                 tr!("Try again"),
                 Icon::RefreshCw,
-                Stands::Does(read(list())),
+                Stands::does(list()),
             );
             return;
         };
@@ -427,7 +433,7 @@ impl AppView {
                 1,
                 tr!("Save {database} again", database = spot.database.as_str()),
                 Icon::RefreshCw,
-                Stands::Does(read(Reading::SaveTyped(spot.clone()))),
+                Stands::does(Reading::SaveTyped(spot.clone())),
             );
         }
         items.offer(
@@ -517,7 +523,7 @@ impl AppView {
                 level,
                 tr!("Try again"),
                 Icon::RefreshCw,
-                Stands::Does(read(Reading::List(spot.clone(), None))),
+                Stands::does(Reading::List(spot.clone(), None)),
             );
         }
         if let Some(halted) = listed.halted() {
@@ -533,7 +539,7 @@ impl AppView {
                 level,
                 tr!("Load more"),
                 Icon::Ellipsis,
-                Stands::Does(read(Reading::More(spot.clone(), None))),
+                Stands::does(Reading::More(spot.clone(), None)),
             );
         } else if listed.is_read() && listed.entries().is_empty() && listed.unread() == 0 {
             let text = match spot.kind() {
@@ -562,7 +568,7 @@ impl AppView {
                     self.perform(read(Reading::Toggle(spot)), window, cx);
                 }
             }
-            Some(Stands::Does(action)) => self.perform(action, window, cx),
+            Some(Stands::Does(action)) => self.perform(*action, window, cx),
             Some(Stands::Chooses) => self.open_picker(window, cx),
             Some(Stands::Saved(id)) => {
                 self.open_kept(LibraryDeed::OpenSaved { id, run: false }, window, cx);
@@ -762,7 +768,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Items, Say, Stands, item_id, read};
+    use super::{Items, Say, Stands, item_id};
     use crate::components::tag::Tone;
     use crate::components::tree::Node;
     use crate::icons::Icon;
@@ -835,7 +841,7 @@ mod tests {
                     items.push(level, None, node, Some(Stands::Spot(spot)));
                 }
                 items.say(Say::Note, &id, 1, "a note", Icon::Info, Tone::Neutral);
-                let more = Stands::Does(read(Reading::More(spot, None)));
+                let more = Stands::does(Reading::More(spot, None));
                 items.offer(Say::More, &id, 1, "Load more".into(), Icon::Ellipsis, more);
             }
             items

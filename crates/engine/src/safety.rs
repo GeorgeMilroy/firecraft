@@ -20,6 +20,10 @@
 //!    the connection's own, so an invocation that arrives before them is judged by both once
 //!    they are read. A Realtime Database instance is named by its name, never a host, so that
 //!    the mark holds at every host that reaches the instance.
+//! 3. the rule of LOC-041: the interface changes what it read a while ago, and its connection may
+//!    lead elsewhere by now, so each of its changes says where it was prepared for
+//!    ([`Given::prepared_for`](crate::Given::prepared_for)); one that does not is refused. Whether
+//!    the connection still leads there is judged by the record, on the command's task.
 //!
 //! The confirmations a change needs (SEC-052, JOB-130) are judged on the command's task, once what
 //! it changes is known: [`Judged`].
@@ -42,6 +46,9 @@ use crate::spec::CommandMeta;
 pub const READ_ONLY: ErrorCode = error_code!("safety.read_only");
 /// The code of a `write` or `destructive` invocation on a connection the engine does not know.
 pub const UNKNOWN_CONNECTION: ErrorCode = error_code!("safety.unknown_connection");
+/// The code of a change by the interface that does not say where it was prepared for. It is a fault
+/// of the program: nothing is sent, and nothing the user did is the cause.
+pub const PLACE_UNSTATED: ErrorCode = error_code!("safety.place_unstated");
 /// The code of an interactive-only command invoked by a caller that is not interactive.
 pub const INTERACTIVE_ONLY: ErrorCode = error_code!("command.interactive_only");
 
@@ -336,6 +343,8 @@ pub(crate) struct Check<'a> {
     pub(crate) connection: Option<&'a str>,
     /// The resource of that connection the invocation acts on, as its parameters name it.
     pub(crate) resource: Option<NamedResource<'a>>,
+    /// The caller says where the change was prepared for.
+    pub(crate) states_place: bool,
 }
 
 /// Refuses an interactive-only command to a caller that is not interactive (ARC-039).
@@ -353,7 +362,20 @@ pub(crate) fn gate(check: &Check<'_>, marks: &Marks) -> Result<(), Error> {
     if check.meta.effect < Effect::Write {
         return Ok(());
     }
-    writable(check.meta.effect, check.connection, check.resource, marks)
+    writable(check.meta.effect, check.connection, check.resource, marks)?;
+    // One of no connection has no place to be prepared for.
+    check
+        .connection
+        .map_or(Ok(()), |_| place_rule(check.caller, check.states_place))
+}
+
+/// LOC-041: a change by the interface says where it was prepared for. The CLI names a connection
+/// and reads through it in one go.
+pub(crate) fn place_rule(caller: Caller, states_place: bool) -> Result<(), Error> {
+    if caller == Caller::Interface && !states_place {
+        return Err(Error::new(Category::Internal, PLACE_UNSTATED));
+    }
+    Ok(())
 }
 
 /// The read-only rules for a change of `effect` to `resource` of `connection`, by the marks as they

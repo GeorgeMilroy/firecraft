@@ -777,6 +777,150 @@ fn a_field_is_added_renamed_or_removed_where_that_applies() {
     );
 }
 
+/// The documents `paths` in the versions there are, each with `changes` of its own.
+fn changing(project: &Project, all: &[(&str, Value)]) -> Vec<Value> {
+    let paths: Vec<&str> = all.iter().map(|(path, _)| *path).collect();
+    let mut named = project.named(&paths);
+    let documents = named.as_array_mut().unwrap();
+    for (document, (_, changes)) in documents.iter_mut().zip(all) {
+        document["changes"] = changes.clone();
+    }
+    std::mem::take(documents)
+}
+
+#[test]
+fn a_document_takes_several_changes_in_one_write_or_none_of_them() {
+    covers!(C: "FS-218", "JOB-261");
+    let project = project();
+    let documents = changing(
+        &project,
+        &[
+            (
+                "users/alice",
+                json!([
+                    {"add": {"field": "tag", "value": 1}},
+                    {"add": {"field": "address.street", "value": "Galle Road"}},
+                    {"rename": {"field": "age", "to": "years"}},
+                    {"remove": {"field": "name"}},
+                ]),
+            ),
+            // It has the name already, so the tag is not added to it either.
+            (
+                "users/bob",
+                json!([
+                    {"add": {"field": "tag", "value": 1}},
+                    {"add": {"field": "nick", "value": "B"}},
+                ]),
+            ),
+        ],
+    );
+    let params = json!({"documents": documents});
+    let done = project.change(MANY, &params, None);
+    asks(&done);
+    let before = project.fields("users/alice").unwrap();
+    let done = project.change(MANY, &params, Some("users/alice"));
+    assert_eq!(
+        (&done.ok()["changed"], &done.ok()["skipped"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(project.fields("users/bob"), Some(bob()));
+    let after = project.fields("users/alice").unwrap();
+    assert_eq!(after["tag"], json!({"integerValue": "1"}));
+    assert_eq!(after["years"], before["age"]);
+    assert_eq!(
+        (&after["age"], &after["name"]),
+        (&Value::Null, &Value::Null)
+    );
+    // What stands beside the new field in its map is as it was.
+    let address = |fields: &Value| fields["address"]["mapValue"]["fields"]["city"].clone();
+    assert_eq!(address(&after), address(&before));
+    // All of it is one write of one commit, whose mask names each field.
+    let commit = project.commits().pop().unwrap();
+    assert_eq!(commit["writes"].as_array().unwrap().len(), 1);
+    let mask = &commit["writes"][0]["updateMask"]["fieldPaths"];
+    let mut mask: Vec<&str> = mask
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    mask.sort_unstable();
+    assert_eq!(mask, ["address.street", "age", "name", "tag", "years"]);
+    project.undo(project.newest(), Some("users/alice")).ok();
+    assert_eq!(project.fields("users/alice"), Some(before));
+}
+
+#[test]
+fn several_changes_that_contradict_each_other_are_refused() {
+    covers!(C: "FS-218");
+    let project = project();
+    let add = |field: &str| json!({"add": {"field": field, "value": 1, "overwrite": true}});
+    let mut both = changing(&project, &[("users/alice", json!([add("tag")]))]);
+    both[0]["change"] = add("other");
+    for (documents, rule) in [
+        (
+            changing(&project, &[("users/alice", json!([]))]),
+            "no_change",
+        ),
+        (
+            changing(
+                &project,
+                &[("users/alice", json!([add("address"), add("address.zip")]))],
+            ),
+            "mask_overlaps",
+        ),
+        (
+            changing(
+                &project,
+                &[(
+                    "users/alice",
+                    json!([add("age"), {"remove": {"field": "age"}}]),
+                )],
+            ),
+            "mask_overlaps",
+        ),
+        (both, "change_and_changes"),
+    ] {
+        let done = project.change(MANY, &json!({"documents": documents}), None);
+        is(&done, "firestore.write_invalid");
+        let rule_said = done.error().fact("rule").and_then(|rule| rule.as_text());
+        assert_eq!(rule_said, Some(rule));
+    }
+    assert!(project.commits().is_empty());
+}
+
+#[test]
+fn values_pasted_into_several_documents_destroy_only_where_they_replace_one() {
+    covers!(C: "UX-206", "FS-218");
+    let project = project();
+    project.production();
+    let paste = |field: &str, overwrite: bool| {
+        let one = |value: i64| {
+            json!([
+                {"add": {"field": field, "value": value, "overwrite": overwrite}},
+                {"add": {"field": "tag", "value": value}},
+            ])
+        };
+        let documents = changing(&project, &[("users/alice", one(1)), ("users/bob", one(2))]);
+        json!({"documents": documents, "valuesFrom": "pasted"})
+    };
+    let over = paste("age", true);
+    let done = project.change(MANY, &over, None);
+    asks(&done);
+    assert_eq!(listed(done.error(), "confirm_with"), ["project_id"]);
+    assert!(project.commits().is_empty());
+    project.change(MANY, &over, Some("demo-project")).ok();
+    assert_eq!(project.log()[0]["effect"], "destructive");
+    assert_eq!(project.commits().len(), 1);
+    // Where no document has the fields, nothing is lost.
+    let mut fresh = paste("fresh", false);
+    for one in fresh["documents"].as_array_mut().unwrap() {
+        one["changes"].as_array_mut().unwrap().pop();
+    }
+    project.change(MANY, &fresh, None).ok();
+    assert_eq!(project.log()[0]["effect"], "write");
+}
+
 #[test]
 fn every_document_of_a_change_is_in_the_version_loaded_or_none_changes() {
     covers!(C: "FS-218", "SEC-056");

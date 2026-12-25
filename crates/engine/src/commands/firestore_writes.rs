@@ -861,7 +861,7 @@ pub enum FieldChange {
     },
 }
 
-/// A document to change, with a change of its own where it differs from the others'.
+/// A document to change, with a change of its own, or several, where they differ from the others'.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangedDocument {
@@ -876,6 +876,11 @@ pub struct ChangedDocument {
     /// What happens to this document, instead of the call's `change`.
     #[serde(default)]
     pub change: Option<FieldChange>,
+    /// Several changes of this document, in one write, instead of one. No two of them may be of the
+    /// same field, or of one inside the other. When one of them does not apply, the document is
+    /// left alone as a whole.
+    #[serde(default)]
+    pub changes: Option<Vec<FieldChange>>,
 }
 
 /// `firestore.documents.update_many`: at most 500 named documents, in one commit.
@@ -978,28 +983,79 @@ impl Step {
         }
     }
 
-    /// The change of `before`; `None` for a document to be left alone.
-    fn apply(&self, before: &Map) -> Result<Option<Change>, Error> {
+    /// Whether it changes a document with the fields `before`; it leaves any other alone.
+    fn applies(&self, before: &Map) -> bool {
         let has = |path: &FieldPath| masks::value_at(before, path).is_some();
-        let applies = match self {
+        match self {
             Self::Add {
                 field, overwrite, ..
             } => *overwrite || !has(field),
             Self::Rename { field, to } => has(field) && !has(to),
             Self::Remove { field } => has(field),
+        }
+    }
+
+    /// Makes it in `after`, which was `before`.
+    fn put(&self, before: &Map, after: &mut Map) {
+        match self {
+            Self::Add { field, value, .. } => masks::set(after, field, Some(value.clone())),
+            Self::Rename { field, to } => {
+                let value = masks::value_at(before, field).cloned();
+                masks::set(after, field, None);
+                masks::set(after, to, value);
+            }
+            Self::Remove { field } => masks::set(after, field, None),
+        }
+    }
+}
+
+/// What happens to one document: one change of a field, or several in one write.
+struct Steps(Vec<Step>);
+
+impl Steps {
+    /// The changes that `one` names, or the one that the call names for all.
+    fn read(
+        one: &ChangedDocument,
+        of_all: Option<&FieldChange>,
+        database: &FirestoreDatabase,
+    ) -> Result<Self, Error> {
+        let changes = match (&one.change, &one.changes) {
+            (Some(_), Some(_)) => return Err(masks::invalid(text!("change_and_changes"))),
+            (None, Some(changes)) => changes.as_slice(),
+            (Some(change), None) => std::slice::from_ref(change),
+            (None, None) => of_all.map(std::slice::from_ref).unwrap_or_default(),
         };
-        if !applies {
+        if changes.is_empty() {
+            return Err(masks::invalid(text!("no_change")));
+        }
+        let steps = changes.iter().map(|change| Step::read(change, database));
+        let steps = Self(steps.collect::<Result<_, _>>()?);
+        // A field has one value after the write, whatever the order the changes are named in.
+        if masks::overlaps(&steps.paths()) {
+            return Err(masks::invalid(text!("mask_overlaps")));
+        }
+        Ok(steps)
+    }
+
+    fn paths(&self) -> Vec<FieldPath> {
+        self.0.iter().flat_map(Step::paths).collect()
+    }
+
+    /// The strongest effect of any of them, each judged by `effect`.
+    fn strongest(&self, effect: fn(&Step, ValuesFrom) -> Effect, from: ValuesFrom) -> Effect {
+        let effects = self.0.iter().map(|step| effect(step, from));
+        effects.fold(Effect::Write, Effect::max)
+    }
+
+    /// The change of `before`; `None` for a document to be left alone: one of them does not apply
+    /// to it, or it holds what they would leave already.
+    fn apply(&self, before: &Map) -> Result<Option<Change>, Error> {
+        if !self.0.iter().all(|step| step.applies(before)) {
             return Ok(None);
         }
         edit(before, |after| {
-            match self {
-                Self::Add { field, value, .. } => masks::set(after, field, Some(value.clone())),
-                Self::Rename { field, to } => {
-                    let value = masks::value_at(before, field).cloned();
-                    masks::set(after, field, None);
-                    masks::set(after, to, value);
-                }
-                Self::Remove { field } => masks::set(after, field, None),
+            for step in &self.0 {
+                step.put(before, after);
             }
             self.paths()
         })
@@ -1017,7 +1073,7 @@ impl Command for UpdateMany {
     const META: CommandMeta = write_meta(
         text!("firestore.documents.update_many"),
         key!("Edit several documents"),
-        key!("Adds, renames or removes a field in the documents named, in all of them or none."),
+        key!("Adds, renames or removes fields in the documents named, in all of them or none."),
         Effect::Destructive,
     );
 
@@ -1041,12 +1097,7 @@ impl Command for UpdateMany {
             let mut steps = Vec::with_capacity(params.documents.len());
             let mut wanted = Vec::with_capacity(params.documents.len());
             for one in &params.documents {
-                let change = one
-                    .change
-                    .as_ref()
-                    .or(params.change.as_ref())
-                    .ok_or_else(|| masks::invalid(text!("no_change")))?;
-                steps.push(Step::read(change, &database)?);
+                steps.push(Steps::read(one, params.change.as_ref(), &database)?);
                 wanted.push(Wanted::read(
                     &one.path,
                     &one.update_time,
@@ -1058,7 +1109,7 @@ impl Command for UpdateMany {
             let strongest = |effect: fn(&Step, ValuesFrom) -> Effect| {
                 steps
                     .iter()
-                    .map(|step| effect(step, params.values_from))
+                    .map(|steps| steps.strongest(effect, params.values_from))
                     .fold(Effect::Write, Effect::max)
             };
             let effect = strongest(Step::effect);
@@ -1081,8 +1132,8 @@ impl Command for UpdateMany {
             let loaded = load(&context, &reach, &database, wanted).await?;
             let mut items = Vec::new();
             let mut skipped = 0_u64;
-            for (step, before) in steps.iter().zip(loaded) {
-                let Some(change) = step.apply(&before.fields)? else {
+            for (steps, before) in steps.iter().zip(loaded) {
+                let Some(change) = steps.apply(&before.fields)? else {
                     skipped = skipped.saturating_add(1);
                     continue;
                 };
@@ -1099,13 +1150,14 @@ impl Command for UpdateMany {
             }
             let mut fields: Vec<String> = steps
                 .iter()
-                .flat_map(Step::paths)
+                .flat_map(Steps::paths)
                 .map(|path| path.format())
                 .collect();
             fields.sort_unstable();
             fields.dedup();
             let values = steps
                 .iter()
+                .flat_map(|steps| &steps.0)
                 .filter_map(|step| match step {
                     Step::Add { value, .. } => {
                         Some(firecraft_model::typed_json::encode(value, database.name()))

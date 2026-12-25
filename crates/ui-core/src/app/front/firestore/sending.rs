@@ -121,6 +121,7 @@ pub(super) fn update_many(many: &Many, step: &FieldStep) -> Option<Call> {
         update_time: one.version.updated.format_rfc3339(),
         loaded: Some(one.version.text(&one.path, &many.this).into()),
         change: None,
+        changes: None,
     });
     let params = UpdateManyParams {
         connection: many.base.connection.clone(),

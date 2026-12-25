@@ -318,7 +318,10 @@ impl AppView {
     /// That the emulator answers queries which a real database refuses without an index (FS-174,
     /// KC-523).
     fn unchecked_note(&self, collection: &Collection, theme: &Theme) -> Option<AnyElement> {
-        let view = self.front.connections.get(&collection.spot().connection)?;
+        let view = self
+            .front
+            .connections
+            .known(&collection.spot().connection)?;
         is_emulator(view).then(|| {
             let said = tr!("The emulator does not check which indexes a query needs");
             say(&said, Type::Caption, theme.colors.text_secondary, theme).into_any_element()

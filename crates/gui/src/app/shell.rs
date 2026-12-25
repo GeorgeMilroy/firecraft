@@ -171,6 +171,9 @@ impl AppView {
 
     /// How the connection answered last, in a word.
     fn reach(&self, view: &ConnectionView) -> (Tone, String) {
+        if self.front.connections.unread(&view.id).is_some() {
+            return (Tone::Warning, tr!("Cannot be read"));
+        }
         if self.front.overview.running(&view.id) {
             return (Tone::Info, tr!("Testing"));
         }
@@ -206,8 +209,20 @@ impl AppView {
         // The name is cut where the bar is narrow; the tag and the lock after it never are.
         let mut name = tr!("No connection");
         let mut signals = None;
-        let mut said = name.clone();
-        let mut mark = Tone::Neutral;
+        if self.front.shows_unknown() {
+            name = tr!("Cannot be read");
+            let (icon, status) = (Icon::TriangleAlert, Status::Warning);
+            signals = Some((icon, status, tr!("Environment not known")));
+        }
+        let mut said = signals.as_ref().map_or_else(
+            || name.clone(),
+            |(.., tag)| tr!("{name} · {tag}", name = name.as_str(), tag = tag.as_str()),
+        );
+        let mut mark = if signals.is_some() {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        };
         let mixed = self.front.mixed_shown();
         if let Some(mixed) = &mixed {
             // How each is reached stands on its own overview.
@@ -219,7 +234,7 @@ impl AppView {
             } else {
                 tr!("{tag} among them", tag = environment.name())
             };
-            signals = Some((environment, tag));
+            signals = Some((environment.icon(), environment.status(), tag));
         } else if let Some(view) = shown {
             let (tone, state) = self.reach(view);
             mark = tone;
@@ -231,7 +246,7 @@ impl AppView {
             let environment = connections::environment(view);
             let database = self.front.database_shown(view);
             let tag = connections::guarded_in(environment.name(), view, &database);
-            signals = Some((environment, tag));
+            signals = Some((environment.icon(), environment.status(), tag));
             said = tr!(
                 "{state} · {connection}",
                 state = state,
@@ -299,10 +314,14 @@ impl AppView {
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .on_click(self.on(Action::TestConnection(view.id.clone()), cx));
-            if connections::usable(view) {
+            if connections::usable(view) && self.front.connections.get(&view.id).is_some() {
                 right.push(guarded(test, testing.as_deref()).into_any_element());
             }
-        } else if shown.is_none() && !compact && !self.front.connections.listed().is_empty() {
+        } else if shown.is_none()
+            && !self.front.shows_unknown()
+            && !compact
+            && !self.front.connections.listed().is_empty()
+        {
             right.push(quiet(&tr!(
                 one: "{count} project",
                 other: "{count} projects",
@@ -346,14 +365,14 @@ impl AppView {
                             .min_w_0()
                             .truncate(),
                     )
-                    .children(signals.map(|(environment, text)| {
-                        let (ink, _) = tone(environment.status()).colors(&c);
+                    .children(signals.map(|(icon, status, text)| {
+                        let (ink, _) = tone(status).colors(&c);
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap(theme.space.xs)
-                            .child(environment.icon().draw(theme.icon_xs, ink))
+                            .child(icon.draw(theme.icon_xs, ink))
                             .child(words(&text, Type::Caption, c.text_secondary, theme))
                     })),
             )
@@ -386,7 +405,8 @@ impl AppView {
         }
         let mixed = self.front.mixed_shown();
         offers.extend(self.meter_offers(view, mixed.as_ref()));
-        if mixed.is_none() && connections::usable(view) {
+        let listed = self.front.connections.get(&view.id).is_some();
+        if mixed.is_none() && listed && connections::usable(view) {
             let testing = (self.front.overview.running(&view.id))
                 .then(|| tr!("The connection is being tested."));
             let test = Deed::new(

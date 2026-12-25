@@ -340,7 +340,7 @@ impl Overview {
         self.fresh
             .as_ref()
             .filter(|fresh| fresh.id == id)
-            .or_else(|| connections.get(id))
+            .or_else(|| connections.known(id))
     }
 
     /// Whether the project list of `id`'s credential is being read again.

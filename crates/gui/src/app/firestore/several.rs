@@ -309,9 +309,15 @@ fn beside(connection: &str, database: &str) -> String {
 impl AppView {
     /// The connection of `goal` with its environment, or that it is gone.
     fn connection_of(&self, goal: &Goal) -> String {
-        let view = self.front.connections.get(&goal.connection);
+        let view = self.front.connections.known(&goal.connection);
         view.map_or_else(
-            || tr!("Connection not saved any more"),
+            || {
+                if self.front.connections.unread(&goal.connection).is_some() {
+                    tr!("Connection that cannot be read")
+                } else {
+                    tr!("Connection not saved any more")
+                }
+            },
             connections::short_name,
         )
     }
@@ -465,7 +471,7 @@ impl AppView {
                 beside(name, &goal.database),
                 path_words(&goal.way)
             );
-            let view = self.front.connections.get(&goal.connection);
+            let view = self.front.connections.known(&goal.connection);
             let icon = view.map_or(Icon::CircleAlert, |view| {
                 connections::environment(view).icon()
             });
@@ -1247,7 +1253,7 @@ impl AppView {
             let mixed = self.front.mixed(tab).map(|mixed| mixed.environment());
             mixed.or_else(|| {
                 let mut lines = several.lines().iter();
-                let of = |line: &Line| self.front.connections.get(&line.goal.connection);
+                let of = |line: &Line| self.front.connections.known(&line.goal.connection);
                 lines.find_map(of).map(connections::environment)
             })
         });
@@ -1372,7 +1378,7 @@ impl AppView {
     /// Whether what one of the targets reads is billed.
     pub(in crate::app) fn is_billed(&self, several: &Several) -> bool {
         several.lines().iter().any(|line| {
-            let view = self.front.connections.get(&line.goal.connection);
+            let view = self.front.connections.known(&line.goal.connection);
             view.is_some_and(|view| !is_emulator(view))
         })
     }
@@ -1512,7 +1518,7 @@ impl AppView {
         let base = line.goal.base();
         let mut before = several.lines().iter().take(at);
         let is_first = before.all(|line| line.goal.base() != base);
-        let view = self.front.connections.get(&line.goal.connection);
+        let view = self.front.connections.known(&line.goal.connection);
         let reads = view.filter(|_| is_first).map(|view| {
             let emulator = is_emulator(view);
             let meter = &self.front.firestore.meter;

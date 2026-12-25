@@ -41,7 +41,7 @@ impl AppView {
             let again = Reading::SaveTyped(spot.clone());
             content = content.child(self.refused_with(report, again, theme, cx));
         }
-        let view = self.front.connections.get(&spot.connection);
+        let view = self.front.connections.known(&spot.connection);
         let none = view
             .filter(|view| !is_added(view, &spot.database))
             .and_then(|view| self.no_database(view, theme, cx));

@@ -1054,7 +1054,7 @@ impl AppView {
     /// another connection than the one in front.
     pub(in crate::app) fn undo_offer(&self) -> Option<Offer> {
         let done = self.front.firestore.writing.last()?;
-        let connection = self.front.connections.get(&done.connection);
+        let connection = self.front.connections.known(&done.connection);
         let connection = connection.map_or("", |view| view.name.as_str());
         let words = done.words(connection);
         let label = match done.way() {

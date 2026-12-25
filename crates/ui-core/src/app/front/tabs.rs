@@ -360,7 +360,10 @@ impl Front {
         let known = |spot: &Spot| self.connections.get(&spot.connection).is_some();
         if let Some((_, spot)) = spot.filter(|(_, spot)| known(spot)) {
             self.open_new_tab(&Spot::database(spot.connection, spot.database));
-        } else if self.active().is_some() {
+        } else if self
+            .active()
+            .is_some_and(|view| self.connections.get(&view.id).is_some())
+        {
             self.destination = Destination::Overview;
             if self.workspace.is_empty() {
                 self.opens = Some(Opens::Connections);

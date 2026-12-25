@@ -497,6 +497,22 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col();
+        // What is there stays in view under it, so that what was typed can be copied.
+        let unread = self.front.unread(tab).map(|why| {
+            let said = tr!(
+                "{why} What was loaded stays in view, and what you typed can be copied. Nothing \
+                 can be read or saved with the connection until it can be read again.",
+                why = why
+            );
+            let said = banner(
+                "connection-unread",
+                Status::Warning,
+                &said,
+                Vec::new(),
+                theme,
+            );
+            div().flex_none().w_full().p(theme.space.s).child(said)
+        });
         let place = self.front.workspace.tab(tab).map(|tab| &tab.visit().place);
         if place.is_some_and(|place| self.front.session.withholds(&place.connection)) {
             let said = empty(
@@ -511,6 +527,7 @@ impl AppView {
             );
             return content.child(said).into_any_element();
         }
+        let content = content.children(unread);
         if let Some(spot) = self.front.spot_of(tab) {
             return content
                 .child(self.firestore_view(tab, &spot, theme, window, cx))
@@ -615,19 +632,26 @@ impl AppView {
 
     fn tab_item(&self, tab: &Tab) -> Item {
         let item = Item::new(item_id(tab.id()), self.front.tab_title(tab.id()));
-        let place = &tab.visit().place;
-        let Some(view) = self.front.connections.get(&place.connection) else {
-            let mut detail = tr!("Its connection cannot be read");
-            if tab.pinned() {
-                detail = tr!("{name} · pinned", name = detail);
+        let id = &tab.visit().place.connection;
+        let unread = self.front.connections.unread(id).is_some();
+        let (item, mut detail) = if let Some(view) = self.front.connections.known(id) {
+            let mixed = self.front.mixed(tab.id());
+            let environment = mixed
+                .as_ref()
+                .map_or_else(|| connections::environment(view), Mixed::environment);
+            let mut detail = self.tab_detail(tab, view, mixed.as_ref());
+            if unread {
+                detail = tr!("{name} · its connection cannot be read", name = detail);
             }
-            return item.pinned(tab.pinned()).detail(detail);
+            let item = item
+                .icon(self.tab_icon(tab, view))
+                .tone(tone(environment.status()));
+            (item, detail)
+        } else {
+            let detail = tr!("Its connection cannot be read, and its environment is not known");
+            let item = item.icon(Icon::TriangleAlert).tone(tone(Status::Warning));
+            (item, detail)
         };
-        let mixed = self.front.mixed(tab.id());
-        let environment = mixed
-            .as_ref()
-            .map_or_else(|| connections::environment(view), Mixed::environment);
-        let mut detail = self.tab_detail(tab, view, mixed.as_ref());
         if tab.pinned() {
             detail = tr!("{name} · pinned", name = detail);
         }
@@ -635,8 +659,6 @@ impl AppView {
             detail = tr!("{name} · unsaved changes", name = detail);
         }
         item.pinned(tab.pinned())
-            .icon(self.tab_icon(tab, view))
-            .tone(tone(environment.status()))
             .detail(detail)
             .marked(tab.unsaved())
     }
@@ -840,7 +862,7 @@ impl AppView {
     fn listed_title(&self, tab: TabId, connection: &str, title: String) -> String {
         let mixed = self.front.mixed(tab).map(|mixed| mixed.name());
         let place = mixed.or_else(|| {
-            let view = self.front.connections.get(connection);
+            let view = self.front.connections.known(connection);
             view.map(connections::short_name)
         });
         match place {
@@ -854,7 +876,7 @@ impl AppView {
         self.tabs_on(pane)
             .into_iter()
             .map(|tab| {
-                let view = self.front.connections.get(&tab.visit().place.connection);
+                let view = self.front.connections.known(&tab.visit().place.connection);
                 let title = self.front.tab_title(tab.id());
                 let label = self.listed_title(tab.id(), &tab.visit().place.connection, title);
                 let icon = view.map(|view| self.tab_icon(tab, view));
@@ -1016,7 +1038,7 @@ impl AppView {
         closed
             .map(|(place, closed)| {
                 let at = &closed.visit.place;
-                let view = self.front.connections.get(&at.connection);
+                let view = self.front.connections.known(&at.connection);
                 let title = closed.shown_title.clone();
                 let label = self.listed_title(closed.tab, &at.connection, title);
                 let icon = navigator::icon_of_place(at)

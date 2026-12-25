@@ -181,7 +181,7 @@ impl AppView {
         let billed = !self
             .front
             .connections
-            .get(&spot.connection)
+            .known(&spot.connection)
             .is_some_and(is_emulator);
         let pages = self.front.page_size(tab);
         let mut what = vec![match spot.kind() {
@@ -323,7 +323,7 @@ impl AppView {
             return banner("not-read", Status::Info, said.trim(), vec![again], theme);
         }
         if let Some(answer) = &halted.said {
-            let view = self.front.connections.get(&spot.connection);
+            let view = self.front.connections.known(&spot.connection);
             let said = if view.is_some_and(is_emulator) {
                 if let Some(next) = halted.on_emulator() {
                     report.next_step = next;
@@ -334,7 +334,7 @@ impl AppView {
             };
             report.detail = format!("{} {said}", report.detail).trim_start().to_owned();
         }
-        let view = self.front.connections.get(&spot.connection);
+        let view = self.front.connections.known(&spot.connection);
         let code = report.source.map(|(_, code)| code.as_str());
         let hint = code.filter(|_| !view.is_some_and(is_emulator));
         if let Some(hint) = hint.and_then(proxy_hint) {

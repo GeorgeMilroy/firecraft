@@ -61,7 +61,7 @@ impl AppView {
         });
         let home = Button::picture_only("home", MARK, tr!("Home"))
             .height(Height::Compact)
-            .place(shown.is_none())
+            .place(shown.is_none() && !self.front.shows_unknown())
             .focus(self.handles.home.clone())
             .on_click(self.on(Action::GoHome, cx));
         let middle = div()
@@ -74,15 +74,27 @@ impl AppView {
             // Which they are stands with the targets, and none is named in the place of all.
             (Some(_), Some(mixed)) => middle
                 .child(switcher::button(self, mixed.name(), mixed.count(), cx))
-                .child(self.access(mixed.environment(), mixed.lock(), mixed.is_open(), theme)),
-            (Some(view), None) => middle
-                .children(self.path(view, theme, cx))
                 .child(self.access(
-                    connections::environment(view),
-                    connections::lock_in(view, &self.front.database_shown(view)),
-                    emulators::not_encrypted(view),
+                    Some(mixed.environment()),
+                    Some(mixed.lock()),
+                    mixed.is_open(),
                     theme,
                 )),
+            (Some(view), None) => middle.children(self.path(view, theme, cx)).child(
+                self.access(
+                    Some(connections::environment(view)),
+                    (self.front.connections.unread(&view.id).is_none())
+                        .then(|| connections::lock_in(view, &self.front.database_shown(view))),
+                    emulators::not_encrypted(view),
+                    theme,
+                ),
+            ),
+            (None, _) if self.front.shows_unknown() => {
+                let name = tr!("Connection that cannot be read");
+                middle
+                    .child(switcher::button(self, name.clone(), name, cx))
+                    .child(self.access(None, None, false, theme))
+            }
             (None, _) => {
                 let name = tr!("FireCraft");
                 middle.child(
@@ -202,26 +214,31 @@ impl AppView {
             .collect()
     }
 
-    /// Which environment this is, and whether anything can be changed there.
+    /// Which environment this is, none where that is not known, and whether anything can be changed
+    /// there, with no `lock` where the connection cannot be read.
     fn access(
         &self,
-        environment: Environment,
-        lock: Lock,
+        environment: Option<Environment>,
+        lock: Option<Lock>,
         open: bool,
         theme: &Theme,
     ) -> Stateful<Div> {
         let c = theme.colors;
         let compact = self.class == LayoutClass::Compact;
-        let (mark, _) = tone(environment.status()).colors(&c);
+        let status = environment.map_or(Status::Warning, Environment::status);
+        let (mark, _) = tone(status).colors(&c);
+        let sign = environment.map_or(Icon::TriangleAlert, Environment::icon);
+        let named = environment.map_or_else(|| tr!("Environment not known"), Environment::name);
         let (icon, access) = match lock {
-            Lock::Connection => (Icon::Lock, tr!("Read-only")),
-            Lock::Database => (Icon::Lock, tr!("Database read-only")),
-            Lock::None => (Icon::Pencil, tr!("Read and write")),
+            None => (Icon::TriangleAlert, tr!("Cannot be read")),
+            Some(Lock::Connection) => (Icon::Lock, tr!("Read-only")),
+            Some(Lock::Database) => (Icon::Lock, tr!("Database read-only")),
+            Some(Lock::None) => (Icon::Pencil, tr!("Read and write")),
         };
         let open = open.then(|| tr!("Not encrypted"));
         let mut said = tr!(
             "{environment} · {access}",
-            environment = environment.name(),
+            environment = named.as_str(),
             access = access.as_str()
         );
         if let Some(open) = &open {
@@ -254,8 +271,9 @@ impl AppView {
             .border(theme.hairline)
             .border_color(c.border)
             .bg(c.surface)
-            .child(part(environment.icon(), mark, &environment.name(), true))
-            .when(!compact || lock != Lock::None, |el| {
+            .child(part(sign, mark, &named, true))
+            // Where not even the environment is known, that says enough.
+            .when(environment.is_some() && (!compact || lock != Some(Lock::None)), |el| {
                 el.child(part(icon, c.text_muted, &access, !compact))
             })
             .children(open.as_deref().map(|open| {

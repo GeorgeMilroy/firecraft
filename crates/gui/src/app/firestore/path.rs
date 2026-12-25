@@ -361,7 +361,7 @@ impl AppView {
         let mut parts = Vec::new();
         // Beside other panes, each says itself where a change would go (UX-309, UX-123).
         if self.is_split()
-            && let Some(view) = self.front.connections.get(&spot.connection)
+            && let Some(view) = self.front.connections.known(&spot.connection)
         {
             parts.push(
                 div()

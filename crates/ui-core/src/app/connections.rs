@@ -30,6 +30,8 @@ pub struct Connections {
     reading: Option<Invocation<ListOutput>>,
     /// The listing must be asked for again.
     stale: bool,
+    /// Those that the last listing may only have been unable to read, as they were last listed.
+    lost: Vec<ConnectionView>,
 }
 
 /// What a listing gave.
@@ -53,8 +55,14 @@ impl Connections {
         changes: &Changes,
         previous: &StoreState,
     ) {
-        if !state.is_open() {
+        if changes.erased {
             self.load = None;
+            self.lost.clear();
+        }
+        self.lost
+            .retain(|view| !changes.connections.went.contains(&view.id));
+        if !state.is_open() {
+            self.replace(None);
             self.reading = None;
             self.stale = false;
             return;
@@ -73,20 +81,20 @@ impl Connections {
             self.reading = None;
             match result {
                 Ok(output) => {
-                    self.load = Some(Load::Ready(Listed {
+                    self.replace(Some(Load::Ready(Listed {
                         connections: output.connections,
                         unreadable: output.unreadable,
                         found: output.found_emulators,
-                    }));
+                    })));
                 }
                 // The store closed meanwhile: its state says why, and the next opening reads
                 // again.
                 Err(error) if error.code() == STORE_UNAVAILABLE => self.stale = true,
                 Err(error) => {
-                    self.load = Some(Load::Failed(view::report(
+                    self.replace(Some(Load::Failed(view::report(
                         &error,
                         &tr!("Your saved connections could not be read."),
-                    )));
+                    ))));
                 }
             }
         }
@@ -96,6 +104,22 @@ impl Connections {
             if self.load.is_none() {
                 self.load = Some(Load::Loading);
             }
+        }
+    }
+
+    /// Takes in `load`. What was listed before and is not now is remembered, until a listing
+    /// without anything unreadable tells that it was removed.
+    fn replace(&mut self, load: Option<Load<Listed>>) {
+        if let Some(Load::Ready(before)) = std::mem::replace(&mut self.load, load) {
+            let listed =
+                |view: &ConnectionView| before.connections.iter().any(|it| it.id == view.id);
+            self.lost.retain(|view| !listed(view));
+            self.lost.extend(before.connections);
+        }
+        if let Some(Load::Ready(now)) = &self.load {
+            let gone = now.unreadable == 0;
+            let listed = |view: &ConnectionView| now.connections.iter().any(|it| it.id == view.id);
+            self.lost.retain(|view| !gone && !listed(view));
         }
     }
 
@@ -130,6 +154,19 @@ impl Connections {
         self.listed().iter().find(|view| view.id == id)
     }
 
+    /// The connection `id` as it is, or as it was last listed while it cannot be read (LOC-015):
+    /// for what names it and tells its environment (UX-004), and never for what may be done.
+    pub fn known(&self, id: &str) -> Option<&ConnectionView> {
+        self.get(id)
+            .or_else(|| self.lost.iter().find(|view| view.id == id))
+    }
+
+    /// Why the connection `id` cannot be read now, though it may still be saved (LOC-015).
+    pub fn unread(&self, id: &str) -> Option<String> {
+        let fails = matches!(self.load, Some(Load::Failed(_))) || self.has_unreadable();
+        self.view(id).err().filter(|_| fails)
+    }
+
     /// The saved connection `id`.
     ///
     /// # Errors
@@ -151,12 +188,13 @@ impl Connections {
         })
     }
 
-    /// From now on the list cannot be read, or with `whole` false each connection of it.
-    #[cfg(test)]
-    pub(in crate::app) fn lose(&mut self, whole: bool) {
+    /// From now on the list cannot be read, or with `whole` false each connection of it. For
+    /// tests alone.
+    #[cfg(any(test, feature = "probe"))]
+    pub fn lose(&mut self, whole: bool) {
         use firecraft_model::{Category, Error, error_code};
-        let count = self.listed().len().try_into().unwrap();
-        self.load = Some(if whole {
+        let count = u64::try_from(self.listed().len()).unwrap_or(u64::MAX);
+        self.replace(Some(if whole {
             let error = Error::new(Category::Internal, error_code!("test.broken"));
             Load::Failed(view::report(&error, ""))
         } else {
@@ -164,7 +202,7 @@ impl Connections {
                 unreadable: count,
                 ..Listed::default()
             })
-        });
+        }));
     }
 }
 
@@ -1124,5 +1162,38 @@ mod tests {
                 (Some(format!("{address} · credential 2")), vec![1]),
             ]
         );
+    }
+
+    #[test]
+    fn one_that_cannot_be_read_is_known_until_a_whole_list_leaves_it_out() {
+        firecraft_testkit::covers!("LOC-015");
+        let ready = |connections: &[ConnectionView], unreadable| {
+            Some(Load::Ready(super::Listed {
+                connections: connections.to_vec(),
+                unreadable,
+                ..super::Listed::default()
+            }))
+        };
+        let mut one = of("Alpha", MethodName::Emulator, None, None);
+        let mut listed = super::Connections::default();
+        listed.replace(ready(std::slice::from_ref(&one), 0));
+        assert_eq!(listed.unread("c1"), None);
+        // The store closes, opens again, and the list cannot be read, or that one alone.
+        listed.replace(None);
+        assert_eq!(listed.unread("c1"), None);
+        listed.replace(Some(Load::Loading));
+        listed.lose(true);
+        assert!(listed.get("c1").is_none() && listed.unread("c1").is_some());
+        listed.replace(ready(&[], 1));
+        assert!(listed.unread("c1").is_some());
+        assert_eq!(listed.known("c1").unwrap().name, "Alpha");
+        // Read again it is as it is now, also when it is lost once more.
+        one.name = String::from("Beta");
+        listed.replace(ready(&[one], 0));
+        assert_eq!(listed.known("c1").unwrap().name, "Beta");
+        listed.lose(false);
+        assert_eq!(listed.known("c1").unwrap().name, "Beta");
+        listed.replace(ready(&[], 0));
+        assert!(listed.known("c1").is_none());
     }
 }

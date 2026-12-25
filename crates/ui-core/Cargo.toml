@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only (ARC-091): lets a test of the interface bring about that the saved connections cannot
+# be read (`src/app/connections.rs`).
+probe = []
+
 # No interface toolkit, not even in tests: `cargo xtask layers` refuses one here (ARC-011).
 [dependencies]
 firecraft-engine.workspace = true

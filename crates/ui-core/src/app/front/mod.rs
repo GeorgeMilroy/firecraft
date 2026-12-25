@@ -794,12 +794,41 @@ impl Front {
         super::home::unchangeable(&self.state, self.platform)
     }
 
-    /// The connection in use.
+    /// The connection in use. While it cannot be read, as it was last known: its tag stays
+    /// (UX-004), and whatever changes something asks [`Connections::view`].
     #[must_use]
     pub fn active(&self) -> Option<&ConnectionView> {
         self.active
             .as_deref()
-            .and_then(|id| self.connections.get(id))
+            .and_then(|id| self.connections.known(id))
+    }
+
+    /// Whether the workspace shows a connection that cannot be read and was not listed in this
+    /// session, so that its environment is not known.
+    #[must_use]
+    pub fn shows_unknown(&self) -> bool {
+        let unknown = |id: &str| {
+            self.connections.known(id).is_none() && self.connections.unread(id).is_some()
+        };
+        self.destination == Destination::Overview && self.active.as_deref().is_some_and(unknown)
+    }
+
+    /// Why the connection of `tab`, or that of one of its targets, cannot be read now (LOC-015).
+    #[must_use]
+    pub fn unread(&self, tab: TabId) -> Option<String> {
+        let own = self.workspace.tab(tab)?.visit().place.connection.as_str();
+        let lines = self.firestore.several(tab).map(|several| several.lines());
+        let targets = lines.into_iter().flatten();
+        let targets = targets.map(|line| line.goal.connection.as_str());
+        std::iter::once(own)
+            .chain(targets)
+            .find_map(|id| self.connections.unread(id))
+    }
+
+    /// From now on the saved connections cannot be read. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn lose_connections(&mut self, whole: bool) {
+        self.connections.lose(whole);
     }
 
     /// The connection the workspace shows, which the top bar and the status bar name. Home and
@@ -815,7 +844,7 @@ impl Front {
     pub fn mixed(&self, tab: TabId) -> Option<Mixed<'_>> {
         let mut views: Vec<&ConnectionView> = Vec::new();
         for line in self.firestore.several(tab)?.lines() {
-            let view = self.connections.get(&line.goal.connection);
+            let view = self.connections.known(&line.goal.connection);
             if let Some(view) = view.filter(|view| !views.iter().any(|it| it.id == view.id)) {
                 views.push(view);
             }

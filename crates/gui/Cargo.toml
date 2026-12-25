@@ -11,8 +11,9 @@ publish.workspace = true
 [features]
 # Test-only (ARC-091): adds to the accessibility tree's report the states the toolkit leaves out
 # of it (disabled, invalid, busy, live, bounds), for the test kit to read (`src/semantics.rs`), and
-# counts how often the cells of a block are collected (`src/app/firestore/copying.rs`).
-probe = []
+# counts how often the cells of a block are collected (`src/app/firestore/copying.rs`). A test can
+# also bring about that the saved connections cannot be read.
+probe = ["firecraft-ui-core/probe"]
 
 [dependencies]
 firecraft-engine.workspace = true

@@ -87,7 +87,7 @@ impl AppView {
         let mut counted: Vec<Spot> = Vec::new();
         for line in several.lines() {
             let base = line.goal.base();
-            let Some(view) = self.front.connections.get(&base.connection) else {
+            let Some(view) = self.front.connections.known(&base.connection) else {
                 continue;
             };
             if counted.contains(&base) {

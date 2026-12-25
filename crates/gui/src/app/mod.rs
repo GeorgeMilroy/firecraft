@@ -283,6 +283,14 @@ impl AppView {
         &self.front
     }
 
+    /// From now on the saved connections cannot be read, all of them (`whole`) or each. For tests
+    /// alone.
+    #[cfg(feature = "probe")]
+    pub fn lose_connections(&mut self, whole: bool, cx: &mut Context<Self>) {
+        self.front.lose_connections(whole);
+        cx.notify();
+    }
+
     /// Tells the view what the system asks for now.
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;

@@ -13,7 +13,7 @@ use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::tokens::workspace::{SESSION_PAUSE, SESSION_TRIES};
 use gpui::{Modifiers, MouseButton};
 
-use crate::editing::{has, is_unsaved, types};
+use crate::editing::{editing, has, is_unsaved, part, types};
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, says, select, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
@@ -372,11 +372,19 @@ fn a_tab_whose_connection_cannot_be_read_stays_and_says_so() {
     let mut stage = again.mount_again(first());
     assert_eq!(tabs(&mut stage), ["Connection", "Shop, live"]);
     let tab = stage.node("Tab", "Connection");
-    assert_eq!(tab.description, "Its connection cannot be read");
+    let unknown = "Its connection cannot be read, and its environment is not known";
+    assert_eq!(tab.description, unknown);
     again.click(&mut stage, "Tab", "Connection");
     assert!(says(
         &mut stage,
         "The connection of this tab cannot be read"
+    ));
+    let access = "Environment not known · Cannot be read";
+    assert!(has(&mut stage, "Label", access));
+    assert!(has(
+        &mut stage,
+        "Status",
+        "Cannot be read · Environment not known"
     ));
     pictures(&again, &mut stage, "tab-connection-unreadable", true);
 }
@@ -1357,4 +1365,50 @@ fn pictures_of_an_unknown_database() {
     stage.click(&local);
     rig.settle(&mut stage);
     pictures(&rig, &mut stage, "tab-unknown-database", true);
+}
+
+/// A tab whose connection can no longer be read keeps its tag, its mark and what is in it, and
+/// says why nothing can be read or saved.
+#[test]
+fn a_tab_keeps_its_tag_and_its_edit_while_its_connection_cannot_be_read() {
+    covers!(UI: "UX-004", "UX-005", "UX-365");
+    for (whole, why) in [
+        (true, "Your saved connections could not be read."),
+        (false, "The connection cannot be read, or it is not saved"),
+    ] {
+        let rig = stocked();
+        let mut stage = editing(&rig, "ada");
+        types(&rig, &mut stage, "age", "Value", "37");
+        assert!(!says(&mut stage, why));
+        stage.change(|view, _, cx| view.lose_connections(whole, cx));
+        rig.settle(&mut stage);
+        assert!(says(&mut stage, why), "{whole}");
+        let tab = stage.tree().starting("Tab", "users");
+        for part in [
+            "Shop, live",
+            "Production",
+            "cannot be read",
+            "unsaved changes",
+        ] {
+            assert!(tab.description.contains(part), "{}", tab.description);
+        }
+        let access = "Production · Cannot be read";
+        assert!(has(&mut stage, "Label", access));
+        let status = stage.tree().starting("Status", "Cannot be read").name;
+        assert!(status.contains("Shop, live · Production"), "{status}");
+        assert!(!has(&mut stage, "Button", "Test connection"));
+        // What was typed is there, and a save of it says why it is not made.
+        assert!(has(&mut stage, "GridCell", "ada"));
+        let field = part(&mut stage, "age", "TextInput", "Value");
+        assert_eq!(field.value, "37");
+        rig.network.forget_sent();
+        rig.press(&mut stage, "ctrl-s");
+        assert!(says(&mut stage, "Nothing was saved."));
+        assert!(rig.network.sent().is_empty());
+        assert!(is_unsaved(&mut stage, "users"));
+        if !whole {
+            rig.click(&mut stage, "Button", "Dismiss");
+            pictures(&rig, &mut stage, "tab-connection-lost", false);
+        }
+    }
 }

@@ -7,9 +7,10 @@ use firecraft_ports::fakes::FakeOpener;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
+use gpui::Modifiers;
 use serde_json::json;
 
-use crate::firestore::{DEFAULT, collection, menu_of, stocked};
+use crate::firestore::{DEFAULT, collection, menu_of, select, stocked};
 use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
 use crate::rig::Rig;
@@ -94,6 +95,21 @@ fn what_is_no_plain_address_is_never_offered() {
         );
         rig.press(&mut stage, "escape");
     }
+}
+
+#[test]
+fn the_details_and_the_tree_lead_to_an_address_too() {
+    covers!(UI: "SEC-032");
+    let rig = linked();
+    let mut stage = pages(&rig);
+    select(&rig, &mut stage, "a-page", Modifiers::none());
+    if !has(&mut stage, "Button", "Close details") {
+        rig.click(&mut stage, "Button", "Details");
+    }
+    rig.click(&mut stage, "Button", "Open the web address in at…");
+    assert_says(&mut stage, PAGE);
+    rig.click(&mut stage, "Button", "Cancel");
+    assert_eq!(opened(&rig), Vec::<String>::new());
 }
 
 #[test]

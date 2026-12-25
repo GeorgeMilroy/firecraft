@@ -1191,8 +1191,17 @@ impl Rows for Lines {
     }
 }
 
-/// The fields of a document for the details panel, and what each refers to.
-pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Option<Reference>>) {
+/// Where a field leads.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Lead {
+    /// To the document that it refers to.
+    Document(Reference),
+    /// To the web address that it holds, after a question (SEC-032).
+    Address(String),
+}
+
+/// The fields of a document for the details panel, and where each leads.
+pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Option<Lead>>) {
     row.fields
         .iter()
         .map(|(name, value)| {
@@ -1216,7 +1225,14 @@ pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Optio
                     if reference.database.project() == show.this.project() =>
                 {
                     let name = tr!("Open {path}", path = shown.accessible.as_str());
-                    (field.opens(name), Some(reference.clone()))
+                    (field.opens(name), Some(Lead::Document(reference.clone())))
+                }
+                Value::String(text) if value::link(text).is_some() => {
+                    let name = tr!(
+                        "Open the web address in {field}…",
+                        field = value::inert(name).0
+                    );
+                    (field.opens(name), Some(Lead::Address(text.clone())))
                 }
                 _ => (field, None),
             }

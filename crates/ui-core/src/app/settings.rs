@@ -1377,7 +1377,7 @@ mod tests {
     use crate::app::kept::{key_of, setting_of};
 
     /// The settings the engine has and the interface shows nowhere: one is changed by its own act.
-    const WITHOUT_ROW: [&str; 1] = ["behavior.first_run_completed"];
+    const WITHOUT_ROW: [&str; 2] = ["behavior.first_run_completed", "appearance.panels"];
 
     /// The least and the most a field takes are what the engine takes, and each setting is in the
     /// section that resets it.

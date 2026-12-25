@@ -177,6 +177,17 @@ impl Stood {
 /// Whether a view previews maps and arrays, among what a tab keeps of its own.
 const PREVIEWS: &str = wire!("previews");
 
+/// What the details panel shows, among the same.
+const DETAILS: &str = wire!("details");
+
+const fn name_of_section(section: Section) -> &'static str {
+    match section {
+        Section::Fields => wire!("fields"),
+        Section::Json => wire!("json"),
+        Section::Metadata => wire!("metadata"),
+    }
+}
+
 const fn name_of(view: DataView) -> &'static str {
     match view {
         DataView::Table => wire!("table"),
@@ -236,6 +247,11 @@ fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Opt
             .map(|on| (PREVIEWS.to_owned(), Json::Bool(on)));
         own.extend(chosen);
     }
+    if before.section != looked.section {
+        own.retain(|(name, _)| name != DETAILS);
+        let section = name_of_section(looked.section).to_owned();
+        own.push((DETAILS.to_owned(), Json::String(section)));
+    }
     let preview = |looked: &Outlook| looked.columns.as_ref().and_then(|it| it.preview.clone());
     let record = preview(looked);
     if preview(&before) != record {
@@ -291,6 +307,10 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
             Json::Bool(on) => Some(*on),
             _ => None,
         }),
+        section: Section::ALL
+            .into_iter()
+            .find(|section| own(DETAILS) == Some(name_of_section(*section)))
+            .unwrap_or_default(),
         sort: sort_from(&state.sort),
         columns: with_preview(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,
@@ -526,6 +546,7 @@ fn without_rows(looked: &Outlook) -> Arc<Outlook> {
         view: looked.view,
         as_table: looked.as_table,
         previews: looked.previews,
+        section: looked.section,
     })
 }
 

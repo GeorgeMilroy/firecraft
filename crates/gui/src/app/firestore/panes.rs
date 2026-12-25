@@ -39,8 +39,9 @@ use gpui::{
 };
 
 use super::super::AppView;
+use super::inspector::Rest;
 use super::query::Inputs;
-use super::show::{Documents, KIND, LINE, Lines, NAME, Nodes, Showing, VALUE, fields_of};
+use super::show::{Documents, KIND, LINE, Lead, Lines, NAME, Nodes, Showing, VALUE, fields_of};
 use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
@@ -247,7 +248,9 @@ struct Beside {
     id: String,
     /// The row it shows, the state of the rows it is from, and how values are shown.
     of: (usize, u64, DisplaySettings),
-    links: Vec<Option<Reference>>,
+    links: Vec<Option<Lead>>,
+    /// Its other sections.
+    rest: Rest,
     _events: [Subscription; 2],
 }
 
@@ -274,6 +277,8 @@ pub(in crate::app) struct Pane {
     pub(super) filtered: FocusHandle,
     /// The button that begins an edit, where the focus goes when one ends.
     pub(super) begin: FocusHandle,
+    /// The edge between the table and the details.
+    pub(super) edge: FocusHandle,
 }
 
 impl Pane {
@@ -291,6 +296,14 @@ impl Pane {
 
     pub(super) fn details(&self) -> Option<&Entity<Details>> {
         self.beside.as_ref().map(|beside| &beside.panel)
+    }
+
+    pub(super) fn rest(&self) -> Option<&Rest> {
+        self.beside.as_ref().map(|beside| &beside.rest)
+    }
+
+    pub(super) fn rest_mut(&mut self) -> Option<&mut Rest> {
+        self.beside.as_mut().map(|beside| &mut beside.rest)
     }
 
     /// Where it is scrolled to, for a tab that lets go of it (UX-308). What is unfolded is not
@@ -548,6 +561,10 @@ impl AppView {
         self.panes.get(&tab)
     }
 
+    pub(super) fn pane_mut(&mut self, tab: TabId) -> Option<&mut Pane> {
+        self.panes.get_mut(&tab)
+    }
+
     /// Lets go of the views whose tab shows something else now, and brings those of the
     /// tabs in view in line with what was read. Nothing is asked of the engine.
     pub(in crate::app) fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -594,6 +611,7 @@ impl AppView {
             filter: None,
             filtered: cx.focus_handle(),
             begin: cx.focus_handle().tab_stop(true),
+            edge: cx.focus_handle().tab_stop(true),
         });
         let there = match kind {
             SpotKind::Database => {
@@ -643,6 +661,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<()> {
         let theme = Theme::of(cx);
+        let roomy = self.class_in(tab) != LayoutClass::Compact;
+        let open = self.front.sides.get(self.class).inspector.open;
+        let collection = self.front.firestore.collection_mut(tab)?;
+        if roomy && collection.looks.details.is_none() {
+            // A tab that was not shown yet: the details stand as the user left them (UX-002).
+            collection.looks.details = Some(open);
+        }
         let collection = self.front.firestore.collection(tab)?;
         let way = self.way_of(tab, collection);
         let form = collection.looks.json.form;
@@ -983,7 +1008,9 @@ impl AppView {
         let current = collection
             .current()
             .filter(|(at, _)| !collection.missing().contains(at))
-            .filter(|_| collection.looks.details && self.class_in(tab) != LayoutClass::Compact);
+            .filter(|_| {
+                collection.looks.details == Some(true) && self.class_in(tab) != LayoutClass::Compact
+            });
         let Some((at, row)) = current else {
             pane.beside = None;
             return;
@@ -1007,13 +1034,31 @@ impl AppView {
             offer(&beside.panel, cx);
         }
         let show = self.showing(collection.this());
+        let partial = collection.is_partial();
+        let spot = collection.spot_of(at);
+        let rest = |beside: &mut Beside, window: &Window, cx: &mut Context<Self>| {
+            if let Some(spot) = &spot {
+                let of = (at, row, of.1, partial);
+                self.sync_rest(
+                    tab,
+                    &mut beside.rest,
+                    &beside.panel,
+                    of,
+                    spot,
+                    &show,
+                    window,
+                    cx,
+                );
+            }
+        };
         let of = (of.0, of.1, show.settings.clone());
-        if pane.beside.as_ref().is_some_and(|beside| beside.of == of) {
+        if let Some(beside) = pane.beside.as_mut().filter(|beside| beside.of == of) {
+            rest(beside, window, cx);
             return;
         }
         let (fields, links) = fields_of(row, &show);
         // The fields that were not asked for are not said to be missing.
-        let title = if collection.is_partial() {
+        let title = if partial {
             tr!("{id} (partial)", id = row.id.as_str())
         } else {
             row.id.clone()
@@ -1031,6 +1076,7 @@ impl AppView {
                     panel.set(title, fields, cx);
                 }
             });
+            rest(beside, window, cx);
             return;
         }
         let panel =
@@ -1046,13 +1092,15 @@ impl AppView {
                 this.on_details(tab, *event, window, cx);
             },
         );
-        pane.beside = Some(Beside {
+        let beside = pane.beside.insert(Beside {
             panel,
             id: row.id.clone(),
             of,
             links,
+            rest: Rest::default(),
             _events: [shut, opened],
         });
+        rest(beside, window, cx);
     }
 
     pub(super) fn show_details(
@@ -1063,8 +1111,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
-            collection.looks.details = show;
+            collection.looks.details = Some(show);
         }
+        self.front.open_inspector(self.class, show);
         self.settle(window, cx);
         if !show && let Some(Surface::Grid(table)) = self.current_surface(tab) {
             let focus = gpui::Focusable::focus_handle(table.read(cx), cx);
@@ -1099,6 +1148,35 @@ impl AppView {
             .firestore
             .collection(tab)
             .and_then(|collection| collection.spot_of(collection.current()?.0));
+        let lead = match event {
+            Opened::Field(at) | Opened::Beside(at) | Opened::Peek(at) => self
+                .pane(tab)
+                .and_then(|pane| pane.beside.as_ref()?.links.get(at)?.clone()),
+            Opened::Section(at) => {
+                self.show_section(tab, at, window, cx);
+                return;
+            }
+            Opened::Typed(typed) => {
+                self.show_form(tab, typed, window, cx);
+                return;
+            }
+            Opened::Copy => {
+                self.copy_beside(tab, cx);
+                return;
+            }
+            Opened::Row | Opened::Edit | Opened::EditJson => None,
+        };
+        if let Some(Lead::Address(address)) = lead {
+            self.perform(Action::OpenLink(address), window, cx);
+            return;
+        }
+        let referred = || {
+            let spot = &self.pane(tab)?.spot;
+            match &lead {
+                Some(Lead::Document(to)) => Some(referred(spot, to)),
+                _ => None,
+            }
+        };
         let spot = match event {
             Opened::Edit => {
                 if let Some(spot) = current {
@@ -1106,19 +1184,20 @@ impl AppView {
                 }
                 return;
             }
+            Opened::EditJson => {
+                if let Some(spot) = current {
+                    self.edit_as_json(tab, spot, window, cx);
+                }
+                return;
+            }
+            Opened::Section(_) | Opened::Typed(_) | Opened::Copy => None,
             Opened::Row => current,
-            Opened::Beside(at) => {
-                let spot = self.pane(tab).and_then(|pane| {
-                    let links = &pane.beside.as_ref()?.links;
-                    Some(referred(&pane.spot, links.get(at)?.as_ref()?))
-                });
+            Opened::Beside(_) => {
+                let spot = referred();
                 self.open_beside(spot, window, cx);
                 return;
             }
-            Opened::Field(at) | Opened::Peek(at) => self.pane(tab).and_then(|pane| {
-                let links = &pane.beside.as_ref()?.links;
-                Some(referred(&pane.spot, links.get(at)?.as_ref()?))
-            }),
+            Opened::Field(_) | Opened::Peek(_) => referred(),
         };
         if let (Opened::Peek(_), Some(spot)) = (event, &spot) {
             self.peek_at(spot.clone(), window, cx);

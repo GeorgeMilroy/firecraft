@@ -1,0 +1,224 @@
+//! The details beside a table: their sections, how wide they are, and what they say of a document
+//! close to its size limit. Nothing of it is read again.
+
+use firecraft_gui::app::AppView;
+use firecraft_ports::PlatformKind;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::tree::Node;
+use serde_json::json;
+
+use crate::editing::{beside, select};
+use crate::firestore::{DEFAULT, collection, shop, stocked, tabs};
+use crate::pictures::{ending, everywhere};
+use crate::rig::{Rig, window};
+use crate::say::{assert_says, has, says};
+
+const EDGE: &str = "Width of the details";
+
+/// The segment `name` of the details, which stand at the right of what else has one of that name.
+fn segment(stage: &mut Stage<AppView>, name: &str) -> Node {
+    let tree = stage.tree();
+    let left = |node: &Node| node.bounds.map_or(0.0, |[left, ..]| left);
+    tree.all("RadioButton")
+        .filter(|node| node.name == name)
+        .max_by(|a, b| left(a).total_cmp(&left(b)))
+        .cloned()
+        .unwrap_or_else(|| panic!("no segment is called {name}"))
+}
+
+fn show(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    let segment = segment(stage, name);
+    stage.click(&segment);
+    rig.settle(stage);
+}
+
+/// The pictures of a window that has room for the details.
+pub fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    for setup in everywhere() {
+        let ending = ending(setup);
+        if ["light-1280", "dark-1280", "light-800"].contains(&ending.as_str()) {
+            rig.adapt(stage, setup);
+            stage.matches(&format!("{name}-{ending}"));
+        }
+    }
+}
+
+fn width(stage: &mut Stage<AppView>) -> f64 {
+    let node = stage.node("Splitter", EDGE);
+    node.number.expect("the edge has a value")
+}
+
+fn users(rig: &Rig, wide: f32) -> Stage<AppView> {
+    let mut stage = rig.mount(window(wide, 900.0));
+    collection(rig, &mut stage, "users");
+    stage
+}
+
+#[test]
+fn the_details_have_the_fields_the_json_and_what_is_known_of_the_document() {
+    covers!(UI: "FS-027");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let sent = rig.network.ever_sent().len();
+    assert_eq!(
+        segment(&mut stage, "Fields").toggled.as_deref(),
+        Some("True")
+    );
+    show(&rig, &mut stage, "JSON");
+    assert_says(
+        &mut stage,
+        "\"$timestamp\": \"2024-02-11T09:30:00.000000Z\"",
+    );
+    show(&rig, &mut stage, "Plain");
+    assert_says(&mut stage, "Plain JSON loses the types of values.");
+    assert!(!says(&mut stage, "$timestamp"));
+    show(&rig, &mut stage, "Typed");
+    drawn(&rig, &mut stage, "details-json");
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+
+    // They follow what is selected, in the section that is shown.
+    select(&rig, &mut stage, "berto");
+    assert_says(
+        &mut stage,
+        "\"$timestamp\": \"2024-03-02T14:05:12.250000Z\"",
+    );
+    show(&rig, &mut stage, "Metadata");
+    assert_says(&mut stage, "users/berto");
+    for fact in ["Size, estimated", "Created", "Last changed"] {
+        assert_says(&mut stage, fact);
+    }
+    drawn(&rig, &mut stage, "details-metadata");
+    assert_eq!(rig.network.ever_sent().len(), sent, "nothing is read again");
+}
+
+#[test]
+fn the_json_beside_a_table_is_copied_whole_and_edited_as_typed_json() {
+    covers!(UI: "UX-111", "FS-027");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    show(&rig, &mut stage, "JSON");
+    rig.click(&mut stage, "Button", "Copy all");
+    let copied = stage.clipboard().expect("something was copied");
+    assert!(
+        copied.starts_with("{\n") && copied.contains("\"$timestamp\""),
+        "{copied}"
+    );
+    rig.click(&mut stage, "Button", "Edit as Typed JSON");
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    assert!(text.value.contains("$timestamp"), "{}", text.value);
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some("Fields as Typed JSON"));
+}
+
+#[test]
+fn the_text_of_a_collection_and_of_a_document_leads_to_typed_json() {
+    covers!(UI: "UX-111");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "RadioButton", "JSON");
+    let tree = stage.tree();
+    let line = tree
+        .all("GridCell")
+        .find(|cell| cell.name.contains("Berto Example"))
+        .expect("the text holds the name")
+        .clone();
+    stage.click(&line);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Edit as Typed JSON");
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    assert!(text.value.contains("Berto Example"), "{}", text.value);
+}
+
+#[test]
+fn the_details_are_opened_and_closed_with_the_keyboard() {
+    covers!(UI: "UX-002");
+    let rig = stocked();
+    let mut stage = users(&rig, 1_280.0);
+    select(&rig, &mut stage, "berto");
+    rig.press(&mut stage, "secondary-i");
+    assert!(has(&mut stage, "Splitter", EDGE));
+    assert_says(&mut stage, "Berto Example");
+    rig.press(&mut stage, "secondary-i");
+    assert!(!has(&mut stage, "Splitter", EDGE));
+
+    // Where one region is shown at a time they are a page: the document in its tab.
+    rig.adapt(&mut stage, window(360.0, 800.0));
+    let open = tabs(&mut stage).len();
+    rig.press(&mut stage, "secondary-i");
+    assert!(!has(&mut stage, "Splitter", EDGE));
+    assert_eq!(tabs(&mut stage).len(), open, "none is pointed at");
+    for _ in 0..30 {
+        rig.press(&mut stage, "tab");
+        let tree = stage.tree();
+        if tree.focused().is_some_and(|node| node.role == "ListItem") {
+            break;
+        }
+    }
+    rig.press(&mut stage, "down");
+    rig.press(&mut stage, "secondary-i");
+    assert!(has(&mut stage, "Button", "Edit"), "{:?}", tabs(&mut stage));
+    assert_says(&mut stage, "Berto Example");
+}
+
+#[test]
+fn the_details_are_as_wide_as_the_user_made_them_also_after_a_restart() {
+    covers!(UI: "UX-002");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let usual = width(&mut stage);
+    let at = stage.node("Splitter", EDGE).middle();
+    stage.drag(at, (at.0 - 100.0, at.1));
+    rig.settle(&mut stage);
+    let dragged = width(&mut stage);
+    assert!((dragged - usual - 100.0).abs() < 6.0, "{usual} {dragged}");
+    // The table stays usable beside them.
+    let at = stage.node("Splitter", EDGE).middle();
+    stage.drag(at, (10.0, at.1));
+    rig.settle(&mut stage);
+    let (_, most) = stage.node("Splitter", EDGE).range.expect("a range");
+    assert!((width(&mut stage) - most).abs() < 1.0 && most < 1_000.0);
+    // With the keys too, and back to the usual width by two presses.
+    let edge = stage.node("Splitter", EDGE);
+    stage.click(&edge);
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some(EDGE));
+    let from = width(&mut stage);
+    rig.press(&mut stage, "right");
+    let kept = width(&mut stage);
+    assert!(kept < from, "{from} {kept}");
+
+    // Another class has a width of its own.
+    rig.adapt(&mut stage, window(1_600.0, 900.0));
+    assert!((width(&mut stage) - usual).abs() < 1.0);
+    rig.settle(&mut stage);
+    drop(stage);
+
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    again.network.firestore(shop);
+    let mut stage = again.mount(window(1_280.0, 1_600.0));
+    again.settle(&mut stage);
+    again.click(&mut stage, "Button", "Load");
+    assert!((width(&mut stage) - kept).abs() < 1.0, "{kept}");
+}
+
+#[test]
+fn a_document_close_to_its_limit_says_so_beside_the_table_and_where_it_is_edited() {
+    covers!(UI: "FS-029");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        let text = "x".repeat(950_000);
+        firestore.put(DEFAULT, "big/one", json!({"text": {"stringValue": text}}));
+    });
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    collection(&rig, &mut stage, "big");
+    rig.click(&mut stage, "Button", "Details");
+    select(&rig, &mut stage, "one");
+    let close = "close to the 1,048,576 that a document of this database may have";
+    assert_says(&mut stage, close);
+    drawn(&rig, &mut stage, "details-near-limit");
+    rig.adapt(&mut stage, window(1_280.0, 900.0));
+    rig.click(&mut stage, "Button", "Edit");
+    assert_says(&mut stage, close);
+}

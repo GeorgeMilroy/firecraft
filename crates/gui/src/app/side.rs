@@ -15,8 +15,8 @@ use firecraft_ui_core::tokens::shape::{HALF, SPLITTER_STEP, SPLITTER_STEP_LARGE}
 use firecraft_ui_core::tokens::shell::SIDE_MAX_SHARE;
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, DragMoveEvent, Empty, KeyDownEvent, Orientation, Role, ScrollHandle, Stateful,
-    Window, div, px,
+    Context, Div, DragMoveEvent, Empty, KeyDownEvent, MouseButton, Orientation, Role, ScrollHandle,
+    Stateful, Window, div, px,
 };
 
 use super::AppView;
@@ -174,6 +174,7 @@ impl AppView {
         }
         let held = self.handles.side.contains_focused(window, cx);
         self.perform(Action::ToggleNavigator, window, cx);
+        self.keep_panels(cx);
         let open = self.front.sides.get(self.class).navigator.open;
         if open && overlays(self.class) {
             window.focus(&self.handles.close_side, cx);
@@ -262,7 +263,16 @@ impl AppView {
                 };
                 cx.stop_propagation();
                 this.set_side_width(width, window, cx);
+                this.keep_panels(cx);
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.keep_panels(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.keep_panels(cx)),
+            )
             .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row)))
     }
 

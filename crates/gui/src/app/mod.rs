@@ -522,7 +522,9 @@ impl AppView {
         if event.is_held {
             return;
         }
-        if action == Action::ToggleNavigator {
+        if action == Action::ToggleInspector {
+            self.toggle_inspector(window, cx);
+        } else if action == Action::ToggleNavigator {
             self.toggle_navigator(window, cx);
         } else {
             self.perform(action, window, cx);
@@ -539,6 +541,9 @@ impl AppView {
         }
         if pressed(shortcuts::TOGGLE_NAVIGATOR) {
             return Some(Action::ToggleNavigator);
+        }
+        if pressed(shortcuts::TOGGLE_INSPECTOR) && self.has_inspector() {
+            return Some(Action::ToggleInspector);
         }
         if pressed(shortcuts::SETTINGS) {
             return Some(Action::OpenSettings(None));

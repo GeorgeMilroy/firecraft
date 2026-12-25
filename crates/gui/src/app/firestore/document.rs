@@ -3,10 +3,11 @@
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::document::{Document, Found, Section, size_of};
+use firecraft_ui_core::app::front::firestore::document::{Document, Found, Section, Size, size_of};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::dates::{number, size as in_units};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -15,7 +16,7 @@ use gpui::{AnyElement, Context, div};
 use super::super::AppView;
 use super::super::parts::{banner, caption, empty, facts, id_of, say};
 use super::panes::{Surface, Way};
-use super::show::times_of;
+use super::show::{Showing, times_of};
 use super::tab::{foot_strip, middle, read};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
@@ -23,7 +24,7 @@ use crate::icons::Icon;
 use crate::text::Type;
 use crate::theme::Theme;
 
-const fn section_id(section: Section) -> &'static str {
+pub(super) const fn section_id(section: Section) -> &'static str {
     match section {
         Section::Fields => "fields",
         Section::Json => "json",
@@ -31,12 +32,71 @@ const fn section_id(section: Section) -> &'static str {
     }
 }
 
-const fn section_icon(section: Section) -> Icon {
+pub(super) const fn section_icon(section: Section) -> Icon {
     match section {
         Section::Fields => Icon::ListTree,
         Section::Json => Icon::Braces,
         Section::Metadata => Icon::Info,
     }
+}
+
+/// What is said of a document close to the size its edition allows or above it (FS-029).
+pub(super) fn near_said(size: &Size) -> Option<String> {
+    size.is_near().then(|| near_words(size.bytes, size.limit))
+}
+
+/// The same of a size of `bytes`, which is close to `limit` or above it.
+pub(super) fn near_words(bytes: u64, limit: u64) -> String {
+    let (size, most) = (number(bytes), number(limit));
+    if bytes > limit {
+        tr!(
+            "The document has about {bytes} bytes, more than the {limit} that a document of this \
+             database may have.",
+            bytes = size,
+            limit = most
+        )
+    } else {
+        tr!(
+            "The document has about {bytes} bytes, close to the {limit} that a document of this \
+             database may have.",
+            bytes = size,
+            limit = most
+        )
+    }
+}
+
+/// What is known of the document of `row` at `spot` besides its fields (FS-028). Of one that was
+/// read in `part`, neither the number of its fields nor its size is known.
+pub(super) fn facts_of(
+    spot: &Spot,
+    row: &DataRow,
+    size: Option<&Size>,
+    part: bool,
+    show: &Showing,
+) -> Vec<(String, String, Type)> {
+    let mut rows = vec![
+        (tr!("Path"), spot.path().unwrap_or_default().to_owned()),
+        (tr!("ID"), spot.id().to_owned()),
+    ];
+    rows.extend(times_of(row, show));
+    let fields = number(row.fields.len());
+    rows.push(if part {
+        (tr!("Fields that were read"), fields)
+    } else {
+        (tr!("Fields"), fields)
+    });
+    if let Some(size) = size {
+        rows.push((
+            tr!("Size, estimated"),
+            tr!(
+                "{size} of {limit}",
+                size = in_units(size.bytes),
+                limit = in_units(size.limit)
+            ),
+        ));
+    }
+    let mono = |(name, value)| (name, value, Type::MonoSmall);
+    rows.into_iter().map(mono).collect()
 }
 
 impl AppView {
@@ -165,19 +225,14 @@ impl AppView {
     /// The warning of a document close to the size its edition allows (FS-029).
     fn near_limit(&self, spot: &Spot, document: &Document, theme: &Theme) -> Option<AnyElement> {
         let size = size_of(spot, document.row()?, self.front.firestore.edition(spot))?;
-        size.is_near().then(|| {
+        near_said(&size).map(|said| {
             div()
                 .flex_none()
                 .p(theme.space.s)
                 .child(banner(
                     "near-limit",
                     Status::Warning,
-                    &tr!(
-                        "The document has about {bytes} bytes, close to the {limit} that a \
-                         document of this database may have.",
-                        bytes = number(size.bytes),
-                        limit = number(size.limit)
-                    ),
+                    &said,
                     Vec::new(),
                     theme,
                 ))
@@ -231,31 +286,8 @@ impl AppView {
             return div().into_any_element();
         };
         let show = self.showing(document.this());
-        let mut rows = vec![
-            (
-                tr!("Path"),
-                spot.path().unwrap_or_default().to_owned(),
-                Type::MonoSmall,
-            ),
-            (tr!("ID"), spot.id().to_owned(), Type::MonoSmall),
-        ];
-        rows.extend(
-            times_of(row, &show)
-                .into_iter()
-                .map(|(name, time)| (name, time, Type::MonoSmall)),
-        );
-        rows.push((tr!("Fields"), number(row.fields.len()), Type::MonoSmall));
-        if let Some(size) = size_of(spot, row, self.front.firestore.edition(spot)) {
-            rows.push((
-                tr!("Size, estimated"),
-                tr!(
-                    "{size} of {limit}",
-                    size = in_units(size.bytes),
-                    limit = in_units(size.limit)
-                ),
-                Type::MonoSmall,
-            ));
-        }
+        let size = size_of(spot, row, self.front.firestore.edition(spot));
+        let rows = facts_of(spot, row, size.as_ref(), false, &show);
         let stacked = self.drawn_class() == LayoutClass::Compact;
         middle(
             "document-facts",

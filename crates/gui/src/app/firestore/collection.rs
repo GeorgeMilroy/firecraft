@@ -13,6 +13,7 @@ use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates;
+use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
@@ -29,6 +30,7 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
 use crate::components::tag::{Tag, Tone};
 use crate::icons::Icon;
+use crate::keys;
 use crate::text::Type;
 use crate::theme::Theme;
 
@@ -229,9 +231,10 @@ impl AppView {
                 }))
                 .into_any_element()
         } else {
-            let details = collection.looks.details;
+            let details = collection.looks.details == Some(true);
             Button::new("details", tr!("Details"))
                 .icon(Icon::PanelRight)
+                .shortcut(keys::shown(shortcuts::TOGGLE_INSPECTOR))
                 .tip(tr!(
                     "Shows the fields of the selected document beside the table"
                 ))
@@ -303,7 +306,7 @@ impl AppView {
             });
         let taker = (self.is_web() && way == Way::Table).then(|| self.takes_cells(tab, cx));
         let edit = self.edit_in(tab);
-        let details = (way == Way::Table && collection.looks.details)
+        let details = (way == Way::Table && collection.looks.details == Some(true))
             .then(|| match (edit, pane.and_then(|pane| pane.details())) {
                 (Some(edit), _) => self.edit_panel(edit, true, theme, cx),
                 (None, Some(details)) => details.clone().into_any_element(),
@@ -342,15 +345,12 @@ impl AppView {
                     .flex()
                     .child(div().flex_1().min_w_0().h_full().children(surface))
                     .children(taker)
-                    .children(details.map(|details| {
-                        div()
-                            .flex_none()
-                            .w(px(theme.widths.details))
-                            .h_full()
-                            .border_l(theme.hairline)
-                            .border_color(c.border)
-                            .child(details)
-                    })),
+                    .map(|el| match details.zip(pane) {
+                        Some((shown, pane)) => {
+                            self.with_inspector(tab, el, shown, &pane.edge, theme, cx)
+                        }
+                        None => el,
+                    }),
             )
             .into_any_element()
     }
@@ -432,7 +432,28 @@ impl AppView {
             .child(fold("fold-all", tr!("Fold all"), true))
             .child(fold("unfold-all", tr!("Unfold all"), false))
             .child(copy_all)
+            .child(self.json_button(tab, cx))
             .into_any_element()
+    }
+
+    /// What leads from the text, which is read-only, to editing the document that it means
+    /// (UX-111).
+    fn json_button(&self, tab: TabId, cx: &mut Context<Self>) -> Button {
+        let button = Button::new("edit-as-json", tr!("Edit as Typed JSON"))
+            .icon(Icon::Pencil)
+            .height(Height::Compact);
+        // Of several lines none is looked for among all that are selected, in every frame.
+        let of_one = match self.pane(tab).and_then(|pane| pane.surface(Way::Json)) {
+            Some(Surface::Grid(table)) => table.read(cx).selected().len() <= 1,
+            _ => true,
+        };
+        let one = of_one.then(|| self.meant(tab, None, cx)).flatten();
+        let Some(spot) = one.and_then(|meant| meant.one) else {
+            return button.disabled(tr!("Point at a line of one document first."));
+        };
+        self.begins_edit(button, &spot, cx, move |this, spot, window, cx| {
+            this.edit_as_json(tab, spot, window, cx);
+        })
     }
 
     /// The time of a read as the server gives it, in the user's form.

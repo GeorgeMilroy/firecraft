@@ -358,7 +358,10 @@ impl AppView {
             .finding
             .as_ref()
             .is_some_and(|open| has_focus(open.field.focus_handle(cx)));
-        let in_details = details.is_some_and(|details| details.read(cx).has_focus(window, cx));
+        let in_details = details.is_some_and(|details| {
+            let details = details.read(cx);
+            details.shows_fields() && details.has_focus(window, cx)
+        });
         if let Some(open) = &mut self.finding {
             if !in_bar {
                 open.opener = Opener::remember(window, cx);

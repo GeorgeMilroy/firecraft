@@ -9,12 +9,14 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Stateful, Subscription, Window, div, px,
+    AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, Role, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    div, px,
 };
 
 use super::Use;
 use super::button::{Button, Height, Kind};
+use super::choice::{Choice, Item};
 use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
@@ -49,6 +51,26 @@ pub enum Opened {
     Beside(usize),
     /// The same, to be shown over the view.
     Peek(usize),
+    /// The section at this place among those offered.
+    Section(usize),
+    /// The JSON with the types of its values, or without them.
+    Typed(bool),
+    /// The JSON on the clipboard.
+    Copy,
+    /// The row, to be edited as Typed JSON.
+    EditJson,
+}
+
+/// What the panel shows below its title in place of the fields.
+#[derive(Clone, Default)]
+pub enum Body {
+    /// The fields, with the filter over them.
+    #[default]
+    Fields,
+    /// The row as JSON, with its types or without them.
+    Json { text: AnyView, typed: bool },
+    /// What is known of the row besides its fields.
+    Facts(AnyView),
 }
 
 /// A field of the row.
@@ -218,6 +240,11 @@ pub struct Details {
     open: Option<SharedString>,
     /// What is around it names it and closes it.
     bare: bool,
+    /// The names of the sections to choose from, and the chosen one.
+    sections: Option<(Vec<Item>, usize)>,
+    body: Body,
+    /// What the user has to know of the row.
+    warning: Option<SharedString>,
     /// The button that edits the row, and whether it can be edited now.
     edit: Option<(FocusHandle, Use)>,
     filter: Entity<TextField>,
@@ -265,6 +292,9 @@ impl Details {
             fields,
             open: None,
             bare: false,
+            sections: None,
+            body: Body::Fields,
+            warning: None,
             edit: None,
             filter,
             links: HashMap::new(),
@@ -483,6 +513,91 @@ impl Details {
         }
     }
 
+    /// Offers `items` as the sections of the panel, of which the one at `chosen` is `body`.
+    pub fn set_sections(
+        &mut self,
+        items: Vec<Item>,
+        chosen: usize,
+        body: Body,
+        cx: &mut Context<Self>,
+    ) {
+        self.sections = Some((items, chosen));
+        self.body = body;
+        cx.notify();
+    }
+
+    /// Says `warning` over what is shown, or nothing any more.
+    pub fn set_warning(&mut self, warning: Option<String>, cx: &mut Context<Self>) {
+        let warning = warning.map(SharedString::from);
+        if self.warning != warning {
+            self.warning = warning;
+            cx.notify();
+        }
+    }
+
+    /// Whether the fields are shown, which Find searches here.
+    #[must_use]
+    pub const fn shows_fields(&self) -> bool {
+        matches!(self.body, Body::Fields)
+    }
+
+    /// The choice between the sections.
+    fn choice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let (items, chosen) = self.sections.clone()?;
+        let choose = cx.listener(|_, at: &usize, _, cx| cx.emit(Opened::Section(*at)));
+        let choice = Choice::segments("details-section", tr!("Show"), items, chosen)
+            .compact()
+            .on_choose(move |at, window, cx| choose(&at, window, cx));
+        let row = div()
+            .flex_none()
+            .w_full()
+            .px(theme.space.s)
+            .pt(theme.space.s);
+        Some(row.child(choice))
+    }
+
+    /// The line over the JSON: which JSON it is, copying it, and editing it.
+    fn json_line(&self, typed: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let choose = cx.listener(|_, at: &usize, _, cx| cx.emit(Opened::Typed(*at == 0)));
+        let forms = vec![
+            Item::new("typed", tr!("Typed")),
+            Item::new("plain", tr!("Plain")),
+        ];
+        let forms = Choice::segments("details-json", tr!("JSON as"), forms, usize::from(!typed))
+            .compact()
+            .on_choose(move |at, window, cx| choose(&at, window, cx));
+        let copy = Button::new("details-copy", tr!("Copy all"))
+            .icon(Icon::Copy)
+            .kind(Kind::Quiet)
+            .height(Height::Compact)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Opened::Copy)));
+        let edit = self.edit.as_ref().map(|(_, usable)| {
+            Button::new("details-edit-json", tr!("Edit as Typed JSON"))
+                .icon(Icon::Pencil)
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .usable(usable.clone())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Opened::EditJson)))
+        });
+        let said = (!typed).then(|| tr!("Plain JSON loses the types of values."));
+        let line = div().flex_none().w_full().flex().flex_wrap().items_center();
+        line.gap(theme.space.xs)
+            .p(theme.space.s)
+            .border_b(theme.hairline)
+            .border_color(theme.colors.border)
+            .child(forms)
+            .child(copy)
+            .children(edit)
+            .children(said.map(|said| {
+                div()
+                    .id("details-plain")
+                    .semantics(Role::Label, said.clone(), States::default())
+                    .typeset(Type::Caption, theme)
+                    .text_color(theme.colors.text_secondary)
+                    .child(said)
+            }))
+    }
+
     /// Shows the same row again, whose fields may have changed. What is in view and what has the
     /// focus stay.
     pub fn renew(&mut self, fields: Vec<Field>, cx: &mut Context<Self>) {
@@ -529,7 +644,7 @@ impl Render for Details {
         let at_end = inview::is_at_end(&self.scroll);
         let fields = self.drawn(&theme, window, cx);
         let none = self.fits.is_empty();
-        div()
+        let panel = div()
             .id("details")
             .track_focus(&self.place)
             .semantics(Role::Complementary, self.title.clone(), States::default())
@@ -576,6 +691,38 @@ impl Render for Details {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                     )
             }))
+            .children(self.choice(&theme, cx))
+            .children(self.warning.clone().map(|warning| {
+                div()
+                    .id("details-warning")
+                    .semantics(Role::Label, warning.clone(), States::default())
+                    .flex_none()
+                    .w_full()
+                    .px(theme.space.m)
+                    .pt(theme.space.s)
+                    .typeset(Type::Small, &theme)
+                    .text_color(c.warning)
+                    .child(warning)
+            }));
+        let whole = match &self.body {
+            Body::Fields => None,
+            Body::Json { text, typed } => {
+                let (text, line) = (text.clone(), self.json_line(*typed, &theme, cx));
+                Some(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(line)
+                        .child(div().flex_1().min_h_0().w_full().child(text)),
+                )
+            }
+            Body::Facts(facts) => Some(div().size_full().child(facts.clone())),
+        };
+        if let Some(whole) = whole {
+            return panel.child(div().flex_1().min_h_0().w_full().child(whole));
+        }
+        panel
             .child(
                 div()
                     .flex_none()

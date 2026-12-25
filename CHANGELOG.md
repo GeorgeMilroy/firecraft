@@ -793,6 +793,11 @@ All notable changes to FireCraft are recorded here. The format follows
 - A web address in a value is opened from the menu of its cell or field, and one in the answer of a
   refused query from its message, after a question that shows all of it, its host and every hidden
   character.
+- The details beside a table show a document's fields, its JSON with or without types, and what is
+  known of it: its path, times, number of fields and estimated size against the limit. They open and
+  close with a button or `Mod+I`, are as wide as the user drags them, and are as they were left after
+  a restart. A document near its size limit says so there and in its editor, with both numbers.
+- **Edit as Typed JSON** leads from the JSON of a document to its editor.
 
 ### Changed
 

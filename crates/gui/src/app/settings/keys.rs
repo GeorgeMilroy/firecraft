@@ -45,6 +45,10 @@ impl AppView {
                 tr!("Show or hide the navigator"),
                 Some(shortcuts::TOGGLE_NAVIGATOR),
             ),
+            (
+                tr!("Show or hide the details"),
+                Some(shortcuts::TOGGLE_INSPECTOR),
+            ),
             (tr!("Go to a path"), Some(shortcuts::GO_TO_PATH)),
             (tr!("Choose a database"), own(shortcuts::DATABASE_PICKER)),
             (

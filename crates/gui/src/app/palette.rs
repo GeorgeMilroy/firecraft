@@ -199,6 +199,15 @@ impl AppView {
             .shortcut(Some(keys::shown(shortcuts::TOGGLE_NAVIGATOR)))
             .into(),
         ];
+        if self.has_inspector() {
+            let toggle = Deed::does(
+                tr!("Show or hide the details"),
+                Some(Icon::PanelRight),
+                Self::toggle_inspector,
+            );
+            let keys = keys::shown(shortcuts::TOGGLE_INSPECTOR);
+            offers.push(toggle.shortcut(Some(keys)).into());
+        }
         if self.has_databases() {
             let keys = (!self.is_web()).then(|| keys::shown(shortcuts::DATABASE_PICKER));
             offers.push(

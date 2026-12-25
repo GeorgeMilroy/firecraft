@@ -31,6 +31,7 @@ mod growing;
 mod guarded;
 mod home;
 mod ids;
+mod inspecting;
 mod keeping;
 mod library;
 mod lines;

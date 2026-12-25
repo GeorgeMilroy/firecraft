@@ -34,6 +34,7 @@ pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
 use super::counting::counted;
+use super::document::Section;
 use super::halted::{Halted, Why};
 use super::library::{Mark, Origin};
 use super::many::Among;
@@ -48,7 +49,7 @@ use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
 use super::words::{Sought, after_unreadable, is_unreadable};
 use crate::app::view::said;
-use crate::data_views::json_state::{JsonViewState, Prepared};
+use crate::data_views::json_state::{JsonForm, JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
@@ -91,8 +92,13 @@ pub struct Looks {
     /// Whether maps and arrays are previewed on their line, where the user chose it for this view
     /// (UX-204). Without a choice, Settings says it.
     pub previews: Option<bool>,
-    /// The details panel is open.
-    pub details: bool,
+    /// Whether the details panel is open; none until the tab is shown, which opens it as the
+    /// user left it in a window of this width (UX-002).
+    pub details: Option<bool>,
+    /// What the details panel shows of the current document (FS-027).
+    pub section: Section,
+    /// Which JSON that is.
+    pub beside: JsonForm,
     /// The runs of the database are shown in place of the written query.
     pub runs: bool,
     /// The runs of the whole database, not only those that read this collection.
@@ -112,6 +118,7 @@ impl std::fmt::Debug for Looks {
             .field(wire!("as_table"), &self.as_table)
             .field(wire!("previews"), &self.previews)
             .field(wire!("details"), &self.details)
+            .field(wire!("section"), &self.section)
             .field(wire!("runs"), &self.runs)
             .field(wire!("open"), &self.open.len())
             .field(wire!("json"), &self.json)
@@ -355,6 +362,8 @@ pub(super) struct Outlook {
     pub as_table: bool,
     /// Whether maps and arrays are previewed, when that was chosen for this view (UX-204).
     pub previews: Option<bool>,
+    /// What the details show.
+    pub section: Section,
     /// The order of FireCraft's own that the loaded rows stand in.
     pub sort: Vec<SortKey>,
     /// The layout of the columns, when the user arranged them.
@@ -373,7 +382,7 @@ pub(super) struct Kept {
     by: Source,
     runs: Runs,
     looked: Arc<Outlook>,
-    details: bool,
+    details: Option<bool>,
 }
 
 /// How the query that is written came here, and what was answered to it.
@@ -533,7 +542,7 @@ impl Kept {
             by,
             runs,
             looked,
-            details: false,
+            details: None,
         }
     }
 
@@ -788,6 +797,7 @@ impl Collection {
         collection.looks.view = looked.view;
         collection.looks.as_table = looked.as_table;
         collection.looks.previews = looked.previews;
+        collection.looks.section = looked.section;
         collection.looks.details = kept.details;
         let plain = collection.plain();
         let same = again || kept.by == plain;
@@ -811,7 +821,7 @@ impl Collection {
         let by = self.asked_by();
         let details = self.looks.details;
         let looked = self.outlook();
-        let looks = details || looked != Outlook::default();
+        let looks = details == Some(true) || looked != Outlook::default();
         let filters = !self.filter.is_empty();
         let anything = by != self.plain() || !self.builder.is_blank() || looks || filters;
         anything.then(|| Kept {
@@ -832,6 +842,7 @@ impl Collection {
             view: self.looks.view,
             as_table: self.looks.as_table,
             previews: self.looks.previews,
+            section: self.looks.section,
             sort: if stands {
                 self.shown.sort.clone()
             } else {

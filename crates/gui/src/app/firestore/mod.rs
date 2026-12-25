@@ -16,6 +16,7 @@ mod document;
 pub(super) mod expanded;
 pub(super) mod finding;
 pub(super) mod going;
+mod inspector;
 pub(super) mod library;
 mod marking;
 mod meant;

@@ -31,6 +31,7 @@ pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer};
 use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
+use super::document::near_words;
 use super::meant::Meant;
 use super::panes::{Surface, Way};
 use super::placed::Waiting;
@@ -65,15 +66,22 @@ struct Notice {
     undoes: bool,
 }
 
+/// Where typing begins in a document.
+enum BeginsAt {
+    /// At the field that these names lead to; with `true` its type is chosen first.
+    Field(Vec<String>, bool),
+    /// In the whole of it as Typed JSON.
+    Json,
+}
+
 /// What the view keeps itself for the documents that are edited.
 pub(in crate::app) struct Editors {
     /// By the number of the edit.
     open: HashMap<u64, Editor>,
     /// The document that the user asked to edit, whose editor gets the focus.
     begun: Option<Spot>,
-    /// The names that lead to the field where typing begins there, and whether its type is chosen
-    /// first.
-    begun_at: Option<(Vec<String>, bool)>,
+    /// Where typing begins there; at its first field when that is not said.
+    begun_at: Option<BeginsAt>,
     /// A document that is opened for something else.
     pub(super) waiting: Option<Waiting>,
     /// The edit that was shown last.
@@ -190,7 +198,7 @@ impl AppView {
         let collection = state.collection(tab)?;
         let beside = self.class_in(tab) != LayoutClass::Compact
             && self.way_of(tab, collection) == Way::Table
-            && collection.looks.details;
+            && collection.looks.details == Some(true);
         let (at, _) = collection.current().filter(|_| beside)?;
         (!collection.missing().contains(&at))
             .then(|| collection.spot_of(at))
@@ -253,7 +261,19 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editors.begun_at = Some((path, kind));
+        self.editors.begun_at = Some(BeginsAt::Field(path, kind));
+        self.begin_edit(tab, spot, window, cx);
+    }
+
+    /// The same, as Typed JSON (UX-111).
+    pub(super) fn edit_as_json(
+        &mut self,
+        tab: TabId,
+        spot: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors.begun_at = Some(BeginsAt::Json);
         self.begin_edit(tab, spot, window, cx);
     }
 
@@ -292,7 +312,7 @@ impl AppView {
             return false;
         };
         collection.looks.view = DataView::Table;
-        collection.looks.details = true;
+        collection.looks.details = Some(true);
         collection.select([place], Some(place));
         let selected = collection.selected().clone();
         if let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(Way::Table))
@@ -431,7 +451,8 @@ impl AppView {
             let at = self.editors.begun_at.take();
             if let Some(editor) = shown.and_then(|number| self.editors.open.get(&number)) {
                 editor.view.clone().update(cx, |view, cx| match at {
-                    Some((path, kind)) => view.begin_at(&path, kind, window, cx),
+                    Some(BeginsAt::Field(path, kind)) => view.begin_at(&path, kind, window, cx),
+                    Some(BeginsAt::Json) => view.switch(Form::Json, window, cx),
                     None => view.begin(window, cx),
                 });
             }
@@ -556,6 +577,19 @@ impl AppView {
             Some(pane) => button.focus(pane.begin.clone()),
             None => button,
         };
+        self.begins_edit(button, spot, cx, move |this, spot, window, cx| {
+            this.edit_document(tab, spot, window, cx);
+        })
+    }
+
+    /// `button` as one that begins to edit the document at `spot` by `how`, or says why not.
+    pub(super) fn begins_edit(
+        &self,
+        button: Button,
+        spot: &Spot,
+        cx: &mut Context<Self>,
+        how: impl Fn(&mut Self, Spot, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Button {
         if let Some(reason) = self.why_not_written(spot) {
             return button.disabled(reason);
         }
@@ -565,7 +599,7 @@ impl AppView {
         }
         let spot = spot.clone();
         button.on_click(cx.listener(move |this, _, window, cx| {
-            this.edit_document(tab, spot.clone(), window, cx);
+            how(this, spot.clone(), window, cx);
         }))
     }
 
@@ -648,12 +682,8 @@ impl AppView {
                 tr!("Nothing is changed")
             }
         });
-        let size = verdict.size.filter(|size| size.warn).map(|size| {
-            tr!(
-                "{percent}% of the size a document can have",
-                percent = size.percent()
-            )
-        });
+        let size = verdict.size.filter(|size| size.warn);
+        let size = size.map(|size| near_words(size.size, size.limit));
         let bar = strip("edit-bar", theme)
             .semantics(Role::Toolbar, title.clone(), States::default())
             .border_b(theme.hairline)

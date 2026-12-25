@@ -24,6 +24,7 @@ pub mod links;
 pub mod marking;
 pub mod overview;
 pub mod palette;
+pub mod panels;
 pub mod saving;
 pub mod session;
 pub mod settings;
@@ -148,6 +149,8 @@ pub enum Action {
     /// Adds the sign-in found on this device.
     AddFound(Chosen),
     ToggleNavigator,
+    /// The details of the table in front. The view does it: which documents are meant is its.
+    ToggleInspector,
     OpenConnection(String),
     ShowTab(TabId),
     CloseTab(TabId),
@@ -396,12 +399,7 @@ impl Front {
             tab_question: None,
             opens: None,
             destination: Destination::Start,
-            sides: PerClass {
-                compact: Sides::new(false, false),
-                medium: Sides::new(false, false),
-                expanded: Sides::new(true, false),
-                wide: Sides::new(true, false),
-            },
+            sides: panels::sides_of(&firecraft_engine::settings::Panels::default()),
             active: None,
             saved: None,
             reopening: None,
@@ -425,9 +423,10 @@ impl Front {
         let changes = self.engine.engine().take_changes();
         let previous = std::mem::replace(&mut self.state, state.clone());
 
-        let zone = self.preferences().time_zone;
+        let (zone, panels) = (self.preferences().time_zone, self.preferences().panels);
         let _ = self.settings.follow(&state, &changes);
         self.follow_time_zone(zone);
+        self.follow_panels(&panels);
         self.resetting.follow(&self.engine, &self.settings);
         self.capturing
             .follow(&self.engine, &self.settings, &mut self.data);
@@ -935,11 +934,9 @@ impl Front {
         }
     }
 
-    /// Closes the panels that lie over the workspace in `class`.
+    /// Closes the panel that lies over the workspace in `class`.
     pub const fn close_sides(&mut self, class: LayoutClass) {
-        let sides = self.sides.get_mut(class);
-        sides.navigator.open = false;
-        sides.inspector.open = false;
+        self.sides.get_mut(class).navigator.open = false;
     }
 
     /// Sets how wide a panel is in `class`.
@@ -1079,6 +1076,8 @@ impl Front {
                 let sides = self.sides.get_mut(class);
                 sides.navigator.open = !sides.navigator.open;
             }
+            // The view did it before.
+            Action::ToggleInspector => {}
             Action::OpenConnection(id) => {
                 self.open(&id);
                 self.go(Destination::Overview, class);

@@ -267,6 +267,8 @@ pub mod shell {
     pub const SIDE_MIN: f32 = 200.0;
     /// The widest a side region may be dragged, as a share of the layout width.
     pub const SIDE_MAX_SHARE: f32 = 0.4;
+    /// The widest the details of a document may be dragged, as a share of their pane.
+    pub const INSPECTOR_MAX_SHARE: f32 = 0.6;
     /// The widest a column of reading text and settings grows in the workspace.
     pub const COLUMN: f32 = 720.0;
     /// How much of a commit hash About shows.

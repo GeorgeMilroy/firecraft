@@ -10,10 +10,11 @@
 //! Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
-//! One setting is device-local: `behavior.first_run_completed`, which records that first run
-//! (UX-165) was left on this device. It says something about this device, not a choice to carry
-//! to another one, so it is neither exported nor imported, and resetting the settings leaves it
-//! (LOC-051 resets what the user chose). Erasing all data removes it with the rest, which brings
+//! Two settings are device-local: `behavior.first_run_completed`, which records that first run
+//! (UX-165) was left on this device, and `appearance.panels`, how the side panels stand (UX-002).
+//! They say something about this device, not a choice to carry to another one, so they are neither
+//! exported nor imported, and resetting the settings leaves them (LOC-051 resets what the user
+//! chose). Erasing all data removes it with the rest, which brings
 //! first run back (SEC-092).
 //!
 //! A setting this build does not know, written to the store by a newer version, is kept as it
@@ -37,10 +38,12 @@ use crate::params;
 
 mod data;
 pub mod display;
+pub mod panels;
 mod preview;
 pub mod saved_queries;
 pub use data::DataSettings;
 pub use display::Display;
+pub use panels::Panels;
 pub use preview::{MAX_PREVIEW_CHARS, MAX_PREVIEW_FIELDS, RecordPreview};
 
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
@@ -193,6 +196,8 @@ pub struct Settings {
     /// How the data views show values, and the interface its numbers (UX-212, UX-346, UX-201,
     /// UX-204, ARC-094).
     pub display: Display,
+    /// `appearance.panels` (UX-002): the side panels as the user left them. Device-local.
+    pub panels: Panels,
     /// `behavior.find_emulators_at_start` (CON-117).
     pub find_emulators_at_start: bool,
     /// `behavior.emulator_hub_port` (CON-118).
@@ -251,6 +256,7 @@ impl Default for Settings {
             clock: ClockFormat::default(),
             record_preview: RecordPreview::default(),
             display: Display::default(),
+            panels: Panels::default(),
             find_emulators_at_start: true,
             emulator_hub_port: DEFAULT_HUB_PORT,
             emulator_ui_port: DEFAULT_UI_PORT,
@@ -322,6 +328,7 @@ pub const TABLE: &[Setting] = &[
     setting("behavior.emulator_hub_port", Section::Behavior),
     setting("behavior.emulator_ui_port", Section::Behavior),
     device_local("behavior.first_run_completed", Section::Behavior),
+    device_local("appearance.panels", Section::Appearance),
     setting("interface.switcher_grouping", Section::Interface),
     setting("interface.toast_position", Section::Interface),
     setting("interface.toast_seconds", Section::Interface),
@@ -425,6 +432,7 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "behavior.emulator_hub_port" => text!("behavior.emulator_hub_port"),
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
         "behavior.first_run_completed" => text!("behavior.first_run_completed"),
+        "appearance.panels" => text!("appearance.panels"),
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
         "interface.toast_position" => text!("interface.toast_position"),
         "interface.toast_seconds" => text!("interface.toast_seconds"),
@@ -513,6 +521,7 @@ impl Settings {
             "behavior.emulator_hub_port" => Value::from(self.emulator_hub_port),
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
             "behavior.first_run_completed" => Value::from(self.first_run_completed),
+            "appearance.panels" => to_value(&self.panels),
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
             "interface.toast_position" => to_value(&self.toast_position),
             "interface.toast_seconds" => Value::from(self.toast_seconds),
@@ -582,6 +591,13 @@ impl Settings {
             }
             "behavior.first_run_completed" => {
                 self.first_run_completed = read("behavior.first_run_completed", value)?;
+            }
+            "appearance.panels" => {
+                let panels: Panels = read("appearance.panels", value)?;
+                if !panels.fits() {
+                    return Err(invalid("appearance.panels"));
+                }
+                self.panels = panels;
             }
             "interface.switcher_grouping" => {
                 self.switcher_grouping = read("interface.switcher_grouping", value)?;

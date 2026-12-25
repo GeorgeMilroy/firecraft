@@ -180,6 +180,35 @@ fn the_production_threshold_goes_from_one_to_a_thousand_and_raising_it_weakens()
     );
 }
 
+/// How the side panels stand follows from this device's screen (UX-002): kept with the settings,
+/// in no settings file, and left by a reset. A width that no panel has is refused.
+#[test]
+fn the_side_panels_are_kept_on_this_device_alone() {
+    covers!("LOC-045");
+    let mut settings = Settings::default();
+    let stand = json!({
+        "medium": {"navigator": {}, "inspector": {"width": 300}},
+        "expanded": {"navigator": {"open": false}, "inspector": {"open": true, "width": 412}},
+        "wide": {"navigator": {}, "inspector": {}},
+    });
+    settings.set("appearance.panels", &stand).unwrap();
+    assert_eq!(settings.get("appearance.panels").unwrap(), stand);
+    assert_eq!(Settings::from_values(&settings.to_values()), settings);
+    assert!(!export(&settings, &[]).contains("panels"));
+    let file = map(json!({"appearance.panels": {"wide": {"inspector": {"width": 900}}}}));
+    let planned = plan(&settings, &file, TABLE).unwrap();
+    assert_eq!(planned.after.panels, settings.panels);
+    assert!(planned.changes.is_empty());
+    settings.reset(None);
+    assert_eq!(settings.panels.expanded.inspector.width, Some(412));
+    for width in [json!(0), json!(9_999), json!(-1), json!("wide")] {
+        let wrong = json!({"expanded": {"inspector": {"width": width}}});
+        let error = settings.set("appearance.panels", &wrong).unwrap_err();
+        assert_eq!(error.code(), INVALID_VALUE);
+    }
+    assert_eq!(settings.panels.expanded.inspector.width, Some(412));
+}
+
 /// Whether first run was left is a fact about this device (UX-165): off by default, never
 /// written to a settings file nor taken from one, and kept by a reset.
 #[test]
@@ -197,8 +226,8 @@ fn first_run_completed_is_device_local() {
     assert!(row.device_local);
     assert_eq!(
         TABLE.iter().filter(|setting| setting.device_local).count(),
-        1,
-        "only first run is device-local"
+        2,
+        "only first run and the side panels are device-local"
     );
     let mut settings = Settings::default();
     settings

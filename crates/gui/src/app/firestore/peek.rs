@@ -3,9 +3,10 @@
 
 use firecraft_engine::commands::saved_queries::{SavedQueryView, ScopeView};
 use firecraft_i18n::tr;
+use firecraft_model::firestore::Value;
 use firecraft_model::firestore::query::{Query, write_query};
-use firecraft_model::firestore::{Reference, Value};
 use firecraft_model::json::Style;
+use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::document::{Document, Found};
 use firecraft_ui_core::app::front::firestore::library::LibraryDeed;
 use firecraft_ui_core::app::front::firestore::peek::{Peek, Saved, Shows};
@@ -24,7 +25,7 @@ use super::super::AppView;
 use super::super::offers::Deed;
 use super::super::parts::{empty, facts, failure, loading, say, short};
 use super::panes::{Held, Way, referred};
-use super::show::{fields_of, times_of};
+use super::show::{Lead, fields_of, times_of};
 use super::tab::read;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::details::{Details, Opened};
@@ -56,7 +57,7 @@ struct Fields {
     revision: u64,
     panel: Entity<Details>,
     /// What each field refers to.
-    links: Vec<Option<Reference>>,
+    links: Vec<Option<Lead>>,
     _opened: Subscription,
 }
 
@@ -285,9 +286,18 @@ impl AppView {
             return;
         };
         let links = self.peek.as_ref().and_then(|open| open.fields.as_ref());
-        let link = links.and_then(|fields| fields.links.get(at)?.as_ref());
+        let link = links.and_then(|fields| fields.links.get(at)?.clone());
+        let link = match link {
+            Some(Lead::Address(address)) => {
+                self.close_peek(window, cx);
+                self.perform(Action::OpenLink(address), window, cx);
+                return;
+            }
+            Some(Lead::Document(to)) => Some(to),
+            None => None,
+        };
         let peek = self.front.firestore.peek().and_then(Peek::shown_document);
-        let Some(spot) = link.zip(peek).map(|(to, from)| referred(from.spot(), to)) else {
+        let Some(spot) = link.zip(peek).map(|(to, from)| referred(from.spot(), &to)) else {
             return;
         };
         if matches!(event, Opened::Peek(_)) {

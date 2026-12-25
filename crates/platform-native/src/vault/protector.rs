@@ -224,7 +224,11 @@ impl<K: Keychain> DesktopKeyProtector<K> {
         )?;
         match deleted {
             None => Err(keychain_timed_out()),
-            Some(Ok(()) | Err(Fault::Absent)) => Ok(()),
+            Some(Ok(()) | Err(Fault::Absent)) => {
+                // A read while the removal waited for its turn has taken the key up again.
+                self.let_go();
+                Ok(())
+            }
             Some(Err(Fault::Unavailable(cause))) => Err(keychain_unavailable(cause)),
         }
     }

@@ -898,6 +898,24 @@ fn erase_removes_the_item_and_the_key_held() {
     assert!(keychain.item().bytes.is_some());
 }
 
+/// A key that is read while its removal still waits for its turn goes with the item all the same.
+#[test]
+fn a_key_read_while_its_removal_waits_is_let_go_with_the_item() {
+    covers!("SEC-092", "LOC-016");
+    let keychain = FakeKeychain::with_item(&[4; 32]);
+    let keys = protector(&keychain);
+    let turn = keychain.turn().take();
+    let mut removal = keys.erase();
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(removal.as_mut().poll(&mut context).is_pending());
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+    drop(turn);
+    wait(removal).unwrap();
+    assert!(keychain.item().bytes.is_none());
+    let error = wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err();
+    assert_eq!(code(&error), NO_SUCH_KEY);
+}
+
 #[test]
 fn no_error_of_the_vault_carries_a_byte_of_a_key_or_a_plaintext() {
     // Errors carry a code, a category and static facts only (SEC-040); this checks the facts of

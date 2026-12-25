@@ -48,6 +48,7 @@ pub struct Line {
 /// See the module documentation.
 pub struct Cards {
     name: SharedString,
+    description: SharedString,
     /// The column whose cell is the title of a card.
     title: SharedString,
     lines: Vec<Line>,
@@ -73,6 +74,7 @@ impl Cards {
     ) -> Self {
         Self {
             name: name.into(),
+            description: SharedString::default(),
             title: title.into(),
             lines,
             rows,
@@ -81,6 +83,19 @@ impl Cards {
             active: 0,
             pointed: false,
             found: None,
+        }
+    }
+
+    /// Says whether more cards may exist, and how many there are (UX-128).
+    pub fn set_description(
+        &mut self,
+        description: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let description = description.into();
+        if self.description != description {
+            self.description = description;
+            cx.notify();
         }
     }
 
@@ -350,6 +365,9 @@ impl Render for Cards {
         div()
             .id("cards")
             .semantics(Role::List, spoken(&self.name), States::default())
+            .when(!self.description.is_empty(), |el| {
+                el.described(self.description.clone())
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .size_full()

@@ -9,6 +9,7 @@
 
 mod activity;
 mod adding;
+mod announcing;
 mod blocks;
 mod cells;
 mod changing;

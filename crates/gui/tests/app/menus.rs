@@ -611,8 +611,8 @@ fn a_collection_is_counted_when_the_user_asks() {
     let group = stage.tree().get("Group", "Totals").clone();
     let tree = stage.tree();
     let number = tree
-        .all("Label")
-        .find(|it| tree.is_inside(it, &group) && it.name == "3");
+        .all("Status")
+        .find(|it| tree.is_inside(it, &group) && it.name == "Count 3");
     assert!(number.is_some(), "berto, dana and fumiko");
 }
 

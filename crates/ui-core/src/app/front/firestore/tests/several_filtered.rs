@@ -174,6 +174,8 @@ mod totals_of_a_result {
         assert_eq!(rig.sent(), 2);
         let some = |count: &str| Some(count.to_owned());
         assert_eq!(counts(&rig), [some("12"), some("3")]);
+        assert_eq!(rig.result().calculated(), 2);
+        assert_eq!(rig.result().counted_by_server(), Some(15));
         // More of the rows of one changes neither.
         rig.read(Reading::MoreOf(result, 0));
         assert_eq!(counts(&rig), [some("12"), some("3")]);

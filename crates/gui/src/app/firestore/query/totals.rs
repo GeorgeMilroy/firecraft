@@ -12,7 +12,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Role, div, px};
 
 use super::super::super::AppView;
-use super::super::super::parts::{loading, say};
+use super::super::super::parts::{loading, polite, say, words};
 use super::super::tab::{read, strip};
 use super::Drawn;
 use crate::components::button::{Button, Height, Kind};
@@ -193,20 +193,24 @@ impl AppView {
             line()
                 .flex_nowrap()
                 .items_start()
-                .child(self.calculated(shown, more, theme))
+                .child(self.calculated(shown, more, polite(), theme))
                 .child(hide)
                 .into_any_element(),
         )
     }
 
-    /// What was calculated, and of what: `more` says how that stands to the rows.
+    /// What was calculated, and of what: `more` says how that stands to the rows, and `states`
+    /// whether it is announced here (UX-127).
     pub(in crate::app::firestore) fn calculated(
         &self,
         shown: &Calculated,
         more: Vec<String>,
+        states: States,
         theme: &Theme,
     ) -> AnyElement {
         let c = theme.colors;
+        let all = shown.results.iter();
+        let all: Vec<String> = all.map(|(name, value)| format!("{name} {value}")).collect();
         let results = shown.results.iter().enumerate().map(|(at, (name, value))| {
             div()
                 .id(("result", at))
@@ -215,8 +219,8 @@ impl AppView {
                 .flex_wrap()
                 .items_center()
                 .gap(theme.space.xs)
-                .child(say(name, Type::Caption, c.text_secondary, theme))
-                .child(say(value, Type::Mono, c.text, theme))
+                .child(words(name, Type::Caption, c.text_secondary, theme))
+                .child(words(value, Type::Mono, c.text, theme))
         });
         let of = match &shown.of {
             Some(query) => tr!("Of the query: {summary}", summary = query),
@@ -239,6 +243,8 @@ impl AppView {
             .gap(theme.space.xxs)
             .child(
                 div()
+                    .id("results")
+                    .semantics(Role::Status, all.join(", "), states)
                     .flex()
                     .flex_wrap()
                     .items_center()

@@ -61,6 +61,28 @@ pub(super) fn say(text: &str, step: Type, color: Rgba, theme: &Theme) -> Statefu
         .semantics(Role::Label, spoken(text), States::default())
 }
 
+/// Text that says what became of something away from the focus: it is announced, as `spoken_as`,
+/// when it appears and when it changes (UX-127).
+pub(super) fn told(
+    id: impl Into<ElementId>,
+    text: &str,
+    spoken_as: &str,
+    (step, color): (Type, Rgba),
+    theme: &Theme,
+) -> Stateful<Div> {
+    words(text, step, color, theme)
+        .id(id)
+        .semantics(Role::Status, spoken(spoken_as), polite())
+}
+
+/// The states of what is announced without interrupting (UX-127).
+pub(super) fn polite() -> States {
+    States {
+        live: Some(Live::Polite),
+        ..States::default()
+    }
+}
+
 /// The whole of an ID or a path, however long, on lines of its own. Whoever makes a document
 /// chooses its ID: a line break in it is marked, as every other hidden character is.
 pub(super) fn whole(path: &str, step: Type, color: Rgba, theme: &Theme) -> Stateful<Div> {

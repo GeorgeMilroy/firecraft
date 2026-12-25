@@ -1022,8 +1022,11 @@ impl Table {
         description: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.description = description.into();
-        cx.notify();
+        let description = description.into();
+        if self.description != description {
+            self.description = description;
+            cx.notify();
+        }
     }
 
     /// Frames what Find found, or nothing any more.

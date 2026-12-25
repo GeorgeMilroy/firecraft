@@ -40,13 +40,13 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
-use super::super::parts::{empty, environment_tag, loading, say, short};
+use super::super::parts::{empty, environment_tag, loading, say, short, told};
 use super::columns_copied::Wanted;
 use super::copy::{copy_made, copy_text};
 use super::copying::{Cells, Form, cells_words};
 use super::meant::Meant;
 use super::meter::of_each_kind;
-use super::panes::{column_name, referred, wide};
+use super::panes::{column_name, referred, server_counted, wide};
 use super::path::is_roomy;
 use super::peek::elsewhere;
 use super::placed::count_costs;
@@ -427,7 +427,12 @@ impl AppView {
                 }
             }
             if let Some((table, ..)) = &pane.table {
-                table.update(cx, |table, cx| table.set_busy(busy, cx));
+                let mut said = vec![several.count_and_more()];
+                said.extend(several.counted_by_server().map(server_counted));
+                table.update(cx, |table, cx| {
+                    table.set_busy(busy, cx);
+                    table.set_description(said.join(". "), cx);
+                });
                 if let Some(at) = self.front.firestore.take_result_scrolled(tab) {
                     let across = at.across * f64::from(theme.scale);
                     table.update(cx, |table, cx| {
@@ -1616,7 +1621,9 @@ impl AppView {
                 .into_any_element()
         } else {
             let more = (line.unread() > 0).then(with_unread);
-            self.calculated(totals.shown()?, more.into_iter().collect(), theme)
+            // The foot says once that they are there, and not each target of twenty.
+            let more = more.into_iter().collect();
+            self.calculated(totals.shown()?, more, States::default(), theme)
         };
         let name = tr!("Totals of {target}", target = self.target_words(line));
         Some(
@@ -1702,6 +1709,16 @@ impl AppView {
             .tone(Tone::Info)
             .icon(Icon::Info)
         });
+        let calculated = several.calculated();
+        let calculated = (calculated > 0).then(|| {
+            let said = tr!(
+                one: "Totals of {count} target calculated",
+                other: "Totals of {count} targets calculated",
+                count = calculated
+            );
+            let ink = (Type::Caption, c.text_secondary);
+            told("calculated", &said, &said, ink, theme)
+        });
         let calculating = several.totals().0.then(|| {
             Button::new("stop-totals", tr!("Stop calculating"))
                 .height(Height::Compact)
@@ -1719,9 +1736,14 @@ impl AppView {
             .min_h(theme.control)
             .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {
+                if at == 0 && !several.is_loading() {
+                    let ink = (Type::Caption, c.text);
+                    return told("loaded", &said, &several.count_and_more(), ink, theme);
+                }
                 let ink = if at == 0 { c.text } else { c.text_secondary };
                 say(&said, Type::Caption, ink, theme)
             }))
+            .children(calculated)
             .child(div().flex_1())
             .children(stop)
             .children(calculating)

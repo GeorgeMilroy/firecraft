@@ -19,7 +19,8 @@ fn totals_of(stage: &mut Stage<AppView>, target: &str) -> String {
     let tree = stage.tree();
     let name = format!("Totals of {target} / users");
     let group = tree.get("Group", &name).clone();
-    let inside = tree.all("Label").filter(|it| tree.is_inside(it, &group));
+    let told = tree.all("Status").chain(tree.all("Label"));
+    let inside = told.filter(|it| tree.is_inside(it, &group));
     let said: Vec<String> = inside.map(|it| it.name.clone()).collect();
     said.join(" ")
 }
@@ -78,9 +79,9 @@ fn the_totals_of_the_query_are_calculated_for_each_target() {
     confirm(&rig, &mut stage);
     asks(&rig, &mut stage, "Calculate the totals of each target");
     let live = totals_of(&mut stage, LIVE);
-    assert!(live.starts_with("Count 3 Sum of age 140"), "{live}");
+    assert!(live.starts_with("Count 3, Sum of age 140"), "{live}");
     let local = totals_of(&mut stage, LOCAL);
-    assert!(local.starts_with("Count 2 Sum of age 134"), "{local}");
+    assert!(local.starts_with("Count 2, Sum of age 134"), "{local}");
     pictures(&rig, &mut stage, "targets-totals", false);
     // They are of what is shown, and go when it is read anew.
     rig.click(&mut stage, "Button", "Refresh");

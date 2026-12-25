@@ -327,7 +327,7 @@ mod targets {
 
     #[test]
     fn of_different_connections_are_read_and_counted_for_their_own() {
-        covers!("FS-140", "CON-136");
+        covers!("FS-140", "CON-136", "FS-010");
         let (mut rig, tab) = two(3, 3);
         let second = rig.add_emulator("second-project", "Second");
         rig.settle();
@@ -368,6 +368,13 @@ mod targets {
         rig.forget();
         rig.read(Reading::CountShown(result));
         assert_eq!(rig.sent(), 1);
+        // Its line says already that the connection is gone: no refused count is added to that,
+        // with a button that would try it again in vain.
+        assert!(rig.result().lines()[1].gone);
+        let gone = rig.result().lines()[1].totals();
+        assert!(!gone.is_running() && gone.halted().is_none());
+        assert_eq!(rig.result().calculated(), 1);
+        assert_eq!(rig.result().counted_by_server(), None, "not of all of them");
     }
 
     #[test]

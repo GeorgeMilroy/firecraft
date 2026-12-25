@@ -35,6 +35,8 @@ pub struct Calculated {
     pub results: Vec<(String, String)>,
     /// They cover only the documents that hold each of these fields.
     pub covers: Vec<String>,
+    /// The number of all its documents, when that was counted without a limit.
+    pub count: Option<String>,
     pub read_time: Option<String>,
 }
 
@@ -77,6 +79,12 @@ impl Totals {
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()
+    }
+
+    /// The number of documents that was counted (UX-128).
+    #[must_use]
+    pub fn counted(&self) -> Option<&str> {
+        self.shown.as_ref()?.count.as_deref()
     }
 
     /// Totals that ended with `shown`.
@@ -214,6 +222,10 @@ impl Totals {
             AggregationFunction::Count { up_to } => up_to,
             _ => None,
         };
+        let counts = |view: &&AggregateView| view.function == FunctionName::Count;
+        let whole = output.results.iter().enumerate();
+        let mut whole = whole.filter(|(at, view)| counts(view) && up_to(*at).is_none());
+        let count = whole.next().map(|(_, view)| value(view, this));
         let results = output.results.iter();
         self.shown = Some(Calculated {
             of: self.asked.as_ref().and_then(|asked| in_short(&asked.0)),
@@ -225,6 +237,7 @@ impl Totals {
                 let fields = output.covers_documents_with.iter();
                 fields.map(|field| inert(field).0).collect()
             },
+            count,
             read_time: output.read_time,
         });
     }

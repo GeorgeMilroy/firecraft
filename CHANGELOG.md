@@ -640,6 +640,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The rows of a result of several targets are filtered as those of a collection are, with
   **Filter loaded** or **Filter by this column**, and the documents of each target are counted, or
   the totals of the query calculated for each, from the menu of the result.
+- Screen readers are told how many documents were loaded and whether more may exist, and when a
+  count or the totals are there. The table and the tree say the same of themselves, with the number
+  the server counted.
 - **Columns** also lists what is known about a document besides its fields: when it was created,
   last changed and read, its full path and its estimated size. They are hidden until they are
   chosen, and are sorted, searched and copied as the other columns are, in results of several

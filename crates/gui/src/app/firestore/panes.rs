@@ -13,6 +13,8 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
+use firecraft_ui_core::app::front::firestore::query::in_short;
+use firecraft_ui_core::app::front::firestore::query::totals::Totals;
 use firecraft_ui_core::app::front::firestore::remember::Scrolled;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -447,6 +449,14 @@ fn tree_columns(names: usize, compact: bool, theme: &Theme) -> Vec<Column> {
     columns
 }
 
+/// That the server counted `count` documents, which need not all be loaded (UX-128).
+pub(super) fn server_counted(count: impl ToString) -> String {
+    tr!(
+        "Counted by the server: {number}",
+        number = count.to_string()
+    )
+}
+
 impl AppView {
     pub(super) fn showing(&self, this: &firecraft_model::firestore::DatabaseName) -> Showing {
         let (settings, system) = self.front.display();
@@ -639,12 +649,39 @@ impl AppView {
             pane.kept.remove(&Way::Json);
             pane.prepared = None;
         }
-        if let Some(Surface::Grid(table)) = pane.surface(way) {
-            table.update(cx, |table, cx| table.set_busy(busy, cx));
+        let said = self.described(tab)?;
+        match pane.surface(way) {
+            Some(Surface::Grid(table)) => table.update(cx, |table, cx| {
+                table.set_busy(busy, cx);
+                table.set_description(said, cx);
+            }),
+            Some(Surface::Cards(cards)) => {
+                cards.update(cx, |cards, cx| cards.set_description(said, cx));
+            }
+            None => {}
         }
         self.sync_details(tab, pane, window, cx);
         self.sync_query(tab, pane, window, cx);
         Some(())
+    }
+
+    /// How many documents are loaded in `tab`, whether more may exist, and the number of all of
+    /// them where that was counted (UX-128): by the totals of what is shown, or else, for a
+    /// collection without a query, from the navigator.
+    fn described(&self, tab: TabId) -> Option<String> {
+        let state = &self.front.firestore;
+        let collection = state.collection(tab)?;
+        let of_the_rows = collection.totals_are_of_the_rows();
+        let own = of_the_rows.then_some(collection.totals());
+        let plain = collection
+            .query()
+            .is_none_or(|query| in_short(query).is_none());
+        let of_place = || state.count_of(collection.spot()).filter(|_| plain);
+        let count = own.and_then(Totals::counted);
+        let count = count.or_else(|| of_place().and_then(Totals::counted));
+        let mut said = vec![collection.count()];
+        said.extend(count.map(server_counted));
+        Some(said.join(". "))
     }
 
     fn sync_document(

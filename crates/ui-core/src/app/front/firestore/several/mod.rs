@@ -293,9 +293,10 @@ impl Line {
         }
     }
 
-    /// Whether the server can be asked about it: its database is known and its connection is there.
+    /// Whether the server can be asked about it: its database is known, which it is not once its
+    /// connection is gone.
     const fn can_count(&self) -> bool {
-        self.this.is_some() && !self.gone
+        self.this.is_some()
     }
 
     fn stop(&mut self) {
@@ -1560,6 +1561,40 @@ impl Several {
             other: "{count} documents loaded",
             count = self.shown.rows.len().saturating_sub(self.marks().deleted)
         )
+    }
+
+    /// The same with whether more may exist, for those who do not see the lines of the targets
+    /// (UX-127, UX-128).
+    #[must_use]
+    pub fn count_and_more(&self) -> String {
+        let is_whole = |line: &Line| {
+            line.read && line.more == More::None && line.halted.is_none() && !line.gone
+        };
+        if self.shown.lines.iter().all(is_whole) {
+            tr!("{loaded}, all there are", loaded = self.count())
+        } else {
+            tr!("{loaded}, more may exist", loaded = self.count())
+        }
+    }
+
+    /// How many targets have totals, once none is waited for any more.
+    #[must_use]
+    pub fn calculated(&self) -> usize {
+        if self.totals().0 {
+            return 0;
+        }
+        let lines = self.shown.lines.iter();
+        lines.filter(|line| line.totals.shown().is_some()).count()
+    }
+
+    /// How many documents the server counted in all targets, when it did in each (UX-128).
+    #[must_use]
+    pub fn counted_by_server(&self) -> Option<u64> {
+        let lines = &self.shown.lines;
+        let counts = lines.iter().map(|line| line.totals.counted()?.parse().ok());
+        let sum = |sum: u64, count: Option<u64>| sum.checked_add(count?);
+        (!lines.is_empty()).then_some(())?;
+        counts.into_iter().try_fold(0, sum)
     }
 
     /// How many of the loaded rows a change left marked (FS-205).

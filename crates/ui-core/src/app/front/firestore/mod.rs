@@ -2526,6 +2526,7 @@ mod tests {
                     browser: None,
                     not_canonical: None,
                     origin: None,
+                    take_over: None,
                 },
                 Arc::new(Quiet),
             );

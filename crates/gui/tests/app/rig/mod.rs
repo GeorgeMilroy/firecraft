@@ -51,7 +51,7 @@ use firecraft_ports::system::process::{
 };
 use firecraft_ports::{
     BoxFuture, CapabilityReport, HostSystem, InstanceGuard, InstanceLock as _, KeyProtector,
-    KvStore, Logger, PlatformKind, PortKind, Support,
+    KvStore, Logger, PlatformKind, PortKind, Spawner as _, Support,
 };
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::System;
@@ -264,6 +264,8 @@ pub struct Rig {
     pub clock: FakeClock,
     pub engine: Engine,
     pub system: System,
+    /// The lock of another tab, which lets go of it when the saved data is taken over.
+    pub other_tab: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
     wake: Wake,
 }
 
@@ -341,6 +343,7 @@ impl Rig {
                 motion: Some(Motion::Reduced),
                 ..System::default()
             },
+            other_tab: Arc::default(),
             wake,
         }
     }
@@ -572,6 +575,16 @@ impl Rig {
 
     /// Mounts the application before the engine has run.
     pub fn mount_waiting(&self, setup: Setup) -> Stage<AppView> {
+        let (other, engine) = (Arc::clone(&self.other_tab), self.engine.clone());
+        let spawner = self.spawner.clone();
+        let take_over = move || {
+            drop(other.lock().unwrap().take());
+            let open = engine.open_store();
+            let _ = spawner.spawn(Box::pin(async move {
+                let _ = open.await;
+            }));
+        };
+        let web = self.platform == PlatformKind::Web;
         let host = Host {
             platform: self.platform,
             capabilities: capabilities(self.platform),
@@ -585,6 +598,7 @@ impl Rig {
             browser: None,
             not_canonical: None,
             origin: None,
+            take_over: web.then(|| Arc::new(take_over) as Arc<dyn firecraft_engine::Notify>),
         };
         let system = System {
             pointer: setup.pointer,

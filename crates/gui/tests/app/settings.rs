@@ -991,6 +991,8 @@ fn a_window_beside_another_that_holds_the_data_changes_nothing_saved() {
     let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
     let mut stage = rig.mount(first());
     assert_says(&mut stage, "Another FireCraft is using your saved data");
+    // Another program cannot be made to let go of it.
+    assert!(!has(&mut stage, "Button", "Take over"));
     pictures(&rig, &mut stage, "store-held", true);
     rig.adapt(&mut stage, tall());
     rig.click(&mut stage, "Button", "Open Settings, Data");
@@ -999,6 +1001,29 @@ fn a_window_beside_another_that_holds_the_data_changes_nothing_saved() {
     drop(other);
     rig.click(&mut stage, "Button", "Try again");
     assert!(enabled(&mut stage, "Erase all data"));
+}
+
+#[test]
+fn a_tab_takes_the_data_from_another_one_only_when_it_is_asked_to() {
+    covers!(UI: "ARC-045");
+    use firecraft_ports::InstanceLock as _;
+    let saved = Saved::in_browser();
+    let other = firecraft_ports::fakes::block_on(saved.lock.try_acquire())
+        .unwrap()
+        .unwrap();
+    let rig = Rig::over(PlatformKind::Web, Some(&saved));
+    *rig.other_tab.lock().unwrap() = other;
+    let mut stage = rig.mount(first());
+    assert_says(&mut stage, "the other one saves nothing more");
+    pictures(&rig, &mut stage, "store-take-over", false);
+    rig.adapt(&mut stage, tall());
+    // Trying again asks for the data and takes it from no one.
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(rig.other_tab.lock().unwrap().is_some());
+    rig.click(&mut stage, "Button", "Take over");
+    assert!(rig.other_tab.lock().unwrap().is_none());
+    assert!(rig.engine.store_state().is_open());
+    assert!(!has(&mut stage, "Button", "Take over"));
 }
 
 // ----- settings files -----------------------------------------------------------------------

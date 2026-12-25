@@ -112,6 +112,21 @@ pub(super) fn unanswered(error: &Error) -> bool {
     of_the_key && cause_of(error) == wire!("timed_out")
 }
 
+/// The notice of a store that another tab has, where it can be taken from that one (ARC-045): what
+/// that does to both of them.
+#[must_use]
+pub fn take_over_notice() -> Notice {
+    Notice {
+        status: Status::Warning,
+        message: tr!(
+            "FireCraft is open in another tab, which uses your saved data, so this tab changes \
+             nothing saved. If you take over, this tab saves from then on and the other one saves \
+             nothing more: changes that are open there can no longer be saved from there."
+        ),
+        retry: true,
+    }
+}
+
 /// The cause the keychain or the store names, empty where there is none.
 fn cause_of(error: &Error) -> &str {
     error

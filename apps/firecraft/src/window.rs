@@ -172,6 +172,7 @@ async fn open(mut parts: Parts, last: &LastWrites, cx: &mut AsyncApp) -> Result<
         browser: None,
         not_canonical: None,
         origin: None,
+        take_over: None,
     };
     let clock: Arc<dyn Clock> = parts.clock;
     let shown: Rc<RefCell<Option<Entity<AppView>>>> = Rc::default();

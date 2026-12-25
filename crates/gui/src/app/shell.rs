@@ -508,7 +508,19 @@ impl AppView {
 
     /// What there is to say of the saved data, over whatever the workspace shows.
     fn store_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        stored::notice(self.front.store_state()).map(|notice| {
+        let takes_over = self.front.takes_over();
+        let notice = if takes_over {
+            Some(stored::take_over_notice())
+        } else {
+            stored::notice(self.front.store_state())
+        };
+        notice.map(|notice| {
+            let take_over = takes_over.then(|| {
+                Button::new("take-over", tr!("Take over"))
+                    .height(Height::Compact)
+                    .on_click(self.on(Action::TakeStoreOver, cx))
+                    .into_any_element()
+            });
             let retry = notice.retry.then(|| {
                 Button::new("retry", tr!("Try again"))
                     .icon(Icon::RefreshCw)
@@ -528,7 +540,7 @@ impl AppView {
                 "stored",
                 notice.status,
                 &notice.message,
-                retry.into_iter().chain(data).collect(),
+                take_over.into_iter().chain(retry).chain(data).collect(),
                 theme,
             )
         })

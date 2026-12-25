@@ -204,6 +204,7 @@ pub mod tests {
             browser: None,
             not_canonical: None,
             origin: None,
+            take_over: None,
         };
         AppView::new(host, wake, system(Some(Motion::Reduced)), window, cx)
     }

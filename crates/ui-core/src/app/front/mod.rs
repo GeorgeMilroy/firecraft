@@ -105,6 +105,9 @@ pub struct Host {
     pub not_canonical: Option<NotCanonical>,
     /// The origin a page was served from (SEC-073).
     pub origin: Option<String>,
+    /// Opens the saved data again and takes it from the tab that has it (ARC-045): called when the
+    /// user asks for that and never otherwise. `None` where no one can be made to let go of it.
+    pub take_over: Option<Arc<dyn Notify>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -185,6 +188,8 @@ pub enum Action {
     ZoomReset,
     GroupSwitcher(SwitcherGrouping),
     TryStoreAgain,
+    /// Takes the saved data from the other tab that has it.
+    TakeStoreOver,
     /// Reads the tabs of the last time once more, after they could not be read.
     ReadTabsAgain,
     TestConnection(String),
@@ -301,6 +306,7 @@ pub struct Front {
     /// A connection just saved, to open once it is listed.
     pub saved: Option<String>,
     reopening: Option<Invocation<OpenOutput>>,
+    take_over: Option<Arc<dyn Notify>>,
     /// The open **Add connection** dialog.
     pub adding: Option<Box<Adding>>,
     /// What is asked before documents with unsaved changes are left.
@@ -387,6 +393,7 @@ impl Front {
             active: None,
             saved: None,
             reopening: None,
+            take_over: host.take_over,
             adding: None,
             leaving: None,
             quits: false,
@@ -728,6 +735,12 @@ impl Front {
         }
     }
 
+    /// Whether the saved data can be taken from the tab that has it now (ARC-045).
+    #[must_use]
+    pub fn takes_over(&self) -> bool {
+        self.take_over.is_some() && self.state == StoreState::HeldElsewhere
+    }
+
     /// The state of the saved data, as last followed.
     #[must_use]
     pub const fn store_state(&self) -> &StoreState {
@@ -1027,6 +1040,13 @@ impl Front {
                 let mut preferences = self.preferences().clone();
                 preferences.switcher_grouping = grouping;
                 self.set_preferences(preferences);
+            }
+            Action::TakeStoreOver => {
+                if self.takes_over()
+                    && let Some(take_over) = &self.take_over
+                {
+                    take_over.notify();
+                }
             }
             Action::TryStoreAgain => {
                 if self.reopening.as_ref().is_none_or(Invocation::is_ended) {

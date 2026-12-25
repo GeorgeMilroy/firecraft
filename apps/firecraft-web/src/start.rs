@@ -229,6 +229,21 @@ pub struct Running {
     pub take_over: TakeOver,
 }
 
+impl Running {
+    /// What an interface calls when the user chooses to take the saved data from the tab that has
+    /// it (ARC-045): the engine opens the store again, and this one opening takes it.
+    #[must_use]
+    pub fn takes_over(&self) -> Arc<dyn Notify> {
+        let (engine, take_over) = (self.engine.clone(), self.take_over.clone());
+        shared(move || {
+            let (open, take_over) = (engine.open_store(), take_over.clone());
+            let _ = BrowserSpawner.spawn(Box::pin(async move {
+                let _ = take_over.during(open).await;
+            }));
+        })
+    }
+}
+
 /// What the browser reports of the user's preferences now, as the interface takes it. A browser
 /// without `matchMedia` cannot say whether motion is to be reduced, and Settings then says what
 /// following the system means.

@@ -51,7 +51,7 @@ firecraft-testkit = { workspace = true, features = ["kv", "clock", "passphrase"]
 js-sys.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Crypto", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "DragEventInit", "Element", "Event", "EventTarget", "File", "HtmlAnchorElement", "HtmlElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "MouseEvent", "Navigator", "Node", "Performance", "Response", "ResponseInit", "SubtleCrypto", "Url", "Window"] }
+web-sys = { workspace = true, features = ["Crypto", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "DragEventInit", "Element", "Event", "EventTarget", "File", "HtmlAnchorElement", "HtmlElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "MouseEvent", "Navigator", "Node", "PageTransitionEvent", "PageTransitionEventInit", "Performance", "Response", "ResponseInit", "SubtleCrypto", "Url", "Window"] }
 
 [[example]]
 name = "browser_probe"

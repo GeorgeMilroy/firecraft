@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn only_a_browser_that_says_so_is_offline_and_each_change_is_told_once() {
-        covers!("PRD-017");
+        covers!("ARC-048");
         assert!(!counts_as_online(Some(false)));
         assert!(counts_as_online(Some(true)));
         assert!(counts_as_online(None));

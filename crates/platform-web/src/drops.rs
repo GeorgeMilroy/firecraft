@@ -65,6 +65,11 @@ impl<F> Held<F> {
         self.files.iter().map(|(path, _)| path.clone()).collect()
     }
 
+    /// Lets go of every file kept: none of their paths opens anything any more.
+    pub fn forget(&mut self) {
+        self.files.clear();
+    }
+
     /// The file kept as `path`, which is then kept no longer.
     pub fn take(&mut self, path: &Path) -> Option<F> {
         let index = self.files.iter().position(|(kept, _)| kept == path)?;
@@ -152,10 +157,13 @@ pub mod web {
                     let dragged = Rc::clone(&dragged);
                     Listener::add(target, event, move |heard| {
                         // A call that comes while one runs is left out, not a failure.
-                        if let Some(said) = said(event, &heard)
-                            && let Ok(mut dragged) = dragged.try_borrow_mut()
-                        {
-                            dragged(said);
+                        if let Some(said) = said(event, &heard) {
+                            match dragged.try_borrow_mut() {
+                                Ok(mut dragged) => dragged(said),
+                                // Nobody was told of its paths, so nobody opens them.
+                                Err(_) if event == "drop" => forget(),
+                                Err(_) => {}
+                            }
                         }
                     })
                 })
@@ -164,6 +172,22 @@ pub mod web {
                 _listeners: listeners,
             }
         }
+
+        /// Lets go of the files of the last drop that were not opened. The host calls it when it
+        /// does not take a drop, or once it has opened what it wanted of one.
+        pub fn forget(&self) {
+            forget();
+        }
+    }
+
+    impl Drop for Drops {
+        fn drop(&mut self) {
+            forget();
+        }
+    }
+
+    fn forget() {
+        HELD.with(|held| held.borrow_mut().forget());
     }
 
     /// What `heard` says of files, if it is about any, and keeps the browser from opening them.
@@ -228,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_dropped_file_is_opened_once_by_the_path_it_was_given() {
-        covers!("CON-010", "SEC-006");
+        covers!("ARC-048");
         let mut held = Held::new();
         let paths = held.keep(named(&["key.json", "key.json"]));
         assert_eq!(paths.len(), 2);
@@ -244,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_drop_forgets_the_files_of_the_one_before() {
-        covers!("SEC-006");
+        covers!("ARC-048");
         let mut held = Held::new();
         let first = held.keep(named(&["key.json"]));
         let second = held.keep(named(&["key.json"]));
@@ -254,8 +278,18 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_that_is_forgotten_opens_nothing() {
+        covers!("ARC-048");
+        let mut held = Held::new();
+        let paths = held.keep(named(&["key.json", "other.json"]));
+        held.forget();
+        assert!(paths.iter().all(|path| held.take(path).is_none()));
+        assert_ne!(held.keep(named(&["key.json"]))[0], paths[0]);
+    }
+
+    #[test]
     fn a_drop_keeps_a_bounded_number_of_files_under_plain_names() {
-        covers!("CON-010");
+        covers!("ARC-048");
         let mut held = Held::new();
         let many = (0..MOST * 3).map(|index| (format!("{index}.json"), index));
         assert_eq!(held.keep(many).len(), MOST);

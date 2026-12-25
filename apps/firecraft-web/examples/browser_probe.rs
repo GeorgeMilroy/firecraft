@@ -100,11 +100,14 @@
 //! `crates/testkit/tests/web/host.rs`:
 //!
 //! - `host_unsaved`: the confirm-before-leave request, there only while an edit is unsaved;
+//! - `host_shown_again`: that request taken back before a page shown again loads (LOC-069);
+//! - `host_lock_given_up`: a lock whose request is given up while it waits stays with nobody;
 //! - `host_drops`: files dropped on the page, each opened once and read in pieces;
 //! - `host_online`: `navigator.onLine` and its events, with the answer replaced;
 //! - `host_clipboard`: the clipboard's writer, against a stand-in of `navigator.clipboard`;
 //! - `host_preferences`: a change of the media queries of motion and pointer;
-//! - `host_take_over`: a second engine that takes the store over when it is asked to (ARC-045).
+//! - `host_take_over`: a second engine that takes the store over when it is asked to, and the
+//!   first, which then lets go of it (ARC-045).
 //!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:

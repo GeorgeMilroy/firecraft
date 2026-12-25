@@ -237,7 +237,11 @@ pub fn fail(text: &str) {
 }
 
 /// An internal error stopped the app: shows `text` instead, and marks the page.
+///
+/// The question before the page is left goes too: what it asked about went with the app, and the
+/// user is told to load the page again.
 pub fn crashed(text: &str) {
+    crate::unsaved::web::withdraw_for_good();
     hide_canvas();
     status(text, true);
     mark(CRASHED);

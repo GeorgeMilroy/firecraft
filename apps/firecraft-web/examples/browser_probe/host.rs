@@ -1,12 +1,13 @@
 //! What a host of the interface needs of the page beside its canvas, for
 //! `crates/testkit/tests/web/host.rs`: the confirm-before-leave request, dropped files, whether the
 //! browser is online, the clipboard, the user's preferences, and the store taken over from
-//! another tab. Where a browser gives a page no way to cause something, its property is replaced by a stand-in
-//! for the time of the test; nothing reaches the machine's clipboard.
+//! another tab. Where a browser gives a page no way to cause something, its property is replaced by
+//! a stand-in for the time of the test; nothing reaches the machine's clipboard.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::task::{Context, Waker};
 
 use firecraft_engine::StoreState;
 use firecraft_platform_web::drops::web::{Dragged, Drops};
@@ -14,16 +15,23 @@ use firecraft_platform_web::indexeddb::DATABASE;
 use firecraft_platform_web::online::web::{Connection, is_online};
 use firecraft_platform_web::page::Preferences;
 use firecraft_platform_web::unsaved::{Unsaved, web::BeforeUnload};
-use firecraft_platform_web::{IndexedDbStore, TakeOver, WebClipboard, WebFilePicker};
-use firecraft_ports::FilePicker as _;
+use firecraft_platform_web::{
+    IndexedDbStore, TakeOver, WebClipboard, WebFilePicker, WebInstanceLock,
+};
+use firecraft_ports::{BoxFuture, FilePicker as _};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde_json::json;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{DataTransfer, DragEvent, DragEventInit, Event, EventTarget, File, Window};
+use web_sys::{
+    DataTransfer, DragEvent, DragEventInit, Event, EventTarget, File, PageTransitionEvent,
+    PageTransitionEventInit, Window,
+};
 
-use super::app::{describe, engine, engine_taking_over, ready, report, set_theme, theme};
+use super::app::{
+    describe, engine, engine_taking_over, pause, ready, report, run, set_theme, theme,
+};
 
 fn window() -> Result<Window, String> {
     web_sys::window().ok_or_else(|| String::from("no window"))
@@ -37,11 +45,16 @@ fn thrown(value: &JsValue) -> String {
 struct Replaced {
     object: Object,
     name: &'static str,
+    /// The descriptor of the object's own property, `undefined` when it had none.
+    before: JsValue,
 }
 
 impl Replaced {
-    /// An own property of `object` hides the one of its prototype; deleting it shows that again.
+    /// An own property of `object` hides the one of its prototype, which deleting it shows again.
+    /// One that `object` had itself, as a window has its functions, is put back as it was.
     fn with(object: &Object, name: &'static str, value: &JsValue) -> Result<Self, String> {
+        let before = Reflect::get_own_property_descriptor(object, &JsValue::from_str(name))
+            .map_err(|error| thrown(&error))?;
         let property = Object::new();
         for (member, value) in [("value", value), ("configurable", &JsValue::TRUE)] {
             Reflect::set(&property, &JsValue::from_str(member), value)
@@ -52,13 +65,18 @@ impl Replaced {
         Ok(Self {
             object: object.clone(),
             name,
+            before,
         })
     }
 }
 
 impl Drop for Replaced {
     fn drop(&mut self) {
-        let _ = Reflect::delete_property(&self.object, &JsValue::from_str(self.name));
+        let name = JsValue::from_str(self.name);
+        let _ = match self.before.dyn_ref::<Object>() {
+            Some(before) => Reflect::define_property(&self.object, &name, before),
+            None => Reflect::delete_property(&self.object, &name),
+        };
     }
 }
 
@@ -101,8 +119,103 @@ pub fn host_unsaved(_prefix: String) -> Promise {
         if window.onbeforeunload().is_some() {
             return Err(String::from("the request outlived what made it"));
         }
+        // Last, since no request is made on this page any more.
+        let mut unsaved = Unsaved::new(BeforeUnload::new(String::from("unsaved")));
+        unsaved.tell(true);
+        firecraft_platform_web::page::crashed("the probe's stand-in of a crash");
+        if window.onbeforeunload().is_some() {
+            return Err(String::from("the request outlived a crash"));
+        }
+        unsaved.tell(false);
+        unsaved.tell(true);
+        if window.onbeforeunload().is_some() {
+            return Err(String::from("a request was made after a crash"));
+        }
         Ok(String::from(
-            "onbeforeunload is set while an edit is unsaved, asks to confirm, and is cleared after",
+            "onbeforeunload is set while an edit is unsaved, asks to confirm, and is cleared \
+             after, and by a crash",
+        ))
+    })
+}
+
+/// What the page's name says while [`host_shown_again`] loads it again: whether the request stood
+/// as the page was about to load.
+const GONE: &str = "fc-request-gone";
+const STOOD: &str = "fc-request-stood";
+
+/// A page shown again out of the back/forward cache with an unsaved edit loads again without a
+/// question. The page's name outlives the reload, and carries what the first document saw.
+#[wasm_bindgen]
+pub fn host_shown_again(_prefix: String) -> Promise {
+    report(async move {
+        let window = window()?;
+        let name = window.name().map_err(|error| thrown(&error))?;
+        if name == GONE || name == STOOD {
+            window.set_name("").map_err(|error| thrown(&error))?;
+            return if name == GONE {
+                Ok(String::from(
+                    "the request was taken back before the page loaded again",
+                ))
+            } else {
+                Err(String::from("the request stood as the page loaded again"))
+            };
+        }
+        // The page installs it too; a second call does nothing.
+        firecraft_platform_web::leaving::web::reload_when_shown_again();
+        let mut unsaved = Unsaved::new(BeforeUnload::new(String::from("unsaved")));
+        unsaved.tell(true);
+        if window.onbeforeunload().is_none() {
+            return Err(String::from("no request stands while an edit is unsaved"));
+        }
+        let init = PageTransitionEventInit::new();
+        init.set_persisted(true);
+        let event = PageTransitionEvent::new_with_event_init_dict("pageshow", &init)
+            .map_err(|error| thrown(&error))?;
+        window
+            .dispatch_event(&event)
+            .map_err(|error| thrown(&error))?;
+        let stood = window.onbeforeunload().is_some();
+        window
+            .set_name(if stood { STOOD } else { GONE })
+            .map_err(|error| thrown(&error))?;
+        pause(20_000).await;
+        let _ = window.set_name("");
+        Err(String::from("the page did not load again within 20 s"))
+    })
+}
+
+/// A lock whose request is given up while it waits stays with nobody: neither one asked for nor
+/// one taken from its holder.
+#[wasm_bindgen]
+pub fn host_lock_given_up(prefix: String) -> Promise {
+    report(async move {
+        let lock = WebInstanceLock::named(&format!("{prefix}-given-up"));
+        let give_up = |mut asking: BoxFuture<'_, bool>| {
+            let mut context = Context::from_waker(Waker::noop());
+            asking.as_mut().poll(&mut context).is_pending()
+        };
+        let free = async |when: &str| {
+            for _ in 0..50 {
+                let guard = lock.acquire().await.map_err(|error| describe(&error))?;
+                if guard.is_some() {
+                    return Ok(guard);
+                }
+                pause(100).await;
+            }
+            Err(format!("{when}: the lock is still held after 5 s"))
+        };
+        if !give_up(Box::pin(async { lock.acquire().await.is_ok() })) {
+            return Err(String::from("asking for the lock did not wait"));
+        }
+        let holder = free("asked for and given up").await?;
+        if !give_up(Box::pin(async { lock.take_over().await.is_ok() })) {
+            return Err(String::from("taking the lock over did not wait"));
+        }
+        pause(500).await;
+        drop(holder);
+        drop(free("taken over and given up").await?);
+        Ok(String::from(
+            "a request given up while it waited left the lock free, a takeover too",
         ))
     })
 }
@@ -199,7 +312,27 @@ pub fn host_drops(_prefix: String) -> Promise {
                 return Err(format!("{what} was opened"));
             }
         }
+        // A drop the host does not take, and one it had no time to open.
+        let dropped = |what: &str| -> Result<PathBuf, String> {
+            send("drop", &files)?;
+            match told.take().pop() {
+                Some(Dragged::Dropped { mut paths, .. }) => paths.pop(),
+                _ => None,
+            }
+            .ok_or_else(|| format!("{what}: no path was told"))
+        };
+        let refused = dropped("a drop to refuse")?;
+        drops.forget();
+        if WebFilePicker.open_dropped(refused).await.is_ok() {
+            return Err(String::from("a file of a drop let go of was opened"));
+        }
+        let left = dropped("a drop to leave")?;
         drop(drops);
+        if WebFilePicker.open_dropped(left).await.is_ok() {
+            return Err(String::from(
+                "a file was opened after the host stopped listening",
+            ));
+        }
         if send("drop", &files)? || !told.borrow().is_empty() {
             return Err(String::from(
                 "a drop was heard after the host stopped listening",
@@ -348,6 +481,9 @@ pub fn host_preferences(_prefix: String) -> Promise {
         )?;
         let preferences = Preferences::new();
         drop(replaced);
+        if window.match_media("all").ok().flatten().is_none() {
+            return Err(String::from("the window's own matchMedia was not put back"));
+        }
         let read = || (preferences.reduced_motion(), preferences.coarse_pointer());
         if read() != (Some(false), false) {
             return Err(format!("read {:?} at first", read()));
@@ -421,6 +557,28 @@ pub fn host_take_over(_prefix: String) -> Promise {
         set_theme(&second, "dark")
             .await
             .map_err(|error| format!("the second tab cannot save: {}", describe(&error)))?;
+        // The first tab knows without having tried: its guard says so.
+        let mut known = first.store_state();
+        for _ in 0..50 {
+            if known == StoreState::HeldElsewhere {
+                break;
+            }
+            pause(100).await;
+            known = first.store_state();
+        }
+        if known != StoreState::HeldElsewhere {
+            return Err(format!("the first tab's store is still {known:?}"));
+        }
+        let state = first.open_store().await;
+        if state != StoreState::HeldElsewhere {
+            return Err(format!("the first tab's store opened as {state:?}"));
+        }
+        if run(&first, "data.erase_all", &json!({}), Some("erase"))
+            .await
+            .is_ok()
+        {
+            return Err(String::from("the first tab erased the second tab's store"));
+        }
         let refused = match set_theme(&first, "system").await {
             Ok(()) => return Err(String::from("the first tab still saves")),
             Err(error) => describe(&error),

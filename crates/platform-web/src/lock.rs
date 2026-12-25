@@ -37,6 +37,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::indexeddb::{LOCK_NAME, closed, engine_failed, locks_unavailable};
+use crate::leaving::Asked;
 use crate::leaving::web::{self as leaving, HeldLock};
 
 /// The browser's `navigator.locks`, read through `Reflect` because the bindings offer it only as
@@ -132,6 +133,10 @@ impl WebInstanceLock {
             lost: Rc::clone(&lost),
         };
         leaving::lock(entry.clone())?;
+        // Until the guard is made, every end of this lets the lock go, also when the opening that
+        // waits here is dropped: a lock granted afterwards would be nobody's.
+        let recorded = entry.clone();
+        let asked = Asked::new(move || leaving::let_go(&recorded));
         let answered = grant.clone();
         // Called once by the browser with the lock, or with `null` when another tab holds it.
         let callback = Closure::once_into_js(move |lock: JsValue| -> JsValue {
@@ -143,17 +148,10 @@ impl WebInstanceLock {
                 held.into()
             }
         });
-        let outcome: Promise = match request
+        let outcome: Promise = request
             .call3(&locks, &JsValue::from_str(&self.name), &options, &callback)
             .map_err(|_| engine_failed())
-            .and_then(|outcome| outcome.dyn_into().map_err(|_| engine_failed()))
-        {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                leaving::let_go(&entry);
-                return Err(error);
-            }
-        };
+            .and_then(|outcome| outcome.dyn_into().map_err(|_| engine_failed()))?;
         // A request the browser refuses, or a lock taken by another tab, rejects the request's
         // promise: before the lock was granted, the wait ends with an error; after, the guard
         // learns that the lock is lost, and every future of `lost` completes.
@@ -164,34 +162,24 @@ impl WebInstanceLock {
             let _ = lose.call0(&JsValue::NULL);
             let _ = refuse.call1(&JsValue::NULL, &reason);
         });
-        let caught = Reflect::get(&outcome, &"catch".into())
+        Reflect::get(&outcome, &"catch".into())
             .map_err(|_| engine_failed())
             .and_then(|catch| catch.dyn_into::<Function>().map_err(|_| engine_failed()))
             .and_then(|catch| {
                 catch
                     .call1(&outcome, &on_rejected)
                     .map_err(|_| engine_failed())
-            });
-        if let Err(error) = caught {
-            leaving::let_go(&entry);
-            return Err(error);
-        }
+            })?;
         match JsFuture::from(granted).await {
             Ok(granted) if granted.as_bool() == Some(true) => {}
-            Ok(_) => {
-                leaving::let_go(&entry);
-                return Ok(None);
-            }
-            Err(_) => {
-                leaving::let_go(&entry);
-                return Err(engine_failed());
-            }
+            Ok(_) => return Ok(None),
+            Err(_) => return Err(engine_failed()),
         }
         if leaving::is_left() {
             // The page was left while the request waited: the lock was let go already.
-            leaving::let_go(&entry);
             return Err(closed());
         }
+        asked.granted();
         Ok(Some(WebInstanceGuard {
             entry,
             lost,
@@ -245,10 +233,15 @@ impl Drop for WebInstanceGuard {
 
 impl InstanceGuard for WebInstanceGuard {
     /// Completes once another tab took the lock over. Each call waits on the same promise, which
-    /// a later call finds already resolved; dropping the future leaves the promise as it is.
+    /// a later call finds already resolved; dropping the future leaves the promise as it is. A
+    /// promise answers a turn later at the earliest, so a loss already known is told by the flag.
     fn lost(&self) -> BoxFuture<'static, ()> {
+        let known = Rc::clone(&self.lost);
         let lost = JsFuture::from(self.lost_promise.clone());
         Box::pin(async move {
+            if known.get() {
+                return;
+            }
             // The promise is only ever resolved.
             let _ = lost.await;
         })

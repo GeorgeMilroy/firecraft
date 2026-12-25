@@ -251,6 +251,44 @@ impl<E: Ending> Page<E> {
     }
 }
 
+/// A lock asked for and not granted yet. Dropped before it was granted, it lets the lock go: the
+/// request is then the browser's alone, and what it grants would stay with nobody.
+pub struct Asked<F: FnOnce()> {
+    let_go: Option<F>,
+}
+
+impl<F: FnOnce()> Asked<F> {
+    /// `let_go` lets the lock go, now if it is held, or at once when it is granted.
+    pub const fn new(let_go: F) -> Self {
+        Self {
+            let_go: Some(let_go),
+        }
+    }
+
+    /// The lock has its guard, which lets it go from now on.
+    pub fn granted(mut self) {
+        self.let_go = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for Asked<F> {
+    fn drop(&mut self) {
+        if let Some(let_go) = self.let_go.take() {
+            let_go();
+        }
+    }
+}
+
+/// What a page shown (`pageshow`) does: one that must load again ([`reloads_when_shown`]) first
+/// takes back its request to confirm leaving, which would let the user keep a page whose store is
+/// closed, and then loads.
+pub fn shown(persisted: bool, withdraw: impl FnOnce(), reload: impl FnOnce()) {
+    if reloads_when_shown(persisted) {
+        withdraw();
+        reload();
+    }
+}
+
 /// Whether a page shown again (`pageshow`) must load again: when it comes out of the
 /// back/forward cache (`persisted`), its store was closed and its lock let go when it was left.
 #[must_use]
@@ -272,7 +310,7 @@ pub mod web {
     use wasm_bindgen::{JsCast, JsValue};
     use web_sys::{Event, IdbDatabase, IdbTransaction, PageTransitionEvent};
 
-    use super::{Ending, Page, reloads_when_shown};
+    use super::{Ending, Page, shown as shown_again};
 
     /// A Web Lock asked for or held: the function that resolves the promise the lock's callback
     /// returned (which lets the lock go), the one that resolves the guard's `lost` promise, and
@@ -410,11 +448,11 @@ pub mod web {
             let persisted = event
                 .dyn_ref::<PageTransitionEvent>()
                 .is_some_and(PageTransitionEvent::persisted);
-            if reloads_when_shown(persisted)
-                && let Some(window) = web_sys::window()
-            {
-                let _ = window.location().reload();
-            }
+            shown_again(persisted, crate::unsaved::web::withdraw_for_good, || {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().reload();
+                }
+            });
         });
         let _ = window.add_event_listener_with_callback("pageshow", shown.as_ref().unchecked_ref());
         // The listener is kept for the page's life.
@@ -427,8 +465,38 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::{Ending, Page, reloads_when_shown};
+    use super::{Asked, Ending, Page, reloads_when_shown, shown};
     use firecraft_testkit::covers;
+
+    #[test]
+    fn a_page_that_loads_again_takes_its_request_to_confirm_leaving_back_first() {
+        covers!("LOC-069");
+        let calls = Calls::default();
+        let show = |persisted| {
+            shown(
+                persisted,
+                || calls.push(String::from("withdraw")),
+                || calls.push(String::from("reload")),
+            );
+        };
+        show(false);
+        assert!(calls.take().is_empty(), "a page just loaded stays");
+        show(true);
+        assert_eq!(calls.take(), ["withdraw", "reload"]);
+    }
+
+    #[test]
+    fn a_lock_asked_for_is_let_go_unless_it_has_a_guard() {
+        covers!("ARC-045");
+        let calls = Calls::default();
+        let page = Page::new(calls.clone());
+        page.lock("dropped").unwrap();
+        page.lock("granted").unwrap();
+        calls.take();
+        drop(Asked::new(|| page.let_go(&"dropped")));
+        Asked::new(|| page.let_go(&"granted")).granted();
+        assert_eq!(calls.take(), ["release dropped"]);
+    }
 
     /// The browser calls, in the order they were made.
     #[derive(Clone, Default)]

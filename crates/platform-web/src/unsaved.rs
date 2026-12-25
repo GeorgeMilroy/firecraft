@@ -58,6 +58,8 @@ impl<R: Request> Drop for Unsaved<R> {
 pub mod web {
     //! `window.onbeforeunload`.
 
+    use std::cell::Cell;
+
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
     use web_sys::BeforeUnloadEvent;
@@ -85,9 +87,26 @@ pub mod web {
         }
     }
 
+    thread_local! {
+        /// The page is to be left without a question: it loads again or crashed.
+        static FOR_GOOD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Takes the request back, whoever made it, and lets none be made on this page any more: the
+    /// page is about to load again because its store is closed (LOC-069), or the app crashed.
+    /// Nothing of it can be saved then, and a user who chose to stay would keep a dead page.
+    pub fn withdraw_for_good() {
+        FOR_GOOD.set(true);
+        if let Some(window) = web_sys::window() {
+            window.set_onbeforeunload(None);
+        }
+    }
+
     impl Request for BeforeUnload {
         fn make(&self) {
-            if let Some(window) = web_sys::window() {
+            if !FOR_GOOD.get()
+                && let Some(window) = web_sys::window()
+            {
                 window.set_onbeforeunload(Some(self.asked.as_ref().unchecked_ref()));
             }
         }
@@ -122,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_browser_is_asked_only_while_an_edit_is_unsaved() {
-        covers!("UX-365");
+        covers!("ARC-048");
         let calls = Calls::default();
         let mut unsaved = Unsaved::new(&calls);
         unsaved.tell(false);
@@ -137,7 +156,7 @@ mod tests {
 
     #[test]
     fn a_request_does_not_outlive_what_made_it() {
-        covers!("UX-365");
+        covers!("ARC-048");
         let calls = Calls::default();
         let mut unsaved = Unsaved::new(&calls);
         unsaved.tell(true);

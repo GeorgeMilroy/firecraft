@@ -1,0 +1,341 @@
+//! What a connection that cannot be read now leaves in view, and what is said in the place of
+//! asking something through it (LOC-015).
+
+#[cfg(test)]
+mod a_connection_that_cannot_be_read {
+    use firecraft_engine::Caller;
+    use firecraft_engine::commands::connections::{Remove, RemoveParams};
+    use firecraft_engine::commands::settings::{
+        Choice, ConnectionChoice, Export, ExportParams, FileSection, Import, ImportParams,
+    };
+    use firecraft_model::{Category, Error, error_code};
+    use firecraft_testkit::covers;
+
+    use super::super::{Action, Reading, Rig, TabId, Why};
+    use crate::app::front::editing::Move;
+    use crate::app::front::firestore::library::LibraryDeed;
+    use crate::app::front::firestore::spot::Spot;
+    use crate::app::front::firestore::words::{Sought, refusal};
+    use crate::data_views::rows::More;
+
+    const DEFAULT: &str = "(default)";
+    const PART: &str = "The connection cannot be read, or it is not saved any more";
+    const WHOLE: &str = "Your saved connections could not be read.";
+
+    /// The result of `orders`, `count` each, on two connections, of which the second's ID is given.
+    fn on_two(count: usize) -> (Rig, TabId, String) {
+        let (mut rig, tab) = Rig::with_two_databases(count, 0);
+        let second = rig.add_emulator("second-project", "Second");
+        rig.settle();
+        let result = rig.run_on(tab, &[DEFAULT]);
+        assert_eq!(rig.result().lines().len(), 2);
+        rig.forget();
+        (rig, result, second)
+    }
+
+    /// Has the list read once more, in which every connection can be read.
+    fn found_again(rig: &mut Rig) {
+        rig.add_emulator("another-project", "Another");
+        rig.settle();
+    }
+
+    /// `reading` sends nothing, and says `why`.
+    fn refuses(rig: &mut Rig, reading: Reading, why: &str) {
+        let what = format!("{reading:?}");
+        rig.forget();
+        rig.news();
+        rig.read(reading);
+        assert_eq!(rig.sent(), 0, "{what}");
+        let news = rig.news();
+        let [said] = news.as_slice() else {
+            panic!("{} notices for {what}", news.len());
+        };
+        let said = &said.text;
+        assert!(said.starts_with("Nothing was done. "), "{what}: {said}");
+        assert!(said.contains(why), "{what}: {said}");
+    }
+
+    #[test]
+    fn keeps_its_rows_in_a_result_whichever_target_it_is() {
+        covers!("LOC-015", "FS-012");
+        for lost in [0, 1] {
+            let (mut rig, result, second) = on_two(12);
+            let ids = [rig.connection.clone(), second];
+            let rows = rig.rows_of();
+            assert_eq!(rows.len(), 20);
+            rig.front.connections.lose_one(&ids[lost]);
+            rig.settle();
+            let line = &rig.result().lines()[lost];
+            assert!(line.away().unwrap().starts_with(PART), "{lost}");
+            assert_eq!((line.loaded(), line.more()), (10, More::MayExist));
+            assert!(!line.gone && !line.has_next() && line.this().is_some());
+            let other = &rig.result().lines()[1 - lost];
+            assert!(other.away().is_none() && other.has_next());
+            assert_eq!(rig.rows_of(), rows, "{lost}");
+            refuses(&mut rig, Reading::MoreOf(result, lost), PART);
+            assert_eq!(rig.rows_of(), rows);
+
+            // The other one is read again, counted and read on, and these stay as they were.
+            rig.forget();
+            rig.read(Reading::Refresh(result));
+            assert_eq!((rig.sent(), rig.rows_of()), (1, rows.clone()), "{lost}");
+            let lines = rig.result().lines();
+            assert!(lines.iter().all(|line| line.is_read()));
+            assert!(lines.iter().all(|line| line.halted.is_none()));
+            // A new run asks no more of it than a refresh.
+            rig.front.connections.lose_one(&ids[lost]);
+            rig.read(Reading::Load(result));
+            assert_eq!(rig.rows_of(), rows, "{lost}");
+            rig.front.connections.lose_one(&ids[lost]);
+            rig.settle();
+            rig.forget();
+            rig.read(Reading::CountShown(result));
+            assert_eq!(rig.sent(), 1, "{lost}");
+
+            // Once it can be read again unchanged, all of it works again.
+            found_again(&mut rig);
+            let line = &rig.result().lines()[lost];
+            assert!(line.away().is_none() && line.has_next());
+            rig.forget();
+            rig.read(Reading::MoreOf(result, lost));
+            assert_eq!((rig.sent(), rig.rows_of().len()), (1, 22));
+            rig.read(Reading::Refresh(result));
+            assert_eq!(rig.rows_of().len(), 22);
+        }
+    }
+
+    #[test]
+    fn keeps_its_rows_when_none_of_the_list_can_be_read() {
+        covers!("LOC-015", "FS-012");
+        let (mut rig, result, _) = on_two(3);
+        rig.front.connections.lose(true);
+        rig.settle();
+        let lines = rig.result().lines();
+        assert!(lines.iter().all(|line| line.away() == Some(WHOLE)));
+        assert!(lines.iter().all(|line| !line.gone));
+        for reading in [
+            Reading::Refresh(result),
+            Reading::Load(result),
+            Reading::Again(result),
+            Reading::MoreOf(result, 1),
+            Reading::CountShown(result),
+            Reading::StartAfter(result, 0, rig.root().at("orders/a0001")),
+        ] {
+            refuses(&mut rig, reading, WHOLE);
+            assert_eq!(rig.rows_of().len(), 6);
+            assert!(rig.result().halted.is_none());
+        }
+        found_again(&mut rig);
+        rig.forget();
+        rig.read(Reading::Refresh(result));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (2, 6));
+    }
+
+    #[test]
+    fn lets_its_rows_go_when_it_was_removed_or_leads_elsewhere_after_all() {
+        covers!("LOC-015", "CON-136");
+        // Removed, which the engine tells while the rest cannot be read either.
+        let (mut rig, _, second) = on_two(3);
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams {
+            connection: second.clone(),
+        };
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        assert_eq!(rig.rows_of().len(), 6);
+        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
+        rig.settle();
+        let line = &rig.result().lines()[1];
+        assert!(line.gone && line.away().is_none());
+        assert_eq!(rig.rows_of().len(), 3);
+        // It stays so, though the list cannot be read after that.
+        rig.front.connections.lose(true);
+        rig.settle();
+        assert!(rig.result().lines()[1].gone);
+        assert_eq!(rig.rows_of().len(), 3);
+
+        // Another project's by the time that it can be read again.
+        let (mut rig, _, second) = on_two(3);
+        let file = rig.call::<Export>(ExportParams {
+            sections: Some(vec![FileSection::Connections]),
+        });
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        assert_eq!(rig.rows_of().len(), 6);
+        let params = |confirmed: Vec<String>| ImportParams {
+            contents: file.contents.replace("second-project", "third-project"),
+            sections: vec![FileSection::Connections],
+            apply: !confirmed.is_empty(),
+            confirmed,
+            connections: vec![ConnectionChoice {
+                id: second.clone(),
+                choice: Choice::Replace,
+                name: None,
+            }],
+            queries: Default::default(),
+        };
+        let _ = rig.call::<Import>(params(Vec::new()));
+        let _ = rig.call::<Import>(params(vec![format!("connection:{second}:hosts")]));
+        rig.settle();
+        let line = &rig.result().lines()[1];
+        assert_eq!((line.loaded(), line.gone), (0, false));
+        assert_eq!(line.halted.as_ref().unwrap().why, Why::Refused);
+        assert_eq!(rig.rows_of().len(), 3);
+    }
+
+    #[test]
+    fn keeps_its_rows_through_a_refresh_during_which_it_comes_back() {
+        covers!("LOC-015", "FS-012");
+        // It is not asked, and is there again before the others have answered.
+        let (mut rig, result, second) = on_two(3);
+        rig.front.connections.lose_one(&second);
+        rig.ask(Reading::Refresh(result));
+        found_again(&mut rig);
+        assert_eq!(rig.rows_of().len(), 6);
+        let sent = rig.network.sent.lock().unwrap().clone();
+        assert!(!sent.iter().any(|path| path.contains("second-project")));
+        let line = &rig.result().lines()[1];
+        assert!(line.away().is_none() && line.is_read() && line.halted.is_none());
+        rig.forget();
+        rig.read(Reading::Refresh(result));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (2, 6));
+    }
+
+    #[test]
+    fn keeps_its_rows_when_the_engine_alone_cannot_find_it() {
+        covers!("LOC-015", "FS-012");
+        let (mut rig, result, second) = on_two(3);
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams { connection: second };
+        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
+        rig.spawner.run_until_stalled();
+        // The list that is shown still has it.
+        let _ = rig.engine.take_changes();
+        rig.read(Reading::Refresh(result));
+        assert_eq!(rig.sent(), 1);
+        let line = &rig.result().lines()[1];
+        assert!(line.away().is_none() && !line.gone);
+        assert_eq!(rig.rows_of().len(), 6);
+    }
+
+    #[test]
+    fn has_no_large_read_agreed_to() {
+        covers!("LOC-015", "PRD-015");
+        let (mut rig, result, second) = on_two(35);
+        rig.set("safety.large_read_items", 15);
+        rig.settle();
+        rig.read(Reading::MoreOf(result, 1));
+        let asker = |rig: &Rig| {
+            let question = rig.front.firestore.question(Some(result));
+            question.map(|question| question.asker)
+        };
+        let asked = asker(&rig).unwrap();
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        refuses(&mut rig, Reading::Answer(asked.clone(), true), PART);
+        assert_eq!(rig.rows_of().len(), 20);
+        // It is asked still, and can be declined.
+        assert!(asker(&rig).is_some());
+        rig.read(Reading::Answer(asked, false));
+        assert!(asker(&rig).is_none());
+        assert_eq!((rig.sent(), rig.rows_of().len()), (0, 20));
+    }
+
+    #[test]
+    fn says_why_nothing_is_asked_of_an_ordinary_tab() {
+        covers!("LOC-015");
+        for (whole, why) in [(false, PART), (true, WHOLE)] {
+            let mut rig = Rig::with_users(60);
+            let tab = rig.open("users");
+            let users = rig.root().at("users");
+            let id = rig.connection.clone();
+            rig.front.connections.lose(whole);
+            for reading in [
+                Reading::Refresh(tab),
+                Reading::MoreInTab(tab),
+                Reading::Again(tab),
+                Reading::Run(tab),
+                Reading::Load(tab),
+                Reading::Calculate(tab),
+                Reading::CountShown(tab),
+                Reading::ShowMissing(tab, true),
+                Reading::Count(users.clone()),
+                Reading::Open(users.at("teams")),
+                Reading::OpenInNewTab(users.clone()),
+                Reading::OpenTyped(Spot::database(&id, "typed")),
+                Reading::OpenGroup(users.clone()),
+                Reading::Toggle(rig.root()),
+                Reading::List(users.clone(), None),
+                Reading::Browse(id.clone()),
+                Reading::ToggleService(id.clone()),
+                Reading::ListDatabases(id.clone()),
+                Reading::Library(LibraryDeed::SaveNow(tab)),
+            ] {
+                refuses(&mut rig, reading, why);
+                assert_eq!(rig.ids(tab).len(), 50);
+            }
+            // What the tab has loaded is looked at all the same, and nothing else.
+            rig.forget();
+            let peek = |id: &str| Reading::Peek {
+                spot: users.at(format!("users/{id}")),
+                line: None,
+                told: true,
+            };
+            rig.read(peek("u0001"));
+            let shown = rig.front.firestore.peek().unwrap().shown_document();
+            assert!(shown.unwrap().row().is_some());
+            assert_eq!(rig.sent(), 0);
+            rig.read(Reading::ClosePeek);
+            refuses(&mut rig, peek("u0055"), why);
+
+            found_again(&mut rig);
+            rig.read(Reading::MoreInTab(tab));
+            assert_eq!(rig.ids(tab).len(), 60);
+        }
+    }
+
+    #[test]
+    fn says_why_nothing_is_done_with_the_connection_itself() {
+        covers!("LOC-015");
+        for (whole, why) in [(false, PART), (true, WHOLE)] {
+            let mut rig = Rig::with_users(1);
+            let tab = rig.open("users");
+            let id = rig.connection.clone();
+            rig.front.connections.lose(whole);
+            rig.settle();
+            rig.forget();
+            for action in [
+                Action::TestConnection(id.clone()),
+                Action::ConnectionSettings(id.clone()),
+                Action::DuplicateConnection(id.clone()),
+                Action::RemoveConnection(id.clone()),
+                Action::Move(id.clone(), Move::Up),
+                Action::MoveToGroup(id.clone()),
+                Action::RemoveCredential(id.clone()),
+                Action::GiveCredential(id.clone()),
+                Action::AddProjectWith(id.clone()),
+                Action::SaveKey(id.clone()),
+                Action::SetDatabase(tab, "other".to_owned()),
+                Action::SetConnection(tab, id.clone()),
+                Action::NewTabAt(rig.root()),
+            ] {
+                rig.news();
+                let what = format!("{action:?}");
+                rig.act(action);
+                let news = rig.news();
+                assert_eq!(news.len(), 1, "{what}");
+                assert!(news[0].text.contains(why), "{what}: {}", news[0].text);
+            }
+            assert_eq!(rig.sent(), 0);
+        }
+    }
+
+    #[test]
+    fn is_not_called_a_document_that_went() {
+        covers!("LOC-015");
+        // The engine may know it before the list does.
+        let unknown = Error::new(Category::NotFound, error_code!("connections.unknown"));
+        let next = refusal(&unknown, "", Sought::Listing).next_step;
+        assert!(next.starts_with("Its connection cannot be read"), "{next}");
+    }
+}

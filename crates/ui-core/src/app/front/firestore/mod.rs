@@ -8,6 +8,7 @@
 
 pub mod asking;
 mod automatic;
+pub(super) mod away;
 mod check;
 pub mod collection;
 pub mod columns;
@@ -1333,6 +1334,10 @@ impl Firestore {
             project(&tab.visit().place.connection)
         };
         let of_tab = |tab: TabId| engine.in_tab(tab);
+        if let Some(why) = self.why_away(&reading, workspace, connections) {
+            self.writing.say(Status::Warning, away::nothing_done(&why));
+            return false;
+        }
         let to_results = (engine, invoker);
         if let Some(leads) = self.perform_on_results(&reading, to_results, workspace, connections) {
             return leads;
@@ -1636,8 +1641,10 @@ impl Firestore {
             }
             Reading::Peek { spot, line, told } => {
                 let tab = workspace.focused_tab().map(|tab| tab.id());
-                let this = project(&spot.connection)
-                    .and_then(|project| DatabaseName::new(&project, &spot.database));
+                // What the tab holds is shown while its connection cannot be read, too.
+                let this = connections
+                    .known(&spot.connection)
+                    .and_then(|view| DatabaseName::new(&view.project_id, &spot.database));
                 if let (Some(tab), Some(this), SpotKind::Document) = (tab, this, spot.kind()) {
                     let found = self.known_in(tab, line, &spot);
                     let reads = found.is_none() && told;
@@ -1771,7 +1778,7 @@ impl Firestore {
         self.refuses(why)
     }
 
-    fn refuses(&mut self, why: Option<String>) -> bool {
+    pub(super) fn refuses(&mut self, why: Option<String>) -> bool {
         let refused = why.is_some();
         if let Some(why) = why {
             self.writing.say(Status::Warning, why);
@@ -2119,11 +2126,13 @@ impl Firestore {
         connections: &Connections,
         found: Found,
     ) -> bool {
-        let Some(view) = connections.get(&found.connection) else {
-            self.library.problem = Some(said(tr!(
-                "The query was not opened: its connection is not saved any more, or none is open."
-            )));
-            return false;
+        let view = match connections.view(&found.connection) {
+            Ok(view) => view,
+            Err(why) => {
+                self.library.problem =
+                    Some(said(tr!("The query was not opened. {why}", why = why)));
+                return false;
+            }
         };
         let database = found.database;
         let database = database.unwrap_or_else(|| view.default_database.clone());
@@ -2278,6 +2287,7 @@ mod tests {
     use crate::data_views::rows::More;
 
     mod arranging;
+    mod away;
     mod by_itself;
     mod changed_project;
     mod filing;

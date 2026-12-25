@@ -118,11 +118,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let spot = self.front.spot_of(tab);
-        // The path of a connection that cannot be read is not shown either.
-        let known = |spot: &Spot| self.front.connections.get(&spot.connection).is_some();
-        let Some(spot) = spot.filter(known) else {
+        let Some(spot) = spot else {
             return;
         };
+        if self.front.says_why_away(&spot.connection) {
+            cx.notify();
+            return;
+        }
         let (text, from) = typed_first(&spot);
         let field = cx.new(|cx| {
             TextField::new(tr!("Path in the database"), Breaks::of_path(), window, cx)

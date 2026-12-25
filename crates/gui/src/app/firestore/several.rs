@@ -297,6 +297,11 @@ pub(in crate::app) struct Pane {
 
 type SearchedResult<'a> = (&'a Entity<Table>, &'a Rc<Documents>, Seen, Vec<String>);
 
+/// What a connection is called that cannot be read and was not listed in this session.
+pub(in crate::app) fn unread_connection() -> String {
+    tr!("Connection that cannot be read")
+}
+
 /// The connection and the database of a target, as they stand beside each other.
 fn beside(connection: &str, database: &str) -> String {
     tr!(
@@ -313,13 +318,26 @@ impl AppView {
         view.map_or_else(
             || {
                 if self.front.connections.unread(&goal.connection).is_some() {
-                    tr!("Connection that cannot be read")
+                    unread_connection()
                 } else {
                     tr!("Connection not saved any more")
                 }
             },
             connections::short_name,
         )
+    }
+
+    /// The name alone of the connection `id`, as it was last known.
+    pub(in crate::app) fn connection_called(&self, id: &str) -> String {
+        let connections = &self.front.connections;
+        let known = connections.known(id).map(|view| view.name.clone());
+        known.unwrap_or_else(|| {
+            if connections.unread(id).is_some() {
+                unread_connection()
+            } else {
+                tr!("A connection that is gone")
+            }
+        })
     }
 
     /// Whether `tab` shows a query on several targets.
@@ -1183,7 +1201,7 @@ impl AppView {
             parts.push(self.result_not_loaded(tab, several, theme, cx));
         }
         let emulated = several.lines().iter().all(|line| {
-            let connection = self.front.connections.get(&line.goal.connection);
+            let connection = self.front.connections.known(&line.goal.connection);
             connection.is_some_and(is_emulator)
         });
         parts.extend(self.waiting_line(tab, emulated, theme));
@@ -1539,6 +1557,7 @@ impl AppView {
         .into_iter()
         .flatten()
         .collect();
+        let view = view.filter(|_| line.away().is_none());
         let icon = view.map_or(Icon::CircleAlert, |view| {
             connections::environment(view).icon()
         });
@@ -1554,7 +1573,8 @@ impl AppView {
             .on_click(self.on(read(again.clone()), cx))
         });
         // What was agreed to was read before it was its turn.
-        let not_read = (line.not_read && !line.is_loading() && line.halted.is_none()).then(|| {
+        let not_read = line.not_read && !line.is_loading() && line.halted.is_none();
+        let not_read = (not_read && line.away().is_none()).then(|| {
             Button::new(("read-target", at), tr!("Read {name}", name = &name))
                 .shown(tr!("Read it"))
                 .height(Height::Compact)
@@ -1761,6 +1781,14 @@ fn target_state(line: &Line) -> String {
     if line.gone {
         return tr!("Its connection is not saved any more, so nothing is read from it.");
     }
+    let read = read_state(line);
+    match line.away() {
+        Some(why) => tr!("{state}. {why}", state = read, why = why),
+        None => read,
+    }
+}
+
+fn read_state(line: &Line) -> String {
     let loaded = tr!(
         one: "{count} document loaded",
         other: "{count} documents loaded",

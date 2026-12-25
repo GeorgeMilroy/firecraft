@@ -127,6 +127,7 @@ impl AppView {
             let trouble = div().flex_none().w_full().p(theme.space.s).child(trouble);
             body.insert(body.len().min(1), trouble.into_any_element());
         }
+        let view = self.front.connections.known(&spot.connection);
         body.extend(self.waiting_line(tab, view.is_some_and(is_emulator), theme));
         div()
             .id("firestore-tab")

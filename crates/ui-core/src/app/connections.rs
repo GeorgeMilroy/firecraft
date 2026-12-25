@@ -229,6 +229,23 @@ impl Connections {
             })
         }));
     }
+
+    /// The list is as while the saved data is not open, until it is read again. For tests alone.
+    #[cfg(any(test, feature = "probe"))]
+    pub fn close(&mut self) {
+        self.replace(None);
+    }
+
+    /// From now on the connection `id` alone cannot be read. For tests alone.
+    #[cfg(any(test, feature = "probe"))]
+    pub fn lose_one(&mut self, id: &str) {
+        let others = self.listed().iter().filter(|view| view.id != id);
+        self.replace(Some(Load::Ready(Listed {
+            connections: others.cloned().collect(),
+            unreadable: 1,
+            found: self.found().to_vec(),
+        })));
+    }
 }
 
 /// The connections of `listed` in the user's groups and order (CON-061): each group where its
@@ -608,13 +625,44 @@ pub fn lock_in(view: &ConnectionView, database: &str) -> Lock {
 /// one connection says how many there are, and has the tone of the one that asks for most care.
 pub struct Mixed<'a> {
     views: Vec<&'a ConnectionView>,
+    /// How many there are, those among them that were not listed in this session.
+    all: usize,
+    /// How many of them cannot be read now (LOC-015).
+    unread: usize,
+    /// Every one of them is listed now.
+    listed: bool,
 }
 
 impl<'a> Mixed<'a> {
-    /// None of fewer than two.
+    /// Those with these `ids`, each named once; none of fewer than two, or when nothing is known
+    /// of any.
     #[must_use]
-    pub fn of(views: Vec<&'a ConnectionView>) -> Option<Self> {
-        (views.len() > 1).then_some(Self { views })
+    pub fn of(ids: &[&str], connections: &'a Connections) -> Option<Self> {
+        let views: Vec<_> = ids.iter().filter_map(|id| connections.known(id)).collect();
+        let unread = ids.iter().filter(|id| connections.unread(id).is_some());
+        (ids.len() > 1 && !views.is_empty()).then(|| Self {
+            views,
+            all: ids.len(),
+            unread: unread.count(),
+            listed: ids.iter().all(|id| connections.get(id).is_some()),
+        })
+    }
+
+    /// That some of them cannot be read now; none when each can.
+    #[must_use]
+    pub fn unread(&self) -> Option<String> {
+        Some(match self.unread {
+            0 => return None,
+            1 => tr!("one of them cannot be read"),
+            count if count == self.all => tr!("none of them can be read"),
+            _ => tr!("some of them cannot be read"),
+        })
+    }
+
+    /// Whether nothing is known of one of them.
+    #[must_use]
+    pub const fn has_unknown(&self) -> bool {
+        self.views.len() < self.all
     }
 
     #[must_use]
@@ -628,11 +676,11 @@ impl<'a> Mixed<'a> {
         tr!(
             one: "{count} connection",
             other: "{count} connections",
-            count = self.views.len()
+            count = self.all
         )
     }
 
-    /// The environment of the one that asks for most care.
+    /// The environment of the one that asks for most care, of those that are known.
     #[must_use]
     pub fn environment(&self) -> Environment {
         let has = |tag: &Environment| self.views.iter().any(|view| environment(view) == *tag);
@@ -641,14 +689,17 @@ impl<'a> Mixed<'a> {
         all.find(has).unwrap_or(Environment::Production)
     }
 
-    /// How many they are, and that environment.
+    /// How many they are, that environment, and whether some cannot be read.
     #[must_use]
     pub fn name(&self) -> String {
-        let named = tr!(
+        let mut named = tr!(
             "{connections}, {tag} among them",
             connections = self.count(),
             tag = self.environment().name()
         );
+        if let Some(unread) = self.unread() {
+            named = tr!("{before} · {state}", before = named, state = unread);
+        }
         if self.is_open() {
             tr!("{before} · not encrypted", before = named)
         } else {
@@ -664,14 +715,17 @@ impl<'a> Mixed<'a> {
             .any(|view| super::emulators::not_encrypted(view))
     }
 
-    /// The lock that all of them have.
+    /// The lock that all of them have; none where one of them is not listed now, so that nothing is
+    /// known of what may be changed.
     #[must_use]
-    pub fn lock(&self) -> Lock {
-        if self.views.iter().all(|view| view.read_only) {
-            Lock::Connection
-        } else {
-            Lock::None
-        }
+    pub fn lock(&self) -> Option<Lock> {
+        self.listed.then(|| {
+            if self.views.iter().all(|view| view.read_only) {
+                Lock::Connection
+            } else {
+                Lock::None
+            }
+        })
     }
 }
 

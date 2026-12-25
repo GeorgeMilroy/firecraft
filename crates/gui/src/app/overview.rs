@@ -125,6 +125,8 @@ impl AppView {
         let environment = connections::environment(view);
         let id = view.id.clone();
         let more = view.id.clone();
+        // It is shown as it was last known, and nothing is done with it (LOC-015).
+        let away = self.front.connections.view(&view.id).err();
         let title = div()
             .w_full()
             .flex()
@@ -163,17 +165,21 @@ impl AppView {
                     ),
             )
             .child(self.browse_button(view, cx))
-            .child(
+            .child(guarded(
                 Button::new("connection-settings", tr!("Connection settings"))
                     .icon(Icon::Settings)
                     .height(Height::Compact)
                     .on_click(self.on(Action::ConnectionSettings(id), cx)),
-            )
-            .child(self.menu_button(
-                "more",
-                tr!("Actions for {name}", name = view.name.as_str()),
-                move |this| this.connection_offers(&more),
-                cx,
+                away.as_deref(),
+            ))
+            .child(guarded(
+                self.menu_button(
+                    "more",
+                    tr!("Actions for {name}", name = view.name.as_str()),
+                    move |this| this.connection_offers(&more),
+                    cx,
+                ),
+                away.as_deref(),
             ));
         let said: Vec<AnyElement> = self
             .trouble_banner(view, false, theme, cx)
@@ -294,8 +300,9 @@ impl AppView {
             .icon(Icon::RefreshCw)
             .height(Height::Compact)
             .on_click(self.on(Action::TestConnection(view.id.clone()), cx));
+        let away = self.front.connections.view(&view.id).err();
         let test = if usable {
-            test
+            guarded(test, away.as_deref())
         } else {
             test.disabled(tr!(
                 "It cannot be tested until it has a credential it can use."

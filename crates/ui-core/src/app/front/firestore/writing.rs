@@ -352,6 +352,24 @@ impl Target {
         &self.to
     }
 
+    /// `else_said`, when the connection is there and is another one, or that `nothing` was done
+    /// since it is not there.
+    fn unless_away(
+        &self,
+        connections: &Connections,
+        nothing: impl FnOnce(&str) -> String,
+        else_said: String,
+    ) -> String {
+        let away = connections.view(&self.connection).err();
+        away.map_or(else_said, |why| nothing(&why))
+    }
+
+    /// Why nothing is read through it.
+    fn why_not_read(&self, connections: &Connections) -> String {
+        let nothing = |why: &str| tr!("Nothing was read. {why}", why = why);
+        self.unless_away(connections, nothing, not_read())
+    }
+
     /// Whether the connection is still what the user was shown.
     fn holds(&self, connections: &Connections) -> bool {
         connections
@@ -1890,7 +1908,7 @@ impl Writing {
                 return;
             }
             Answer::ReadWhole if !many.target.holds(connections) => {
-                many.problem = Some(said(not_read()));
+                many.problem = Some(said(many.target.why_not_read(connections)));
                 return;
             }
             Answer::ReadWhole => {
@@ -2227,7 +2245,7 @@ impl Writing {
             return;
         };
         if !there {
-            edit.problem = Some(said(not_read()));
+            edit.problem = Some(said(edit.target.why_not_read(connections)));
             return;
         }
         let engine = engine.in_tab(edit.tab);
@@ -2475,10 +2493,12 @@ impl Writing {
         let sends = !matches!(answer, Answer::No | Answer::Discard);
         if sends && !target.holds(connections) {
             // The user agreed to a change of something that is another thing now.
-            self.say(
-                Status::Danger,
+            let said = target.unless_away(
+                connections,
+                |why| tr!("Nothing was changed. {reason}", reason = why),
                 tr!("Nothing was changed: the connection is not what it was when this was asked."),
             );
+            self.say(Status::Danger, said);
             if let Sheet::Question(question) = &sheet {
                 self.give_back(question.change.by, None);
             }
@@ -2678,7 +2698,7 @@ impl Writing {
             Answer::Check => {
                 if let (Step3::Unknown(entry), Some(spot)) = (&making.state, making.sent.clone()) {
                     if !making.target.holds(connections) {
-                        making.problem = Some(said(not_read()));
+                        making.problem = Some(said(making.target.why_not_read(connections)));
                         return;
                     }
                     let entry = *entry;
@@ -2699,9 +2719,13 @@ impl Writing {
                     return;
                 }
                 if !making.target.holds(connections) {
-                    making.problem = Some(said(tr!(
-                        "Nothing was created: the connection is not what it was when this was \
-                         opened. Close this and begin again."
+                    making.problem = Some(said(making.target.unless_away(
+                        connections,
+                        |why| tr!("Nothing was created. {why}", why = why),
+                        tr!(
+                            "Nothing was created: the connection is not what it was when this was \
+                             opened. Close this and begin again."
+                        ),
                     )));
                     return;
                 }
@@ -2978,7 +3002,7 @@ impl Writing {
             };
             if !Self::leads_there(connections, Some(&edit.target)) {
                 edit.state = State::Unknown(*entry);
-                edit.problem = Some(said(not_read()));
+                edit.problem = Some(said(edit.target.why_not_read(connections)));
                 left = true;
                 continue;
             }
@@ -3067,7 +3091,7 @@ impl Writing {
                 let engine = engine.in_tab(many.tab);
                 // Each further group of reads goes where the dialog says, or not at all.
                 if many.is_reading() && !many.target.holds(connections) {
-                    many.stop_reading(said(not_read()));
+                    many.stop_reading(said(many.target.why_not_read(connections)));
                 }
                 read |= many.follow(&engine);
             }
@@ -3098,7 +3122,7 @@ impl Writing {
                 && !Self::leads_there(connections, Some(&making.target))
             {
                 making.state = Step3::Unknown(*entry);
-                making.problem = Some(said(not_read()));
+                making.problem = Some(said(making.target.why_not_read(connections)));
                 left = true;
                 continue;
             }
@@ -3246,7 +3270,7 @@ impl Writing {
                          the change up again."
                     )
                 }
-                None => not_read(),
+                None => target.why_not_read(connections),
             };
             let text = format!("{text} {still}");
             self.lose(lost.change, lost.entry, text);

@@ -10,6 +10,7 @@ use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
 use serde_json::json;
 
+use crate::editing::has;
 use crate::firestore::{collection, ids, menu_of, says, select, stocked, tabs};
 use crate::library::older;
 use crate::pictures::{first, pictures};
@@ -307,6 +308,65 @@ fn a_result_of_two_connections_is_named_as_that_and_looks_like_production() {
     assert!(tree.find("Button", "Shop, live · Production").is_some());
     let status = tree.all("Status").find(|it| it.name.contains("Shop, live"));
     assert!(status.is_some());
+}
+
+/// The rows of a target whose connection cannot be read stay, whichever target it is, and the tab,
+/// both bars, the banner and its line say so. Nothing is asked of it until it can be read again.
+#[test]
+fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
+    covers!(UI: "UX-004", "UX-005", "FS-300");
+    let why = "The connection cannot be read, or it is not saved any more";
+    for (name, line) in [("On this machine", LOCAL), ("Shop, live", LIVE)] {
+        let rig = peopled();
+        let mut stage = result(&rig);
+        let rows = ids(&mut stage);
+        assert_eq!(rows.len(), 5);
+        assert!(has(&mut stage, "Label", "Production · Read and write"));
+        stage.change(|view, _, cx| view.lose_connection(name, cx));
+        rig.looks(&mut stage);
+        rig.settle(&mut stage);
+        assert_eq!(ids(&mut stage), rows, "{name}");
+        let named = "2 connections, Production among them · one of them cannot be read";
+        let tree = stage.tree();
+        let tab = tree.find("Tab", "users, several targets").unwrap();
+        assert_eq!(tab.description, format!("{named} · Query result"));
+        for role in ["Button", "Status"] {
+            assert!(tree.find(role, named).is_some(), "{role}");
+        }
+        let access = "Production · one of them cannot be read";
+        assert!(tree.find("Label", access).is_some());
+        let mut lines = tree.all("ListItem");
+        let line = lines.find(|it| it.name.starts_with(line)).unwrap();
+        assert!(line.name.contains("documents loaded"), "{line}");
+        assert!(line.name.contains(why), "{line}");
+        assert!(!line.name.contains("so nothing is read"), "{line}");
+        let banner = format!("{name} · ");
+        let banner = |text: &str| text.starts_with(&banner) && text.contains("stays in view");
+        assert!(tree.nodes.iter().any(|it| banner(&it.name)), "{name}");
+        // What is asked of the document says why nothing is done, and sends nothing.
+        rig.network.forget_sent();
+        let row = if name == "Shop, live" { "berto" } else { "zoe" };
+        menu_of(&rig, &mut stage, "GridCell", row);
+        rig.click(&mut stage, "MenuItem", "Open in tab");
+        assert!(says(&mut stage, "Nothing was done. "));
+        assert!(rig.network.sent().is_empty());
+        rig.click(&mut stage, "Button", "Dismiss");
+        // The other target is read again, and these rows stay.
+        rig.click(&mut stage, "Button", "Refresh");
+        assert_eq!(queries(&rig), 1, "{name}");
+        assert_eq!(ids(&mut stage), rows, "{name}");
+    }
+}
+
+#[test]
+fn pictures_of_a_result_with_a_connection_that_cannot_be_read() {
+    covers!(UI: "UX-046");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    stage.change(|view, _, cx| view.lose_connection("On this machine", cx));
+    rig.looks(&mut stage);
+    rig.settle(&mut stage);
+    pictures(&rig, &mut stage, "targets-connection-lost", false);
 }
 
 /// Twenty databases with their reads leave room for the documents in the smallest window, with the

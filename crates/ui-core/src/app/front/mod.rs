@@ -30,6 +30,7 @@ pub mod tabs;
 pub mod usage;
 pub mod vault;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use firecraft_engine::commands::data::DataFamily;
@@ -50,6 +51,7 @@ use self::adding::Adding;
 use self::capturing::Capturing;
 use self::data::{Data, Reach};
 use self::editing::{CredentialRemoval, Editing, Move, Naming};
+use self::firestore::away::nothing_done;
 use self::firestore::library::LibraryDeed;
 use self::firestore::logged::why_not_read;
 use self::firestore::spot::Spot;
@@ -816,13 +818,41 @@ impl Front {
     /// Why the connection of `tab`, or that of one of its targets, cannot be read now (LOC-015).
     #[must_use]
     pub fn unread(&self, tab: TabId) -> Option<String> {
-        let own = self.workspace.tab(tab)?.visit().place.connection.as_str();
+        let of = self.connections_of(tab).into_iter();
+        of.into_iter().find_map(|id| self.connections.unread(id))
+    }
+
+    /// The names of the connections that `tab` is of and that cannot be read now (LOC-015), as they
+    /// were last known; none of one that was not listed in this session. Once each.
+    #[must_use]
+    pub fn unread_names(&self, tab: TabId) -> Vec<Option<String>> {
+        let mut seen = BTreeSet::new();
+        let unread = self.connections_of(tab).into_iter();
+        let unread = unread.filter(|id| seen.insert(*id) && self.connections.unread(id).is_some());
+        let named = |id| self.connections.known(id).map(connections::short_name);
+        unread.map(named).collect()
+    }
+
+    /// The connection of `tab`, and those of its targets.
+    fn connections_of(&self, tab: TabId) -> Vec<&str> {
+        let own = self.workspace.tab(tab);
+        let own = own.map(|tab| tab.visit().place.connection.as_str());
         let lines = self.firestore.several(tab).map(|several| several.lines());
         let targets = lines.into_iter().flatten();
         let targets = targets.map(|line| line.goal.connection.as_str());
-        std::iter::once(own)
-            .chain(targets)
-            .find_map(|id| self.connections.unread(id))
+        own.into_iter().chain(targets).collect()
+    }
+
+    /// The saved data is not open, until the list is read again. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn close_connections(&mut self) {
+        self.connections.close();
+    }
+
+    /// From now on the connection `id` cannot be read. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn lose_connection(&mut self, id: &str) {
+        self.connections.lose_one(id);
     }
 
     /// From now on the saved connections cannot be read. For tests alone.
@@ -842,14 +872,15 @@ impl Front {
     /// The connections of the targets of the result in `tab`, when those are of several (UX-004).
     #[must_use]
     pub fn mixed(&self, tab: TabId) -> Option<Mixed<'_>> {
-        let mut views: Vec<&ConnectionView> = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
         for line in self.firestore.several(tab)?.lines() {
-            let view = self.connections.known(&line.goal.connection);
-            if let Some(view) = view.filter(|view| !views.iter().any(|it| it.id == view.id)) {
-                views.push(view);
+            // One that was removed is said with its target, and is none of them any more.
+            let id = line.goal.connection.as_str();
+            if !line.gone && !ids.contains(&id) {
+                ids.push(id);
             }
         }
-        Mixed::of(views)
+        Mixed::of(&ids, &self.connections)
     }
 
     /// The same of what the workspace shows, which the top bar and the status bar name.
@@ -1006,6 +1037,11 @@ impl Front {
     }
 
     fn act(&mut self, action: Action, class: LayoutClass) {
+        if let Some(id) = self.needs(&action).map(str::to_owned)
+            && self.says_why_away(&id)
+        {
+            return;
+        }
         match action {
             Action::GoHome => self.go(Destination::Start, class),
             Action::OpenSettings(_)
@@ -1139,21 +1175,44 @@ impl Front {
                 let shown = self.destination == Destination::Usage;
                 self.usage.follow(&self.engine, &Changes::default(), shown);
             }
+            other => self.perform_on_connection(other),
+        }
+    }
+
+    /// The connection that has to be there for `action`; none when it needs none, or when what
+    /// does it says itself that one is missing.
+    fn needs<'a>(&'a self, action: &'a Action) -> Option<&'a str> {
+        Some(match action {
             Action::TestConnection(id)
-            | Action::CancelTest(id)
             | Action::ConnectionSettings(id)
             | Action::DuplicateConnection(id)
             | Action::RemoveConnection(id)
             | Action::Move(id, _)
             | Action::MoveToGroup(id)
             | Action::RemoveCredential(id)
+            | Action::SaveKey(id)
             | Action::RefreshProjects(id)
             | Action::ConfirmAccount(id)
             | Action::KeepWaiting(id)
             | Action::SwitchAccount(id)
-                if self.connections.get(&id).is_none() => {}
-            other => self.perform_on_connection(other),
-        }
+            | Action::AddProjectWith(id)
+            | Action::GiveCredential(id)
+            | Action::SetConnection(_, id) => id,
+            Action::OnDatabase(on) => &on.connection,
+            Action::NewTabAt(spot) => &spot.connection,
+            Action::SetDatabase(tab, _) => &self.workspace.tab(*tab)?.visit().place.connection,
+            Action::Activity(ActivityDeed::Undo(logged) | ActivityDeed::LookUp(logged)) => {
+                &logged.connection
+            }
+            _ => return None,
+        })
+    }
+
+    /// Says why nothing is done through the connection `id`, when it is not there (LOC-015). Whether
+    /// that is so.
+    pub fn says_why_away(&mut self, id: &str) -> bool {
+        let why = self.connections.view(id).err();
+        self.firestore.refuses(why.as_deref().map(nothing_done))
     }
 
     fn perform_on_app(&mut self, action: Action, class: LayoutClass) {

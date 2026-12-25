@@ -117,3 +117,33 @@ fn removing_the_connection_closes_its_tab() {
     stage.press("tab");
     assert!(stage.tree().focused().is_some());
 }
+
+/// What is known of a connection that cannot be read stays in view, and what would do something with
+/// it says why it does not.
+#[test]
+fn a_connection_that_cannot_be_read_offers_nothing_and_says_why() {
+    covers!(UI: "UX-361", "UX-366", "UX-083");
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    let names = [
+        "Open Firestore",
+        "Connection settings",
+        "Actions for Shop, live",
+        "Test again",
+    ];
+    for name in names {
+        assert!(!stage.node("Button", name).disabled, "{name}");
+    }
+    for (whole, why) in [
+        (false, "The connection cannot be read, or it is not saved"),
+        (true, "Your saved connections could not be read."),
+    ] {
+        stage.change(|view, _, cx| view.lose_connections(whole, cx));
+        rig.settle(&mut stage);
+        for name in names {
+            let button = stage.node("Button", name);
+            assert!(button.disabled, "{name}");
+            assert!(button.description.contains(why), "{name}: {button}");
+        }
+    }
+}

@@ -410,7 +410,7 @@ impl AppView {
                 let times: Vec<_> = times
                     .map(|(name, time)| (name, time, Type::MonoSmall))
                     .collect();
-                let emulated = self.front.connections.get(&document.spot().connection);
+                let emulated = self.front.connections.known(&document.spot().connection);
                 let from = if peek.is_from_tab() {
                     tr!("Read-only, as the tab has loaded it. Nothing was read for it.")
                 } else if emulated.is_some_and(is_emulator) {
@@ -485,10 +485,7 @@ impl AppView {
 
     /// Where a saved query is kept and runs, and what it asks.
     fn query_facts(&self, view: &SavedQueryView, query: &Query) -> Vec<(String, String, Type)> {
-        let named = |id: &str| {
-            let view = self.front.connections.get(id);
-            view.map_or_else(|| tr!("A connection that is gone"), |it| it.name.clone())
-        };
+        let named = |id: &str| self.connection_called(id);
         let (runs_on, base) = match &view.scope {
             ScopeView::All => (tr!("Every connection"), None),
             ScopeView::Connection(on) => (named(&on.id), Some((on.id.as_str(), None))),
@@ -504,7 +501,7 @@ impl AppView {
         let shown = self.front.shown();
         let base = base.or_else(|| Some((shown?.id.as_str(), None)));
         let asks = base.map(|(connection, database)| {
-            let default = self.front.connections.get(connection);
+            let default = self.front.connections.known(connection);
             let default = default.map_or("", |view| view.default_database.as_str());
             self.told(
                 query,

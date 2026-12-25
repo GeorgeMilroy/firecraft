@@ -209,7 +209,7 @@ impl AppView {
         let gone = match within {
             None => true,
             Some(None) => false,
-            Some(Some(spot)) => self.front.connections.get(&spot.connection).is_none(),
+            Some(Some(spot)) => self.front.connections.known(&spot.connection).is_none(),
         };
         if gone {
             self.close_going(window, cx);
@@ -278,7 +278,7 @@ impl AppView {
     fn going_within(&self) -> Option<String> {
         let going = self.front.going()?;
         let spot = going.within()?;
-        let view = self.front.connections.get(&spot.connection)?;
+        let view = self.front.connections.known(&spot.connection)?;
         Some(match spot.path() {
             Some(path) => tr!(
                 "In {collection} · {database} · {connection}",

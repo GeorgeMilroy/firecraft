@@ -174,6 +174,10 @@ impl AppView {
         if self.front.connections.unread(&view.id).is_some() {
             return (Tone::Warning, tr!("Cannot be read"));
         }
+        if self.front.connections.get(&view.id).is_none() {
+            // Nothing is known of it while the saved data is not open.
+            return (Tone::Neutral, tr!("Not known now"));
+        }
         if self.front.overview.running(&view.id) {
             return (Tone::Info, tr!("Testing"));
         }
@@ -228,6 +232,10 @@ impl AppView {
             // How each is reached stands on its own overview.
             let environment = mixed.environment();
             name = mixed.count();
+            if let Some(unread) = mixed.unread() {
+                mark = Tone::Warning;
+                name = tr!("{before} · {state}", before = name, state = unread);
+            }
             said = mixed.name();
             let tag = if compact {
                 environment.name()
@@ -383,7 +391,9 @@ impl AppView {
     /// FireCraft asks (FS-172).
     fn passes_rules(&self) -> bool {
         match (self.front.mixed_shown(), self.front.shown()) {
-            (Some(mixed), _) => mixed.views().iter().all(|view| is_emulator(view)),
+            (Some(mixed), _) => {
+                !mixed.has_unknown() && mixed.views().iter().all(|view| is_emulator(view))
+            }
             (None, view) => view.is_some_and(is_emulator),
         }
     }

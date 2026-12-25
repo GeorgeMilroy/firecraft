@@ -497,7 +497,8 @@ impl AppView {
                 let detail = entry.missing.then(|| tr!("No document"));
                 self.spot_node(&entry.spot, inner, detail, items);
             }
-            let emulator = (self.front.connections.get(&spot.connection)).is_some_and(is_emulator);
+            let emulator =
+                (self.front.connections.known(&spot.connection)).is_some_and(is_emulator);
             let waits = (state.listing_waits(spot)).map(|it| waiting::said(&it, emulator));
             Self::rest((spot, waits), &id, inner, listed, items);
         }
@@ -762,7 +763,9 @@ impl AppView {
             .icon(Icon::Database)
             .kind(Kind::Primary)
             .height(Height::Compact);
-        if !connections::usable(view) {
+        if let Err(why) = self.front.connections.view(&view.id) {
+            button.disabled(why)
+        } else if !connections::usable(view) {
             button.disabled(tr!("The connection needs a credential it can use first."))
         } else if firestore::is_offered(view) {
             button.on_click(cx.listener(move |this, _, window, cx| {

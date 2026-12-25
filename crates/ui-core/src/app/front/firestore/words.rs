@@ -1,6 +1,6 @@
 //! What a refused or failed request to Firestore says, and what to do about it (ARC-050).
 
-use firecraft_engine::connections::view::Shown;
+use firecraft_engine::connections::view::{Shown, UNKNOWN};
 use firecraft_engine::firestore::databases::{AttributeView, DatabaseView, Property};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DEFAULT_DATABASE_ID, DatabaseIdRule, check_database_id};
@@ -91,6 +91,8 @@ fn next_step(error: &Error, asked: Sought) -> Option<String> {
         tr!("No database with this ID. Check the ID, or choose another database.")
     } else if code == wire!("firestore.no_emulator") {
         no_emulator()
+    } else if code == UNKNOWN.as_str() {
+        tr!("Its connection cannot be read, or it is not saved any more.")
     } else if code == wire!("firestore.database_unsupported") {
         let fact = |name: &str| match error.fact(name) {
             Some(FactValue::Static(text)) => text.as_str(),

@@ -19,6 +19,7 @@ use firecraft_model::{Category, Error, SecretBytes};
 use firecraft_ports::{FilePicker, PlatformKind, Spawner, vault};
 
 use super::Front;
+use super::firestore::away::nothing_done;
 use super::home::Outcome;
 use crate::app::add::file::{self, Mailbox, Read};
 use crate::app::add::secret::parameter;
@@ -185,7 +186,10 @@ impl Saving {
         {
             self.ask(view);
         }
-        let gone = |target: &mut ConnectionView| connections.get(&target.id).is_none();
+        // While it only cannot be read, what was typed stays (LOC-015).
+        let gone = |target: &mut ConnectionView| {
+            connections.get(&target.id).is_none() && connections.unread(&target.id).is_none()
+        };
         if self.target.take_if(gone).is_some() {
             self.close();
         }
@@ -370,6 +374,11 @@ impl Front {
     /// Saves the key: `key` when its text was given, and otherwise that of a file the user
     /// chooses next.
     pub fn save_key(&mut self, key: Option<&SecretBytes>, passphrase: SecretBytes) {
+        let target = self.saving.target.as_ref();
+        if let Some(why) = target.and_then(|it| self.connections.view(&it.id).err()) {
+            self.saving.failed(view::said(nothing_done(&why)));
+            return;
+        }
         match (key, self.files.clone()) {
             (Some(key), _) => self.saving.save(&self.engine, key, &passphrase),
             (None, Some(picker)) => {

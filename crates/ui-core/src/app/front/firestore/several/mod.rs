@@ -23,6 +23,7 @@ use firecraft_engine::commands::firestore_queries::{
 };
 use firecraft_engine::commands::query_history;
 use firecraft_engine::commands::view_state::ViewState;
+use firecraft_engine::connections::view::UNKNOWN;
 use firecraft_engine::{Invocation, Invoker, LeadsTo, Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
@@ -51,7 +52,6 @@ use super::spot::Spot;
 use super::words::{Sought, after_unreadable, is_unreadable};
 use crate::app::connections::Connections;
 use crate::app::following::ended;
-use crate::app::view::Load;
 use crate::app::workspace::model::{Detail, KindId, Place};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
@@ -109,10 +109,16 @@ pub struct Line {
     ran: bool,
     /// What tells whether the page on its way, when it is to be recorded, was.
     record: Option<RunRecord>,
-    /// Its connection is not there any more, so nothing is asked of it.
+    /// Its connection was removed, so nothing is asked of it, and its documents went.
     pub gone: bool,
-    /// That connection was removed, and is not only one that cannot be read now (LOC-015).
+    /// The same, before its documents went.
     removed: bool,
+    /// Why its connection, which was not removed, is not there now (LOC-015): what was read of it
+    /// stays, and nothing is asked of it.
+    away: Option<String>,
+    /// It was not asked, or in vain, since its connection cannot be read: what was read of it before
+    /// stays.
+    kept: bool,
     /// What is on its way for it is not taken: its documents went while it was read.
     skips: bool,
     /// The places among its documents of those that the local filter lets through, and how many of
@@ -152,6 +158,8 @@ impl Line {
             record: None,
             gone: false,
             removed: false,
+            away: None,
+            kept: false,
             skips: false,
             passes: None,
             gone_passing: 0,
@@ -166,6 +174,7 @@ impl Line {
             ran: self.ran,
             gone: self.gone,
             removed: self.removed,
+            away: self.away.clone(),
             ..Self::new(self.goal.clone())
         }
     }
@@ -228,7 +237,13 @@ impl Line {
     /// Whether its next page can be asked for.
     #[must_use]
     pub const fn has_next(&self) -> bool {
-        self.next.is_some() && !self.is_loading() && !self.gone
+        self.next.is_some() && !self.is_loading() && !self.gone && self.away.is_none()
+    }
+
+    /// Why its connection cannot be read now, though it was not removed (LOC-015).
+    #[must_use]
+    pub fn away(&self) -> Option<&str> {
+        self.away.as_deref()
     }
 
     #[must_use]
@@ -297,9 +312,9 @@ impl Line {
     }
 
     /// Whether the server can be asked about it: its database is known, which it is not once its
-    /// connection is gone.
+    /// connection is gone, and its connection can be read.
     const fn can_count(&self) -> bool {
-        self.this.is_some()
+        self.this.is_some() && self.away.is_none()
     }
 
     fn stop(&mut self) {
@@ -453,6 +468,41 @@ impl Body {
             let _ = self.rows.remove(start.saturating_add(line.shown));
         }
         self.recount();
+    }
+
+    /// Takes over from `before`, the same targets, those that were not read again since their
+    /// connections cannot be read.
+    fn keep_away(&mut self, before: &mut Self) {
+        let mut keeps = false;
+        // The rows of `before` stay where they are, whatever is taken of its lines.
+        let mut from = 0_usize;
+        for at in 0..self.lines.len() {
+            let start = self.start(at);
+            let (Some(line), Some(old)) = (self.lines.get_mut(at), before.lines.get_mut(at)) else {
+                continue;
+            };
+            let (first, count) = (from, old.shown);
+            from = from.saturating_add(count);
+            if !line.kept && (line.away.is_none() || line.read) {
+                continue;
+            }
+            let taken = std::mem::replace(old, Line::new(old.goal.clone()));
+            let come = std::mem::replace(line, taken);
+            line.ran |= come.ran;
+            // What came of it before it broke off is a part of what was there.
+            for _ in 0..come.shown {
+                let _ = self.rows.remove(start);
+            }
+            let rows = before.rows.iter_from(first).take(count);
+            for (number, row) in rows.enumerate() {
+                let at = start.saturating_add(number);
+                self.rows.insert(at, Arc::clone(row));
+            }
+            keeps = true;
+        }
+        if keeps {
+            self.recount();
+        }
     }
 
     /// Counts anew what the documents hold: one that went, or is another one now, may have brought
@@ -756,6 +806,10 @@ impl Several {
         let mut never_ran = false;
         for (at, (line, before)) in lines.iter_mut().zip(&self.shown.lines).enumerate() {
             let project = connections.get(&line.goal.connection);
+            if project.is_none() && !line.gone {
+                line.kept = true;
+                line.away = connections.view(&line.goal.connection).err();
+            }
             line.this =
                 project.and_then(|it| DatabaseName::new(&it.project_id, &line.goal.database));
             line.leads = project.map(LeadsTo::of);
@@ -772,10 +826,11 @@ impl Several {
             }
         }
         if targets.is_empty() {
-            self.halted = Some(Halted::stopped_by_server(
-                tr!("The query was not run."),
-                tr!("None of its connections is there any more. Choose other targets."),
-            ));
+            let next = self.why_not_asked(connections).unwrap_or_else(|| {
+                tr!("None of its connections is there any more. Choose other targets.")
+            });
+            let what = tr!("The query was not run.");
+            self.halted = Some(Halted::stopped_by_server(what, next));
             return;
         }
         let params = RunManyParams {
@@ -802,9 +857,30 @@ impl Several {
         }
     }
 
+    /// Why nothing can be asked of any of the targets now, though not all of them were removed;
+    /// none when one of them can be asked.
+    pub(super) fn why_not_asked(&self, connections: &Connections) -> Option<String> {
+        let lines = || self.shown.lines.iter();
+        let there = |line: &Line| connections.get(&line.goal.connection).is_some();
+        if lines().any(there) {
+            return None;
+        }
+        let mut left = lines().filter(|line| !connections.is_removed(&line.goal.connection));
+        connections.view(&left.next()?.goal.connection).err()
+    }
+
+    /// The target that asks before a large read, when not all of them do together.
+    pub(super) fn asking(&self) -> Option<&Line> {
+        let mut lines = self.shown.lines.iter();
+        lines
+            .find(|line| line.asks.is_some())
+            .filter(|_| self.asks.is_none())
+    }
+
     /// Asks for the next page of the target `at`, or for its first again.
     pub(super) fn more(&mut self, engine: &Reader, at: usize) {
-        let whole = self.shown.lines.get(at).map(|line| line.whole);
+        let line = self.shown.lines.get(at).filter(|line| line.away.is_none());
+        let whole = line.map(|line| line.whole);
         let (Some(plan), Some(whole), None) = (self.plan.clone(), whole, &self.running) else {
             return;
         };
@@ -1001,11 +1077,9 @@ impl Several {
 
     /// Takes the documents of a connection that went out, and asks nothing of it any more. Those of
     /// one that is another project's now, or that leads to an emulator and not to the real project
-    /// any more, go too: they are not what is there.
+    /// any more, go too: they are not what is there. Those of one that only cannot be read now stay,
+    /// since it may come back, and reading them again is billed (LOC-015).
     pub(super) fn follow_connections(&mut self, connections: &Connections) {
-        if !matches!(connections.load(), Some(Load::Ready(_))) {
-            return;
-        }
         let mut went = false;
         for body in [Some(&mut self.shown), self.coming.as_mut()]
             .into_iter()
@@ -1015,12 +1089,12 @@ impl Several {
                 let Some(line) = body.lines.get_mut(at) else {
                     continue;
                 };
-                let view = connections.get(&line.goal.connection);
-                let gone = view.is_none();
-                // One that is only not to be read now may come back, and is kept (LOC-015).
-                let removed = gone && (line.removed || !connections.has_unreadable());
-                self.renote |= removed != line.removed;
-                line.removed = removed;
+                let id = &line.goal.connection;
+                let view = connections.get(id);
+                let gone = view.is_none() && (line.removed || connections.is_removed(id));
+                line.away = connections.view(id).err().filter(|_| !gone);
+                self.renote |= gone != line.removed;
+                line.removed = gone;
                 let leads = view.map(LeadsTo::of);
                 let moved = leads.as_ref().zip(line.leads.as_ref());
                 let moved = moved.filter(|(now, was)| now != was);
@@ -1038,7 +1112,7 @@ impl Several {
                     *line = Line {
                         shown: line.shown,
                         gone,
-                        removed,
+                        removed: gone,
                         this,
                         leads,
                         halted,
@@ -1196,6 +1270,7 @@ impl Several {
             if let Some(page) = target.page {
                 line.take_page(page);
             } else if let Some(error) = target.error {
+                line.kept = error.code == UNKNOWN.as_str();
                 line.refuse(&error.source, refusal_of(&error));
             }
         }
@@ -1210,7 +1285,8 @@ impl Several {
         }
     }
 
-    fn replace(&mut self, body: Body) {
+    fn replace(&mut self, mut body: Body) {
+        body.keep_away(&mut self.shown);
         self.shown = body;
         self.shown.judge_anew();
         self.renew_filter();
@@ -1556,7 +1632,10 @@ impl Several {
     #[must_use]
     pub fn counted(&self) -> (usize, usize) {
         let lines = &self.shown.lines;
-        let failed = |line: &&Line| line.halted.is_some() || line.gone || line.not_read;
+        let failed = |line: &&Line| {
+            let away = line.away.is_some() && !line.read;
+            line.halted.is_some() || line.gone || line.not_read || away
+        };
         (
             lines.iter().filter(|line| line.read).count(),
             lines.iter().filter(failed).count(),

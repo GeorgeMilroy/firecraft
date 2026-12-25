@@ -499,11 +499,22 @@ impl AppView {
             .flex_col();
         // What is there stays in view under it, so that what was typed can be copied.
         let unread = self.front.unread(tab).map(|why| {
-            let said = tr!(
-                "{why} What was loaded stays in view, and what you typed can be copied. Nothing \
-                 can be read or saved with the connection until it can be read again.",
-                why = why
-            );
+            let said = if self.is_result(tab) {
+                let names = self.front.unread_names(tab).into_iter();
+                let names = names.map(|name| name.unwrap_or_else(super::firestore::several::unread_connection));
+                tr!(
+                    "{names}: {why} What was loaded of these targets stays in view, and nothing is \
+                     asked of them until they can be read again.",
+                    names = names.collect::<Vec<_>>().join(", "),
+                    why = why
+                )
+            } else {
+                tr!(
+                    "{why} What was loaded stays in view, and what you typed can be copied. Nothing \
+                     can be read or saved with the connection until it can be read again.",
+                    why = why
+                )
+            };
             let said = banner(
                 "connection-unread",
                 Status::Warning,
@@ -640,7 +651,8 @@ impl AppView {
                 .as_ref()
                 .map_or_else(|| connections::environment(view), Mixed::environment);
             let mut detail = self.tab_detail(tab, view, mixed.as_ref());
-            if unread {
+            // That of a result of several says itself how many of them.
+            if unread && mixed.is_none() {
                 detail = tr!("{name} · its connection cannot be read", name = detail);
             }
             let item = item

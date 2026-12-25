@@ -291,6 +291,26 @@ impl AppView {
         cx.notify();
     }
 
+    /// The saved data is not open, until the list is read again. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn close_connections(&mut self, cx: &mut Context<Self>) {
+        self.front.close_connections();
+        cx.notify();
+    }
+
+    /// From now on the connection named `name` alone cannot be read. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn lose_connection(&mut self, name: &str, cx: &mut Context<Self>) {
+        let listed = self.front.connections.listed().iter();
+        let id = listed
+            .filter(|view| view.name == name)
+            .map(|view| view.id.clone());
+        for id in id.collect::<Vec<_>>() {
+            self.front.lose_connection(&id);
+        }
+        cx.notify();
+    }
+
     /// Tells the view what the system asks for now.
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;

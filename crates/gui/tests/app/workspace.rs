@@ -1412,3 +1412,30 @@ fn a_tab_keeps_its_tag_and_its_edit_while_its_connection_cannot_be_read() {
         }
     }
 }
+
+/// While the saved data is not open nothing is known of what may be changed, and neither bar says
+/// that something may.
+#[test]
+fn the_bars_claim_nothing_while_the_saved_data_is_not_open() {
+    covers!(UI: "UX-004", "UX-005");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    assert!(has(&mut stage, "Label", "Production · Read and write"));
+    stage.change(|view, _, cx| view.close_connections(cx));
+    let tree = stage.tree();
+    let claims = ["Read and write", "Read-only", "Online", "Cannot be read"];
+    for claim in claims {
+        let mut said = tree.nodes.iter();
+        assert!(!said.any(|it| it.name.contains(claim)), "{claim}");
+    }
+    assert!(tree.find("Label", "Production").is_some());
+    assert!(
+        tree.starting("Status", "Not known now")
+            .name
+            .contains("Shop, live")
+    );
+    rig.looks(&mut stage);
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Label", "Production · Read and write"));
+}

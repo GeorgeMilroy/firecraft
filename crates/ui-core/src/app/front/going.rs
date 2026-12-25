@@ -532,6 +532,7 @@ impl Front {
     pub fn open_going(&mut self) {
         let base = self
             .shown()
+            .and_then(|view| self.connections.get(&view.id))
             .filter(|view| is_offered(view) && usable(view))
             .map_or(Base::Asks, |view| {
                 self.base_of(view, self.database_shown(view))
@@ -542,6 +543,9 @@ impl Front {
 
     /// Asks for the ID of a document in the collection at `spot`.
     pub fn open_going_to_document(&mut self, spot: Spot) {
+        if self.says_why_away(&spot.connection) {
+            return;
+        }
         let Some(view) = self.connections.get(&spot.connection) else {
             return;
         };
@@ -631,7 +635,7 @@ impl Front {
     /// The rule that the path breaks, and where, in words (FS-007, UX-026).
     pub fn typed_place(&self, spot: &Spot, text: &str) -> Result<Spot, String> {
         let root = Spot::database(&spot.connection, &spot.database);
-        let view = self.connections.get(&spot.connection);
+        let view = self.connections.known(&spot.connection);
         let project = view
             .map(|view| view.project_id.as_str())
             .unwrap_or_default();

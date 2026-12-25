@@ -35,6 +35,10 @@ fn slash(theme: &Theme) -> Div {
     words("/", Type::Small, theme.colors.text_muted, theme).flex_none()
 }
 
+fn cannot_be_read() -> String {
+    tr!("Cannot be read")
+}
+
 impl AppView {
     pub(super) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = theme.colors;
@@ -76,24 +80,23 @@ impl AppView {
                 .child(switcher::button(self, mixed.name(), mixed.count(), cx))
                 .child(self.access(
                     Some(mixed.environment()),
-                    Some(mixed.lock()),
+                    mixed.lock().ok_or_else(|| mixed.unread()),
                     mixed.is_open(),
                     theme,
                 )),
-            (Some(view), None) => middle.children(self.path(view, theme, cx)).child(
-                self.access(
+            (Some(view), None) => middle
+                .children(self.path(view, theme, cx))
+                .child(self.access(
                     Some(connections::environment(view)),
-                    (self.front.connections.unread(&view.id).is_none())
-                        .then(|| connections::lock_in(view, &self.front.database_shown(view))),
+                    self.lock_shown(view),
                     emulators::not_encrypted(view),
                     theme,
-                ),
-            ),
+                )),
             (None, _) if self.front.shows_unknown() => {
-                let name = tr!("Connection that cannot be read");
+                let name = super::firestore::several::unread_connection();
                 middle
                     .child(switcher::button(self, name.clone(), name, cx))
-                    .child(self.access(None, None, false, theme))
+                    .child(self.access(None, Err(Some(cannot_be_read())), false, theme))
             }
             (None, _) => {
                 let name = tr!("FireCraft");
@@ -214,12 +217,23 @@ impl AppView {
             .collect()
     }
 
+    /// The lock of `view`. While it is not listed nothing is known of what may be changed: that it
+    /// cannot be read, or nothing while the saved data is not open.
+    fn lock_shown(&self, view: &ConnectionView) -> Result<Lock, Option<String>> {
+        let connections = &self.front.connections;
+        if connections.get(&view.id).is_some() {
+            Ok(connections::lock_in(view, &self.front.database_shown(view)))
+        } else {
+            Err(connections.unread(&view.id).map(|_| cannot_be_read()))
+        }
+    }
+
     /// Which environment this is, none where that is not known, and whether anything can be changed
-    /// there, with no `lock` where the connection cannot be read.
+    /// there: the `lock`, or what is said in its place where that is not known.
     fn access(
         &self,
         environment: Option<Environment>,
-        lock: Option<Lock>,
+        lock: Result<Lock, Option<String>>,
         open: bool,
         theme: &Theme,
     ) -> Stateful<Div> {
@@ -229,17 +243,23 @@ impl AppView {
         let (mark, _) = tone(status).colors(&c);
         let sign = environment.map_or(Icon::TriangleAlert, Environment::icon);
         let named = environment.map_or_else(|| tr!("Environment not known"), Environment::name);
-        let (icon, access) = match lock {
-            None => (Icon::TriangleAlert, tr!("Cannot be read")),
-            Some(Lock::Connection) => (Icon::Lock, tr!("Read-only")),
-            Some(Lock::Database) => (Icon::Lock, tr!("Database read-only")),
-            Some(Lock::None) => (Icon::Pencil, tr!("Read and write")),
+        let is_free = lock == Ok(Lock::None);
+        let access = match lock {
+            Err(said) => said.map(|said| (Icon::TriangleAlert, said)),
+            Ok(Lock::Connection) => Some((Icon::Lock, tr!("Read-only"))),
+            Ok(Lock::Database) => Some((Icon::Lock, tr!("Database read-only"))),
+            Ok(Lock::None) => Some((Icon::Pencil, tr!("Read and write"))),
         };
         let open = open.then(|| tr!("Not encrypted"));
-        let mut said = tr!(
-            "{environment} · {access}",
-            environment = named.as_str(),
-            access = access.as_str()
+        let mut said = access.as_ref().map_or_else(
+            || named.clone(),
+            |(_, access)| {
+                tr!(
+                    "{environment} · {access}",
+                    environment = named.as_str(),
+                    access = access.as_str()
+                )
+            },
         );
         if let Some(open) = &open {
             said = tr!("{before} · {state}", before = said, state = open.as_str());
@@ -273,9 +293,11 @@ impl AppView {
             .bg(c.surface)
             .child(part(sign, mark, &named, true))
             // Where not even the environment is known, that says enough.
-            .when(environment.is_some() && (!compact || lock != Some(Lock::None)), |el| {
-                el.child(part(icon, c.text_muted, &access, !compact))
-            })
+            .children(
+                access
+                    .filter(|_| environment.is_some() && (!compact || !is_free))
+                    .map(|(icon, access)| part(icon, c.text_muted, &access, !compact)),
+            )
             .children(open.as_deref().map(|open| {
                 let (mark, _) = tone(Status::Warning).colors(&c);
                 part(Status::Warning.icon(), mark, open, !compact)
